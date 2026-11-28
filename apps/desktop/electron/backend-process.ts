@@ -1194,6 +1194,7 @@ export class BackendProcess {
   private client: BackendHttpClient | null = null;
   private info: GatewayStartInfo | null = null;
   private starting: Promise<BackendHttpClient> | null = null;
+  private startAbort: AbortController | null = null;
 
   async start(options: {
     isDev: boolean;
@@ -1230,8 +1231,10 @@ export class BackendProcess {
   }): Promise<BackendHttpClient> {
     if (this.client) return this.client;
     if (this.starting) return this.starting;
+    this.startAbort = new AbortController();
     this.starting = this.launch(options).finally(() => {
       this.starting = null;
+      this.startAbort = null;
     });
     return this.starting;
   }
@@ -1321,6 +1324,7 @@ export class BackendProcess {
         desktopLog.warn("backend.keychain-link-remove-failed", { error: formatLogError(error) });
       });
     }
+    this.startAbort?.signal.throwIfAborted();
     // The child environment's PATH also determines which development Bun runs.
     const child = spawn(bun, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     this.child = child;
@@ -1451,6 +1455,7 @@ export class BackendProcess {
 
   /** Sends SIGTERM; resolves after exit and delivery of the final stdio lines. */
   stop(): Promise<void> {
+    this.startAbort?.abort();
     const child = this.child;
     this.client?.stopListening();
     this.client = null;

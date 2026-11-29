@@ -20,7 +20,7 @@ one request change the component once.
 ### Tasks
 
 1. **Derive a component key for each note** in the backend, from the note's
-   own verified source hint. Status: open.
+   own verified, named source hint captured directly on the target. Status: open.
 2. **Store and serve the key and the groups**: annotation field, list filter,
    a groups read command, a capability and the contract entries. Status: open
    (depends on 1).
@@ -60,9 +60,11 @@ The documented Babel plugin
 ([source-hint-emitter.md](../../development/source-hint-emitter.md)) stamps
 each host element with the location of the JSX that wrote it, which is
 inside the component's own file. So every instance of a `Button` carries the
-same `src/Button.tsx:12:7` and `Button` on every page, while its ancestors
-carry the page and layout files. That makes the **nearest** hint the
-component and the outer hints its users.
+same `src/Button.tsx:12:7` and `Button` on every page. An unstamped target
+can still have a nearest hint from a stamped ancestor, for example when a
+library renders the target under a shared layout. Some direct stamps also
+omit a component name. In particular, the documented emitter's name pattern
+does not recognise single-letter names such as `A` and `B`.
 
 **Investigation.** Nearly every project emits no hints today: Orkestrator
 ships no build plugin, only one to copy, and only Vite 7 and 8 are qualified.
@@ -80,9 +82,14 @@ that the backend has checked that it exists.
 **Decisions.**
 
 - **What makes two notes "the same component"?**
-  - **The nearest hint's verified path, plus its component name when the hint
-    has one (recommended).** The key is `path` and, if present, `component`
-    of the note's first hint, used only when that hint is `verified`.
+  - **The nearest hint's verified path and component name when captured
+    directly on the target (recommended).** At capture, set an optional
+    `placement: "target" | "ancestor"` on each hint from the traversal
+    depth before path deduplication. Preserve it through normalisation and
+    backend verification. Only the first hint can qualify. It must have
+    `placement: "target"`, a backend-verified path and a non-empty
+    component name. An unverified, unnamed, ancestor or provenance-less
+    first hint leaves the note ungrouped, even if a later hint is verified.
     - Pros: matches what the Babel plugin emits (one definition file, one
       name), so every instance of a component on any page gets the same key.
       It survives edits that move lines. The name separates two components
@@ -90,8 +97,8 @@ that the backend has checked that it exists.
       form a group.
     - Cons: two different host elements written in one component (its label
       and its icon wrapper) group together. The group view shows each note's
-      line so the user can see this. A layout file's inline elements group as
-      one "component".
+      line so the user can see this. Emitters that omit names and targets
+      that only inherit hints need manual request framing.
   - **Path and line.**
     - Pros: one exact JSX site, so the label and the icon wrapper stay apart.
     - Cons: any edit above that line between two captures splits the group
@@ -106,7 +113,7 @@ that the backend has checked that it exists.
     - Cons: every note under a shared layout or page file joins one group,
       which is the false grouping this feature must avoid.
 
-- **What happens to notes without source hints?** (Most projects.)
+- **What happens to notes without qualifying source hints?** (Most projects.)
   - **No automatic group. A batch request can be marked by the user as "one
     shared component" (recommended, task 4).**
     - Pros: no false groups from guesswork. The user's own choice is human
@@ -134,8 +141,9 @@ that the backend has checked that it exists.
 
 - **When does a set of notes with one key count as a group?**
   - **Two or more notes with the key, on at least two pages (recommended).**
-    Pages are compared by page key, as everywhere else. Notes are counted
-    under the panel's state filter, so by default only open notes count.
+    Pages are compared by page key, as everywhere else. Count notes after
+    applying the same filters used for expansion and selection (task 2),
+    so by default only visible, open, unarchived notes count.
     - Pros: this is the cross-page case the feature exists for. Two notes on
       one page are already listed together by the This page scope, so they
       would only add noise. A dynamic route (`/products/1` and `/products/2`
@@ -177,11 +185,27 @@ version 1 of `web-annotations`:
 
 | Change | Shape | Older peer |
 | --- | --- | --- |
-| `WebAnnotation.component` | Optional `{ key, path, name?, producer }`, set by the backend from the current capture's first verified hint on create and on capture replace; absent when there is no verified nearest hint. `key` is a digest of `path` and `name`, so the filter and the groups command never compare raw strings from the page. | An older renderer ignores the field. A downgraded backend ignores it; a note whose row it rewrites without the field loses its group until its next capture change. |
+| Source hint `placement` | Optional `"target" \| "ancestor"` recorded by the capture traversal. Missing means unknown. | An older peer may omit or drop it. Unknown placement is ineligible for grouping. |
+| `WebAnnotation.component` | Optional `{ key, path, name, producer }`. On create or capture replace, derive it from the current element capture's nearest hint when it has target placement, a verified path and a non-empty component name. Otherwise omit it. `key` is a digest of the normalised `[path, name]` pair. | An older renderer ignores the field. A downgraded backend ignores it; a note whose row it rewrites without the field loses its group until its next capture change. |
 | `web_annotations_list` filter `componentKey` | Optional string. | Only sent when the backend advertises the capability. |
-| `web_annotation_component_groups` | New `read` command: `{ environmentId, state?, includeArchived? }` → `{ generation, revision, groups, truncated }`, each group `{ key, path, name?, notes, pages, open, lastActivityAt, pageKeys }`, bounded (at most 200 groups, 20 page keys each). Stays available in read-only mode. | An older backend answers `unknown-command`; the renderer only calls it under the capability. |
+| `web_annotation_component_groups` | New `read` command with `environmentId`, the shared filters, and either a list query with an optional cursor or a lookup by `key`. A list returns `{ generation, revision, groups, nextCursor }` with at most 200 groups. A lookup returns `{ generation, revision, group, selection }`, where `group` is null if the key no longer qualifies and `selection` contains at most 20 eligible note summaries (task 4). Each group has `{ key, path, name, notes, pages, open, lastActivityAt }`. Stays available in read-only mode. | An older backend answers `unknown-command`; the renderer only calls it under the capability. |
 | `operations.componentGroups` | Optional capability, advertised with `read`. | Absent: no grouping UI and no shared-component flag. |
-| `sharedComponent` on `web_annotation_request_prepare` and on `WebAnnotationRequest` | Optional `{ source: "source-hint" \| "user", key? }`, task 4. Listed in the definition's `critical`. | Not sent without the capability. A backend that receives it but does not declare it refuses with `unsupported-field` rather than silently sending a brief without the framing. |
+| `sharedComponent` on `web_annotation_request_prepare` and on `WebAnnotationRequest` | Optional discriminated value `{ source: "source-hint", key } \| { source: "user" }`, task 4. Listed in the definition's `critical`. | Not sent without the capability. A backend that receives it but does not declare it refuses with `unsupported-field` rather than silently sending a brief without the framing. |
+
+Use the list's normalised cross-page filter and matcher for aggregation,
+keyed lookup, expanded lists and preselection: `state`, `destinationTabId`,
+`importedOnly`, `includeHidden` and `includeArchived`. The destination
+matches the default destination or active request destination as it does
+today. Deleted notes are always excluded. Expansion adds `componentKey`
+and uses the normal member cursor. Preselection starts from the same full
+filtered member set and applies the additional request eligibility rules in
+task 4. The Components scope never sends a current-page restriction.
+
+Sort group rows by latest activity descending, breaking ties by key. Bind
+the opaque list cursor to the normalised filter, environment, generation and
+revision, with the last sort position. A changed snapshot or filter requires
+a fresh first page. A keyed lookup applies the same two-page threshold and
+does not depend on which overview pages the client has loaded.
 
 Nothing here adds a compatibility path to retire, so no row goes in the
 version-compatibility Register. The capability check is the permanent
@@ -198,31 +222,40 @@ groups from the backend, and only capture stays desktop-only.
       The row is already written on create and capture replace, so the
       bench's row count does not change. The key follows the current capture,
       so Reselect target moves a note between groups naturally.
-    - Cons: notes saved before this ships need a one-off backfill (next
-      decision). Path and name add at most about 1.2 KB per row inside the
-      32 MiB metadata quota.
+    - Cons: each eligible row duplicates bounded source fields, accounted
+      for at their serialised size under the existing 32 MiB environment
+      quota.
   - **Compute from capture records on every read.**
     - Pros: no backfill and no stored field.
     - Cons: every groups read loads up to 2,000 capture records, and storage
       rules forbid upgrading shapes in readers.
 
 - **How do existing notes get their key?**
-  - **A one-off migration in the web-annotations store, bounded in batches
-    (recommended).**
-    - Pros: notes captured with hints since source hints shipped (2026-11-06)
-      group at once. This is the pattern the storage rules ask for.
-    - Cons: one pass reading each annotation's current capture record, once
-      per environment.
-  - **No backfill: only notes created or reselected after the change get a
-    key.**
-    - Pros: no migration code.
-    - Cons: earlier hinted notes never group until someone reselects each one.
+  - **Leave existing rows as stored and derive the key on a qualifying new
+    capture, including Reselect target (recommended).**
+    - Pros: earlier hints lack placement and cannot reliably establish target
+      provenance. An upgrade adds zero bytes, preserves write headroom and
+      has no partial backfill, progress marker or retry. Ordinary writes to
+      old notes keep their existing quota behaviour.
+    - Cons: legacy notes require reselection to join an automatic group.
+      They still support manual shared-component requests.
+  - **Backfill earlier hints in batches.**
+    - Pros: could save a manual reselection if legacy captures established
+      target provenance.
+    - Cons: legacy captures lack that signal. Scanning them yields no
+      qualifying keys, and batching alone would not cap the total quota cost
+      of writing derived metadata.
+
+Capture replacement sets or clears the field in the same quota-checked
+commit as the capture change. If that transaction exceeds capacity, surface
+the existing quota error and keep the previous capture and component
+metadata. A retry runs under the same quota check.
 
 - **Serve group counts by a new command, or on each summary?**
   - **A new `web_annotation_component_groups` read command plus the list
     filter (recommended).**
-    - Pros: one bounded read gives the Components scope everything it shows.
-      A note change does not touch other notes' rows.
+    - Pros: bounded pages expose every group. A chip can open its group
+      directly. A note change does not touch other notes' rows.
     - Cons: one more command in the contract manifest and the renderer's sync
       refetch.
   - **Group counts on every `WebAnnotationSummary`.**
@@ -248,21 +281,23 @@ but cannot capture.
 **Investigation.** Groups are a view of notes, not a new object: a note joins
 when a create or Reselect target gives it the key, and leaves when it is
 reselected onto other source, resolved (it leaves the default open count),
-deleted or archived. A false group is visible but harmless until the user
-sends a request, and the user can untick a note in the tray then.
+deleted. Archiving removes the note from the default view. With Include
+archived enabled, its note remains visible in the group.
 
 **Decisions.**
 
 - **Where does grouping show?**
   - **A Components scope in the panel's scope select, plus a chip on grouped
     notes (recommended).** The scope lists one row per group: component name
-    (or the file name), path, "N notes on M pages", last activity, and the
+    and path, "N notes on M pages", last activity, and the
     marking "reported by the page; path found in workspace at capture".
-    Expanding a row lists its notes with their page and line. **Select
-    group** adds its notes to the batch tray. Each grouped note's row and
-    thread show "Shared component: Button, also noted on 2 other pages",
-    which opens the scope on that group. The scope option shows only when the
-    backend advertises `operations.componentGroups`.
+    Expanding a row lists its notes with their page and line under the same
+    filters. **Select group** preselects eligible notes (task 4). Each
+    grouped note's row and thread show "Shared component: Button, also noted
+    on 2 other pages", which opens the scope with a keyed lookup using the
+    current filters. If the group stopped qualifying, show that it is no
+    longer available under those filters. The scope option shows only when
+    the backend advertises `operations.componentGroups`.
     - Pros: reuses the panel's list, selection and tray, so web and iOS get it
       too. The chip gives discovery from the page the user is on.
     - Cons: the scope select gains a third value, and the stored pane filter
@@ -319,15 +354,37 @@ the evidence block.
 
 The design:
 
-- **Selecting.** **Select group** fills the tray with the group's notes and
-  ticks "These notes are one shared component" in the composer. A batch of
-  two or more notes picked by hand shows the same box unticked. Unticking it
-  sends an ordinary batch.
+- **Selecting.** The keyed read applies the same note-level eligibility
+  rules as manual selection, including excluding archived notes even when
+  they are visible. Reuse prepare's unconditional eligibility checks on the
+  backend. Destination-, operation- and revision-dependent checks still
+  run during preparation. Disable **Select group** when no members can be
+  selected or request selection is unavailable. When the tray is already
+  populated, label the action **Replace selection with group**. The action
+  replaces the tray with the eligible picks from the current group and
+  filters, up to the existing cap.
+- **Framing.** A group selection defaults to source-hint framing when the
+  selected notes span at least two page keys. A group with just one eligible
+  note can still prepare an ordinary request. Clear automatic framing if
+  the selection drops below two pages or includes a note with another or a
+  missing key. A manual batch of two or more notes starts with the shared
+  component box unticked. An explicit check on a manual or mixed batch
+  uses `source: "user"`. Unticking sends an ordinary batch.
+- **Preparation.** For `source: "source-hint"`, the backend checks the
+  final selection, including any notes populated by follow-up or retarget
+  defaults. Every selected note's current capture must match the requested
+  component key at the expected revision and capture ID, and the selection
+  must span at least two page keys. Reject a stale or mismatched selection
+  with an actionable error before compiling a shared brief or issuing a
+  sendable preparation. Derive evidence from that snapshot and preserve
+  the existing revision checks through dispatch. Follow-up and retarget
+  never inherit automatic framing without revalidation.
 - **The brief.** With `sharedComponent`, the head adds, before the
   annotations: "The user asked that annotations [1]–[N] be treated as one
-  shared component used on M pages. Make one change to the shared component
-  rather than separate fixes per page, unless a note needs something
-  page-specific; say which. Check every listed page." The evidence block adds
+  shared component. This request includes notes on M pages. Make one change
+  to the shared component, and call out any note that needs a page-specific
+  fix. Check every listed page." M counts distinct
+  page keys represented in the final selection. The evidence block adds
   a `sharedComponent` object (source, path, name and verified flag for
   `source-hint`, each note's line and page) as untrusted data. The response
   section still asks for a response per annotation, plus one summary of the
@@ -337,7 +394,8 @@ The design:
 - **Review.** The result card of a shared-component request lists its pages:
   for each note, its page, its outcome, **Open updated page** for that note's
   page and **Capture current result** for that note, with "Captured on 2 of
-  3 pages". The turn-end prompt already works per note.
+  3 selected pages". Notes outside the request stay in the group. The
+  turn-end prompt already works per note.
 - **Resolution.** Each note is accepted and resolved on its own with its own
   expected revisions, exactly as today.
 - **Diagnostics.** `WebAnnotationMetrics` counts shared-component requests by
@@ -346,15 +404,20 @@ The design:
 
 **Decisions.**
 
-- **What if a group has more than 20 notes?**
-  - **Preselect the 20 most recently active open notes and say that the rest
-    stay in the group; the brief states the group's total page count
-    (recommended).**
-    - Pros: keeps the existing request limit and brief budget. The agent
-      still learns that the component is used more widely than the attached
-      pages.
-    - Cons: the remaining notes need a second request, whose agent may find
-      the fix already made (its per-note outcome then says so).
+- **What if a group has more than 20 eligible notes?**
+  - **Cover distinct pages first, then fill remaining slots by activity
+    (recommended).** Rank eligible notes by latest activity descending
+    with note ID as a tie-breaker. Take the first note for each distinct
+    page in that order, up to the request limit. Fill unused slots with
+    the highest-ranked remaining notes. Show selected note and page counts
+    alongside the filtered group totals. In the expanded member list,
+    mark pages with no selected note as outside this request, including
+    pages whose notes are all ineligible. The normal member paging keeps
+    that evidence reachable when the group exceeds the request limit.
+    - Pros: keeps the existing request limit and brief budget while
+      spreading attached evidence across as many pages as possible.
+    - Cons: some notes remain outside the request. When there are more
+      eligible pages than slots, some pages also remain for later review.
   - **Raise the limit for shared-component requests.**
     - Pros: one request for any group.
     - Cons: the 64 KiB intent budget and the attachment limits were sized for
@@ -389,23 +452,47 @@ automated runs.
 
 **Investigation.** Coverage by layer:
 
-- **Protocol and backend unit tests:** the key from the first hint only,
-  verified only, with and without a component name; no key for unverified,
-  missing, text, region and page captures; capture replace moves a note
-  between groups; the backfill migration and its batching; the list filter;
-  the groups command's two-page rule, state filter, archived and deleted
-  exclusion and bounds; the brief with `sharedComponent` (head wording only
-  for the user's choice, page values inside the envelope with `<` escaped);
-  `unsupported-field` for the critical key on a backend that does not declare
-  it; the bench's row count unchanged; metrics free of paths.
-- **Renderer tests:** the Components scope, the chip, **Select group** with
-  more than 20 notes, the composer box default and untick, the per-page
-  review list, an older stored `scope` value, and everything hidden without
-  the capability.
+- **Protocol and backend unit tests:** preserve capture placement through
+  the wire and verification. Derive the key only from the nearest hint when
+  it is direct, verified and named. Cover missing provenance, an ancestor
+  fallback, unnamed hints from two components in one file, a nearer
+  unverified hint followed by a verified ancestor, and text, region and
+  page captures. Verify capture replacement moves or ungroups a note.
+  Upgrade and reopen a legacy environment just below the metadata quota:
+  verify no grouping writes, unchanged quota usage, and ordinary content
+  and draft writes that still fit. Verify a rejected over-quota reselection
+  retains its previous capture and grouping.
+- **Group query and selection tests:** verify state, archive, hidden,
+  destination and import filters agree across counts, the two-page
+  threshold, expansion and preselection, with deleted notes always
+  excluded. Filter a two-page group to one destination or imported notes
+  on one page and check that it no longer qualifies. Page through 201
+  qualifying groups, look up the last group by key without loading its
+  overview page, and reject a cursor after a filter or revision change.
+  Check that twenty newer notes on one page and an older note on a second
+  produce a selection covering both. With more than twenty pages, check
+  bounded picks and the reporting of omitted pages.
+- **Request tests:** reject mixed, missing-key and stale source-hint
+  selections at prepare, including after follow-up or retarget defaults
+  are applied. Explicit user framing can prepare a mixed manual batch.
+  Verify the brief and review counts use only selected pages. Keep page
+  values inside the evidence envelope with `<` escaped. Check
+  `unsupported-field` for the critical key, unchanged bench row counts
+  and metrics free of paths.
+- **Renderer tests:** open a chip for a group beyond the first overview
+  page. With Include archived enabled, keep archived members visible and
+  select only the live member for an ordinary request. Disable the action
+  when every member is archived. Preselect an unrelated note, replace the
+  selection with a group and check that the unrelated note is absent. Add
+  it back manually and confirm automatic framing clears. Check selected
+  and total page counts, pages outside the selection, composer defaults and
+  untick, per-page review, older stored scope and capability gating.
 - **Real stack, no billed turns:** extend the emitter app with one shared
   component used on two routes, capture a note on each from the desktop,
   check that the group appears, survives a reload and shows in the gateway
-  web client, and prepare a group request to check its brief. A request held
+  web client, and prepare a group request to check its brief. Capture two
+  different unstamped widgets under the same stamped layout on different
+  routes and verify those notes form no group. A request held
   by an unsent chat draft (`compose-draft`, as the gateway spec's batch case
   does) is enough to check the request card without a provider turn.
 - **Live agent run (billed):** one shared-component implement request on a
@@ -439,6 +526,33 @@ their answer and points here.
 the item, following the checklist's own convention for answered items, and
 retires this file.
 
+## Assumptions and decisions
+
+### Task 1. Capture provenance and identity
+
+Require explicit target placement and a component name. Legacy and
+path-only hints remain source candidates for individual notes and manual
+batches. The grouping rule favours avoiding shared-layout and same-file
+collisions over grouping every stamped note.
+
+### Task 2. Upgrade and group reads
+
+Add no migration writes because the legacy records lack the required
+provenance. Use a revision-bound overview cursor and a keyed lookup so
+chips and overview paging can share the filtered group calculation.
+
+### Task 3. Existing tray selection
+
+Make replacement explicit when the tray contains notes. This gives the
+user a predictable set of picks from the group, and manual toggles can
+still build an ordinary batch across groups.
+
+### Task 4. Evidence coverage
+
+Keep the existing request limit. Prioritise one eligible note per page,
+and show the filtered group's wider coverage in the panel. The agent
+brief and result card use the selection that can actually be reviewed.
+
 ## Current state
 
 Nothing is built. Source hints, batches, per-note results and per-note
@@ -467,7 +581,8 @@ user: the key (task 1), notes without hints (task 1), the two-page threshold
 (task 1), where groups show (task 3), leaving a group (task 3), groups over
 20 notes (task 4) and bulk acceptance (task 4). A builder uses the user's
 answers where they exist, records them in an "Assumptions and decisions"
-section here, and otherwise follows the recommendations.
+section here, and otherwise follows the recommendations. The review
+decisions above record the correctness requirements used to refine them.
 
 ## Related
 

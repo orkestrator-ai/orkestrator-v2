@@ -118,7 +118,7 @@ export function regroupSentences(text: string): string[] {
  * quote or bracket. A full stop inside a word (`v1.2`, `a.ts`) is never a
  * boundary because no whitespace follows it.
  */
-function splitSentences(text: string): string[] {
+export function splitSentences(text: string): string[] {
   const boundary = /[.!?]["')\]]*\s+(?=["'([]?[A-Z0-9])/g;
   const sentences: string[] = [];
   let start = 0;

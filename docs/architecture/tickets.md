@@ -507,6 +507,25 @@ environment, branch and pull request are kept, and a running build carries
 on, which the question says. Right-clicking does not pick a card up: only the
 primary button starts a drag.
 
+**Starting a build from the board** (`startKanbanBuildInBackground` in
+`components/kanban/kanban-build-start.ts`) leaves the user on the board,
+whether the build runs on this machine or another: the ticket view closes as
+soon as the launcher confirms, and the environment is never selected
+(`openEnvironment: false` on `useBuildPipeline`). The backend's start call
+creates and starts the environment before it answers, so it settles in the
+background. The pending start in `buildStarts` disables Build… and Clear
+status, and a launch waits for any clear already in flight. A failed start
+shows a toast naming the ticket. The originating scope also watches the
+admitted pipeline on its owning machine through setup, including pauses.
+The pipeline and local lifecycle reporters share one toast for a setup failure.
+The card marks its linked environment red when that environment reports an
+error, needs setup approval, or belongs to a pipeline that failed during
+environment setup. A replacement attempt whose environment has yet to be
+linked shows a separate red "Environment failed" label. Local pipeline and
+environment failures can be read again after a reload. Failed launch requests
+and remote setup feedback from the launch watcher are held in the originating
+window. A new start or Clear status clears that feedback.
+
 **Created and updated times.** Every ticket records `createdAt` and
 `updatedAt`. `updatedAt` equals `createdAt` on a new ticket and is refreshed
 by every change to the ticket's content or state: title, sections, criteria

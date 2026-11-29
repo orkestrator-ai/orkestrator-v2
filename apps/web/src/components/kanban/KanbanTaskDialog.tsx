@@ -69,7 +69,7 @@ import { useNodeScope } from "@/lib/node-scope/providers";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { useBuildPipeline } from "@/hooks/useBuildPipeline";
-import { kanbanBuildStartOptions } from "./kanban-build-start";
+import { startKanbanBuildInBackground } from "./kanban-build-start";
 import { useBuildLaunchOptions } from "@/hooks/useBuildLaunchOptions";
 import { BuildLaunchDialog, type BuildLaunchSelection } from "@/components/build/BuildLaunchDialog";
 import { useBuildLaunchMachines } from "@/components/build/build-machines";
@@ -223,7 +223,8 @@ export function KanbanTaskDialog({
   openedFrom,
 }: KanbanTaskDialogProps) {
   const nodeBackend = useScopeBackend();
-  const kanban = useNodeScope().store(kanbanStore);
+  const scope = useNodeScope();
+  const kanban = scope.store(kanbanStore);
   const updateTask = useKanbanStore((s) => s.updateTask);
   const updateTaskContent = useKanbanStore((s) => s.updateTaskContent);
   const deleteTask = useKanbanStore((s) => s.deleteTask);
@@ -262,9 +263,14 @@ export function KanbanTaskDialog({
   const activeTab: TicketViewTab = pickedTab === "notes" && !notes.available ? "ticket" : pickedTab;
   const ticketScrollRef = useRef<HTMLDivElement>(null);
   const [isSavingDelivery, setIsSavingDelivery] = useState(false);
+  // Only while a new ticket is being saved for Create & Build. The build
+  // itself starts in the background once the dialog has closed.
   const [isBuildStarting, setIsBuildStarting] = useState(false);
   const [buildDialogOpen, setBuildDialogOpen] = useState(false);
-  const [createdTaskForBuild, setCreatedTaskForBuild] = useState<KanbanTask | null>(null);
+  // This ticket's build start still in flight in the background.
+  const ticketBuildStarting = useKanbanStore((s) =>
+    task ? s.buildStarts.get(task.id)?.status === "starting" : false,
+  );
   // Held rather than started immediately: a task that already owns an
   // environment asks for confirmation first, and the answer must not lose the
   // configuration the user just made.
@@ -455,7 +461,6 @@ export function KanbanTaskDialog({
       setIsEditing(false);
       setEditMarkdown("");
       setPendingImages([]);
-      setCreatedTaskForBuild(null);
       setPreviewImage(null);
       setImageUrlCache({});
       setChosenTab(null);
@@ -743,27 +748,15 @@ export function KanbanTaskDialog({
     }
   };
 
-  const handleStartBuild = async (selection: BuildLaunchSelection) => {
+  /**
+   * Returns to the board at once, wherever the build runs: creating the
+   * environment takes as long as it takes in the background, and a failure
+   * arrives as a toast and a red environment name on the ticket's card.
+   */
+  const handleStartBuild = (selection: BuildLaunchSelection) => {
     if (!task) return;
-    setIsBuildStarting(true);
-    try {
-      const pipelineId = await startBuild(
-        task,
-        selection.environmentType,
-        selection.steps.build.agent,
-        kanbanBuildStartOptions(selection),
-      );
-      if (!pipelineId) return;
-      handleOpenChange(false);
-    } catch (error) {
-      // Both call sites are `void`-ed click handlers, so an escaping rejection
-      // would surface as an unhandled one with nothing to attach it to. The
-      // hook reports its own failures; this only covers a throw it did not.
-      log.error("build.start-failed", { taskId: task.id, error: formatLogError(error) });
-      toast.error("Failed to start build");
-    } finally {
-      setIsBuildStarting(false);
-    }
+    handleOpenChange(false);
+    void startKanbanBuildInBackground({ scope, task, selection, startBuild });
   };
 
   /** Confirms first when the task already owns an environment. */
@@ -773,7 +766,7 @@ export function KanbanTaskDialog({
       setConfirmBuildSelection(selection);
       return;
     }
-    void handleStartBuild(selection);
+    handleStartBuild(selection);
   };
 
   const handleCreateAndBuild = async (selection: BuildLaunchSelection) => {
@@ -785,55 +778,45 @@ export function KanbanTaskDialog({
     const ac = editAC.trim();
     const imagesToSave = [...pendingImages];
 
+    // Saving the ticket is awaited so a failure keeps what was typed; the
+    // build then starts in the background, as for an existing ticket.
     setIsBuildStarting(true);
     try {
-      let newTask = createdTaskForBuild;
-      if (!newTask) {
-        const newTaskId = await addTaskStore(createForProjectId, title, description);
-        if (!newTaskId) {
-          toast.error("Failed to create task");
-          return;
-        }
-
-        if (ac) {
-          try {
-            await updateTask(newTaskId, { acceptanceCriteria: ac });
-          } catch {
-            toast.error("Task created but acceptance criteria could not be saved");
-          }
-        }
-
-        // Save pending images in parallel. A failed attachment should be visible
-        // to the user but does not make the already-created task unusable.
-        const imageResults = await Promise.allSettled(
-          imagesToSave.map((img) => addImage(newTaskId, img.filename, img.data)),
-        );
-        const failedImages = imageResults.filter((result) => result.status === "rejected").length;
-        if (failedImages > 0) {
-          toast.error(`Failed to save ${failedImages} image${failedImages > 1 ? "s" : ""}`);
-        }
-
-        newTask = kanban.getState().tasks.find((candidate) => candidate.id === newTaskId) ?? null;
-        if (!newTask) {
-          toast.error("Task created but could not start build");
-          handleOpenChange(false);
-          return;
-        }
-        setCreatedTaskForBuild(newTask);
+      const newTaskId = await addTaskStore(createForProjectId, title, description);
+      if (!newTaskId) {
+        toast.error("Failed to create task");
+        return;
       }
 
-      const pipelineId = await startBuild(
-        newTask,
-        selection.environmentType,
-        selection.steps.build.agent,
-        kanbanBuildStartOptions(selection),
+      if (ac) {
+        try {
+          await updateTask(newTaskId, { acceptanceCriteria: ac });
+        } catch {
+          toast.error("Task created but acceptance criteria could not be saved");
+        }
+      }
+
+      // Save pending images in parallel. A failed attachment should be visible
+      // to the user but does not make the already-created task unusable.
+      const imageResults = await Promise.allSettled(
+        imagesToSave.map((img) => addImage(newTaskId, img.filename, img.data)),
       );
-      if (!pipelineId) return;
+      const failedImages = imageResults.filter((result) => result.status === "rejected").length;
+      if (failedImages > 0) {
+        toast.error(`Failed to save ${failedImages} image${failedImages > 1 ? "s" : ""}`);
+      }
+
+      const newTask = kanban.getState().tasks.find((candidate) => candidate.id === newTaskId);
       handleOpenChange(false);
+      if (!newTask) {
+        toast.error("Task created but could not start build");
+        return;
+      }
+      void startKanbanBuildInBackground({ scope, task: newTask, selection, startBuild });
     } catch (error) {
-      // `addTaskStore`, `addImage` and `startBuild` are all awaited from a
-      // `void`-ed click handler; without this an escaping rejection would go
-      // unhandled and the user would see the dialog stall with no explanation.
+      // `addTaskStore` and `addImage` are awaited from a `void`-ed click
+      // handler; without this an escaping rejection would go unhandled and
+      // the user would see the dialog stall with no explanation.
       log.error("build.create-and-start-failed", {
         projectId: createForProjectId,
         error: formatLogError(error),
@@ -1305,11 +1288,17 @@ export function KanbanTaskDialog({
                   ref={buildLaunchTriggerRef}
                   size="sm"
                   className="h-7 gap-1.5 px-2.5"
-                  disabled={isBuildStarting || hasActiveBuild}
-                  title={hasActiveBuild ? "A build of this ticket is still running" : undefined}
+                  disabled={ticketBuildStarting || hasActiveBuild}
+                  title={
+                    ticketBuildStarting
+                      ? "This ticket's build is starting"
+                      : hasActiveBuild
+                        ? "A build of this ticket is still running"
+                        : undefined
+                  }
                   onClick={() => setBuildDialogOpen(true)}
                 >
-                  {isBuildStarting ? (
+                  {ticketBuildStarting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Hammer className="h-3.5 w-3.5" />
@@ -1394,7 +1383,7 @@ export function KanbanTaskDialog({
               <AlertDialogAction
                 onClick={() => {
                   if (confirmBuildSelection) {
-                    void handleStartBuild(confirmBuildSelection);
+                    handleStartBuild(confirmBuildSelection);
                   }
                   setConfirmBuildSelection(null);
                 }}

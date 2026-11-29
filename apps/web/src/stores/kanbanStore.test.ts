@@ -40,7 +40,8 @@ mock.module("@/lib/backend", () => ({
   deleteKanbanImage: deleteKanbanImageMock,
 }));
 
-const { findTaskForEnvironment, kanbanStore } = await import("./kanbanStore");
+const { findTaskForEnvironment, kanbanStore, MAX_KANBAN_BUILD_STARTS } =
+  await import("./kanbanStore");
 
 afterAll(() => {
   mock.module("@/lib/backend", () => realBackendSnapshot);
@@ -74,6 +75,36 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+describe("kanbanStore build starts", () => {
+  beforeEach(() => {
+    appCommandStore(kanbanStore).setState({ buildStarts: new Map() });
+  });
+
+  test("records, replaces and forgets a ticket's start", () => {
+    const store = appCommandStore(kanbanStore);
+    store.getState().setBuildStart("task-1", { status: "starting", startedAt: "a" });
+    store
+      .getState()
+      .setBuildStart("task-1", { status: "failed", error: "No Docker", failedAt: "b" });
+    expect(store.getState().buildStarts.get("task-1")).toEqual({
+      status: "failed",
+      error: "No Docker",
+      failedAt: "b",
+    });
+    store.getState().setBuildStart("task-1", null);
+    expect(store.getState().buildStarts.size).toBe(0);
+  });
+
+  test("keeps at most the bound, dropping the oldest", () => {
+    const store = appCommandStore(kanbanStore);
+    for (let index = 0; index <= MAX_KANBAN_BUILD_STARTS; index += 1) {
+      store.getState().setBuildStart(`task-${index}`, { status: "starting", startedAt: "a" });
+    }
+    expect(store.getState().buildStarts.size).toBe(MAX_KANBAN_BUILD_STARTS);
+    expect(store.getState().buildStarts.has("task-0")).toBe(false);
+  });
+});
+
 describe("kanbanStore.clearTaskBuildStatus", () => {
   beforeEach(() => {
     clearTaskBuildStatusMock.mockReset();
@@ -85,6 +116,7 @@ describe("kanbanStore.clearTaskBuildStatus", () => {
     mockToastError.mockClear();
     appCommandStore(kanbanStore).setState({
       tasks: [task()],
+      buildStarts: new Map(),
       isLoading: false,
       currentProjectId: "project-1",
     });
@@ -95,10 +127,41 @@ describe("kanbanStore.clearTaskBuildStatus", () => {
   });
 
   test("delegates the authoritative cleanup and applies the returned task", async () => {
+    appCommandStore(kanbanStore)
+      .getState()
+      .setBuildStart("task-1", { status: "failed", error: "No Docker", failedAt: "a" });
     await appCommandStore(kanbanStore).getState().clearTaskBuildStatus("task-1");
+
+    // A failed start this window remembers is cleared with the rest.
+    expect(appCommandStore(kanbanStore).getState().buildStarts.has("task-1")).toBe(false);
 
     expect(clearTaskBuildStatusMock).toHaveBeenCalledWith("task-1");
     expect(appCommandStore(kanbanStore).getState().tasks[0]?.buildPipelineId).toBeUndefined();
+  });
+
+  test("does not send a clear while a launch is pending for a linked ticket", async () => {
+    const store = appCommandStore(kanbanStore);
+    const prior = task({ environmentId: "env-1", buildPipelineId: "old-pipeline" });
+    const starting = { status: "starting", startedAt: "now" } as const;
+    store.setState({ tasks: [prior], buildStarts: new Map([[prior.id, starting]]) });
+    await store.getState().clearTaskBuildStatus(prior.id);
+    expect(clearTaskBuildStatusMock).not.toHaveBeenCalled();
+    expect(store.getState().buildStarts.get(prior.id)).toBe(starting);
+  });
+
+  test("a clear response preserves a newer launch reservation", async () => {
+    const store = appCommandStore(kanbanStore);
+    const response = deferred<Awaited<ReturnType<typeof clearTaskBuildStatusMock>>>();
+    clearTaskBuildStatusMock.mockReturnValueOnce(response.promise);
+    const clearing = store.getState().clearTaskBuildStatus("task-1");
+    const starting = { status: "starting", startedAt: "now" } as const;
+    store.getState().setBuildStart("task-1", starting);
+    const pending = store.getState().pendingBuildStatusClear("task-1");
+    expect(pending).toBeDefined();
+    response.resolve({ task: task({ buildPipelineId: undefined }), removedPipelineIds: [] });
+    await clearing;
+    expect(store.getState().buildStarts.get("task-1")).toBe(starting);
+    expect(store.getState().pendingBuildStatusClear("task-1")).toBeUndefined();
   });
 
   test("removes all cached pipelines for the task after the backend succeeds", async () => {

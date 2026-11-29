@@ -12,7 +12,7 @@ import {
   SquareArrowOutUpRight,
 } from "lucide-react";
 import { acceptanceCriteriaTally } from "@orkestrator/protocol/ticket-sections";
-import type { KanbanStatus, KanbanTask } from "@/stores/kanbanStore";
+import { useKanbanStore, type KanbanStatus, type KanbanTask } from "@/stores/kanbanStore";
 import {
   isActiveBuildPhase,
   useBuildPipelineStore,
@@ -31,6 +31,8 @@ import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { ticketCardTime } from "./ticket-view/ticket-times";
 import { ticketLabelClassName } from "./ticket-label-style";
 import { TicketContextMenu } from "./TicketContextMenu";
+import { kanbanEnvironmentError, pipelineSetupError } from "./kanban-build-start";
+import type { EnvironmentStatus } from "@/types";
 
 /** Labels a card names before folding the rest into "+N". */
 const CARD_LABEL_LIMIT = 3;
@@ -141,6 +143,10 @@ interface KanbanCardProps {
   buildPhase?: BuildPhase;
   /** Name of the environment linked to this task, when one is known. */
   environmentName?: string;
+  environmentId?: string;
+  /** Status of that environment; `error` paints its name red. */
+  environmentStatus?: EnvironmentStatus;
+  setupApprovalRequired?: boolean;
   canClearStatus?: boolean;
   onClearStatus?: (task: KanbanTask) => void;
   /** "Run graph…" with this ticket as the graph's input (item 214). */
@@ -173,6 +179,9 @@ export function KanbanCard({
   isDragOverlay,
   buildPhase: fallbackBuildPhase,
   environmentName,
+  environmentId,
+  environmentStatus,
+  setupApprovalRequired,
   canClearStatus,
   onClearStatus,
   onRunGraph,
@@ -225,6 +234,20 @@ export function KanbanCard({
     }
     return newest;
   });
+  const buildStart = useKanbanStore((s) => s.buildStarts.get(task.id));
+  const buildStarting = buildStart?.status === "starting";
+  const setupError = buildStarting ? undefined : pipelineSetupError(pipeline);
+  const linkedEnvironmentId = environmentId ?? task.environmentId;
+  const namedSetupError =
+    environmentName && linkedEnvironmentId && pipeline?.environmentId === linkedEnvironmentId
+      ? setupError
+      : undefined;
+  const environmentError = buildStarting
+    ? undefined
+    : (namedSetupError ?? kanbanEnvironmentError({ environmentStatus, setupApprovalRequired }));
+  const launchError =
+    buildStart?.status === "failed" ? buildStart.error : namedSetupError ? undefined : setupError;
+  const showClearStatus = canClearStatus && !buildStarting;
   const buildPhase = pipeline?.phase ?? fallbackBuildPhase;
   const pushesOnly = pipeline?.delivery?.policy === "push-no-pr";
   const phaseDisplay = buildPhase
@@ -248,7 +271,13 @@ export function KanbanCard({
   const copyFrom = task.sync?.replica && !task.sync.replica.pendingCreate ? syncedFrom : undefined;
   const canShare = Boolean(onShare && shareWith && !task.sync?.replica);
   const hasFooter =
-    commentCount > 0 || !!environmentName || showTally || !!remoteWork || !!copyFrom;
+    commentCount > 0 ||
+    !!environmentName ||
+    !!environmentError ||
+    !!launchError ||
+    showTally ||
+    !!remoteWork ||
+    !!copyFrom;
   const now = useMinuteClock();
   const lastUpdated = ticketCardTime(task, now);
 
@@ -342,7 +371,7 @@ export function KanbanCard({
                       Run graph…
                     </DropdownMenuItem>
                   )}
-                  {canClearStatus && (
+                  {showClearStatus && (
                     <DropdownMenuItem onSelect={() => onClearStatus?.(task)}>
                       <RotateCcw className="h-4 w-4" />
                       Clear status
@@ -404,7 +433,7 @@ export function KanbanCard({
                 <span className="truncate">{remoteWork.nodeName ?? remoteWork.nodeId}</span>
               </span>
             )}
-            {environmentName && (
+            {(environmentName || environmentError) && (
               <>
                 {commentCount > 0 && (
                   <span aria-hidden="true" className="text-border">
@@ -412,12 +441,35 @@ export function KanbanCard({
                   </span>
                 )}
                 <span
-                  className="truncate font-mono text-[11px] text-muted-foreground/80"
-                  title={environmentName}
+                  data-testid="kanban-card-environment"
+                  data-environment-error={environmentError ? "true" : undefined}
+                  className={cn(
+                    "truncate font-mono text-[11px]",
+                    environmentError ? "font-medium text-failure" : "text-muted-foreground/80",
+                  )}
+                  title={
+                    environmentError
+                      ? `${environmentName ?? "Environment"}: ${environmentError}`
+                      : environmentName
+                  }
                 >
-                  {environmentName}
+                  {environmentName ?? "Environment failed"}
                 </span>
               </>
+            )}
+            {launchError && (
+              <span
+                data-testid={
+                  environmentName || environmentError
+                    ? "kanban-card-build-error"
+                    : "kanban-card-environment"
+                }
+                data-environment-error="true"
+                className="shrink-0 truncate font-mono text-[11px] font-medium text-failure"
+                title={`Environment: ${launchError}`}
+              >
+                Environment failed
+              </span>
             )}
           </div>
         )}
@@ -458,7 +510,11 @@ export function KanbanCard({
       onOpen={onClick}
       onBuild={onBuild ? () => onBuild(task) : undefined}
       buildDisabledReason={
-        isKanbanBuildRunning(buildPhase) ? "A build of this ticket is still running" : undefined
+        buildStarting
+          ? "This ticket's build is starting"
+          : isKanbanBuildRunning(buildPhase)
+            ? "A build of this ticket is still running"
+            : undefined
       }
       onDelete={onDelete ? () => onDelete(task) : undefined}
       extraItems={
@@ -469,7 +525,7 @@ export function KanbanCard({
               Run graph…
             </ContextMenuItem>
           )}
-          {canClearStatus && (
+          {showClearStatus && (
             <ContextMenuItem onSelect={() => onClearStatus?.(task)}>
               <RotateCcw className="h-4 w-4" />
               Clear status

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,14 +18,13 @@ import { useBuildPipeline } from "@/hooks/useBuildPipeline";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { kanbanStore, useKanbanStore, type KanbanTask } from "@/stores/kanbanStore";
-import { kanbanBuildStartOptions } from "./kanban-build-start";
-
-const log = createLogger("web.kanban");
+import { startKanbanBuildInBackground } from "./kanban-build-start";
 
 /**
  * Build… from a card's right-click menu: the same launcher, "Environment
  * already exists" confirmation and start as the ticket dialog's Build…, without
- * opening the ticket first. Both confirmations read the current ticket.
+ * opening the ticket first. Both confirmations read the current ticket. Like
+ * the dialog's, the start returns to the board at once.
  */
 export function KanbanCardBuildLauncher({
   projectId,
@@ -38,14 +36,14 @@ export function KanbanCardBuildLauncher({
   onClose: () => void;
 }) {
   const { startBuild } = useBuildPipeline();
-  const tasks = useNodeScope().store(kanbanStore);
+  const scope = useNodeScope();
+  const tasks = scope.store(kanbanStore);
   const task = useKanbanStore((state) =>
     state.tasks.find((candidate) => candidate.id === taskId && candidate.projectId === projectId),
   );
   const localEnvironmentAvailable = useLocalEnvironmentAvailable(projectId);
   const machines = useBuildLaunchMachines(projectId);
   const { catalog, defaults } = useBuildLaunchOptions(projectId, task !== undefined);
-  const [busy, setBusy] = useState(false);
   // Held rather than started at once: a ticket that already owns an
   // environment asks first, and the answer must keep the launcher's choices.
   const [confirmSelection, setConfirmSelection] = useState<{
@@ -71,22 +69,10 @@ export function KanbanCardBuildLauncher({
       .getState()
       .tasks.find((candidate) => candidate.id === id && candidate.projectId === projectId);
 
-  const start = async (target: KanbanTask, selection: BuildLaunchSelection) => {
-    setBusy(true);
-    try {
-      await startBuild(
-        target,
-        selection.environmentType,
-        selection.steps.build.agent,
-        kanbanBuildStartOptions(selection),
-      );
-    } catch (error) {
-      // The hook reports its own failures; this covers a throw it did not.
-      log.error("build.start-failed", { taskId: target.id, error: formatLogError(error) });
-      toast.error("Failed to start build");
-    } finally {
-      setBusy(false);
-    }
+  // The board stays in view: the environment is created in the background,
+  // and a failure arrives as a toast and a red environment name on the card.
+  const start = (target: KanbanTask, selection: BuildLaunchSelection) => {
+    void startKanbanBuildInBackground({ scope, task: target, selection, startBuild });
   };
 
   const handleConfirm = (selection: BuildLaunchSelection) => {
@@ -101,7 +87,7 @@ export function KanbanCardBuildLauncher({
       setConfirmSelection({ taskId: target.id, selection });
       return;
     }
-    void start(target, selection);
+    start(target, selection);
   };
 
   return (
@@ -112,7 +98,6 @@ export function KanbanCardBuildLauncher({
           if (!open) onClose();
         }}
         catalog={catalog}
-        busy={busy}
         machines={machines}
         localEnvironmentAvailable={localEnvironmentAvailable}
         deliveryPolicy={task?.sections.delivery?.policy}
@@ -141,7 +126,7 @@ export function KanbanCardBuildLauncher({
                 if (!confirmSelection) return;
                 const target = findTask(confirmSelection.taskId);
                 setConfirmSelection(null);
-                if (target) void start(target, confirmSelection.selection);
+                if (target) start(target, confirmSelection.selection);
                 else toast.error("This ticket was removed from the board");
               }}
               disabled={!confirmationTaskExists}

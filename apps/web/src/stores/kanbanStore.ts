@@ -53,8 +53,22 @@ export function findTaskForEnvironment(
   return { task: undefined, taskId: pipeline?.taskId };
 }
 
+/**
+ * A build this window started from a ticket and has not yet heard back about.
+ * The launch runs in the background so the board stays usable while the
+ * environment is created; `failed` keeps the reason until the next start, a
+ * Clear status or the ticket's deletion.
+ */
+export type KanbanBuildStart =
+  { status: "starting"; startedAt: string } | { status: "failed"; error: string; failedAt: string };
+
+/** Bound on remembered build starts; the oldest is dropped first. */
+export const MAX_KANBAN_BUILD_STARTS = 256;
+
 export interface KanbanState {
   tasks: KanbanTask[];
+  /** Background build starts by ticket id, for this window only (never persisted). */
+  buildStarts: Map<string, KanbanBuildStart>;
   isLoading: boolean;
   currentProjectId: string | null;
   notes: string;
@@ -73,6 +87,9 @@ export interface KanbanState {
 
   requestOpenTicket: (projectId: string, ticketId: string) => void;
   clearOpenTicketRequest: () => void;
+
+  /** Records the ticket's build start as in flight or failed, or forgets it (`null`). */
+  setBuildStart: (taskId: string, start: KanbanBuildStart | null) => void;
 
   // Task actions
   loadTasks: (projectId: string) => Promise<void>;
@@ -100,6 +117,7 @@ export interface KanbanState {
     content: Parameters<typeof backend.updateKanbanTaskContent>[1],
   ) => Promise<boolean>;
   clearTaskBuildStatus: (taskId: string) => Promise<void>;
+  pendingBuildStatusClear: (taskId: string) => Promise<void> | undefined;
   deleteTask: (taskId: string) => Promise<void>;
   moveTask: (taskId: string, newStatus: KanbanStatus) => Promise<void>;
   addComment: (taskId: string, text: string) => Promise<void>;
@@ -147,8 +165,10 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
   // Keep one candidate per visible ticket until a later status revision
   // settles it. Other viewers of the board did not attempt this move.
   const requestedStatusRevisions = new Map<string, number>();
+  const clearingBuildStatuses = new Map<string, Promise<void>>();
   return {
     tasks: [],
+    buildStarts: new Map(),
     isLoading: false,
     currentProjectId: null,
     notes: "",
@@ -160,6 +180,20 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
 
     requestOpenTicket: (projectId, ticketId) => set({ openTicketRequest: { projectId, ticketId } }),
     clearOpenTicketRequest: () => set({ openTicketRequest: null }),
+
+    setBuildStart: (taskId, start) =>
+      set((state) => {
+        if (!start && !state.buildStarts.has(taskId)) return state;
+        const buildStarts = new Map(state.buildStarts);
+        buildStarts.delete(taskId);
+        if (start) buildStarts.set(taskId, start);
+        while (buildStarts.size > MAX_KANBAN_BUILD_STARTS) {
+          const oldest = buildStarts.keys().next().value;
+          if (oldest === undefined) break;
+          buildStarts.delete(oldest);
+        }
+        return { buildStarts };
+      }),
 
     loadTasks: async (projectId) => {
       if (get().currentProjectId !== projectId) requestedStatusRevisions.clear();
@@ -239,24 +273,45 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       }
     },
 
+    pendingBuildStatusClear: (taskId) => clearingBuildStatuses.get(taskId),
     clearTaskBuildStatus: async (taskId) => {
-      try {
-        const { task: updated } = await api().clearTaskBuildStatus(taskId);
-        scope.store(buildPipelineStore).getState().removePipelinesForTask(taskId);
-        set((state) => ({
-          tasks: state.tasks.map((t) => (t.id === taskId ? updated : t)),
-        }));
-      } catch (error) {
-        log.error("task.build-status-clear-failed", { taskId, error: formatLogError(error) });
-        toast.error("Could not clear build status", {
-          description: "The task is still linked, so it is safe to retry.",
-        });
-      }
+      const start = get().buildStarts.get(taskId);
+      if (start?.status === "starting") return;
+      const pending = clearingBuildStatuses.get(taskId);
+      if (pending) return pending;
+
+      const clearing = async () => {
+        try {
+          const { task: updated } = await api().clearTaskBuildStatus(taskId);
+          if (scope.disposed) return;
+          // A launch reserved during this clear waits for it before calling the backend.
+          scope.store(buildPipelineStore).getState().removePipelinesForTask(taskId);
+          set((state) => {
+            const buildStarts = new Map(state.buildStarts);
+            if (buildStarts.get(taskId) === start) buildStarts.delete(taskId);
+            return {
+              buildStarts,
+              tasks: state.tasks.map((t) => (t.id === taskId ? updated : t)),
+            };
+          });
+        } catch (error) {
+          log.error("task.build-status-clear-failed", { taskId, error: formatLogError(error) });
+          toast.error("Could not clear build status", {
+            description: "The task is still linked, so it is safe to retry.",
+          });
+        } finally {
+          clearingBuildStatuses.delete(taskId);
+        }
+      };
+      const result = Promise.resolve().then(clearing);
+      clearingBuildStatuses.set(taskId, result);
+      return result;
     },
 
     deleteTask: async (taskId) => {
       try {
         await api().deleteKanbanTask(taskId);
+        get().setBuildStart(taskId, null);
         set((state) => ({ tasks: state.tasks.filter((t) => t.id !== taskId) }));
       } catch (error) {
         log.error("task.delete-failed", { taskId, error: formatLogError(error) });

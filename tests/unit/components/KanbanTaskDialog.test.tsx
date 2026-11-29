@@ -140,6 +140,7 @@ mock.module("@/lib/native/clipboard", () => ({
 }));
 
 const { KanbanTaskDialog } = await import("@/components/kanban/KanbanTaskDialog");
+const { KanbanCardBuildLauncher } = await import("@/components/kanban/KanbanBoardTicketActions");
 const { kanbanStore } = await import("@/stores/kanbanStore");
 const { environmentStore } = await import("@/stores/environmentStore");
 const { buildPipelineStore } = await import("@/stores/buildPipelineStore");
@@ -177,6 +178,13 @@ function launchBuild(
   > = {},
 ) {
   fireEvent.click(screen.getByRole("button", { name: "Build…" }));
+  confirmLauncher(environment, stepAgents);
+}
+
+function confirmLauncher(
+  environment: "Container" | "Local",
+  stepAgents: Parameters<typeof launchBuild>[1] = {},
+) {
   const environmentGroup = screen.getByRole("radiogroup", {
     name: "Where it runs",
   });
@@ -2117,6 +2125,49 @@ describe("KanbanTaskDialog", () => {
     launchBuild("Local");
     await waitFor(() => expect(startBuildMock).toHaveBeenCalledTimes(2));
   });
+
+  test.each([false, true])(
+    "the card launcher returns to the board before the build settles (existing environment: %s)",
+    async (hasEnvironment) => {
+      const task = makeTask(hasEnvironment ? { environmentId: "env-1" } : {});
+      appCommandStore(kanbanStore).setState({ tasks: [task] });
+      const pending = deferred<string | undefined>();
+      startBuildMock.mockReturnValueOnce(pending.promise);
+
+      function BoardLauncher() {
+        const [taskId, setTaskId] = useState<string | null>(task.id);
+        return (
+          <>
+            <h1>Kanban board</h1>
+            <KanbanCardBuildLauncher
+              projectId={task.projectId}
+              taskId={taskId}
+              onClose={() => setTaskId(null)}
+            />
+          </>
+        );
+      }
+
+      renderInAppCommandScope(<BoardLauncher />);
+      expect(screen.getByRole("button", { name: "Start build" })).toBeTruthy();
+      confirmLauncher("Container");
+      if (hasEnvironment) {
+        expect(screen.getByRole("alertdialog")).toBeTruthy();
+        expect(screen.getByText("Environment already exists")).toBeTruthy();
+        expect(startBuildMock).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "Start build" }));
+      }
+      expect(screen.queryByRole("dialog") === null).toBe(true);
+      expect(screen.queryByRole("alertdialog") === null).toBe(true);
+      expect(screen.getByRole("heading", { name: "Kanban board" })).toBeTruthy();
+      expect(startBuildMock).toHaveBeenCalledTimes(1);
+      expect(startBuildMock.mock.calls[0]?.[3]).toMatchObject({ openEnvironment: false });
+      expect(appCommandStore(kanbanStore).getState().buildStarts.get(task.id)?.status).toBe(
+        "starting",
+      );
+      await act(async () => pending.resolve("pipeline-1"));
+    },
+  );
 
   test("existing environment build actions require confirmation before starting", async () => {
     const task = makeTask({ environmentId: "env-1" });

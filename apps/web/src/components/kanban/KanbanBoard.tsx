@@ -40,7 +40,7 @@ import { ProjectPullRequestsView } from "@/components/pull-requests";
 import { LinearTicketsView } from "@/components/linear";
 import { GitHubIssuesView } from "@/components/github";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import type { EnvironmentStatus } from "@/types";
+import type { Environment } from "@/types";
 
 const COLUMNS: { id: KanbanStatus; label: string; color: string }[] = [
   { id: "backlog", label: "Backlog", color: "bg-zinc-500" },
@@ -82,8 +82,7 @@ function DroppableColumn({
   onClearTaskStatus,
   onRunGraph,
   buildPhaseByTaskId,
-  environmentNameByTaskId,
-  environmentStatusByTaskId,
+  environmentByTaskId,
   failedBuildStartTaskIds,
   syncedFromByControllerId,
   shareWith,
@@ -98,8 +97,7 @@ function DroppableColumn({
   onClearTaskStatus: (task: KanbanTask) => void;
   onRunGraph?: (task: KanbanTask) => void;
   buildPhaseByTaskId: Map<string, BuildPhase>;
-  environmentNameByTaskId: Map<string, string>;
-  environmentStatusByTaskId: Map<string, EnvironmentStatus>;
+  environmentByTaskId: Map<string, Environment>;
   /** Tickets whose build start from this window failed. */
   failedBuildStartTaskIds: ReadonlySet<string>;
   /** On a leaf board: each command node's name, for the cards copied from it. */
@@ -145,14 +143,17 @@ function DroppableColumn({
         <div className="space-y-2">
           {tasks.map((task) => {
             const buildPhase = buildPhaseByTaskId.get(task.id);
+            const environment = environmentByTaskId.get(task.id);
             return (
               <KanbanCard
                 key={task.id}
                 task={task}
                 onClick={() => onClickTask(task)}
                 buildPhase={buildPhase}
-                environmentName={environmentNameByTaskId.get(task.id)}
-                environmentStatus={environmentStatusByTaskId.get(task.id)}
+                environmentId={environment?.id}
+                environmentName={environment?.name}
+                environmentStatus={environment?.status}
+                setupApprovalRequired={setupIsHeld(environment)}
                 canClearStatus={canClearTaskBuildStatus(
                   task,
                   buildPhase,
@@ -187,6 +188,14 @@ function DroppableColumn({
         )}
       </div>
     </div>
+  );
+}
+
+function setupIsHeld(environment: Environment | undefined): boolean {
+  return (
+    environment?.setupPhase === "failed" &&
+    environment.setupApprovalRequired === true &&
+    !environment.setupOverride
   );
 }
 
@@ -227,24 +236,12 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     }),
   );
 
-  const environmentNameRecord = useEnvironmentStore(
+  const environmentRecord = useEnvironmentStore(
     useShallow((s) => {
-      const record: Record<string, string> = {};
+      const record: Record<string, Environment> = {};
       for (const environment of s.environments) {
         if (environment.projectId === projectId) {
-          record[environment.id] = environment.name;
-        }
-      }
-      return record;
-    }),
-  );
-
-  const environmentStatusRecord = useEnvironmentStore(
-    useShallow((s) => {
-      const record: Record<string, EnvironmentStatus> = {};
-      for (const environment of s.environments) {
-        if (environment.projectId === projectId) {
-          record[environment.id] = environment.status;
+          record[environment.id] = environment;
         }
       }
       return record;
@@ -353,30 +350,21 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     return grouped;
   }, [projectTasks]);
 
-  const environmentNameByTaskId = useMemo(() => {
-    const byTaskId = new Map<string, string>();
+  const environmentByTaskId = useMemo(() => {
+    const byTaskId = new Map<string, Environment>();
     for (const task of projectTasks) {
       const environmentId = task.environmentId ?? pipelineEnvironmentRecord[task.id];
-      const name = environmentId ? environmentNameRecord[environmentId] : undefined;
-      if (name) byTaskId.set(task.id, name);
+      const environment = environmentId ? environmentRecord[environmentId] : undefined;
+      if (environment) byTaskId.set(task.id, environment);
     }
     return byTaskId;
-  }, [projectTasks, pipelineEnvironmentRecord, environmentNameRecord]);
-
-  const environmentStatusByTaskId = useMemo(() => {
-    const byTaskId = new Map<string, EnvironmentStatus>();
-    for (const task of projectTasks) {
-      const environmentId = task.environmentId ?? pipelineEnvironmentRecord[task.id];
-      const status = environmentId ? environmentStatusRecord[environmentId] : undefined;
-      if (status) byTaskId.set(task.id, status);
-    }
-    return byTaskId;
-  }, [projectTasks, pipelineEnvironmentRecord, environmentStatusRecord]);
+  }, [projectTasks, pipelineEnvironmentRecord, environmentRecord]);
 
   const activeTask = useMemo(
     () => (activeTaskId ? (projectTasks.find((t) => t.id === activeTaskId) ?? null) : null),
     [activeTaskId, projectTasks],
   );
+  const activeEnvironment = activeTask ? environmentByTaskId.get(activeTask.id) : undefined;
 
   // Refresh selectedTask from store when dialog is open
   const currentSelectedTask = useMemo(() => {
@@ -490,8 +478,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
                     onClearTaskStatus={handleClearTaskStatus}
                     onRunGraph={graphsEnabled ? setRunGraphTask : undefined}
                     buildPhaseByTaskId={buildPhaseByTaskId}
-                    environmentNameByTaskId={environmentNameByTaskId}
-                    environmentStatusByTaskId={environmentStatusByTaskId}
+                    environmentByTaskId={environmentByTaskId}
                     failedBuildStartTaskIds={failedBuildStartTaskIds}
                     syncedFromByControllerId={syncedFromByControllerId}
                     shareWith={leafSync?.unshared ? shareWith : undefined}
@@ -509,8 +496,10 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
                     onClick={() => {}}
                     isDragOverlay
                     buildPhase={buildPhaseByTaskId.get(activeTask.id)}
-                    environmentName={environmentNameByTaskId.get(activeTask.id)}
-                    environmentStatus={environmentStatusByTaskId.get(activeTask.id)}
+                    environmentId={activeEnvironment?.id}
+                    environmentName={activeEnvironment?.name}
+                    environmentStatus={activeEnvironment?.status}
+                    setupApprovalRequired={setupIsHeld(activeEnvironment)}
                   />
                 )}
               </DragOverlay>

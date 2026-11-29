@@ -31,7 +31,7 @@ import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { ticketCardTime } from "./ticket-view/ticket-times";
 import { ticketLabelClassName } from "./ticket-label-style";
 import { TicketContextMenu } from "./TicketContextMenu";
-import { kanbanEnvironmentError } from "./kanban-build-start";
+import { kanbanEnvironmentError, pipelineSetupError } from "./kanban-build-start";
 import type { EnvironmentStatus } from "@/types";
 
 /** Labels a card names before folding the rest into "+N". */
@@ -143,8 +143,10 @@ interface KanbanCardProps {
   buildPhase?: BuildPhase;
   /** Name of the environment linked to this task, when one is known. */
   environmentName?: string;
+  environmentId?: string;
   /** Status of that environment; `error` paints its name red. */
   environmentStatus?: EnvironmentStatus;
+  setupApprovalRequired?: boolean;
   canClearStatus?: boolean;
   onClearStatus?: (task: KanbanTask) => void;
   /** "Run graph…" with this ticket as the graph's input (item 214). */
@@ -177,7 +179,9 @@ export function KanbanCard({
   isDragOverlay,
   buildPhase: fallbackBuildPhase,
   environmentName,
+  environmentId,
   environmentStatus,
+  setupApprovalRequired,
   canClearStatus,
   onClearStatus,
   onRunGraph,
@@ -232,12 +236,18 @@ export function KanbanCard({
   });
   const buildStart = useKanbanStore((s) => s.buildStarts.get(task.id));
   const buildStarting = buildStart?.status === "starting";
-  // Set when creating this ticket's environment failed: the name turns red.
-  const environmentError = kanbanEnvironmentError({
-    start: buildStart,
-    pipeline,
-    environmentStatus,
-  });
+  const setupError = buildStarting ? undefined : pipelineSetupError(pipeline);
+  const linkedEnvironmentId = environmentId ?? task.environmentId;
+  const namedSetupError =
+    environmentName && linkedEnvironmentId && pipeline?.environmentId === linkedEnvironmentId
+      ? setupError
+      : undefined;
+  const environmentError = buildStarting
+    ? undefined
+    : (namedSetupError ?? kanbanEnvironmentError({ environmentStatus, setupApprovalRequired }));
+  const launchError =
+    buildStart?.status === "failed" ? buildStart.error : namedSetupError ? undefined : setupError;
+  const showClearStatus = canClearStatus && !buildStarting;
   const buildPhase = pipeline?.phase ?? fallbackBuildPhase;
   const pushesOnly = pipeline?.delivery?.policy === "push-no-pr";
   const phaseDisplay = buildPhase
@@ -264,6 +274,7 @@ export function KanbanCard({
     commentCount > 0 ||
     !!environmentName ||
     !!environmentError ||
+    !!launchError ||
     showTally ||
     !!remoteWork ||
     !!copyFrom;
@@ -360,7 +371,7 @@ export function KanbanCard({
                       Run graph…
                     </DropdownMenuItem>
                   )}
-                  {canClearStatus && (
+                  {showClearStatus && (
                     <DropdownMenuItem onSelect={() => onClearStatus?.(task)}>
                       <RotateCcw className="h-4 w-4" />
                       Clear status
@@ -446,6 +457,20 @@ export function KanbanCard({
                 </span>
               </>
             )}
+            {launchError && (
+              <span
+                data-testid={
+                  environmentName || environmentError
+                    ? "kanban-card-build-error"
+                    : "kanban-card-environment"
+                }
+                data-environment-error="true"
+                className="shrink-0 truncate font-mono text-[11px] font-medium text-failure"
+                title={`Environment: ${launchError}`}
+              >
+                Environment failed
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -500,7 +525,7 @@ export function KanbanCard({
               Run graph…
             </ContextMenuItem>
           )}
-          {canClearStatus && (
+          {showClearStatus && (
             <ContextMenuItem onSelect={() => onClearStatus?.(task)}>
               <RotateCcw className="h-4 w-4" />
               Clear status

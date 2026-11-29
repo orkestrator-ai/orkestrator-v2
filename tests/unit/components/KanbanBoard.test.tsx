@@ -42,6 +42,7 @@ beforeEach(() => {
   });
   appCommandStore(kanbanStore).setState({
     tasks: [],
+    buildStarts: new Map(),
     loadTasks: loadTasksMock as unknown as KanbanState["loadTasks"],
     deleteTask: realDeleteTask,
   });
@@ -282,6 +283,28 @@ describe("KanbanBoard environment labels", () => {
     renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
 
     expect(screen.queryByText("attach-images-to") === null).toBe(true);
+  });
+
+  test("marks running environments while setup is held for approval and clears after setup", () => {
+    const linked = makeEnvironment({
+      status: "running",
+      setupPhase: "failed",
+      setupApprovalRequired: true,
+    });
+    appCommandStore(kanbanStore).setState({ tasks: [makeTask({ environmentId: linked.id })] });
+    const environments = appCommandStore(environmentStore);
+    environments.setState({ environments: [linked] });
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.getByTestId("kanban-card-environment").getAttribute("title")).toContain(
+      "Environment setup needs approval",
+    );
+    expect(screen.getByTestId("kanban-card-environment").className).toContain("text-failure");
+    act(() => {
+      environments.setState({
+        environments: [{ ...linked, setupPhase: "ready", setupApprovalRequired: false }],
+      });
+    });
+    expect(screen.getByTestId("kanban-card-environment").className).not.toContain("text-failure");
   });
 });
 

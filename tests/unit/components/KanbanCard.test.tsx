@@ -496,6 +496,7 @@ describe("KanbanCard environment failures", () => {
     const failed = {
       id: "p-1",
       taskId: "task-1",
+      environmentId: "env-1",
       phase: "failed",
       error: "Environment setup script failed",
       failureContext: { phase: "waiting-for-setup", kind: "stage-transition" },
@@ -550,7 +551,25 @@ describe("KanbanCard environment failures", () => {
     expect(environmentLabel().className).toContain("text-failure");
   });
 
-  test("a start in flight hides the earlier failure and turns Build… off", () => {
+  test("a replacement failure leaves the previous healthy environment name muted", () => {
+    appCommandStore(kanbanStore).setState({
+      buildStarts: new Map([
+        ["task-1", { status: "failed", error: "Remote setup failed", failedAt: "2026-11-29" }],
+      ]),
+    });
+    renderCard(makeTask({ environmentId: "env-1" }), {
+      environmentName: "previous-environment",
+      environmentStatus: "running",
+    });
+    expect(environmentLabel().textContent).toBe("previous-environment");
+    expect(environmentLabel().className).not.toContain("text-failure");
+    const error = screen.getByTestId("kanban-card-build-error");
+    expect(error.textContent).toBe("Environment failed");
+    expect(error.className).toContain("text-failure");
+    expect(error.getAttribute("title")).toBe("Environment: Remote setup failed");
+  });
+
+  test("a start in flight hides the earlier failure, disables Build… and removes Clear status from both menus", () => {
     appCommandStore(kanbanStore).setState({
       buildStarts: new Map([["task-1", { status: "starting", startedAt: "2026-11-29" }]]),
     });
@@ -558,6 +577,8 @@ describe("KanbanCard environment failures", () => {
       environmentName: "kanban-build",
       environmentStatus: "error",
       onBuild: () => {},
+      canClearStatus: true,
+      onClearStatus: () => {},
     });
     expect(environmentLabel().getAttribute("data-environment-error")).toBeNull();
     const build = within(screen.getByTestId("context-menu-content")).getByRole("menuitem", {
@@ -565,5 +586,14 @@ describe("KanbanCard environment failures", () => {
     });
     expect(build.getAttribute("aria-disabled")).toBe("true");
     expect(build.textContent).toContain("This ticket's build is starting");
+    expect(
+      within(screen.getByTestId("context-menu-content")).queryByRole("menuitem", {
+        name: "Clear status",
+      }) === null,
+    ).toBe(true);
+    fireEvent.pointerDown(screen.getByRole("button", { name: /Task actions/ }));
+    const menu = document.querySelector<HTMLElement>('[data-slot="dropdown-menu-content"]');
+    expect(menu).toBeTruthy();
+    expect(within(menu!).queryByRole("menuitem", { name: "Clear status" }) === null).toBe(true);
   });
 });

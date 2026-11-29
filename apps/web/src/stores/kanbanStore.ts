@@ -117,6 +117,7 @@ export interface KanbanState {
     content: Parameters<typeof backend.updateKanbanTaskContent>[1],
   ) => Promise<boolean>;
   clearTaskBuildStatus: (taskId: string) => Promise<void>;
+  pendingBuildStatusClear: (taskId: string) => Promise<void> | undefined;
   deleteTask: (taskId: string) => Promise<void>;
   moveTask: (taskId: string, newStatus: KanbanStatus) => Promise<void>;
   addComment: (taskId: string, text: string) => Promise<void>;
@@ -164,6 +165,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
   // Keep one candidate per visible ticket until a later status revision
   // settles it. Other viewers of the board did not attempt this move.
   const requestedStatusRevisions = new Map<string, number>();
+  const clearingBuildStatuses = new Map<string, Promise<void>>();
   return {
     tasks: [],
     buildStarts: new Map(),
@@ -271,20 +273,39 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       }
     },
 
+    pendingBuildStatusClear: (taskId) => clearingBuildStatuses.get(taskId),
     clearTaskBuildStatus: async (taskId) => {
-      try {
-        const { task: updated } = await api().clearTaskBuildStatus(taskId);
-        scope.store(buildPipelineStore).getState().removePipelinesForTask(taskId);
-        get().setBuildStart(taskId, null);
-        set((state) => ({
-          tasks: state.tasks.map((t) => (t.id === taskId ? updated : t)),
-        }));
-      } catch (error) {
-        log.error("task.build-status-clear-failed", { taskId, error: formatLogError(error) });
-        toast.error("Could not clear build status", {
-          description: "The task is still linked, so it is safe to retry.",
-        });
-      }
+      const start = get().buildStarts.get(taskId);
+      if (start?.status === "starting") return;
+      const pending = clearingBuildStatuses.get(taskId);
+      if (pending) return pending;
+
+      const clearing = async () => {
+        try {
+          const { task: updated } = await api().clearTaskBuildStatus(taskId);
+          if (scope.disposed) return;
+          // A launch reserved during this clear waits for it before calling the backend.
+          scope.store(buildPipelineStore).getState().removePipelinesForTask(taskId);
+          set((state) => {
+            const buildStarts = new Map(state.buildStarts);
+            if (buildStarts.get(taskId) === start) buildStarts.delete(taskId);
+            return {
+              buildStarts,
+              tasks: state.tasks.map((t) => (t.id === taskId ? updated : t)),
+            };
+          });
+        } catch (error) {
+          log.error("task.build-status-clear-failed", { taskId, error: formatLogError(error) });
+          toast.error("Could not clear build status", {
+            description: "The task is still linked, so it is safe to retry.",
+          });
+        } finally {
+          clearingBuildStatuses.delete(taskId);
+        }
+      };
+      const result = Promise.resolve().then(clearing);
+      clearingBuildStatuses.set(taskId, result);
+      return result;
     },
 
     deleteTask: async (taskId) => {

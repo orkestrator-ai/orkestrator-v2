@@ -57,6 +57,11 @@ import {
   startEnvironmentCleanupSelectionSync,
 } from "@/lib/environment-cleanup-selection";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import {
+  claimEnvironmentFailureToast,
+  resetEnvironmentFailureToast,
+} from "@/lib/environment-failure-toast";
+import { findTaskForEnvironment } from "@/stores/kanbanStore";
 
 const log = createLogger("web.environment");
 const setupLog = createLogger("terminal.setup");
@@ -361,6 +366,7 @@ function beginLifecycleAttempt(node: EnvironmentNode, environmentId: string): nu
   // A claim belongs to one specific attempt. In particular, an admission
   // rejection must never suppress the durable failure from a later retry.
   node.reportedLifecycleErrors.delete(environmentId);
+  resetEnvironmentFailureToast(node.scope, environmentId);
   return attempt;
 }
 
@@ -470,6 +476,7 @@ function reconcileNodeLifecycleErrors(node: EnvironmentNode): void {
   for (const environmentId of node.reportedLifecycleErrors.keys()) {
     if (!liveEnvironmentIds.has(environmentId)) {
       node.reportedLifecycleErrors.delete(environmentId);
+      resetEnvironmentFailureToast(node.scope, environmentId);
     }
   }
   for (const environmentId of node.lifecycleAttempts.keys()) {
@@ -481,7 +488,9 @@ function reconcileNodeLifecycleErrors(node: EnvironmentNode): void {
   for (const environment of store.environments) {
     const message = environment.lifecycleError?.trim();
     if (!message) {
-      node.reportedLifecycleErrors.delete(environment.id);
+      if (node.reportedLifecycleErrors.delete(environment.id)) {
+        resetEnvironmentFailureToast(node.scope, environment.id);
+      }
       continue;
     }
 
@@ -508,17 +517,24 @@ function reconcileNodeLifecycleErrors(node: EnvironmentNode): void {
       continue;
     }
     store.setError(message);
+    if (!claimEnvironmentFailureToast(node.scope, environment.id, "lifecycle")) continue;
     const context = describeEnvironment(node, environment.id);
-    toast.error("Failed to start environment", {
-      description: describeForToast(context, message),
-      action: {
-        label: "Details",
-        onClick: () =>
-          useErrorDialogStore
-            .getState()
-            .showError("Failed to start environment", message, undefined, context),
+    const ticketTitle = findTaskForEnvironment(environment.id, node.scope).task?.title;
+    toast.error(
+      ticketTitle
+        ? `The environment for "${ticketTitle}" could not be set up`
+        : "Failed to start environment",
+      {
+        description: describeForToast(context, message),
+        action: {
+          label: "Details",
+          onClick: () =>
+            useErrorDialogStore
+              .getState()
+              .showError("Failed to start environment", message, undefined, context),
+        },
       },
-    });
+    );
   }
 }
 
@@ -677,6 +693,7 @@ export function useEnvironmentLifecycleService(): void {
           containerId: environment?.containerId ?? null,
         });
         const node = environmentNode(scope);
+        resetEnvironmentFailureToast(scope, environment_id);
         if (environment) {
           node.environments
             .getState()

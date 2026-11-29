@@ -46,6 +46,20 @@ describe("pipelineErrorSummary", () => {
     // A whole word ends the cut, never part of one.
     expect(sentence.charAt(summary.length - 1)).toBe(" ");
   });
+
+  test("keeps surrogate pairs whole at the hard cut", () => {
+    const limit = PIPELINE_ERROR_SUMMARY_MAX_LENGTH;
+    const crossesLimit = "x".repeat(limit - 2);
+    const fitsAtLimit = "x".repeat(limit - 3);
+    expect(pipelineErrorSummary(`${crossesLimit}😀 tail`)).toEqual({
+      summary: `${crossesLimit}…`,
+      truncated: true,
+    });
+    expect(pipelineErrorSummary(`${fitsAtLimit}😀 tail`)).toEqual({
+      summary: `${fitsAtLimit}😀…`,
+      truncated: true,
+    });
+  });
 });
 
 describe("PipelineErrorNotice", () => {
@@ -59,7 +73,7 @@ describe("PipelineErrorNotice", () => {
     expect(screen.getByTestId("build-pipeline-error-summary").textContent).toBe(
       "Verification crashed",
     );
-    expect(screen.queryByRole("button", { name: "View full error" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "View full error" }) === null).toBe(true);
   });
 
   test("shows one sentence and opens the whole error, formatted, in a dialog", async () => {
@@ -73,7 +87,7 @@ describe("PipelineErrorNotice", () => {
     expect(screen.getByTestId("build-pipeline-error-summary").textContent).toBe(
       "Verification failed after 3 iterations: ac-4 fails.",
     );
-    expect(screen.queryByText(/ADMIN_USER_IDS/)).toBeNull();
+    expect(screen.queryByText(/ADMIN_USER_IDS/) === null).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "View full error" }));
     const dialog = await screen.findByRole("dialog");
@@ -88,7 +102,7 @@ describe("PipelineErrorNotice", () => {
     await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith(LONG_ERROR));
 
     fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
   });
 
   test("keeps the error's own line breaks and lists in the dialog", async () => {
@@ -96,6 +110,8 @@ describe("PipelineErrorNotice", () => {
       "Build failed: two checks did not pass.",
       "",
       "- web typecheck",
+      "  Exit code: 1",
+      "    Cannot find module",
       "- root tests",
       "",
       "Rerun them after fixing the imports.",
@@ -107,7 +123,7 @@ describe("PipelineErrorNotice", () => {
     fireEvent.click(screen.getByRole("button", { name: "View full error" }));
     const body = within(await screen.findByRole("dialog")).getByTestId("build-pipeline-error-full");
     expect(Array.from(body.querySelectorAll("li"), (item) => item.textContent)).toEqual([
-      "web typecheck",
+      "web typecheck\n  Exit code: 1\n    Cannot find module",
       "root tests",
     ]);
     expect(Array.from(body.querySelectorAll("p"), (p) => p.textContent)).toEqual([

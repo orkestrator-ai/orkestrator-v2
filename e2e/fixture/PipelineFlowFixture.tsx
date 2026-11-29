@@ -47,6 +47,8 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  * - `reviewer-rerun`: a two-reviewer panel that consolidated, paused in Address
  *   Findings, so one reviewer can be rerun on its own; the fake backend answers
  *   "Restart reviewer" with the rewind the real one records.
+ * - `error-notice`: a failed pipeline with multi-line diagnostics.
+ *   `&unbrokenError` starts with a single long error token instead.
  *
  * `&longTranscript` gives the current session a transcript that overflows its
  * inspector; `&longTranscript=report` also files a review report in its footer;
@@ -483,7 +485,17 @@ function rerunReviewerSlot(current: BuildPipeline, reviewerId: string): Partial<
 }
 
 function scenario(): BuildPipeline {
-  const name = new URLSearchParams(window.location.search).get("scenario");
+  const params = new URLSearchParams(window.location.search);
+  const name = params.get("scenario");
+  if (name === "error-notice") {
+    return base({
+      phase: "failed",
+      currentSessionIndex: -1,
+      error: params.has("unbrokenError")
+        ? "W".repeat(64)
+        : "Build failed.\n\n- Web typecheck failed\n  Exit code: 1\n    Cannot find module",
+    });
+  }
   if (name === "reviewer-rerun") return reviewerRerun();
   if (name === "validation-history") return validationHistory();
   if (name === "nested-rewinds") return nestedRewinds();
@@ -837,6 +849,15 @@ function installBackend(pipeline: BuildPipeline) {
                   }
                 : session,
             ),
+          });
+          appCommandStore(useBuildPipelineStore.def).getState().replacePipeline(nextPipeline);
+          return nextPipeline as T;
+        }
+        case "fixture_update_error": {
+          const nextPipeline = save({
+            ...current,
+            error: String(args?.error),
+            backendRevision: current.backendRevision + 1,
           });
           appCommandStore(useBuildPipelineStore.def).getState().replacePipeline(nextPipeline);
           return nextPipeline as T;

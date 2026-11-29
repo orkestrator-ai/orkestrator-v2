@@ -40,6 +40,92 @@ function overlapping(list: Box[]): number {
 
 const isWide = (page: Page) => page.viewportSize()!.width >= 960;
 
+test("returns keyboard focus and resets the pipeline error dialog after a live update", async ({
+  page,
+}) => {
+  await page.goto("/pipeline-flow?scenario=error-notice&view=build&restore=1");
+  const trigger = page.getByRole("button", { name: "View full error" });
+  const dialog = page.getByRole("dialog", { name: "Pipeline failed" });
+
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  const diagnostic = dialog.getByRole("listitem");
+  expect(await diagnostic.textContent()).toBe(
+    "Web typecheck failed\n  Exit code: 1\n    Cannot find module",
+  );
+  await expect(diagnostic).toHaveCSS("white-space", "pre-wrap");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Close", exact: true }).last().press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  const updateError = (error: string) =>
+    page.evaluate(
+      (value) => window.orkestrator!.invoke("fixture_update_error", { error: value }),
+      error,
+    );
+  await updateError("Build crashed");
+  await expect(page.getByTestId("build-pipeline-error-summary")).toHaveText("Build crashed");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeHidden();
+
+  await updateError("Build restarted.\nA new failure occurred.");
+  await expect(trigger).toBeVisible();
+  await expect(dialog).toBeHidden();
+  await trigger.click();
+  await expect(dialog.getByTestId("build-pipeline-error-full")).toContainText(
+    "A new failure occurred.",
+  );
+
+  await page.reload();
+  await expect(page.getByTestId("build-pipeline-error-summary")).toHaveText("Build restarted.");
+  await expect(trigger).toBeVisible();
+  await expect(dialog).toBeHidden();
+});
+
+test("keeps an unbroken pipeline error on one line and offers details when clipped", async ({
+  page,
+}) => {
+  const error = "W".repeat(64);
+  await page.goto("/pipeline-flow?scenario=error-notice&unbrokenError");
+  const trigger = page.getByRole("button", { name: "View full error" });
+  const summary = page.getByTestId("build-pipeline-error-summary");
+  await expect(summary).toHaveText(error);
+
+  const readLayout = () =>
+    summary.evaluate((element) => {
+      const { lineHeight } = getComputedStyle(element);
+      return {
+        lines: Math.round(element.clientHeight / parseFloat(lineHeight)),
+        clipped: element.scrollWidth > element.clientWidth,
+      };
+    });
+  if (isWide(page)) {
+    await expect(trigger).toBeHidden();
+    expect(await readLayout()).toEqual({ lines: 1, clipped: false });
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
+  await expect(trigger).toBeVisible();
+  expect(await readLayout()).toEqual({ lines: 1, clipped: true });
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Pipeline failed" });
+  await expect(dialog.getByTestId("build-pipeline-error-full")).toHaveText(error);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expect(trigger).toBeHidden();
+  expect(await readLayout()).toEqual({ lines: 1, clipped: false });
+});
+
 /** Each face row's name, text and box, top to bottom, plus whether the title is cut short. */
 async function face(page: Page, title: string) {
   return node(page, title).evaluate((element) => {

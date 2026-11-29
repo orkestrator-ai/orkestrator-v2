@@ -12,15 +12,17 @@ export function KeyInformationProse({
   text,
   className,
   renderText = (value) => value,
+  preserveListContinuations = false,
 }: {
   text: string;
   /** Classes for the wrapper: text size, colour, width. */
   className?: string;
   renderText?: (value: string) => ReactNode;
+  preserveListContinuations?: boolean;
 }) {
   return (
     <div className={cn("flex flex-col gap-2.5", className)}>
-      {keyInformationBlocks(text).map((block, index) => {
+      {keyInformationBlocks(text, { preserveListContinuations }).map((block, index) => {
         if (block.kind === "paragraph") {
           return (
             <p key={index} className="break-words whitespace-pre-wrap">
@@ -38,7 +40,10 @@ export function KeyInformationProse({
               <li
                 key={itemIndex}
                 value={block.ordered ? block.values[itemIndex] : undefined}
-                className="break-words pl-0.5"
+                className={cn(
+                  "break-words pl-0.5",
+                  preserveListContinuations && "whitespace-pre-wrap",
+                )}
               >
                 {renderText(item)}
               </li>

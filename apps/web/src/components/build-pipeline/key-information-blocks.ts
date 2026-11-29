@@ -30,7 +30,10 @@ const PARAGRAPH_MIN_LENGTH = 120;
  */
 const ABBREVIATIONS = new Set(["e.g", "i.e", "etc", "vs", "cf", "approx", "incl"]);
 
-export function keyInformationBlocks(text: string): KeyInformationBlock[] {
+export function keyInformationBlocks(
+  text: string,
+  { preserveListContinuations = false }: { preserveListContinuations?: boolean } = {},
+): KeyInformationBlock[] {
   const normalized = text.replace(/\r\n?/g, "\n").trim();
   if (!normalized) return [];
   if (!normalized.includes("\n") && !LIST_ITEM.test(normalized)) {
@@ -73,7 +76,9 @@ export function keyInformationBlocks(text: string): KeyInformationBlock[] {
     }
     // An indented line under a list item continues that item.
     if (list && /^\s/.test(line)) {
-      list.items[list.items.length - 1] += ` ${line.trim()}`;
+      list.items[list.items.length - 1] += preserveListContinuations
+        ? `\n${line}`
+        : ` ${line.trim()}`;
       continue;
     }
     closeList();

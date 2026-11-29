@@ -50,6 +50,12 @@ export type GitHubRequestOptions = {
   subject?: GitHubRequestSubject;
   /** Return `{ data: null }` for a 304 instead of failing (conditional GETs). */
   allowNotModified?: boolean;
+  /**
+   * Return `{ data: null }` for a successful response with an empty body
+   * instead of failing; GitHub answers some actions (a workflow re-run) with
+   * an empty 201.
+   */
+  allowEmptyBody?: boolean;
 };
 
 type GitHubRepositoryIdentity = {
@@ -305,7 +311,18 @@ export async function githubRequest<T>(
     return { data: null as T, response };
   }
   let payload: unknown = null;
-  if (response.status !== 204) {
+  if (response.ok && options.allowEmptyBody) {
+    const text = await response.text().catch(() => "");
+    if (!text.trim()) return { data: null as T, response };
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new GitHubApiError(
+        `GitHub returned an invalid response while trying to ${operation}. Try again.`,
+        { status: response.status, code: "github" },
+      );
+    }
+  } else if (response.status !== 204) {
     try {
       payload = await response.json();
     } catch {

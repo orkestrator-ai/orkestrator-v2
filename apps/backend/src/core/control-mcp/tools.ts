@@ -54,6 +54,7 @@ import {
   registerPromptTool,
 } from "./environment-tools.js";
 import { registerTicketTools } from "./ticket-tools.js";
+import { registerGitHubTools } from "./github-tools.js";
 import { registerLinearTools } from "./linear-tools.js";
 import { registerMailTools } from "./mail-tools.js";
 import { coordinatorNodeRefused, type ControlMcpToolContext } from "./tools-shared.js";
@@ -91,6 +92,10 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ["update_linear_issue", "tickets"],
   ["add_linear_comment", "tickets"],
   ["list_linear_board_options", "tickets"],
+  // GitHub: read any repository, change the project's own
+  // (docs/architecture/coordinator.md, "GitHub").
+  ["github_read", "github"],
+  ["github_write", "github"],
   ["launch_job", "jobs"],
   ["send_prompt_to_tab", "jobs"],
   ["start_build_pipeline", "build-pipelines"],
@@ -172,6 +177,7 @@ export function coordinatorRoleCapabilities(role: "main" | "side"): string[] {
         "mail",
         "schedules",
         "accounts",
+        "github",
       ];
 }
 
@@ -465,6 +471,8 @@ export async function createControlMcp(
   registerTicketTools(server, tools);
   // Coordinators only: an operator credential has no Linear surface.
   if (!operator) registerLinearTools(server, tools);
+  // Coordinators only (it needs the coordinator's project).
+  registerGitHubTools(server, tools);
   registerLaunchTools(server, tools);
   registerPromptTool(server, tools);
 

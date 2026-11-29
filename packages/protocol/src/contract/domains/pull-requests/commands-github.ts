@@ -457,3 +457,11 @@ export const GITHUB_PULL_REQUEST_COMMANDS = [
   listGitHubRepositoryAssignableUsersCommand,
   listGitHubRepositoryLabelsCommand,
 ] as const;
+
+/**
+ * The viewer's changes. Each names its repository by `owner`/`repo`, not by
+ * project, so the coordinator's command boundary refuses them: its GitHub
+ * writes go through the project-bound commands instead.
+ */
+export const GITHUB_ANY_REPOSITORY_WRITE_COMMANDS: readonly string[] =
+  GITHUB_PULL_REQUEST_COMMANDS.filter((command) => !command.read).map((command) => command.name);

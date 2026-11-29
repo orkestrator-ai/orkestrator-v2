@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1088,
-    "defined": 1088,
+    "commands": 1099,
+    "defined": 1099,
     "untyped": 0,
     "events": 48
   },
@@ -197,6 +197,15 @@
       "critical": [],
       "argsDigest": "sha256:258bacacfa530b54fc04941025670236c8bc036f62392017d2096e2aa83f58fc",
       "resultDigest": "sha256:b725a8af09153e31635a94d7d27a443e73c5ea1c12a4af2cfebfc0e3126e8eff"
+    },
+    "add_github_project_comment": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:e4554ad14c913f7ba73758b1a7c7a206d74bc6cd4527ec0f547b30cd5cea98b2",
+      "resultDigest": "sha256:8a396599fc610e62b783e92b4a921aa747de717bbecca91d7f2c19c1e8aeeb59"
     },
     "add_github_pull_request_comment": {
       "domain": "pull-requests",
@@ -3779,6 +3788,33 @@
       "argsDigest": "sha256:9fc2a21bbb4038b3d76a1027356507ea2340d65085e90dff42dd67104bff8a0d",
       "resultDigest": "sha256:65756669fc097a5a3f6b91128a60634e45d503a51a72b0ff0dfd4284427dcac8"
     },
+    "get_github_repository_issue": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:9249e7c9e1a127594fc75026eb371ff06bfec42625d2ba772277fe4cfd0100ec",
+      "resultDigest": "sha256:be6926a7a7efaa0fe27f528aa019ca6b0f4b1771d4b7bbf9b7831be68ffadd7e"
+    },
+    "get_github_repository_pull_request": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:9249e7c9e1a127594fc75026eb371ff06bfec42625d2ba772277fe4cfd0100ec",
+      "resultDigest": "sha256:25c8d16944d09ea65e17853d1e5af4f0e35815cb712614c79cdfcb0655348753"
+    },
+    "get_github_workflow_run": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:9dd27d50ad1e0030f2827d1cf18cf4bb693fd88fd86da3491a1a13ebe14cfd89",
+      "resultDigest": "sha256:92745145fe7d8740ec31b9f4b2c651a615c4c1dbd48bfd2ddad323dc18cda15c"
+    },
     "get_global_setting_sources": {
       "domain": "config",
       "since": 2,
@@ -5659,6 +5695,15 @@
       "argsDigest": "sha256:16acd5e6bb91732aaf9584745ca2f396298767a21a41fd5f0c5a65a2e93eb654",
       "resultDigest": "sha256:e227fc8d4a849c30d0e82eae18fb64a0cd430d4d1313cc6528664ee5e94336c5"
     },
+    "list_github_repository_issues": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:dc75eb67dd2cb49dcba485e296ee5543f71b51d06a7dd4653aa616ddf8a3b9b9",
+      "resultDigest": "sha256:8060744eba4064eb01df0639b8696dfa3609343f48e07ccbd89912891b73081b"
+    },
     "list_github_repository_labels": {
       "domain": "pull-requests",
       "since": 1,
@@ -5667,6 +5712,24 @@
       "critical": [],
       "argsDigest": "sha256:16acd5e6bb91732aaf9584745ca2f396298767a21a41fd5f0c5a65a2e93eb654",
       "resultDigest": "sha256:7fbf3ca22f139dbeaf4efb0811c38a6df708e3ae79887494ad5871791afa511e"
+    },
+    "list_github_repository_pull_requests": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:61464eb27bc50891550e636c910fca7a95f057e9155f5366af634462befa9ea5",
+      "resultDigest": "sha256:8060744eba4064eb01df0639b8696dfa3609343f48e07ccbd89912891b73081b"
+    },
+    "list_github_workflow_runs": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:a1dcff9b6812a5889ce3dd314c55ed8c296a7422b4ad3cfc2231f7ca73381938",
+      "resultDigest": "sha256:f1a1896f8ad27fbff07ebdb955746f1f688addb34fd24b83680c2d9450239ab3"
     },
     "list_host_directory": {
       "domain": "projects",
@@ -6657,6 +6720,15 @@
       "argsDigest": "sha256:9a2dc87c50b80260e3ee12f536791a512b68a50e231d8a8c4213a34ee7204de7",
       "resultDigest": "sha256:dd2532aa083889f46af56d8f31c3d4cb39a0e37a5b60c02a4a4c19ecb256a426"
     },
+    "read_github_api": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:95a70a0eb14a9983f30407fe2e71fd53371eb8f28c581075a6723be9eb02ec87",
+      "resultDigest": "sha256:a93d033ed0167f0f1d27e2f97d00d6d3c036076fccf7adb657cb6a22b06a6531"
+    },
     "read_host_agent_sign_ins": {
       "domain": "accounts",
       "since": 1,
@@ -7152,6 +7224,15 @@
       "argsDigest": "sha256:9397dd4c7560923d7b2d93de605926c568dc9df2d047ac07f52acc9ee97e72f5",
       "resultDigest": "sha256:cb675a5b19fd0e48aac7d9a36147d31bbf4c20484b2e66afd37baf9ffc2f6149"
     },
+    "request_github_project_reviewers": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:7498dc6c5c15ffb636835ac013ad9735efdfbb1febe4f3972932fb659d0a80ac",
+      "resultDigest": "sha256:8a396599fc610e62b783e92b4a921aa747de717bbecca91d7f2c19c1e8aeeb59"
+    },
     "request_host_update": {
       "domain": "system",
       "since": 1,
@@ -7169,6 +7250,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:df66df8bec205ae124c7659988d3fe246d103aa8e7bb4dc0a7be38270d82d248"
+    },
+    "rerun_github_project_workflow_run": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:38ec56a5dc83c379977eebf62d958ff72082ab31cc8ed0415989859c257a48b9",
+      "resultDigest": "sha256:9ded879e34bcbb72386c6781a2655f0f75e17d0883146e0d2e932eb5a5faaf60"
     },
     "reset_global_settings": {
       "domain": "config",
@@ -9329,6 +9419,15 @@
       "critical": [],
       "argsDigest": "sha256:454a07868c4d5982bd7e8ddda36d6e59abfb295d84201b5b9adc7d60ed9e6345",
       "resultDigest": "sha256:2a295292405ba04aecb529a92fd9c7f30bd0f7183338c6d8f009103328ab9259"
+    },
+    "update_github_project_issue": {
+      "domain": "pull-requests",
+      "since": 4,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:51c1f46960e134bb5cf1684e0eb7872e931343434495a32f55834629fa31ea57",
+      "resultDigest": "sha256:8a396599fc610e62b783e92b4a921aa747de717bbecca91d7f2c19c1e8aeeb59"
     },
     "update_github_pull_request_comment": {
       "domain": "pull-requests",

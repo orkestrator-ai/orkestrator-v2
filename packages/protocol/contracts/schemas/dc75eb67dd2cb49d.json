@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:dc75eb67dd2cb49dcba485e296ee5543f71b51d06a7dd4653aa616ddf8a3b9b9",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "state": {
+          "enum": ["open", "closed", "all"],
+          "type": "string"
+        }
+      },
+      "required": ["projectId"],
+      "type": "object"
+    }
+  }
+}

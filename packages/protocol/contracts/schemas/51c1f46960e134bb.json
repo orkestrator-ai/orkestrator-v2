@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:51c1f46960e134bb5cf1684e0eb7872e931343434495a32f55834629fa31ea57",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "addAssignees": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "addLabels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "body": {
+          "type": "string"
+        },
+        "number": {
+          "type": "number"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "removeAssignees": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "removeLabels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "state": {
+          "enum": ["open", "closed"],
+          "type": "string"
+        },
+        "stateReason": {
+          "enum": ["completed", "not_planned", "reopened"],
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": ["number", "projectId"],
+      "type": "object"
+    }
+  }
+}

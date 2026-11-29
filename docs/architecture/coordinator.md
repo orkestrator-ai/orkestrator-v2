@@ -2243,6 +2243,64 @@ GitHub does not answer, or an older node does not relay the count, it is
 null and every failing check counts; that notice says the check may not be
 required.
 
+### GitHub
+
+A main coordinator answers questions about GitHub and makes small changes
+there without a worker, through two Control MCP tools
+(`control-mcp/github-tools.ts`, capability `github`, main role only). They run
+in the backend with the GitHub credential from Settings (the host `gh` login,
+or the stored token), on every coordinator platform alike; the coordinator's
+own shell stays off the network.
+
+- **`github_read`** reads any repository that credential can see. `repository`
+  is `owner/name`, the project's own when absent. `kind` picks the read:
+  `issues` and `pulls` (lists, by `state`, `labels` and a `query` in GitHub
+  search syntax), `issue` and `pull` (one by `number`; `pull` adds checks and
+  commit statuses, each reviewer's latest review, requested reviewers and
+  changed files), `runs` (Actions runs, by `branch` and `status`), `run` (one
+  by `actionsRun`, with its jobs and failed steps; `failedLogs` adds the end
+  of each failed job's log), and `api`: a REST `GET` of any `path`, or a
+  GraphQL `graphql` query. A GraphQL document naming a mutation or
+  subscription anywhere outside a string or comment is refused before it is
+  sent (`graphQlChangesState`).
+- **`github_write`** changes the project's own repository only, as the
+  Settings GitHub user: `comment` on an issue or pull request, `update` its
+  title, body, state (with `stateReason`), labels and assignees, `reviewers`
+  to request or withdraw reviews (a login, or `org/team`), and `rerun` an
+  Actions run (failed jobs only unless `failedJobsOnly` is false). It asks no
+  approval, as the Linear tools do not. A retry repeats the change.
+
+**Writes cannot reach another repository.** `github_write` has no repository
+argument. Its commands (`add_github_project_comment`,
+`update_github_project_issue`, `request_github_project_reviewers`,
+`rerun_github_project_workflow_run`, in
+`contract/domains/pull-requests/commands-github-repository.ts`) take only a
+`projectId`, which the command boundary holds to the coordinator's project,
+and resolve the repository from the project's stored URL. The pull request
+viewer's writes name any `owner`/`repo`, so the coordinator boundary refuses
+every one of them (`GITHUB_ANY_REPOSITORY_WRITE_COMMANDS`). Reads of other
+repositories are allowed on purpose, so what a coordinator reads in another
+repository can still reach the project's own through a comment.
+
+**Not offered:** merging (the user merges), repository settings, branch
+protection and rulesets, deleting anything, releases, and dispatching
+workflows. Those stay with the user or a worker.
+
+**Bounds.** Lists return at most 100 items and say `truncated`. Bodies and
+comments are cut at 20,000 characters, an issue keeps its newest 50 comments
+(`olderComments` counts the rest), a pull request lists at most 300 files,
+and a run reads up to five failed jobs' logs, keeping the last 16,000
+characters of each and reading at most 20 MiB. The log download is the
+short-lived URL GitHub redirects to, fetched without the credential. An
+`api` answer over 200,000 characters comes back as the start of its text
+with `truncated: true`. Errors keep GitHub's short reason (which label or
+user it refused) with the token stripped; nothing here is logged.
+
+The two tools replace eleven, one per read and write, because every tool's
+schema is sent on every turn: together they cost about 3.6 KB
+(`coordinator-schema-size.test.ts`). They run on this machine, with this
+machine's credential, and take no `nodeId`.
+
 ## Worker delegation
 
 ### Routing

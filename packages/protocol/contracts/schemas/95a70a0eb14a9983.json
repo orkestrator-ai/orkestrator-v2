@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:95a70a0eb14a9983f30407fe2e71fd53371eb8f28c581075a6723be9eb02ec87",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "graphql": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "variables": {
+          "type": "object"
+        }
+      },
+      "required": ["projectId"],
+      "type": "object"
+    }
+  }
+}

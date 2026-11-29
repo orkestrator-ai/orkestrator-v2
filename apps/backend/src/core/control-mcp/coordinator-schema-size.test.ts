@@ -26,8 +26,11 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-11-17: 94 tools and 125,615 bytes with delete_ticket, so a coordinator
 // can remove a duplicate or mistaken ticket (docs/architecture/tickets.md,
 // "Deleting a ticket").
-const MAX_TOOLS = 94;
-const MAX_SCHEMA_BYTES = 125_700;
+// 2026-11-29: 96 tools and 129,241 bytes with github_read and github_write
+// (docs/architecture/coordinator.md, "GitHub"): two tools with a `kind`
+// rather than eleven, to keep the per-turn cost to about 3.6 KB.
+const MAX_TOOLS = 96;
+const MAX_SCHEMA_BYTES = 129_300;
 
 const harness = useControlMcpServerHarness();
 

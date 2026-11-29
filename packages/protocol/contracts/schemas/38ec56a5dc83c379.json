@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:38ec56a5dc83c379977eebf62d958ff72082ab31cc8ed0415989859c257a48b9",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "failedJobsOnly": {
+          "type": "boolean"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "number"
+        }
+      },
+      "required": ["projectId", "runId"],
+      "type": "object"
+    }
+  }
+}

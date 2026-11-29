@@ -1150,7 +1150,7 @@ None open (both answered on 2026-11-14).
 
 #### Service previews and web annotations
 
-- [ ] **0047 (retired) task 7: choose any wanted annotation product extensions.** The candidates: shared-component grouping of notes; issue-tracker export; multi-user discussion (needs identity and permissions first); generated, attributed thread summaries (never replacing the latest human instruction). On 2026-11-14 you chose none for now, so this stays open for a later choice. Say which, if any, you want. Record: the chosen items to the coordinator; an agent then opens one new to-do per chosen item with its own design and rating.
+- [ ] **0047 (retired) task 7: choose any wanted annotation product extensions.** Answered 2026-11-28: you chose shared-component grouping of notes, and do not want issue-tracker export, multi-user discussion or generated thread summaries (on 2026-11-14 you had chosen none for now). The grouping design is [8339](../previews-and-annotations/8339-annotation-component-grouping.md), and its main decisions are being put to you one at a time. Nothing to do here now: as you asked, this item stays open, waiting on 8339, and closes once the grouping feature is built (8339 task 6).
 
 #### Transcripts, observation and bandwidth
 

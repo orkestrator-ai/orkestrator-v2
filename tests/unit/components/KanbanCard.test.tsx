@@ -4,7 +4,7 @@ import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import * as realDndCore from "@dnd-kit/core";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import type { KanbanTask } from "@/stores/kanbanStore";
+import { kanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import type { ComponentProps } from "react";
 import { ticketContentFromSections } from "@orkestrator/protocol/ticket-sections";
 
@@ -459,5 +459,111 @@ describe("KanbanCard labels", () => {
   test("shows no label row for a ticket without labels", () => {
     renderCard(makeTask());
     expect(screen.queryByTestId("kanban-card-labels") === null).toBe(true);
+  });
+});
+
+describe("KanbanCard environment failures", () => {
+  afterEach(() => {
+    cleanup();
+    appCommandStore(kanbanStore).setState({ buildStarts: new Map() });
+    appCommandStore(buildPipelineStore).setState({ pipelines: new Map() });
+  });
+
+  const environmentLabel = () => screen.getByTestId("kanban-card-environment");
+
+  test("a healthy environment name stays muted", () => {
+    renderCard(makeTask({ environmentId: "env-1" }), {
+      environmentName: "fix-provider-icons",
+      environmentStatus: "running",
+    });
+    expect(environmentLabel().getAttribute("data-environment-error")).toBeNull();
+    expect(environmentLabel().className).not.toContain("text-failure");
+  });
+
+  test("a failed build start before any environment exists shows a red placeholder", () => {
+    appCommandStore(kanbanStore).setState({
+      buildStarts: new Map([
+        ["task-1", { status: "failed", error: "Docker is not running", failedAt: "2026-11-29" }],
+      ]),
+    });
+    renderCard(makeTask());
+    expect(environmentLabel().textContent).toBe("Environment failed");
+    expect(environmentLabel().className).toContain("text-failure");
+    expect(environmentLabel().getAttribute("title")).toBe("Environment: Docker is not running");
+  });
+
+  test("a pipeline that failed setting up its environment paints the name red", () => {
+    const failed = {
+      id: "p-1",
+      taskId: "task-1",
+      phase: "failed",
+      error: "Environment setup script failed",
+      failureContext: { phase: "waiting-for-setup", kind: "stage-transition" },
+      createdAt: "2026-11-29",
+    } as BuildPipeline;
+    appCommandStore(buildPipelineStore).setState({ pipelines: new Map([[failed.id, failed]]) });
+    renderCard(makeTask({ environmentId: "env-1", buildPipelineId: "p-1" }), {
+      environmentName: "kanban-build",
+    });
+    expect(environmentLabel().textContent).toBe("kanban-build");
+    expect(environmentLabel().getAttribute("data-environment-error")).toBe("true");
+    expect(environmentLabel().className).toContain("text-failure");
+  });
+
+  test("a build that failed after setup, or was cancelled during it, does not", () => {
+    const pipelines = [
+      {
+        id: "p-1",
+        taskId: "task-1",
+        phase: "failed",
+        error: "Review failed",
+        failureContext: { phase: "reviewing", kind: "stage-transition" },
+        createdAt: "2026-11-29",
+      },
+      {
+        id: "p-2",
+        taskId: "task-2",
+        phase: "failed",
+        error: "Build cancelled",
+        cancelledAt: "2026-11-29",
+        failureContext: { phase: "creating-environment", kind: "stage-transition" },
+        createdAt: "2026-11-29",
+      },
+    ] as BuildPipeline[];
+    appCommandStore(buildPipelineStore).setState({
+      pipelines: new Map(pipelines.map((pipeline) => [pipeline.id, pipeline])),
+    });
+    for (const pipeline of pipelines) {
+      renderCard(makeTask({ id: pipeline.taskId, buildPipelineId: pipeline.id }), {
+        environmentName: "kanban-build",
+      });
+      expect(environmentLabel().getAttribute("data-environment-error")).toBeNull();
+      cleanup();
+    }
+  });
+
+  test("an environment that reports an error paints the name red", () => {
+    renderCard(makeTask({ environmentId: "env-1" }), {
+      environmentName: "kanban-build",
+      environmentStatus: "error",
+    });
+    expect(environmentLabel().className).toContain("text-failure");
+  });
+
+  test("a start in flight hides the earlier failure and turns Build… off", () => {
+    appCommandStore(kanbanStore).setState({
+      buildStarts: new Map([["task-1", { status: "starting", startedAt: "2026-11-29" }]]),
+    });
+    renderCard(makeTask({ environmentId: "env-1" }), {
+      environmentName: "kanban-build",
+      environmentStatus: "error",
+      onBuild: () => {},
+    });
+    expect(environmentLabel().getAttribute("data-environment-error")).toBeNull();
+    const build = within(screen.getByTestId("context-menu-content")).getByRole("menuitem", {
+      name: /Build…/,
+    });
+    expect(build.getAttribute("aria-disabled")).toBe("true");
+    expect(build.textContent).toContain("This ticket's build is starting");
   });
 });

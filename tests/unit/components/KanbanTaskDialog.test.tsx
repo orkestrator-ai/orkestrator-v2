@@ -107,6 +107,8 @@ import * as realBackend from "@/lib/backend";
 import * as realClipboard from "@/lib/native/clipboard";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
 import { kanbanTask } from "../../../apps/web/src/test/kanban-task";
+import { appCommandScope } from "@/lib/node-scope-slots";
+import { stopWatchingSetups } from "@/components/kanban/kanban-build-start";
 const realUseBuildPipelineSnapshot = { ...realUseBuildPipeline };
 const realBackendSnapshot = { ...realBackend };
 const realClipboardSnapshot = { ...realClipboard };
@@ -408,6 +410,7 @@ describe("KanbanTaskDialog", () => {
 
   afterEach(() => {
     cleanup();
+    stopWatchingSetups(appCommandScope());
     resetStores();
     HTMLCanvasElement.prototype.getContext = originalGetContext;
     HTMLCanvasElement.prototype.toDataURL = originalToDataURL;
@@ -1805,14 +1808,15 @@ describe("KanbanTaskDialog", () => {
     });
   });
 
-  test("keeps create-and-build retryable when startBuild resolves undefined", async () => {
+  test("create-and-build returns to the board before the build start settles", async () => {
     const onOpenChange = mock(() => {});
-    const createdTask = makeTask({ id: "task-created", title: "Retry build" });
+    const createdTask = makeTask({ id: "task-created", title: "Background build" });
     addTaskMock.mockImplementationOnce(async () => {
       appCommandStore(kanbanStore).setState({ tasks: [createdTask] });
       return createdTask.id;
     });
-    startBuildMock.mockResolvedValueOnce(undefined).mockResolvedValueOnce("pipeline-retry");
+    const pending = deferred<string | undefined>();
+    startBuildMock.mockImplementationOnce(() => pending.promise);
     renderInAppCommandScope(
       <KanbanTaskDialog
         task={null}
@@ -1827,13 +1831,23 @@ describe("KanbanTaskDialog", () => {
 
     launchBuild("Container");
     await waitFor(() => expect(startBuildMock).toHaveBeenCalledTimes(1));
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    await waitFor(() => expect(buildButton().disabled).toBe(false));
-
-    launchBuild("Container");
-    await waitFor(() => expect(startBuildMock).toHaveBeenCalledTimes(2));
-    expect(addTaskMock).toHaveBeenCalledTimes(1);
+    // Closed while the environment is still being created.
     expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(startBuildMock.mock.calls[0]![3]).toEqual(
+      expect.objectContaining({ openEnvironment: false }),
+    );
+    expect(appCommandStore(kanbanStore).getState().buildStarts.get(createdTask.id)?.status).toBe(
+      "starting",
+    );
+
+    await act(async () => {
+      pending.resolve(undefined);
+      await pending.promise;
+    });
+    expect(appCommandStore(kanbanStore).getState().buildStarts.get(createdTask.id)).toEqual(
+      expect.objectContaining({ status: "failed" }),
+    );
+    expect(addTaskMock).toHaveBeenCalledTimes(1);
   });
 
   test("creates a task with a per-step harness chosen in the launcher", async () => {
@@ -2073,20 +2087,35 @@ describe("KanbanTaskDialog", () => {
     });
   });
 
-  test("keeps an existing-task build retryable when startBuild resolves undefined", async () => {
+  test("an existing-task build returns to the board at once and records a failed start", async () => {
     const onOpenChange = mock(() => {});
     const task = makeTask();
-    startBuildMock.mockResolvedValueOnce(undefined).mockResolvedValueOnce("pipeline-retry");
+    const pending = deferred<string | undefined>();
+    startBuildMock.mockImplementationOnce(async (...args) => {
+      // The hook reports the reason before resolving `undefined`.
+      args[3]?.onFailure?.("Docker is not running");
+      return pending.promise;
+    });
     renderInAppCommandScope(<KanbanTaskDialog task={task} open onOpenChange={onOpenChange} />);
 
     launchBuild("Local");
     await waitFor(() => expect(startBuildMock).toHaveBeenCalledTimes(1));
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    await waitFor(() => expect(buildButton().disabled).toBe(false));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(startBuildMock.mock.calls[0]![3]).toEqual(
+      expect.objectContaining({ openEnvironment: false }),
+    );
 
+    await act(async () => {
+      pending.resolve(undefined);
+      await pending.promise;
+    });
+    expect(appCommandStore(kanbanStore).getState().buildStarts.get(task.id)).toEqual(
+      expect.objectContaining({ status: "failed", error: "Docker is not running" }),
+    );
+    // A failed start can be tried again.
+    await waitFor(() => expect(buildButton().disabled).toBe(false));
     launchBuild("Local");
     await waitFor(() => expect(startBuildMock).toHaveBeenCalledTimes(2));
-    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   test("existing environment build actions require confirmation before starting", async () => {
@@ -2187,7 +2216,11 @@ describe("KanbanTaskDialog", () => {
 
     launchBuild("Container");
 
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("Failed to start build"));
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Failed to start the build of "Existing task"', {
+        description: "bridge exploded",
+      }),
+    );
     await waitFor(() => expect(buildButton().disabled).toBe(false));
     expect(logs.records()).toContainEqual(
       expect.objectContaining({

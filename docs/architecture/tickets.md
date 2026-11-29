@@ -507,6 +507,22 @@ environment, branch and pull request are kept, and a running build carries
 on, which the question says. Right-clicking does not pick a card up: only the
 primary button starts a drag.
 
+**Starting a build from the board** (`startKanbanBuildInBackground` in
+`components/kanban/kanban-build-start.ts`) leaves the user on the board,
+whether the build runs on this machine or another: the ticket view closes as
+soon as the launcher confirms, and the environment is never selected
+(`openEnvironment: false` on `useBuildPipeline`). The backend's start call
+creates and starts the environment before it answers, so it settles in the
+background. Meanwhile the ticket's start is `starting` in the board's store
+(`buildStarts`, this window only), which turns Build… off. A start that fails
+shows a toast naming the ticket and leaves the start `failed`. A pipeline that
+then fails its setup also shows a toast (`watchEnvironmentSetup`, which stops
+once the pipeline leaves setup). The card paints its environment name solid
+red (`text-failure`; "Environment failed" when no environment exists yet) for
+a failed start, a pipeline that failed while creating, starting or setting up
+its environment (which survives a reload), or an environment in `error`
+(`kanbanEnvironmentError`). A new start or Clear status clears a failed start.
+
 **Created and updated times.** Every ticket records `createdAt` and
 `updatedAt`. `updatedAt` equals `createdAt` on a new ticket and is refreshed
 by every change to the ticket's content or state: title, sections, criteria

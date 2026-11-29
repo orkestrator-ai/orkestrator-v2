@@ -53,8 +53,22 @@ export function findTaskForEnvironment(
   return { task: undefined, taskId: pipeline?.taskId };
 }
 
+/**
+ * A build this window started from a ticket and has not yet heard back about.
+ * The launch runs in the background so the board stays usable while the
+ * environment is created; `failed` keeps the reason until the next start, a
+ * Clear status or the ticket's deletion.
+ */
+export type KanbanBuildStart =
+  { status: "starting"; startedAt: string } | { status: "failed"; error: string; failedAt: string };
+
+/** Bound on remembered build starts; the oldest is dropped first. */
+export const MAX_KANBAN_BUILD_STARTS = 256;
+
 export interface KanbanState {
   tasks: KanbanTask[];
+  /** Background build starts by ticket id, for this window only (never persisted). */
+  buildStarts: Map<string, KanbanBuildStart>;
   isLoading: boolean;
   currentProjectId: string | null;
   notes: string;
@@ -73,6 +87,9 @@ export interface KanbanState {
 
   requestOpenTicket: (projectId: string, ticketId: string) => void;
   clearOpenTicketRequest: () => void;
+
+  /** Records the ticket's build start as in flight or failed, or forgets it (`null`). */
+  setBuildStart: (taskId: string, start: KanbanBuildStart | null) => void;
 
   // Task actions
   loadTasks: (projectId: string) => Promise<void>;
@@ -149,6 +166,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
   const requestedStatusRevisions = new Map<string, number>();
   return {
     tasks: [],
+    buildStarts: new Map(),
     isLoading: false,
     currentProjectId: null,
     notes: "",
@@ -160,6 +178,20 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
 
     requestOpenTicket: (projectId, ticketId) => set({ openTicketRequest: { projectId, ticketId } }),
     clearOpenTicketRequest: () => set({ openTicketRequest: null }),
+
+    setBuildStart: (taskId, start) =>
+      set((state) => {
+        if (!start && !state.buildStarts.has(taskId)) return state;
+        const buildStarts = new Map(state.buildStarts);
+        buildStarts.delete(taskId);
+        if (start) buildStarts.set(taskId, start);
+        while (buildStarts.size > MAX_KANBAN_BUILD_STARTS) {
+          const oldest = buildStarts.keys().next().value;
+          if (oldest === undefined) break;
+          buildStarts.delete(oldest);
+        }
+        return { buildStarts };
+      }),
 
     loadTasks: async (projectId) => {
       if (get().currentProjectId !== projectId) requestedStatusRevisions.clear();
@@ -243,6 +275,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       try {
         const { task: updated } = await api().clearTaskBuildStatus(taskId);
         scope.store(buildPipelineStore).getState().removePipelinesForTask(taskId);
+        get().setBuildStart(taskId, null);
         set((state) => ({
           tasks: state.tasks.map((t) => (t.id === taskId ? updated : t)),
         }));
@@ -257,6 +290,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     deleteTask: async (taskId) => {
       try {
         await api().deleteKanbanTask(taskId);
+        get().setBuildStart(taskId, null);
         set((state) => ({ tasks: state.tasks.filter((t) => t.id !== taskId) }));
       } catch (error) {
         log.error("task.delete-failed", { taskId, error: formatLogError(error) });

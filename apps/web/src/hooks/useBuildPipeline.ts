@@ -54,6 +54,18 @@ type StartBuildOptions = {
    * instead of this tab's own. The pipeline then lives on that machine.
    */
   machine?: BuildLaunchMachineChoice;
+  /**
+   * Select the pipeline's environment once it exists (the default). The
+   * Kanban board passes `false`: a build started from a ticket leaves the
+   * user on the board wherever it runs.
+   */
+  openEnvironment?: boolean;
+  /**
+   * Called with the reason when the start fails, after the failure toast. The
+   * start still resolves `undefined`, so callers that only need the outcome
+   * can ignore it.
+   */
+  onFailure?: (message: string) => void;
 };
 
 function findBuildTabInTree(
@@ -144,12 +156,14 @@ export function useBuildPipeline() {
         // An idempotent admission can return a pipeline whose environment is
         // still being provisioned. Defer the tab handoff until that id arrives,
         // the same way the create-feature dialog does.
-        scheduleBuildPipelineTabActivation(
-          ticket.projectId,
-          pipeline.id,
-          pipeline.environmentId || undefined,
-          scope,
-        );
+        if (options.openEnvironment !== false) {
+          scheduleBuildPipelineTabActivation(
+            ticket.projectId,
+            pipeline.id,
+            pipeline.environmentId || undefined,
+            scope,
+          );
+        }
         toast.success("Build pipeline started");
         return pipeline.id;
       } catch (error) {
@@ -158,9 +172,14 @@ export function useBuildPipeline() {
           projectId: ticket.projectId,
           error: formatLogError(error),
         });
-        toast.error("Failed to start build pipeline", {
-          description: error instanceof Error ? error.message : "Unknown error",
-        });
+        const message = error instanceof Error ? error.message : "Unknown error";
+        toast.error(
+          options.openEnvironment === false
+            ? `Failed to start the build of "${ticket.title}"`
+            : "Failed to start build pipeline",
+          { description: message },
+        );
+        options.onFailure?.(message);
         return undefined;
       }
     },

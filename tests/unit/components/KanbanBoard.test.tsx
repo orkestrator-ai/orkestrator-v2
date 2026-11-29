@@ -150,6 +150,10 @@ describe("canClearTaskBuildStatus", () => {
     expect(canClearTaskBuildStatus(makeTask(), undefined)).toBe(false);
   });
 
+  test("is true when this window's build start failed before any pipeline existed", () => {
+    expect(canClearTaskBuildStatus(makeTask(), undefined, true)).toBe(true);
+  });
+
   test("is true when the task has a leftover environment link and no build phase", () => {
     expect(canClearTaskBuildStatus(makeTask({ environmentId: "env-1" }), undefined)).toBe(true);
   });

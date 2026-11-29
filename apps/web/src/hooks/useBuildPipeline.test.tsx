@@ -148,6 +148,55 @@ describe("useBuildPipeline", () => {
     expect(buildTabs("env-new")).toEqual([]);
   });
 
+  test("a start that asks not to open the environment leaves the selection alone", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, "orkestrator");
+    Object.defineProperty(window, "orkestrator", {
+      configurable: true,
+      value: { isolatedViewState: true },
+    });
+    try {
+      const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+
+      let pipelineId: string | undefined;
+      await act(async () => {
+        pipelineId = await result.current.startBuild(task, "local", "codex", {
+          openEnvironment: false,
+        });
+      });
+
+      expect(pipelineId).toBe("pipeline-new");
+      expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBeNull();
+      expect(appCommandStore(uiStore).getState().collapsedProjects).toContain("project-1");
+      expect(getWindowBuildPipelineActivation("env-new")).toBeNull();
+      expect(appCommandStore(buildPipelineStore).getState().pipelines.has("pipeline-new")).toBe(
+        true,
+      );
+    } finally {
+      if (descriptor) Object.defineProperty(window, "orkestrator", descriptor);
+      else delete window.orkestrator;
+    }
+  });
+
+  test("a background start names the ticket in its failure toast and reports the reason", async () => {
+    startBuildPipelineMock.mockRejectedValueOnce(new Error("Docker is not running"));
+    const onFailure = mock((_message: string) => {});
+    const { result } = renderHookInAppCommandScope(() => useBuildPipeline());
+
+    let pipelineId: string | undefined;
+    await act(async () => {
+      pipelineId = await result.current.startBuild(task, "local", undefined, {
+        openEnvironment: false,
+        onFailure,
+      });
+    });
+
+    expect(pipelineId).toBeUndefined();
+    expect(toastErrorMock).toHaveBeenCalledWith('Failed to start the build of "Ship feature"', {
+      description: "Docker is not running",
+    });
+    expect(onFailure).toHaveBeenCalledWith("Docker is not running");
+  });
+
   test("arms the launching Electron window to focus the pipeline after setup", async () => {
     const descriptor = Object.getOwnPropertyDescriptor(window, "orkestrator");
     Object.defineProperty(window, "orkestrator", {

@@ -262,6 +262,39 @@ test("cleanup retries preserve a new directory at the source pathname", async ()
   expect((await storage.getEnvironment(environment.id))?.worktreeMove).toBeUndefined();
 });
 
+test("cleanup retries preserve a new source directory that reused the original's inode number", async () => {
+  const { root, storage, context, startLocal } = await setup();
+  const environment = await startLocal();
+  spyOn(storage, "clearBackendTerminalSessionIds").mockRejectedValueOnce(
+    new Error("bookkeeping failed"),
+  );
+  const result = await moveEnvironmentTask(environment.id, path.join(root, "moved"), context, {
+    forceCopy: true,
+    sessionHomes: isolatedHomes(root),
+  });
+  expect(result.worktreeMove?.sourceCleaned).toBe(true);
+  await fs.mkdir(environment.worktreePath!);
+  await fs.writeFile(path.join(environment.worktreePath!, "sentinel"), "unrelated");
+  // ext4 can give the new directory the inode number the removed source
+  // freed, so its dev and ino match the identity recorded before the copy.
+  const reused = await fs.lstat(environment.worktreePath!);
+  if (!(reused.birthtimeMs > Date.parse(result.worktreeMove!.startedAt))) {
+    throw new Error("this file system records no birth time; the case cannot run here");
+  }
+  await storage.updateEnvironment(environment.id, {
+    worktreeMove: {
+      ...result.worktreeMove!,
+      sourceIdentity: { dev: reused.dev, ino: reused.ino },
+      sourceCleaned: false,
+    },
+  });
+  await recoverInterruptedEnvironmentMoves(context, { sessionHomes: isolatedHomes(root) });
+  expect(await fs.readFile(path.join(environment.worktreePath!, "sentinel"), "utf8")).toBe(
+    "unrelated",
+  );
+  expect((await storage.getEnvironment(environment.id))?.worktreeMove).toBeUndefined();
+});
+
 test("a paused copy refuses file writers and new workers before deleting the source", async () => {
   const { root, commands, storage, context, startLocal } = await setup();
   const environment = await startLocal();

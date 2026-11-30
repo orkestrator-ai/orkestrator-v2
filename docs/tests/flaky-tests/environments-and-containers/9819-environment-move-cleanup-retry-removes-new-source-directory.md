@@ -1,7 +1,7 @@
 # A move cleanup retry removes a new directory at the source pathname under CI load
 
 - **ID:** 9819
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-26
 - **Test:** `cleanup retries preserve a new directory at the source pathname`
 - **File:** `apps/backend/src/core/environments/move.recovery.test.ts`
@@ -53,3 +53,54 @@ Reproduce on an ext4 directory: run the file with `--rerun-each` and
 needs something an inode-number reuse cannot repeat (for example the
 directory's birth time, or a marker file written into the source when the
 move starts), and this becomes a product fix rather than a test flake.
+
+## Recurrence (2026-11-29)
+
+- **Run:** CI run 46291965552 (<https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/46291965552>),
+  job `Tests (backend)`, `ubuntu-latest`, a push to `main` at `ca07d6a07`
+  (#2592). Base commit `ca07d6a07`; `mise run flaky:recurrence -- 9819 --base
+  ca07d6a07 --registry-ref origin/main` answered **open**.
+- **Command:** the backend shard of `mise run test:full`
+  (`bun scripts/test-all.ts`, backend group `test:workspace`, 2 worker slots):
+  24098 pass, 385 skip, 1 fail.
+- **Failure:** the same line and symptom, in 165.49 ms:
+
+  ```
+  ENOENT: no such file or directory, open '/tmp/ork-test-tmp-2917-h5L2Bi/ork-env-move-2917-xHt2n7/trees/app-20261129-180300-f6d600f75acd/sentinel'
+  (fail) cleanup retries preserve a new directory at the source pathname [165.49ms]
+  ```
+
+- **Isolated rerun:** the runner's automatic rerun of the owning file alone
+  passed ("PASSED ALONE … (5.9s)").
+
+## Resolution (2026-11-30)
+
+- **Root cause:** inode-number reuse defeated the source identity check.
+  `removeOldWorktree` (`apps/backend/src/core/environments/move.ts`) decided
+  that the directory at the moved source's pathname was still the original
+  by comparing only its `dev` and `ino` with `sourceIdentity`, recorded before
+  the copy. ext4, the runner's `/tmp`, can give a directory created just after the
+  source tree was removed the source directory's own, just-freed inode
+  number; recovery then
+  deleted the new directory. The failure depended on whether that number was
+  still free when the test called `mkdir`, which is why it was intermittent
+  and seen only in CI (this host's `/tmp` is tmpfs and `/home` btrfs, which
+  did not reuse numbers). A user who recreated a folder at an environment's
+  old path after a copy-move, followed by a backend restart, could lose it
+  the same way.
+- **Fix:** `removeOldWorktree` also keeps the directory when its birth time is
+  later than the move's `startedAt` (`bornAfter`). The source existed when the
+  move started, so anything born after that is a different directory whatever
+  its inode number. A file system that reports no birth time (0) falls back to
+  the `dev`/`ino` check alone. The record's schema is unchanged.
+- **Reproduced:** yes — the new case `cleanup retries preserve a new source
+  directory that reused the original's inode number` in
+  `move.recovery.test.ts` records the new directory's own `dev`/`ino` as the
+  source identity, which is what ext4's reuse produces. Against the previous
+  `move.ts` it failed with the CI error (`ENOENT … /sentinel`); with the fix
+  it passes. The CI condition itself (ext4 handing out the same number) was
+  not reproduced on this host, which has no ext4 file system.
+- **Stress:** `mise run test:logged -- --name move-after -- bun
+  --cwd=apps/backend test src/core/environments/move.recovery.test.ts
+  --rerun-each=3` passed (beelink, btrfs and tmpfs); `move.test.ts` alone
+  passed.

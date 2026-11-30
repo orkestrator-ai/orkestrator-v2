@@ -659,7 +659,8 @@ async function removeOldWorktree(
   if (
     stats.isSymbolicLink() ||
     stats.dev !== record.sourceIdentity.dev ||
-    stats.ino !== record.sourceIdentity.ino
+    stats.ino !== record.sourceIdentity.ino ||
+    bornAfter(stats, record.startedAt)
   ) {
     // The original was removed and its pathname has been reused. It is no
     // longer ours to delete, including after a crash before cleanup was saved.
@@ -671,6 +672,17 @@ async function removeOldWorktree(
       timeoutMs: 30_000,
     }).catch(() => undefined);
   }
+}
+
+/**
+ * True when `stats` belongs to a directory created after the move started, so
+ * it cannot be the source the move copied from even if `dev` and `ino` match:
+ * ext4 hands a new directory the inode number the removed source just freed.
+ * A file system that records no birth time reports 0, which proves nothing.
+ */
+function bornAfter(stats: { birthtimeMs: number }, startedAt: string | undefined): boolean {
+  const started = startedAt ? Date.parse(startedAt) : Number.NaN;
+  return stats.birthtimeMs > 0 && Number.isFinite(started) && stats.birthtimeMs > started;
 }
 
 async function removeInside(root: string, target: string): Promise<void> {

@@ -219,7 +219,11 @@ export function parseWorktreeMoveRecord(value: unknown): WorktreeMoveRecord {
       !Number.isSafeInteger(value.sourceIdentity.dev) ||
       !Number.isSafeInteger(value.sourceIdentity.ino) ||
       (value.sourceIdentity.dev as number) < 0 ||
-      (value.sourceIdentity.ino as number) < 0)
+      (value.sourceIdentity.ino as number) < 0 ||
+      (value.sourceIdentity.birthtimeMs !== undefined &&
+        (typeof value.sourceIdentity.birthtimeMs !== "number" ||
+          !Number.isFinite(value.sourceIdentity.birthtimeMs) ||
+          value.sourceIdentity.birthtimeMs <= 0)))
   )
     throw new Error("Invalid worktree move source identity");
   let submodules: WorktreeMoveRecord["submodules"];
@@ -254,7 +258,7 @@ export function parseWorktreeMoveRecord(value: unknown): WorktreeMoveRecord {
     ...(value.removeSource === undefined ? {} : { removeSource: value.removeSource === true }),
     ...(value.sourceIdentity === undefined
       ? {}
-      : { sourceIdentity: value.sourceIdentity as { dev: number; ino: number } }),
+      : { sourceIdentity: value.sourceIdentity as WorktreeMoveRecord["sourceIdentity"] }),
     ...(value.sourceCleaned === undefined ? {} : { sourceCleaned: value.sourceCleaned === true }),
     ...(submodules ? { submodules } : {}),
     phase: value.phase,

@@ -36,6 +36,7 @@ export const STALE_REASONS = {
   targetRemoved: "The selected target was removed before the screenshot.",
   layout: "The page layout, scroll, or viewport changed during capture.",
   runtimeLost: "The page inspector stopped responding during capture.",
+  paintUnconfirmed: "The selected highlight did not finish drawing. Recapture to add a screenshot.",
 } as const;
 
 export interface Viewport {
@@ -58,6 +59,8 @@ export type ParsedStatus =
 
 export interface Probe extends Viewport {
   connected: boolean;
+  /** Only the prepare probe can confirm that the overlay had time to paint. */
+  paintConfirmed: boolean;
   rect: WebAnnotationRect | null;
   sensitive: WebAnnotationRect[];
   /** False when the page could not rule out an unlisted sensitive field: keep no pixels. */
@@ -366,6 +369,7 @@ export function parseCaptureProbe(
   return {
     ...viewport,
     connected: parsed.connected,
+    paintConfirmed: parsed.paintConfirmed === true,
     rect: rect as WebAnnotationRect | null,
     sensitive: sensitive as WebAnnotationRect[],
     sensitiveComplete: parsed.sensitiveComplete === true,

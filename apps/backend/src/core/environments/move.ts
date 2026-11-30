@@ -218,7 +218,13 @@ async function moveEnvironmentOnce(
     fromRoot,
     phase: "moving",
     startedAt,
-    sourceIdentity: { dev: fromStats.dev, ino: fromStats.ino },
+    sourceIdentity: {
+      dev: fromStats.dev,
+      ino: fromStats.ino,
+      ...(Number.isFinite(fromStats.birthtimeMs) && fromStats.birthtimeMs > 0
+        ? { birthtimeMs: fromStats.birthtimeMs }
+        : {}),
+    },
   };
   await storage.updateEnvironment(environment.id, {
     lifecycleOperation: "moving",
@@ -608,13 +614,18 @@ async function completeCommittedMove(
     record.to,
     sessionHomes ?? (await defaultSessionRelocationHomes(environment.id, context)),
   );
+  let cleanupWarning: string | null = null;
   if (!failures.length && record.removeSource && !record.sourceCleaned) {
-    await removeOldWorktree(
+    const cleaned = await removeOldWorktree(
       record,
       (await context.storage.getProject(environment.projectId))?.localPath ?? null,
     );
-    record = { ...record, sourceCleaned: true };
-    await context.storage.updateEnvironment(environment.id, { worktreeMove: record });
+    if (cleaned) {
+      record = { ...record, sourceCleaned: true };
+      await context.storage.updateEnvironment(environment.id, { worktreeMove: record });
+    } else {
+      cleanupWarning = `Environment moved, but the original folder's identity could not be verified. Check the retained folder at ${record.from} before removing it manually.`;
+    }
   }
   await context.storage.clearBackendTerminalSessionIds?.(environment.id);
   if (context.emit) await afterMove(context as CommandContext);
@@ -630,7 +641,7 @@ async function completeCommittedMove(
     worktreeMove: null,
     lifecycleOperation: null,
     lifecycleOperationStartedAt: null,
-    lifecycleError: null,
+    lifecycleError: cleanupWarning,
   });
   fence.setMoveRecoveryPending(environment.id, false);
   return completed;
@@ -642,47 +653,40 @@ async function afterMove(context: CommandContext): Promise<void> {
   await context.runtime.prMonitor.sync(context);
 }
 
-/** Removes a copied-from worktree, but only from inside the folder it was created in. */
+/** Settles cleanup of a copied-from worktree, or returns false if its identity is ambiguous. */
 async function removeOldWorktree(
   record: WorktreeMoveRecord,
   projectPath: string | null,
-): Promise<void> {
+): Promise<boolean> {
   const relative = confinedRelative(record.fromRoot!, record.from);
   if (!relative) throw new Error("Source is outside its original worktree root");
   const stats = await fs.lstat(record.from).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
-  if (!stats) return;
-  if (!record.sourceIdentity)
-    throw new Error("Original source identity is unavailable; source retained for manual cleanup");
+  if (!stats) return true;
+  const identity = record.sourceIdentity;
+  if (!identity) return false;
   if (
     stats.isSymbolicLink() ||
-    stats.dev !== record.sourceIdentity.dev ||
-    stats.ino !== record.sourceIdentity.ino ||
-    bornAfter(stats, record.startedAt)
+    !stats.isDirectory() ||
+    stats.dev !== identity.dev ||
+    stats.ino !== identity.ino
   ) {
-    // The original was removed and its pathname has been reused. It is no
-    // longer ours to delete, including after a crash before cleanup was saved.
-    return;
+    return true;
   }
-  await removeConfinedDirectory(record.fromRoot!, relative, record.sourceIdentity);
+  // Older journals and filesystems without creation times cannot distinguish
+  // the original directory from a replacement that inherited its inode.
+  if (!identity.birthtimeMs || !Number.isFinite(stats.birthtimeMs) || stats.birthtimeMs <= 0)
+    return false;
+  if (stats.birthtimeMs !== identity.birthtimeMs) return true;
+  await removeConfinedDirectory(record.fromRoot!, relative, identity);
   if (projectPath) {
     await runCommand("git", ["-C", projectPath, "worktree", "prune"], {
       timeoutMs: 30_000,
     }).catch(() => undefined);
   }
-}
-
-/**
- * True when `stats` belongs to a directory created after the move started, so
- * it cannot be the source the move copied from even if `dev` and `ino` match:
- * ext4 hands a new directory the inode number the removed source just freed.
- * A file system that records no birth time reports 0, which proves nothing.
- */
-function bornAfter(stats: { birthtimeMs: number }, startedAt: string | undefined): boolean {
-  const started = startedAt ? Date.parse(startedAt) : Number.NaN;
-  return stats.birthtimeMs > 0 && Number.isFinite(started) && stats.birthtimeMs > started;
+  return true;
 }
 
 async function removeInside(root: string, target: string): Promise<void> {

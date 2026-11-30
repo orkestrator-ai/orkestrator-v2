@@ -604,15 +604,20 @@ describe("move failure boundaries", () => {
       await fs.mkdir(transcripts, { recursive: true });
       await fs.writeFile(path.join(transcripts, `session-${i}.jsonl`), "{}\n");
     }
+    const sourceStats = await fs.stat(from);
     await storage.updateEnvironment(environment.id, {
       worktreeMove: {
-        sourceIdentity: { dev: (await fs.stat(from)).dev, ino: (await fs.stat(from)).ino },
+        sourceIdentity: {
+          dev: sourceStats.dev,
+          ino: sourceStats.ino,
+          birthtimeMs: sourceStats.birthtimeMs,
+        },
         from: spelledFrom,
         fromCanonical: from,
         fromRoot: alias,
         to,
         phase: "copied",
-        startedAt: new Date().toISOString(),
+        startedAt: "unparseable legacy date",
       },
       lifecycleOperation: "moving",
     });

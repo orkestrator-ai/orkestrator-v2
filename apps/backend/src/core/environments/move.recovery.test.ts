@@ -74,14 +74,20 @@ test("restart recovery re-links submodules of an adopted or abandoned copy", asy
   // The same copy, recorded as finished, is adopted with its submodules.
   await fs.rm(to, { recursive: true, force: true });
   await fs.cp(from, to, { recursive: true, verbatimSymlinks: true });
+  const sourceStats = await fs.stat(from);
   await storage.updateEnvironment(environment.id, {
     worktreeMove: {
       from,
       to,
       submodules,
-      sourceIdentity: { dev: (await fs.stat(from)).dev, ino: (await fs.stat(from)).ino },
+      sourceIdentity: {
+        dev: sourceStats.dev,
+        ino: sourceStats.ino,
+        birthtimeMs: sourceStats.birthtimeMs,
+      },
       phase: "copied",
-      startedAt: new Date().toISOString(),
+      // The recorded move clock predates the actual source birth time.
+      startedAt: new Date(0).toISOString(),
     },
     lifecycleOperation: "moving",
   });
@@ -107,6 +113,12 @@ test("persisted submodule links are confined to the worktree", () => {
   expect(() =>
     parseWorktreeMoveRecord({ ...base, submodules: [{ path: "libs/sub", gitDir: "relative" }] }),
   ).toThrow("submodule git dir");
+});
+
+test("a missing move start time remains invalid journal data", () => {
+  expect(() => parseWorktreeMoveRecord({ from: "/a/one", to: "/b/one", phase: "copied" })).toThrow(
+    "Invalid worktree move start time",
+  );
 });
 
 test("abandons a final copy without a copied-phase record and repairs the original", async () => {
@@ -262,38 +274,71 @@ test("cleanup retries preserve a new directory at the source pathname", async ()
   expect((await storage.getEnvironment(environment.id))?.worktreeMove).toBeUndefined();
 });
 
-test("cleanup retries preserve a new source directory that reused the original's inode number", async () => {
-  const { root, storage, context, startLocal } = await setup();
-  const environment = await startLocal();
-  spyOn(storage, "clearBackendTerminalSessionIds").mockRejectedValueOnce(
-    new Error("bookkeeping failed"),
-  );
-  const result = await moveEnvironmentTask(environment.id, path.join(root, "moved"), context, {
-    forceCopy: true,
-    sessionHomes: isolatedHomes(root),
-  });
-  expect(result.worktreeMove?.sourceCleaned).toBe(true);
-  await fs.mkdir(environment.worktreePath!);
-  await fs.writeFile(path.join(environment.worktreePath!, "sentinel"), "unrelated");
-  // ext4 can give the new directory the inode number the removed source
-  // freed, so its dev and ino match the identity recorded before the copy.
-  const reused = await fs.lstat(environment.worktreePath!);
-  if (!(reused.birthtimeMs > Date.parse(result.worktreeMove!.startedAt))) {
-    throw new Error("this file system records no birth time; the case cannot run here");
-  }
-  await storage.updateEnvironment(environment.id, {
-    worktreeMove: {
-      ...result.worktreeMove!,
-      sourceIdentity: { dev: reused.dev, ino: reused.ino },
-      sourceCleaned: false,
-    },
-  });
-  await recoverInterruptedEnvironmentMoves(context, { sessionHomes: isolatedHomes(root) });
-  expect(await fs.readFile(path.join(environment.worktreePath!, "sentinel"), "utf8")).toBe(
-    "unrelated",
-  );
-  expect((await storage.getEnvironment(environment.id))?.worktreeMove).toBeUndefined();
-});
+test.each(["replacement", "late replacement", "zero birth time", "legacy journal"] as const)(
+  "move recovery keeps the old path for %s",
+  async (scenario) => {
+    const { root, storage, context, startLocal } = await setup();
+    const environment = await startLocal();
+    const from = environment.worktreePath!;
+    const to = path.join(root, "moved", path.basename(from));
+    await fs.mkdir(path.dirname(to), { recursive: true });
+    await fs.cp(from, to, { recursive: true });
+    await fs.writeFile(path.join(from, "sentinel"), "kept");
+
+    const realLstat = fs.lstat.bind(fs);
+    const candidate = await realLstat(from);
+    // Simulate inode reuse by recording the on-disk candidate's dev/ino.
+    // The synthetic generation differs even when this filesystem reports zero.
+    const originalBirthtimeMs = candidate.birthtimeMs === 1 ? 2 : 1;
+    const observedBirthtimeMs = {
+      replacement: 3,
+      "late replacement": originalBirthtimeMs,
+      "zero birth time": 0,
+      "legacy journal": originalBirthtimeMs,
+    }[scenario];
+    const statSpy = spyOn(fs, "lstat").mockImplementation((async (...args: [string]) => {
+      const stats = await realLstat(...args);
+      if (args[0] === from) stats.birthtimeMs = observedBirthtimeMs;
+      return stats;
+    }) as typeof fs.lstat);
+    const remove = spyOn(pathSafety, "removeConfinedDirectory");
+    try {
+      await storage.updateEnvironment(environment.id, {
+        worktreeMove: {
+          from,
+          to,
+          phase: "copied",
+          // The replacement's birth time also predates the move clock.
+          startedAt: new Date(10).toISOString(),
+          sourceIdentity: {
+            dev: candidate.dev,
+            ino: candidate.ino,
+            ...(scenario === "legacy journal" ? {} : { birthtimeMs: originalBirthtimeMs }),
+          },
+        },
+      });
+      await recoverInterruptedEnvironmentMoves(context, { sessionHomes: isolatedHomes(root) });
+      const recovered = (await storage.getEnvironment(environment.id))!;
+      expect(recovered.worktreePath).toBe(to);
+      expect(await fs.readFile(path.join(from, "sentinel"), "utf8")).toBe("kept");
+      if (scenario === "late replacement") {
+        // Outer lookup matched. The real subprocess sees the replacement's
+        // birth time and refuses deletion, leaving the journal for retry.
+        expect(remove).toHaveBeenCalledTimes(1);
+        expect(recovered.worktreeMove?.sourceCleaned).toBeUndefined();
+        expect(recovered.lifecycleError).toContain("retry on restart");
+      } else {
+        expect(remove).not.toHaveBeenCalled();
+        expect(recovered.worktreeMove).toBeUndefined();
+        if (scenario === "replacement") expect(recovered.lifecycleError).toBeNull();
+        else expect(recovered.lifecycleError).toContain("identity could not be verified");
+      }
+    } finally {
+      statSpy.mockRestore();
+      remove.mockRestore();
+    }
+  },
+);
 
 test("a paused copy refuses file writers and new workers before deleting the source", async () => {
   const { root, commands, storage, context, startLocal } = await setup();

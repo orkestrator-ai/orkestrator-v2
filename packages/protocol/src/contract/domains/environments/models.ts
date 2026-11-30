@@ -147,7 +147,13 @@ export const WorktreeMoveRecordSchema = Schema.Struct({
   fromCanonical: optionalString,
   fromRoot: optionalString,
   removeSource: optionalBoolean,
-  sourceIdentity: Schema.optional(Schema.Struct({ dev: Schema.Finite, ino: Schema.Finite })),
+  sourceIdentity: Schema.optional(
+    Schema.Struct({
+      dev: Schema.Finite,
+      ino: Schema.Finite,
+      birthtimeMs: Schema.optional(Schema.Finite),
+    }),
+  ),
   sourceCleaned: optionalBoolean,
   submodules: Schema.optional(
     mutableArray(Schema.Struct({ path: Schema.String, gitDir: Schema.String })),

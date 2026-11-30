@@ -83,10 +83,10 @@
   that had it, 49 ended on the frames and 7 were timeouts that happened to
   catch the new frame. The fifth failing run was the separate 10082 symptom.
   Where the frames won on the direct DPR-2 layout, they took 99–149 ms.
-- **Fix:** `waitForPaint` now waits for the two frames, with a 1 s limit that
-  only stops a page that has stopped producing frames from holding the
-  capture, and does not wait at all on a hidden page (which produces no
-  frames). The usual path is unchanged: it ends on the second frame.
+- **Fix:** `waitForPaint` waits up to 1 s for two frames. When the deadline
+  expires or the page is hidden, capture retains text evidence and marks the
+  capture stale. The main process reads pixels only after prepare confirms
+  both frames.
 - **Reproduced:** yes — `env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT
   -u OZONE_PLATFORM -u XDG_SESSION_TYPE -u XDG_BACKEND -u GDK_BACKEND
   -u QT_QPA_PLATFORM -u DISPLAY xvfb-run -a mise run test:logged -- --name

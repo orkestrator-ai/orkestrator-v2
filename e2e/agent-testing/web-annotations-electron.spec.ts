@@ -2428,6 +2428,55 @@ async function expectNoCodexLaunch(): Promise<void> {
   expect(await readFile(path.join(s().profile.dataDir, "codex-launches"), "utf8")).toBe("");
 }
 
+test("a hidden or stalled prepare spools text without the previous frame", async () => {
+  const origin = fixtureOrigin();
+  for (const scenario of ["hidden", "stalled"]) {
+    await s().app.evaluate(
+      ({ webContents }, { origin, scenario }) => {
+        const contents = webContents
+          .getAllWebContents()
+          .find((candidate) => !candidate.isDestroyed() && candidate.getURL().startsWith(origin));
+        if (!contents) throw new Error("No preview web contents");
+        const execute = contents.executeJavaScriptInIsolatedWorld;
+        contents.executeJavaScriptInIsolatedWorld = (worldId, scripts, userGesture) => {
+          const [script] = scripts;
+          if (!script?.code.startsWith("/*orkestrator:capture-prepare*/"))
+            return execute.call(contents, worldId, scripts, userGesture);
+          contents.executeJavaScriptInIsolatedWorld = execute;
+          // Alter only this prepare invocation, in the same world as the real
+          // capture runtime. Input and the spool still use production paths.
+          const code = `(async () => {
+            const request = window.requestAnimationFrame;
+            const visibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+            try {
+              if (${JSON.stringify(scenario)} === "hidden")
+                Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+              else window.requestAnimationFrame = () => 0;
+              return await (${script.code.replace(/;$/, "")});
+            } finally {
+              window.requestAnimationFrame = request;
+              if (visibility) Object.defineProperty(document, "visibilityState", visibility);
+              else delete document.visibilityState;
+            }
+          })();`;
+          return execute.call(contents, worldId, [{ ...script, code }], userGesture);
+        };
+      },
+      { origin, scenario },
+    );
+    const { descriptor } = await captureElement(`[data-testid="${TEST_IDS.saveSettings}"]`);
+    try {
+      expect(descriptor.staleReason).toContain("did not finish drawing");
+      expect(descriptor.image).toBeNull();
+      const pending = await readPending(descriptor.captureId);
+      expect(pending.imageDataUrl).toBeNull();
+      expect(pending.capture.evidence?.text).toContain("Save");
+    } finally {
+      await preview("discardPendingCapture", descriptor.captureId);
+    }
+  }
+});
+
 test("focus-loss diagnostics preserve the keyboard failure using real Electron window facts", async () => {
   const original = new Error("controlled keyboard failure");
   let explained: unknown;

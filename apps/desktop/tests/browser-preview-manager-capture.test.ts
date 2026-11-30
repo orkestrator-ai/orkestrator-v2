@@ -447,6 +447,28 @@ describe("BrowserPreviewManager trusted capture", () => {
     expect(capture.target.kind === "element" && capture.target.rect).toEqual(moved.rect);
   });
 
+  test("an unconfirmed paint on retry drops pixels from the earlier attempt", async () => {
+    const harness = createHarness();
+    const contents = await harness.attach();
+    await start(harness.manager);
+    contents.selection = elementSelection();
+    const moved = { ...contents.probe, rect: { x: 640, y: 380, width: 72, height: 28 } };
+    contents.probes = [contents.probe, moved, { ...moved, paintConfirmed: false }];
+
+    const status = await harness.manager.getCaptureStatus("browser-1");
+
+    if (status.status !== "captured") throw new Error("expected capture");
+    expect(contents.capturePage).toHaveBeenCalledTimes(1);
+    expect(status.pending).toMatchObject({
+      stale: true,
+      staleReason: expect.stringContaining("did not finish drawing"),
+      image: null,
+    });
+    const pending = (await harness.manager.readPendingCaptureWire(status.captureId))!;
+    expect(pending.imageBytes).toBeNull();
+    expect(pending.capture.evidence?.text).toBe("Save");
+  });
+
   test("a continuously animating page is captured at most twice and marked stale", async () => {
     const harness = createHarness();
     const contents = await harness.attach();

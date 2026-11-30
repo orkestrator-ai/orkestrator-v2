@@ -881,6 +881,11 @@ export class BrowserPreviewCaptureSessions {
         reason = STALE_REASONS.targetRemoved;
         continue;
       }
+      if (!before.paintConfirmed) {
+        reason = STALE_REASONS.paintUnconfirmed;
+        image = null;
+        break;
+      }
       let captured: CaptureImageLike;
       try {
         captured = await session.contents.capturePage();

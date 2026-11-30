@@ -414,6 +414,7 @@ describe("bounded, sanitized evidence", () => {
     });
     const probe = await harness.prepare();
     expect(probe?.captureId).toBe("capture-1");
+    expect(probe?.paintConfirmed).toBe(true);
     expect(frames).toBe(2);
   });
 
@@ -436,6 +437,7 @@ describe("bounded, sanitized evidence", () => {
     });
     const probe = await harness.prepare();
     expect(probe?.captureId).toBe("capture-1");
+    expect(probe?.paintConfirmed).toBe(false);
     expect(requested).toBe(0);
   });
 

@@ -88,15 +88,17 @@ move starts), and this becomes a product fix rather than a test flake.
   did not reuse numbers). A user who recreated a folder at an environment's
   old path after a copy-move, followed by a backend restart, could lose it
   the same way.
-- **Fix:** `removeOldWorktree` also keeps the directory when its birth time is
-  later than the move's `startedAt` (`bornAfter`). The source existed when the
-  move started, so anything born after that is a different directory whatever
-  its inode number. A file system that reports no birth time (0) falls back to
-  the `dev`/`ino` check alone. The record's schema is unchanged.
+- **Fix:** The move journal stores the source directory's birth time when
+  available. Cleanup compares it directly with the candidate's birth time
+  alongside the device and inode, including at the confined helper's final
+  lookup. Legacy journals and filesystems without birth time leave ambiguous
+  source folders in place and report that they need manual review.
 - **Reproduced:** yes — the new case `cleanup retries preserve a new source
   directory that reused the original's inode number` in
-  `move.recovery.test.ts` records the new directory's own `dev`/`ino` as the
-  source identity, which is what ext4's reuse produces. Against the previous
+  `move.recovery.test.ts` recorded the new directory's own `dev`/`ino` as the
+  source identity, which is what ext4's reuse produces. The current recovery
+  tests simulate the same identity with controlled birth times, including a
+  replacement first observed by the removal helper. Against the previous
   `move.ts` it failed with the CI error (`ENOENT … /sentinel`); with the fix
   it passes. The CI condition itself (ext4 handing out the same number) was
   not reproduced on this host, which has no ext4 file system.

@@ -234,6 +234,32 @@ function webFetchHost(input: Record<string, unknown>): string | undefined {
 }
 
 /**
+ * A plain `permissions.ask` rule can reach the callback without either
+ * documented marker. Claude Code 2.1.326 reports it with
+ * `decisionReasonType: "rule"`, a field `sdk.d.ts` does not declare, in both
+ * `default` and `bypassPermissions` mode. `canUseTool` only ever sees asks,
+ * so a rule reason here is always an ask rule.
+ */
+export function claudeAskHasRuleReason(permissionContext: Parameters<CanUseTool>[2]): boolean {
+  const undeclared = permissionContext as { decisionReasonType?: unknown } | undefined;
+  return undeclared?.decisionReasonType === "rule";
+}
+
+/**
+ * Whether a person must answer this ask, with no stored rule answering it and
+ * none offered: an ask with a rule decision reason or `matchedAskRule`, or one marked
+ * `suppressAlwaysAllowRule` (its rule would grant more than this call, or a
+ * plugin started the call, where the CLI saves no rule at all).
+ */
+function claudeAskNeedsPerson(permissionContext: Parameters<CanUseTool>[2]): boolean {
+  return (
+    permissionContext?.suppressAlwaysAllowRule === true ||
+    permissionContext?.matchedAskRule !== undefined ||
+    claudeAskHasRuleReason(permissionContext)
+  );
+}
+
+/**
  * Ask the user whether a tool call may run, under the `ask` policy.
  *
  * Fails closed: anything but an explicit approval denies. `cancel` also stops
@@ -294,15 +320,9 @@ export async function requestClaudeToolApproval(
         ? input.notebook_path
         : undefined;
   const networkHost = toolName === "WebFetch" ? webFetchHost(input) : undefined;
-  // The CLI marks an ask a person must answer: `suppressAlwaysAllowRule` (its
-  // rule would grant more than this call, or a plugin started the call, where
-  // the CLI saves no rule at all) and `matchedAskRule` (the user's own ask rule
-  // forced the prompt, including, since 2.1.319, under another name of the MCP
-  // server). A stored Orkestrator rule must neither answer it nor be offered;
+  // A stored Orkestrator rule must neither answer such an ask nor be offered;
   // the request carries `humanRequired` so the card can say why.
-  const humanRequired =
-    permissionContext?.suppressAlwaysAllowRule === true ||
-    permissionContext?.matchedAskRule !== undefined;
+  const humanRequired = claudeAskNeedsPerson(permissionContext);
   // Exact detail only: `bounded` marks a cut value with an ellipsis, which a
   // rule must never be matched against.
   const ruleEligible =

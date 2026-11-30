@@ -35,9 +35,8 @@ const AGENT_MCP_TOOL_PREFIX = `mcp__${AGENT_MCP_SERVER_NAME}__`;
  * A call to the turn's own workflow-result attempt, by its qualified name:
  * one of the tools the turn declared (`workflowResultTool` and, for a graph
  * activation, every slot's port tools and the listed extra tools), naming the
- * key that tool answers for. Lets a graph node's per-port tools through a
- * session whose policy would otherwise ask or deny, as the fixed list above
- * does for the kinds' tools.
+ * key that tool answers for. Like the fixed list above, it qualifies calls
+ * for the ordinary approval exemption, subject to the permission callback.
  */
 export function isOwnClaudeWorkflowResultCall(
   servers: ReadonlySet<string>,
@@ -101,9 +100,9 @@ export function createWorkflowResultTurnHook(
 
 /**
  * The artifact tools of a backend workflow turn's own `orkestrator-artifacts`
- * server. Like the result tools they run whatever the turn's approval mode
- * (they write only to Orkestrator's artifact store, never the workspace); an
- * explicit `toolPolicy.deny` still wins.
+ * server. Like result tools, ordinary calls qualify for the approval
+ * exemption (they write only to Orkestrator's artifact store). The permission
+ * callback honours the runtime rule reason and explicit tool denials.
  */
 export function claudeArtifactServerTools(servers: ReadonlySet<string>): string[] {
   if (!servers.has(ORKESTRATOR_ARTIFACT_MCP_SERVER_NAME)) return [];

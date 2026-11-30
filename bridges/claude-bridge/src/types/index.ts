@@ -1279,8 +1279,9 @@ export interface ClaudeToolApprovalRequest extends ClaudeInteractionRequestBase 
    */
   ruleEligible?: boolean;
   /**
-   * The CLI said a person must answer this ask (`suppressAlwaysAllowRule` or
-   * `matchedAskRule`). Never set together with `ruleEligible`; the backend
+   * The CLI said a person must answer this ask (`suppressAlwaysAllowRule`,
+   * `matchedAskRule`, or the undeclared `decisionReasonType: "rule"` a plain
+   * ask rule carries). Never set together with `ruleEligible`; the backend
    * publishes it as the shared request's `humanRequired`.
    */
   humanRequired?: true;

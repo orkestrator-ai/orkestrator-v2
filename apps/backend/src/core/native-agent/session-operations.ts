@@ -24,6 +24,7 @@ import type {
 import {
   compactInstructionsRefusal,
   INTERACTIVE_AGENT_INTERACTION_POLICY,
+  NativeAgentConversationOpenElsewhereError,
   NativeAgentProviderSessionMissingError,
   isFallbackExecutionProfileId,
   nativeAgentSessionStorageKey,
@@ -32,6 +33,7 @@ import {
 } from "./service-shared.js";
 import {
   providerSessionHeldElsewhere,
+  providerSessionTabHolder,
   replacedSessionCloseIntent,
   withProviderSessionTeardownLock,
 } from "../provider-session-ownership.js";
@@ -347,6 +349,23 @@ export class NativeAgentSessionOperations {
       input.logicalSessionKey,
     );
     const existing = await this.host.storage.getNativeAgentSession(key);
+    /*
+     * One conversation, one tab. When another open tab already holds the
+     * conversation, refuse before anything reaches the provider: a resume
+     * reapplies this tab's controls and policy to the live session, which
+     * would change the other tab's conversation under it. The adoption below
+     * checks again under the session's fence, by the id the provider returns,
+     * which also covers a resume-list id that names the session differently.
+     */
+    if (existing?.providerSessionId !== input.providerSessionId) {
+      const holder = await providerSessionTabHolder(this.host.storage, {
+        environmentId: input.environmentId,
+        agent: input.agent,
+        providerSessionId: input.providerSessionId,
+        exceptLogicalSessionKey: input.logicalSessionKey,
+      });
+      if (holder) throw new NativeAgentConversationOpenElsewhereError(holder.tabId);
+    }
     const trustedInput = await this.host.trustedSessionInput({
       ...input,
       origin: existing?.origin ?? "interactive-native",
@@ -373,6 +392,7 @@ export class NativeAgentSessionOperations {
         ...trustedInput,
         providerSessionId: id,
         expectedProviderSessionId: existing?.providerSessionId,
+        exclusiveToTab: true,
         controls: input.controls,
         model: input.controls?.modelId,
         reasoningEffort: input.controls?.reasoningId,

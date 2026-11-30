@@ -34,6 +34,7 @@ import {
   openPastSessionTab,
   requestMessageScroll,
 } from "@/lib/command-palette/history-destinations";
+import { findTabHoldingConversation } from "@/lib/native-conversation-holder";
 import {
   createMessageHistoryProvider,
   type MessageHistorySource,
@@ -755,6 +756,17 @@ export function useHistorySearch({
         result.environmentId !== environment?.id
       )
         return false;
+      // One conversation, one tab: a conversation a tab already shows opens
+      // that tab instead of resuming it into a second one.
+      const holder = findTabHoldingConversation(
+        layoutStore.getState().environments.get(result.environmentId)?.root,
+        result.platform,
+        result.sessionId,
+      );
+      if (holder) {
+        openHistoryTab(result, holder.tabId);
+        return true;
+      }
       const block = context.agentTabBlock;
       if (block) {
         toast.error(`Cannot open a tab in ${result.environmentName}`, {

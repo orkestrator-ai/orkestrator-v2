@@ -221,6 +221,10 @@ import {
   useNativeComposeStore,
 } from "@/stores/nativeComposeStore";
 import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
+import {
+  findTabHoldingConversation,
+  isConversationOpenElsewhereError,
+} from "@/lib/native-conversation-holder";
 import { useNativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import {
   useNativeNoticeDismissalStore,
@@ -3901,6 +3905,23 @@ export function SharedNativeAgentController({
       })
       .catch((error) => {
         setAwaitingResumeChoice(false);
+        if (isConversationOpenElsewhereError(error)) {
+          // One conversation, one tab: go to the tab that already has it.
+          const panes = paneLayouts.getState();
+          const holder = findTabHoldingConversation(
+            panes.environments.get(data.environmentId)?.root,
+            platform,
+            providerSessionId,
+            tabId,
+          );
+          if (holder) {
+            panes.setActiveTab(holder.paneId, holder.tabId, data.environmentId);
+            toast("That conversation is already open in another tab", {
+              description: "Switched to it; this tab keeps its own conversation.",
+            });
+            return;
+          }
+        }
         toast.error(error instanceof Error ? error.message : `Failed to resume ${label}`);
       });
   };

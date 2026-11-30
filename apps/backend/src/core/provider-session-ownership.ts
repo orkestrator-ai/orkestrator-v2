@@ -70,8 +70,10 @@ export async function withProviderSessionTeardownLock<T>(
  * {@link withProviderSessionTeardownLock}, after the owner's own mapping has
  * stopped pointing at the session or with `exceptLogicalSessionKey` naming it.
  *
- * - `tab`: another logical tab maps to it (both resumed the same
- *   conversation). Closing it would stop the other tab's session.
+ * - `tab`: another logical tab maps to it. Resume no longer binds a
+ *   conversation to a second tab ({@link providerSessionTabHolder}), but a
+ *   pair left from before that, or adopted directly, still shares one.
+ *   Closing it would stop the other tab's session.
  * - `workflow`: a Multi Review step or reviewer session opened in a tab
  *   ("Open session"). The workflow drives it and closes it when the Multi
  *   Review itself is closed.
@@ -100,6 +102,55 @@ export async function providerSessionHeldElsewhere(
       multiReviewOwnsProviderSession(snapshot, agent, providerSessionId),
   );
   return ownedByWorkflow ? "workflow" : null;
+}
+
+/** The logical session key prefix every native tab of `environmentId` uses. */
+function nativeTabKeyPrefix(environmentId: string): string {
+  return `env-${environmentId}:`;
+}
+
+/**
+ * The open tab that holds a provider session, other than the one named by
+ * `exceptLogicalSessionKey`, or `null` when no open tab does.
+ *
+ * Resume uses this so one conversation is never bound to two tabs: two tabs
+ * on one provider session each render the other's turns, and the second tab's
+ * pane keeps the id it had before the rebind. Only native tabs count
+ * (`env-<environment>:<tab>` keys). A backend workflow's session (a pipeline
+ * worker, a Multi Review step) keeps its own record after it finishes, and
+ * resuming its conversation into a tab stays allowed. A tab whose close is
+ * still pending (a teardown intent for it) no longer holds anything: its
+ * mapping is retired when that close completes, and it leaves another owner's
+ * mapping alone.
+ */
+export async function providerSessionTabHolder(
+  storage: Pick<StorageService, "listNativeAgentSessions" | "getEnvironment">,
+  owner: {
+    environmentId: string;
+    agent: AgentPlatform;
+    providerSessionId: string;
+    exceptLogicalSessionKey: string;
+  },
+): Promise<{ logicalSessionKey: string; tabId: string } | null> {
+  const { environmentId, agent, providerSessionId, exceptLogicalSessionKey } = owner;
+  const prefix = nativeTabKeyPrefix(environmentId);
+  const candidates = (await storage.listNativeAgentSessions()).filter(
+    (session) =>
+      session.environmentId === environmentId &&
+      session.agent === agent &&
+      session.providerSessionId === providerSessionId &&
+      session.logicalSessionKey !== exceptLogicalSessionKey &&
+      session.logicalSessionKey.startsWith(prefix) &&
+      session.logicalSessionKey.length > prefix.length,
+  );
+  if (candidates.length === 0) return null;
+  const closing = (await storage.getEnvironment(environmentId))?.tabTeardownIntents ?? {};
+  for (const candidate of candidates) {
+    const tabId = candidate.logicalSessionKey.slice(prefix.length);
+    if (closing[tabId]) continue;
+    return { logicalSessionKey: candidate.logicalSessionKey, tabId };
+  }
+  return null;
 }
 
 /**

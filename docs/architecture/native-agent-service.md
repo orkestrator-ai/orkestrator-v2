@@ -221,6 +221,51 @@ catalogue reads, drains progressive reads and display tails, waits for every
 tracked scan, then loops until launch tasks, queue drains and recovery tasks are
 all gone before shutting the provider registry down and clearing caches.
 
+## Resume and the tab that holds a conversation
+
+One provider conversation is bound to at most one tab. Two tabs on one
+provider session each render the other's turns, and the second one, still
+holding the id it was opened with, failed every Retry and reload with "Native
+agent session provider collision". `orkestrator session resume` produced
+exactly that state on 2026-11-28
+([upgrade-agents.md](../development/upgrade-agents.md#signed-in-checks-at-the-2026-11-28-pins)).
+
+The documented behaviour, changed 2026-11-30:
+
+- **A resume of a conversation another open tab holds is refused** with
+  `NativeAgentConversationOpenElsewhereError` ("This conversation is already
+  open in another tab"), and nothing about either tab changes.
+  `resumeProjectionSession` checks before calling the provider, because a
+  resume reapplies the caller's controls and policy to the live session. The
+  adoption checks again (`exclusiveToTab`) under the provider session's
+  lifecycle fence, by the id the provider returned, so two tabs resuming one
+  conversation at once cannot both bind it, and a resume-list id that names
+  the session differently is caught too. `providerSessionTabHolder`
+  (`provider-session-ownership.ts`) decides what holds a conversation: a
+  native tab's mapping (`env-<environment>:<tab>` key) in the same
+  environment and platform, other than the caller, whose close is not
+  pending. A backend workflow's record (a pipeline worker, a Multi Review
+  step) is not a tab, so resuming its conversation into a tab stays allowed.
+- **Callers send the user to the holding tab.** The in-app resume picker
+  switches to it; the command palette's past-session row opens it instead of
+  adding a tab; the public `session.resume` action answers with the holding
+  session (`alreadyOpen: true`, the holder's `sessionId`, a warning naming
+  both) and rebinds nothing. A conversation the target session already holds
+  answers `alreadyOpen` with its own id.
+- **A resume of a free conversation works as before**, and the public action
+  also writes the resumed id into the tab's saved `nativeAgentData.sessionId`,
+  so a tab that was not on screen adopts the session its mapping holds.
+- **A tab follows the backend's mapping.** When adopting the tab's saved id
+  fails with the provider-collision error, the tab ensures its logical session
+  instead (the backend's mapping wins) and the projection rewrites the saved
+  id. A tab opened to resume one exact conversation
+  (`requireExistingResumeSession`, Address Findings) still reports the error.
+
+Other adoption paths (the renderer's own adopt on connect, Multi Review's
+"Open session") are unchanged, and a pair of tabs left sharing one session
+before this change keeps working: tab teardown's last-owner rule still covers
+it.
+
 ## Editing a queued prompt in place
 
 A person can edit a queued prompt where it stands, from any client, without

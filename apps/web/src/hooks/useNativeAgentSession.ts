@@ -515,6 +515,20 @@ export function isProviderSessionMissingError(error: unknown): boolean {
 }
 
 /**
+ * Whether adopting the tab's saved provider session failed because the
+ * backend's mapping for this tab already names a different one. That mapping
+ * is authoritative: a resume made somewhere this tab was not mounted (the
+ * public CLI's `session resume`, another window) rebinds the tab in the
+ * backend, while the pane keeps the id it was opened with until a projection
+ * rewrites it. The tab follows the mapping rather than failing on the stale
+ * id at every Retry and reload.
+ */
+export function isProviderSessionCollisionError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("Native agent session provider collision");
+}
+
+/**
  * Prompt text as it should travel.
  *
  * An ordinary prompt is trimmed as it always was. A command keeps its bytes —
@@ -2504,6 +2518,26 @@ export function useNativeAgentSession<TMessage = unknown>({
     // Start the transcript read alongside the liveness/adoption check so the
     // common path pays the slower operation once, not both in series.
     const cachedSessionRefresh = cachedSessionMatches ? refresh() : null;
+    // The backend's session for this tab: the one it maps, or a new one.
+    const ensureTabSession = () =>
+      backendForScope(scope).ensureNativeAgentSession({
+        ...identity,
+        title:
+          platform === "cursor"
+            ? "Cursor Agent"
+            : platform === "grok"
+              ? "Grok Build"
+              : platform === "antigravity"
+                ? "Antigravity"
+                : "Agent Session",
+        model: initialAgentModel ?? defaultAgentModel,
+        modelSource: initialAgentModel ? "explicit" : "default",
+        reasoningEffort: initialReasoningEffort ?? defaultReasoningEffort,
+        sessionMode: initialConversationMode,
+        fastMode: initialFastMode ?? defaultFastMode,
+        executionProfileId: initialExecutionProfileId,
+        parameterValues: defaultParameterValues,
+      });
     try {
       if (initialProviderSessionId) {
         try {
@@ -2517,64 +2551,38 @@ export function useNativeAgentSession<TMessage = unknown>({
             ...(initialExecutionProfileId ? { executionProfileId: initialExecutionProfileId } : {}),
           });
         } catch (error) {
-          if (!isProviderSessionMissingError(error)) throw error;
           if (requireExistingResumeSession) throw error;
-          // A restored pane may point at a rollout deleted outside
-          // Orkestrator. Only an authoritative provider "missing" result may
-          // replace it; transport failures remain retryable and never create a
-          // surprise second session.
-          const replacement = await backendForScope(scope).ensureNativeAgentSession({
-            ...identity,
-            title:
-              platform === "cursor"
-                ? "Cursor Agent"
-                : platform === "grok"
-                  ? "Grok Build"
-                  : platform === "antigravity"
-                    ? "Antigravity"
-                    : "Agent Session",
-            model: initialAgentModel ?? defaultAgentModel,
-            modelSource: initialAgentModel ? "explicit" : "default",
-            reasoningEffort: initialReasoningEffort ?? defaultReasoningEffort,
-            sessionMode: initialConversationMode,
-            fastMode: initialFastMode ?? defaultFastMode,
-            executionProfileId: initialExecutionProfileId,
-            parameterValues: defaultParameterValues,
-          });
-          if (replacement.modelSubstitution) onModelSubstituted?.(replacement.modelSubstitution);
-          replacedProviderSessionRef.current = {
-            requested: initialProviderSessionId,
-            replacement: replacement.providerSessionId,
-          };
-          await onResumeSessionReplaced?.({
-            requestedProviderSessionId: initialProviderSessionId,
-            replacementProviderSessionId: replacement.providerSessionId,
-            logicalSessionKey: replacement.logicalSessionKey,
-          });
-          setResumeSessionReplacement({
-            requestedProviderSessionId: initialProviderSessionId,
-            replacementProviderSessionId: replacement.providerSessionId,
-          });
+          if (isProviderSessionCollisionError(error)) {
+            // The backend already maps this tab to another conversation (a
+            // resume made while this tab was not mounted). Follow the mapping;
+            // the projection read below rewrites the pane's stale id to it.
+            const followed = await ensureTabSession();
+            if (followed.modelSubstitution) onModelSubstituted?.(followed.modelSubstitution);
+          } else {
+            if (!isProviderSessionMissingError(error)) throw error;
+            // A restored pane may point at a rollout deleted outside
+            // Orkestrator. Only an authoritative provider "missing" result may
+            // replace it; transport failures remain retryable and never create a
+            // surprise second session.
+            const replacement = await ensureTabSession();
+            if (replacement.modelSubstitution) onModelSubstituted?.(replacement.modelSubstitution);
+            replacedProviderSessionRef.current = {
+              requested: initialProviderSessionId,
+              replacement: replacement.providerSessionId,
+            };
+            await onResumeSessionReplaced?.({
+              requestedProviderSessionId: initialProviderSessionId,
+              replacementProviderSessionId: replacement.providerSessionId,
+              logicalSessionKey: replacement.logicalSessionKey,
+            });
+            setResumeSessionReplacement({
+              requestedProviderSessionId: initialProviderSessionId,
+              replacementProviderSessionId: replacement.providerSessionId,
+            });
+          }
         }
       } else {
-        const ensured = await backendForScope(scope).ensureNativeAgentSession({
-          ...identity,
-          title:
-            platform === "cursor"
-              ? "Cursor Agent"
-              : platform === "grok"
-                ? "Grok Build"
-                : platform === "antigravity"
-                  ? "Antigravity"
-                  : "Agent Session",
-          model: initialAgentModel ?? defaultAgentModel,
-          modelSource: initialAgentModel ? "explicit" : "default",
-          reasoningEffort: initialReasoningEffort ?? defaultReasoningEffort,
-          sessionMode: initialConversationMode,
-          fastMode: initialFastMode ?? defaultFastMode,
-          executionProfileId: initialExecutionProfileId,
-          parameterValues: defaultParameterValues,
-        });
+        const ensured = await ensureTabSession();
         if (ensured.modelSubstitution) onModelSubstituted?.(ensured.modelSubstitution);
       }
       isInitializedRef.current = true;

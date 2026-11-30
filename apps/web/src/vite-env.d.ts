@@ -135,6 +135,11 @@ interface Window {
         /** Browser-only transport, retained to allow bounded bitmap decoding. */
         blob?: Blob;
       } | null>;
+      /**
+       * Desktop only: one entry with an HTML flavor and a plain-text flavor of
+       * the same content. Absent from browser gateway shells.
+       */
+      writeHtml?(html: string, text: string): Promise<void>;
       /** Copies a PNG; `webpDataUrl` adds a WebP of the same image to the entry. */
       writeImage(dataUrl: string, options?: { webpDataUrl?: string }): Promise<void>;
     };

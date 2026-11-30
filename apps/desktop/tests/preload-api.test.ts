@@ -352,6 +352,10 @@ describe("preload API factory", () => {
       channel: "orkestrator:clipboard:write-text",
       args: ["copy"],
     });
+    await expect(api.clipboard.writeHtml("<table></table>", "a,b")).resolves.toEqual<IpcEcho>({
+      channel: "orkestrator:clipboard:write-html",
+      args: ["<table></table>", "a,b"],
+    });
     await expect(api.clipboard.readImage()).resolves.toEqual<IpcEcho>({
       channel: "orkestrator:clipboard:read-image",
       args: [],

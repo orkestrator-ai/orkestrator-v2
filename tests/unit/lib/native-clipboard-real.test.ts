@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { copyRichText } from "../../../apps/web/src/lib/chat/rich-markdown/clipboard";
+import { mockWriteText } from "../../mocks/clipboard";
+import { mockToastError, mockToastSuccess } from "../../mocks/sonner";
 
 const originalCreateImageBitmap = globalThis.createImageBitmap;
 
@@ -29,6 +32,34 @@ afterEach(() => {
 });
 
 describe("native clipboard wrapper", () => {
+  test("an older rich write cannot replace a newer text copy or report success", async () => {
+    const { writeText } = await loadNativeClipboard();
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const { reject, promise } = Promise.withResolvers<void>();
+    const plain = mock(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { write: () => promise, writeText: plain },
+    });
+    mockWriteText.mockClear();
+    mockToastSuccess.mockClear();
+    mockToastError.mockClear();
+    try {
+      const staleCopy = copyRichText("older CSV", "table as CSV", { html: "<table></table>" });
+      await writeText("newer Markdown");
+      reject(new DOMException("The clipboard changed", "NotAllowedError"));
+
+      await expect(staleCopy).resolves.toBe(false);
+      expect(plain.mock.calls).toEqual([["newer Markdown"]]);
+      expect(mockWriteText).not.toHaveBeenCalled();
+      expect(mockToastSuccess).not.toHaveBeenCalled();
+      expect(mockToastError).not.toHaveBeenCalled();
+    } finally {
+      if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   test("decodes a browser Blob once with bounded bitmap options and releases it", async () => {
     const { readImage } = await loadNativeClipboard();
     const nativeReadImage = mock(async () => null);

@@ -14,10 +14,12 @@ import {
 } from "lucide-react";
 import type { ChartSpecV1 } from "@orkestrator/protocol/chart-spec";
 import { buildChartScene } from "@orkestrator/protocol/chart-scene";
+import { writeTextWithHtml } from "@/lib/clipboard-html-write";
 import { writeText } from "@/lib/native/clipboard";
 import { useAppAppearance } from "@/lib/chat/artifact-theme";
 import {
   chartCsvExport,
+  chartHtmlTableExport,
   chartInspectItems,
   chartJsonExport,
   chartSvgExport,
@@ -63,9 +65,15 @@ function provenanceLabel(provenance: NativeChartProvenance): string {
     : `Published chart · revision ${provenance.revision}${provenance.detail ? ` · ${provenance.detail}` : ""}`;
 }
 
-async function copyText(text: string, label: string, recovery: string): Promise<void> {
+async function copyText(
+  text: string,
+  label: string,
+  recovery: string,
+  html?: string,
+): Promise<void> {
   try {
-    await writeText(text);
+    if (html === undefined) await writeText(text);
+    else if (!(await writeTextWithHtml(text, html))) return;
     toast.success(`Copied ${label}`);
   } catch {
     toast.error("Clipboard is unavailable", { description: recovery });
@@ -145,7 +153,14 @@ export function NativeChart({ spec, viewKey, source, provenance, extraActions }:
       </RichToolbarButton>
       <RichToolbarButton
         label="Copy CSV"
-        onClick={() => void copyText(chartCsvExport(spec), "CSV", "Use Download CSV instead.")}
+        onClick={() =>
+          void copyText(
+            chartCsvExport(spec),
+            "CSV",
+            "Use Download CSV instead.",
+            chartHtmlTableExport(spec),
+          )
+        }
       >
         <ClipboardCopy aria-hidden="true" />
       </RichToolbarButton>

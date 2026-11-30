@@ -6,6 +6,7 @@ import {
   readClipboardImageDimensions,
   validateClipboardImageDimensions,
 } from "@/lib/clipboard-image";
+import { beginClipboardWrite } from "@/lib/clipboard-write-request";
 
 export interface ClipboardImage {
   rgba(): Promise<Uint8Array>;
@@ -174,7 +175,8 @@ export async function readText(): Promise<string> {
   return navigator.clipboard.readText();
 }
 
-export async function writeText(text: string): Promise<void> {
+export async function writeText(text: string, isCurrent = beginClipboardWrite()): Promise<void> {
+  if (!isCurrent()) return;
   if (window.orkestrator) {
     await window.orkestrator.clipboard.writeText(text);
     return;

@@ -2,6 +2,7 @@ import type { ChartSpecV1 } from "@orkestrator/protocol/chart-spec";
 import {
   buildChartScene,
   chartToCsv,
+  chartToHtmlTable,
   formatExactValue,
   formatUtc,
   type ChartScene,
@@ -19,6 +20,11 @@ import { sanitizeSvg } from "./svg-sanitize";
 /** Full dataset CSV (default export). */
 export function chartCsvExport(spec: ChartSpecV1): string {
   return chartToCsv(spec, { mode: "spreadsheet-safe" });
+}
+
+/** The full-dataset CSV's table as HTML, for the clipboard's `text/html` flavor. */
+export function chartHtmlTableExport(spec: ChartSpecV1): string {
+  return chartToHtmlTable(spec, { mode: "spreadsheet-safe" });
 }
 
 /** Explicitly filtered export: only the series the user left visible. */

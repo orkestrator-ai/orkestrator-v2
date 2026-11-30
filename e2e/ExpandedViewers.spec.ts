@@ -37,3 +37,48 @@ for (const { viewer, trigger, title, cap } of viewers) {
     }
   });
 }
+
+test("CSV copy pastes an HTML table with intact cells and whitespace", async ({
+  browserName,
+  context,
+  page,
+}) => {
+  if (browserName === "chromium") {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  } else if (browserName === "webkit") {
+    await context.grantPermissions(["clipboard-read"]);
+  }
+  await page.goto("/expanded-viewers?viewer=table");
+  const copy = page.getByRole("button", { name: "Copy as CSV", exact: true });
+  await expect(copy).toBeVisible();
+  await page.locator("main").evaluate((main) => {
+    const pasteTarget = document.createElement("div");
+    pasteTarget.contentEditable = "true";
+    pasteTarget.style.minHeight = "24px";
+    pasteTarget.setAttribute("role", "textbox");
+    pasteTarget.setAttribute("aria-label", "Paste destination");
+    pasteTarget.addEventListener("paste", (event) => {
+      if (!event.clipboardData) return;
+      pasteTarget.dataset.csv = event.clipboardData.getData("text/plain");
+    });
+    main.append(pasteTarget);
+  });
+  await copy.click();
+  await expect(page.getByText("Copied table as CSV", { exact: true })).toBeVisible();
+  if (browserName === "webkit") {
+    expect(await page.evaluate(async () => (await navigator.clipboard.read())[0]?.types)).toEqual([
+      "text/html",
+      "text/plain",
+    ]);
+  }
+  const destination = page.getByRole("textbox", { name: "Paste destination" });
+  await expect(destination).toBeVisible();
+  await destination.press("ControlOrMeta+V");
+  await expect(destination.getByRole("cell")).toHaveCount(2);
+  const cells = destination.getByRole("cell");
+  expect(await cells.allTextContents()).toEqual(["Old  Town, UK\tEast", "Contents"]);
+  expect(await cells.first().innerText()).toBe("Old  Town, UK\tEast");
+  expect((await destination.getAttribute("data-csv"))?.replaceAll("\r\n", "\n")).toBe(
+    'Name,Value\n"Old  Town, UK\tEast",Contents\n',
+  );
+});

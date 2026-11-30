@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { REPRESENTATIVE_BAR_CHART } from "@orkestrator/protocol/testing/rich-content-fixtures";
-import { buildChartScene, chartDataTable, chartToCsv } from "@orkestrator/protocol/chart-scene";
+import {
+  buildChartScene,
+  chartDataTable,
+  chartToCsv,
+  chartToHtmlTable,
+} from "@orkestrator/protocol/chart-scene";
 import { chartSceneToSvg } from "@orkestrator/protocol/chart-svg";
 import { CHART_POLICY, FRONTEND_RENDER_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import type { ChartSpecV1 } from "@orkestrator/protocol/chart-spec";
@@ -168,10 +173,23 @@ describe("NativeChart — representative bar fixture", () => {
     expect(REPRESENTATIVE_BAR_CHART).toEqual(before);
     expect(useRichContentViewStore.getState().entries.get(VIEW_KEY)?.hiddenSeries).toEqual(["a"]);
 
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Copy CSV" }));
-    });
-    expect(mockWriteText).toHaveBeenCalledWith(chartToCsv(REPRESENTATIVE_BAR_CHART));
+    const write = spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Copy CSV" }));
+      });
+      expect(write).toHaveBeenCalledTimes(1);
+      const [item] = write.mock.calls[0]![0];
+      expect(await (await item!.getType("text/plain")).text()).toBe(
+        chartToCsv(REPRESENTATIVE_BAR_CHART, { mode: "spreadsheet-safe" }),
+      );
+      expect(await (await item!.getType("text/html")).text()).toBe(
+        chartToHtmlTable(REPRESENTATIVE_BAR_CHART, { mode: "spreadsheet-safe" }),
+      );
+      expect(mockWriteText).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
 
     fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
     const full = await downloads.at(-1)!.blob.text();

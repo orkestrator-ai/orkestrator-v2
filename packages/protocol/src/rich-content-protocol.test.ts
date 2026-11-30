@@ -16,6 +16,7 @@ import {
   csvField,
   markdownFenceFor,
   toCsv,
+  toHtmlTable,
   toMarkdownFence,
   toMarkdownTable,
 } from "./tabular-export";
@@ -204,6 +205,41 @@ describe("tabular export", () => {
   test("RFC 4180 quoting with doubled quotes and embedded newlines", () => {
     expect(csvField('a,"b"\nc')).toBe('"a,""b""\nc"');
     expect(toCsv(["h"], [["x"], [null], [-3]])).toBe("h\r\nx\r\n\r\n-3\r\n");
+  });
+
+  test("cells containing commas stay one field in both the CSV and the HTML table", () => {
+    const header = ["Claim", "Section"];
+    const rows = [["Weekly leaderboard (MRR added, users added)", "Showcase"]];
+    expect(toCsv(header, rows)).toBe(
+      'Claim,Section\r\n"Weekly leaderboard (MRR added, users added)",Showcase\r\n',
+    );
+    expect(toHtmlTable(header, rows)).toBe(
+      '<meta charset="utf-8"><table style="white-space: pre-wrap"><thead><tr><th>Claim</th><th>Section</th></tr></thead>' +
+        "<tbody><tr><td>Weekly leaderboard (MRR added, users added)</td><td>Showcase</td></tr></tbody></table>",
+    );
+  });
+
+  test("the HTML table escapes markup, keeps line breaks and pads short rows", () => {
+    expect(toHtmlTable(["a", "b"], [['<b>"x" & y</b>\nz'], [null, -3], [Number.NaN, "ok"]])).toBe(
+      '<meta charset="utf-8"><table style="white-space: pre-wrap"><thead><tr><th>a</th><th>b</th></tr></thead><tbody>' +
+        "<tr><td>&lt;b&gt;&quot;x&quot; &amp; y&lt;/b&gt;<br>z</td><td></td></tr>" +
+        "<tr><td></td><td>-3</td></tr>" +
+        "<tr><td></td><td>ok</td></tr></tbody></table>",
+    );
+    expect(toHtmlTable(["=h"], [["=HYPERLINK(1)"], [-5]], "spreadsheet-safe")).toBe(
+      '<meta charset="utf-8"><table style="white-space: pre-wrap"><thead><tr><th>\'=h</th></tr></thead><tbody>' +
+        "<tr><td>'=HYPERLINK(1)</td></tr><tr><td>-5</td></tr></tbody></table>",
+    );
+  });
+
+  test("HTML keeps every cell in a row wider than its header", () => {
+    const header = ["Name"];
+    const rows = [["Fixture", "Old  Town, UK\tEast"], []];
+
+    expect(toCsv(header, rows)).toBe('Name\r\nFixture,"Old  Town, UK\tEast"\r\n\r\n');
+    expect(toHtmlTable(header, rows)).toContain(
+      "<tbody><tr><td>Fixture</td><td>Old  Town, UK\tEast</td></tr><tr><td></td></tr></tbody>",
+    );
   });
 
   test("spreadsheet-safe mode neutralizes formula text but keeps typed negatives", () => {

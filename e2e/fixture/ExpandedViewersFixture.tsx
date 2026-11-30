@@ -5,6 +5,7 @@ import { MediaGalleryDialog } from "../../apps/web/src/components/chat/rich/Medi
 import { MermaidBlock } from "../../apps/web/src/components/chat/rich/MermaidBlock";
 import { RichTable } from "../../apps/web/src/components/chat/rich/RichTable";
 import { setMermaidRenderer } from "../../apps/web/src/lib/chat/rich-markdown/mermaid-render";
+import { Toaster } from "../../apps/web/src/components/ui/sonner";
 
 // Only the backend diagram renderer is replaced; the real preview, sanitizer,
 // expansion controls and dialog sizing run in the browser.
@@ -22,12 +23,14 @@ setMermaidRenderer(async () => ({
 }));
 const image = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 const galleryItems = [{ title: "Width fixture", element: () => null, load: async () => image }];
+const tableCell = "Old  Town, UK\tEast";
 
 export function ExpandedViewersFixture() {
   const [open, setOpen] = useState(false);
   const viewer = new URLSearchParams(window.location.search).get("viewer");
   return (
     <main className="min-h-screen bg-background p-4 text-foreground">
+      <Toaster />
       {viewer === "source" ? (
         <>
           <button onClick={() => setOpen(true)}>Expand source</button>
@@ -68,7 +71,7 @@ export function ExpandedViewersFixture() {
           blockKey="width-table"
           model={{
             header: ["Name", "Value"],
-            rows: [["Fixture", "Contents"]],
+            rows: [[tableCell, "Contents"]],
             align: [null, null],
           }}
           markdownSource={null}
@@ -82,7 +85,7 @@ export function ExpandedViewersFixture() {
           </thead>
           <tbody>
             <tr>
-              <td>Fixture</td>
+              <td>{tableCell}</td>
               <td>Contents</td>
             </tr>
           </tbody>

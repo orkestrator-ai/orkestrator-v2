@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import { toCsv } from "@orkestrator/protocol/tabular-export";
+import { toCsv, toHtmlTable } from "@orkestrator/protocol/tabular-export";
 import { setHighlightBackend } from "@/lib/chat/highlighter/client";
 import {
   restoreRichFindReveals,
@@ -404,22 +404,36 @@ describe("tables", () => {
     "| --- | :---: | ---: |",
     "| pipe \\| inside | =SUM(A1:A2) | `a \\| b` |",
     '| quote "q" | -12 | `x` |',
+    "| comma, inside | a, b, c | `1,2` |",
   ].join("\n");
 
   test("copies exact Markdown and CSV and offers distinct exact and spreadsheet-safe downloads", async () => {
     renderInAppCommandScope(<TextPart content={TABLE} expansionKey="table" />);
     fireEvent.click(screen.getByRole("button", { name: "Copy as Markdown" }));
     await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith(TABLE));
-    fireEvent.click(screen.getByRole("button", { name: "Copy as CSV" }));
     const header = ["Name", "Formula", "Code"];
     const rows = [
       ["pipe | inside", "=SUM(A1:A2)", "a | b"],
       ['quote "q"', "-12", "x"],
+      ["comma, inside", "a, b, c", "1,2"],
     ];
-    await waitFor(() => expect(mockWriteText.mock.calls.length).toBe(2));
-    expect(JSON.stringify((mockWriteText.mock.calls as unknown as string[][])[1]?.[0])).toBe(
-      JSON.stringify(toCsv(header, rows)),
-    );
+    // One clipboard entry: the RFC 4180 CSV as text, and the same cells as an
+    // HTML table, which is what spreadsheets paste (they split pasted text on
+    // every comma, ignoring quotes).
+    const write = spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Copy as CSV" }));
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+      const [item] = write.mock.calls[0]![0];
+      expect([...item!.types].sort()).toEqual(["text/html", "text/plain"]);
+      const csv = await (await item!.getType("text/plain")).text();
+      expect(JSON.stringify(csv)).toBe(JSON.stringify(toCsv(header, rows)));
+      expect(csv).toContain('"comma, inside","a, b, c","1,2"\r\n');
+      expect(await (await item!.getType("text/html")).text()).toBe(toHtmlTable(header, rows));
+      expect(mockWriteText.mock.calls.length).toBe(1);
+    } finally {
+      write.mockRestore();
+    }
     expect(
       csvDownloadText({ header, rows, align: [] }, "exact").startsWith(
         `${String.fromCharCode(0xfeff)}Name,Formula,Code`,
@@ -436,7 +450,7 @@ describe("tables", () => {
     const cells = Array.from(document.querySelectorAll("tbody tr td:first-child")).map(
       (cell) => cell.textContent,
     );
-    expect(cells).toEqual(["pipe | inside", 'quote "q"']);
+    expect(cells).toEqual(["pipe | inside", 'quote "q"', "comma, inside"]);
   });
 
   test("a 30-column table scrolls in its own region and an empty table renders", () => {

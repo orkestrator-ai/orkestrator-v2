@@ -3,7 +3,11 @@ import { createApplicationMenuTemplate } from "../electron/application-menu";
 import type { MenuItemConstructorOptions } from "electron";
 import { RendererDebugTools, type DebugRenderer } from "../electron/renderer-debug-tools";
 import { registerMainIpc } from "../electron/ipc";
-import { MAX_CLIPBOARD_IMAGE_BYTES, type ClipboardItemLike } from "../electron/clipboard";
+import {
+  MAX_CLIPBOARD_IMAGE_BYTES,
+  MAX_CLIPBOARD_RICH_TEXT_CHARS,
+  type ClipboardItemLike,
+} from "../electron/clipboard";
 import { fixtureTargets } from "@orkestrator/protocol/testing/web-annotations-fixtures";
 
 const CAPTURE_ID = "capture-0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -337,6 +341,37 @@ describe("main IPC registration", () => {
       ).rejects.toThrow("Expected clipboard image options");
     }
     expect(harness.nativeImage.createFromDataURL).not.toHaveBeenCalled();
+    expect(harness.clipboardApi.write).not.toHaveBeenCalled();
+  });
+
+  test("write-html writes one entry with both the HTML and plain-text flavors", async () => {
+    const harness = createHarness();
+    await harness.invoke("orkestrator:clipboard:write-html", "<table></table>", 'a,"b, c"');
+    expect(harness.clipboardApi.write).toHaveBeenCalledTimes(1);
+    const entry = harness.createClipboardItem.mock.calls[0]![0];
+    expect(Object.keys(entry).sort()).toEqual(["text/html", "text/plain"]);
+    expect(await entry["text/html"]!.text()).toBe("<table></table>");
+    expect(await entry["text/plain"]!.text()).toBe('a,"b, c"');
+  });
+
+  test("write-html rejects non-string payloads and oversized ones without writing", async () => {
+    const harness = createHarness();
+    for (const [html, text] of [
+      [null, "x"],
+      ["<b>x</b>", 42],
+      [undefined, undefined],
+    ]) {
+      await expect(harness.invoke("orkestrator:clipboard:write-html", html, text)).rejects.toThrow(
+        "Expected clipboard HTML and text",
+      );
+    }
+    await expect(
+      harness.invoke(
+        "orkestrator:clipboard:write-html",
+        "x".repeat(MAX_CLIPBOARD_RICH_TEXT_CHARS),
+        "y",
+      ),
+    ).rejects.toThrow("Clipboard text is too large to copy");
     expect(harness.clipboardApi.write).not.toHaveBeenCalled();
   });
 

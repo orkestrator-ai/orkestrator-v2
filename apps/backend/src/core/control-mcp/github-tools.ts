@@ -65,7 +65,7 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
     {
       title: "Read GitHub",
       description:
-        "Read GitHub with the GitHub credential from Settings. kind: issues | pulls (list; state, labels, query in GitHub search syntax), issue | pull (number; pull adds checks, reviews, files), runs (Actions; branch, status), run (actionsRun; failedLogs adds failed jobs' log tails), api (REST GET path, or a GraphQL query; no mutations). repository is owner/name, default the project's.",
+        "Read GitHub with the GitHub credential from Settings. kind: issues | pulls (list; state, labels, query in GitHub search syntax), issue | pull (number; pull adds checks, reviews, files), runs (Actions; branch, status), run (actionsRun; failedLogs adds failed jobs' log tails and annotations), api (REST GET path, or a GraphQL query; no mutations). repository is owner/name, default the project's.",
       inputSchema: toolInput(
         Schema.Struct({
           kind: Schema.Literals(READ_KINDS),

@@ -2258,8 +2258,11 @@ own shell stays off the network.
   search syntax), `issue` and `pull` (one by `number`; `pull` adds checks and
   commit statuses, each reviewer's latest review, requested reviewers and
   changed files), `runs` (Actions runs, by `branch` and `status`), `run` (one
-  by `actionsRun`, with its jobs and failed steps; `failedLogs` adds the end
-  of each failed job's log), and `api`: a REST `GET` of any `path`, or a
+  by `actionsRun`, with its jobs and failed steps; `failedLogs` adds, for
+  each failed job, the end of its log and its annotations, errors first:
+  the reason GitHub gives when it never started the job, such as a billing
+  or runner problem that leaves no log, and failures a test reporter pinned
+  to a file and line), and `api`: a REST `GET` of any `path`, or a
   GraphQL `graphql` query. A GraphQL document naming a mutation or
   subscription anywhere outside a string or comment is refused before it is
   sent (`graphQlChangesState`).
@@ -2290,7 +2293,8 @@ workflows. Those stay with the user or a worker.
 comments are cut at 20,000 characters, an issue keeps its newest 50 comments
 (`olderComments` counts the rest), a pull request lists at most 300 files,
 and a run reads up to five failed jobs' logs, keeping the last 16,000
-characters of each and reading at most 20 MiB. The log download is the
+characters of each and reading at most 20 MiB, and up to ten annotations
+per job, each cut at 1,000 characters. The log download is the
 short-lived URL GitHub redirects to, fetched without the credential. An
 `api` answer over 200,000 characters comes back as the start of its text
 with `truncated: true`. Errors keep GitHub's short reason (which label or

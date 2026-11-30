@@ -147,6 +147,13 @@ export const GitHubWorkflowRunReadSchema = openRecord({
       failedSteps: mutableArray(Schema.String),
       /** The end of the job's log, for failed jobs when logs were asked for. */
       logTail: Schema.optional(Schema.String),
+      /**
+       * The job's annotations, errors first, for failed jobs when logs were
+       * asked for: why GitHub did not start it, or failures pinned to a line.
+       */
+      annotations: Schema.optional(
+        mutableArray(openRecord({ level: Schema.String, message: Schema.String })),
+      ),
     }),
   ),
   jobsTruncated: Schema.Boolean,

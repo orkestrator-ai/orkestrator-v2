@@ -33,6 +33,8 @@ export const GITHUB_REPOSITORY_LIMITS = {
   jobs: 100,
   failedLogJobs: 5,
   logTailChars: 16_000,
+  annotations: 10,
+  annotationChars: 1_000,
   logDownloadBytes: 20 * 1024 * 1024,
   apiChars: 200_000,
   commentBody: 65_536,
@@ -559,6 +561,38 @@ export async function readJobLogTail(
   return prefix + tail;
 }
 
+/**
+ * A failed job's annotations, errors first. A job is a check run with the
+ * same id, and its annotations carry what the log cannot: the reason GitHub
+ * never started it (billing, a missing runner, an invalid workflow), and the
+ * failures a test reporter or problem matcher pinned to a file and line.
+ */
+async function readJobAnnotations(
+  token: string,
+  repository: GitHubRepositoryRef,
+  jobId: number,
+  fetchImpl: GitHubFetch,
+): Promise<Json[]> {
+  const { data } = await get<unknown>(
+    token,
+    `${repoPath(repository)}/check-runs/${positiveInteger(jobId, "jobId")}/annotations?per_page=50`,
+    "read annotations",
+    fetchImpl,
+  );
+  const rank = (level: string) => (level === "failure" ? 0 : level === "warning" ? 1 : 2);
+  return records(data)
+    .map((annotation) => ({
+      level: stringValue(annotation.annotation_level),
+      message: clip(stringValue(annotation.message), L.annotationChars),
+      ...(optionalString(annotation.title) ? { title: stringValue(annotation.title) } : {}),
+      ...(optionalString(annotation.path) && annotation.path !== ".github"
+        ? { path: stringValue(annotation.path), line: numberValue(annotation.start_line) }
+        : {}),
+    }))
+    .sort((a, b) => rank(a.level) - rank(b.level))
+    .slice(0, L.annotations);
+}
+
 export async function getWorkflowRun(
   token: string,
   repository: GitHubRepositoryRef,
@@ -591,11 +625,14 @@ export async function getWorkflowRun(
     const failed = jobs.filter((job) => job.conclusion === "failure").slice(0, L.failedLogJobs);
     await Promise.all(
       failed.map(async (job) => {
-        try {
-          job.logTail = await readJobLogTail(token, repository, Number(job.id), fetchImpl);
-        } catch {
-          job.logTail = "(log unavailable)";
-        }
+        const [logTail, annotations] = await Promise.all([
+          readJobLogTail(token, repository, Number(job.id), fetchImpl).catch(
+            () => "(log unavailable)",
+          ),
+          readJobAnnotations(token, repository, Number(job.id), fetchImpl).catch(() => null),
+        ]);
+        job.logTail = logTail;
+        if (annotations?.length) job.annotations = annotations;
       }),
     );
   }

@@ -322,6 +322,26 @@ describe("reads", () => {
           }),
       ],
       ["GET https://logs.example.invalid/job-11", () => new Response(longLog)],
+      [
+        "GET /repos/acme/web/check-runs/11/annotations",
+        () =>
+          json([
+            { annotation_level: "warning", message: "Node 16 is deprecated", path: ".github" },
+            {
+              annotation_level: "failure",
+              message: "The job was not started because recent account payments have failed.",
+              path: ".github",
+              start_line: 1,
+            },
+            {
+              annotation_level: "failure",
+              title: "Test failed",
+              message: "x".repeat(5_000),
+              path: "src/a.test.ts",
+              start_line: 12,
+            },
+          ]),
+      ],
     ]);
     const runs = await listWorkflowRuns(TOKEN, REPO, { status: "failure" }, fetchImpl);
     expectResult(listGitHubWorkflowRunsCommand, runs);
@@ -336,6 +356,25 @@ describe("reads", () => {
     expect(run.jobs.find((job) => job.id === 12)?.logTail).toBeUndefined();
     const download = calls.find((call) => call.url.startsWith("https://logs.example.invalid/"));
     expect(download?.auth).toBeNull();
+    // Errors first, the workflow-level path left out, messages bounded.
+    expect(failed?.annotations?.map((annotation) => annotation.level)).toEqual([
+      "failure",
+      "failure",
+      "warning",
+    ]);
+    expect(failed?.annotations?.[0]).toEqual({
+      level: "failure",
+      message: "The job was not started because recent account payments have failed.",
+    });
+    expect(failed?.annotations?.[1]).toMatchObject({
+      title: "Test failed",
+      path: "src/a.test.ts",
+      line: 12,
+    });
+    expect(failed?.annotations?.[1]?.message.length).toBeLessThan(
+      GITHUB_REPOSITORY_LIMITS.annotationChars + 20,
+    );
+    expect(run.jobs.find((job) => job.id === 12)?.annotations).toBeUndefined();
   });
 });
 

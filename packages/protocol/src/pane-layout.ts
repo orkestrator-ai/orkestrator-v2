@@ -22,8 +22,64 @@ export const LEGACY_PANE_LAYOUT_VERSION = 1;
 export const PROVIDER_NATIVE_PANE_LAYOUT_VERSION = 2;
 export const PANE_LAYOUT_VERSION = 3;
 
-/** Matches the nine direct tab-selection shortcuts exposed by the renderer. */
-export const MAX_TABS_PER_ENVIRONMENT = 9;
+/**
+ * The most tabs one environment's layout may hold, counted by
+ * {@link countTabsTowardLimit}. Every tab stays mounted while it is open, so
+ * this bounds the renderer's per-environment cost. Ctrl+1–9 select the first
+ * nine tabs and the last-tab shortcut (⌃0 on macOS; Ctrl+9 elsewhere once
+ * more than nine are open) reaches the end.
+ */
+export const MAX_TABS_PER_ENVIRONMENT = 20;
+
+/** The fields of a persisted or renderer tab that decide whether it counts. */
+export interface TabLimitTab {
+  readonly id?: unknown;
+  readonly type?: unknown;
+  readonly embeddedIn?: unknown;
+}
+
+/**
+ * How many of `tabs` count toward {@link MAX_TABS_PER_ENVIRONMENT}: the tabs a
+ * tab bar shows. An agent embedded in a design canvas tab is shown as that
+ * design's panel, so it is part of the design rather than a tab of its own.
+ * Only one embedded tab per design present in `tabs` is free; an orphaned,
+ * nested or second embedding still counts, so a layout no renderer normalized
+ * holds at most twice the limit.
+ */
+export function countTabsTowardLimit(tabs: Iterable<TabLimitTab>): number {
+  const list = Array.from(tabs);
+  const hosts = new Set<unknown>();
+  for (const tab of list) if (tab.type === "design-canvas") hosts.add(tab.id);
+  const claimed = new Set<unknown>();
+  let count = 0;
+  for (const tab of list) {
+    const host = tab.embeddedIn;
+    if (
+      typeof host === "string" &&
+      tab.type !== "design-canvas" &&
+      hosts.has(host) &&
+      !claimed.has(host)
+    ) {
+      claimed.add(host);
+      continue;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Whether `candidate` can join `tabs` without going over the limit. A tab
+ * opened straight into a design that has no agent yet (`embeddedIn` naming a
+ * design in `tabs`) adds nothing to the count, so it fits even at the limit.
+ */
+export function hasRoomForTab(
+  tabs: Iterable<TabLimitTab>,
+  candidate: TabLimitTab = {},
+  maxTabs: number = MAX_TABS_PER_ENVIRONMENT,
+): boolean {
+  return countTabsTowardLimit([...tabs, candidate]) <= maxTabs;
+}
 
 export const PANE_LAYOUT_UNSUPPORTED_VERSION_MARKER = "Unsupported pane layout version:";
 

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import os from "node:os";
 import path from "node:path";
 import { UNTRACKED_SCAN_MAX_FILES } from "../../apps/backend/src/core/commands/index.js";
+import { MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
 import { __testing, parseOptions } from "../../scripts/recurring-live-ab";
 import {
   BUSY_ROWS,
@@ -240,9 +241,9 @@ function busyHarness(scenario: Scenario = {}) {
       return json({ messageId: "m1" });
     }
     if (verb === "review launch") {
-      // The review environment holds at most nine tabs, as the backend refuses.
+      // The review environment holds at most the backend's tab limit.
       const tabs = (reviewLayout.root as { tabs: Array<{ id: string }> }).tabs;
-      if (tabs.length >= 9)
+      if (tabs.length >= MAX_TABS_PER_ENVIRONMENT)
         return { status: 1, stdout: JSON.stringify({ error: { code: "operation-failed" } }) };
       tabs.push({ id: `multi-review:wf-${now}` });
       reviewReads = 0;
@@ -777,37 +778,38 @@ describe("busy phase", () => {
     expect(result.timeouts).toEqual({});
     expect(result.samples["burst-badge"]).toHaveLength(4);
   });
-  test("each review's tabs are closed, so rounds past the ninth still launch reviews", async () => {
+  test("each review's tabs are closed, so rounds past the tab limit still launch reviews", async () => {
     const h = busyHarness();
+    const rounds = MAX_TABS_PER_ENVIRONMENT + 3;
     const result = await measureBusy(
       h.gateway,
       h.cli,
-      options({ busyClients: [0], busyRounds: 12 }),
+      options({ busyClients: [0], busyRounds: rounds }),
       undefined,
       h.runtime,
     );
     expect(result.failures).toEqual([]);
-    expect(result.obligations.workflows).toBe(12);
+    expect(result.obligations.workflows).toBe(rounds);
     // Only the last review's tab is left, beside the terminal.
     expect(h.reviewTabs()).toHaveLength(2);
     expect(h.reviewTabs().filter((id) => id.startsWith("multi-review:"))).toHaveLength(1);
-    expect(h.layoutWrites).toHaveLength(11);
+    expect(h.layoutWrites).toHaveLength(rounds - 1);
   });
   test("without the tab close a long run's reviews stop launching (the soak's failure)", async () => {
     const h = busyHarness({ keepReviewTabs: true });
     const result = await measureBusy(
       h.gateway,
       h.cli,
-      options({ busyClients: [0], busyRounds: 11 }),
+      options({ busyClients: [0], busyRounds: MAX_TABS_PER_ENVIRONMENT + 2 }),
       undefined,
       h.runtime,
     );
-    // One terminal tab and eight reviews fill the nine.
-    expect(result.obligations.workflows).toBe(8);
+    // One terminal tab and one review per round fill the layout.
+    expect(result.obligations.workflows).toBe(MAX_TABS_PER_ENVIRONMENT - 1);
     expect(result.failures.map((entry) => [entry.round, entry.step])).toEqual([
-      [9, "workflow"],
-      [10, "workflow"],
-      [11, "workflow"],
+      [MAX_TABS_PER_ENVIRONMENT, "workflow"],
+      [MAX_TABS_PER_ENVIRONMENT + 1, "workflow"],
+      [MAX_TABS_PER_ENVIRONMENT + 2, "workflow"],
     ]);
   });
   test("a pane layout tree loses only one review's tabs", () => {

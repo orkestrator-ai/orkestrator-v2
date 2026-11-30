@@ -339,6 +339,21 @@ export function DraggableTabBar({
   );
   useEffect(() => restoreKeyboardCloseFocus(), [restoreKeyboardCloseFocus]);
 
+  // A tab selected out of view (Ctrl+0, a new tab, agent mail) is scrolled
+  // into the strip. Moving `scrollLeft` keeps this to the strip:
+  // `scrollIntoView` would also scroll every overflow-hidden ancestor.
+  const activeTabId = pane.activeTabId;
+  const visibleTabCount = visibleTabs.length;
+  useEffect(() => {
+    const strip = stripRef.current;
+    const selected = strip?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!strip || !selected || !activeTabId || visibleTabCount === 0) return;
+    const stripBox = strip.getBoundingClientRect();
+    const tabBox = selected.getBoundingClientRect();
+    if (tabBox.left < stripBox.left) strip.scrollLeft -= stripBox.left - tabBox.left;
+    else if (tabBox.right > stripBox.right) strip.scrollLeft += tabBox.right - stripBox.right;
+  }, [activeTabId, visibleTabCount]);
+
   const handleCloseAll = useCallback(() => {
     closeTabs(visibleTabs.map((tab) => tab.id));
   }, [closeTabs, visibleTabs]);

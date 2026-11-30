@@ -6,7 +6,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
-import { MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
+import { hasRoomForTab } from "@orkestrator/protocol/pane-layout";
 import { toast } from "sonner";
 import { createLogger } from "@orkestrator/protocol/logger";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -184,9 +184,7 @@ export function useCommandPaletteContext({
   const agentTabBlock =
     selectedEnvironment?.setupPhase === "running"
       ? "setup"
-      : tabLayout &&
-          getAllLeaves(tabLayout.root).reduce((count, leaf) => count + leaf.tabs.length, 0) >=
-            MAX_TABS_PER_ENVIRONMENT
+      : tabLayout && !hasRoomForTab(getAllLeaves(tabLayout.root).flatMap((leaf) => leaf.tabs))
         ? "limit"
         : !selectedEnvironment || selectedEnvironment.status !== "running"
           ? "unavailable"

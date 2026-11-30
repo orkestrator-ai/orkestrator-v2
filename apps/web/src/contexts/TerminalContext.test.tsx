@@ -19,7 +19,7 @@ describe("TerminalContext", () => {
 
     render(<OptionalConsumer />);
     expect(screen.getByText("no-context")).toBeDefined();
-    expect(MAX_TABS).toBe(9);
+    expect(MAX_TABS).toBe(20);
   });
 
   test("requires the provider for the strict hook", () => {

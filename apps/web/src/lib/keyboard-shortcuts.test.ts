@@ -6,7 +6,10 @@ import {
   filterKeyboardShortcuts,
   isKeyboardShortcutsShortcut,
   isSubmitShortcut,
+  isZoomResetShortcut,
+  LAST_TAB_INDEX,
   shortcutKeys,
+  tabShortcutTarget,
 } from "./keyboard-shortcuts";
 
 function ids(groups: ReturnType<typeof filterKeyboardShortcuts>): string[] {
@@ -328,5 +331,68 @@ describe("isSubmitShortcut", () => {
     expect(isSubmitShortcut(keydown({ key: "Enter", metaKey: true, isComposing: true }))).toBe(
       false,
     );
+  });
+});
+
+describe("tabShortcutTarget", () => {
+  const ctrl = (digit: number, extra: KeyboardEventInit = {}) =>
+    keydown({ ctrlKey: true, code: `Digit${digit}`, key: String(digit), ...extra });
+
+  test("Ctrl+1–8 select the first eight tabs everywhere", () => {
+    for (const platform of ["mac", "other"] as const)
+      for (let digit = 1; digit <= 8; digit++)
+        expect(tabShortcutTarget(ctrl(digit), platform)).toBe(digit - 1);
+  });
+
+  test("on macOS ⌃9 is the ninth tab and ⌃0 the last", () => {
+    expect(tabShortcutTarget(ctrl(9), "mac")).toBe(8);
+    expect(tabShortcutTarget(ctrl(0), "mac")).toBe(LAST_TAB_INDEX);
+  });
+
+  test("elsewhere Ctrl+9 is the last tab and Ctrl+0 is left to Actual Size", () => {
+    expect(tabShortcutTarget(ctrl(9), "other")).toBe(LAST_TAB_INDEX);
+    expect(tabShortcutTarget(ctrl(0), "other")).toBeNull();
+  });
+
+  test("reads the physical key, falling back to the character", () => {
+    expect(tabShortcutTarget(keydown({ ctrlKey: true, code: "Digit3", key: '"' }), "mac")).toBe(2);
+    expect(tabShortcutTarget(keydown({ ctrlKey: true, key: "0" }), "mac")).toBe(LAST_TAB_INDEX);
+  });
+
+  test("ignores other modifiers and plain digits", () => {
+    expect(tabShortcutTarget(keydown({ code: "Digit1", key: "1" }), "mac")).toBeNull();
+    for (const extra of [{ metaKey: true }, { altKey: true }, { shiftKey: true }])
+      expect(tabShortcutTarget(ctrl(1, extra), "mac")).toBeNull();
+  });
+});
+
+describe("isZoomResetShortcut", () => {
+  test("is ⌘0 on macOS, leaving ⌃0 to the last-tab shortcut", () => {
+    expect(isZoomResetShortcut(keydown({ metaKey: true, key: "0" }), "mac")).toBe(true);
+    expect(isZoomResetShortcut(keydown({ ctrlKey: true, key: "0" }), "mac")).toBe(false);
+  });
+
+  test("is Ctrl+0 (or ⌘0) elsewhere", () => {
+    expect(isZoomResetShortcut(keydown({ ctrlKey: true, key: "0" }), "other")).toBe(true);
+    expect(isZoomResetShortcut(keydown({ metaKey: true, key: "0" }), "other")).toBe(true);
+  });
+
+  test("needs exactly one modifier, no Alt, and the 0 key", () => {
+    for (const platform of ["mac", "other"] as const) {
+      expect(isZoomResetShortcut(keydown({ key: "0" }), platform)).toBe(false);
+      expect(
+        isZoomResetShortcut(keydown({ metaKey: true, ctrlKey: true, key: "0" }), platform),
+      ).toBe(false);
+      expect(
+        isZoomResetShortcut(
+          keydown({ metaKey: true, ctrlKey: true, altKey: true, key: "0" }),
+          platform,
+        ),
+      ).toBe(false);
+      expect(
+        isZoomResetShortcut(keydown({ ctrlKey: true, altKey: true, key: "0" }), platform),
+      ).toBe(false);
+      expect(isZoomResetShortcut(keydown({ metaKey: true, key: "9" }), platform)).toBe(false);
+    }
   });
 });

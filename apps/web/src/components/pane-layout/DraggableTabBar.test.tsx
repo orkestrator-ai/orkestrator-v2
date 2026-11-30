@@ -133,6 +133,28 @@ describe("DraggableTabBar", () => {
 
     beforeEach(() => onDragStart.mockClear());
 
+    test("scrolls a tab selected out of view into the strip", async () => {
+      const { container } = renderStrip(["one", "two", "three"]);
+      const strip = container.querySelector<HTMLElement>('[role="tablist"]')!;
+      const box = (left: number, right: number) => ({ left, right }) as DOMRect;
+      strip.getBoundingClientRect = () => box(0, 100);
+      const tabs = strip.querySelectorAll<HTMLElement>('[role="tab"]');
+      tabs.forEach((tab, index) => {
+        tab.getBoundingClientRect = () =>
+          box(index * 120 - strip.scrollLeft, index * 120 + 110 - strip.scrollLeft);
+      });
+
+      act(() => {
+        appCommandStore(paneLayoutStore).getState().setActiveTab("default", "three", environmentId);
+      });
+      await waitFor(() => expect(strip.scrollLeft).toBe(250));
+
+      act(() => {
+        appCommandStore(paneLayoutStore).getState().setActiveTab("default", "one", environmentId);
+      });
+      await waitFor(() => expect(strip.scrollLeft).toBe(0));
+    });
+
     test("exposes a tablist of one focusable tab per tab, with no other tab stops", () => {
       const { container } = renderStrip(["one", "two"], "two");
 

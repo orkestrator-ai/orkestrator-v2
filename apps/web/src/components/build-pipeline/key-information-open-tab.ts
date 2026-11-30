@@ -1,4 +1,4 @@
-import { keyInformationTabId } from "@orkestrator/protocol/pane-layout";
+import { hasRoomForTab, keyInformationTabId } from "@orkestrator/protocol/pane-layout";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import type { KeyInformationTabData, TabInfo } from "@/types/paneLayout";
@@ -14,7 +14,7 @@ export function openKeyInformationTab(options: {
   scope: NodeScope;
   environmentId: string;
   activePaneId: string;
-  allTabs: readonly Pick<TabInfo, "id" | "type" | "keyInformationTabData">[];
+  allTabs: readonly Pick<TabInfo, "id" | "type" | "embeddedIn" | "keyInformationTabData">[];
   maxTabs: number;
   target: KeyInformationTabData;
   addTab: (paneId: string, tab: TabInfo, environmentId: string) => void;
@@ -36,7 +36,7 @@ export function openKeyInformationTab(options: {
     store.setActiveTab(pane.id, openTab.id, environmentId);
     return true;
   }
-  if (options.allTabs.length >= options.maxTabs) {
+  if (!hasRoomForTab(options.allTabs, {}, options.maxTabs)) {
     options.onTabLimit();
     return false;
   }

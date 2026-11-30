@@ -60,6 +60,7 @@ import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events
 
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { appCommandStore } from "@/test/app-command-store";
+import { LAST_TAB_INDEX } from "@/lib/keyboard-shortcuts";
 
 const LEGACY_SELECTION_STORAGE_KEY = "orkestrator.pane-selection.v1";
 
@@ -5622,7 +5623,7 @@ describe("TerminalContainer", () => {
       useEffect(() => {
         if (!selectTab || !closeActiveTab || didRunRef.current) return;
         didRunRef.current = true;
-        selectTab(-1);
+        selectTab(-2);
         selectTab(99);
         selectTab(0);
         closeActiveTab();
@@ -5689,6 +5690,54 @@ describe("TerminalContainer", () => {
       expect(
         appCommandStore(paneLayoutStore).getState().getPane("right", "env-visible")?.activeTabId,
       ).toBe("right-second");
+    });
+  });
+
+  test("LAST_TAB_INDEX selects the active pane's last visible tab, past a design's agent", async () => {
+    function LastTabHarness() {
+      const { selectTab } = useTerminalContext();
+      const didRunRef = useRef(false);
+      useEffect(() => {
+        if (!selectTab || didRunRef.current) return;
+        didRunRef.current = true;
+        selectTab(LAST_TAB_INDEX);
+      }, [selectTab]);
+      return null;
+    }
+
+    appCommandStore(paneLayoutStore).setState((state) => ({
+      environments: new Map(state.environments).set("env-visible", {
+        root: {
+          kind: "leaf",
+          id: "default",
+          tabs: [
+            { id: "first", type: "plain" },
+            { id: "design", type: "design-canvas", designCanvasData: { canvasId: "c1" } },
+            { id: "design-agent", type: "plain", embeddedIn: "design" },
+          ],
+          activeTabId: "first",
+        },
+        activePaneId: "default",
+        containerId: "container-visible",
+      }),
+    }));
+
+    renderInAppCommandScope(
+      <TerminalProvider>
+        <TerminalContainer
+          environmentId="env-visible"
+          containerId="container-visible"
+          isContainerRunning
+          isActive
+        />
+        <LastTabHarness />
+      </TerminalProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        appCommandStore(paneLayoutStore).getState().getPane("default", "env-visible")?.activeTabId,
+      ).toBe("design");
     });
   });
 

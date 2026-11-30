@@ -67,8 +67,12 @@ design tab.
 
 - **Embedding.** The agent stays an ordinary native tab in the design tab's
   pane, marked `embeddedIn: <design tab id>`, so the backend, agent mail, tab
-  teardown and every tab lookup still find it. The tab strip and Ctrl+1–9
-  skip it and its host renders it. After every pane-store change
+  teardown and every tab lookup still find it. The tab strip and the
+  Ctrl+number shortcuts skip it and its host renders it, and it does not count
+  toward the environment's tab limit (`countTabsTowardLimit` in
+  `packages/protocol/src/pane-layout.ts`): a design and its agent use one
+  slot, so the dialog opens it straight into the design (`embedIn`) even when
+  only one slot is free. After every pane-store change
   `normalizeEmbeddedTabs` (`apps/web/src/lib/pane-layout-embedded.ts`)
   keeps three facts true: the agent follows its design to another pane (a
   pane left with nothing else closes), a pane never selects an embedded tab

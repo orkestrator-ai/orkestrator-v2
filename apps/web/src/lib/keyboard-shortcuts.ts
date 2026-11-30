@@ -277,8 +277,15 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
         id: "select-tab",
         description: "Switch to tab 1–9",
         mac: ["⌃", "1–9"],
-        other: ["Ctrl", "1–9"],
+        other: ["Ctrl", "1–8"],
         keywords: ["number", "digit"],
+      },
+      {
+        id: "select-last-tab",
+        description: "Switch to the last tab",
+        mac: ["⌃", "0"],
+        other: ["Ctrl", "9"],
+        keywords: ["number", "digit", "end"],
       },
       {
         id: "toggle-files-panel",
@@ -623,4 +630,44 @@ export function isSubmitShortcut(event: {
     event.keyCode === 229 ||
     event.nativeEvent?.keyCode === 229
   );
+}
+
+/**
+ * ⌘0 (Ctrl+0 off macOS) resets zoom, the app's and a design canvas's. On
+ * macOS ⌃0 is the last-tab shortcut ({@link tabShortcutTarget}), so it is not
+ * a zoom reset there.
+ */
+export function isZoomResetShortcut(
+  event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "key">,
+  platform: ShortcutPlatform,
+): boolean {
+  if (event.key !== "0" || event.altKey || event.metaKey === event.ctrlKey) return false;
+  return platform !== "mac" || event.metaKey;
+}
+
+/** Selects the last tab of the active pane in {@link tabShortcutTarget}. */
+export const LAST_TAB_INDEX = -1;
+
+/**
+ * The tab a Ctrl+digit press selects in the active pane: a 0-based index,
+ * {@link LAST_TAB_INDEX}, or null when the press is not a tab shortcut.
+ * Ctrl+1–9 pick the first nine tabs. On macOS ⌃0 picks the last one. Elsewhere
+ * Ctrl+0 is the View menu's Actual Size, so Ctrl+9 picks the last tab instead,
+ * which is the ninth whenever no more than nine are open.
+ */
+export function tabShortcutTarget(
+  event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "code" | "key">,
+  platform: ShortcutPlatform,
+): number | null {
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null;
+  // The physical key first: `key` varies with the keyboard layout.
+  const digit = event.code?.startsWith("Digit")
+    ? Number(event.code.slice(5))
+    : /^[0-9]$/.test(event.key)
+      ? Number(event.key)
+      : NaN;
+  if (digit >= 1 && digit <= 8) return digit - 1;
+  if (digit === 9) return platform === "mac" ? 8 : LAST_TAB_INDEX;
+  if (digit === 0 && platform === "mac") return LAST_TAB_INDEX;
+  return null;
 }

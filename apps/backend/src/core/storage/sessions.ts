@@ -5,7 +5,11 @@ import { StoreCorruptError } from "./database.js";
 import { UsageHistoryStore, type RecordUsageTurnsInput } from "../usage-history-store.js";
 import type { UsageEnvironmentLabel } from "../usage-history-record.js";
 import type { UsageHistoryQuery, UsageHistoryReport } from "@orkestrator/protocol/usage-history";
-import { keyInformationTabId, MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
+import {
+  countTabsTowardLimit,
+  keyInformationTabId,
+  MAX_TABS_PER_ENVIRONMENT,
+} from "@orkestrator/protocol/pane-layout";
 import { preserveNotesCompletion } from "@orkestrator/protocol/pane-layout-merge";
 import {
   AGENT_HANDOFF_PRUNE_GRACE_MS,
@@ -731,7 +735,7 @@ export class SessionsRepository {
       let target = existingLeaf;
       let tabId = typeof existingTab?.id === "string" ? existingTab.id : undefined;
       if (!target || !tabId) {
-        const tabCount = leaves.reduce((count, leaf) => count + leaf.tabs.length, 0);
+        const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
         // A full layout keeps the pipeline tab, where the Notes step is selected.
         if (tabCount >= MAX_TABS_PER_ENVIRONMENT) return null;
         target =
@@ -820,7 +824,7 @@ export class SessionsRepository {
 
       const existingLeaf = leaves.find((leaf) => leaf.tabs.some((tab) => tab.isSetupTab === true));
       const existingTab = existingLeaf?.tabs.find((tab) => tab.isSetupTab === true);
-      const tabCount = leaves.reduce((count, leaf) => count + leaf.tabs.length, 0);
+      const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
       if (!existingTab && tabCount >= MAX_TABS_PER_ENVIRONMENT) {
         // Setup still runs. A full layout only costs this view of its output.
         if (previous) return previous;
@@ -930,7 +934,7 @@ export class SessionsRepository {
         throw new Error(`Tab belongs to a different agent platform: ${input.tabId}`);
       }
       if (!existingTab) {
-        const tabCount = leaves.reduce((count, leaf) => count + leaf.tabs.length, 0);
+        const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
         if (tabCount >= MAX_TABS_PER_ENVIRONMENT) {
           throw new Error(
             `Environment already has the maximum of ${MAX_TABS_PER_ENVIRONMENT} tabs`,
@@ -1035,7 +1039,7 @@ export class SessionsRepository {
         throw new Error(`Tab ID is already in use: ${input.tabId}`);
       }
       if (!existingTab) {
-        const tabCount = leaves.reduce((count, leaf) => count + leaf.tabs.length, 0);
+        const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
         if (tabCount >= MAX_TABS_PER_ENVIRONMENT) {
           throw new Error(
             `Environment already has the maximum of ${MAX_TABS_PER_ENVIRONMENT} tabs`,

@@ -307,13 +307,13 @@ export function DesignWorkspaceDialog({
 
   // Layout facts follow the pane store so open/focus choices stay current.
   // Subscribing to this environment's layout re-renders on tab/pane changes;
-  // the facts themselves are cheap to derive (at most MAX_TABS tabs).
+  // the facts themselves are cheap to derive (a few dozen tabs at most).
   usePaneLayoutStore((state) => state.environments.get(environmentId));
   const hydrated = usePaneLayoutStore((state) => state.hydration.get(environmentId) === "done");
   const facts = readDesignLayoutFacts(paneLayouts, environmentId);
   const environmentReady = Boolean(createTab) && hydrated;
   const withAgent = agent !== "none";
-  const plan = planDesignLaunch({ environmentReady, withAgent, facts });
+  const plan = planDesignLaunch({ environmentReady, facts });
   const nameProblem = validateDesignName(name);
   const readinessBlocked = Boolean(
     view &&
@@ -460,6 +460,8 @@ export function DesignWorkspaceDialog({
             // backend queue has it; see `handTabInitialPromptToBackend`.
             created = createTab(platform, {
               tabId,
+              // Opened into the design, so it fits even at the tab limit.
+              embedIn: canvasTabId,
               agentLaunchMode: "native",
               displayTitle: "Design",
               lockNativePlatform: true,

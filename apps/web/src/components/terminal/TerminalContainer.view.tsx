@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { BrowserPreviewOpenLinkEvent } from "@orkestrator/protocol/browser-preview";
 import { isMultiReviewTerminalPhase } from "@orkestrator/protocol/multi-review";
+import { countTabsTowardLimit, hasRoomForTab } from "@orkestrator/protocol/pane-layout";
 import {
   gitHubPullRequestKey,
   isGitHubPullRequestRef,
@@ -1250,7 +1251,7 @@ export function TerminalContainer({
       }
 
       const allTabs = getAllTabs(environmentId);
-      if (allTabs.length >= MAX_TABS) {
+      if (!hasRoomForTab(allTabs)) {
         log.debug("tabs.limit-reached", () => ({ environmentId, maxTabs: MAX_TABS }));
         showTabLimitReachedToast(MAX_TABS);
         return false;
@@ -1430,7 +1431,7 @@ export function TerminalContainer({
           store.setActiveTab(pane.id, openTab.id, environmentId);
           return true;
         }
-        if (allTabs.length >= MAX_TABS) {
+        if (!hasRoomForTab(allTabs)) {
           showTabLimitReachedToast(MAX_TABS);
           return false;
         }
@@ -1472,7 +1473,7 @@ export function TerminalContainer({
         }
       }
 
-      if (allTabs.length >= MAX_TABS) {
+      if (!hasRoomForTab(allTabs, { type, embeddedIn: options?.embedIn })) {
         log.debug("tabs.limit-reached", () => ({ environmentId, maxTabs: MAX_TABS }));
         showTabLimitReachedToast(MAX_TABS);
         return false;
@@ -1823,7 +1824,7 @@ export function TerminalContainer({
         return;
       }
 
-      if (allTabs.length >= MAX_TABS) {
+      if (!hasRoomForTab(allTabs)) {
         log.debug("tabs.limit-reached", () => ({ environmentId, maxTabs: MAX_TABS }));
         showTabLimitReachedToast(MAX_TABS);
         return;
@@ -1890,8 +1891,8 @@ export function TerminalContainer({
       const activePane = getActivePane(environmentId);
       // Numbered like the strip, which hides agents embedded in a design.
       const tabs = activePane ? visibleTabsOf(activePane.tabs) : [];
-      if (activePane && index >= 0 && index < tabs.length) {
-        const tab = tabs[index];
+      if (activePane && index >= -1 && index < tabs.length) {
+        const tab = tabs.at(index);
         if (tab) {
           paneLayouts.getState().setActiveTab(activePaneId, tab.id, environmentId);
         }
@@ -2009,7 +2010,7 @@ export function TerminalContainer({
       cancelTabLaunchFocus(environmentId, tabLaunchScope);
       handleSelectTab(index);
       const activePane = getActivePane(environmentId);
-      if (activePane && index >= 0 && index < activePane.tabs.length) revealIfObscured();
+      if (activePane && index >= -1 && index < activePane.tabs.length) revealIfObscured();
     },
     [environmentId, getActivePane, handleSelectTab, revealIfObscured, tabLaunchScope],
   );
@@ -2033,8 +2034,7 @@ export function TerminalContainer({
       setCreateTab(createTabFromContext);
       setSelectTab(selectTabFromContext);
       setCloseActiveTab(closeActiveTabFromContext);
-      const allTabs = getAllTabs(environmentId);
-      setTabCount(allTabs.length);
+      setTabCount(countTabsTowardLimit(getAllTabs(environmentId)));
       setCreateFileTab(createFileTabFromContext);
       setOpenFilePaths(getOpenFilePaths(environmentId));
     } else {
@@ -2127,7 +2127,7 @@ export function TerminalContainer({
   // without this separate subscription, the context retained the count from
   // mount even as tabs were added or removed.
   const registeredTabCount = currentEnvState
-    ? getAllLeaves(currentEnvState.root).flatMap((leaf) => leaf.tabs).length
+    ? countTabsTowardLimit(getAllLeaves(currentEnvState.root).flatMap((leaf) => leaf.tabs))
     : 0;
   useEffect(() => {
     if (!isActive || !isEnvironmentRunning || (!containerId && !isLocalEnvironmentReady)) return;

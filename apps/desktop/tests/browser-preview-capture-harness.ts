@@ -147,10 +147,15 @@ export class CaptureContents extends EventEmitter {
     return image;
   });
 
-  private nextProbe(): string | null {
+  private nextProbe(preparing = false): string | null {
     const probe = this.probes.length > 0 ? this.probes.shift()! : this.probe;
     if (!probe || !this.config) return null;
-    return JSON.stringify({ captureId: this.config.captureId, nonce: this.config.nonce, ...probe });
+    return JSON.stringify({
+      captureId: this.config.captureId,
+      nonce: this.config.nonce,
+      paintConfirmed: preparing,
+      ...probe,
+    });
   }
 
   private selected(config: Config) {
@@ -205,7 +210,7 @@ export class CaptureContents extends EventEmitter {
         waitedMs: 10,
       });
     }
-    if (script.startsWith("/*orkestrator:capture-prepare*/")) return this.nextProbe();
+    if (script.startsWith("/*orkestrator:capture-prepare*/")) return this.nextProbe(true);
     if (script.startsWith("/*orkestrator:capture-probe*/")) return this.nextProbe();
     if (script.startsWith("/*orkestrator:capture-cancel*/")) {
       this.config = null;

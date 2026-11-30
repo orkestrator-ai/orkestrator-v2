@@ -1,7 +1,7 @@
 # Annotation capture after the forced-DPR-2 relaunch misses or shows a stale frame (`e2e/agent-testing/web-annotations-electron.spec.ts`)
 
 - **ID:** 9806
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-16, while closing to-do 0044 (retired); branch
   `20261116-202159-e8c516ff60f3` from `main` at `a0920f1a7`
 - **Test:** `capture pixels stay on the target at preview zoom 0.8, 1 and 1.5 and at DPR 1 and 2`
@@ -44,3 +44,64 @@
   next step is to reproduce it with the paint wait instrumented (which of the
   two finished it) before choosing between waiting for a real frame in the
   product and waiting for the zoom to apply in the spec.
+
+## Recurrence (2026-11-30, CI)
+
+- **Run:** scheduled Electron qualification run 46450708732
+  (<https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/46450708732>),
+  job `Electron suite (ubuntu-latest, Xvfb)`, `main` at `53a82bbb7` (#2594).
+  Base commit `53a82bbb7`; `mise run flaky:recurrence -- 9806 --base
+  53a82bbb7 --registry-ref origin/main` answered **open**.
+- **Command:** `env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT
+  xvfb-run -a mise run test:logged -- --name electron-suite -- mise run
+  test:agent:electron` (the whole Electron suite, one worker): 1 failed,
+  6 skipped, 1 did not run, 82 passed (17.8 min). The previous run of that
+  workflow on 2026-11-28 (46091207436, a pull request) passed it.
+- **Failure:** `Error: forced-direct-dpr-2-zoom-1 highlight: no pixels`
+  (`expectBoxNear`, spec line 3528). The recorded pixels were
+  `{"highlight":null,"marker":{"x":404,"y":284,"width":312,"height":172},"expected":{"x":400,"y":280,"width":320,"height":180}}`:
+  the tinted marker was where it should be, but no amber selected border.
+
+## Resolution (2026-11-30)
+
+- **Root cause:** a product race in the capture's paint wait.
+  `waitForPaint` in `apps/desktop/electron/browser-preview-annotation-script.ts`
+  resolved after two animation frames **or 150 ms**, whichever came first,
+  and `capturePage()` then took the last frame the compositor had produced.
+  On a software-rendered device-pixel-ratio 2 surface (the 800 × 600 DIP
+  direct preview, 1600 × 1200 pixels), two frames took 99–149 ms on beelink
+  under Xvfb at load about 4. When the 150 ms timeout won, the image still
+  showed the hover outline: the failing local capture's border pixels were
+  the hover blue (38, 132, 255), not the selected amber (245, 158, 11), and
+  its tinted marker (shared by hover and selection) was in place. The same
+  race explains the 2026-11-16 run 2 image painted at the previous zoom. A
+  user on a slow machine could get a capture whose pixels are older than its
+  geometry.
+- **Evidence that the timeout was the path:** a diagnostic build recorded
+  which path ended each paint wait. In its 8 repeats, all 4 captures without
+  the highlight (4 failing runs) ended on the timeout. Of the 56 captures
+  that had it, 49 ended on the frames and 7 were timeouts that happened to
+  catch the new frame. The fifth failing run was the separate 10082 symptom.
+  Where the frames won on the direct DPR-2 layout, they took 99–149 ms.
+- **Fix:** `waitForPaint` waits up to 1 s for two frames. When the deadline
+  expires or the page is hidden, capture retains text evidence and marks the
+  capture stale. The main process reads pixels only after prepare confirms
+  both frames.
+- **Reproduced:** yes — `env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT
+  -u OZONE_PLATFORM -u XDG_SESSION_TYPE -u XDG_BACKEND -u GDK_BACKEND
+  -u QT_QPA_PLATFORM -u DISPLAY xvfb-run -a mise run test:logged -- --name
+  electron-9806 -- bunx playwright test --config
+  e2e/agent-testing/playwright.electron.config.ts web-annotations-electron.spec.ts
+  --grep "capture pixels stay" --repeat-each=N` on beelink. Before the fix:
+  1 of 4 runs, and 4 of 8 in the diagnostic build, failed with
+  `highlight: no pixels` (at `natural-direct-dpr-2` and
+  `forced-direct-dpr-2`). After the fix:
+  0 of 8 runs had a pixel failure. Two new unit cases in
+  `apps/desktop/tests/browser-preview-annotation-script.test.ts` (frames
+  160 ms apart; a hidden page) fail against the old wait and pass.
+- **Stress:** the 8-repeat run after the fix had 2 failures of a different
+  symptom, `Capture did not end: {"status":"selecting",…}`, at the first
+  capture after an Electron (re)launch. That is the 2026-11-16 run 1 symptom
+  above and was also seen before this fix (1 of 8 in a diagnostic run). It is
+  not the stale frame and is tracked separately as
+  [10082](10082-annotation-first-click-after-launch-not-selected.md).

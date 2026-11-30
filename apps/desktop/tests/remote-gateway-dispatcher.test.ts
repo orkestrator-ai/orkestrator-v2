@@ -7,6 +7,7 @@ import {
 } from "../electron/remote-gateway-dispatcher";
 
 const GLOBAL_DISPATCHER = Symbol.for("undici.globalDispatcher.1");
+const GLOBAL_DISPATCHER_V2 = Symbol.for("undici.globalDispatcher.2");
 
 afterEach(() => closeRemoteGatewayDispatcher());
 
@@ -67,6 +68,41 @@ describe("remoteGatewayDispatcher", () => {
     expect(pool).toBeInstanceOf(Agent);
   });
 
+  test("reads undici's version 2 key before the compatibility wrapper under version 1", () => {
+    const { Agent } = agentClass();
+    // undici 8 (Node 26) stores a wrapper that is not an Agent under the version 1 key.
+    class Dispatcher1Wrapper {
+      dispatch() {
+        return true;
+      }
+    }
+    const pool = remoteGatewayDispatcher({
+      global: {
+        [GLOBAL_DISPATCHER_V2]: new Agent(),
+        [GLOBAL_DISPATCHER]: new Dispatcher1Wrapper(),
+      },
+      loadFetch: () => undefined,
+      nodeFetch: true,
+    });
+    expect(pool).toBeInstanceOf(Agent);
+  });
+
+  test("a replaced version 2 dispatcher is not bypassed through the version 1 key", () => {
+    const { Agent } = agentClass();
+    class ProxyAgent {
+      dispatch() {
+        return true;
+      }
+    }
+    expect(
+      remoteGatewayDispatcher({
+        global: { [GLOBAL_DISPATCHER_V2]: new ProxyAgent(), [GLOBAL_DISPATCHER]: new Agent() },
+        loadFetch: () => undefined,
+        nodeFetch: true,
+      }),
+    ).toBeUndefined();
+  });
+
   test("leaves the default dispatcher under Bun or a replaced global dispatcher", () => {
     const { Agent } = agentClass();
     expect(
@@ -114,7 +150,9 @@ describe("remoteGatewayDispatcher", () => {
           await once(server, "listening");
           try {
             const pool = remoteGatewayDispatcher();
-            const builtin = globalThis[Symbol.for("undici.globalDispatcher.1")];
+            const builtin =
+              globalThis[Symbol.for("undici.globalDispatcher.2")] ??
+              globalThis[Symbol.for("undici.globalDispatcher.1")];
             assert.ok(builtin);
             assert.ok(pool instanceof builtin.constructor);
             assert.notEqual(pool, builtin);

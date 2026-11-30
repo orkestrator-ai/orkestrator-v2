@@ -794,18 +794,35 @@ function installBrowserPreviewCaptureRuntime(
       sensitiveComplete: sensitive.complete,
     };
   };
-  const waitForPaint = (): Promise<void> =>
-    new Promise((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        resolve();
+  /**
+   * Resolves once the frame after the last style change has been produced, so
+   * `capturePage()` sees the selected highlight and the masks. Two animation
+   * frames can take 100–150 ms on a software-rendered device-pixel-ratio 2
+   * surface, and a shorter cut-off let the capture take the previous frame,
+   * still showing the hover outline (flake 9806). Hidden pages and the
+   * deadline yield text-only evidence. Inlined into the page script.
+   */
+  const waitForPaint = async (): Promise<boolean> => {
+    const request = window.requestAnimationFrame?.bind(window);
+    if (!request || document.visibilityState === "hidden") return false;
+    return new Promise((resolve) => {
+      let frame: number;
+      const finish = (painted: boolean) => {
+        window.clearTimeout(deadline);
+        window.cancelAnimationFrame?.(frame);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        resolve(painted);
       };
-      const request = window.requestAnimationFrame?.bind(window);
-      if (request) request(() => request(finish));
-      window.setTimeout(finish, 150);
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "hidden") finish(false);
+      };
+      const deadline = window.setTimeout(() => finish(false), 1_000);
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      frame = request(() => {
+        frame = request(() => finish(document.visibilityState !== "hidden"));
+      });
     });
+  };
   /** Leave only the selected-target highlight, mask sensitive fields, and wait for paint. */
   const prepare = async (captureId: string) => {
     if (captureId !== config.captureId || status !== "selected") return null;
@@ -840,8 +857,7 @@ function installBrowserPreviewCaptureRuntime(
       masks.push(mask);
       document.documentElement.append(mask);
     }
-    await waitForPaint();
-    return current;
+    return { ...current, paintConfirmed: await waitForPaint() };
   };
   const statusValue = () => ({
     v: 1,

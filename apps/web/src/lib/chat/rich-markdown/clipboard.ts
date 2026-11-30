@@ -18,7 +18,7 @@ export async function copyRichText(
 ): Promise<boolean> {
   try {
     if (options.html === undefined) await writeText(text);
-    else await writeTextWithHtml(text, options.html);
+    else if (!(await writeTextWithHtml(text, options.html))) return false;
     toast.success(`Copied ${what}`);
     return true;
   } catch (error) {

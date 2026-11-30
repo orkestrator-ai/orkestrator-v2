@@ -45,7 +45,8 @@ and a way to open or copy the full source.
   terminals, and an HTML table, which Google Sheets, Excel and Numbers paste
   cell for cell. Spreadsheets do not parse pasted text as quoted CSV (Google
   Sheets' split-to-columns breaks on every comma), so without the HTML a
-  cell containing a comma would spill into the next column.
+  cell containing a comma would spill into the next column. If the client
+  cannot write the HTML table, it copies the plain CSV on its own.
 - Chart exports always contain the full dataset unless you choose the
   filtered export, which says so.
 - A downloaded HTML artifact is labelled **HTML source**: once saved it runs

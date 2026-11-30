@@ -192,8 +192,8 @@ export async function writeClipboardImage(
 
 /**
  * Upper bound on the text plus HTML a renderer may put on the clipboard in one
- * rich-text write. A copied table is capped well below this by the message
- * parser; the bound only stops a runaway payload reaching the OS clipboard.
+ * rich-text write. Wide Markdown tables can expand when sparse rows are padded.
+ * The renderer can retry an oversized rich payload with plain CSV.
  */
 export const MAX_CLIPBOARD_RICH_TEXT_CHARS = 16 * 1024 * 1024;
 

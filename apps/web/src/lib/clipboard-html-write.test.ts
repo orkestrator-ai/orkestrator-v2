@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { toCsv, toHtmlTable } from "@orkestrator/protocol/tabular-export";
 import { mockWriteText } from "../../../../tests/mocks/clipboard";
 import { writeTextWithHtml } from "./clipboard-html-write";
 
@@ -61,19 +62,45 @@ describe("clipboard text and HTML writes", () => {
 
   test("a desktop preload without the HTML route still copies the text", async () => {
     desktop(false);
-    await writeTextWithHtml(TEXT, HTML);
-    expect(mockWriteText).toHaveBeenCalledWith(TEXT);
+    await expect(writeTextWithHtml(TEXT, HTML)).resolves.toBe(true);
+    expect(mockWriteText).toHaveBeenCalledWith(TEXT, expect.any(Function));
   });
 
-  test("a browser gateway client writes one ClipboardItem with text/plain and text/html", async () => {
+  test("desktop rich-write errors fall back to the complete plain text", async () => {
+    const writeHtml = desktop();
+    writeHtml.mockRejectedValueOnce(new Error("Clipboard is unavailable"));
+    await expect(writeTextWithHtml(TEXT, HTML)).resolves.toBe(true);
+    expect(mockWriteText).toHaveBeenCalledWith(TEXT, expect.any(Function));
+  });
+
+  test("a wide sparse table falls back to CSV when its HTML exceeds the desktop cap", async () => {
+    const writeHtml = desktop();
+    const header = Array.from({ length: 1_400 }, (_, index) => String(index));
+    const paddedRow = Array<string | null>(header.length).fill(null);
+    paddedRow[0] = "Old  Town, UK";
+    const rows = Array.from({ length: 1_300 }, () => paddedRow);
+    const csv = toCsv(header, rows);
+    const html = toHtmlTable(header, rows);
+    const desktopLimit = 16 * 1024 * 1024;
+    expect(csv.length).toBeLessThan(desktopLimit);
+    expect(csv.length + html.length).toBeGreaterThan(desktopLimit);
+    writeHtml.mockRejectedValueOnce(new Error("Clipboard text is too large to copy"));
+
+    await expect(writeTextWithHtml(csv, html)).resolves.toBe(true);
+    expect(mockWriteText).toHaveBeenCalledTimes(1);
+    expect(mockWriteText).toHaveBeenCalledWith(csv, expect.any(Function));
+  });
+
+  test("a browser gateway client writes one ClipboardItem with HTML first", async () => {
     const gatewayWriteHtml = desktop();
     window.orkestratorGateway = { enabled: true };
     const write = browser();
     // Synchronous: the write must start inside the click.
-    void writeTextWithHtml(TEXT, HTML);
+    const copied = writeTextWithHtml(TEXT, HTML);
     expect(write).toHaveBeenCalledTimes(1);
+    await expect(copied).resolves.toBe(true);
     const [item] = write.mock.calls[0]![0];
-    expect(Object.keys(item!.items).sort()).toEqual(["text/html", "text/plain"]);
+    expect(Object.keys(item!.items)).toEqual(["text/html", "text/plain"]);
     expect(await item!.items["text/plain"]!.text()).toBe(TEXT);
     expect(await item!.items["text/html"]!.text()).toBe(HTML);
     expect(gatewayWriteHtml).not.toHaveBeenCalled();
@@ -88,7 +115,7 @@ describe("clipboard text and HTML writes", () => {
       }),
     );
     await writeTextWithHtml(TEXT, HTML);
-    expect(mockWriteText).toHaveBeenCalledWith(TEXT);
+    expect(mockWriteText).toHaveBeenCalledWith(TEXT, expect.any(Function));
   });
 
   test("a browser without ClipboardItem copies the text", async () => {
@@ -96,7 +123,7 @@ describe("clipboard text and HTML writes", () => {
     browser();
     (globalThis as { ClipboardItem?: unknown }).ClipboardItem = undefined;
     await writeTextWithHtml(TEXT, HTML);
-    expect(mockWriteText).toHaveBeenCalledWith(TEXT);
+    expect(mockWriteText).toHaveBeenCalledWith(TEXT, expect.any(Function));
   });
 
   test("a failed text fallback is reported to the caller", async () => {

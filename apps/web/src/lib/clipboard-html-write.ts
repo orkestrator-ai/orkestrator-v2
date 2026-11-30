@@ -8,6 +8,7 @@
  */
 import { writeText } from "@/lib/native/clipboard";
 import { desktopClipboard } from "@/lib/node-scope/window-clipboard";
+import { beginClipboardWrite } from "./clipboard-write-request";
 
 function browserCanWriteHtml(): boolean {
   return (
@@ -18,33 +19,36 @@ function browserCanWriteHtml(): boolean {
 }
 
 /**
- * Puts `text` and `html` on the clipboard as one entry. Where the client
- * cannot write HTML, or the HTML write is refused, only the text is written,
- * so the copy never silently does nothing. Call it straight from the user's
- * click: a browser accepts the write only during the gesture.
+ * Puts `text` and `html` on the clipboard as one entry, with a plain-text
+ * fallback. Returns false if a newer copy superseded this one. Call it
+ * directly from the user's click to retain browser user activation.
  */
-export async function writeTextWithHtml(text: string, html: string): Promise<void> {
+export async function writeTextWithHtml(text: string, html: string): Promise<boolean> {
+  const isCurrent = beginClipboardWrite();
   const desktop = desktopClipboard();
-  if (desktop) {
-    if (typeof desktop.writeHtml === "function") {
+  try {
+    if (typeof desktop?.writeHtml === "function") {
       await desktop.writeHtml(html, text);
-      return;
+      return isCurrent();
     }
-    await writeText(text);
-    return;
-  }
-  if (browserCanWriteHtml()) {
-    try {
+    if (!desktop && browserCanWriteHtml()) {
       await navigator.clipboard.write([
         new ClipboardItem({
-          "text/plain": new Blob([text], { type: "text/plain" }),
           "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([text], { type: "text/plain" }),
         }),
       ]);
-      return;
-    } catch {
-      // A browser that refuses the HTML flavor may still accept plain text.
+      return isCurrent();
     }
+  } catch {
+    // A clipboard that refuses the HTML entry may still accept plain text.
   }
-  await writeText(text);
+  if (!isCurrent()) return false;
+  try {
+    await writeText(text, isCurrent);
+    return isCurrent();
+  } catch (error) {
+    if (!isCurrent()) return false;
+    throw error;
+  }
 }

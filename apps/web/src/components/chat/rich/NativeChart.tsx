@@ -73,7 +73,7 @@ async function copyText(
 ): Promise<void> {
   try {
     if (html === undefined) await writeText(text);
-    else await writeTextWithHtml(text, html);
+    else if (!(await writeTextWithHtml(text, html))) return;
     toast.success(`Copied ${label}`);
   } catch {
     toast.error("Clipboard is unavailable", { description: recovery });

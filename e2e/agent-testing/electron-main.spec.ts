@@ -373,6 +373,31 @@ async function testIndependentWindows(
         expect(image?.dataUrl).toMatch(/^data:image\/png;base64,/);
       });
     if (!failure && !nicknamesOnly) {
+      const csv = 'Name,Value\r\n"Old  Town, UK",1\r\n';
+      const html =
+        '<table style="white-space: pre-wrap"><tr><td>Old  Town, UK</td><td>1</td></tr></table>';
+      await window.evaluate(
+        async ({ csv, html }) => {
+          const api = (globalThis as typeof globalThis & { orkestrator: OrkestratorElectronApi })
+            .orkestrator;
+          await api.clipboard.writeHtml(html, csv);
+        },
+        { csv, html },
+      );
+      const richText = await app.evaluate(async ({ clipboard }) => {
+        const items = await clipboard.read();
+        const entry = items.find(
+          (item) => item.types.includes("text/html") && item.types.includes("text/plain"),
+        );
+        if (!entry) throw new Error("HTML and CSV were not in the same clipboard entry");
+        return {
+          csv: await (await entry.getType("text/plain")).text(),
+          html: await (await entry.getType("text/html")).text(),
+        };
+      });
+      expect(richText.csv.replaceAll("\r\n", "\n")).toBe(csv.replaceAll("\r\n", "\n"));
+      expect(richText.html).toContain(html);
+
       // Exercise the real preload, main handler and OS pasteboard. In-memory
       // ClipboardItem mocks cannot prove raw formats survive a native write.
       const images = await window.evaluate(async () => {

@@ -36,7 +36,7 @@ export const STALE_REASONS = {
   targetRemoved: "The selected target was removed before the screenshot.",
   layout: "The page layout, scroll, or viewport changed during capture.",
   runtimeLost: "The page inspector stopped responding during capture.",
-  paintUnconfirmed: "The selected highlight did not finish drawing. Recapture to add a screenshot.",
+  paintUnconfirmed: "the selected highlight did not finish drawing",
 } as const;
 
 export interface Viewport {

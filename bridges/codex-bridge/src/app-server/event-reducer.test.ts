@@ -534,11 +534,18 @@ describe("compaction", () => {
     // including it would get the event parked and then dropped as stale.
     const events = reduce("thread/compacted", { threadId: "t1", turnId: "turn-9" });
     expect(events).toEqual([
-      { kind: "thread.compacted", threadId: "t1", engineGeneration: 1, handle: "handle-1" },
+      {
+        kind: "thread.compacted",
+        threadId: "t1",
+        turnId: "turn-9",
+        engineGeneration: 1,
+        handle: "handle-1",
+      },
     ]);
   });
 
-  test("thread/compacted without a thread id is dropped", () => {
+  test("thread/compacted without both IDs is dropped", () => {
+    expect(reduce("thread/compacted", { threadId: "t1" })).toEqual([]);
     expect(reduce("thread/compacted", { turnId: "turn-9" })).toEqual([]);
     expect(reduce("thread/compacted", undefined)).toEqual([]);
   });

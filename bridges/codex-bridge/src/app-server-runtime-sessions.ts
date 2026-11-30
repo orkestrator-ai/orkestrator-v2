@@ -29,8 +29,7 @@ import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
 import { unrefTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import type { CodexRuntimeLifecycle } from "./app-server-runtime-lifecycle.js";
 import { openAssistantRow } from "./app-server-runtime-rows.js";
-import { appendCompactionRow } from "./app-server-runtime-compaction.js";
-import type { CompactionItem } from "./codex-item-types.js";
+import { rememberCompactionTurn, type CompactionAttempt } from "./app-server-runtime-compaction.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   CODEX_SIGN_IN_REQUIRED_MESSAGE,
@@ -471,18 +470,23 @@ export class CodexRuntimeSessions {
 
     // Claimed before the first await, so a prompt arriving during the RPC sees a
     // busy thread rather than an idle one.
+    const attempt: CompactionAttempt = {};
+    context.compactionAttempt = attempt;
     context.compacting = true;
     this.ctx.registry.setPhase(context, "running");
     this.lifecycle.emitStatus(context);
-    this.armCompactionBackstop(context.threadId);
+    this.armCompactionBackstop(context, attempt);
 
     try {
       await this.ctx.options.engine.compactThread(session.threadId);
     } catch (error) {
-      this.finishCompaction(
-        context,
-        error instanceof Error ? error.message : "Compaction could not be started",
-      );
+      if (context.compactionAttempt === attempt) {
+        this.finishCompaction(
+          context,
+          error instanceof Error ? error.message : "Compaction could not be started",
+          error instanceof AppServerRpcError,
+        );
+      }
       return "unavailable";
     }
 
@@ -491,7 +495,7 @@ export class CodexRuntimeSessions {
     // same stdout chunk as the RPC response (the JSONL client dispatches every
     // line of a chunk synchronously). Announcing `compacting: true` then would be
     // the last frame clients ever see, with nothing left to retract it.
-    if (context.compacting) {
+    if (context.compactionAttempt === attempt) {
       for (const id of context.bridgeSessionIds) {
         this.ctx.options.emit({
           type: "session.updated",
@@ -503,12 +507,11 @@ export class CodexRuntimeSessions {
     return "accepted";
   }
 
-  armCompactionBackstop(threadId: string): void {
+  private armCompactionBackstop(context: ThreadContext, attempt: CompactionAttempt): void {
+    const { threadId } = context;
     this.clearCompactionBackstop(threadId);
     const timer = this.compactionTimers().setTimeout(() => {
-      this.ctx.compactionBackstops.delete(threadId);
-      const context = this.ctx.registry.getThread(threadId);
-      if (!context?.compacting) return;
+      if (context.compactionAttempt !== attempt) return;
       this.finishCompaction(
         context,
         "Codex never reported that compaction finished. The session was released.",
@@ -534,16 +537,22 @@ export class CodexRuntimeSessions {
    * Never overrides a turn: an `abort` or a generation recovery may already have
    * moved the thread on, and compaction finishing must not drag it back to idle.
    *
-   * Runs at most once per compaction: the first call clears `compacting` and
-   * every later one (the deprecated notification after the item) returns here.
-   * `boundary` is the completed compaction item when that is what finished it;
-   * its row is published before the idle frames.
+   * Runs at most once per attempt. The event router records successful edges
+   * before releasing the hold, so subsequent edges can only publish a late row.
    */
-  finishCompaction(context: ThreadContext, error?: string, boundary?: CompactionItem): void {
+  finishCompaction(context: ThreadContext, error?: string, rejected = false): void {
+    const attempt = context.compactionAttempt;
+    if (!attempt) return;
     this.clearCompactionBackstop(context.threadId);
-    if (!context.compacting) return;
+    context.compactionAttempt = undefined;
     context.compacting = false;
-    if (boundary && !error) appendCompactionRow(this.ctx, context, boundary);
+    if (attempt.turnId) {
+      if (!context.recentCompactionTurns?.has(attempt.turnId)) {
+        rememberCompactionTurn(context, attempt.turnId);
+      }
+    } else if (!rejected) {
+      context.unidentifiedCompactions = (context.unidentifiedCompactions ?? 0) + 1;
+    }
     if (!error) {
       const previousUsage = this.ctx.usageByThread.get(context.threadId);
       // Compaction rewrote the prefix. Keep historical usage while marking
@@ -1219,11 +1228,17 @@ export class CodexRuntimeSessions {
       )
     )
       return;
-    const cut = externalRevertCut(
-      context.messages,
-      turns.map((turn) => turn.id),
-      false,
-    );
+    // Rewind can also remove a compaction whose legacy signal released the
+    // hold before the item arrived. Keep its ID to reject the late item.
+    const survivingTurnIds = turns.map((turn) => turn.id);
+    const recent = context.recentCompactionTurns;
+    if (recent) {
+      const surviving = new Set(survivingTurnIds);
+      for (const [turnId, pending] of Array.from(recent)) {
+        if (pending && !surviving.has(turnId)) recent.set(turnId, null);
+      }
+    }
+    const cut = externalRevertCut(context.messages, survivingTurnIds, false);
     if (cut === undefined) return;
     context.messages.splice(cut);
     for (const id of context.bridgeSessionIds) {

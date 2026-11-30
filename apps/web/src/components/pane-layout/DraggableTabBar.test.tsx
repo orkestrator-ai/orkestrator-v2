@@ -24,6 +24,7 @@ beforeEach(() => {
     environments: new Map(),
     hydration: new Map(),
     activeEnvironmentId: null,
+    tabReselection: null,
   });
   appCommandStore(multiReviewStore).setState({ workflows: new Map() });
   (invoke as unknown as { mockClear: () => void }).mockClear();
@@ -133,27 +134,43 @@ describe("DraggableTabBar", () => {
 
     beforeEach(() => onDragStart.mockClear());
 
-    test("scrolls a tab selected out of view into the strip", async () => {
-      const { container } = renderStrip(["one", "two", "three"]);
-      const strip = container.querySelector<HTMLElement>('[role="tablist"]')!;
-      const box = (left: number, right: number) => ({ left, right }) as DOMRect;
-      strip.getBoundingClientRect = () => box(0, 100);
-      const tabs = strip.querySelectorAll<HTMLElement>('[role="tab"]');
-      tabs.forEach((tab, index) => {
-        tab.getBoundingClientRect = () =>
-          box(index * 120 - strip.scrollLeft, index * 120 + 110 - strip.scrollLeft);
-      });
+    test.each([1, 0.5])(
+      "reveals an offscreen selection and reselection at zoom %s",
+      async (scale) => {
+        const { container } = renderStrip(["one", "two", "three"]);
+        const strip = container.querySelector<HTMLElement>('[role="tablist"]')!;
+        const box = (left: number, right: number) =>
+          new DOMRect(left * scale, 0, (right - left) * scale, 30 * scale);
+        Object.defineProperty(strip, "offsetWidth", { value: 100 });
+        strip.getBoundingClientRect = () => box(0, 100);
+        const tabs = strip.querySelectorAll<HTMLElement>('[role="tab"]');
+        tabs.forEach((tab, index) => {
+          tab.getBoundingClientRect = () =>
+            box(index * 120 - strip.scrollLeft, index * 120 + 90 - strip.scrollLeft);
+        });
 
-      act(() => {
-        appCommandStore(paneLayoutStore).getState().setActiveTab("default", "three", environmentId);
-      });
-      await waitFor(() => expect(strip.scrollLeft).toBe(250));
+        act(() => {
+          appCommandStore(paneLayoutStore)
+            .getState()
+            .setActiveTab("default", "three", environmentId);
+        });
+        await waitFor(() => expect(strip.scrollLeft).toBe(230));
 
-      act(() => {
-        appCommandStore(paneLayoutStore).getState().setActiveTab("default", "one", environmentId);
-      });
-      await waitFor(() => expect(strip.scrollLeft).toBe(0));
-    });
+        strip.scrollLeft = 0;
+        expect(strip.scrollLeft).toBe(0);
+        act(() => {
+          appCommandStore(paneLayoutStore)
+            .getState()
+            .setActiveTab("default", "three", environmentId);
+        });
+        await waitFor(() => expect(strip.scrollLeft).toBe(230));
+
+        act(() => {
+          appCommandStore(paneLayoutStore).getState().setActiveTab("default", "one", environmentId);
+        });
+        await waitFor(() => expect(strip.scrollLeft).toBe(0));
+      },
+    );
 
     test("exposes a tablist of one focusable tab per tab, with no other tab stops", () => {
       const { container } = renderStrip(["one", "two"], "two");

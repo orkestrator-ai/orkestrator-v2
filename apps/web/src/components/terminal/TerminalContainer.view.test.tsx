@@ -2,6 +2,7 @@ import { beginTabLaunch, resetTabLaunches } from "@/lib/tab-launch";
 import { tabLaunchStore } from "@/stores/tabLaunchStore";
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
+import { countTabsTowardLimit } from "@orkestrator/protocol/pane-layout";
 
 import { useEffect, useRef, type ReactNode } from "react";
 
@@ -16,7 +17,7 @@ import { configStore } from "@/stores/configStore";
 
 import { environmentStore } from "@/stores/environmentStore";
 
-import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { getAllLeaves, paneLayoutStore } from "@/stores/paneLayoutStore";
 
 import { nativeComposeStore } from "@/stores/nativeComposeStore";
 
@@ -37,7 +38,9 @@ import { createSessionKey, terminalSessionStore } from "@/stores/terminalSession
 import {
   LEGACY_PANE_LAYOUT_VERSION,
   PANE_LAYOUT_VERSION,
+  type PaneNode,
   type PersistedPaneLayout,
+  type TabInfo,
 } from "@/types/paneLayout";
 
 import type { EnsureEnvironmentSetupResult, EnvironmentSetupSession, Session } from "@/types";
@@ -5859,6 +5862,169 @@ describe("TerminalContainer", () => {
     await waitFor(() => expect(screen.getByTestId("shared-tab-count").textContent).toBe("1"));
     act(() => screen.getByRole("button", { name: "Add tab through context" }).click());
     await waitFor(() => expect(screen.getByTestId("shared-tab-count").textContent).toBe("2"));
+  });
+
+  test("creates and persists a design's native agent directly inside its host at capacity", async () => {
+    const environmentId = "env-hidden";
+    const canvasId = "00000000-0000-4000-8000-000000000001";
+    const sourceTabs: TabInfo[] = Array.from({ length: MAX_TABS - 1 }, (_, index) => ({
+      id: `plain-${index}`,
+      type: "plain",
+    }));
+    const baseline: PersistedPaneLayout = {
+      version: PANE_LAYOUT_VERSION,
+      environmentId,
+      revision: 1,
+      containerId: "container-hidden",
+      activePaneId: "default",
+      root: { kind: "leaf", id: "default", activeTabId: "plain-0", tabs: sourceTabs },
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    getPaneLayoutMock.mockResolvedValue(baseline);
+    const store = appCommandStore(paneLayoutStore);
+    const results: boolean[] = [];
+    function CreateDesignHarness() {
+      const { createTab, tabCount } = useTerminalContext();
+      return (
+        <button
+          type="button"
+          disabled={tabCount !== MAX_TABS - 1 || !createTab}
+          onClick={() => {
+            if (!createTab) return;
+            results.push(
+              createTab("design-canvas", { canvasId, tabId: "design", designPlacement: "current" }),
+            );
+            results.push(
+              createTab("codex", { tabId: "agent", agentLaunchMode: "native", embedIn: "design" }),
+            );
+            results.push(
+              createTab("codex", {
+                tabId: "second-agent",
+                agentLaunchMode: "native",
+                embedIn: "design",
+              }),
+            );
+            results.push(
+              createTab("codex", {
+                tabId: "orphan",
+                agentLaunchMode: "native",
+                embedIn: "missing",
+              }),
+            );
+          }}
+        >
+          Create design and agent
+        </button>
+      );
+    }
+    renderInAppCommandScope(
+      <TerminalProvider>
+        <TerminalContainer
+          environmentId={environmentId}
+          containerId="container-hidden"
+          isContainerRunning
+          isActive
+        />
+        <CreateDesignHarness />
+      </TerminalProvider>,
+    );
+    const submit = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Create design and agent",
+    });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    const published: TabInfo[][] = [];
+    const unsubscribe = store.subscribe((state) => published.push(state.getAllTabs(environmentId)));
+    let revision = baseline.revision;
+    const save = mock(
+      async (_id: string, layout: Parameters<typeof realBackend.savePaneLayout>[1]) => ({
+        ...baseline,
+        ...layout,
+        revision: ++revision,
+      }),
+    );
+    const stopPersistence = startPaneLayoutPersistence({ save, load: getPaneLayoutMock });
+    try {
+      fireEvent.click(submit);
+      expect(results).toEqual([true, true, false, false]);
+      expect(store.getState().getActivePane(environmentId)?.activeTabId).toBe("design");
+      await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+      const saved = save.mock.calls.map(([, layout]) =>
+        getAllLeaves(layout.root as PaneNode).flatMap((pane) => pane.tabs),
+      );
+      for (const snapshots of [published, saved]) {
+        expect(snapshots.every((tabs) => countTabsTowardLimit(tabs) <= MAX_TABS)).toBe(true);
+        expect(snapshots.find((tabs) => tabs.some((tab) => tab.id === "agent"))).toContainEqual(
+          expect.objectContaining({ id: "agent", embeddedIn: "design" }),
+        );
+      }
+    } finally {
+      unsubscribe();
+      stopPersistence();
+    }
+  });
+
+  test("an obscured pane ignores numbered shortcuts beyond its visible tabs", async () => {
+    const onReveal = mock(() => {});
+    const environmentId = "env-visible";
+    appCommandStore(paneLayoutStore).setState((state) => ({
+      environments: new Map(state.environments).set(environmentId, {
+        root: {
+          kind: "leaf",
+          id: "default",
+          tabs: [
+            { id: "first", type: "plain" },
+            { id: "design", type: "design-canvas", designCanvasData: { canvasId: "c1" } },
+            {
+              id: "agent",
+              type: "agent-native",
+              embeddedIn: "design",
+              nativeAgentData: { platform: "codex", environmentId },
+            },
+          ],
+          activeTabId: "first",
+        },
+        activePaneId: "default",
+        containerId: "container-visible",
+      }),
+    }));
+    function SelectionHarness() {
+      const { selectTab } = useTerminalContext();
+      return (
+        <>
+          <button type="button" disabled={!selectTab} onClick={() => selectTab?.(2)}>
+            Select third tab
+          </button>
+          <button type="button" onClick={() => selectTab?.(1)}>
+            Select second tab
+          </button>
+        </>
+      );
+    }
+    renderInAppCommandScope(
+      <TerminalProvider>
+        <TerminalContainer
+          environmentId={environmentId}
+          containerId="container-visible"
+          isContainerRunning
+          isActive
+          obscured
+          onReveal={onReveal}
+        />
+        <SelectionHarness />
+      </TerminalProvider>,
+    );
+    const third = screen.getByRole<HTMLButtonElement>("button", { name: "Select third tab" });
+    await waitFor(() => expect(third.disabled).toBe(false));
+    fireEvent.click(third);
+    expect(onReveal).not.toHaveBeenCalled();
+    expect(
+      appCommandStore(paneLayoutStore).getState().getActivePane(environmentId)?.activeTabId,
+    ).toBe("first");
+    fireEvent.click(screen.getByRole("button", { name: "Select second tab" }));
+    expect(onReveal).toHaveBeenCalledTimes(1);
+    expect(
+      appCommandStore(paneLayoutStore).getState().getActivePane(environmentId)?.activeTabId,
+    ).toBe("design");
   });
 
   test("an obscured container reveals itself for context tabs and ignores close requests", async () => {

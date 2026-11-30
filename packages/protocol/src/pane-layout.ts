@@ -25,9 +25,9 @@ export const PANE_LAYOUT_VERSION = 3;
 /**
  * The most tabs one environment's layout may hold, counted by
  * {@link countTabsTowardLimit}. Every tab stays mounted while it is open, so
- * this bounds the renderer's per-environment cost. Ctrl+1–9 select the first
- * nine tabs and the last-tab shortcut (⌃0 on macOS; Ctrl+9 elsewhere once
- * more than nine are open) reaches the end.
+ * this bounds the renderer's per-environment cost. On macOS, ⌃1–9 select the
+ * first nine tabs and ⌃0 selects the last. Elsewhere Ctrl+1–8 select the first
+ * eight tabs and Ctrl+9 selects the last.
  */
 export const MAX_TABS_PER_ENVIRONMENT = 20;
 

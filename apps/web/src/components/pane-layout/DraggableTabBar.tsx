@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useCallback } from "react";
 import { isMultiReviewTerminalPhase } from "@orkestrator/protocol/multi-review";
 import { toast } from "sonner";
 import { SortableContext, horizontalListSortingStrategy } from "@dnd-kit/sortable";
@@ -339,20 +339,30 @@ export function DraggableTabBar({
   );
   useEffect(() => restoreKeyboardCloseFocus(), [restoreKeyboardCloseFocus]);
 
-  // A tab selected out of view (Ctrl+0, a new tab, agent mail) is scrolled
-  // into the strip. Moving `scrollLeft` keeps this to the strip:
-  // `scrollIntoView` would also scroll every overflow-hidden ancestor.
+  // Moving scrollLeft reveals the selection without scrolling its ancestors.
   const activeTabId = pane.activeTabId;
   const visibleTabCount = visibleTabs.length;
-  useEffect(() => {
+  const reselection = usePaneLayoutStore((state) => {
+    const request = state.tabReselection;
+    return request?.environmentId === environmentId && request.paneId === pane.id ? request : null;
+  });
+  const revealSelectedTab = useEffectEvent(() => {
     const strip = stripRef.current;
     const selected = strip?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (!strip || !selected || !activeTabId || visibleTabCount === 0) return;
+    if (!strip || !selected || !activeTabId || visibleTabCount === 0 || !strip.offsetWidth) return;
     const stripBox = strip.getBoundingClientRect();
     const tabBox = selected.getBoundingClientRect();
-    if (tabBox.left < stripBox.left) strip.scrollLeft -= stripBox.left - tabBox.left;
-    else if (tabBox.right > stripBox.right) strip.scrollLeft += tabBox.right - stripBox.right;
-  }, [activeTabId, visibleTabCount]);
+    // Browser app zoom scales viewport rectangles. Scroll offsets use layout pixels.
+    const scale = stripBox.width / strip.offsetWidth;
+    if (scale <= 0) return;
+    if (tabBox.left < stripBox.left) strip.scrollLeft -= (stripBox.left - tabBox.left) / scale;
+    else if (tabBox.right > stripBox.right)
+      strip.scrollLeft += (tabBox.right - stripBox.right) / scale;
+  });
+  useEffect(() => revealSelectedTab(), [activeTabId, visibleTabCount]);
+  useEffect(() => {
+    if (reselection) revealSelectedTab();
+  }, [reselection]);
 
   const handleCloseAll = useCallback(() => {
     closeTabs(visibleTabs.map((tab) => tab.id));

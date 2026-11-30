@@ -471,9 +471,6 @@ export function DesignWorkspaceDialog({
               initialFastMode: promptOptions.fastMode,
               initialConversationMode: "build",
             });
-            // The agent is shown inside the design tab, as its agent panel.
-            // Should that fail it stays an ordinary tab, still working.
-            if (created) paneLayouts.getState().setTabEmbedding(tabId, canvasTabId, environmentId);
             if (created && initialPrompt)
               void handTabInitialPromptToBackend(
                 {

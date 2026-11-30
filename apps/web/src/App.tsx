@@ -813,7 +813,7 @@ function ConnectedApp() {
   // Global keyboard shortcuts for zoom (CMD+/CMD- on Mac, Ctrl+/Ctrl- on Windows/Linux)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // A focused surface that owns the key (the design canvas's Ctrl/⌘+0) claimed it first.
+      // A focused design canvas can claim its zoom reset in the capture phase.
       if (e.defaultPrevented) return;
       // Handle CMD (Mac) or Ctrl (Windows/Linux) key combinations
       // Require exactly one modifier key (not both)

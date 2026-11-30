@@ -405,7 +405,7 @@ cursors bound to structure) and virtualized, always keeping the focused and
 selected rows mounted so keyboard focus survives scrolling.
 
 Navigation: Fit all (Shift+1, the bare frame-corners icon), Zoom to selection
-(Shift+2, the frame corners with a target inside), 100% (Ctrl/⌘+0),
+(Shift+2, the frame corners with a target inside), 100% (⌘+0 on macOS, Ctrl+0 elsewhere),
 pointer-anchored wheel/pinch zoom, Shift+wheel and middle-drag pan, keyboard
 move/resize of frames (Arrow, Alt+Arrow, Shift for 10 px), numeric frame
 fields and device presets, frame selection (clicking a frame title outlines

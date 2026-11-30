@@ -156,7 +156,7 @@ const brief = () => screen.getByRole("textbox", { name: "Design brief" }) as HTM
 describe("DesignWorkspaceDialog", () => {
   test("creating a workspace embeds its native agent in the new canvas", async () => {
     const createTab = mock((type: CreatableTabType, options?: CreateTabOptions) => {
-      appCommandStore(paneLayoutStore)
+      return appCommandStore(paneLayoutStore)
         .getState()
         .addTab(
           "pane-1",
@@ -169,11 +169,11 @@ describe("DesignWorkspaceDialog", () => {
             : {
                 id: options!.tabId!,
                 type: "agent-native",
+                embeddedIn: options?.embedIn,
                 nativeAgentData: { platform: "claude", environmentId: "env-1" },
               },
           "env-1",
         );
-      return true;
     });
     mount(createTab);
     await flush();
@@ -181,6 +181,7 @@ describe("DesignWorkspaceDialog", () => {
     await flush();
     const tabs = appCommandStore(paneLayoutStore).getState().getAllTabs("env-1");
     const host = tabs.find((tab) => tab.type === "design-canvas")!;
+    expect(createTab.mock.calls[1]?.[1]?.embedIn).toBe(host.id);
     expect(tabs.find((tab) => tab.type === "agent-native")?.embeddedIn).toBe(host.id);
   });
 
@@ -1278,7 +1279,7 @@ describe("DesignWorkspaceDialog", () => {
     /** A `createTab` that adds the tab to the layout, as the real one does. */
     const addingCreateTab = () =>
       mock((type: CreatableTabType, options?: CreateTabOptions) => {
-        appCommandStore(paneLayoutStore)
+        return appCommandStore(paneLayoutStore)
           .getState()
           .addTab(
             "pane-1",
@@ -1291,11 +1292,11 @@ describe("DesignWorkspaceDialog", () => {
               : {
                   id: options!.tabId!,
                   type: "agent-native",
+                  embeddedIn: options?.embedIn,
                   nativeAgentData: { platform: "claude", environmentId: "env-1" },
                 },
             "env-1",
           );
-        return true;
       });
     const createCanvasCalls = () =>
       commandNames().filter((command) => command === "create_canvas").length;

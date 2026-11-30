@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { BrowserPreviewOpenLinkEvent } from "@orkestrator/protocol/browser-preview";
 import { isMultiReviewTerminalPhase } from "@orkestrator/protocol/multi-review";
+import { isAgentPlatform, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { countTabsTowardLimit, hasRoomForTab } from "@orkestrator/protocol/pane-layout";
 import {
   gitHubPullRequestKey,
@@ -1312,6 +1313,8 @@ export function TerminalContainer({
     (type: CreatableTabType, options?: CreateTabOptions): boolean => {
       // For local environments, we don't need a containerId but do need worktreePath to be set
       if (!isEnvironmentRunning || (!containerId && !isLocalEnvironmentReady)) return false;
+      const hostId = options?.embedIn;
+      if (hostId !== undefined && type !== "agent-native" && !isAgentPlatform(type)) return false;
 
       cancelTabLaunchFocus(environmentId, tabLaunchScope);
       const allTabs = getAllTabs(environmentId);
@@ -1461,7 +1464,10 @@ export function TerminalContainer({
       if (requestedTabId) {
         const openTab = allTabs.find((tab) => tab.id === requestedTabId);
         if (openTab) {
-          if (options?.activateExistingTab !== true) {
+          if (
+            options?.activateExistingTab !== true ||
+            (hostId !== undefined && openTab.embeddedIn !== hostId)
+          ) {
             log.warn("tab.duplicate-refused", { environmentId, tabId: requestedTabId });
             return false;
           }
@@ -1473,7 +1479,7 @@ export function TerminalContainer({
         }
       }
 
-      if (!hasRoomForTab(allTabs, { type, embeddedIn: options?.embedIn })) {
+      if (hostId === undefined && !hasRoomForTab(allTabs)) {
         log.debug("tabs.limit-reached", () => ({ environmentId, maxTabs: MAX_TABS }));
         showTabLimitReachedToast(MAX_TABS);
         return false;
@@ -1512,6 +1518,16 @@ export function TerminalContainer({
       }
 
       const newTabId = requestedTabId || createUniqueTabId("tab");
+      const addNativeTab = (tab: TabInfo, deferredPlatform?: AgentPlatform) => {
+        const created = addTab(
+          activePaneId,
+          hostId === undefined ? tab : { ...tab, embeddedIn: hostId },
+          environmentId,
+        );
+        if (created && deferredPlatform)
+          seedDeferredNativePlatform(tab, deferredPlatform, nativeComposeScope);
+        return created;
+      };
 
       if (type === "agent-native") {
         const newTab = createAgentNativeTab({
@@ -1527,8 +1543,7 @@ export function TerminalContainer({
           tabType: "agent-native",
           environmentId,
         }));
-        addTab(activePaneId, newTab, environmentId);
-        return true;
+        return addNativeTab(newTab);
       }
 
       const launchModeOverride = options?.agentLaunchMode;
@@ -1586,9 +1601,7 @@ export function TerminalContainer({
           isLocal: isLocalEnvironment,
           hasInitialPrompt: !!options?.initialPrompt,
         }));
-        seedDeferredNativePlatform(newTab, "opencode", nativeComposeScope);
-        addTab(activePaneId, newTab, environmentId);
-        return true;
+        return addNativeTab(newTab, "opencode");
       }
 
       // Native Claude mode → pick the backend (SDK or tmux) by 3-tier resolution.
@@ -1627,9 +1640,7 @@ export function TerminalContainer({
           isLocal: isLocalEnvironment,
           hasInitialPrompt: !!options?.initialPrompt,
         }));
-        seedDeferredNativePlatform(newTab, "claude", nativeComposeScope);
-        addTab(activePaneId, newTab, environmentId);
-        return true;
+        return addNativeTab(newTab, "claude");
       }
 
       if (shouldUseCodexNative) {
@@ -1657,9 +1668,7 @@ export function TerminalContainer({
           isLocal: isLocalEnvironment,
           hasInitialPrompt: !!options?.initialPrompt,
         }));
-        seedDeferredNativePlatform(newTab, "codex", nativeComposeScope);
-        addTab(activePaneId, newTab, environmentId);
-        return true;
+        return addNativeTab(newTab, "codex");
       }
 
       if (shouldUseAcpNative) {
@@ -1681,11 +1690,10 @@ export function TerminalContainer({
           initialConversationMode: options?.initialConversationMode,
           initialFastMode: options?.initialFastMode,
         });
-        seedDeferredNativePlatform(newTab, provider, nativeComposeScope);
-        addTab(activePaneId, newTab, environmentId);
-        return true;
+        return addNativeTab(newTab, provider);
       }
 
+      if (hostId !== undefined) return false;
       const newTab: TabInfo = {
         id: newTabId,
         type,
@@ -1884,23 +1892,6 @@ export function TerminalContainer({
     ],
   );
 
-  // Handler for selecting a tab by index (for Ctrl+1, Ctrl+2, etc.)
-  // This now only affects the active pane
-  const handleSelectTab = useCallback(
-    (index: number) => {
-      const activePane = getActivePane(environmentId);
-      // Numbered like the strip, which hides agents embedded in a design.
-      const tabs = activePane ? visibleTabsOf(activePane.tabs) : [];
-      if (activePane && index >= -1 && index < tabs.length) {
-        const tab = tabs.at(index);
-        if (tab) {
-          paneLayouts.getState().setActiveTab(activePaneId, tab.id, environmentId);
-        }
-      }
-    },
-    [activePaneId, environmentId, getActivePane, paneLayouts],
-  );
-
   // Handler for closing the active tab
   const handleCloseActiveTab = useCallback(async () => {
     const activePane = getActivePane(environmentId);
@@ -2007,12 +1998,15 @@ export function TerminalContainer({
   );
   const selectTabFromContext = useCallback(
     (index: number) => {
-      cancelTabLaunchFocus(environmentId, tabLaunchScope);
-      handleSelectTab(index);
       const activePane = getActivePane(environmentId);
-      if (activePane && index >= -1 && index < activePane.tabs.length) revealIfObscured();
+      if (!activePane || !Number.isInteger(index) || index < -1) return;
+      const tab = visibleTabsOf(activePane.tabs).at(index);
+      if (!tab) return;
+      cancelTabLaunchFocus(environmentId, tabLaunchScope);
+      paneLayouts.getState().setActiveTab(activePane.id, tab.id, environmentId);
+      revealIfObscured();
     },
-    [environmentId, getActivePane, handleSelectTab, revealIfObscured, tabLaunchScope],
+    [environmentId, getActivePane, paneLayouts, revealIfObscured, tabLaunchScope],
   );
   const createFileTabFromContext = useCallback(
     (filePath: string, options?: CreateFileTabOptions) => {

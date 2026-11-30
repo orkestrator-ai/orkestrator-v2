@@ -275,7 +275,7 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
       },
       {
         id: "select-tab",
-        description: "Switch to tab 1–9",
+        description: "Switch to a numbered tab",
         mac: ["⌃", "1–9"],
         other: ["Ctrl", "1–8"],
         keywords: ["number", "digit"],
@@ -651,9 +651,9 @@ export const LAST_TAB_INDEX = -1;
 /**
  * The tab a Ctrl+digit press selects in the active pane: a 0-based index,
  * {@link LAST_TAB_INDEX}, or null when the press is not a tab shortcut.
- * Ctrl+1–9 pick the first nine tabs. On macOS ⌃0 picks the last one. Elsewhere
- * Ctrl+0 is the View menu's Actual Size, so Ctrl+9 picks the last tab instead,
- * which is the ninth whenever no more than nine are open.
+ * On macOS ⌃1–9 pick the first nine tabs and ⌃0 picks the last one. Elsewhere
+ * Ctrl+1–8 pick the first eight tabs, Ctrl+9 picks the last one, and Ctrl+0
+ * is the View menu's Actual Size.
  */
 export function tabShortcutTarget(
   event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "code" | "key">,

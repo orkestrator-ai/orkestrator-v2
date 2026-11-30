@@ -21,6 +21,17 @@ function keydown(init: KeyboardEventInit): KeyboardEvent {
 }
 
 describe("keyboard shortcut catalog", () => {
+  test("numbered tab help matches the platform's available numbers", () => {
+    const shortcut = KEYBOARD_SHORTCUT_GROUPS.find((group) => group.id === "tabs")?.shortcuts.find(
+      (entry) => entry.id === "select-tab",
+    );
+    expect(shortcut).toMatchObject({
+      description: "Switch to a numbered tab",
+      mac: ["⌃", "1–9"],
+      other: ["Ctrl", "1–8"],
+    });
+  });
+
   test("ids are unique", () => {
     const all = KEYBOARD_SHORTCUT_GROUPS.flatMap((group) => group.shortcuts.map((s) => s.id));
     expect(new Set(all).size).toBe(all.length);

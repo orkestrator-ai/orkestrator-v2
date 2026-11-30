@@ -51,9 +51,8 @@ export interface CreateTabOptions {
   /** Caller-owned ID used to bind durable backend work to the tab before it mounts. */
   tabId?: string;
   /**
-   * The design canvas tab this new tab is about to be embedded in. A design's
-   * first agent adds nothing to the tab count, so it opens even at the limit;
-   * the caller still performs the embedding.
+   * Open this native agent directly inside the given design canvas tab.
+   * The design's embedded agent shares its tab slot.
    */
   embedIn?: string;
   /** Focus an existing caller-owned tab instead of treating its id as a collision. */

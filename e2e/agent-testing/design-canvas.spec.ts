@@ -5,6 +5,12 @@ import { writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { DesignCanvas, DesignFrame } from "@orkestrator/protocol/design-canvas";
+import {
+  countTabsTowardLimit,
+  MAX_TABS_PER_ENVIRONMENT,
+  PANE_LAYOUT_VERSION,
+} from "@orkestrator/protocol/pane-layout";
+import type { Page } from "@playwright/test";
 
 test.use({ actionTimeout: 15_000 });
 
@@ -13,9 +19,7 @@ test.beforeEach(async ({ page }) => acknowledgeDockerReachabilityWarning(page));
 /** The phone layout's tools trigger, found by CSS so an open modal does not hide it. */
 const MOBILE_TOOLS_TRIGGER = 'button[aria-label="Open tools"]';
 
-test("real gateway saves a design and rehydrates another client's edits", async ({
-  page,
-}, testInfo) => {
+async function openDesignFixture(page: Page, environmentName: string) {
   const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
   const status = JSON.parse(
     spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], { encoding: "utf8" })
@@ -48,10 +52,17 @@ test("real gateway saves a design and rehydrates another client's edits", async 
   expect(project).toBeTruthy();
   const env = await invoke<{ id: string; name: string }>("create_environment", {
     projectId: project.id,
-    name: "design-canvas-smoke",
+    name: environmentName,
     environmentType: "local",
     networkAccessMode: "restricted",
   });
+  return { invoke, project, env };
+}
+
+test("real gateway saves a design and rehydrates another client's edits", async ({
+  page,
+}, testInfo) => {
+  const { invoke, project, env } = await openDesignFixture(page, "design-canvas-smoke");
   try {
     await invoke("start_environment", { environmentId: env.id });
     const action = <T>(action: string, input: Record<string, unknown>) =>
@@ -304,6 +315,103 @@ test("real gateway saves a design and rehydrates another client's edits", async 
       page.getByText("Use the orkestrator-design MCP server", { exact: false }),
     ).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("design-workspace.png") });
+  } finally {
+    await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
+    await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
+  }
+});
+
+test("macOS Control+0 reveals the last tab at 50% app zoom without resetting a design", async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+  });
+  const { invoke, project, env } = await openDesignFixture(page, "design-tab-shortcuts");
+  const strip = page.getByRole("tablist", { name: "Environment tabs" });
+  const design = strip.getByRole("tab", { name: /^Shortcut design/ });
+  const last = strip.getByRole("tab", { name: /^Last browser tab/ });
+  const lastLabel = last.getByText(`Last browser tab ${MAX_TABS_PER_ENVIRONMENT}`, { exact: true });
+  const appZoom = () => page.evaluate(() => getComputedStyle(document.documentElement).zoom);
+  const selectEnvironment = async () => {
+    await ensureProjectExpanded(page, project.name);
+    await page.getByText(env.name, { exact: true }).first().click();
+  };
+  try {
+    await invoke("start_environment", { environmentId: env.id });
+    const canvas = await invoke<DesignCanvas>("design_action", {
+      environmentId: env.id,
+      action: "create_canvas",
+      input: { name: "Shortcut design" },
+    });
+    const previous = await invoke<{ revision: number } | null>("get_pane_layout", {
+      environmentId: env.id,
+    });
+    await invoke("save_pane_layout", {
+      environmentId: env.id,
+      expectedRevision: previous?.revision ?? 0,
+      layout: {
+        version: PANE_LAYOUT_VERSION,
+        containerId: null,
+        activePaneId: "pane",
+        root: {
+          kind: "leaf",
+          id: "pane",
+          activeTabId: "design",
+          tabs: [
+            { id: "design", type: "design-canvas", designCanvasData: { canvasId: canvas.id } },
+            ...Array.from({ length: MAX_TABS_PER_ENVIRONMENT - 1 }, (_, index) => ({
+              id: `browser-${index}`,
+              type: "browser",
+              displayTitle:
+                index === MAX_TABS_PER_ENVIRONMENT - 2
+                  ? "Last browser tab"
+                  : `Workspace browser tab ${index + 1}`,
+              browserData: { url: "" },
+            })),
+          ],
+        },
+      },
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.reload();
+    await selectEnvironment();
+    await expect(design).toHaveAttribute("aria-selected", "true");
+    for (let step = 0; step < 5; step++) await page.keyboard.press("Control+-");
+    await expect.poll(appZoom).toBe("0.5");
+    const canvasZoom = page.getByRole("button", { name: /^Zoom \d+%\. Reset to 100%$/ });
+    await page.getByRole("button", { name: "Zoom out", exact: true }).click();
+    await expect(canvasZoom).toBeVisible();
+    await expect(canvasZoom).not.toHaveAttribute("aria-label", "Zoom 100%. Reset to 100%");
+    const zoomBefore = await canvasZoom.getAttribute("aria-label");
+
+    await expect(last).not.toBeInViewport();
+    await strip.screenshot({ path: testInfo.outputPath("tab-reveal-desktop-before.png") });
+    await page.keyboard.press("Control+0");
+    await expect(last).toHaveAttribute("aria-selected", "true");
+    await expect(lastLabel).toBeInViewport({ ratio: 0.99 });
+    await expect.poll(appZoom).toBe("0.5");
+    await strip.screenshot({ path: testInfo.outputPath("tab-reveal-desktop.png") });
+    await design.click();
+    await expect(canvasZoom).toHaveAttribute("aria-label", zoomBefore!);
+
+    await page.setViewportSize({ width: 640, height: 900 });
+    await page.keyboard.press("Control+0");
+    await expect(last).toHaveAttribute("aria-selected", "true");
+    await strip.evaluate((element) => {
+      element.scrollLeft = 0;
+    });
+    await expect(last).not.toBeInViewport();
+    await strip.screenshot({ path: testInfo.outputPath("tab-reveal-narrow-before.png") });
+    await page.keyboard.press("Control+0");
+    await expect(lastLabel).toBeInViewport({ ratio: 0.99 });
+    await strip.screenshot({ path: testInfo.outputPath("tab-reveal-narrow.png") });
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.reload();
+    await selectEnvironment();
+    await expect(last).toHaveAttribute("aria-selected", "true");
+    await expect(lastLabel).toBeInViewport({ ratio: 0.99 });
   } finally {
     await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);
     await invoke("delete_environment", { environmentId: env.id }).catch(() => undefined);
@@ -648,9 +756,9 @@ test("an image brief drains after enqueue acknowledgement and fallback failure w
   }
 });
 
-test("a blank design keeps its unsent draft in the real agent panel across reload", async ({
+test("a blank design opens its agent at capacity and keeps its unsent draft across reload", async ({
   page,
-}) => {
+}, testInfo) => {
   const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
   const status = JSON.parse(
     spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], { encoding: "utf8" })
@@ -697,6 +805,28 @@ test("a blank design keeps its unsent draft in the real agent panel across reloa
 
   try {
     await invoke("start_environment", { environmentId: env.id });
+    const previous = await invoke<{ revision: number } | null>("get_pane_layout", {
+      environmentId: env.id,
+    });
+    await invoke("save_pane_layout", {
+      environmentId: env.id,
+      expectedRevision: previous?.revision ?? 0,
+      layout: {
+        version: PANE_LAYOUT_VERSION,
+        containerId: null,
+        activePaneId: "pane",
+        root: {
+          kind: "leaf",
+          id: "pane",
+          activeTabId: "browser-0",
+          tabs: Array.from({ length: MAX_TABS_PER_ENVIRONMENT - 1 }, (_, i) => ({
+            id: `browser-${i}`,
+            type: "browser",
+            browserData: { url: "" },
+          })),
+        },
+      },
+    });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.reload();
     await selectEnvironment();
@@ -709,7 +839,19 @@ test("a blank design keeps its unsent draft in the real agent panel across reloa
     const panel = page.getByRole("region", { name: "Agent panel" });
     const input = panel.getByRole("textbox");
     const chip = panel.getByRole("button", { name: "Remove design context" });
+    const strip = page.getByRole("tablist", { name: "Environment tabs" });
+    const design = strip.getByRole("tab", { name: /^Draft design/ });
+    const popOut = page.getByRole("button", { name: "Open agent in its own tab" });
     await expect(chip).toBeVisible();
+    await expect(strip.getByRole("tab")).toHaveCount(MAX_TABS_PER_ENVIRONMENT);
+    await popOut.click();
+    const capacityMessage = page.getByText("Tab limit reached", { exact: true });
+    await expect(capacityMessage).toBeVisible();
+    await capacityMessage.locator("xpath=../..").screenshot({
+      path: testInfo.outputPath("design-pop-out-at-capacity.png"),
+    });
+    await expect(design).toHaveAttribute("aria-selected", "true");
+    await expect(panel).toBeVisible();
     await expect(input).toHaveAttribute("aria-placeholder", "Message Codex");
     await expect(input).toBeEmpty();
     await input.press("Enter");
@@ -731,10 +873,17 @@ test("a blank design keeps its unsent draft in the real agent panel across reloa
     let agentTabId: string | undefined;
     await expect
       .poll(async () => {
-        const layout = await invoke<{ root: unknown } | null>("get_pane_layout", {
+        const layout = await invoke<{
+          root: { tabs: Array<{ id: string; type: string; embeddedIn?: string }> };
+        } | null>("get_pane_layout", {
           environmentId: env.id,
         });
-        agentTabId = /"id":"(design-agent-[^"]+)"/.exec(JSON.stringify(layout?.root ?? {}))?.[1];
+        const tabs = layout?.root.tabs ?? [];
+        const host = tabs.find((tab) => tab.type === "design-canvas");
+        agentTabId = tabs.find(
+          (tab) => tab.id.startsWith("design-agent-") && tab.embeddedIn === host?.id,
+        )?.id;
+        expect(countTabsTowardLimit(tabs)).toBeLessThanOrEqual(MAX_TABS_PER_ENVIRONMENT);
         return agentTabId;
       })
       .toBeTruthy();
@@ -749,6 +898,19 @@ test("a blank design keeps its unsent draft in the real agent panel across reloa
     await selectEnvironment();
     await expect(input).toHaveText(draftText);
     await expect(chip).toBeVisible();
+    const firstTab = strip.getByRole("tab").first();
+    await firstTab.press("Delete");
+    await expect(strip.getByRole("tab")).toHaveCount(MAX_TABS_PER_ENVIRONMENT - 1);
+    await expect(design).toHaveAttribute("aria-selected", "true");
+    await popOut.click();
+    await expect(strip.getByRole("tab")).toHaveCount(MAX_TABS_PER_ENVIRONMENT);
+    const detached = strip.getByRole("tab", { name: /^Codex \d+ · Design$/, selected: true });
+    await expect(detached).toBeInViewport();
+    await expect(
+      page.getByRole("tabpanel", { name: /^Codex \d+ · Design$/ }).getByRole("textbox"),
+    ).toHaveText(draftText);
+    await expect(popOut).toBeHidden();
+    await strip.screenshot({ path: testInfo.outputPath("design-agent-popped-out.png") });
     expect(attemptedSends).toEqual([]);
   } finally {
     await invoke("stop_environment", { environmentId: env.id }).catch(() => undefined);

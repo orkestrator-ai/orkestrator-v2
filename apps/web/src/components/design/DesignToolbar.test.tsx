@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import type { DesignProjection } from "@/stores/designStore";
+import { detectShortcutPlatform } from "@/lib/keyboard-shortcuts";
 import { DesignToolbar, type DesignToolbarProps } from "./DesignToolbar";
 
 afterEach(() => cleanup());
@@ -99,7 +100,8 @@ describe("DesignToolbar tooltips", () => {
       "Toggle layers": "Show layers",
       "Design name: Landing page. Rename": "Rename design",
       "Zoom out": "Zoom out-",
-      "Zoom 53%. Reset to 100%": "Zoom to 100%Ctrl/⌘+0",
+      "Zoom 53%. Reset to 100%":
+        detectShortcutPlatform() === "mac" ? "Zoom to 100%⌘+0" : "Zoom to 100%Ctrl+0",
       "Zoom in": "Zoom in+",
       "Fit all frames": "Fit all framesShift+1",
       "Preview mode": "Preview: scroll and hover the mockupP",

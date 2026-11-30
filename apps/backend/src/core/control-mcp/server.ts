@@ -1,4 +1,5 @@
 import { CREDENTIAL_HUMAN_ONLY_COMMANDS } from "@orkestrator/protocol/contract/domains/config";
+import { GITHUB_ANY_REPOSITORY_WRITE_COMMANDS } from "@orkestrator/protocol/contract/domains/pull-requests";
 import { StorageService } from "../storage/service.js";
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -615,6 +616,10 @@ export class ControlMcpServer {
         // Agent credentials: only a person grants access to a secret or
         // stores one (docs/architecture/agent-credentials.md).
         ...CREDENTIAL_HUMAN_ONLY_COMMANDS,
+        // The pull request viewer's writes name any owner/repo. A
+        // coordinator changes GitHub only through the project-bound
+        // commands behind github_write (coordinator.md, "GitHub").
+        ...GITHUB_ANY_REPOSITORY_WRITE_COMMANDS,
       ]);
       if (denied.has(command)) throw new Error("Coordinator capability denied");
       // A command routed to a connected node is held to the same list, so a

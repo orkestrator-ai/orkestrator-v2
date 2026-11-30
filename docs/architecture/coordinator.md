@@ -2243,6 +2243,78 @@ GitHub does not answer, or an older node does not relay the count, it is
 null and every failing check counts; that notice says the check may not be
 required.
 
+### GitHub
+
+A main coordinator answers questions about GitHub and makes small changes
+there without a worker, through two Control MCP tools
+(`control-mcp/github-tools.ts`, capability `github`, main role only). They run
+in the backend with the GitHub credential from Settings (the host `gh` login,
+or the stored token), on every coordinator platform alike; the coordinator's
+own shell stays off the network.
+
+- **`github_read`** reads any repository that credential can see. `repository`
+  is `owner/name`, the project's own when absent. `kind` picks the read:
+  `issues` and `pulls` (lists, by `state`, `labels` and a `query` in GitHub
+  search syntax), `issue` and `pull` (one by `number`; `pull` adds checks and
+  commit statuses, each reviewer's latest review, requested reviewers and
+  changed files), `runs` (Actions runs, by `branch` and `status`), `run` (one
+  by `actionsRun`, with its jobs and failed steps; `failedLogs` adds, for
+  each unsuccessful job, including timed-out jobs, the end of its log and its annotations, errors first:
+  the reason GitHub gives when it never started the job, such as a billing
+  or runner problem that leaves no log, and failures a test reporter pinned
+  to a file and line), and `api` (a JSON REST `GET` of `path`, or a GraphQL
+  `graphql` document). The backend parses the whole document and admits only
+  query operations and their fragments. General API reads stop at redirects.
+- **`github_write`** changes the project's own repository only, as the
+  Settings GitHub user: `comment` on an issue or pull request, `update` its
+  title, body, state (with optional `stateReason`), labels and assignees, `reviewers`
+  to request or withdraw reviews (a login, or `org/team`), and `rerun` an
+  Actions run (failed jobs only unless `failedJobsOnly` is false). It asks no
+  approval, as the Linear tools do not. A partial update or reviewer request
+  reports `outcome: partial`, the `completed` steps and the `failed` step.
+  A retry repeats the change.
+
+**Writes cannot reach another repository.** `github_write` has no repository
+argument. Its commands (`add_github_project_comment`,
+`update_github_project_issue`, `request_github_project_reviewers`,
+`rerun_github_project_workflow_run`, in
+`contract/domains/pull-requests/commands-github-repository.ts`) take only a
+`projectId`, which the command boundary holds to the coordinator's project,
+and resolve the repository from the project's stored URL. The pull request
+viewer's writes name any `owner`/`repo`, so the coordinator boundary refuses
+every one of them (`GITHUB_ANY_REPOSITORY_WRITE_COMMANDS`). Reads of other
+repositories are allowed on purpose, so what a coordinator reads in another
+repository can still reach the project's own through a comment.
+
+**Not offered:** merging (the user merges), repository settings, branch
+protection and rulesets, deleting anything, releases, and dispatching
+workflows. Those stay with the user or a worker.
+
+**Bounds.** Lists return at most 100 items and say `truncated` when results
+were omitted or GitHub search was incomplete. The mixed issue feed scans up
+to five pages. Issue and pull request bodies and comments each have a
+20,000-character cut, and the body and newest 50 comments share an
+80,000-character serialized budget. `olderComments` counts omitted comments
+and `discussionTruncated` reports shortened text or omitted comments. A pull
+request lists at most 300 files and reads up to three pages each of reviews,
+check runs and commit statuses. `reviewsTruncated`, `checksComplete` and
+`checksAvailability` report gaps in those reads.
+
+A run reads diagnostics for up to five unsuccessful jobs. Each log tail keeps
+16,000 characters and reads at most 20 MiB. Its short-lived download URL gets
+no credential. Up to three pages of annotations are ranked and the first ten
+are returned, with annotation messages cut at 1,000 characters.
+`annotationsTruncated` flags omissions and `annotationsUnavailable` gives an
+error code when a page could not be read. An `api` response is limited to 1 MiB
+before JSON parsing. Answers over 200,000 serialized characters come back as
+the start of the text with `truncated: true`. Errors include bounded GitHub
+validation details with the credential redacted.
+
+The two tools replace eleven, one per read and write, because every tool's
+schema is sent on every turn: together they cost about 3.6 KB
+(`coordinator-schema-size.test.ts`). They run on this machine, with this
+machine's credential, and take no `nodeId`.
+
 ## Worker delegation
 
 ### Routing

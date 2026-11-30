@@ -77,6 +77,7 @@ import { registerDockerCommands } from "./registry-docker.js";
 import { registerEnvironmentCommands } from "./registry-environments.js";
 import { registerGitHubCommands } from "./registry-github.js";
 import { registerGitHubPullRequestCommands } from "./registry-github-pull-requests.js";
+import { registerGitHubRepositoryCommands } from "./registry-github-repository.js";
 import { registerKanbanCommands } from "./registry-kanban.js";
 import { registerAgentMailCommands } from "./registry-mail.js";
 import { registerScheduledJobCommands } from "./registry-scheduled-jobs.js";
@@ -374,6 +375,7 @@ export function createCommandRegistry(options: CommandRegistryOptions = {}): Com
   registerLinearCommands(register, dependencies);
   registerGitHubCommands(register, dependencies);
   registerGitHubPullRequestCommands(register, dependencies);
+  registerGitHubRepositoryCommands(register, dependencies);
   registerEnvironmentCommands(register, dependencies);
   registerSystemCommands(register);
   registerBackendProfileCommands(register);

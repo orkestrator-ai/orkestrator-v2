@@ -50,6 +50,16 @@ export type GitHubRequestOptions = {
   subject?: GitHubRequestSubject;
   /** Return `{ data: null }` for a 304 instead of failing (conditional GETs). */
   allowNotModified?: boolean;
+  /**
+   * Return `{ data: null }` for a successful response with an empty body
+   * instead of failing; GitHub answers some actions (a workflow re-run) with
+   * an empty 201.
+   */
+  allowEmptyBody?: boolean;
+  /** Bound the decoded body before parsing JSON. */
+  maxResponseBytes?: number;
+  /** Require a JSON media type when a successful response has a body. */
+  jsonOnly?: boolean;
 };
 
 type GitHubRepositoryIdentity = {
@@ -163,11 +173,31 @@ export function sanitizeGitHubError(error: unknown, secret?: string): string {
   return sanitized.trim() || "GitHub request failed. Try again.";
 }
 
-export function safePayloadMessage(payload: unknown): string | undefined {
+function safePayloadText(value: unknown, credential?: string, limit = 300): string | undefined {
+  const text = optionalString(value);
+  if (!text) return undefined;
+  return sanitizeGitHubError(text, credential)
+    .replace(/https?:\/\/\S+/g, "GitHub documentation")
+    .replace(/\s+/g, " ")
+    .slice(0, limit);
+}
+
+export function safePayloadMessage(payload: unknown, credential?: string): string | undefined {
   if (!isRecord(payload)) return undefined;
-  const message = optionalString(payload.message);
-  if (!message) return undefined;
-  return message.replace(/https?:\/\/\S+/g, "GitHub documentation").slice(0, 300);
+  return safePayloadText(payload.message, credential);
+}
+
+function validationDetail(payload: unknown, credential: string): string | undefined {
+  const message = safePayloadMessage(payload, credential);
+  const errors = isRecord(payload) && Array.isArray(payload.errors) ? payload.errors : [];
+  const details = errors.slice(0, 5).map((entry: unknown) => {
+    if (!isRecord(entry)) return safePayloadText(entry, credential, 160);
+    return [entry.field, entry.code, entry.message]
+      .map((part) => safePayloadText(part, credential, 120))
+      .filter(Boolean)
+      .join(" ");
+  });
+  return [message, ...details].filter(Boolean).join(" | ") || undefined;
 }
 
 function rateLimitMessage(response: Response): string {
@@ -190,10 +220,11 @@ function responseError(
   response: Response,
   payload: unknown,
   operation: string,
+  credential: string,
   subject: GitHubRequestSubject = "issue",
 ): GitHubApiError {
   const status = response.status;
-  const detail = safePayloadMessage(payload);
+  const detail = safePayloadMessage(payload, credential);
   const apiMessage = detail?.toLowerCase() ?? "";
   const isPullRequest = subject === "pull-request";
   const rateLimited =
@@ -237,7 +268,7 @@ function responseError(
       `GitHub rejected the request to ${operation}. Refresh the ${
         isPullRequest ? "pull request" : "issue"
       }, check the entered values, and try again.`,
-      { status, code: "validation", detail },
+      { status, code: "validation", detail: validationDetail(payload, credential) },
     );
   }
   return new GitHubApiError(`GitHub could not ${operation} (HTTP ${status}). Try again.`, {
@@ -255,6 +286,44 @@ export function requestUrl(pathOrUrl: string): string {
     throw new GitHubApiError("GitHub returned an unsafe pagination URL.", { code: "github" });
   }
   return url.toString();
+}
+
+async function boundedResponseText(response: Response, limit: number): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  let buffer = new Uint8Array(0);
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return new TextDecoder().decode(buffer.subarray(0, bytes));
+      const end = bytes + value.byteLength;
+      if (end > limit) {
+        void reader.cancel().catch(() => undefined);
+        throw new GitHubApiError(`GitHub's response exceeded the ${limit}-byte limit.`, {
+          status: response.status,
+          code: "github",
+        });
+      }
+      if (end > buffer.byteLength) {
+        const grown = new Uint8Array(Math.min(limit, Math.max(end, 4096, buffer.byteLength * 2)));
+        grown.set(buffer);
+        buffer = grown;
+      }
+      buffer.set(value, bytes);
+      bytes = end;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function jsonMediaType(response: Response): boolean {
+  const type = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+  return (
+    type === "application/json" ||
+    (type?.startsWith("application/") === true && type.endsWith("+json"))
+  );
 }
 
 export async function githubRequest<T>(
@@ -304,10 +373,44 @@ export async function githubRequest<T>(
   if (response.status === 304 && options.allowNotModified) {
     return { data: null as T, response };
   }
+  if (init.redirect === "manual" && response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new GitHubApiError(
+      `GitHub redirected the request to ${operation} (HTTP ${response.status}).`,
+      {
+        status: response.status,
+        code: "github",
+      },
+    );
+  }
+  if (response.body && options.jsonOnly && !jsonMediaType(response)) {
+    void response.body.cancel().catch(() => undefined);
+    if (!response.ok) throw responseError(response, null, operation, credential, options.subject);
+    throw new GitHubApiError(`GitHub returned a non-JSON response while trying to ${operation}.`, {
+      status: response.status,
+      code: "github",
+    });
+  }
+
   let payload: unknown = null;
   if (response.status !== 204) {
+    let raw: string | undefined;
     try {
-      payload = await response.json();
+      raw =
+        options.maxResponseBytes === undefined
+          ? await response.text()
+          : await boundedResponseText(response, options.maxResponseBytes);
+    } catch (error) {
+      if (response.ok) {
+        if (error instanceof GitHubApiError) throw error;
+        throw new GitHubApiError(
+          `GitHub's response was interrupted while trying to ${operation}. Try again.`,
+          { status: response.status, code: "network" },
+        );
+      }
+    }
+    try {
+      if (raw !== undefined && (raw.trim() || !options.allowEmptyBody)) payload = JSON.parse(raw);
     } catch {
       if (response.ok) {
         throw new GitHubApiError(
@@ -317,7 +420,7 @@ export async function githubRequest<T>(
       }
     }
   }
-  if (!response.ok) throw responseError(response, payload, operation, options.subject);
+  if (!response.ok) throw responseError(response, payload, operation, credential, options.subject);
   return { data: payload as T, response };
 }
 

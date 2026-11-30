@@ -698,6 +698,8 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "get_usage_limits",
   "get_worker_changes",
   "get_worker_goal",
+  "github_read",
+  "github_write",
   "launch_environment",
   "launch_feature_plan",
   "launch_graph",

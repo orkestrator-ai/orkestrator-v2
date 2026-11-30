@@ -43,6 +43,19 @@ const INTERNAL = new Set(["pr_monitor_agent_turn_completed", "pr_monitor_probe_e
 const ADDED_SINCE: Record<string, number> = {
   changes_stage_hunk: 2,
   get_github_pull_request_file_patch: 4,
+  // Reads of any repository and writes to the project's own
+  // (`commands-github-repository.ts`).
+  list_github_repository_issues: 4,
+  list_github_repository_pull_requests: 4,
+  get_github_repository_issue: 4,
+  get_github_repository_pull_request: 4,
+  list_github_workflow_runs: 4,
+  get_github_workflow_run: 4,
+  read_github_api: 4,
+  add_github_project_comment: 4,
+  update_github_project_issue: 4,
+  request_github_project_reviewers: 4,
+  rerun_github_project_workflow_run: 4,
 };
 
 const DOMAINS = [
@@ -50,7 +63,7 @@ const DOMAINS = [
   {
     domain: pullRequestsDomain,
     commands: PULL_REQUESTS_COMMANDS as readonly AnyCommandDef[],
-    count: 40,
+    count: 51,
     version: 4,
   },
 ];

@@ -112,6 +112,23 @@ export {
   type GitHubIssueStatus,
   type GitHubRepositoryRef,
 } from "./github.js";
+export {
+  addRepositoryComment,
+  getRepositoryIssue,
+  getRepositoryPullRequest,
+  getWorkflowRun,
+  gitHubRepositoryName,
+  GITHUB_REPOSITORY_LIMITS,
+  graphQlChangesState,
+  listRepositoryIssues,
+  listRepositoryPullRequests,
+  listWorkflowRuns,
+  parseGitHubRepositoryName,
+  readGitHubApi,
+  requestRepositoryReviewers,
+  rerunWorkflowRun,
+  updateRepositoryIssue,
+} from "./github-repository-access.js";
 export { isMissingRemoteRefFailure, runRemoteGit } from "./noninteractive-env.js";
 export { classifyPrDetectionFailure } from "./pr-monitor-policy.js";
 export { type PrDetection, type PrMonitorKanbanTask, type PrMonitorTarget } from "./pr-monitor.js";

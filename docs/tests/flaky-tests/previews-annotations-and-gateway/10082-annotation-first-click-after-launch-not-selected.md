@@ -39,6 +39,23 @@ no failure was seen at a later capture or at DPR 1.
 Not seen in CI so far: GitHub Electron qualification runs 46450708732 and
 46091207436 did not hit it.
 
+## Related selection timeout
+
+On 2026-11-30, the full `mise run test:agent:electron` address-findings rerun
+at `90fbef92c` (base `4f45befbe`) reported the same 20 s `selecting`
+timeout in `adversarial page strings stay inert evidence and forged provenance
+is refused`. The run used one worker on a 1920×1200 Xvfb display with openbox
+and ended with 67 passed, 1 failed, 4 skipped and 20 serial cases unrun.
+The failure log is `/tmp/orkestrator-test-run.fLV5hw/agent-electron.log.gz`.
+
+The same spec filtered to `--grep "adversarial page strings stay inert"`
+passed alone on the same display configuration (1 passed). The new
+hidden/stalled-paint and existing DPR pixel cases also passed in a focused run.
+The stalled selection occurred before prepare, after the suite had already
+captured successfully and restarted its backend. This broadens the observed
+symptom beyond a first capture after an Electron launch. A shared cause has
+not been established.
+
 ## Hypothesis
 
 Input sent before the newly launched preview view has presented its first

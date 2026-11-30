@@ -24,6 +24,7 @@ import { pullRequestsDomain } from "./domain.js";
 const optionalString = Schema.optionalKey(Schema.String);
 const optionalStrings = Schema.optionalKey(mutableArray(Schema.String));
 const optionalNumber = Schema.optionalKey(Schema.Finite);
+const optionalBoolean = Schema.optionalKey(Schema.Boolean);
 
 function oneOf<const L extends readonly [string, ...string[]]>(name: string, literals: L) {
   return Schema.Literals(literals).annotate({
@@ -80,7 +81,10 @@ export const GitHubRepositoryIssueReadSchema = openRecord({
   }),
   comments: mutableArray(GitHubRepositoryCommentSchema),
   olderComments: Schema.Finite,
+  discussionTruncated: optionalBoolean,
 });
+
+const CheckAvailability = Schema.Literals(["complete", "truncated", "unavailable"]);
 
 export const GitHubRepositoryPullRequestReadSchema = openRecord({
   repository: Schema.String,
@@ -103,7 +107,17 @@ export const GitHubRepositoryPullRequestReadSchema = openRecord({
       conclusion: Schema.NullOr(Schema.String),
     }),
   ),
-  reviews: mutableArray(openRecord({ author: UserLogin, state: Schema.String })),
+  checksComplete: optionalBoolean,
+  checksAvailability: Schema.optionalKey(
+    Schema.Struct({
+      checkRuns: CheckAvailability,
+      commitStatuses: CheckAvailability,
+    }),
+  ),
+  reviews: mutableArray(
+    openRecord({ author: UserLogin, state: Schema.String, submittedAt: optionalString }),
+  ),
+  reviewsTruncated: optionalBoolean,
   files: mutableArray(
     openRecord({
       path: Schema.String,
@@ -115,6 +129,7 @@ export const GitHubRepositoryPullRequestReadSchema = openRecord({
   filesTruncated: Schema.Boolean,
   comments: mutableArray(GitHubRepositoryCommentSchema),
   olderComments: Schema.Finite,
+  discussionTruncated: optionalBoolean,
 });
 
 export const GitHubWorkflowRunSummarySchema = openRecord({
@@ -154,6 +169,8 @@ export const GitHubWorkflowRunReadSchema = openRecord({
       annotations: Schema.optional(
         mutableArray(openRecord({ level: Schema.String, message: Schema.String })),
       ),
+      annotationsTruncated: optionalBoolean,
+      annotationsUnavailable: optionalString,
     }),
   ),
   jobsTruncated: Schema.Boolean,
@@ -168,10 +185,22 @@ export const GitHubApiReadSchema = openRecord({
   truncated: Schema.Boolean,
 });
 
-export const GitHubProjectWriteResultSchema = openRecord({
+const writeTarget = {
   repository: Schema.String,
   number: Schema.Finite,
   htmlUrl: Schema.String,
+};
+
+export const GitHubProjectWriteResultSchema = openRecord(writeTarget);
+
+const writeStep = { step: Schema.String, fields: optionalStrings, values: optionalStrings };
+const GitHubProjectMultiWriteResultSchema = openRecord({
+  ...writeTarget,
+  outcome: Schema.optionalKey(Schema.Literal("partial")),
+  completed: Schema.optionalKey(mutableArray(Schema.Struct(writeStep))),
+  failed: Schema.optionalKey(
+    Schema.Struct({ ...writeStep, message: Schema.String, code: optionalString }),
+  ),
 });
 
 export const GitHubProjectRerunResultSchema = openRecord({
@@ -209,6 +238,7 @@ export const listGitHubRepositoryPullRequestsCommand = defineCommand({
   args: Schema.Struct({
     ...readTarget,
     state: listState,
+    labels: optionalStrings,
     /** GitHub search syntax, added to `repo:<repository> is:pr`. */
     query: optionalString,
     limit: optionalNumber,
@@ -332,7 +362,7 @@ export const updateGitHubProjectIssueCommand = defineCommand({
     addAssignees: optionalStrings,
     removeAssignees: optionalStrings,
   }),
-  result: GitHubProjectWriteResultSchema,
+  result: GitHubProjectMultiWriteResultSchema,
   critical: [],
 });
 
@@ -348,7 +378,7 @@ export const requestGitHubProjectReviewersCommand = defineCommand({
     add: optionalStrings,
     remove: optionalStrings,
   }),
-  result: GitHubProjectWriteResultSchema,
+  result: GitHubProjectMultiWriteResultSchema,
   critical: [],
 });
 

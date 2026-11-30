@@ -65,7 +65,7 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
     {
       title: "Read GitHub",
       description:
-        "Read GitHub with the GitHub credential from Settings. kind: issues | pulls (list; state, labels, query in GitHub search syntax), issue | pull (number; pull adds checks, reviews, files), runs (Actions; branch, status), run (actionsRun; failedLogs adds failed jobs' log tails and annotations), api (REST GET path, or a GraphQL query; no mutations). repository is owner/name, default the project's.",
+        "Read GitHub with the GitHub credential from Settings. kind: issues | pulls (list; state, labels, query in GitHub search syntax), issue | pull (number; pull adds checks, reviews, files), runs (Actions; branch, status), run (actionsRun; failedLogs adds unsuccessful jobs' log tails and annotations), api (JSON REST GET path or GraphQL queries). repository is owner/name, default the project's.",
       inputSchema: toolInput(
         Schema.Struct({
           kind: Schema.Literals(READ_KINDS),
@@ -126,7 +126,7 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
     {
       title: "Change the project's GitHub repository",
       description:
-        "Change an issue or pull request of the project's own GitHub repository, as the Settings GitHub user. kind: comment (number, body), update (number; title, body, state open|closed, stateReason, add/remove labels and assignees), reviewers (number; addReviewers, removeReviewers: logins or org/team), rerun (actionsRun; failedJobsOnly, default true). No merging. A retry repeats the change.",
+        "Change the project's own GitHub repository as the Settings GitHub user. kind: comment (number, body), update (number; title, body, state open|closed with optional stateReason, add/remove labels and assignees), reviewers (number; addReviewers, removeReviewers: logins or org/team), rerun (actionsRun; failedJobsOnly, default true). A partial result lists completed and failed steps. A retry repeats the change.",
       inputSchema: toolInput(
         Schema.Struct({
           kind: Schema.Literals(WRITE_KINDS),

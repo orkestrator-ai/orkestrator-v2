@@ -10,6 +10,7 @@
  * Nothing here logs; error messages carry GitHub's short reason, never a
  * body, and the command layer strips the token from them.
  */
+import { Kind, OperationTypeNode, parse } from "graphql/language/index.js";
 import {
   encodePathSegment,
   GitHubApiError,
@@ -19,24 +20,30 @@ import {
   numberValue,
   optionalString,
   requestUrl,
+  sanitizeGitHubError,
   stringValue,
   type GitHubFetch,
   type GitHubRepositoryRef,
 } from "./github.js";
+import { reviewerPayload as splitReviewers } from "./github-pull-request-actions.js";
 
 export const GITHUB_REPOSITORY_LIMITS = {
   listDefault: 30,
   listMax: 100,
   body: 20_000,
   comments: 50,
+  discussionChars: 80_000,
   files: 300,
   jobs: 100,
   failedLogJobs: 5,
   logTailChars: 16_000,
   annotations: 10,
   annotationChars: 1_000,
+  detailPages: 3,
+  issuePages: 5,
   logDownloadBytes: 20 * 1024 * 1024,
   apiChars: 200_000,
+  apiResponseBytes: 1024 * 1024,
   commentBody: 65_536,
   title: 1_024,
   names: 50,
@@ -46,6 +53,18 @@ const L = GITHUB_REPOSITORY_LIMITS;
 const LOG_TIMEOUT_MS = 30_000;
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
+const DETAIL_PAGE_BYTES = 16 * 1024 * 1024;
+const API_READ_OPTIONS = { maxResponseBytes: L.apiResponseBytes, jsonOnly: true };
+const SCOPE_QUALIFIER = /^[(-]*(?:repo|org|user|owner|sort|type):/i;
+const TYPE_QUALIFIER = /^[(-]*is:(?:issue|pr|pull-request)\)*$/i;
+const UNSUCCESSFUL_JOBS = new Set([
+  "failure",
+  "timed_out",
+  "startup_failure",
+  "action_required",
+  "cancelled",
+  "stale",
+]);
 
 type Json = Record<string, unknown>;
 
@@ -171,8 +190,66 @@ async function get<T = unknown>(
   operation: string,
   fetchImpl: GitHubFetch,
 ): Promise<{ data: T; next: string | null }> {
-  const { data, response } = await githubRequest<T>(token, path, operation, {}, fetchImpl);
+  const { data, response } = await githubRequest<T>(token, path, operation, {}, fetchImpl, {
+    maxResponseBytes: DETAIL_PAGE_BYTES,
+  });
   return { data, next: nextLink(response.headers.get("link")) };
+}
+
+type PageRead = { rows: Json[]; truncated: boolean; error?: GitHubApiError };
+
+async function readPages(
+  token: string,
+  path: string,
+  operation: string,
+  fetchImpl: GitHubFetch,
+  options: {
+    pages: number;
+    field?: string;
+    filter?: (row: Json) => boolean;
+    limit?: number;
+    optional?: boolean;
+  },
+): Promise<PageRead> {
+  const rows: Json[] = [];
+  let next: string | null = path;
+  let total = 0;
+  let omitted = false;
+  for (let page = 0; next && page < options.pages; page++) {
+    try {
+      const result: { data: unknown; next: string | null } = await get(
+        token,
+        next,
+        operation,
+        fetchImpl,
+      );
+      const envelope = isRecord(result.data) ? result.data : {};
+      const list = options.field ? envelope[options.field] : result.data;
+      if (!Array.isArray(list)) {
+        throw new GitHubApiError(
+          `GitHub returned an invalid response while trying to ${operation}.`,
+          {
+            code: "github",
+          },
+        );
+      }
+      const entries = records(list.slice(0, 100));
+      omitted ||= list.length > 100;
+      rows.push(...(options.filter ? entries.filter(options.filter) : entries));
+      total = Math.max(total, numberValue(envelope.total_count));
+      next = result.next;
+      if (options.limit !== undefined && rows.length >= options.limit) {
+        return {
+          rows: rows.slice(0, options.limit),
+          truncated: omitted || next !== null || rows.length > options.limit,
+        };
+      }
+    } catch (error) {
+      if (!options.optional || !(error instanceof GitHubApiError)) throw error;
+      return { rows, truncated: true, error };
+    }
+  }
+  return { rows, truncated: omitted || next !== null || total > rows.length };
 }
 
 function stateQualifier(state: string | undefined): string {
@@ -185,25 +262,45 @@ async function searchItems(
   token: string,
   repository: GitHubRepositoryRef,
   kind: "issue" | "pr",
-  args: { state?: string; labels?: readonly string[]; query: string; limit: number },
+  args: { state?: string; labels?: readonly string[]; query?: string; limit: number },
   fetchImpl: GitHubFetch,
 ): Promise<{ items: Json[]; truncated: boolean }> {
-  const labels = names(args.labels, "labels")
-    .map((label) => ` label:"${label.replaceAll('"', "")}"`)
-    .join("");
-  const q = `repo:${gitHubRepositoryName(repository)} is:${kind}${stateQualifier(args.state)}${labels} ${args.query.trim()}`;
+  const labels = names(args.labels, "labels");
+  // Keep quoted phrases together while removing scope and item-type qualifiers.
+  const terms = (args.query ?? "").match(/(?:"(?:[^"\\]|\\.)*"|[^\s"])+/g) ?? [];
+  const query = terms.filter((term) => !SCOPE_QUALIFIER.test(term) && !TYPE_QUALIFIER.test(term));
+  const q = [
+    `repo:${gitHubRepositoryName(repository)} is:${kind}${stateQualifier(args.state)}`,
+    ...labels.map((label) => `label:${JSON.stringify(label)}`),
+    ...query,
+  ].join(" ");
   if (q.length > 1_000) {
     throw new GitHubApiError("The search query is too long.", { code: "validation" });
   }
-  const { data } = await get<Json>(
+  const { data, next } = await get<Json>(
     token,
     `/search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${args.limit}`,
     `search ${kind === "pr" ? "pull requests" : "issues"}`,
     fetchImpl,
   );
-  const items = records(isRecord(data) ? data.items : undefined).map(itemSummary);
-  const total = isRecord(data) ? numberValue(data.total_count, items.length) : items.length;
-  return { items, truncated: total > items.length };
+  const expectedRepository = requestUrl(repoPath(repository)).toLowerCase();
+  const rows = records(data?.items).filter((row) => {
+    if (
+      stringValue(row.repository_url).toLowerCase() !== expectedRepository ||
+      isRecord(row.pull_request) !== (kind === "pr")
+    )
+      return false;
+    const availableLabels = labelNames(row.labels).map((label) => label.toLowerCase());
+    return labels.every((label) => availableLabels.includes(label.toLowerCase()));
+  });
+  const items = rows.slice(0, args.limit).map(itemSummary);
+  return {
+    items,
+    truncated:
+      next !== null ||
+      data?.incomplete_results === true ||
+      numberValue(data?.total_count, rows.length) > items.length,
+  };
 }
 
 export async function listRepositoryIssues(
@@ -231,36 +328,29 @@ export async function listRepositoryIssues(
     per_page: "100",
   });
   if (labels.length) params.set("labels", labels.join(","));
-  const { data, next } = await get<unknown>(
+  const { rows, truncated } = await readPages(
     token,
     `${repoPath(repository)}/issues?${params}`,
     "list issues",
     fetchImpl,
+    { pages: L.issuePages, limit, filter: (item) => !("pull_request" in item) },
   );
-  // The issues list includes pull requests; keep the issues.
-  const issues = records(data).filter((item) => !("pull_request" in item));
   return {
     repository: gitHubRepositoryName(repository),
-    items: issues.slice(0, limit).map(itemSummary),
-    truncated: issues.length > limit || next !== null,
+    items: rows.map(itemSummary),
+    truncated,
   };
 }
 
 export async function listRepositoryPullRequests(
   token: string,
   repository: GitHubRepositoryRef,
-  args: { state?: string; query?: string; limit?: number },
+  args: { state?: string; labels?: readonly string[]; query?: string; limit?: number },
   fetchImpl: GitHubFetch = fetch,
 ): Promise<Json> {
   const limit = listLimit(args.limit);
-  if (args.query?.trim()) {
-    const found = await searchItems(
-      token,
-      repository,
-      "pr",
-      { ...args, query: args.query, limit },
-      fetchImpl,
-    );
+  if (args.query?.trim() || args.labels?.some((label) => label.trim())) {
+    const found = await searchItems(token, repository, "pr", { ...args, limit }, fetchImpl);
     return { repository: gitHubRepositoryName(repository), ...found };
   }
   const params = new URLSearchParams({
@@ -287,14 +377,25 @@ export async function listRepositoryPullRequests(
  * them oldest first, so a long thread reads its last page (and the one before
  * when that page is short).
  */
-async function latestComments(
+async function readDiscussion(
   token: string,
   repository: GitHubRepositoryRef,
   number: number,
   count: number,
+  originalBody: string,
   fetchImpl: GitHubFetch,
-): Promise<{ comments: Json[]; olderComments: number }> {
-  if (count <= 0) return { comments: [], olderComments: 0 };
+): Promise<{
+  body: string;
+  comments: Json[];
+  olderComments: number;
+  discussionTruncated: boolean;
+}> {
+  // Reserve space for the newest comments even if the body contains characters
+  // that require JSON escapes. Charge the actual serialized comment rows.
+  const body = discussionBody(originalBody);
+  let remaining = L.discussionChars - JSON.stringify(body).length;
+  if (count <= 0)
+    return { body, comments: [], olderComments: 0, discussionTruncated: body !== originalBody };
   const base = `${repoPath(repository)}/issues/${number}/comments?per_page=100`;
   const lastPage = Math.max(1, Math.ceil(count / 100));
   const pages =
@@ -305,8 +406,43 @@ async function latestComments(
     pages.map((page) => get<unknown>(token, `${base}&page=${page}`, "read comments", fetchImpl)),
   );
   const all = loaded.flatMap(({ data }) => records(data));
-  const comments = all.slice(-L.comments).map(commentSummary);
-  return { comments, olderComments: Math.max(0, count - comments.length) };
+  const comments: Json[] = [];
+  let discussionTruncated = body !== originalBody;
+  for (const row of all.slice(-L.comments).reverse()) {
+    const comment = commentSummary(row);
+    let cost = JSON.stringify(comment).length + 1;
+    if (cost > remaining && comments.length === 0) {
+      const overhead = JSON.stringify({ ...comment, body: "" }).length - 1;
+      comment.body = discussionBody(stringValue(comment.body), remaining - overhead);
+      cost = JSON.stringify(comment).length + 1;
+    }
+    if (cost > remaining) break;
+    remaining -= cost;
+    comments.push(comment);
+    discussionTruncated ||= comment.body !== stringValue(row.body);
+  }
+  const olderComments = Math.max(0, count - comments.length, all.length - comments.length);
+  return {
+    body,
+    comments: comments.reverse(),
+    olderComments,
+    discussionTruncated: discussionTruncated || olderComments > 0,
+  };
+}
+
+function discussionBody(value: string, budget: number = L.discussionChars / 2): string {
+  const text = clip(value, L.body);
+  if (JSON.stringify(text).length <= budget) return text;
+  const suffix = "… (truncated)";
+  if (budget < JSON.stringify(suffix).length) return "";
+  let low = 0;
+  let high = Math.min(text.length, budget);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (JSON.stringify(text.slice(0, middle) + suffix).length <= budget) low = middle;
+    else high = middle - 1;
+  }
+  return text.slice(0, low) + suffix;
 }
 
 export async function getRepositoryIssue(
@@ -323,26 +459,26 @@ export async function getRepositoryIssue(
     fetchImpl,
   );
   if (!isRecord(data)) throw new GitHubApiError("GitHub returned no issue.", { code: "github" });
-  const { comments, olderComments } = await latestComments(
+  const { body, ...discussion } = await readDiscussion(
     token,
     repository,
     number,
     numberValue(data.comments),
+    stringValue(data.body),
     fetchImpl,
   );
   return {
     repository: gitHubRepositoryName(repository),
     issue: {
       ...itemSummary(data),
-      body: clip(stringValue(data.body), L.body),
+      body,
       isPullRequest: "pull_request" in data,
       createdAt: stringValue(data.created_at),
       ...(data.closed_at ? { closedAt: stringValue(data.closed_at) } : {}),
       ...(data.state_reason ? { stateReason: stringValue(data.state_reason) } : {}),
       ...(isRecord(data.milestone) ? { milestone: stringValue(data.milestone.title) } : {}),
     },
-    comments,
-    olderComments,
+    ...discussion,
   };
 }
 
@@ -350,13 +486,18 @@ function latestReviews(reviews: Json[]): Json[] {
   // One row per reviewer, their latest decision; comments-only reviews count
   // only when the reviewer made no decision.
   const byAuthor = new Map<string, Json>();
-  for (const review of reviews) {
-    const author = login(review.user) ?? "";
+  const priority = (state: unknown) => (state === "PENDING" ? 0 : state === "COMMENTED" ? 1 : 2);
+  for (const review of reviews.toSorted((a, b) =>
+    stringValue(a.submitted_at).localeCompare(stringValue(b.submitted_at)),
+  )) {
+    const author = login(review.user);
+    if (!author) continue;
+    const key = author.toLowerCase();
     const state = stringValue(review.state);
-    const previous = byAuthor.get(author);
-    if (previous && state === "COMMENTED" && previous.state !== "COMMENTED") continue;
-    byAuthor.set(author, {
-      author: author || null,
+    const previous = byAuthor.get(key);
+    if (!state || (previous && priority(state) < priority(previous.state))) continue;
+    byAuthor.set(key, {
+      author,
       state,
       submittedAt: stringValue(review.submitted_at),
     });
@@ -381,23 +522,24 @@ export async function getRepositoryPullRequest(
   const headSha = stringValue(head.sha);
   const changedFiles = numberValue(data.changed_files);
   const filePages = Math.min(Math.ceil(changedFiles / 100), L.files / 100);
+  const commitPath = `${repoPath(repository)}/commits/${encodePathSegment(headSha)}`;
   const [reviews, checkRuns, statuses, files, conversation] = await Promise.all([
-    get<unknown>(token, `${base}/reviews?per_page=100`, "read reviews", fetchImpl),
+    readPages(token, `${base}/reviews?per_page=100`, "read reviews", fetchImpl, {
+      pages: L.detailPages,
+    }),
     headSha
-      ? get<unknown>(
-          token,
-          `${repoPath(repository)}/commits/${encodePathSegment(headSha)}/check-runs?per_page=100`,
-          "read checks",
-          fetchImpl,
-        )
+      ? readPages(token, `${commitPath}/check-runs?per_page=100`, "read checks", fetchImpl, {
+          pages: L.detailPages,
+          field: "check_runs",
+          optional: true,
+        })
       : null,
     headSha
-      ? get<unknown>(
-          token,
-          `${repoPath(repository)}/commits/${encodePathSegment(headSha)}/status`,
-          "read commit statuses",
-          fetchImpl,
-        )
+      ? readPages(token, `${commitPath}/status?per_page=100`, "read commit statuses", fetchImpl, {
+          pages: L.detailPages,
+          field: "statuses",
+          optional: true,
+        })
       : null,
     Promise.all(
       Array.from({ length: filePages }, (_, index) =>
@@ -409,15 +551,22 @@ export async function getRepositoryPullRequest(
         ),
       ),
     ),
-    latestComments(token, repository, number, numberValue(data.comments), fetchImpl),
+    readDiscussion(
+      token,
+      repository,
+      number,
+      numberValue(data.comments),
+      stringValue(data.body),
+      fetchImpl,
+    ),
   ]);
   const checks = [
-    ...records(isRecord(checkRuns?.data) ? checkRuns.data.check_runs : undefined).map((run) => ({
+    ...(checkRuns?.rows ?? []).map((run) => ({
       name: stringValue(run.name),
       status: stringValue(run.status),
       conclusion: optionalString(run.conclusion) ?? null,
     })),
-    ...records(isRecord(statuses?.data) ? statuses.data.statuses : undefined).map((status) => ({
+    ...(statuses?.rows ?? []).map((status) => ({
       name: stringValue(status.context),
       status: status.state === "pending" ? "in_progress" : "completed",
       conclusion: status.state === "pending" ? null : stringValue(status.state),
@@ -432,11 +581,14 @@ export async function getRepositoryPullRequest(
       deletions: numberValue(file.deletions),
       ...(file.previous_filename ? { previousPath: stringValue(file.previous_filename) } : {}),
     }));
+  const availability = (page: PageRead | null) =>
+    !page || page.error ? "unavailable" : page.truncated ? "truncated" : "complete";
+  const { body, ...discussion } = conversation;
   return {
     repository: gitHubRepositoryName(repository),
     pullRequest: {
       ...itemSummary(data),
-      body: clip(stringValue(data.body), L.body),
+      body,
       isDraft: data.draft === true,
       merged: data.merged === true,
       baseRef: stringValue(baseRef.ref),
@@ -454,11 +606,16 @@ export async function getRepositoryPullRequest(
       createdAt: stringValue(data.created_at),
     },
     checks,
-    reviews: latestReviews(records(reviews.data)),
+    checksComplete: checkRuns?.truncated === false && statuses?.truncated === false,
+    checksAvailability: {
+      checkRuns: availability(checkRuns),
+      commitStatuses: availability(statuses),
+    },
+    reviews: latestReviews(reviews.rows),
+    reviewsTruncated: reviews.truncated,
     files: fileRows,
     filesTruncated: changedFiles > fileRows.length,
-    comments: conversation.comments,
-    olderComments: conversation.olderComments,
+    ...discussion,
   };
 }
 
@@ -544,8 +701,9 @@ export async function readJobLogTail(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    read += value.byteLength;
-    tail = (tail + decoder.decode(value, { stream: true })).slice(-L.logTailChars);
+    const bounded = value.subarray(0, L.logDownloadBytes - read);
+    read += bounded.byteLength;
+    tail = (tail + decoder.decode(bounded, { stream: true })).slice(-L.logTailChars);
     if (read >= L.logDownloadBytes) {
       cut = true;
       await reader.cancel().catch(() => undefined);
@@ -572,25 +730,36 @@ async function readJobAnnotations(
   repository: GitHubRepositoryRef,
   jobId: number,
   fetchImpl: GitHubFetch,
-): Promise<Json[]> {
-  const { data } = await get<unknown>(
+): Promise<Json> {
+  const { rows, truncated, error } = await readPages(
     token,
     `${repoPath(repository)}/check-runs/${positiveInteger(jobId, "jobId")}/annotations?per_page=50`,
     "read annotations",
     fetchImpl,
+    { pages: L.detailPages, optional: true },
   );
   const rank = (level: string) => (level === "failure" ? 0 : level === "warning" ? 1 : 2);
-  return records(data)
+  const annotations = rows
+    .sort((a, b) => rank(stringValue(a.annotation_level)) - rank(stringValue(b.annotation_level)))
+    .slice(0, L.annotations)
     .map((annotation) => ({
       level: stringValue(annotation.annotation_level),
       message: clip(stringValue(annotation.message), L.annotationChars),
-      ...(optionalString(annotation.title) ? { title: stringValue(annotation.title) } : {}),
-      ...(optionalString(annotation.path) && annotation.path !== ".github"
-        ? { path: stringValue(annotation.path), line: numberValue(annotation.start_line) }
+      ...(optionalString(annotation.title)
+        ? { title: clip(stringValue(annotation.title), L.annotationChars) }
         : {}),
-    }))
-    .sort((a, b) => rank(a.level) - rank(b.level))
-    .slice(0, L.annotations);
+      ...(optionalString(annotation.path) && annotation.path !== ".github"
+        ? {
+            path: clip(stringValue(annotation.path), L.annotationChars),
+            line: numberValue(annotation.start_line),
+          }
+        : {}),
+    }));
+  return {
+    ...(!error || annotations.length ? { annotations } : {}),
+    annotationsTruncated: truncated || rows.length > annotations.length,
+    ...(error ? { annotationsUnavailable: error.code } : {}),
+  };
 }
 
 export async function getWorkflowRun(
@@ -622,17 +791,18 @@ export async function getWorkflowRun(
       .map((step) => stringValue(step.name)),
   }));
   if (failedLogs) {
-    const failed = jobs.filter((job) => job.conclusion === "failure").slice(0, L.failedLogJobs);
+    const failed = jobs
+      .filter((job) => UNSUCCESSFUL_JOBS.has(stringValue(job.conclusion)))
+      .slice(0, L.failedLogJobs);
     await Promise.all(
       failed.map(async (job) => {
         const [logTail, annotations] = await Promise.all([
           readJobLogTail(token, repository, Number(job.id), fetchImpl).catch(
             () => "(log unavailable)",
           ),
-          readJobAnnotations(token, repository, Number(job.id), fetchImpl).catch(() => null),
+          readJobAnnotations(token, repository, Number(job.id), fetchImpl),
         ]);
-        job.logTail = logTail;
-        if (annotations?.length) job.annotations = annotations;
+        Object.assign(job, { logTail, ...annotations });
       }),
     );
   }
@@ -644,17 +814,25 @@ export async function getWorkflowRun(
   };
 }
 
-/** Strings and comments removed, so a keyword inside one does not count. */
-function graphQlWithoutLiterals(query: string): string {
-  return query
-    .replace(/"""[\s\S]*?"""/g, " ")
-    .replace(/"(?:[^"\\\n]|\\.)*"/g, " ")
-    .replace(/#[^\n]*/g, " ");
-}
-
-/** Whether a GraphQL document can change anything: any mutation or subscription keyword. */
+/** Refuse documents unless every executable operation is a query. Fail closed on syntax errors. */
 export function graphQlChangesState(query: string): boolean {
-  return /\b(?:mutation|subscription)\b/.test(graphQlWithoutLiterals(query));
+  try {
+    const { definitions } = parse(query, { noLocation: true, maxTokens: 10_000 });
+    const operations = definitions.filter(
+      (definition) => definition.kind === Kind.OPERATION_DEFINITION,
+    );
+    return (
+      operations.length === 0 ||
+      operations.some((operation) => operation.operation !== OperationTypeNode.QUERY) ||
+      definitions.some(
+        (definition) =>
+          definition.kind !== Kind.OPERATION_DEFINITION &&
+          definition.kind !== Kind.FRAGMENT_DEFINITION,
+      )
+    );
+  } catch {
+    return true;
+  }
 }
 
 function boundedPayload(status: number, data: unknown): Json {
@@ -664,9 +842,7 @@ function boundedPayload(status: number, data: unknown): Json {
 }
 
 /**
- * A REST `GET` on api.github.com, or a GraphQL query. Only reads: the REST
- * method is fixed and a GraphQL document naming a mutation or subscription
- * is refused before anything is sent.
+ * A REST `GET` on api.github.com, or an executable GraphQL query document.
  */
 export async function readGitHubApi(
   token: string,
@@ -697,9 +873,9 @@ export async function readGitHubApi(
       token,
       path,
       "read the GitHub API",
-      { method: "GET" },
+      { method: "GET", redirect: "manual" },
       fetchImpl,
-      { allowEmptyBody: true },
+      { ...API_READ_OPTIONS, allowEmptyBody: true },
     );
     return boundedPayload(response.status, data);
   }
@@ -708,7 +884,7 @@ export async function readGitHubApi(
   }
   if (graphQlChangesState(graphql!)) {
     throw new GitHubApiError(
-      "GraphQL mutations and subscriptions are refused here; this is a read. Use the GitHub write tools for the project's repository.",
+      "GraphQL document refused. Supply a valid document containing only queries and their fragments.",
       { code: "validation" },
     );
   }
@@ -716,8 +892,13 @@ export async function readGitHubApi(
     token,
     "/graphql",
     "query the GitHub API",
-    { method: "POST", body: JSON.stringify({ query: graphql, variables: args.variables ?? {} }) },
+    {
+      method: "POST",
+      redirect: "manual",
+      body: JSON.stringify({ query: graphql, variables: args.variables ?? {} }),
+    },
     fetchImpl,
+    API_READ_OPTIONS,
   );
   return boundedPayload(response.status, data);
 }
@@ -733,6 +914,34 @@ function writeResult(repository: GitHubRepositoryRef, number: number, data: unkn
     ...(item.state ? { state: itemState(item) } : {}),
     ...(Array.isArray(item.labels) ? { labels: labelNames(item.labels) } : {}),
     ...(Array.isArray(item.assignees) ? { assignees: logins(item.assignees) } : {}),
+  };
+}
+
+type WriteStep = { step: string; fields?: string[]; values?: string[] };
+
+function partialWrite(
+  token: string,
+  repository: GitHubRepositoryRef,
+  number: number,
+  latest: unknown,
+  completed: WriteStep[],
+  step: WriteStep,
+  error: unknown,
+): Json {
+  if (!completed.length) throw error;
+  const message = sanitizeGitHubError(error, token);
+  const detail = error instanceof GitHubApiError ? error.detail : undefined;
+  return {
+    repository: gitHubRepositoryName(repository),
+    number,
+    htmlUrl: isRecord(latest) ? stringValue(latest.html_url) : "",
+    outcome: "partial",
+    completed,
+    failed: {
+      ...step,
+      message: detail && !message.includes(detail) ? `${message} GitHub: ${detail}` : message,
+      ...(error instanceof GitHubApiError ? { code: error.code } : {}),
+    },
   };
 }
 
@@ -780,8 +989,8 @@ export type RepositoryIssueUpdate = {
 
 /**
  * Title, body, state, labels and assignees of an issue or pull request
- * (GitHub's issue routes serve both). Applied in that order; a label or
- * assignee removal that GitHub reports as absent is not an error.
+ * (GitHub's issue routes serve both). A label removal can also be confirmed
+ * by reading the issue when the DELETE returns 404.
  */
 export async function updateRepositoryIssue(
   token: string,
@@ -809,7 +1018,12 @@ export async function updateRepositoryIssue(
     patch.body = update.body;
   }
   if (update.state) patch.state = update.state;
-  if (update.stateReason) patch.state_reason = update.stateReason;
+  if (update.stateReason) {
+    if (!update.state) {
+      throw new GitHubApiError("stateReason requires state.", { code: "validation" });
+    }
+    patch.state_reason = update.stateReason;
+  }
   const addLabels = names(update.addLabels, "labels");
   const removeLabels = names(update.removeLabels, "labels");
   const addAssignees = names(update.addAssignees, "assignees");
@@ -826,77 +1040,102 @@ export async function updateRepositoryIssue(
     });
   }
 
+  const completed: WriteStep[] = [];
+  let current: WriteStep = { step: "update issue fields", fields: Object.keys(patch) };
   let latest: unknown = null;
-  if (Object.keys(patch).length) {
-    latest = (
-      await githubRequest<unknown>(
+  let needsSummary = false;
+  const readIssue = async () => {
+    const { data } = await get(token, path, "read the issue", fetchImpl);
+    if (!isRecord(data)) throw new GitHubApiError("GitHub returned no issue.", { code: "github" });
+    return data;
+  };
+  try {
+    if (Object.keys(patch).length) {
+      latest = (
+        await githubRequest(
+          token,
+          path,
+          "update the issue",
+          { method: "PATCH", body: JSON.stringify(patch) },
+          fetchImpl,
+        )
+      ).data;
+      completed.push(current);
+    }
+    if (addLabels.length) {
+      current = { step: "add labels", values: addLabels };
+      await githubRequest(
         token,
-        path,
-        "update the issue",
-        { method: "PATCH", body: JSON.stringify(patch) },
-        fetchImpl,
-      )
-    ).data;
-  }
-  if (addLabels.length) {
-    await githubRequest<unknown>(
-      token,
-      `${path}/labels`,
-      "add labels",
-      { method: "POST", body: JSON.stringify({ labels: addLabels }) },
-      fetchImpl,
-    );
-  }
-  for (const label of removeLabels) {
-    try {
-      await githubRequest<unknown>(
-        token,
-        `${path}/labels/${encodePathSegment(label)}`,
-        "remove a label",
-        { method: "DELETE" },
+        `${path}/labels`,
+        current.step,
+        { method: "POST", body: JSON.stringify({ labels: addLabels }) },
         fetchImpl,
       );
-    } catch (error) {
-      if (!(error instanceof GitHubApiError && error.code === "not-found")) throw error;
+      completed.push(current);
+      needsSummary = true;
     }
-  }
-  if (addAssignees.length) {
-    await githubRequest<unknown>(
-      token,
-      `${path}/assignees`,
-      "add assignees",
-      { method: "POST", body: JSON.stringify({ assignees: addAssignees }) },
-      fetchImpl,
-    );
-  }
-  if (removeAssignees.length) {
-    await githubRequest<unknown>(
-      token,
-      `${path}/assignees`,
-      "remove assignees",
-      { method: "DELETE", body: JSON.stringify({ assignees: removeAssignees }) },
-      fetchImpl,
-    );
-  }
-  if (addLabels.length || removeLabels.length || addAssignees.length || removeAssignees.length) {
-    latest = (await githubRequest<unknown>(token, path, "read the issue", {}, fetchImpl)).data;
+    for (const label of removeLabels) {
+      current = { step: "remove label", values: [label] };
+      try {
+        await githubRequest(
+          token,
+          `${path}/labels/${encodePathSegment(label)}`,
+          "remove a label",
+          { method: "DELETE" },
+          fetchImpl,
+        );
+        needsSummary = true;
+      } catch (error) {
+        if (!(error instanceof GitHubApiError && error.code === "not-found")) throw error;
+        const issue = await readIssue().catch(() => null);
+        if (!Array.isArray(issue?.labels)) throw error;
+        const labels = labelNames(issue.labels);
+        if (
+          labels.length !== issue.labels.length ||
+          labels.some((name) => name.toLowerCase() === label.toLowerCase())
+        )
+          throw error;
+        latest = issue;
+        needsSummary = false;
+      }
+      completed.push(current);
+    }
+    for (const { step, values, method } of [
+      { step: "add assignees", values: addAssignees, method: "POST" },
+      { step: "remove assignees", values: removeAssignees, method: "DELETE" },
+    ]) {
+      if (!values.length) continue;
+      current = { step, values };
+      await githubRequest(
+        token,
+        `${path}/assignees`,
+        step,
+        { method, body: JSON.stringify({ assignees: values }) },
+        fetchImpl,
+      );
+      completed.push(current);
+      needsSummary = true;
+    }
+    if (needsSummary) {
+      current = { step: "read issue summary" };
+      latest = await readIssue();
+    }
+  } catch (error) {
+    return partialWrite(token, repository, number, latest, completed, current, error);
   }
   return writeResult(repository, number, latest);
 }
 
 /** `login` requests a user; `org/team` (or `team:slug`) a team of the repository's organisation. */
-function reviewerPayload(values: readonly string[]): {
-  reviewers: string[];
-  team_reviewers: string[];
-} {
-  const reviewers: string[] = [];
-  const teams: string[] = [];
-  for (const value of names(values, "reviewers")) {
-    if (value.startsWith("team:")) teams.push(value.slice(5));
-    else if (value.includes("/")) teams.push(value.slice(value.indexOf("/") + 1));
-    else reviewers.push(value.replace(/^@/, ""));
-  }
-  return { reviewers, team_reviewers: teams };
+function reviewerPayload(repository: GitHubRepositoryRef, values: readonly string[] | undefined) {
+  const normalized = names(values, "reviewers").map((value) => {
+    const name = value
+      .replace(/^team:/, "")
+      .trim()
+      .replace(/^@/, "");
+    return value.startsWith("team:") && !name.includes("/") ? `${repository.owner}/${name}` : name;
+  });
+  return splitReviewers(repository, normalized);
 }
 
 export async function requestRepositoryReviewers(
@@ -907,8 +1146,8 @@ export async function requestRepositoryReviewers(
   fetchImpl: GitHubFetch = fetch,
 ): Promise<Json> {
   positiveInteger(number, "number");
-  const add = reviewerPayload(args.add ?? []);
-  const remove = reviewerPayload(args.remove ?? []);
+  const add = reviewerPayload(repository, args.add);
+  const remove = reviewerPayload(repository, args.remove);
   const path = `${repoPath(repository)}/pulls/${number}/requested_reviewers`;
   const options = { subject: "pull-request" as const };
   if (
@@ -921,6 +1160,11 @@ export async function requestRepositoryReviewers(
       code: "validation",
     });
   }
+  const completed: WriteStep[] = [];
+  const reviewerNames = (payload: ReturnType<typeof reviewerPayload>) => [
+    ...payload.reviewers,
+    ...payload.team_reviewers.map((team) => `${repository.owner}/${team}`),
+  ];
   let latest: unknown = null;
   if (remove.reviewers.length || remove.team_reviewers.length) {
     latest = (
@@ -933,18 +1177,24 @@ export async function requestRepositoryReviewers(
         options,
       )
     ).data;
+    completed.push({ step: "remove review requests", values: reviewerNames(remove) });
   }
   if (add.reviewers.length || add.team_reviewers.length) {
-    latest = (
-      await githubRequest<unknown>(
-        token,
-        path,
-        "request reviews",
-        { method: "POST", body: JSON.stringify(add) },
-        fetchImpl,
-        options,
-      )
-    ).data;
+    const step = { step: "request reviews", values: reviewerNames(add) };
+    try {
+      latest = (
+        await githubRequest(
+          token,
+          path,
+          step.step,
+          { method: "POST", body: JSON.stringify(add) },
+          fetchImpl,
+          options,
+        )
+      ).data;
+    } catch (error) {
+      return partialWrite(token, repository, number, latest, completed, step, error);
+    }
   }
   const pullRequest = isRecord(latest) ? latest : {};
   return {

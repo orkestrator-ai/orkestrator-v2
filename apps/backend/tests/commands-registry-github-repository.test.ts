@@ -33,18 +33,30 @@ describe("GitHub repository commands", () => {
         repositories: {},
       })),
     });
-    const requests: Array<{ method: string; path: string }> = [];
+    const requests: Array<{ method: string; path: string; search?: string }> = [];
     globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(String(input));
       const method = init?.method ?? "GET";
-      requests.push({ method, path: url.pathname });
+      requests.push({ method, path: url.pathname, ...(url.search ? { search: url.search } : {}) });
       if (url.pathname.endsWith("/comments") && method === "POST") {
         return Response.json(
           { id: 1, html_url: `https://github.com${url.pathname}` },
           { status: 201 },
         );
       }
+      if (url.pathname === "/search/issues") return Response.json({ total_count: 0, items: [] });
       if (url.pathname.includes("/issues") && method === "GET") return Response.json([]);
+      if (url.pathname.endsWith("/assignees") && method === "POST") {
+        return Response.json(
+          {
+            message: "Validation Failed",
+            errors: [
+              { field: "assignees", code: "invalid", message: "Unknown user github_secret_token" },
+            ],
+          },
+          { status: 422 },
+        );
+      }
       // The token never appears in what the caller is told.
       return Response.json({ message: "Bad credentials github_secret_token" }, { status: 401 });
     }) as unknown as typeof fetch;
@@ -123,5 +135,33 @@ describe("GitHub repository commands", () => {
     ).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
     expect(String((failure as Error).message)).not.toContain("github_secret_token");
+  });
+
+  test.each([undefined, "author:ada"])(
+    "a pull request list decodes labels and sends them to GitHub search (%s)",
+    async (query) => {
+      const { context, commands, requests } = setup();
+      await commands.get("list_github_repository_pull_requests")?.(
+        { projectId: "project-1", labels: ["needs review"], ...(query ? { query } : {}) },
+        context,
+      );
+      expect(requests[0]?.path).toBe("/search/issues");
+      expect(new URLSearchParams(requests[0]?.search).get("q")).toBe(
+        `repo:acme/repo is:pr is:open label:"needs review"${query ? ` ${query}` : ""}`,
+      );
+    },
+  );
+
+  test("a GitHub validation failure includes bounded field details with credentials removed", async () => {
+    const { context, commands } = setup();
+    const failure = await Promise.resolve(
+      commands.get("update_github_project_issue")?.(
+        { projectId: "project-1", number: 3, addAssignees: ["ada"] },
+        context,
+      ),
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("assignees invalid Unknown user [redacted]");
+    expect((failure as Error).message).not.toContain("github_secret_token");
   });
 });

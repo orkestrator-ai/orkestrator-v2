@@ -41,7 +41,13 @@ import type { GitHubFetch } from "./github.js";
 const TOKEN = "ghp_testtoken000000000000000000000000";
 const REPO = { owner: "acme", name: "web" };
 
-type Call = { method: string; url: string; auth: string | null; body: unknown };
+type Call = {
+  method: string;
+  url: string;
+  auth: string | null;
+  body: unknown;
+  redirect?: RequestRedirect;
+};
 type Route = (call: Call) => Response;
 
 function json(value: unknown, init: ResponseInit = {}): Response {
@@ -63,6 +69,7 @@ function fakeGitHub(routes: Array<[string, Route]>) {
       url,
       auth: headers.get("authorization"),
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      redirect: init?.redirect,
     };
     calls.push(call);
     const parsed = new URL(url);
@@ -100,6 +107,13 @@ const issue = (number: number, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+const pull = (number: number, extra: Record<string, unknown> = {}) =>
+  issue(number, { head: { ref: "feature", sha: "abc123" }, base: { ref: "main" }, ...extra });
+
+const nextPage = (path: string): ResponseInit => ({
+  headers: { link: `<https://api.github.com${path}>; rel="next"` },
+});
+
 describe("parseGitHubRepositoryName", () => {
   test("takes owner/name", () => {
     expect(parseGitHubRepositoryName(" acme/web ")).toEqual(REPO);
@@ -123,20 +137,25 @@ describe("parseGitHubRepositoryName", () => {
 });
 
 describe("reads", () => {
-  test("listing issues leaves out pull requests and says when the list was cut", async () => {
+  test("listing issues walks past a page of pull requests and stops at the requested limit", async () => {
     const { calls, fetchImpl } = fakeGitHub([
+      [
+        "GET /repos/acme/web/issues?page=2",
+        () => json([issue(1), issue(2, { pull_request: {} }), issue(3), issue(4)]),
+      ],
       [
         "GET /repos/acme/web/issues?",
         () =>
-          json([issue(1), issue(2, { pull_request: {} }), issue(3)], {
-            headers: { link: '<https://api.github.com/repos/acme/web/issues?page=2>; rel="next"' },
-          }),
+          json(
+            Array.from({ length: 100 }, (_, index) => issue(index + 100, { pull_request: {} })),
+            nextPage("/repos/acme/web/issues?page=2"),
+          ),
       ],
     ]);
     const result = await listRepositoryIssues(
       TOKEN,
       REPO,
-      { labels: ["bug"], limit: 5 },
+      { labels: ["bug"], limit: 2 },
       fetchImpl,
     );
     expectResult(listGitHubRepositoryIssuesCommand, result);
@@ -144,21 +163,88 @@ describe("reads", () => {
     expect(result.truncated).toBe(true);
     expect(calls[0]?.url).toContain("labels=bug");
     expect(calls[0]?.auth).toBe(`Bearer ${TOKEN}`);
+    expect(calls).toHaveLength(2);
   });
 
-  test("a query searches the one repository", async () => {
+  test("an issue feed with more mixed pages than the budget reports truncation", async () => {
+    const path = "/repos/acme/web/issues";
     const { calls, fetchImpl } = fakeGitHub([
-      ["GET /search/issues?", () => json({ total_count: 40, items: [issue(9)] })],
+      [
+        `GET ${path}?`,
+        ({ url }) => {
+          const page = Number(new URL(url).searchParams.get("page") ?? 1);
+          return json([issue(page, { pull_request: {} })], nextPage(`${path}?page=${page + 1}`));
+        },
+      ],
     ]);
-    const result = await listRepositoryPullRequests(
-      TOKEN,
-      REPO,
-      { query: "author:ada", state: "closed", limit: 1 },
-      fetchImpl,
-    );
-    expectResult(listGitHubRepositoryPullRequestsCommand, result);
-    const q = new URL(calls[0]!.url).searchParams.get("q");
-    expect(q).toBe("repo:acme/web is:pr is:closed author:ada");
+    expect(await listRepositoryIssues(TOKEN, REPO, {}, fetchImpl)).toMatchObject({
+      items: [],
+      truncated: true,
+    });
+    expect(calls).toHaveLength(GITHUB_REPOSITORY_LIMITS.issuePages);
+  });
+
+  test.each([
+    undefined,
+    'author:ada repo:"other/thing" -org:other type:issue is:issue "login screen"',
+  ])(
+    "pull request label search verifies repository, type and labels for query %s",
+    async (query) => {
+      const own = issue(9, {
+        repository_url: "https://api.github.com/repos/ACME/Web",
+        pull_request: {},
+        labels: [{ name: "needs review" }, { name: "bug" }],
+      });
+      const { calls, fetchImpl } = fakeGitHub([
+        [
+          "GET /search/issues?",
+          () =>
+            json({
+              total_count: 4,
+              items: [
+                {
+                  ...own,
+                  repository_url: "https://api.github.com/repos/other/thing",
+                  title: "other repo",
+                },
+                { ...own, pull_request: undefined, title: "an issue" },
+                { ...own, labels: [{ name: "bug" }], title: "another label" },
+                own,
+              ],
+            }),
+        ],
+      ]);
+      const result = await listRepositoryPullRequests(
+        TOKEN,
+        REPO,
+        { query, labels: ["needs review", "bug"], state: "closed", limit: 5 },
+        fetchImpl,
+      );
+      expectResult(listGitHubRepositoryPullRequestsCommand, result);
+      const q = new URL(calls[0]!.url).searchParams.get("q");
+      expect(q).toBe(
+        `repo:acme/web is:pr is:closed label:"needs review" label:"bug"${query ? ' author:ada "login screen"' : ""}`,
+      );
+      expect(result.items.map((item) => item.title)).toEqual([own.title]);
+      expect(result.truncated).toBe(true);
+    },
+  );
+
+  test("a search reports incomplete results even when the returned count matches", async () => {
+    const { fetchImpl } = fakeGitHub([
+      [
+        "GET /search/issues?",
+        () =>
+          json({
+            total_count: 1,
+            incomplete_results: true,
+            items: [issue(1, { repository_url: "https://api.github.com/repos/acme/web" })],
+          }),
+      ],
+    ]);
+    const result = await listRepositoryIssues(TOKEN, REPO, { query: "crash", limit: 1 }, fetchImpl);
+    expectResult(listGitHubRepositoryIssuesCommand, result);
+    expect(result.items).toHaveLength(1);
     expect(result.truncated).toBe(true);
   });
 
@@ -193,6 +279,36 @@ describe("reads", () => {
     expect(result.issue.body.length).toBeLessThan(21_000);
     expect(calls.filter((call) => call.url.includes("/comments"))).toHaveLength(2);
   });
+
+  test.each(["issue", "pullRequest"] as const)(
+    "a %s budgets the serialized body and newest comments together",
+    async (kind) => {
+      const body = "\u0001".repeat(GITHUB_REPOSITORY_LIMITS.body);
+      const discussion = { body, comments: GITHUB_REPOSITORY_LIMITS.comments };
+      const { fetchImpl } = fakeGitHub([
+        [
+          "GET /repos/acme/web/issues/7/comments?",
+          () =>
+            json(
+              Array.from({ length: discussion.comments }, (_, index) => ({ id: index + 1, body })),
+            ),
+        ],
+        ["GET /repos/acme/web/issues/7", () => json(issue(7, discussion))],
+        ["GET /repos/acme/web/pulls/7/reviews?", () => json([])],
+        ["GET /repos/acme/web/pulls/7", () => json(pull(7, { ...discussion, head: null }))],
+      ]);
+      const read = kind === "issue" ? getRepositoryIssue : getRepositoryPullRequest;
+      const result = await read(TOKEN, REPO, 7, fetchImpl);
+      const details = result[kind] as { body: string };
+      const comments = result.comments as Array<{ id: number; body: string }>;
+      expect(
+        JSON.stringify(details.body).length + JSON.stringify(comments).length - 1,
+      ).toBeLessThanOrEqual(GITHUB_REPOSITORY_LIMITS.discussionChars);
+      expect(comments.at(-1)?.id).toBe(discussion.comments);
+      expect(result.olderComments).toBe(discussion.comments - comments.length);
+      expect(result.discussionTruncated).toBe(true);
+    },
+  );
 
   test("a pull request gathers checks, statuses, latest reviews and files", async () => {
     const { fetchImpl } = fakeGitHub([
@@ -254,6 +370,207 @@ describe("reads", () => {
       requestedReviewers: ["dee", "team:core"],
     });
   });
+
+  test("later pages contribute review decisions and failing checks from both sources", async () => {
+    const reviews = "/repos/acme/web/pulls/7/reviews";
+    const checks = "/repos/acme/web/commits/abc123/check-runs";
+    const statuses = "/repos/acme/web/commits/abc123/status";
+    const review = (state: string, day: number, login = "ada") => ({
+      state,
+      user: { login },
+      submitted_at: `2026-11-0${day}T00:00:00Z`,
+    });
+    const { fetchImpl } = fakeGitHub([
+      [
+        `GET ${reviews}?page=2`,
+        () => json([review("CHANGES_REQUESTED", 3, "Ada"), review("APPROVED", 2)]),
+      ],
+      [
+        `GET ${reviews}?per_page=100`,
+        () => json([review("APPROVED", 1)], nextPage(`${reviews}?page=2`)),
+      ],
+      [
+        `GET ${checks}?page=2`,
+        () =>
+          json({
+            total_count: 2,
+            check_runs: [{ name: "lint", status: "completed", conclusion: "failure" }],
+          }),
+      ],
+      [
+        `GET ${checks}?per_page=100`,
+        () =>
+          json(
+            {
+              total_count: 2,
+              check_runs: [{ name: "test", status: "completed", conclusion: "success" }],
+            },
+            nextPage(`${checks}?page=2`),
+          ),
+      ],
+      [
+        `GET ${statuses}?page=2`,
+        () => json({ total_count: 2, statuses: [{ context: "deploy", state: "failure" }] }),
+      ],
+      [
+        `GET ${statuses}?per_page=100`,
+        () =>
+          json(
+            { total_count: 2, statuses: [{ context: "package", state: "success" }] },
+            nextPage(`${statuses}?page=2`),
+          ),
+      ],
+      ["GET /repos/acme/web/pulls/7", () => json(pull(7))],
+    ]);
+    const result = await getRepositoryPullRequest(TOKEN, REPO, 7, fetchImpl);
+    expectResult(getGitHubRepositoryPullRequestCommand, result);
+    expect(result.reviews).toEqual([
+      { author: "Ada", state: "CHANGES_REQUESTED", submittedAt: "2026-11-03T00:00:00Z" },
+    ]);
+    expect(result.reviewsTruncated).toBe(false);
+    expect(result.checksComplete).toBe(true);
+    expect(
+      result.checks.filter((check) => check.conclusion === "failure").map((check) => check.name),
+    ).toEqual(["lint", "deploy"]);
+  });
+
+  test.each([403, 404])(
+    "keeps pull request details when either optional check source returns %i",
+    async (status) => {
+      const { fetchImpl } = fakeGitHub([
+        ["GET /repos/acme/web/pulls/7/reviews?", () => json([])],
+        ["GET /repos/acme/web/pulls/7", () => json(pull(7))],
+        [
+          "GET /repos/acme/web/commits/abc123/check-runs?",
+          () =>
+            status === 403
+              ? json({ message: "Denied" }, { status })
+              : json({
+                  check_runs: [{ name: "test", status: "completed", conclusion: "success" }],
+                }),
+        ],
+        [
+          "GET /repos/acme/web/commits/abc123/status?",
+          () =>
+            status === 404
+              ? json({ message: "Not Found" }, { status })
+              : json({ statuses: [{ context: "deploy", state: "success" }] }),
+        ],
+      ]);
+      const result = await getRepositoryPullRequest(TOKEN, REPO, 7, fetchImpl);
+      expectResult(getGitHubRepositoryPullRequestCommand, result);
+      expect(result.pullRequest.number).toBe(7);
+      expect(result.checks.map((check) => check.name)).toEqual([
+        status === 403 ? "deploy" : "test",
+      ]);
+      expect(result.checksComplete).toBe(false);
+      expect(result.checksAvailability).toEqual(
+        status === 403
+          ? { checkRuns: "unavailable", commitStatuses: "complete" }
+          : { checkRuns: "complete", commitStatuses: "unavailable" },
+      );
+    },
+  );
+
+  test("reports both exhausted pagination and a larger upstream count", async () => {
+    const paginate = (path: string, data: unknown): [string, Route] => [
+      `GET ${path}?`,
+      ({ url }) =>
+        json(
+          data,
+          nextPage(`${path}?page=${Number(new URL(url).searchParams.get("page") ?? 1) + 1}`),
+        ),
+    ];
+    const { calls, fetchImpl } = fakeGitHub([
+      paginate("/repos/acme/web/pulls/7/reviews", []),
+      paginate("/repos/acme/web/commits/abc123/check-runs", { check_runs: [] }),
+      [
+        "GET /repos/acme/web/commits/abc123/status?",
+        () => json({ statuses: [], total_count: 500 }),
+      ],
+      ["GET /repos/acme/web/pulls/7", () => json(pull(7))],
+    ]);
+    const result = await getRepositoryPullRequest(TOKEN, REPO, 7, fetchImpl);
+    expect(result).toMatchObject({
+      reviewsTruncated: true,
+      checksComplete: false,
+      checksAvailability: { checkRuns: "truncated", commitStatuses: "truncated" },
+    });
+    expect(calls.filter(({ url }) => url.includes("/reviews?"))).toHaveLength(
+      GITHUB_REPOSITORY_LIMITS.detailPages,
+    );
+    expect(calls.filter(({ url }) => url.includes("/check-runs?"))).toHaveLength(
+      GITHUB_REPOSITORY_LIMITS.detailPages,
+    );
+  });
+
+  test("timed-out jobs receive diagnostics and later annotation pages influence the ranking", async () => {
+    const path = "/repos/acme/web/check-runs/11/annotations";
+    const { calls, fetchImpl } = fakeGitHub([
+      [
+        "GET /repos/acme/web/actions/runs/5/jobs?",
+        () =>
+          json({
+            jobs: [
+              { id: 11, conclusion: "timed_out" },
+              { id: 12, conclusion: "success" },
+            ],
+          }),
+      ],
+      ["GET /repos/acme/web/actions/runs/5", () => json({ id: 5 })],
+      ["GET /repos/acme/web/actions/jobs/11/logs", () => new Response("runner stalled")],
+      [
+        `GET ${path}?`,
+        ({ url }) => {
+          const page = Number(new URL(url).searchParams.get("page") ?? 1);
+          const annotations =
+            page === 2
+              ? [{ annotation_level: "failure", message: "The runner stopped responding" }]
+              : Array.from({ length: 50 }, () => ({
+                  annotation_level: "warning",
+                  message: "A warning",
+                }));
+          return json(annotations, nextPage(`${path}?page=${page + 1}`));
+        },
+      ],
+    ]);
+    const result = await getWorkflowRun(TOKEN, REPO, 5, true, fetchImpl);
+    expectResult(getGitHubWorkflowRunCommand, result);
+    const [failed, passed] = result.jobs;
+    expect(failed).toMatchObject({ logTail: "runner stalled", annotationsTruncated: true });
+    expect(failed?.annotations).toHaveLength(GITHUB_REPOSITORY_LIMITS.annotations);
+    expect(failed?.annotations?.[0]?.level).toBe("failure");
+    expect(passed?.logTail).toBeUndefined();
+    expect(calls.some(({ url }) => url.includes("/12/"))).toBe(false);
+    expect(calls.filter(({ url }) => url.includes(path))).toHaveLength(
+      GITHUB_REPOSITORY_LIMITS.detailPages,
+    );
+  });
+
+  test.each([403, 200])(
+    "distinguishes unavailable and empty annotations with HTTP %i and no log",
+    async (status) => {
+      const { fetchImpl } = fakeGitHub([
+        [
+          "GET /repos/acme/web/actions/runs/5/jobs?",
+          () => json({ jobs: [{ id: 11, conclusion: "startup_failure" }] }),
+        ],
+        ["GET /repos/acme/web/actions/runs/5", () => json({ id: 5 })],
+        ["GET /repos/acme/web/actions/jobs/11/logs", () => new Response(null, { status: 404 })],
+        [
+          "GET /repos/acme/web/check-runs/11/annotations?",
+          () => (status === 403 ? json({ message: "Denied" }, { status }) : json([])),
+        ],
+      ]);
+      const result = await getWorkflowRun(TOKEN, REPO, 5, true, fetchImpl);
+      expectResult(getGitHubWorkflowRunCommand, result);
+      const job = result.jobs[0];
+      expect(job?.logTail).toBe("(log expired or not available)");
+      expect(job?.annotations).toEqual(status === 403 ? undefined : []);
+      expect(job?.annotationsUnavailable).toBe(status === 403 ? "permission" : undefined);
+      expect(job?.annotationsTruncated).toBe(status === 403);
+    },
+  );
 
   test("workflow runs list and a run's failed job log tail, downloaded without the token", async () => {
     const longLog = `${"start\n".repeat(10_000)}the actual error\n`;
@@ -391,6 +708,95 @@ describe("the general read", () => {
     expect(result.text?.length).toBe(GITHUB_REPOSITORY_LIMITS.apiChars);
   });
 
+  test("a JSON stream is cancelled when decoded bytes cross the API limit", async () => {
+    const chunk = new Uint8Array(64 * 1024).fill(32);
+    let reads = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          reads++;
+          controller.enqueue(chunk);
+          if (reads === 160) controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const { fetchImpl } = fakeGitHub([
+      ["GET /user", () => new Response(body, { headers: { "content-type": "application/json" } })],
+    ]);
+    await expect(readGitHubApi(TOKEN, { path: "/user" }, fetchImpl)).rejects.toThrow("byte limit");
+    expect(reads).toBe(GITHUB_REPOSITORY_LIMITS.apiResponseBytes / chunk.byteLength + 1);
+    expect(cancelled).toBe(true);
+  });
+
+  test("rejects an archive redirect and rejects a binary body before reading it", async () => {
+    let read = false;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          read = true;
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const { calls, fetchImpl } = fakeGitHub([
+      [
+        "GET /repos/acme/web/tarball",
+        () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: "https://downloads.example.invalid/web.tar.gz" },
+          }),
+      ],
+      [
+        "GET /binary",
+        () => new Response(body, { headers: { "content-type": "application/octet-stream" } }),
+      ],
+    ]);
+    await expect(
+      readGitHubApi(TOKEN, { path: "/repos/acme/web/tarball" }, fetchImpl),
+    ).rejects.toThrow("redirected");
+    expect(calls.map(({ redirect, url }) => [redirect, new URL(url).host])).toEqual([
+      ["manual", "api.github.com"],
+    ]);
+    await expect(readGitHubApi(TOKEN, { path: "/binary" }, fetchImpl)).rejects.toThrow("non-JSON");
+    expect(read).toBe(false);
+    expect(cancelled).toBe(true);
+  });
+
+  test("a successful status with interrupted JSON reports a network error, while an empty body succeeds", async () => {
+    let reads = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (reads++ === 0) controller.enqueue(new TextEncoder().encode('{"value":'));
+          else controller.error(new Error("connection reset"));
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const { fetchImpl } = fakeGitHub([
+      ["GET /user", () => new Response(body, { headers: { "content-type": "application/json" } })],
+      ["GET /empty", () => new Response(null, { status: 204 })],
+    ]);
+    await expect(readGitHubApi(TOKEN, { path: "/user" }, fetchImpl)).rejects.toMatchObject({
+      code: "network",
+    });
+    expect(await readGitHubApi(TOKEN, { path: "/empty" }, fetchImpl)).toEqual({
+      status: 204,
+      data: null,
+      truncated: false,
+    });
+  });
+
   test.each([
     "repos/acme/web",
     "//evil.example/x",
@@ -419,9 +825,12 @@ describe("the general read", () => {
       variables: { a: 1 },
     });
     for (const graphql of [
-      'mutation { addStar(input: {starrableId: "x"}) { clientMutationId } }',
-      "query a { x } mutation b { y }",
+      "mutation { placeholder }",
+      "query A { x } mutation B { y }",
       "subscription { s }",
+      "query {",
+      "fragment F on User { login }",
+      "type Viewer { login: String }",
     ]) {
       await expect(readGitHubApi(TOKEN, { graphql }, fetchImpl)).rejects.toThrow("refused");
     }
@@ -432,6 +841,19 @@ describe("the general read", () => {
     expect(graphQlChangesState('query { search(query: "mutation") { issueCount } }')).toBe(false);
     expect(graphQlChangesState('query { a(b: """\nsubscription\n""") }')).toBe(false);
     expect(graphQlChangesState("query { a }\nmutation { b }")).toBe(true);
+  });
+
+  test.each([
+    '# notes with " and """\rquery Q { viewer { login } }\r\n# trailing "\n',
+    'query Q { search(query: "value # mutation and \\"quoted\\"") { issueCount } }',
+    'query Q { search(query: """value # subscription\r\n next""") { issueCount } }',
+    "query Q { viewer { ...UserFields } } fragment UserFields on User { login }",
+    "{ viewer { login } }",
+  ])("accepts a valid read document with GraphQL lexical boundaries (%#)", async (graphql) => {
+    const { calls, fetchImpl } = fakeGitHub([["POST /graphql", () => json({ data: {} })]]);
+    expect(graphQlChangesState(graphql)).toBe(false);
+    await readGitHubApi(TOKEN, { graphql }, fetchImpl);
+    expect(calls.map(({ body }) => body)).toEqual([{ query: graphql.trim(), variables: {} }]);
   });
 
   test("needs exactly one of path and graphql", async () => {
@@ -501,6 +923,7 @@ describe("writes", () => {
       "PATCH /repos/acme/web/issues/3",
       "POST /repos/acme/web/issues/3/labels",
       "DELETE /repos/acme/web/issues/3/labels/stale",
+      "GET /repos/acme/web/issues/3",
       "POST /repos/acme/web/issues/3/assignees",
       "GET /repos/acme/web/issues/3",
     ]);
@@ -508,11 +931,92 @@ describe("writes", () => {
     expect(result).toMatchObject({ state: "closed", labels: ["done"], assignees: ["ada"] });
   });
 
+  test.each([true, false])(
+    "a removal 404 is idempotent only if the label is absent (attached=%s)",
+    async (attached) => {
+      const { calls, fetchImpl } = fakeGitHub([
+        [
+          "DELETE /repos/acme/web/issues/3/labels/bug",
+          () => json({ message: "Not Found" }, { status: 404 }),
+        ],
+        [
+          "GET /repos/acme/web/issues/3",
+          () => json(issue(3, { labels: attached ? [{ name: "BUG" }] : [] })),
+        ],
+      ]);
+      const result = updateRepositoryIssue(TOKEN, REPO, 3, { removeLabels: ["bug"] }, fetchImpl);
+      if (attached) await expect(result).rejects.toMatchObject({ code: "not-found" });
+      else expect(await result).toMatchObject({ labels: [] });
+      expect(calls.map(({ method }) => method)).toEqual(["DELETE", "GET"]);
+    },
+  );
+
+  test.each(["add labels", "read issue summary"])(
+    "an issue write reports confirmed steps if it fails at %s",
+    async (step) => {
+      const { fetchImpl } = fakeGitHub([
+        ["PATCH /repos/acme/web/issues/3", () => json(issue(3, { state: "closed" }))],
+        [
+          "POST /repos/acme/web/issues/3/labels",
+          () =>
+            step === "add labels"
+              ? json(
+                  {
+                    message: "Validation Failed",
+                    errors: [
+                      { field: "labels", code: "invalid", message: `Unknown label ${TOKEN}` },
+                    ],
+                  },
+                  { status: 422 },
+                )
+              : json([{ name: "fix" }]),
+        ],
+        [
+          "GET /repos/acme/web/issues/3",
+          () => json({ message: "GitHub unavailable" }, { status: 503 }),
+        ],
+      ]);
+      const result = await updateRepositoryIssue(
+        TOKEN,
+        REPO,
+        3,
+        { state: "closed", addLabels: ["fix"] },
+        fetchImpl,
+      );
+      expectResult(updateGitHubProjectIssueCommand, result);
+      expect(result).toMatchObject({
+        outcome: "partial",
+        completed: [
+          { step: "update issue fields", fields: ["state"] },
+          ...(step === "read issue summary" ? [{ step: "add labels", values: ["fix"] }] : []),
+        ],
+        failed: { step, code: step === "add labels" ? "validation" : "github" },
+      });
+      if (step === "add labels")
+        expect(result.failed?.message).toContain("labels invalid Unknown label [redacted]");
+      expect(JSON.stringify(result)).not.toContain(TOKEN);
+    },
+  );
+
   test("an update with nothing to change sends nothing", async () => {
     const { calls, fetchImpl } = fakeGitHub([]);
     await expect(updateRepositoryIssue(TOKEN, REPO, 3, {}, fetchImpl)).rejects.toThrow(
       "Nothing to change",
     );
+    expect(calls).toEqual([]);
+  });
+
+  test("stateReason requires state before issuing any requests", async () => {
+    const { calls, fetchImpl } = fakeGitHub([]);
+    await expect(
+      updateRepositoryIssue(
+        TOKEN,
+        REPO,
+        3,
+        { stateReason: "completed", addLabels: ["fix"] },
+        fetchImpl,
+      ),
+    ).rejects.toThrow("stateReason requires state");
     expect(calls).toEqual([]);
   });
 
@@ -532,11 +1036,54 @@ describe("writes", () => {
       TOKEN,
       REPO,
       8,
-      { add: ["@ada", "acme/core"] },
+      { add: ["@ada", "ACME/core", "team:core"] },
       fetchImpl,
     );
     expectResult(requestGitHubProjectReviewersCommand, result);
     expect(calls[0]?.body).toEqual({ reviewers: ["ada"], team_reviewers: ["core"] });
+  });
+
+  test.each(["other/core", "team:other/core", "team:", "@", "acme/", "team: "])(
+    "refuses reviewer %j before adding or removing anyone",
+    async (value) => {
+      const { calls, fetchImpl } = fakeGitHub([]);
+      for (const args of [
+        { add: [value], remove: ["ada"] },
+        { remove: [value], add: ["ada"] },
+      ]) {
+        await expect(
+          requestRepositoryReviewers(TOKEN, REPO, 8, args, fetchImpl),
+        ).rejects.toMatchObject({ code: "validation" });
+      }
+      expect(calls).toEqual([]);
+    },
+  );
+
+  test("a reviewer replacement reports a confirmed withdrawal when adding fails", async () => {
+    const { calls, fetchImpl } = fakeGitHub([
+      [
+        "DELETE /repos/acme/web/pulls/8/requested_reviewers",
+        () => new Response(null, { status: 204 }),
+      ],
+      [
+        "POST /repos/acme/web/pulls/8/requested_reviewers",
+        () => json({ message: "Denied" }, { status: 403 }),
+      ],
+    ]);
+    const result = await requestRepositoryReviewers(
+      TOKEN,
+      REPO,
+      8,
+      { remove: ["ada", "acme/core"], add: ["bo"] },
+      fetchImpl,
+    );
+    expectResult(requestGitHubProjectReviewersCommand, result);
+    expect(result).toMatchObject({
+      outcome: "partial",
+      completed: [{ step: "remove review requests", values: ["ada", "acme/core"] }],
+      failed: { step: "request reviews", values: ["bo"], code: "permission" },
+    });
+    expect(calls.map(({ method }) => method)).toEqual(["DELETE", "POST"]);
   });
 
   test("a re-run accepts GitHub's empty 201", async () => {

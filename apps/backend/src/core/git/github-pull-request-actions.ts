@@ -602,7 +602,7 @@ export async function setGitHubPullRequestFileViewed(
 
 /** Split `login` / `org/team-slug` entries into REST's reviewers and team_reviewers. */
 export function reviewerPayload(
-  ref: GitHubPullRequestRef,
+  ref: Pick<GitHubPullRequestRef, "owner">,
   entries: readonly string[],
 ): { reviewers: string[]; team_reviewers: string[] } {
   if (!Array.isArray(entries) || entries.length > MAX_REVIEWER_CHANGES) {

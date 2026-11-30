@@ -66,6 +66,45 @@ describe("Control MCP GitHub tools", () => {
     });
   });
 
+  test.each([{}, { query: "author:ada" }])(
+    "pull request lists forward label filters with or without a query",
+    async (search) => {
+      overrides.set("list_github_repository_pull_requests", () => ({
+        repository: "acme/web",
+        items: [],
+        truncated: false,
+      }));
+      const result = await call("github_read", {
+        kind: "pulls",
+        labels: ["needs review"],
+        ...search,
+      });
+      expect(result?.isError).not.toBe(true);
+      expect(argsOf("list_github_repository_pull_requests")).toEqual({
+        projectId: "project-1",
+        labels: ["needs review"],
+        ...search,
+      });
+    },
+  );
+
+  test("a partial write sends its completed and failed steps in both result formats", async () => {
+    const partial = {
+      outcome: "partial",
+      completed: [{ step: "remove review requests", values: ["ada"] }],
+      failed: { step: "request reviews", values: ["bo"], message: "GitHub denied permission." },
+    };
+    overrides.set("request_github_project_reviewers", () => partial);
+    const result = await call("github_write", {
+      kind: "reviewers",
+      number: 7,
+      addReviewers: ["bo"],
+      removeReviewers: ["ada"],
+    });
+    expect(result?.structuredContent).toEqual(partial);
+    expect(result?.content?.[0]?.text).toBe(JSON.stringify(partial));
+  });
+
   test("each read kind reaches its command, and a missing number or runId is refused first", async () => {
     const reads: Array<[string, string, Record<string, unknown>]> = [
       ["issue", "get_github_repository_issue", { number: 4 }],

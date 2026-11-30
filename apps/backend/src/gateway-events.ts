@@ -50,12 +50,14 @@ export class GatewayEvents {
       // Relayed events reach only per-node relayed streams.
       if (relayedNode && !state.relayedStream) continue;
       if (
-        !eventMatchesSubscription(
-          event,
-          state.prefixes,
-          state.includedPrefixes,
-          state.excludedPrefixes,
-        )
+        !(state.terminalEventNames
+          ? state.terminalEventNames.has(event)
+          : eventMatchesSubscription(
+              event,
+              state.prefixes,
+              state.includedPrefixes,
+              state.excludedPrefixes,
+            ))
       ) {
         // The revision still happened globally. Remember it so the keepalive can
         // advance this client's cursor; otherwise its next reconnect asks for a

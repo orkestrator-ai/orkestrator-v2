@@ -2,7 +2,12 @@ import { createWindowRequestAuthorization } from "../electron/window-request-aut
 import { afterEach, describe, expect, jest, mock, test } from "bun:test";
 import type { StoredDesktopConnections } from "@orkestrator/protocol/connections";
 import type { BackendHttpClient } from "../electron/backend-process";
-import { ConnectionManager, type SecureStorage } from "../electron/connection-manager";
+import {
+  ConnectionManager,
+  WORKSPACE_CONNECTION_PREFIX,
+  type SecureStorage,
+} from "../electron/connection-manager";
+import { PreviewWebSocketHandshakeError } from "@orkestrator/protocol/node/preview-websocket";
 
 const originalFetch = globalThis.fetch;
 const token = "gateway-token-123456";
@@ -122,6 +127,43 @@ function installHealthyRemoteFetch(): void {
 }
 
 describe("Electron connection manager", () => {
+  test("a replacement workspace client is seeded with its existing terminal demand", async () => {
+    globalThis.fetch = mock(
+      async () => new Response(new ReadableStream()),
+    ) as unknown as typeof fetch;
+    const manager = new ConnectionManager({
+      localBackend: localBackendHarness().backend,
+      secureStorage: secureStorage(),
+      onEvent: mock(() => undefined),
+      workspaceTerminalWebSocket: {
+        connect: async () => {
+          throw new PreviewWebSocketHandshakeError(426, "Upgrade refused");
+        },
+      },
+    });
+    const scope = "window-leaf";
+    const workspaceId = "terminal-demand";
+    const connectionId = `${WORKSPACE_CONNECTION_PREFIX}${workspaceId}`;
+    const input = { workspaceId, baseUrl: "https://leaf.example", token };
+    try {
+      await manager.bind(scope, "local");
+      manager.retargetScopeToWorkspace(scope, input);
+      manager.setTerminalOutputSessions(connectionId, ["shown"]);
+      const first = manager.backendForConnection(connectionId) as BackendHttpClient;
+      expect(first.terminalOutputStats()?.sessions).toBe(1);
+      manager.release(scope);
+      await manager.bind(scope, "local");
+      manager.retargetScopeToWorkspace(scope, input);
+      const replacement = manager.backendForConnection(connectionId) as BackendHttpClient;
+      expect(replacement).not.toBe(first);
+      expect(replacement.terminalOutputStats()?.sessions).toBe(1);
+      await manager.terminalOutputReady(connectionId, "shown");
+      expect(replacement.terminalOutputStats()).toMatchObject({ onStream: 1, streamOpen: true });
+    } finally {
+      manager.release(scope);
+    }
+  });
+
   test("probes local and saved remotes without exposing or persisting credentials", async () => {
     const local = localBackendHarness({
       activeConnectionId: "local",

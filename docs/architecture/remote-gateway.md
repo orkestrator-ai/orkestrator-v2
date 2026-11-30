@@ -251,8 +251,8 @@ through the `terminalTransport` option or the
 `orkestrator-terminal-transport` localStorage key set to `websocket`
 (`TERMINAL_TRANSPORT_STORAGE_KEY` in `apps/web/src/lib/native/web-gateway.ts`).
 Leaf workspace clients always use it: the browser's node client for input and
-output, and Electron main for a desktop window's input only
-([below](#leaf-terminal-input-from-the-desktop)).
+output, and Electron main for a desktop window's input and the output of the
+terminals that window shows ([below](#leaf-terminals-from-the-desktop)).
 The socket has process-wide socket and channel limits and a per-socket channel
 limit, uses no message compression, and is not touched by `--compression`.
 Output ACKs are cumulative and coalesced for 1 s; they are advisory, and flow
@@ -381,7 +381,7 @@ settled are in [remote-bandwidth.md](../development/remote-bandwidth.md).
 `e2e/SseGzipStreaming.spec.ts` prove incremental delivery directly, through
 HTTP/1.1 and HTTP/2 test proxies, and in real browsers.
 
-### Leaf terminal input from the desktop
+### Leaf terminals from the desktop
 
 A desktop window shows a leaf workspace's terminals through Electron main, which
 holds the workspace grant: the page never sees it
@@ -389,17 +389,50 @@ holds the workspace grant: the page never sees it
 (`BackendHttpClient` with `terminalWebSocket`, set for every leaf workspace by
 `ConnectionManager.installWorkspace`) sends that terminal input over the leaf's
 terminal WebSocket (`apps/desktop/electron/terminal-input-socket.ts`), so a key
-no longer waits for the previous batch's POST to come back. The local backend
-keeps HTTP: its round trip is a loopback one.
+no longer waits for the previous batch's POST to come back, and receives on the
+same socket the output of the terminals the window shows. The workspace's main
+event stream asks for `excludeEvents=terminal-output-`, so output of terminals
+and agent panes nobody shows never leaves the leaf (nor, for a relayed
+workspace, the command node). The local backend keeps HTTP and its own stream:
+its round trip is a loopback one.
 
-- **Same protocol, input-only channels.** One socket per workspace connection,
-  one channel per terminal, opened when the terminal reads its snapshot,
-  resizes or starts. Its `subscribe` carries `output: false`, so the server
-  sends no output, replay or desync on that channel: the desktop already gets
-  terminal output on main's event stream. An older server ignores the field
+- **Same protocol, one channel per terminal.** One socket per workspace
+  connection, one channel per terminal, opened when the terminal reads its
+  snapshot, resizes or starts, or when the window shows it. A channel for a
+  terminal the window does not show carries `output: false`, so the server
+  sends no output, replay or desync on it; an older server ignores the field
   and streams output, which main discards. Input frames carry the generation
   of the `subscribed` frame, which the server pins to the channel. Container
   and worktree terminals share the leaf's terminal registry and wire input.
+- **Shown terminals.** The renderer listens to `terminal-output-<id>` while
+  both the pane and its environment are visible. The preload reports node
+  listens to main ([federation.md](federation.md#events)), and
+  `DesktopWindowContexts` tells the workspace connection which terminals they
+  are (`setTerminalOutputSessions`). `TerminalOutputRouter`
+  (`terminal-output-router.ts`) gives each one an output channel (an existing
+  input-only channel is replaced once its writes are answered) and hands its
+  frames to the window as `{ text, generation, revision }`, the event stream's
+  shape. A terminal no longer shown is unsubscribed, so its output stops at
+  the leaf. Its session stays attached and reads a snapshot when shown again.
+- **Recovery.** Output is a hint over the leaf's snapshot, never replayed by
+  main. The renderer's `outputReady` waits for the terminal's first path
+  (`orkestrator:nodes:listen-ready`) and then reads its snapshot. The first path
+  also sends a reconcile notice in case readiness timed out before it opened.
+  A closed socket or restarted channel resubscribes with the cursor of the last
+  frame delivered. A server desync clears that cursor so an oversized replay
+  cannot repeat. A `delta` or `current` answer is
+  continuous, and anything else, including any change of path, sends the
+  renderer `{ desynced: true }` so it reads its snapshot again. A closed socket
+  is reopened for shown terminals without waiting for a keystroke.
+- **Output fallback.** A terminal the socket cannot carry (the upgrade refused
+  by an older leaf or relay, the channel refused, or the channel not back
+  within 2 s) moves to one filtered event stream
+  (`excludeEvents=terminal-output-&includeEvents=terminal-output-<id>,…&includeEventsExact=1`).
+  It uses the terminal-only handshake without a push connection or an
+  authoritative replay cursor. Older leaves ignore `includeEventsExact`
+  and keep their existing prefix filter. Each open of the stream asks its terminals
+  to reconcile, because terminal output is never replayed. The terminal moves
+  back to its channel when the socket offers one.
 - **Routes.** Direct and SSH-loopback routes authenticate the grant in band
   (the leaf refuses an origin-less upgrade authenticated by header). The relay
   route (`/__orkestrator/nodes/<id>/__orkestrator/terminal/workspace`) sends the

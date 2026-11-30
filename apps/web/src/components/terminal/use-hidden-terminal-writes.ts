@@ -9,8 +9,8 @@ import {
 
 /**
  * Writes into a terminal tab's xterm, holding a hidden tab's output for idle
- * time (`terminal-background-writes.ts`, to-do 8312 task 2). The tab stays
- * subscribed and receives every byte; only the parse waits.
+ * time (`terminal-background-writes.ts`, to-do 8312 task 2) for transports that
+ * still deliver while hidden, and for writes already queued when a tab hides.
  *
  * `write` keeps per-terminal order with everything else that touches xterm:
  * use `afterParsed` to order resets and history capture after earlier writes.

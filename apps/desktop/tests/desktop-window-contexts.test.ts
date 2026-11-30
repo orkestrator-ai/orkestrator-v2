@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import {
   DesktopWindowContexts,
+  MAX_NODE_LISTENS,
   createDesktopRelayedLifecycle,
   type DesktopWindowConnections,
   type DesktopWindowContextRecord,
@@ -51,6 +52,10 @@ function harness() {
     }),
     setRelayedEvents: mock((_connectionId: string, _events: readonly string[]) => undefined),
     relayedEventReady: mock(async (_connectionId: string, _event: string) => undefined),
+    setTerminalOutputSessions: mock(
+      (_connectionId: string, _sessionIds: readonly string[]) => undefined,
+    ),
+    terminalOutputReady: mock(async (_connectionId: string, _sessionId: string) => undefined),
   };
   let connections: DesktopWindowConnections | null =
     connectionManager as unknown as DesktopWindowConnections;
@@ -594,5 +599,125 @@ describe("using another connection from a window", () => {
       "The requesting window is no longer available",
     );
     expect(h.connectionManager.use).not.toHaveBeenCalled();
+  });
+});
+
+describe("node scope events a window's document listens to", () => {
+  const WORKSPACE = "workspace:ws-1";
+  const NODE = "bk_leaf";
+  const shownSets = (h: ReturnType<typeof harness>) =>
+    h.connectionManager.setTerminalOutputSessions.mock.calls.map(([id, sessions]) => [
+      id,
+      [...sessions],
+    ]);
+  function mapped(h: ReturnType<typeof harness>, id = 1) {
+    const window = h.context(id, "command");
+    h.windows.register(window.value);
+    const unmap = h.windows.mapNodeConnection(window.value, NODE, WORKSPACE);
+    return { window, unmap };
+  }
+
+  test("an event nobody in the window listens to does not cross IPC", () => {
+    const h = harness();
+    const { window } = mapped(h);
+    h.windows.relayBackendEvent(WORKSPACE, "environment-changed", { id: "e" });
+    h.windows.relayBackendEvent(WORKSPACE, "terminal-output-hidden", { text: "x" });
+    expect(window.sent).toEqual([]);
+
+    h.windows.addNodeListen(h.sender(1), NODE, "environment-changed");
+    h.windows.relayBackendEvent(WORKSPACE, "environment-changed", { id: "f" });
+    h.windows.relayBackendEvent(WORKSPACE, "terminal-output-hidden", { text: "y" });
+    expect(window.sent).toEqual([
+      ["orkestrator:node-event", NODE, "environment-changed", { id: "f" }],
+    ]);
+
+    h.windows.removeNodeListen(h.sender(1), NODE, "environment-changed");
+    h.windows.relayBackendEvent(WORKSPACE, "environment-changed", { id: "g" });
+    expect(window.sent).toHaveLength(1);
+  });
+
+  test("the stream's own state always reaches the preload", () => {
+    const h = harness();
+    const { window } = mapped(h);
+    h.windows.relayBackendEvent(WORKSPACE, "native-event-stream-connected", undefined);
+    expect(window.sent).toEqual([
+      ["orkestrator:node-event", NODE, "native-event-stream-connected", undefined],
+    ]);
+  });
+
+  test("a listen on another node or by another window does not open this one", () => {
+    const h = harness();
+    const { window } = mapped(h, 1);
+    const other = h.context(2, "command");
+    h.windows.register(other.value);
+    h.windows.addNodeListen(h.sender(2), NODE, "environment-changed");
+    h.windows.addNodeListen(h.sender(1), "bk_other", "environment-changed");
+    h.windows.relayBackendEvent(WORKSPACE, "environment-changed", { id: "e" });
+    expect(window.sent).toEqual([]);
+    // Window 2 has no scope on this connection, so it gets nothing either.
+    expect(other.sent).toEqual([]);
+  });
+
+  test("the terminals a window listens to are the ones its connection carries", async () => {
+    const h = harness();
+    const { unmap } = mapped(h);
+    h.windows.addNodeListen(h.sender(1), NODE, "terminal-output-b");
+    h.windows.addNodeListen(h.sender(1), NODE, "terminal-output-a");
+    h.windows.addNodeListen(h.sender(1), NODE, "environment-changed");
+    h.windows.addNodeListen(h.sender(1), NODE, "terminal-output-a");
+    expect(shownSets(h)).toEqual([
+      [WORKSPACE, ["b"]],
+      [WORKSPACE, ["a", "b"]],
+    ]);
+    await h.windows.nodeListenReady(h.sender(1), NODE, "terminal-output-a");
+    expect(h.connectionManager.terminalOutputReady.mock.calls).toEqual([[WORKSPACE, "a"]]);
+    // Ordinary registered events are ready immediately. A missing listen is explicit.
+    await h.windows.nodeListenReady(h.sender(1), NODE, "environment-changed");
+    await expect(h.windows.nodeListenReady(h.sender(1), NODE, "terminal-output-z")).rejects.toThrow(
+      "Node event listen was not registered",
+    );
+    expect(h.connectionManager.terminalOutputReady).toHaveBeenCalledTimes(1);
+
+    h.windows.removeNodeListen(h.sender(1), NODE, "terminal-output-b");
+    expect(shownSets(h).at(-1)).toEqual([WORKSPACE, ["a"]]);
+    unmap();
+    expect(shownSets(h).at(-1)).toEqual([WORKSPACE, []]);
+  });
+
+  test("a new document or a closed window shows nothing", () => {
+    const h = harness();
+    mapped(h);
+    h.windows.addNodeListen(h.sender(1), NODE, "terminal-output-a");
+    h.windows.resetNodeListens(h.sender(1));
+    expect(shownSets(h).at(-1)).toEqual([WORKSPACE, []]);
+
+    const second = harness();
+    const { window } = mapped(second);
+    second.windows.addNodeListen(second.sender(1), NODE, "terminal-output-a");
+    second.windows.dropRelayedListens(window.value.contents.id);
+    expect(shownSets(second).at(-1)).toEqual([WORKSPACE, []]);
+  });
+
+  test("a rejected terminal listen keeps existing subscriptions and never claims readiness", async () => {
+    const h = harness();
+    const { window } = mapped(h);
+    for (let index = 0; index < MAX_NODE_LISTENS; index += 1) {
+      h.windows.addNodeListen(h.sender(1), NODE, `event-${index}`);
+    }
+    const terminal = "terminal-output-overflow";
+    expect(() => h.windows.addNodeListen(h.sender(1), NODE, terminal)).toThrow("listen limit");
+    await expect(h.windows.nodeListenReady(h.sender(1), NODE, terminal)).rejects.toThrow(
+      "not registered",
+    );
+    expect(shownSets(h)).toEqual([]);
+    h.windows.removeNodeListen(h.sender(1), NODE, terminal);
+    h.windows.relayBackendEvent(WORKSPACE, terminal, 1);
+    h.windows.relayBackendEvent(WORKSPACE, "never-listened", 1);
+    h.windows.relayBackendEvent(WORKSPACE, "event-0", 2);
+    expect(window.sent).toEqual([["orkestrator:node-event", NODE, "event-0", 2]]);
+    h.windows.removeNodeListen(h.sender(1), NODE, "event-0");
+    h.windows.addNodeListen(h.sender(1), NODE, terminal);
+    await h.windows.nodeListenReady(h.sender(1), NODE, terminal);
+    expect(shownSets(h)).toEqual([[WORKSPACE, ["overflow"]]]);
   });
 });

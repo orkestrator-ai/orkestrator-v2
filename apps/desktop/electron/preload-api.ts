@@ -379,6 +379,12 @@ export type NodeApi = {
  * `node(nodeId)` for one renderer. Every node's events arrive on one IPC
  * listener (registered on first use) and are passed on by `nodeId`; a node's
  * scope is opened once, with one hold, and opened again after main released it.
+ *
+ * Main forwards a node's event only when this document listens to it, so the
+ * first listener of a name tells main (`orkestrator:nodes:listen`) and the
+ * last one to go says so. A new document starts by saying it has none.
+ * `eventStreamReady(event)` also waits for main to have a path for that
+ * event, which for a terminal's output is its channel or fallback stream.
  */
 export function createNodeApis(ipcRenderer: IpcRendererLike) {
   type NodeEntry = {
@@ -390,6 +396,7 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
   };
   const entries = new Map<string, NodeEntry>();
   let subscribed = false;
+  ipcRenderer.send?.("orkestrator:nodes:listens-reset");
   const setState = (entry: NodeEntry, state: NodeStreamConnectionState) => {
     if (entry.state === state) return;
     entry.state = state;
@@ -454,18 +461,31 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
           });
         },
         listen<T = unknown>(event: string, callback: EventCallback<T>): () => void {
-          const callbackSet = entry.listeners.get(event) ?? new Set<EventCallback<unknown>>();
-          entry.listeners.set(event, callbackSet);
-          callbackSet.add(callback as EventCallback<unknown>);
+          let callbackSet = entry.listeners.get(event);
+          if (!callbackSet) {
+            callbackSet = new Set<EventCallback<unknown>>();
+            entry.listeners.set(event, callbackSet);
+            // Before the open, so main forwards it as soon as the scope is up.
+            ipcRenderer.send?.("orkestrator:nodes:listen", nodeId, event);
+          }
+          const callbacks = callbackSet;
+          callbacks.add(callback as EventCallback<unknown>);
           // A failed open is reported by `eventStreamConnection` and the next invoke.
           void open(entry).catch(() => undefined);
           return () => {
-            if (!callbackSet.delete(callback as EventCallback<unknown>)) return;
-            if (callbackSet.size === 0 && entry.listeners.get(event) === callbackSet)
+            if (!callbacks.delete(callback as EventCallback<unknown>)) return;
+            if (callbacks.size === 0 && entry.listeners.get(event) === callbacks) {
               entry.listeners.delete(event);
+              ipcRenderer.send?.("orkestrator:nodes:unlisten", nodeId, event);
+            }
           };
         },
-        eventStreamReady: () => open(entry),
+        eventStreamReady: (event: string) =>
+          open(entry).then(() =>
+            event && entry.listeners.has(event)
+              ? ipcRenderer.invoke<void>("orkestrator:nodes:listen-ready", nodeId, event)
+              : undefined,
+          ),
         eventStreamConnection: {
           state: () => entry.state,
           subscribe(listener) {

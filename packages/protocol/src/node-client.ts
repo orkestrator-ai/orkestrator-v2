@@ -79,6 +79,8 @@ export type NegotiatedDomains = Readonly<Record<string, NegotiatedDomainRange>>;
  * domain is typed (plan item 7002).
  */
 export interface NodeTerminalTransport {
+  /** Output demand follows pane visibility, with a snapshot read on reveal. */
+  readonly suspendOutputWhenHidden?: boolean;
   /** Subscribes to one terminal session's output frames on this node. */
   listenOutput(sessionId: string, handler: (payload: unknown) => void): Unlisten;
   /**

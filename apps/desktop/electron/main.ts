@@ -1298,6 +1298,10 @@ function registerIpc(): void {
       open: (event, nodeId) => nodeIpc.openForRenderer(nodeWindowContext(event), nodeId),
       release: (event, nodeId) => nodeIpc.release(nodeWindowContext(event), nodeId),
       gateway: (event, nodeId) => nodeIpc.gateway(nodeWindowContext(event), nodeId),
+      listen: (event, nodeId, name) => desktopWindows.addNodeListen(event, nodeId, name),
+      unlisten: (event, nodeId, name) => desktopWindows.removeNodeListen(event, nodeId, name),
+      listenReady: (event, nodeId, name) => desktopWindows.nodeListenReady(event, nodeId, name),
+      resetListens: (event) => desktopWindows.resetNodeListens(event),
     },
   });
   const afterCatalogueChange = <T>(list: T): T => {

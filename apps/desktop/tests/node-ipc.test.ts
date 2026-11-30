@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import {
   DesktopWindowContexts,
   type DesktopWindowConnections,
@@ -168,6 +169,7 @@ function harness() {
   });
 
   const handlers = new Map<string, Handler>();
+  const notifications = new Map<string, Handler>();
   const forEvent = (event: unknown) => windows.forEvent(event as { sender?: { id: number } });
   const commandInvoke = mock(
     (command: string, args: Record<string, unknown>, options?: unknown, scope = "") =>
@@ -190,7 +192,10 @@ function harness() {
       };
     },
     getMainWindow: () => null,
-    ipc: { handle: (channel, listener) => void handlers.set(channel, listener as Handler) },
+    ipc: {
+      handle: (channel, listener) => void handlers.set(channel, listener as Handler),
+      on: (channel, listener) => void notifications.set(channel, listener as Handler),
+    },
     clipboardApi: {} as never,
     createClipboardItem: unused as never,
     shellApi: { openExternal: async () => undefined },
@@ -222,6 +227,10 @@ function harness() {
       open: (event, nodeId) => nodeIpc.openForRenderer(forEvent(event), nodeId),
       release: (event, nodeId) => nodeIpc.release(forEvent(event), nodeId),
       gateway: (event, nodeId) => nodeIpc.gateway(forEvent(event), nodeId),
+      listen: (event, nodeId, name) => windows.addNodeListen(event as never, nodeId, name),
+      unlisten: (event, nodeId, name) => windows.removeNodeListen(event as never, nodeId, name),
+      listenReady: (event, nodeId, name) => windows.nodeListenReady(event as never, nodeId, name),
+      resetListens: (event) => windows.resetNodeListens(event as never),
     },
   });
 
@@ -263,6 +272,9 @@ function harness() {
       on: (channel, listener) => {
         listeners.set(channel, [...(listeners.get(channel) ?? []), listener]);
       },
+      send: (channel: string, ...args: unknown[]) => {
+        void notifications.get(channel)?.(sender, ...args);
+      },
     };
     const api = createOrkestratorElectronApi(ipcRenderer);
     return {
@@ -271,6 +283,7 @@ function harness() {
       sent,
       ipcListenCount,
       raw: (channel: string, ...args: unknown[]) => handlers.get(channel)!(sender, ...args),
+      notify: (channel: string, ...args: unknown[]) => ipcRenderer.send?.(channel, ...args),
       close: () => {
         destroyed = true;
         closed();
@@ -298,6 +311,20 @@ function harness() {
 }
 
 describe("node-addressed invoke and events through main", () => {
+  test("invalid listener IPC is logged without including the submitted payload", () => {
+    const { renderer } = harness();
+    const window = renderer(1);
+    const logs = captureLogs();
+    try {
+      expect(() => window.notify("orkestrator:nodes:listen", "bk_a", "")).not.toThrow();
+      expect(logs.outputs.map(({ line }) => line)).toContain(
+        "[desktop] node-listen.failed channel=orkestrator:nodes:listen kind=Error",
+      );
+    } finally {
+      logs.restore();
+    }
+  });
+
   test("main rethrows an already coded refusal without replacing its instance", async () => {
     const h = harness();
     const w = h.renderer(1);
@@ -396,6 +423,31 @@ describe("node-addressed invoke and events through main", () => {
       "terminal-output-s1",
       { data: "b" },
     ]);
+  });
+
+  test("a node event the renderer does not listen to never crosses IPC", async () => {
+    const h = harness();
+    const w = h.renderer(1);
+    const a = w.api.node("bk_a");
+    const got: unknown[] = [];
+    const stop = a.listen("environment-changed", (payload) => void got.push(payload));
+    await a.eventStreamReady("environment-changed");
+    const nodeEvents = () => w.sent.filter(([channel]) => channel === NODE_EVENT_CHANNEL);
+    const before = nodeEvents().length;
+
+    h.windows.relayBackendEvent(h.connection(1, "bk_a"), "terminal-output-hidden", { text: "x" });
+    h.windows.relayBackendEvent(h.connection(1, "bk_a"), "environment-changed", { id: 1 });
+    expect(got).toEqual([{ id: 1 }]);
+    expect(
+      nodeEvents()
+        .slice(before)
+        .map(([, , event]) => event),
+    ).toEqual(["environment-changed"]);
+
+    // The last listener gone, main stops sending it.
+    stop();
+    h.windows.relayBackendEvent(h.connection(1, "bk_a"), "environment-changed", { id: 2 });
+    expect(nodeEvents().slice(before)).toHaveLength(1);
   });
 
   test("a window closed mid-open leaves no scope and the invoke is refused with a code", async () => {

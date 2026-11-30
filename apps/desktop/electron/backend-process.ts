@@ -43,6 +43,13 @@ import { TerminalInputSequencer } from "@orkestrator/protocol/terminal-input-seq
 import type { FetchDispatcher } from "./remote-gateway-dispatcher.js";
 import { TerminalInputSocket, type TerminalInputSocketOptions } from "./terminal-input-socket.js";
 import {
+  TERMINAL_OUTPUT_EVENT_PREFIX,
+  TerminalOutputRouter,
+  type TerminalOutputRouterOptions,
+  type TerminalOutputStreamConnection,
+  type TerminalOutputStreamHandlers,
+} from "./terminal-output-router.js";
+import {
   createLogger,
   emitLogRecord,
   formatLogError,
@@ -450,7 +457,6 @@ type ReadyMessage = GatewayStartInfo & { type: "orkestrator-backend-ready" };
 const EVENT_RECONNECT_DELAY_MS = 500;
 const EVENT_RECONNECT_MAX_DELAY_MS = 8_000;
 const EVENT_STREAM_HEALTHY_AFTER_MS = 30_000;
-const TERMINAL_OUTPUT_EVENT_PREFIX = "terminal-output-";
 /** The only routes a local window's direct transport uses. */
 const DIRECT_TRANSPORT_PATHS: ReadonlySet<string> = new Set([
   "/__orkestrator/invoke",
@@ -598,6 +604,12 @@ export class BackendHttpClient {
    * Null for the local backend, whose HTTP round trip is a loopback one.
    */
   private readonly terminalSocket: TerminalInputSocket | null;
+  /**
+   * Which path carries each shown terminal's output, for a client with a
+   * terminal socket: its socket channel, or a filtered fallback stream. Its
+   * main stream then carries no terminal output at all.
+   */
+  private readonly terminalOutput: TerminalOutputRouter | null;
   /** Keep-alive pool for a remote gateway (`remote-gateway-dispatcher.ts`). */
   private readonly dispatcher: FetchDispatcher | undefined;
   private suspended = false;
@@ -622,6 +634,7 @@ export class BackendHttpClient {
   suspend(): void {
     this.suspended = true;
     this.terminalSocket?.suspend();
+    this.terminalOutput?.suspend();
     this.abortEvents?.abort();
     this.relayedEvents.dropConnection();
     for (const [listener, controller] of this.pushListeners) {
@@ -652,7 +665,14 @@ export class BackendHttpClient {
        * Send terminal input over the backend's terminal WebSocket, falling
        * back to HTTP whenever it cannot carry a write. For leaf workspaces.
        */
-      terminalWebSocket?: boolean | Omit<TerminalInputSocketOptions, "onCredentialRefused">;
+      terminalWebSocket?:
+        | boolean
+        | Omit<TerminalInputSocketOptions, "onCredentialRefused" | "onOutput" | "onOutputRoute">;
+      /** Timings of the shown-terminal output router (tests). */
+      terminalOutput?: Pick<
+        TerminalOutputRouterOptions,
+        "fallbackDelayMs" | "streamReconnectDelayMs" | "maxSessions"
+      >;
       relayGrant?: string;
       /** Connection pool for every request this client makes (remote gateways). */
       dispatcher?: FetchDispatcher;
@@ -672,9 +692,20 @@ export class BackendHttpClient {
       ? new TerminalInputSocket({
           ...(typeof options.terminalWebSocket === "object" ? options.terminalWebSocket : {}),
           onCredentialRefused: (generation) => this.noteCredentialRefused(generation),
+          onOutput: (sessionId, frame) => this.terminalOutput?.socketOutput(sessionId, frame),
+          onOutputRoute: (sessionId, state, detail) =>
+            this.terminalOutput?.socketRoute(sessionId, state, detail),
         })
       : null;
     this.terminalSocket = socket;
+    this.terminalOutput = socket
+      ? new TerminalOutputRouter({
+          ...options.terminalOutput,
+          socket,
+          openStream: (events, handlers) => this.openTerminalOutputConnection(events, handlers),
+          deliver: (event, payload) => this.listener?.onEvent(event, payload),
+        })
+      : null;
     this.relayGrant = options.relayGrant;
     socket?.retarget({
       baseUrl,
@@ -724,6 +755,32 @@ export class BackendHttpClient {
   /** Content-free terminal socket counters, or null without a socket. */
   terminalSocketStats(): ReturnType<TerminalInputSocket["getStats"]> | null {
     return this.terminalSocket?.getStats() ?? null;
+  }
+
+  /** Content-free shown-terminal routing counters, or null without a socket. */
+  terminalOutputStats(): ReturnType<TerminalOutputRouter["getStats"]> | null {
+    return this.terminalOutput?.getStats() ?? null;
+  }
+
+  /**
+   * The terminals a window shows on this client (their `terminal-output-<id>`
+   * events have a listener). Only their output is carried, each on its own
+   * socket channel or, where the socket cannot, on a filtered stream. A
+   * client without a terminal socket carries terminal output on its main
+   * stream as before, so this changes nothing there.
+   */
+  setTerminalOutputSessions(sessionIds: readonly string[]): void {
+    this.terminalOutput?.setSessions(sessionIds);
+  }
+
+  /** Settles once a path carries this shown terminal's output; see `setTerminalOutputSessions`. */
+  terminalOutputReady(sessionId: string): Promise<void> {
+    return this.terminalOutput?.ready(sessionId) ?? Promise.resolve();
+  }
+
+  /** The main stream leaves terminal output out: a window takes it elsewhere or not at all. */
+  private excludesTerminalOutput(): boolean {
+    return !this.relayTerminalOutput || this.terminalOutput !== null;
   }
 
   /**
@@ -841,6 +898,7 @@ export class BackendHttpClient {
       relayGrant: this.relayGrant,
       generation: this.credentialGeneration,
     });
+    this.terminalOutput?.resume();
     if (!options.preserveCursor) {
       this.eventStream = new GatewayEventStreamState();
       this.relayedEvents.forgetCursor();
@@ -1088,6 +1146,7 @@ export class BackendHttpClient {
     this.relayedEvents = this.createRelayedEventStream();
     this.relayedEventNames.clear();
     // Torn down: input still awaiting a socket answer fails (and fences) now.
+    this.terminalOutput?.dispose();
     this.terminalSocket?.dispose();
   }
 
@@ -1149,6 +1208,61 @@ export class BackendHttpClient {
   }
 
   /**
+   * The fallback stream for shown terminals the socket cannot carry: just
+   * their output events, with no cursor (terminal output is never replayed;
+   * the router asks the renderer to reconcile on every open instead).
+   */
+  private openTerminalOutputConnection(
+    events: readonly string[],
+    handlers: TerminalOutputStreamHandlers,
+  ): TerminalOutputStreamConnection {
+    // Parked until `retarget`, which resumes the router.
+    if (this.suspended) return { close: () => undefined };
+    const controller = new AbortController();
+    const watch = watchStreamAttempt(controller.signal, this.listener?.options ?? {});
+    const stream = new GatewayEventStreamState();
+    void (async () => {
+      try {
+        const url = this.endpoint("/__orkestrator/events");
+        // Older leaves ignore the exact-match modifier. The paired filters
+        // still give those leaves a terminal-only stream with legacy matching.
+        url.searchParams.set("excludeEvents", TERMINAL_OUTPUT_EVENT_PREFIX);
+        url.searchParams.set("includeEvents", events.join(","));
+        url.searchParams.set("includeEventsExact", "1");
+        const response = await fetch(
+          url,
+          this.init({
+            headers: { authorization: `Bearer ${this.token}` },
+            signal: watch.signal,
+          }),
+        );
+        if (!response.ok || !response.body)
+          throw new Error(`Backend event stream returned HTTP ${response.status}`);
+        watch.heard();
+        handlers.onOpen();
+        await readSseStream(
+          response.body,
+          watch.signal,
+          (frame) => {
+            if (!frame.data || controller.signal.aborted) return;
+            const message = stream.accept(frame.data, frame.id);
+            if (message.kind === "event") handlers.onEvent(message.event, message.payload);
+          },
+          undefined,
+          watch.heard,
+        );
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        clientLog.warn("terminal-output.stream-disconnected", { error: formatLogError(error) });
+      } finally {
+        watch.stop();
+      }
+      if (!controller.signal.aborted) handlers.onError();
+    })();
+    return { close: () => controller.abort() };
+  }
+
+  /**
    * Consumes the gateway's authoritative stream with the same recovery
    * contract as the browser: each reconnect resumes from the last cursor, so
    * the gateway replays what was missed, and consumers are told to refetch only
@@ -1183,7 +1297,7 @@ export class BackendHttpClient {
           "per-node" satisfies GatewayRelayedEventsMode,
         );
         if (pushOnly) url.searchParams.set("includeEvents", "push.");
-        if (!this.relayTerminalOutput && !pushOnly) {
+        if (this.excludesTerminalOutput() && !pushOnly) {
           url.searchParams.set("excludeEvents", TERMINAL_OUTPUT_EVENT_PREFIX);
         }
         const response = await fetch(

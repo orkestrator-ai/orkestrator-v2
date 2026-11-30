@@ -358,6 +358,9 @@ export class GatewayHandlers {
       state.prefixes === null &&
       state.includedPrefixes?.every((prefix) => prefix.startsWith(DROPPABLE_EVENT_PREFIX)) &&
       state.excludedPrefixes?.some((prefix) => DROPPABLE_EVENT_PREFIX.startsWith(prefix));
+    if (isTerminalOnly && url.searchParams.get("includeEventsExact") === "1") {
+      state.terminalEventNames = new Set(state.includedPrefixes);
+    }
     // A stream asking only for per-node relayed events resumes against their
     // ring, with its own cursor. A main stream's window never holds them.
     state.relayedStream =

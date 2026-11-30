@@ -124,11 +124,15 @@ export type ConnectionManagerOptions = {
   /** Reconnect delays for background recovery, in milliseconds. */
   reconnectDelaysMs?: readonly number[];
   /**
-   * Terminal input of a leaf workspace goes over the leaf's terminal
-   * WebSocket (HTTP when it cannot). On by default; `false` keeps HTTP only,
-   * an object configures the socket (tests).
+   * Terminal input of a leaf workspace, and the output of the terminals its
+   * window shows, go over the leaf's terminal WebSocket (HTTP input and a
+   * filtered event stream when it cannot). On by default; `false` keeps HTTP
+   * input and all terminal output on the main stream, an object configures
+   * the socket (tests).
    */
-  workspaceTerminalWebSocket?: boolean | Omit<TerminalInputSocketOptions, "onCredentialRefused">;
+  workspaceTerminalWebSocket?:
+    | boolean
+    | Omit<TerminalInputSocketOptions, "onCredentialRefused" | "onOutput" | "onOutputRoute">;
   /** Keep-alive pool for requests to remote gateways; defaults to the shared one. */
   remoteGatewayDispatcher?: () => FetchDispatcher | undefined;
 };
@@ -219,6 +223,8 @@ export class ConnectionManager {
   private readonly scopeGenerations = new Map<string, number>([[DEFAULT_CONNECTION_SCOPE, 1]]);
   /** What windows listen to on each connection; a new client for it starts with this. */
   private readonly relayedEvents = new Map<string, readonly string[]>();
+  /** The terminals windows show on each workspace connection (`setTerminalOutputSessions`). */
+  private readonly terminalOutputSessions = new Map<string, readonly string[]>();
   /** Observation leases a scope holds on machines it may not be bound to. */
   private nextScopeGeneration = 1;
   private nextEpoch = 1;
@@ -1330,6 +1336,7 @@ export class ConnectionManager {
       { onStreamState: (state) => this.handleStreamState(connectionId, client, state) },
     );
     client.setRelayedEvents(this.relayedEvents.get(connectionId) ?? []);
+    client.setTerminalOutputSessions(this.terminalOutputSessions.get(connectionId) ?? []);
   }
 
   rebindWorkspace(
@@ -1858,6 +1865,25 @@ export class ConnectionManager {
   /** Settles once that event's stream is open, at once for a connection with no client. */
   relayedEventReady(connectionId: string, event: string): Promise<void> {
     return this.relayedEventClient(connectionId)?.relayedEventReady?.(event) ?? Promise.resolve();
+  }
+
+  /**
+   * The terminals windows show on a node scope's connection: only their
+   * output is carried (`BackendHttpClient.setTerminalOutputSessions`). Kept
+   * for a client installed later on the same connection.
+   */
+  setTerminalOutputSessions(connectionId: string, sessionIds: readonly string[]): void {
+    if (sessionIds.length > 0) this.terminalOutputSessions.set(connectionId, sessionIds);
+    else this.terminalOutputSessions.delete(connectionId);
+    this.remoteConnections.get(connectionId)?.client.setTerminalOutputSessions(sessionIds);
+  }
+
+  /** Settles once a path carries that shown terminal's output; at once without a client. */
+  terminalOutputReady(connectionId: string, sessionId: string): Promise<void> {
+    return (
+      this.remoteConnections.get(connectionId)?.client.terminalOutputReady(sessionId) ??
+      Promise.resolve()
+    );
   }
 
   pushStreamClient(connectionId: string): Pick<BackendHttpClient, "listenPush"> | null {

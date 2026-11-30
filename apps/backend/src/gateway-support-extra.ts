@@ -653,6 +653,8 @@ export type GatewayEventClient = {
   includedPrefixes: string[] | null;
   /** Prefixes omitted unless explicitly restored by `includedPrefixes`. */
   excludedPrefixes: string[] | null;
+  /** Exact output names for a terminal-only stream that opted into exact matching. */
+  terminalEventNames?: ReadonlySet<string>;
   /**
    * Carries only per-node relayed events. Its cursor and replay window are the
    * relayed ring's, so nothing about it touches the main sequence.

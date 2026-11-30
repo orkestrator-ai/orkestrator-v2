@@ -903,6 +903,7 @@ export function PersistentTerminal({
     persistSession: true,
     user: terminalUser,
     replayOutputBuffer: shouldReplayBackendOutputBuffer,
+    outputVisible: isActive && isEnvironmentVisible,
     attachExistingOnly,
     trackEnvironmentActivity,
     onReconnectRequest:

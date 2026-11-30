@@ -686,6 +686,9 @@ export const InteractionApplyOutcomeSchema = openRecord({
 /** `NativeAgentResumeEntry` (native-agent.ts). */
 export const ResumeEntrySchema = openRecord({
   sessionId: Schema.optional(Schema.String),
+  holder: Schema.optionalKey(
+    Schema.Struct({ tabId: Schema.String, providerSessionId: Schema.String }),
+  ),
   title: optionalString,
   createdAt: optionalString,
   updatedAt: optionalString,

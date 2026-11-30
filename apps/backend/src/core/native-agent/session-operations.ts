@@ -1,3 +1,5 @@
+import { isPaneLayoutRevisionConflict } from "@orkestrator/protocol/pane-layout";
+import { isRecord, paneLayoutLeaves } from "../storage/index.js";
 import { BridgePolicyWideningRefusedError } from "../agent-provider-contract.js";
 import type {
   AgentInteractionApplyOutcome,
@@ -32,9 +34,12 @@ import {
   nonBlank,
 } from "./service-shared.js";
 import {
+  openProviderConversationHolders,
+  providerConversationId,
   providerSessionHeldElsewhere,
   providerSessionTabHolder,
   replacedSessionCloseIntent,
+  withProviderConversationResumeLock,
   withProviderSessionTeardownLock,
 } from "../provider-session-ownership.js";
 import type { NativeAgentInteractionTracker } from "./interaction-tracker.js";
@@ -86,7 +91,7 @@ export interface NativeAgentSessionOperationsHost {
   ): Promise<NativeAgentRuntimeProvider | undefined>;
   /** Resolve coordinator authority from persisted ownership, never caller metadata. */
   trustedSessionInput<T extends EnsureNativeAgentSessionInput>(input: T): Promise<T>;
-  adoptSession(input: AdoptNativeAgentSessionInput): Promise<PersistedNativeAgentSession>;
+  adoptSessionUnderFence(input: AdoptNativeAgentSessionInput): Promise<PersistedNativeAgentSession>;
   getProjection(input: NativeAgentProjectionInput): Promise<NativeAgentSessionProjection | null>;
   /** A `steer` session action, which stays with the service's persisted-steer dispatch. */
   performProjectionSteer(
@@ -300,7 +305,7 @@ export class NativeAgentSessionOperations {
       input.logicalSessionKey,
     );
     const current = await this.host.storage.getNativeAgentSession(sessionKey);
-    const [entries, currentState] = await Promise.all([
+    const [entries, currentState, holders] = await Promise.all([
       provider.listResumableSessions(
         input.includeArchived && nativeCapabilities(input.agent).actions?.archive
           ? { includeArchived: true }
@@ -309,6 +314,13 @@ export class NativeAgentSessionOperations {
       current?.providerSessionId && provider.sessionStateSnapshot
         ? provider.sessionStateSnapshot(current.providerSessionId).catch(() => undefined)
         : Promise.resolve(undefined),
+      openProviderConversationHolders(
+        this.host.storage,
+        { ...input, exceptLogicalSessionKey: input.logicalSessionKey },
+        input.agent === "codex"
+          ? (id) => this.readResumeIdentity(provider, id).catch(() => undefined)
+          : undefined,
+      ),
     ]);
     const currentResumableSessionId =
       currentState?.resumableSessionId ?? current?.providerSessionId;
@@ -327,7 +339,11 @@ export class NativeAgentSessionOperations {
           Number(left.archived === true) - Number(right.archived === true) ||
           activityAt(right) - activityAt(left),
       )
-      .filter((entry) => (entry.archived === true ? archivedCount++ < 512 : liveCount++ < 512));
+      .filter((entry) => (entry.archived === true ? archivedCount++ < 512 : liveCount++ < 512))
+      .map((entry) => {
+        const holder = holders.get(providerConversationId(input.agent, entry.sessionId));
+        return holder ? { ...entry, holder } : entry;
+      });
   }
 
   async resumeProjectionSession(
@@ -343,29 +359,51 @@ export class NativeAgentSessionOperations {
     if (!nativeCapabilities(input.agent).resume) {
       throw new Error(`${input.agent} does not support session resume`);
     }
-    const key = nativeAgentSessionStorageKey(
-      input.environmentId,
-      input.agent,
-      input.logicalSessionKey,
+    const { projection, closingReplaced } = await this.host.promptQueues.withSessionMutationFence(
+      input,
+      async () => {
+        const resumed = await withProviderConversationResumeLock(
+          this.host.storage,
+          input.environmentId,
+          input.agent,
+          input.providerSessionId,
+          () => this.resumeConversation(input),
+        );
+        await recordResumedConversationOnTab(this.host.storage, input, resumed.id).catch(
+          () => undefined,
+        );
+        const closingReplaced =
+          resumed.replacedId && resumed.replacedId !== resumed.id
+            ? this.closeReplacedSession(
+                resumed.provider,
+                input.environmentId,
+                input.agent,
+                resumed.replacedId,
+              )
+            : undefined;
+        try {
+          const projection = await this.host.projections.refreshProjection(input, true);
+          return { projection, closingReplaced };
+        } catch (error) {
+          await closingReplaced;
+          throw error;
+        }
+      },
     );
-    const existing = await this.host.storage.getNativeAgentSession(key);
-    /*
-     * One conversation, one tab. When another open tab already holds the
-     * conversation, refuse before anything reaches the provider: a resume
-     * reapplies this tab's controls and policy to the live session, which
-     * would change the other tab's conversation under it. The adoption below
-     * checks again under the session's fence, by the id the provider returns,
-     * which also covers a resume-list id that names the session differently.
-     */
-    if (existing?.providerSessionId !== input.providerSessionId) {
-      const holder = await providerSessionTabHolder(this.host.storage, {
-        environmentId: input.environmentId,
-        agent: input.agent,
-        providerSessionId: input.providerSessionId,
-        exceptLogicalSessionKey: input.logicalSessionKey,
-      });
-      if (holder) throw new NativeAgentConversationOpenElsewhereError(holder.tabId);
-    }
+    await closingReplaced;
+    return projection;
+  }
+
+  private async resumeConversation(
+    input: NativeAgentProjectionInput & {
+      providerSessionId: string;
+      controls?: NativeAgentControlUpdate;
+    },
+  ) {
+    const { storage } = this.host;
+    const { environmentId, agent, logicalSessionKey, providerSessionId } = input;
+    const key = nativeAgentSessionStorageKey(environmentId, agent, logicalSessionKey);
+    const existing = await storage.getNativeAgentSession(key);
     const trustedInput = await this.host.trustedSessionInput({
       ...input,
       origin: existing?.origin ?? "interactive-native",
@@ -374,25 +412,36 @@ export class NativeAgentSessionOperations {
       policy: undefined,
     });
     let provider = await this.host.provider(trustedInput);
-    if (!provider.resumeSession) {
-      throw new Error(`${input.agent} does not support session resume`);
-    }
-    this.host.projections.invalidateProjection(key);
-    // Wait for any last-owner close before reopening the conversation. Adoption
-    // takes the same fence and rechecks liveness before publishing its mapping.
     const resumeAndAdopt = async () => {
       const id = await withProviderSessionTeardownLock(
-        this.host.storage,
-        input.environmentId,
-        input.agent,
-        input.providerSessionId,
-        () => provider.resumeSession!(input.providerSessionId, input.controls, trustedInput.policy),
+        storage,
+        environmentId,
+        agent,
+        providerConversationId(agent, providerSessionId),
+        async () => {
+          const holder = await providerSessionTabHolder(storage, {
+            environmentId,
+            agent,
+            providerSessionId,
+            exceptLogicalSessionKey: logicalSessionKey,
+            resolveResumeIdentity:
+              agent === "codex" ? (id) => this.readResumeIdentity(provider, id) : undefined,
+          });
+          if (holder) throw new NativeAgentConversationOpenElsewhereError(holder.tabId);
+          if (!provider.resumeSession) {
+            throw new Error(`${agent} does not support session resume`);
+          }
+          this.host.projections.invalidateProjection(key);
+          return provider.resumeSession(providerSessionId, input.controls, trustedInput.policy);
+        },
       );
-      await this.host.adoptSession({
+      await this.host.adoptSessionUnderFence({
         ...trustedInput,
         providerSessionId: id,
         expectedProviderSessionId: existing?.providerSessionId,
         exclusiveToTab: true,
+        // Codex's resume endpoint takes a thread ID and returns a bridge handle.
+        resumableSessionId: agent === "codex" ? providerSessionId : undefined,
         controls: input.controls,
         model: input.controls?.modelId,
         reasoningEffort: input.controls?.reasoningId,
@@ -401,32 +450,30 @@ export class NativeAgentSessionOperations {
       });
       return id;
     };
-    let resumedId: string;
+    let id: string;
     try {
-      resumedId = await resumeAndAdopt();
+      id = await resumeAndAdopt();
     } catch (error) {
       if (error instanceof BridgePolicyWideningRefusedError) {
-        // The user widened the environment's policy and a bridge still holds this
-        // conversation live. Only a restart applies a wider policy, so this backend
-        // does it, and a second refusal is not retried.
         await this.host.replaceBridgeForWiderPolicy(input);
         provider = await this.host.provider(trustedInput);
-        log.info("session.bridge-replaced-for-policy", { agent: input.agent });
+        log.info("session.bridge-replaced-for-policy", { agent });
       } else if (!(error instanceof NativeAgentProviderSessionMissingError)) {
-        // A last-owner close can take the fence between the reopen and the
-        // adoption, which then finds the session missing. That close has
-        // finished by then, so one more reopen recovers the conversation.
         throw error;
       }
-      resumedId = await resumeAndAdopt();
+      // A last-owner close can retire the live handle as adoption waits.
+      // Reopen once, with the same ownership check and conversation reservation.
+      id = await resumeAndAdopt();
     }
-    const replacedId = existing?.providerSessionId;
-    const closingReplaced =
-      replacedId && replacedId !== resumedId
-        ? this.closeReplacedSession(provider, input.environmentId, input.agent, replacedId)
-        : undefined;
-    // The close runs beside the projection refresh; the resume answers once both settle.
-    return this.host.projections.refreshProjection(input, true).finally(() => closingReplaced);
+    return { id, provider, replacedId: existing?.providerSessionId };
+  }
+
+  private async readResumeIdentity(
+    provider: NativeAgentRuntimeProvider,
+    providerSessionId: string,
+  ) {
+    const state = await provider.sessionStateSnapshot?.(providerSessionId);
+    return state?.status === "missing" ? undefined : state?.resumableSessionId;
   }
 
   /**
@@ -889,5 +936,41 @@ export class NativeAgentSessionOperations {
     this.host.interactions.forgetPendingInteractions(resolved.key);
     void this.host.projections.refreshProjectionState(input).catch(() => undefined);
     return outcome;
+  }
+}
+
+/**
+ * Record a resumed conversation on the tab in the saved layout. A tab keeps
+ * the provider session id it was opened with, and adopts that id again when it
+ * connects; left at the id it had before the rebind, a tab that was not on
+ * screen during the resume, or any tab after a reload, asked to adopt a
+ * session its mapping no longer held. Best effort: the renderer also follows
+ * the backend's mapping when the two disagree.
+ */
+async function recordResumedConversationOnTab(
+  storage: Pick<StorageService, "getPaneLayout" | "savePaneLayout">,
+  { environmentId, agent, logicalSessionKey }: NativeAgentProjectionInput,
+  providerSessionId: string,
+): Promise<void> {
+  const prefix = `env-${environmentId}:`;
+  if (!logicalSessionKey.startsWith(prefix)) return;
+  const tabId = logicalSessionKey.slice(prefix.length);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const previous = await storage.getPaneLayout(environmentId);
+    if (!previous) return;
+    const desired = structuredClone(previous);
+    const tab = paneLayoutLeaves(desired.root)
+      .flatMap((leaf) => leaf.tabs)
+      .find((candidate) => candidate.id === tabId);
+    if (!tab || tab.type !== "agent-native" || !isRecord(tab.nativeAgentData)) return;
+    if (tab.nativeAgentData.platform !== agent) return;
+    if (tab.nativeAgentData.sessionId === providerSessionId) return;
+    tab.nativeAgentData = { ...tab.nativeAgentData, sessionId: providerSessionId };
+    try {
+      await storage.savePaneLayout(environmentId, desired, previous.revision ?? 0);
+      return;
+    } catch (error) {
+      if (!isPaneLayoutRevisionConflict(error)) throw error;
+    }
   }
 }

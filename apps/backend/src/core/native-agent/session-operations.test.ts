@@ -59,6 +59,7 @@ function harness(
   const storage = {
     getNativeAgentSession: async (key: string) => (key === sessionKey ? session : null),
     getEnvironment: async () => null,
+    getPaneLayout: async () => null,
     listNativeAgentSessions: async () => [],
     listMultiReviewWorkflows: async () => [],
     recordNativeAgentTurnInterrupt: async () => {
@@ -87,6 +88,8 @@ function harness(
     },
   } as unknown as NativeAgentSessionOperationsHost["projections"];
   const promptQueues = {
+    withSessionMutationFence: async <T>(_input: unknown, operation: () => Promise<T>) =>
+      operation(),
     withSessionMutationIntent: async <T>(_input: unknown, operation: () => Promise<T>) => {
       events.push("intent:enter");
       try {
@@ -131,7 +134,7 @@ function harness(
     },
     observeProvider: async () => provider,
     trustedSessionInput: async (value) => value,
-    adoptSession: async (value) => {
+    adoptSessionUnderFence: async (value) => {
       events.push(`adopt:${value.providerSessionId}`);
       return session!;
     },
@@ -326,7 +329,7 @@ describe("NativeAgentSessionOperations", () => {
           },
         },
         host: {
-          adoptSession: async () => {
+          adoptSessionUnderFence: async () => {
             adoptions += 1;
             if (adoptions === 1) throw new NativeAgentProviderSessionMissingError();
             return {} as PersistedNativeAgentSession;

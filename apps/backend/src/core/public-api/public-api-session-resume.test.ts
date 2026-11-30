@@ -3,9 +3,13 @@ import {
   encodePublicSessionId,
   nativeTabLogicalSessionKey,
 } from "@orkestrator/protocol/public-api-resources";
+import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
+import type { PublicTranscriptPage } from "@orkestrator/protocol/public-api-resources";
+import type { PersistedNativeAgentSession } from "../models.js";
+import { readStoredValue, seedStore } from "../storage/test-support.js";
 import { nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { isRecord, paneLayoutLeaves } from "../storage/index.js";
-import { cleanupSessionHarnesses, setActivity, setup } from "./test-provider.js";
+import { cleanupSessionHarnesses, setup } from "./test-provider.js";
 
 /**
  * `session.resume` and the tab that already holds a conversation
@@ -20,16 +24,28 @@ const AGENT = "claude" as const;
 const HOLDER_TAB = "tab-holder";
 const SECOND_TAB = "tab-second";
 
-async function twoTabs() {
-  const context = await setup(AGENT);
+async function twoTabs({
+  agent = AGENT,
+  heldId = "conv-held",
+  resolveId = (id: string) => id,
+}: {
+  agent?: BuildPipelineAgent;
+  heldId?: string;
+  resolveId?: (id: string) => string;
+} = {}) {
+  const context = await setup(agent);
   const { harness, service, stub } = context;
   const entries = [
     { sessionId: "conv-held", title: "Held" },
+    { sessionId: "alias-held", title: "Held alias" },
+    { sessionId: "alias-free", title: "Free alias" },
+    { sessionId: "opencode2:ses_held", title: "OpenCode history" },
+    { sessionId: "conv-orphan", title: "History without a tab" },
     { sessionId: "conv-free", title: "Free" },
     { sessionId: "conv-race", title: "Race" },
   ];
   let beforeList: () => Promise<void> = async () => undefined;
-  const resumeSession = mock(async (id: string) => id);
+  const resumeSession = mock(async (id: string) => resolveId(id));
   Object.assign(stub.provider, {
     listResumableSessions: async () => {
       await beforeList();
@@ -39,19 +55,19 @@ async function twoTabs() {
   });
   stub.setStatus(async () => "idle");
   for (const [tabId, providerSessionId] of [
-    [HOLDER_TAB, "conv-held"],
+    [HOLDER_TAB, heldId],
     [SECOND_TAB, "provider-second"],
   ] as const) {
     await harness.storage.ensureNativeAgentJobTab({
       environmentId: "env-1",
       tabId,
-      agent: AGENT,
+      agent,
       providerSessionId,
       activate: false,
     });
     await service.adoptSession({
       environmentId: "env-1",
-      agent: AGENT,
+      agent,
       logicalSessionKey: nativeTabLogicalSessionKey("env-1", tabId),
       providerSessionId,
     });
@@ -59,7 +75,7 @@ async function twoTabs() {
   const mapped = async (tabId: string) =>
     (
       await harness.storage.getNativeAgentSession(
-        nativeAgentSessionStorageKey("env-1", AGENT, nativeTabLogicalSessionKey("env-1", tabId)),
+        nativeAgentSessionStorageKey("env-1", agent, nativeTabLogicalSessionKey("env-1", tabId)),
       )
     )?.providerSessionId;
   const paneSessionId = async (tabId: string) => {
@@ -176,6 +192,121 @@ describe("session.resume", () => {
     expect(await mapped(SECOND_TAB)).toBe("provider-second");
   });
 
+  test("an OpenCode history ID names the existing holder before resume", async () => {
+    const { harness, holder, second, resumeSession } = await twoTabs({
+      agent: "opencode",
+      heldId: "ses_held",
+    });
+    const response = await harness.call(
+      "session.resume",
+      { sessionId: second, historyId: "opencode2:ses_held" },
+      { requestId: "resume-prefixed" },
+    );
+    expect(response).toMatchObject({ ok: true, result: { sessionId: holder, alreadyOpen: true } });
+    expect(resumeSession).not.toHaveBeenCalled();
+  });
+
+  test("provider aliases report the holder or the live ID that was adopted", async () => {
+    const { harness, holder, second, mapped, paneSessionId } = await twoTabs({
+      resolveId: (id) => ({ "alias-held": "conv-held", "alias-free": "conv-free" })[id] ?? id,
+    });
+    const held = await harness.call(
+      "session.resume",
+      { sessionId: second, historyId: "alias-held" },
+      { requestId: "resume-alias-held" },
+    );
+    expect(held).toMatchObject({ ok: true, result: { sessionId: holder, alreadyOpen: true } });
+    expect(await mapped(SECOND_TAB)).toBe("provider-second");
+
+    const free = await harness.call(
+      "session.resume",
+      { sessionId: second, historyId: "alias-free" },
+      { requestId: "resume-alias-free" },
+    );
+    expect(free).toMatchObject({ ok: true, result: { sessionId: second, resumed: "conv-free" } });
+    expect(await mapped(SECOND_TAB)).toBe("conv-free");
+    expect(await paneSessionId(SECOND_TAB)).toBe("conv-free");
+  });
+
+  test("an old mapping without a pane neither blocks resume nor masks a live holder", async () => {
+    const { harness, service, holder, second, mapped, resumeSession } = await twoTabs();
+    for (const [tabId, providerSessionId] of [
+      ["a-orphan-held", "conv-held"],
+      ["a-orphan-free", "conv-orphan"],
+    ]) {
+      await service.adoptSession({
+        environmentId: "env-1",
+        agent: AGENT,
+        logicalSessionKey: nativeTabLogicalSessionKey("env-1", tabId!),
+        providerSessionId: providerSessionId!,
+      });
+    }
+    const storePath = "native-agent-sessions.json";
+    const records = readStoredValue<Record<string, PersistedNativeAgentSession>>(
+      harness.dataDir,
+      storePath,
+    )!;
+    for (const record of Object.values(records)) {
+      if (record.logicalSessionKey.includes(":a-orphan-")) {
+        record.updatedAt = new Date(0).toISOString();
+      }
+    }
+    seedStore(harness.dataDir, storePath, records);
+
+    const held = await harness.call(
+      "session.resume",
+      { sessionId: second, historyId: "conv-held" },
+      { requestId: "resume-orphan-and-holder" },
+    );
+    expect(held).toMatchObject({ ok: true, result: { sessionId: holder, alreadyOpen: true } });
+    expect(resumeSession).not.toHaveBeenCalled();
+    const free = await harness.call(
+      "session.resume",
+      { sessionId: second, historyId: "conv-orphan" },
+      { requestId: "resume-orphan-alone" },
+    );
+    expect(free).toMatchObject({ ok: true, result: { sessionId: second, resumed: "conv-orphan" } });
+    expect(await mapped(SECOND_TAB)).toBe("conv-orphan");
+  });
+
+  test("an older resume finishing a slow close cannot replace the newer saved pane ID", async () => {
+    const { harness, stub, second, mapped, paneSessionId } = await twoTabs();
+    const closing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    stub.provider.closeSession = async (id) => {
+      if (id !== "provider-second") return;
+      closing.resolve();
+      await release.promise;
+    };
+
+    const older = harness.call(
+      "session.resume",
+      { sessionId: second, historyId: "conv-free" },
+      { requestId: "resume-before-slow-close" },
+    );
+    try {
+      await Promise.race([
+        closing.promise,
+        older.then((response) => {
+          throw new Error(
+            `Resume finished before closing its replaced session: ${JSON.stringify(response)}`,
+          );
+        }),
+      ]);
+      const newer = await harness.call(
+        "session.resume",
+        { sessionId: second, historyId: "conv-race" },
+        { requestId: "resume-during-slow-close" },
+      );
+      expect(newer).toMatchObject({ ok: true, result: { resumed: "conv-race" } });
+    } finally {
+      release.resolve();
+    }
+    expect(await older).toMatchObject({ ok: true, result: { resumed: "conv-free" } });
+    expect(await mapped(SECOND_TAB)).toBe("conv-race");
+    expect(await paneSessionId(SECOND_TAB)).toBe("conv-race");
+  });
+
   /*
    * The 2026-11-28 container run saw the first prompt after a resume end
    * `ok: false` with no error and no transcript row, once. Not reproduced;
@@ -183,14 +314,13 @@ describe("session.resume", () => {
    * conversation, and a refused send answers with an error.
    */
   test("the first prompt after a resume goes to the resumed conversation", async () => {
-    const { harness, service, stub, second } = await twoTabs();
+    const { harness, stub, second } = await twoTabs();
     const resumed = await harness.call(
       "session.resume",
       { sessionId: second, historyId: "conv-free" },
       { requestId: "resume-then-prompt" },
     );
     expect(resumed.ok).toBe(true);
-    setActivity(service, AGENT, SECOND_TAB, "conv-free", "idle");
 
     const prompt = await harness.call<{ runId: string }>(
       "session.prompt",
@@ -204,13 +334,19 @@ describe("session.resume", () => {
   });
 
   test("a refused first prompt after a resume reports its error", async () => {
-    const { harness, service, stub, second } = await twoTabs();
+    const { harness, stub, second } = await twoTabs();
     await harness.call(
       "session.resume",
       { sessionId: second, historyId: "conv-free" },
       { requestId: "resume-then-refused" },
     );
-    setActivity(service, AGENT, SECOND_TAB, "conv-free", "idle");
+    stub.messages.push({
+      id: "prior-message",
+      role: "assistant",
+      content: "Resumed history",
+      createdAt: new Date(1).toISOString(),
+      parts: [],
+    });
     stub.setSend(async () => {
       throw new Error("Bridge refused the prompt");
     });
@@ -223,5 +359,11 @@ describe("session.resume", () => {
 
     const error = prompt.ok ? prompt.receipt?.error : prompt.error;
     expect(error?.message).toBeTruthy();
+    expect(stub.sends.map((send) => send.sessionId)).toEqual(["conv-free"]);
+    const transcript = await harness.call<PublicTranscriptPage>("session.transcript", {
+      sessionId: second,
+    });
+    if (!transcript.ok) throw new Error(transcript.error.message);
+    expect(transcript.result.messages.map((message) => message.id)).toEqual(["prior-message"]);
   });
 });

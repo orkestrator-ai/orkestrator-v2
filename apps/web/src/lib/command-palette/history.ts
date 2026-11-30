@@ -72,6 +72,7 @@ export interface SessionHistoryResult extends HistoryResultBase {
   /** The provider's resumable session id, as the resume picker lists it. */
   sessionId: string;
   activityAt: string | null;
+  holder?: import("@orkestrator/protocol/native-agent").NativeAgentResumeEntry["holder"];
 }
 
 export type HistoryResult = TabHistoryResult | MessageHistoryResult | SessionHistoryResult;

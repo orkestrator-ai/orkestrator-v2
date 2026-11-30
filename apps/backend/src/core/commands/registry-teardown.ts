@@ -34,6 +34,7 @@ import {
 } from "@orkestrator/protocol/tab-teardown";
 import {
   isReplacedSessionCloseKey,
+  NATIVE_TAB_ORPHAN_GRACE_MS,
   providerSessionHeldElsewhere,
   withProviderSessionTeardownLock,
 } from "../provider-session-ownership.js";
@@ -470,7 +471,7 @@ export function registerTeardownCommands(
   });
 
   register(reconcileOrphanedTabResourcesCommand, async (_args, context) => {
-    const graceMs = 60 * 60 * 1_000;
+    const graceMs = NATIVE_TAB_ORPHAN_GRACE_MS;
     const now = Date.now();
     const environments = await context.storage.loadEnvironments();
     const paneLayouts = await context.storage.loadPaneLayoutsForReconciliation();

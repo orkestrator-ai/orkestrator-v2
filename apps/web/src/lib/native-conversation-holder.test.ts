@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { PaneNode, TabInfo } from "@/types/paneLayout";
 import {
+  conversationHolderTabId,
   findTabHoldingConversation,
   isConversationOpenElsewhereError,
 } from "./native-conversation-holder";
 
-const agentTab = (id: string, platform: "claude" | "codex", sessionId?: string): TabInfo => ({
+const agentTab = (
+  id: string,
+  platform: "claude" | "codex" | "opencode",
+  sessionId?: string,
+): TabInfo => ({
   id,
   type: "agent-native",
   nativeAgentData: { platform, environmentId: "env-1", sessionId, isLocal: true },
@@ -52,4 +57,26 @@ test("recognizes the backend's refusal by its words", () => {
     isConversationOpenElsewhereError(new Error("This conversation is already open in another tab")),
   ).toBe(true);
   expect(isConversationOpenElsewhereError(new Error("Bridge unavailable"))).toBe(false);
+});
+
+test("resolves OpenCode history IDs and explicit holder IDs from wrapped errors", () => {
+  const openCodePane: PaneNode = {
+    kind: "leaf",
+    id: "right",
+    activeTabId: "open code",
+    tabs: [agentTab("open code", "opencode", "ses_1")],
+  };
+  expect(findTabHoldingConversation(openCodePane, "opencode", "opencode2:ses_1")).toEqual({
+    paneId: "right",
+    tabId: "open code",
+  });
+  const holder = conversationHolderTabId(
+    new Error(
+      "Error invoking resume: This conversation is already open in another tab [tab=open%20code]",
+    ),
+  );
+  expect(holder).toBe("open code");
+  expect(
+    findTabHoldingConversation(openCodePane, "opencode", "vendor-alias", undefined, holder),
+  ).toEqual({ paneId: "right", tabId: "open code" });
 });

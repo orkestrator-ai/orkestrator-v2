@@ -824,7 +824,7 @@ export class NativeAgentService {
       replaceBridgeForWiderPolicy: (input) => this.replaceBridgeForWiderPolicy(input),
       observeProvider: (input) => this.observeProvider(input),
       trustedSessionInput: (input) => this.trustedSessionInput(input),
-      adoptSession: (input) => this.adoptSession(input),
+      adoptSessionUnderFence: (input) => this.adoptSessionUnderFence(input),
       getProjection: (input) => this.getProjection(input),
       performProjectionSteer: (input, resolved, action) =>
         this.promptDispatch.performProjectionSteer(input, resolved, action),
@@ -1792,6 +1792,14 @@ export class NativeAgentService {
           policy: input.policy,
           initialPromptPresentation: input.initialPromptPresentation,
           expectedProviderSessionId: input.expectedProviderSessionId,
+          ...(input.resumableSessionId
+            ? {
+                resumeIdentity: {
+                  providerSessionId: input.providerSessionId,
+                  resumableSessionId: input.resumableSessionId,
+                },
+              }
+            : {}),
         });
         const retired = input.expectedProviderSessionId;
         if (retired && retired !== session.providerSessionId) {

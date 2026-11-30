@@ -235,26 +235,26 @@ The documented behaviour, changed 2026-11-30:
 - **A resume of a conversation another open tab holds is refused** with
   `NativeAgentConversationOpenElsewhereError` ("This conversation is already
   open in another tab"), and nothing about either tab changes.
-  `resumeProjectionSession` checks before calling the provider, because a
-  resume reapplies the caller's controls and policy to the live session. The
-  adoption checks again (`exclusiveToTab`) under the provider session's
-  lifecycle fence, by the id the provider returned, so two tabs resuming one
-  conversation at once cannot both bind it, and a resume-list id that names
-  the session differently is caught too. `providerSessionTabHolder`
-  (`provider-session-ownership.ts`) decides what holds a conversation: a
-  native tab's mapping (`env-<environment>:<tab>` key) in the same
-  environment and platform, other than the caller, whose close is not
-  pending. A backend workflow's record (a pipeline worker, a Multi Review
-  step) is not a tab, so resuming its conversation into a tab stays allowed.
-- **Callers send the user to the holding tab.** The in-app resume picker
-  switches to it; the command palette's past-session row opens it instead of
-  adding a tab; the public `session.resume` action answers with the holding
-  session (`alreadyOpen: true`, the holder's `sessionId`, a warning naming
-  both) and rebinds nothing. A conversation the target session already holds
-  answers `alreadyOpen` with its own id.
-- **A resume of a free conversation works as before**, and the public action
-  also writes the resumed id into the tab's saved `nativeAgentData.sessionId`,
-  so a tab that was not on screen adopts the session its mapping holds.
+  `resumeProjectionSession` reserves the conversation through the ownership
+  check, provider resume and mapping publication. The check uses Codex thread
+  IDs and normalises OpenCode's resume-list IDs. Adoption also checks the
+  returned handle under its lifecycle fence, which covers provider aliases
+  that can only be resolved by the resume call. The Codex mapping records the
+  thread identity as part of adoption. A native tab with a saved pane takes
+  precedence over a mapping still in its creation grace period. Pending closes,
+  expired mappings without panes and retained workflow records do not count
+  as holders.
+- **Callers send the user to the holding tab.** The resume picker uses the
+  holder on the refusal and preserves any held prompt on the source tab.
+  The palette checks the history result's holder against the current layout
+  before switching to it. The public `session.resume` action answers with the
+  holder's `sessionId`, `alreadyOpen: true` and a warning naming both sessions.
+  A conversation the target session already holds answers `alreadyOpen` with
+  its own ID.
+- **A free conversation is rebound and saved.** The resume writes the live
+  handle into the pane under the logical tab's mutation fence, before waiting
+  for the old session's close. The public action reports that handle as
+  `resumed`. A tab that was offscreen adopts the same session its mapping holds.
 - **A tab follows the backend's mapping.** When adopting the tab's saved id
   fails with the provider-collision error, the tab ensures its logical session
   instead (the backend's mapping wins) and the projection rewrites the saved

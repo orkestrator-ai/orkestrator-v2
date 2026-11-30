@@ -13,6 +13,10 @@ export const nativeWebPlatform = {
   Response: globalThis.Response,
 };
 
+// Direct component tests can inherit this from the packaged app's agent
+// process. React's production entry omits act, which Testing Library needs.
+if (process.env.NODE_ENV === "production") process.env.NODE_ENV = "test";
+
 GlobalRegistrator.register();
 
 // Happy DOM installs its own fetch, abort and Response classes. Bun 1.4 rejects

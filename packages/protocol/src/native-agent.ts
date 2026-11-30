@@ -2379,6 +2379,8 @@ export interface NativeAgentTurnBoundary {
 
 export interface NativeAgentResumeEntry {
   sessionId: string;
+  /** An open tab showing this history entry when the backend listed it. */
+  holder?: { tabId: string; providerSessionId: string };
   title?: string;
   createdAt?: string;
   updatedAt?: string;

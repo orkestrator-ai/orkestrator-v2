@@ -5792,7 +5792,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:fcb3afeb4cbea6bd5515a8d931dad8b53aaa419122f113364888bc876fcd03a3",
-      "resultDigest": "sha256:af5a237a705c775bbe5e8881de09a6d822582e0ae070e39ea447ca01ab932785"
+      "resultDigest": "sha256:2109967301a6f3a882aa61eb393d473156151c9f6221d546446181b126bf42db"
     },
     "list_native_agent_session_activity": {
       "domain": "native-sessions",

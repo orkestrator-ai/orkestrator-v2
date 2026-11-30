@@ -507,7 +507,7 @@ describe("ProjectSearchBar commands", () => {
     expect(screen.getByTestId("command-palette-item-settings.environment")).toBeTruthy();
   });
   /** An agent chat in the context environment, with one loaded message, and a past-session list. */
-  function seedConversations() {
+  function seedConversations(holder?: { tabId: string; providerSessionId: string }) {
     const listed: string[] = [];
     invokeMock.mockImplementation(async (command: string, args?: { agent?: string }) => {
       if (command !== "list_native_agent_resumable_sessions") return undefined;
@@ -517,6 +517,7 @@ describe("ProjectSearchBar commands", () => {
           sessionId: "past-1",
           title: "Investigate arm64 linker",
           updatedAt: "2026-11-18T10:00:00.000Z",
+          ...(holder ? { holder } : {}),
         },
         { sessionId: "open-1", title: "arm64 chat already open" },
       ];
@@ -623,6 +624,36 @@ describe("ProjectSearchBar commands", () => {
     });
     expect(request).toMatchObject({ platform: "codex", sessionId: "past-1" });
     await waitFor(() => expectDomAbsent(screen.queryByRole("dialog"), "closed palette"));
+  });
+
+  test("History focuses the holder of a Codex thread without creating another tab", async () => {
+    renderPalette();
+    select("env-container");
+    seedConversations({ tabId: "tab-chat", providerSessionId: "open-1" });
+    const layout = appCommandStore(paneLayoutStore);
+    const pane = layout.getState().getActivePaneId("env-container")!;
+    act(() => {
+      layout.setState({ hydration: new Map([["env-container", "done"]]) });
+      layout.getState().setActiveTab(pane, "tab-shell", "env-container");
+    });
+
+    const input = await openPalette();
+    fireEvent.change(input, { target: { value: "linker" } });
+    const past = await screen.findByTestId("command-palette-session-past-1");
+    expect(past.getAttribute("aria-label")).toContain("opens its existing tab");
+    fireEvent.click(past);
+
+    await waitFor(() =>
+      expect(layout.getState().findPaneWithTab("tab-chat", "env-container")?.activeTabId).toBe(
+        "tab-chat",
+      ),
+    );
+    expect(
+      layout
+        .getState()
+        .getAllTabs("env-container")
+        .map((tab) => tab.id),
+    ).toEqual(["tab-chat", "tab-shell"]);
   });
 
   test("History explains why past sessions are not listed", async () => {

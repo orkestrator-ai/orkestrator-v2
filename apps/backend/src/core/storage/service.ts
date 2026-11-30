@@ -1206,6 +1206,7 @@ export class StorageService {
           | "executionPolicy"
           | "policy"
           | "initialPromptPresentation"
+          | "resumeIdentity"
         >
       > & {
         expectedProviderSessionId?: string;

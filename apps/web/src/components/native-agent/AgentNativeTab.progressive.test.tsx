@@ -39,6 +39,7 @@ import {
 import { FakeClock } from "@/lib/testing/read-coordinator";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
+import { mockToast, mockToastError, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
 
 interface TestMessage {
   id: string;
@@ -1114,6 +1115,63 @@ describe("AgentNativeTab progressive controller", () => {
     expect(dispatched).toEqual([]);
     expect(currentDraft().text).toBe("only for A");
   });
+
+  test.each([true, false])(
+    "a refused resume preserves the held send (holder visible: %s)",
+    async (holderVisible) => {
+      const heldState = deferred<NativeAgentSessionStateUpdate>();
+      transcriptUpdates = [
+        async () => transcriptSnapshot("transcript-1", [message("m1", "Readable")]),
+      ];
+      stateUpdates = [() => heldState.promise];
+      const panes = appCommandStore(paneLayoutStore);
+      const holderId = "tab-holder";
+      panes.getState().initialize(null, "env-1");
+      const pane = panes.getState().getActivePaneId("env-1")!;
+      panes.getState().addTab(
+        pane,
+        {
+          id: "tab-progressive",
+          type: "agent-native",
+          nativeAgentData: tabData(),
+        },
+        "env-1",
+      );
+      if (holderVisible) {
+        panes.getState().addTab(
+          pane,
+          {
+            id: holderId,
+            type: "agent-native",
+            nativeAgentData: { ...tabData(), sessionId: "distinct-codex-bridge-handle" },
+          },
+          "env-1",
+        );
+      }
+      panes.getState().setActiveTab(pane, "tab-progressive", "env-1");
+      resetSonnerMocks();
+      resumeSessionMock.mockImplementationOnce(async () => {
+        throw new Error(`This conversation is already open in another tab [tab=${holderId}]`);
+      });
+
+      renderTab();
+      await holdMessage("send only in the source tab");
+      const held = currentDraft().heldSubmit;
+      expect(held).toBeTruthy();
+      fireEvent.click(screen.getByText("Resume session").closest("button")!);
+      fireEvent.click(await screen.findByRole("button", { name: /Conversation B/ }));
+      const toast = holderVisible ? mockToast : mockToastError;
+      await waitFor(() =>
+        expect(toast.mock.calls[0]?.[0]).toBe("That conversation is already open in another tab"),
+      );
+      expect(panes.getState().findPaneWithTab("tab-progressive", "env-1")?.activeTabId).toBe(
+        holderVisible ? holderId : "tab-progressive",
+      );
+      expect(currentDraft().heldSubmit).toBe(held);
+      expect(currentDraft().submissionError).toBeUndefined();
+      expect(dispatched).toEqual([]);
+    },
+  );
 
   test("a different provider session in the state response cannot receive the held text", async () => {
     const heldState = deferred<NativeAgentSessionStateUpdate>();

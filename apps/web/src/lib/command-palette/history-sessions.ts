@@ -11,6 +11,7 @@
  * resolves the platform's bridge, and a search must not start one the user
  * never asked for. Titles are the provider's own; no message content is read.
  */
+import type { NativeAgentResumeEntry } from "@orkestrator/protocol/native-agent";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { parseProjectSearchQuery, scoreHaystacks } from "@/lib/project-search";
 import type { SessionHistoryResult } from "./history";
@@ -26,6 +27,7 @@ export interface PastSessionEntry {
   createdAt?: string;
   updatedAt?: string;
   archived?: boolean;
+  holder?: NativeAgentResumeEntry["holder"];
 }
 
 export interface PastSessionEnvironment {
@@ -171,6 +173,7 @@ export function createSessionHistoryProvider({
             environmentName: environment.name,
             platform,
             sessionId,
+            ...(entry.holder ? { holder: entry.holder } : {}),
             activityAt: entry.updatedAt ?? entry.createdAt ?? null,
             score,
           },

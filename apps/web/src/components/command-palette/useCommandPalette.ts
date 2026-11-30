@@ -758,11 +758,24 @@ export function useHistorySearch({
         return false;
       // One conversation, one tab: a conversation a tab already shows opens
       // that tab instead of resuming it into a second one.
-      const holder = findTabHoldingConversation(
-        layoutStore.getState().environments.get(result.environmentId)?.root,
-        result.platform,
-        result.sessionId,
-      );
+      const root = layoutStore.getState().environments.get(result.environmentId)?.root;
+      const hint = result.holder;
+      const hintedTab = hint
+        ? layoutStore
+            .getState()
+            .findPaneWithTab(hint.tabId, result.environmentId)
+            ?.tabs.find((tab) => tab.id === hint.tabId && !tab.embeddedIn)
+        : undefined;
+      // A cached history row can outlive a rebind of the tab it named.
+      if (
+        hint &&
+        hintedTab?.nativeAgentData?.platform === result.platform &&
+        hintedTab.nativeAgentData.sessionId === hint.providerSessionId
+      ) {
+        openHistoryTab(result, hint.tabId);
+        return true;
+      }
+      const holder = findTabHoldingConversation(root, result.platform, result.sessionId);
       if (holder) {
         openHistoryTab(result, holder.tabId);
         return true;

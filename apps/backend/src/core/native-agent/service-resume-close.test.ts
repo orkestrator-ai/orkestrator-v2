@@ -564,8 +564,16 @@ describe("resume never binds a conversation to a second tab", () => {
     );
   });
 
-  test("two tabs resuming one free conversation at once bind it to exactly one", async () => {
-    const { provider } = resumableStub("grok", "provider-free");
+  test("a queued resume cannot reach the provider or overwrite the winner's controls", async () => {
+    const { provider } = resumableStub("grok");
+    const entered = gate();
+    const release = gate();
+    const resume = mock<NonNullable<NativeAgentRuntimeProvider["resumeSession"]>>(async (id) => {
+      entered.open();
+      await release.opened;
+      return id;
+    });
+    provider.resumeSession = resume;
     await withService(
       { prefix: "orkestrator-resume-race-", provider: async () => provider },
       async ({ service, storage }) => {
@@ -574,21 +582,108 @@ describe("resume never binds a conversation to a second tab", () => {
         await service.adoptSession({ ...first, providerSessionId: "provider-a" });
         await service.adoptSession({ ...second, providerSessionId: "provider-b" });
 
-        const outcomes = await Promise.allSettled([
-          service.resumeProjectionSession({ ...first, providerSessionId: "provider-free" }),
-          service.resumeProjectionSession({ ...second, providerSessionId: "provider-free" }),
+        const winning = service.resumeProjectionSession({
+          ...first,
+          providerSessionId: "provider-free",
+          controls: { modelId: "winning-model" },
+        });
+        await Promise.race([
+          entered.opened,
+          winning.then(() => {
+            throw new Error("Resume finished without reaching the provider");
+          }),
         ]);
+        const losing = service
+          .resumeProjectionSession({
+            ...second,
+            providerSessionId: "provider-free",
+            controls: { modelId: "losing-model" },
+          })
+          .catch((error: unknown) => error);
+        release.open();
+        await winning;
+        expect(await losing).toBeInstanceOf(NativeAgentConversationOpenElsewhereError);
 
-        expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
-        const rejected = outcomes.filter((outcome) => outcome.status === "rejected");
-        expect(rejected).toHaveLength(1);
-        expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(
-          NativeAgentConversationOpenElsewhereError,
-        );
-        const bound = (await storage.listNativeAgentSessions()).filter(
-          (session) => session.providerSessionId === "provider-free",
-        );
-        expect(bound).toHaveLength(1);
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(resume.mock.calls[0]?.[1]).toEqual({ modelId: "winning-model" });
+        expect(await storage.getNativeAgentSession(keyOf("tab-a"))).toMatchObject({
+          providerSessionId: "provider-free",
+          controls: { modelId: "winning-model" },
+        });
+        expect(await storage.getNativeAgentSession(keyOf("tab-b"))).toMatchObject({
+          providerSessionId: "provider-b",
+        });
+      },
+    );
+  });
+
+  test.each([true, false])(
+    "Codex thread identity is exclusive across distinct handles (persisted: %s)",
+    async (persisted) => {
+      const { provider } = resumableStub("codex", "bridge-a", {
+        sessionStateSnapshot: async (id) => ({
+          status: "idle",
+          ...(id === "bridge-a" ? { resumableSessionId: "thread-1" } : {}),
+        }),
+      });
+      const resume = mock(async () => "bridge-b");
+      provider.resumeSession = resume;
+      await withService(
+        { prefix: "orkestrator-resume-codex-thread-", provider: async () => provider },
+        async ({ service, storage }) => {
+          const holder = tab("codex", "tab-holder");
+          const second = tab("codex", "tab-second");
+          const holderKey = nativeAgentSessionStorageKey(
+            "env-1",
+            "codex",
+            holder.logicalSessionKey,
+          );
+          await service.adoptSession({ ...holder, providerSessionId: "bridge-a" });
+          if (persisted) {
+            await storage.recordNativeAgentSessionResumeIdentity(holderKey, "bridge-a", "thread-1");
+          }
+          await service.adoptSession({ ...second, providerSessionId: "bridge-source" });
+          const result = service.resumeProjectionSession({
+            ...second,
+            providerSessionId: "thread-1",
+          });
+          await expect(result).rejects.toMatchObject({ holderTabId: "tab-holder" });
+          expect(resume).not.toHaveBeenCalled();
+          expect(await storage.getNativeAgentSession(holderKey)).toMatchObject({
+            providerSessionId: "bridge-a",
+          });
+          expect(
+            await storage.getNativeAgentSession(
+              nativeAgentSessionStorageKey("env-1", "codex", second.logicalSessionKey),
+            ),
+          ).toMatchObject({ providerSessionId: "bridge-source" });
+        },
+      );
+    },
+  );
+
+  test("Codex publishes the thread identity as soon as the resumed handle is adopted", async () => {
+    const { provider, resumeSession } = resumableStub("codex", "bridge-a");
+    await withService(
+      { prefix: "orkestrator-resume-codex-publish-", provider: async () => provider },
+      async ({ service, storage }) => {
+        const first = tab("codex", "tab-first");
+        await service.resumeProjectionSession({ ...first, providerSessionId: "thread-1" });
+        expect(
+          await storage.getNativeAgentSession(
+            nativeAgentSessionStorageKey("env-1", "codex", first.logicalSessionKey),
+          ),
+        ).toMatchObject({
+          providerSessionId: "bridge-a",
+          resumeIdentity: { providerSessionId: "bridge-a", resumableSessionId: "thread-1" },
+        });
+        await expect(
+          service.resumeProjectionSession({
+            ...tab("codex", "tab-second"),
+            providerSessionId: "thread-1",
+          }),
+        ).rejects.toMatchObject({ holderTabId: "tab-first" });
+        expect(resumeSession).toHaveBeenCalledTimes(1);
       },
     );
   });

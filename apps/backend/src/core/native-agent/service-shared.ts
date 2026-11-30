@@ -158,7 +158,10 @@ export class NativeAgentConversationOpenElsewhereError extends Data.TaggedError(
   "NativeAgentConversationOpenElsewhereError",
 )<{ readonly message: string; readonly holderTabId: string }> {
   constructor(holderTabId: string) {
-    super({ message: NATIVE_AGENT_CONVERSATION_OPEN_ELSEWHERE_MESSAGE, holderTabId });
+    super({
+      message: `${NATIVE_AGENT_CONVERSATION_OPEN_ELSEWHERE_MESSAGE} [tab=${encodeURIComponent(holderTabId)}]`,
+      holderTabId,
+    });
   }
 }
 
@@ -281,6 +284,8 @@ export interface AdoptNativeAgentSessionInput extends EnsureNativeAgentSessionIn
    * cannot both bind it. Set by resume only, never from a renderer.
    */
   exclusiveToTab?: boolean;
+  /** Stable provider history identity established by a successful resume. */
+  resumableSessionId?: string;
 }
 
 /**

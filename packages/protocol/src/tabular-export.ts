@@ -42,6 +42,45 @@ export function toCsv(
   return `${lines.join("\r\n")}\r\n`;
 }
 
+function htmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/\r\n|\r|\n/g, "<br>");
+}
+
+function htmlCell(cell: TabularCell | undefined, tag: "th" | "td", mode: CsvMode): string {
+  let text = "";
+  if (typeof cell === "number") text = Number.isFinite(cell) ? String(cell) : "";
+  else if (typeof cell === "string") {
+    text = mode === "spreadsheet-safe" ? neutralizeSpreadsheetFormula(cell) : cell;
+  }
+  return `<${tag}>${htmlText(text)}</${tag}>`;
+}
+
+/**
+ * An unstyled HTML table of exactly the CSV's cells, for the clipboard's
+ * `text/html` flavor. Spreadsheets (Google Sheets, Excel, Numbers) paste an
+ * HTML table cell for cell. They do not parse pasted plain text as CSV:
+ * Google Sheets' "Split text to columns" splits on every comma and ignores
+ * RFC 4180 quotes, so a cell containing a comma would spill into the next
+ * column. Cell text is escaped, never interpreted as markup; `mode` shapes
+ * cell text exactly as it does for `toCsv`.
+ */
+export function toHtmlTable(
+  header: readonly string[],
+  rows: readonly (readonly TabularCell[])[],
+  mode: CsvMode = "exact",
+): string {
+  const width = header.length;
+  const row = (cells: readonly TabularCell[], tag: "th" | "td") =>
+    `<tr>${Array.from({ length: width }, (_, index) => htmlCell(cells[index], tag, mode)).join("")}</tr>`;
+  const body = rows.map((cells) => row(cells, "td")).join("");
+  return `<meta charset="utf-8"><table><thead>${row(header, "th")}</thead><tbody>${body}</tbody></table>`;
+}
+
 export type MarkdownAlignment = "left" | "center" | "right" | null;
 
 function markdownCell(text: string): string {

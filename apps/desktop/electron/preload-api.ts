@@ -578,6 +578,10 @@ export function createOrkestratorElectronApi(rawIpcRenderer: IpcRendererLike) {
       writeText(text: string): Promise<void> {
         return ipcRenderer.invoke("orkestrator:clipboard:write-text", text);
       },
+      /** One entry with an HTML flavor and a plain-text flavor of the same content. */
+      writeHtml(html: string, text: string): Promise<void> {
+        return ipcRenderer.invoke("orkestrator:clipboard:write-html", html, text);
+      },
       readImage(): Promise<{ width: number; height: number; dataUrl: string } | null> {
         return ipcRenderer.invoke("orkestrator:clipboard:read-image");
       },

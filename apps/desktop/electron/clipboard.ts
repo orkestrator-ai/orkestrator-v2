@@ -191,6 +191,35 @@ export async function writeClipboardImage(
 }
 
 /**
+ * Upper bound on the text plus HTML a renderer may put on the clipboard in one
+ * rich-text write. A copied table is capped well below this by the message
+ * parser; the bound only stops a runaway payload reaching the OS clipboard.
+ */
+export const MAX_CLIPBOARD_RICH_TEXT_CHARS = 16 * 1024 * 1024;
+
+/**
+ * Write one clipboard entry carrying plain text and HTML of the same content.
+ * Apps that understand HTML (spreadsheets, word processors) paste the HTML;
+ * everything else, a text editor or terminal, pastes the text.
+ */
+export async function writeClipboardTextAndHtml(
+  clipboardApi: Pick<ClipboardLike, "write">,
+  createClipboardItem: CreateClipboardItem,
+  text: string,
+  html: string,
+): Promise<void> {
+  if (text.length + html.length > MAX_CLIPBOARD_RICH_TEXT_CHARS) {
+    throw new Error("Clipboard text is too large to copy");
+  }
+  await clipboardApi.write([
+    createClipboardItem({
+      "text/plain": new Blob([text], { type: "text/plain" }),
+      "text/html": new Blob([html], { type: "text/html" }),
+    }),
+  ]);
+}
+
+/**
  * Fire-and-forget text writer for synchronous callers such as menu items.
  * `clipboard.writeText` returns a Promise in Electron 44; an unobserved
  * rejection would terminate the main process, so every failure is logged here.

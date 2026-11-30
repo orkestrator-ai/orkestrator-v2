@@ -40,6 +40,12 @@ and a way to open or copy the full source.
 - **Copy as CSV** and **Download CSV** export the exact cell text.
   **Spreadsheet-safe** export prefixes cells that a spreadsheet would treat
   as formulas with `'`; it changes only the exported file.
+- **Copy as CSV** (tables) and **Copy CSV** (charts) put two flavors of the
+  same cells on the clipboard: the quoted CSV as plain text, for editors and
+  terminals, and an HTML table, which Google Sheets, Excel and Numbers paste
+  cell for cell. Spreadsheets do not parse pasted text as quoted CSV (Google
+  Sheets' split-to-columns breaks on every comma), so without the HTML a
+  cell containing a comma would spill into the next column.
 - Chart exports always contain the full dataset unless you choose the
   filtered export, which says so.
 - A downloaded HTML artifact is labelled **HTML source**: once saved it runs

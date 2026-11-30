@@ -43,6 +43,7 @@ import { macOsPrivacySettingsUrl } from "./macos-permissions.js";
 import {
   readClipboardImage,
   writeClipboardImage,
+  writeClipboardTextAndHtml,
   type ClipboardLike,
   type ClipboardNativeImageApi,
   type CreateClipboardItem,
@@ -523,6 +524,12 @@ export function registerMainIpc({
   handle("orkestrator:clipboard:write-text", (_event, text: unknown) =>
     clipboardApi.writeText(typeof text === "string" ? text : ""),
   );
+  handle("orkestrator:clipboard:write-html", (_event, html: unknown, text: unknown) => {
+    if (typeof html !== "string" || typeof text !== "string") {
+      throw new Error("Expected clipboard HTML and text");
+    }
+    return writeClipboardTextAndHtml(clipboardApi, createClipboardItem, text, html);
+  });
   handle("orkestrator:clipboard:read-image", () =>
     readClipboardImage(clipboardApi, nativeImageApi),
   );

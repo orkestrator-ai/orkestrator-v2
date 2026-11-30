@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Copy, Download, FileSpreadsheet, Maximize2, Sheet, WrapText } from "lucide-react";
-import { toCsv, toMarkdownTable } from "@orkestrator/protocol/tabular-export";
+import { toCsv, toHtmlTable, toMarkdownTable } from "@orkestrator/protocol/tabular-export";
 import {
   Dialog,
   DialogContent,
@@ -110,7 +110,11 @@ export function RichTable({
       <RichToolbarButton
         label="Copy as CSV"
         onClick={() =>
-          void copyRichText(toCsv(model.header, model.rows, "exact"), `${scope} as CSV`)
+          // The HTML flavor is what spreadsheets paste: none of them parse
+          // pasted plain text as quoted CSV, so a cell with a comma would split.
+          void copyRichText(toCsv(model.header, model.rows, "exact"), `${scope} as CSV`, {
+            html: toHtmlTable(model.header, model.rows, "exact"),
+          })
         }
       >
         <Sheet aria-hidden="true" />

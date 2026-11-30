@@ -16,7 +16,7 @@ import type {
   LineChartSpecV1,
   ScatterChartSpecV1,
 } from "./chart-spec.js";
-import { toCsv, type CsvMode, type TabularCell } from "./tabular-export.js";
+import { toCsv, toHtmlTable, type CsvMode, type TabularCell } from "./tabular-export.js";
 
 export const CHART_RENDERER_VERSION = "native-chart:v1";
 
@@ -771,4 +771,13 @@ export function chartToCsv(
 ): string {
   const table = chartDataTable(spec, options);
   return toCsv(table.header, table.rows, options.mode ?? "exact");
+}
+
+/** The same table as `chartToCsv`, as HTML for the clipboard's `text/html` flavor. */
+export function chartToHtmlTable(
+  spec: ChartSpecV1,
+  options: { hiddenSeriesIds?: ReadonlySet<string>; mode?: CsvMode } = {},
+): string {
+  const table = chartDataTable(spec, options);
+  return toHtmlTable(table.header, table.rows, options.mode ?? "exact");
 }

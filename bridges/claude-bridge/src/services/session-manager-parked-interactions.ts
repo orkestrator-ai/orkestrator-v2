@@ -234,32 +234,28 @@ function webFetchHost(input: Record<string, unknown>): string | undefined {
 }
 
 /**
- * Whether the user's own `permissions.ask` rule forced this prompt.
- *
- * `matchedAskRule` is the documented marker, but the CLI sets it only when the
- * tool also has a decision reason of its own, or when the rule names the MCP
- * server by another name (since 2.1.319). A plain ask rule reaches the
- * callback with neither: Claude Code 2.1.326 reports it with
+ * A plain `permissions.ask` rule can reach the callback without either
+ * documented marker. Claude Code 2.1.326 reports it with
  * `decisionReasonType: "rule"`, a field `sdk.d.ts` does not declare, in both
  * `default` and `bypassPermissions` mode. `canUseTool` only ever sees asks,
- * so a rule reason here is always an ask rule. The SDK asks hosts that
- * auto-approve to treat such asks as wanting a human prompt.
+ * so a rule reason here is always an ask rule.
  */
-export function claudeAskIsRuleForced(permissionContext: Parameters<CanUseTool>[2]): boolean {
-  if (permissionContext?.matchedAskRule !== undefined) return true;
+export function claudeAskHasRuleReason(permissionContext: Parameters<CanUseTool>[2]): boolean {
   const undeclared = permissionContext as { decisionReasonType?: unknown } | undefined;
   return undeclared?.decisionReasonType === "rule";
 }
 
 /**
  * Whether a person must answer this ask, with no stored rule answering it and
- * none offered: a rule-forced ask (`claudeAskIsRuleForced`), or one marked
+ * none offered: an ask with a rule decision reason or `matchedAskRule`, or one marked
  * `suppressAlwaysAllowRule` (its rule would grant more than this call, or a
  * plugin started the call, where the CLI saves no rule at all).
  */
-export function claudeAskNeedsPerson(permissionContext: Parameters<CanUseTool>[2]): boolean {
+function claudeAskNeedsPerson(permissionContext: Parameters<CanUseTool>[2]): boolean {
   return (
-    permissionContext?.suppressAlwaysAllowRule === true || claudeAskIsRuleForced(permissionContext)
+    permissionContext?.suppressAlwaysAllowRule === true ||
+    permissionContext?.matchedAskRule !== undefined ||
+    claudeAskHasRuleReason(permissionContext)
   );
 }
 

@@ -823,8 +823,7 @@ describe("rule-forced asks", () => {
       const promptPromise = sendPrompt(session.id, "go", permissionMode ? { permissionMode } : {});
       const call = await nextQueryCall();
 
-      // An ordinary request still runs unasked, as does one the CLI only
-      // keeps from being remembered.
+      // Ordinary and documented-marker-only requests keep auto-approval.
       expect(await call.options.canUseTool!("Bash", { command: "ls" }, context("plain"))).toEqual({
         behavior: "allow",
         updatedInput: { command: "ls" },
@@ -836,6 +835,16 @@ describe("rule-forced asks", () => {
           context("suppressed", { suppressAlwaysAllowRule: true }),
         ),
       ).toEqual({ behavior: "allow", updatedInput: { command: "ls" } });
+      expect(
+        await call.options.canUseTool!(
+          "mcp__linear__create_issue",
+          { title: "Bug" },
+          context("documented", {
+            mcpServer: { name: "linear", source: "user" },
+            matchedAskRule: { source: "userSettings", toolName: "mcp__claude_ai_Linear" },
+          }),
+        ),
+      ).toEqual({ behavior: "allow", updatedInput: { title: "Bug" } });
       expect(getPendingInteractions(session.id)).toEqual([]);
 
       let settled = false;
@@ -847,34 +856,17 @@ describe("rule-forced asks", () => {
         settled = true;
         return result;
       });
-      // The documented marker is a rule-forced ask too (sdk.d.ts asks hosts
-      // that auto-approve to treat it as one).
-      const documented = call.options.canUseTool!(
-        "mcp__linear__create_issue",
-        { title: "Bug" },
-        context("documented", {
-          mcpServer: { name: "linear", source: "user" },
-          matchedAskRule: { source: "userSettings", toolName: "mcp__claude_ai_Linear" },
-        }),
-      );
-      await waitFor(() => getPendingInteractions(session.id).length === 2);
-      const pending = new Map(getPendingInteractions(session.id).map((entry) => [entry.id, entry]));
-      for (const id of ["undeclared", "documented"]) {
-        expect(pending.get(id)).toMatchObject({ humanRequired: true });
-        expect(pending.get(id)).not.toHaveProperty("ruleEligible");
-      }
+      await waitFor(() => getPendingInteractions(session.id).length === 1);
+      const [pending] = getPendingInteractions(session.id);
+      expect(pending).toMatchObject({ id: "undeclared", humanRequired: true });
+      expect(pending).not.toHaveProperty("ruleEligible");
       expect(await getSessionActivity(session.id)).toBe("waiting");
       expect(settled).toBe(false);
 
       respondToInteraction("undeclared", { action: "accept" });
-      respondToInteraction("documented", { action: "decline" });
       expect(await undeclared).toEqual({
         behavior: "allow",
         updatedInput: { command: "echo hi" },
-      });
-      expect(await documented).toEqual({
-        behavior: "deny",
-        message: "The user denied this tool call.",
       });
 
       call.push({ type: "result", subtype: "success" });
@@ -882,6 +874,77 @@ describe("rule-forced asks", () => {
       await promptPromise;
     });
   }
+
+  test("the rule reason overrides workflow-result and artifact exemptions", async () => {
+    mockGetMcpServerNames.mockImplementationOnce(
+      async () => new Set(["orkestrator", "orkestrator-artifacts"]),
+    );
+    mockGetMcpServersForSdk.mockImplementationOnce(async () => ({
+      orkestrator: { type: "http", url: "http://localhost/mcp" },
+      "orkestrator-artifacts": { type: "http", url: "http://localhost/mcp" },
+    }));
+    const session = createSession("rule-reason-injected-tools");
+    track(session.id);
+    const deniedTool = "mcp__orkestrator-artifacts__publish_artifact";
+    session.executionPolicy = { ...AUTO_POLICY, toolPolicy: { deny: [deniedTool] } };
+    const prompt = sendPrompt(session.id, "build", {
+      workflowResultTurn: {
+        tool: "submit_a",
+        resultKey: "key-a",
+        slots: [{ tool: "submit_a", resultKey: "key-a" }],
+      },
+    });
+    const call = await nextQueryCall();
+    const resultTool = "mcp__orkestrator__submit_a";
+    const artifactTool = "mcp__orkestrator-artifacts__create_artifact";
+    const resultInput = { resultKey: "key-a" };
+    const artifactInput = { requestKey: "test" };
+
+    expect(
+      await call.options.canUseTool!(
+        resultTool,
+        { resultKey: "wrong" },
+        context("wrong", RULE_REASON),
+      ),
+    ).toMatchObject({ behavior: "deny", message: expect.stringContaining("own resultKey") });
+    expect(
+      await call.options.canUseTool!(deniedTool, artifactInput, context("blocked", RULE_REASON)),
+    ).toMatchObject({ behavior: "deny", message: expect.stringContaining("tool policy") });
+    expect(
+      await call.options.canUseTool!(resultTool, resultInput, context("ordinary-result")),
+    ).toEqual({ behavior: "allow", updatedInput: resultInput });
+    expect(
+      await call.options.canUseTool!(artifactTool, artifactInput, context("ordinary-artifact")),
+    ).toEqual({ behavior: "allow", updatedInput: artifactInput });
+    expect(getPendingInteractions(session.id)).toHaveLength(0);
+
+    const result = call.options.canUseTool!(
+      resultTool,
+      resultInput,
+      context("result", RULE_REASON),
+    );
+    const artifact = call.options.canUseTool!(
+      artifactTool,
+      artifactInput,
+      context("artifact", RULE_REASON),
+    );
+    await waitFor(() => getPendingInteractions(session.id).length === 2);
+    for (const pending of getPendingInteractions(session.id)) {
+      expect(pending).toMatchObject({ humanRequired: true });
+      expect(pending).not.toHaveProperty("ruleEligible");
+    }
+    respondToInteraction("result", { action: "accept" });
+    respondToInteraction("artifact", { action: "decline" });
+    expect(await result).toEqual({ behavior: "allow", updatedInput: resultInput });
+    expect(await artifact).toEqual({
+      behavior: "deny",
+      message: "The user denied this tool call.",
+    });
+
+    call.push({ type: "result", subtype: "success" });
+    call.finish();
+    await prompt;
+  });
 
   test("a deny policy still refuses a rule-forced ask", async () => {
     const session = createSession("rule-forced-deny");
@@ -1237,7 +1300,7 @@ test("retained background approvals and elicitations report waiting with a free 
   await prompt;
 });
 
-test("injected artifact tools auto-allow under deny approvals without parking", async () => {
+test("deny approvals allows ordinary injected artifact calls and refuses rule asks", async () => {
   mockGetMcpServerNames.mockImplementationOnce(async () => new Set(["orkestrator-artifacts"]));
   mockGetMcpServersForSdk.mockImplementationOnce(async () => ({
     "orkestrator-artifacts": { type: "http", url: "http://localhost/mcp" },
@@ -1258,6 +1321,13 @@ test("injected artifact tools auto-allow under deny approvals without parking", 
       await call.options.canUseTool!(tool, { requestKey: "test" }, context(name)),
     ).toMatchObject({ behavior: "allow" });
   }
+  expect(
+    await call.options.canUseTool!(
+      "mcp__orkestrator-artifacts__create_artifact",
+      { requestKey: "test" },
+      context("rule", { decisionReasonType: "rule" }),
+    ),
+  ).toMatchObject({ behavior: "deny", message: expect.stringContaining("denies approvals") });
   expect(getPendingInteractions(session.id)).toHaveLength(0);
   call.push({ type: "result", subtype: "success" });
   call.finish();

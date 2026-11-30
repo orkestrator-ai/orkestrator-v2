@@ -1335,11 +1335,14 @@ Billed: about 43 Claude turns, on haiku unless stated otherwise.
 
   At the time the bridge read only the two documented fields, so a plain ask
   rule stayed rule-eligible and, with approvals off, the bridge allowed it.
-  Fixed on 2026-11-30: `claudeAskIsRuleForced`
+  Fixed on 2026-11-30: `claudeAskHasRuleReason`
   (`session-manager-parked-interactions.ts`) also reads
-  `decisionReasonType: "rule"`. Such a call, and one with `matchedAskRule`, is
+  `decisionReasonType: "rule"`. A callback with that reason is
   marked `humanRequired` and parked for the user even with approvals off or in
-  `bypassPermissions`; a `deny` policy still refuses it. Covered by the
+  `bypassPermissions`, including for allowlisted workflow-result and artifact
+  tools. A `deny` policy still refuses it. The two documented markers still
+  mark a parked card as `humanRequired` and keep their previous behaviour
+  under auto-approval. Covered by the
   "rule-forced asks" unit tests with fake callbacks; a signed-in re-run of the
   probe above has not been done.
 - **Task 12, tool hints:** pass. A stdio MCP server in the profile's user

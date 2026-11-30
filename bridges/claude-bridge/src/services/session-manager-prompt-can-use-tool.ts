@@ -38,7 +38,7 @@ import {
 } from "./claude-workflow-result-tools.js";
 import { abortSession } from "./session-manager-lifecycle.js";
 import {
-  claudeAskIsRuleForced,
+  claudeAskHasRuleReason,
   requestClaudeToolApproval,
 } from "./session-manager-parked-interactions.js";
 import type { TurnState } from "./session-manager-prompt-turn.js";
@@ -444,11 +444,19 @@ export async function turnCanUseTool(
     input,
   );
   if (workflowResultRefusal) return { behavior: "deny" as const, message: workflowResultRefusal };
+  // The runtime rule reason overrides auto-approval, including the injected
+  // tool exemption. Documented markers still classify cards once parked.
+  const hasRuleReason = claudeAskHasRuleReason(permissionContext);
+  const toolDenied = session.executionPolicy?.toolPolicy?.deny?.includes(toolName);
+  if (hasRuleReason && toolDenied) {
+    return { behavior: "deny", message: `${toolName} is denied by this session's tool policy.` };
+  }
   if (
+    !hasRuleReason &&
+    !toolDenied &&
     (claudeWorkflowResultTools(turn.mcpServerNames).includes(toolName) ||
       isOwnClaudeWorkflowResultCall(turn.mcpServerNames, workflowResultTurn, toolName, input) ||
-      claudeArtifactServerTools(turn.mcpServerNames).includes(toolName)) &&
-    !session.executionPolicy?.toolPolicy?.deny?.includes(toolName)
+      claudeArtifactServerTools(turn.mcpServerNames).includes(toolName))
   ) {
     return { behavior: "allow", updatedInput: input };
   }
@@ -458,10 +466,7 @@ export async function turnCanUseTool(
   // otherwise allow the call (approvals off, `bypassPermissions`): the CLI
   // still hands such a call to this callback, and allowing it here would
   // silently override the rule. A `deny` policy still refuses it below.
-  if (
-    claudeAsksForApproval(turnPolicy, turn.options) ||
-    (approvals !== "deny" && claudeAskIsRuleForced(permissionContext))
-  ) {
+  if (claudeAsksForApproval(turnPolicy, turn.options) || (approvals !== "deny" && hasRuleReason)) {
     recordClaudeToolAwaitingApproval(sessionId, permissionContext?.toolUseID, toolName, input);
     // The CLI is waiting on this answer and still serves its status read, the
     // only place an MCP tool's annotations reach the bridge.

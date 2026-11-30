@@ -7,8 +7,9 @@ describe("gateway terminal WebSocket liveness probe", () => {
     const { info } = await startGateway();
     const { socket, inbox } = await openTerminalSocket(info, { authenticate: false });
     socket.send(JSON.stringify({ type: "authenticate", version: 1, token: info.token }));
-    const ready = await nextTerminalControl(inbox, "ready");
-    expect(ready.features).toContain("ping");
+    expect(await nextTerminalControl(inbox, "ready")).toMatchObject({
+      features: expect.arrayContaining(["ping"]),
+    });
 
     socket.send(JSON.stringify({ type: "ping", nonce: 41 }));
     socket.send(JSON.stringify({ type: "ping", nonce: 42 }));

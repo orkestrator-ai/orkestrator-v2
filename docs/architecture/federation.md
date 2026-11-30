@@ -348,7 +348,16 @@ A connection's events go to (`relayBackendEvent`, `desktop-window-contexts.ts`):
   Local already has Local's events from its own stream, so they are not
   relayed twice;
 - every window node scope on that connection, over `orkestrator:node-event`,
-  tagged with the node (`mapNodeConnection`).
+  tagged with the node (`mapNodeConnection`), for event names that window's
+  document listens to on that node. The preload reports its first and last
+  listener of each name (`orkestrator:nodes:listen`, `orkestrator:nodes:unlisten`,
+  and `orkestrator:nodes:listens-reset` for a new document), so an event no
+  renderer listens to never crosses IPC. The stream's own state
+  (`native-event-stream-connected`, `node-scope-released`) always does. A
+  document past `MAX_NODE_LISTENS` names on one node gets all of that node's
+  events. The terminals among those listens are the ones a leaf workspace
+  carries output for
+  ([remote-gateway.md](remote-gateway.md#leaf-terminals-from-the-desktop)).
 
 Which connection an event belongs to comes from the receiving connection,
 never from the payload. Per-node relayed events are listened to explicitly
@@ -541,7 +550,8 @@ completion notes, snapshots).
   scope retries direct every 5 minutes). The renderer reaches it through
   `window.orkestrator.node(nodeId)` and the `orkestrator:nodes:*` IPC
   (`node-ipc.ts`); node events arrive on `orkestrator:node-event` tagged with
-  the node. Main refuses machine administration for a leaf
+  the node, only for names the document listens to ([Events](#events)). Main
+  refuses machine administration for a leaf
   (`node-admin-refused`). A scope no renderer holds is released after
   15 minutes unused (`NODE_SCOPE_IDLE_RELEASE_MS`), and every scope of a
   window when it reloads, closes or changes connection. Previews of

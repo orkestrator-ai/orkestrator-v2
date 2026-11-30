@@ -734,6 +734,7 @@ describe("telling main which per-node relayed events a document listens to", () 
       stop();
       expect(order).toEqual([
         ["orkestrator:relayed-events:reset"],
+        ["orkestrator:nodes:listens-reset"],
         ["orkestrator:relayed-events:listen", LEAF_EVENT],
         ["orkestrator:relayed-events:unlisten", LEAF_EVENT],
       ]);
@@ -936,5 +937,51 @@ describe("node(nodeId)", () => {
     expect(
       invoke.mock.calls.filter(([channel]) => channel === "orkestrator:nodes:open"),
     ).toHaveLength(2);
+  });
+});
+
+describe("telling main which node events a document listens to", () => {
+  function nodeIpc() {
+    const order: unknown[][] = [];
+    const ipc = {
+      invoke: mock(async (channel: string, ...args: unknown[]) => {
+        order.push([channel, ...args]);
+        return channel === "orkestrator:nodes:open" ? { nodeId: args[0] } : undefined;
+      }),
+      send: (channel: string, ...args: unknown[]) => void order.push([channel, ...args]),
+      on: () => undefined,
+    } as unknown as IpcRendererLike;
+    return { ipc, order };
+  }
+
+  test("the first listener of a name and the last one to go are reported, after a reset", async () => {
+    const { ipc, order } = nodeIpc();
+    const node = createOrkestratorElectronApi(ipc).node("bk_leaf");
+    const first = node.listen("terminal-output-s", () => undefined);
+    const second = node.listen("terminal-output-s", () => undefined);
+    first();
+    second();
+    const sent = order.filter(([channel]) => channel !== "orkestrator:nodes:open");
+    expect(sent).toEqual([
+      ["orkestrator:relayed-events:reset"],
+      ["orkestrator:nodes:listens-reset"],
+      ["orkestrator:nodes:listen", "bk_leaf", "terminal-output-s"],
+      ["orkestrator:nodes:unlisten", "bk_leaf", "terminal-output-s"],
+    ]);
+  });
+
+  test("readiness of a listened event waits for main's path, after the scope opens", async () => {
+    const { ipc, order } = nodeIpc();
+    const node = createOrkestratorElectronApi(ipc).node("bk_leaf");
+    node.listen("terminal-output-s", () => undefined);
+    await node.eventStreamReady("terminal-output-s");
+    await node.eventStreamReady("not-listened");
+    const invokes = order.filter(([channel]) => String(channel).startsWith("orkestrator:nodes:"));
+    expect(invokes.filter(([channel]) => channel === "orkestrator:nodes:listen-ready")).toEqual([
+      ["orkestrator:nodes:listen-ready", "bk_leaf", "terminal-output-s"],
+    ]);
+    const openAt = invokes.findIndex(([channel]) => channel === "orkestrator:nodes:open");
+    const readyAt = invokes.findIndex(([channel]) => channel === "orkestrator:nodes:listen-ready");
+    expect(openAt).toBeLessThan(readyAt);
   });
 });

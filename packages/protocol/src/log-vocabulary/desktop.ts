@@ -161,11 +161,15 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       "event-stream.disconnected": "The event stream dropped; the client reconnects with backoff.",
       "event-stream.malformed-frame": "An event stream frame could not be parsed and was dropped.",
       "terminal-socket.opened":
-        "A leaf terminal input WebSocket became ready; route is direct or relay, durationMs the handshake.",
+        "A leaf terminal WebSocket became ready; route is direct or relay, durationMs the handshake.",
       "terminal-socket.closed":
-        "A leaf terminal input WebSocket closed; code is the close code, pending the input it failed.",
+        "A leaf terminal WebSocket closed; code is the close code, pending the input it failed.",
       "terminal-socket.fallback":
-        "A leaf or relay refused the terminal WebSocket upgrade; input uses HTTP for a while. status is the HTTP status.",
+        "A leaf or relay refused the terminal WebSocket upgrade; input uses HTTP and shown terminals' output a filtered event stream for a while. status is the HTTP status.",
+      "terminal-socket.output-desync":
+        "The leaf dropped output for a shown terminal's channel; it is subscribed again. reason is the leaf's desync reason.",
+      "terminal-output.stream-disconnected":
+        "The filtered event stream carrying shown terminals' output as a fallback dropped; it reconnects with backoff.",
       "terminal-socket.protocol-error":
         "A terminal WebSocket frame could not be parsed; the socket was closed.",
     },

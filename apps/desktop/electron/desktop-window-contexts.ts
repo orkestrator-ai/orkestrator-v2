@@ -5,8 +5,10 @@ import {
   MAX_NODE_EVENT_WATCHES,
   relayedNodeEventNodeId,
 } from "@orkestrator/protocol/node-events";
+import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@orkestrator/protocol/gateway-event-stream";
 import type { ConnectionManager } from "./connection-manager.js";
-import { NODE_EVENT_CHANNEL } from "./node-ipc.js";
+import { NODE_EVENT_CHANNEL, NODE_SCOPE_RELEASED_EVENT } from "./node-ipc.js";
+import { TERMINAL_OUTPUT_EVENT_PREFIX } from "./terminal-output-router.js";
 import { rebindWindowPreviews, type WindowPreviewRuntime } from "./preview-connection-backend.js";
 import { editDesktopConnection, type ConnectionEditContext } from "./desktop-connection-edits.js";
 import { formatLogError, type Logger, type LogEventOf } from "@orkestrator/protocol/logger";
@@ -46,7 +48,29 @@ export type DesktopWindowConnections = Pick<
   | "setRelayedEvents"
   | "relayedEventReady"
 > &
-  Partial<Pick<ConnectionManager, "pushStreamClient">>;
+  Partial<
+    Pick<
+      ConnectionManager,
+      "pushStreamClient" | "setTerminalOutputSessions" | "terminalOutputReady"
+    >
+  >;
+
+/**
+ * Node events a window takes whatever it listens to: the preload's own
+ * connection state (`createNodeApis`) follows them.
+ */
+const ALWAYS_FORWARDED_NODE_EVENTS: ReadonlySet<string> = new Set([
+  NATIVE_EVENT_STREAM_CONNECTED_EVENT,
+  NODE_SCOPE_RELEASED_EVENT,
+]);
+/**
+ * Distinct event names one document may listen to on one node. A document
+ * past it gets every event of that node, as before listens were reported.
+ */
+export const MAX_NODE_LISTENS = 4_096;
+const MAX_NODE_EVENT_NAME_LENGTH = 512;
+
+type NodeListens = { events: Set<string>; overflowed: boolean };
 
 type IpcSender = { sender?: { id: number } };
 
@@ -105,6 +129,13 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
     string,
     Set<{ contents: RendererContents; nodeId: string }>
   >();
+  /**
+   * The node events each window's document listens to, by renderer ID and
+   * node. Only these cross IPC on `orkestrator:node-event`.
+   */
+  private readonly nodeListens = new Map<number, Map<string, NodeListens>>();
+  /** What each node scope connection was last told its windows show. */
+  private readonly appliedTerminalOutput = new Map<string, string>();
   lastFocusedWindowId: number | null = null;
 
   constructor(private readonly options: DesktopWindowContextsOptions<T>) {}
@@ -180,11 +211,121 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
     const entries = this.nodeConnections.get(connectionId) ?? new Set();
     this.nodeConnections.set(connectionId, entries);
     entries.add(entry);
+    this.syncNodeTerminalOutput();
     return () => {
       const current = this.nodeConnections.get(connectionId);
       if (!current?.delete(entry)) return;
       if (current.size === 0) this.nodeConnections.delete(connectionId);
+      this.syncNodeTerminalOutput();
     };
+  }
+
+  /**
+   * The sending document listens to `name` on `nodeId`. Recorded before
+   * anything sent after it, so main forwards that event from now on.
+   */
+  addNodeListen(event: IpcSender | undefined, nodeId: string, name: unknown): void {
+    const context = this.forEvent(event);
+    if (typeof name !== "string" || name.length === 0) throw new Error("Expected an event name");
+    const byNode = this.nodeListens.get(context.contents.id) ?? new Map<string, NodeListens>();
+    this.nodeListens.set(context.contents.id, byNode);
+    const listens = byNode.get(nodeId) ?? { events: new Set<string>(), overflowed: false };
+    byNode.set(nodeId, listens);
+    if (listens.events.has(name)) return;
+    if (listens.events.size >= MAX_NODE_LISTENS || name.length > MAX_NODE_EVENT_NAME_LENGTH) {
+      // Forward everything rather than drop an event someone waits for.
+      listens.overflowed = true;
+      return;
+    }
+    listens.events.add(name);
+    if (name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) this.syncNodeTerminalOutput();
+  }
+
+  removeNodeListen(event: IpcSender | undefined, nodeId: string, name: unknown): void {
+    if (typeof name !== "string") return;
+    const context = this.forEvent(event);
+    const byNode = this.nodeListens.get(context.contents.id);
+    const listens = byNode?.get(nodeId);
+    if (!listens?.events.delete(name)) return;
+    if (listens.events.size === 0 && !listens.overflowed) byNode!.delete(nodeId);
+    if (name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) this.syncNodeTerminalOutput();
+  }
+
+  /** A window's document is new: nothing the previous one listened to on any node stands. */
+  resetNodeListens(event: IpcSender | undefined): void {
+    if (this.nodeListens.delete(this.forEvent(event).contents.id)) this.syncNodeTerminalOutput();
+  }
+
+  /**
+   * Settles once `name` can reach the sending document: for a shown
+   * terminal's output, once a path carries it, so the snapshot the renderer
+   * reads next cannot precede it. At once for anything else.
+   */
+  nodeListenReady(event: IpcSender | undefined, nodeId: string, name: unknown): Promise<void> {
+    const context = this.forEvent(event);
+    if (typeof name !== "string" || !name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX))
+      return Promise.resolve();
+    if (!this.nodeListens.get(context.contents.id)?.get(nodeId)?.events.has(name))
+      return Promise.resolve();
+    const connectionId = this.nodeConnectionOf(context.contents, nodeId);
+    const connections = this.options.connections();
+    if (!connectionId || !connections?.terminalOutputReady) return Promise.resolve();
+    return connections.terminalOutputReady(
+      connectionId,
+      name.slice(TERMINAL_OUTPUT_EVENT_PREFIX.length),
+    );
+  }
+
+  private nodeConnectionOf(contents: RendererContents, nodeId: string): string | null {
+    for (const [connectionId, entries] of this.nodeConnections) {
+      for (const entry of entries) {
+        if (entry.contents === contents && entry.nodeId === nodeId) return connectionId;
+      }
+    }
+    return null;
+  }
+
+  private nodeListensTo(contents: RendererContents, nodeId: string, event: string): boolean {
+    if (ALWAYS_FORWARDED_NODE_EVENTS.has(event)) return true;
+    const listens = this.nodeListens.get(contents.id)?.get(nodeId);
+    return listens !== undefined && (listens.overflowed || listens.events.has(event));
+  }
+
+  /**
+   * Tell each node scope connection which of its terminals its windows show:
+   * only their output is carried to this computer.
+   */
+  private syncNodeTerminalOutput(): void {
+    const connections = this.options.connections();
+    if (!connections?.setTerminalOutputSessions) return;
+    const wanted = new Map<string, Set<string>>();
+    for (const [connectionId, entries] of this.nodeConnections) {
+      const sessions = new Set<string>();
+      for (const { contents, nodeId } of entries) {
+        if (contents.isDestroyed()) continue;
+        const listens = this.nodeListens.get(contents.id)?.get(nodeId);
+        if (!listens) continue;
+        for (const name of listens.events) {
+          if (name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) {
+            const sessionId = name.slice(TERMINAL_OUTPUT_EVENT_PREFIX.length);
+            if (sessionId) sessions.add(sessionId);
+          }
+        }
+      }
+      if (sessions.size > 0) wanted.set(connectionId, sessions);
+    }
+    for (const connectionId of Array.from(this.appliedTerminalOutput.keys())) {
+      if (wanted.has(connectionId)) continue;
+      this.appliedTerminalOutput.delete(connectionId);
+      connections.setTerminalOutputSessions(connectionId, []);
+    }
+    for (const [connectionId, sessions] of wanted) {
+      const sorted = [...sessions].sort();
+      const key = sorted.join(",");
+      if (this.appliedTerminalOutput.get(connectionId) === key) continue;
+      this.appliedTerminalOutput.set(connectionId, key);
+      connections.setTerminalOutputSessions(connectionId, sorted);
+    }
   }
 
   /** Whether any open window would take terminal output from main's local stream. */
@@ -240,6 +381,7 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
   /** A window closed. */
   dropRelayedListens(webContentsId: number): void {
     if (this.relayedListens.delete(webContentsId)) this.syncRelayedEvents();
+    if (this.nodeListens.delete(webContentsId)) this.syncNodeTerminalOutput();
   }
 
   /**
@@ -343,12 +485,14 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
         emitToContents(context.contents, event, payload);
       }
     }
-    // A node scope's own stream, terminal output included. Per-node relayed
-    // events are a command-node channel; a node scope never asks for them.
+    // A node scope's own stream: only what the window's document listens
+    // to crosses IPC. Per-node relayed events are a command-node channel; a
+    // node scope never asks for them.
     const nodes = this.nodeConnections.get(connectionId);
     if (!nodes || isPerNodeRelayedEvent(event)) return;
     for (const { contents, nodeId } of nodes) {
-      if (!contents.isDestroyed()) contents.send(NODE_EVENT_CHANNEL, nodeId, event, payload);
+      if (contents.isDestroyed() || !this.nodeListensTo(contents, nodeId, event)) continue;
+      contents.send(NODE_EVENT_CHANNEL, nodeId, event, payload);
     }
   }
 

@@ -88,6 +88,17 @@ export type NodeScopeIpc = {
   open(event: IpcEventLike, nodeId: string): Promise<unknown>;
   release(event: IpcEventLike, nodeId: string): void;
   gateway(event: IpcEventLike, nodeId: string): unknown;
+  /**
+   * The events of a node the sending document listens to: main forwards a
+   * node's events only for these (`DesktopWindowContexts`), and carries
+   * terminal output only for the terminals among them.
+   */
+  listen?(event: IpcEventLike, nodeId: string, name: unknown): void;
+  unlisten?(event: IpcEventLike, nodeId: string, name: unknown): void;
+  /** Settles once that event can reach the document (a shown terminal's output path is up). */
+  listenReady?(event: IpcEventLike, nodeId: string, name: unknown): Promise<void>;
+  /** A new document: the previous one's listens no longer stand. */
+  resetListens?(event: IpcEventLike): void;
 };
 
 /** Older renderers send no options; anything else must be a plain object. */
@@ -478,6 +489,31 @@ export function registerMainIpc({
   });
   handle("orkestrator:nodes:gateway", (event, nodeId: unknown) =>
     nodeScopes().gateway(event, parseNodeId(nodeId)),
+  );
+  // Listening needs no answer and is recorded before anything sent after it,
+  // so an event cannot overtake the listen that asked for it.
+  const notifyNodes = (
+    channel: string,
+    listener: (event: IpcEventLike, ...args: unknown[]) => void,
+  ) =>
+    on(channel, (event, ...args) => {
+      try {
+        listener(event, ...args);
+      } catch {
+        // The requesting window closed while this was on its way.
+      }
+    });
+  notifyNodes("orkestrator:nodes:listen", (event, nodeId, name) =>
+    nodeScopes().listen?.(event, parseNodeId(nodeId), name),
+  );
+  notifyNodes("orkestrator:nodes:unlisten", (event, nodeId, name) =>
+    nodeScopes().unlisten?.(event, parseNodeId(nodeId), name),
+  );
+  notifyNodes("orkestrator:nodes:listens-reset", (event) => nodeScopes().resetListens?.(event));
+  handle(
+    "orkestrator:nodes:listen-ready",
+    async (event, nodeId: unknown, name: unknown) =>
+      await nodeScopes().listenReady?.(event, parseNodeId(nodeId), name),
   );
 
   handle("orkestrator:clipboard:read-text", () => clipboardApi.readText());

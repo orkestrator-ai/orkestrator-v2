@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { PreviewWebSocketHandshakeError } from "@orkestrator/protocol/node/preview-websocket";
 import {
   decodeTerminalBinaryFrame,
+  encodeTerminalBinaryFrame,
+  TERMINAL_BINARY_FRAME_TYPE,
   TERMINAL_WEBSOCKET_CLOSE,
   TERMINAL_WEBSOCKET_SUBPROTOCOL,
   TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER,
@@ -254,8 +256,18 @@ describe("TerminalInputSocket", () => {
     const { socket, open } = harness();
     socket.retarget({ baseUrl: "https://leaf.test", token: "okg_grant", generation: 1 });
     const connection = await open();
-    connection.receiveBinary(new Uint8Array(32));
+    // Output on an input-only channel, from a server that ignores `output: false`.
+    connection.receiveBinary(
+      encodeTerminalBinaryFrame({
+        type: TERMINAL_BINARY_FRAME_TYPE.output,
+        channelId: 3,
+        generation: 5,
+        revision: 1,
+        bytes: new TextEncoder().encode("hidden"),
+      }),
+    );
     expect(socket.getStats().discardedOutputFrames).toBe(1);
+    expect(socket.getStats().outputFrames).toBe(0);
     expect(connection.isOpen).toBe(true);
   });
 
@@ -583,5 +595,200 @@ describe("TerminalInputSocket", () => {
     } finally {
       client.stopListening();
     }
+  });
+});
+
+describe("TerminalInputSocket output of shown terminals", () => {
+  const outputFrame = (channelId: number, revision: number, text: string, generation = 5) =>
+    encodeTerminalBinaryFrame({
+      type: TERMINAL_BINARY_FRAME_TYPE.output,
+      channelId,
+      generation,
+      revision,
+      bytes: new TextEncoder().encode(text),
+    });
+
+  function outputHarness(options: TerminalInputSocketOptions = {}) {
+    const outputs: Array<{ sessionId: string; text: string; revision: number }> = [];
+    const routes: Array<[string, string, boolean | undefined]> = [];
+    const h = harness({
+      onOutput: (sessionId, frame) =>
+        outputs.push({ sessionId, text: frame.text, revision: frame.revision }),
+      onOutputRoute: (sessionId, state, detail) =>
+        routes.push([sessionId, state, detail?.continuous]),
+      ...options,
+    });
+    h.socket.retarget({ baseUrl: "https://leaf.test", token: "okg_grant", generation: 1 });
+    const subscribes = (connection: FakeConnection) =>
+      connection.controls().filter((frame) => frame.type === "subscribe");
+    const subscribed = (
+      connection: FakeConnection,
+      request: Record<string, unknown>,
+      channelId: number,
+      recovery: "snapshot-required" | "delta" = "snapshot-required",
+    ) =>
+      connection.receive(
+        recovery === "snapshot-required"
+          ? {
+              type: "subscribed",
+              requestId: request.requestId as number,
+              sessionId: request.sessionId as string,
+              channelId,
+              baseGeneration: null,
+              baseRevision: null,
+              targetGeneration: 5,
+              targetRevision: 0,
+              recovery,
+            }
+          : {
+              type: "subscribed",
+              requestId: request.requestId as number,
+              sessionId: request.sessionId as string,
+              channelId,
+              baseGeneration: request.knownGeneration as number,
+              baseRevision: request.knownRevision as number,
+              targetGeneration: 5,
+              targetRevision: (request.knownRevision as number) + 1,
+              recovery,
+            },
+      );
+    /** A ready socket with an output channel for `sessionId`. */
+    const show = async (sessionId = "s", channelId = 7) => {
+      h.socket.setOutput(sessionId, true);
+      await tick();
+      const connection = h.connections.at(-1)!;
+      connection.receive({ type: "ready", version: 1, socketId: "socket", features: [] });
+      subscribed(connection, subscribes(connection).at(-1)!, channelId);
+      return connection;
+    };
+    return { ...h, outputs, routes, subscribes, subscribed, show };
+  }
+
+  test("a shown terminal's channel asks for output and delivers it in order", async () => {
+    const { socket, show, subscribes, outputs, routes } = outputHarness();
+    const connection = await show();
+    expect(subscribes(connection)).toEqual([{ type: "subscribe", requestId: 1, sessionId: "s" }]);
+    expect(routes).toEqual([["s", "ready", false]]);
+    connection.receiveBinary(outputFrame(7, 1, "hé"));
+    connection.receiveBinary(outputFrame(7, 2, "llo"));
+    expect(outputs).toEqual([
+      { sessionId: "s", text: "hé", revision: 1 },
+      { sessionId: "s", text: "llo", revision: 2 },
+    ]);
+    expect(socket.getStats()).toMatchObject({ outputChannels: 1, outputFrames: 2 });
+    // Input on the same terminal uses the same channel.
+    const input = socket.send(write("s", "y"));
+    expect(input).not.toBeNull();
+    expect(connection.inputs().at(-1)).toMatchObject({ channelId: 7, generation: 5, text: "y" });
+    connection.receive({ type: "input-results", channelId: 7, throughOperationId: 1 });
+    expect(await outcome(input)).toBe("ok");
+  });
+
+  test("a terminal no longer shown is unsubscribed and its output discarded", async () => {
+    const { socket, show, outputs, routes } = outputHarness();
+    const connection = await show();
+    socket.setOutput("s", false);
+    expect(connection.controls().at(-1)).toEqual({ type: "unsubscribe", channelId: 7 });
+    connection.receiveBinary(outputFrame(7, 1, "late"));
+    expect(outputs).toEqual([]);
+    expect(routes).toEqual([["s", "ready", false]]);
+    // Input subscribes an input-only channel again.
+    expect(socket.send(write("s", "x"))).toBeNull();
+    expect(connection.controls().at(-1)).toMatchObject({ type: "subscribe", output: false });
+  });
+
+  test("an input-only channel is replaced by an output channel when the terminal is shown", async () => {
+    const { socket, open, subscribes, subscribed, routes } = outputHarness();
+    const connection = await open("s", 5, 3);
+    expect(subscribes(connection)[0]).toMatchObject({ output: false });
+    socket.setOutput("s", true);
+    const controls = connection.controls();
+    expect(controls.at(-2)).toEqual({ type: "unsubscribe", channelId: 3 });
+    expect(controls.at(-1)).toEqual({ type: "subscribe", requestId: 2, sessionId: "s" });
+    subscribed(connection, controls.at(-1)!, 4);
+    expect(routes).toEqual([["s", "ready", false]]);
+    expect(socket.getStats().outputChannels).toBe(1);
+  });
+
+  test("a desync resubscribes from the last frame delivered, after pending input", async () => {
+    const { socket, show, subscribes, subscribed, outputs, routes } = outputHarness();
+    const connection = await show();
+    connection.receiveBinary(outputFrame(7, 1, "a"));
+    const pending = socket.send(write("s", "y"))!;
+    connection.receive({
+      type: "desync",
+      channelId: 7,
+      generation: 5,
+      revision: 3,
+      reason: "slow-consumer",
+    });
+    expect(routes.at(-1)).toEqual(["s", "lost", undefined]);
+    // The leaf refuses a second channel for one terminal: wait for the write.
+    expect(subscribes(connection)).toHaveLength(1);
+    connection.receive({ type: "input-results", channelId: 7, throughOperationId: 1 });
+    await pending;
+    const resubscribe = subscribes(connection).at(-1)!;
+    expect(resubscribe).toEqual({
+      type: "subscribe",
+      requestId: 2,
+      sessionId: "s",
+      knownGeneration: 5,
+      knownRevision: 1,
+    });
+    subscribed(connection, resubscribe, 8, "delta");
+    expect(routes.at(-1)).toEqual(["s", "ready", true]);
+    connection.receiveBinary(outputFrame(8, 2, "b"));
+    expect(outputs.map((output) => output.text)).toEqual(["a", "b"]);
+  });
+
+  test("a closed socket is reopened for shown terminals without waiting for a keystroke", async () => {
+    const { show, connections, subscribes, routes } = outputHarness({ reconnectDelayMs: 0 });
+    const first = await show();
+    first.receiveBinary(outputFrame(7, 4, "x"));
+    first.finish(1006);
+    expect(routes.at(-1)).toEqual(["s", "lost", undefined]);
+    await tick();
+    expect(connections).toHaveLength(2);
+    const second = connections[1]!;
+    second.receive({ type: "ready", version: 1, socketId: "again", features: [] });
+    expect(subscribes(second)).toEqual([
+      { type: "subscribe", requestId: 2, sessionId: "s", knownGeneration: 5, knownRevision: 4 },
+    ]);
+  });
+
+  test("a refused upgrade or a refused channel makes the terminal unavailable here", async () => {
+    const refused = outputHarness();
+    refused.refuseUpgrades(426);
+    refused.socket.setOutput("s", true);
+    await tick();
+    await tick();
+    expect(refused.routes).toContainEqual(["s", "unavailable", undefined]);
+
+    const denied = outputHarness();
+    denied.socket.setOutput("s", true);
+    await tick();
+    const connection = denied.connections.at(-1)!;
+    connection.receive({ type: "ready", version: 1, socketId: "socket", features: [] });
+    connection.receive({
+      type: "error",
+      code: "subscription-denied",
+      message: "Terminal session is unavailable",
+      requestId: denied.subscribes(connection)[0]!.requestId as number,
+    });
+    expect(denied.routes).toEqual([["s", "unavailable", undefined]]);
+  });
+
+  test("a closed terminal's output is unavailable until it starts again", async () => {
+    const { socket, show, routes, subscribes } = outputHarness();
+    const connection = await show();
+    socket.forget("s");
+    expect(routes.at(-1)).toEqual(["s", "unavailable", undefined]);
+    expect(connection.controls().at(-1)).toEqual({ type: "unsubscribe", channelId: 7 });
+    socket.prepare("s", { restarted: true });
+    expect(subscribes(connection).at(-1)).toEqual({
+      type: "subscribe",
+      requestId: 2,
+      sessionId: "s",
+    });
   });
 });

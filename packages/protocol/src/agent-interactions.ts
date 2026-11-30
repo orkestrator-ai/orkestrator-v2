@@ -497,7 +497,8 @@ export interface AgentInteractionRequest {
   source?: AgentInteractionSource;
   /**
    * Set when the provider says only a person may answer this request (Claude's
-   * `suppressAlwaysAllowRule` or `matchedAskRule`, Codex's `humanCommand`).
+   * `suppressAlwaysAllowRule`, `matchedAskRule` or ask-rule decision reason,
+   * Codex's `humanCommand`).
    * Such a request is never answered by, or offered as, an Orkestrator rule
    * and offers no session-wide approval. `ruleEligible` on the bridge payload
    * stays the enforcement gate; this is what lets the card say why.

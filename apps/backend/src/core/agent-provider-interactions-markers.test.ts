@@ -22,8 +22,9 @@ describe("human-required marker", () => {
   test("Claude: an ask the CLI keeps for a person is marked and has no rule detail", async () => {
     const requestedAt = Date.now();
     const expiresAt = requestedAt + 60_000;
-    // What `requestClaudeToolApproval` parks for `suppressAlwaysAllowRule` or
-    // `matchedAskRule`: no `ruleEligible`, and the marker beside it.
+    // What `requestClaudeToolApproval` parks for `suppressAlwaysAllowRule`,
+    // `matchedAskRule` or a rule decision reason: no `ruleEligible`, and the
+    // marker beside it.
     const interactions = [
       {
         id: "human",

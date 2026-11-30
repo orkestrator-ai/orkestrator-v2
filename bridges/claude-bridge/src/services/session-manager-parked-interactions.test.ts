@@ -759,6 +759,152 @@ describe("tool approvals under an ask policy", () => {
 });
 
 /**
+ * A plain `permissions.ask` rule reaches the callback with neither documented
+ * marker: Claude Code 2.1.326 reports it with an undeclared
+ * `decisionReasonType: "rule"`, in `default` and `bypassPermissions` alike. It
+ * used to be offered "Approve and remember", and to run unasked with
+ * approvals off.
+ */
+describe("rule-forced asks", () => {
+  const AUTO_POLICY: NativeAgentExecutionPolicy = { ...ASK_POLICY, approvals: "auto-approve" };
+  const RULE_REASON = { decisionReasonType: "rule", decisionReason: "Permission rule" };
+
+  test("the undeclared rule reason asks a person and offers no rule", async () => {
+    const session = createSession("rule-reason-ask");
+    track(session.id);
+    session.executionPolicy = ASK_POLICY;
+    const promptPromise = sendPrompt(session.id, "go");
+    const call = await nextQueryCall();
+
+    const decisions = [
+      call.options.canUseTool!("Bash", { command: "echo hi" }, context("rr1", RULE_REASON)),
+      call.options.canUseTool!(
+        "mcp__linear__create_issue",
+        { title: "Bug" },
+        context("rr2", { ...RULE_REASON, mcpServer: { name: "linear", source: "user" } }),
+      ),
+      // Any other reason is an ordinary ask, exactly as before.
+      call.options.canUseTool!(
+        "Bash",
+        { command: "echo hi" },
+        context("rr3", { decisionReasonType: "mode" }),
+      ),
+    ];
+    await waitFor(() => getPendingInteractions(session.id).length === 3);
+    const pending = new Map(getPendingInteractions(session.id).map((entry) => [entry.id, entry]));
+    for (const id of ["rr1", "rr2"]) {
+      expect(pending.get(id)).toMatchObject({ humanRequired: true });
+      expect(pending.get(id)).not.toHaveProperty("ruleEligible");
+    }
+    // The backend has nothing to remember, even if it were told it might.
+    expect(
+      claudeRuleDetail({ ...pending.get("rr1"), ruleEligible: true }, "command-approval"),
+    ).toBeNull();
+    expect(pending.get("rr3")).toMatchObject({ ruleEligible: true });
+    expect(pending.get("rr3")).not.toHaveProperty("humanRequired");
+
+    for (const id of ["rr1", "rr2", "rr3"]) respondToInteraction(id, { action: "accept" });
+    expect(await decisions[0]).toEqual({ behavior: "allow", updatedInput: { command: "echo hi" } });
+    await Promise.all(decisions);
+
+    call.push({ type: "result", subtype: "success" });
+    call.finish();
+    await promptPromise;
+  });
+
+  for (const { label, policy, permissionMode } of [
+    { label: "approvals off", policy: AUTO_POLICY, permissionMode: undefined },
+    { label: "bypass mode", policy: undefined, permissionMode: "bypassPermissions" as const },
+  ]) {
+    test(`${label}: a rule-forced ask waits for the user instead of running`, async () => {
+      const session = createSession(`rule-forced-${label.replace(/ /g, "-")}`);
+      track(session.id);
+      if (policy) session.executionPolicy = policy;
+      const promptPromise = sendPrompt(session.id, "go", permissionMode ? { permissionMode } : {});
+      const call = await nextQueryCall();
+
+      // An ordinary request still runs unasked, as does one the CLI only
+      // keeps from being remembered.
+      expect(await call.options.canUseTool!("Bash", { command: "ls" }, context("plain"))).toEqual({
+        behavior: "allow",
+        updatedInput: { command: "ls" },
+      });
+      expect(
+        await call.options.canUseTool!(
+          "Bash",
+          { command: "ls" },
+          context("suppressed", { suppressAlwaysAllowRule: true }),
+        ),
+      ).toEqual({ behavior: "allow", updatedInput: { command: "ls" } });
+      expect(getPendingInteractions(session.id)).toEqual([]);
+
+      let settled = false;
+      const undeclared = call.options.canUseTool!(
+        "Bash",
+        { command: "echo hi" },
+        context("undeclared", RULE_REASON),
+      ).then((result) => {
+        settled = true;
+        return result;
+      });
+      // The documented marker is a rule-forced ask too (sdk.d.ts asks hosts
+      // that auto-approve to treat it as one).
+      const documented = call.options.canUseTool!(
+        "mcp__linear__create_issue",
+        { title: "Bug" },
+        context("documented", {
+          mcpServer: { name: "linear", source: "user" },
+          matchedAskRule: { source: "userSettings", toolName: "mcp__claude_ai_Linear" },
+        }),
+      );
+      await waitFor(() => getPendingInteractions(session.id).length === 2);
+      const pending = new Map(getPendingInteractions(session.id).map((entry) => [entry.id, entry]));
+      for (const id of ["undeclared", "documented"]) {
+        expect(pending.get(id)).toMatchObject({ humanRequired: true });
+        expect(pending.get(id)).not.toHaveProperty("ruleEligible");
+      }
+      expect(await getSessionActivity(session.id)).toBe("waiting");
+      expect(settled).toBe(false);
+
+      respondToInteraction("undeclared", { action: "accept" });
+      respondToInteraction("documented", { action: "decline" });
+      expect(await undeclared).toEqual({
+        behavior: "allow",
+        updatedInput: { command: "echo hi" },
+      });
+      expect(await documented).toEqual({
+        behavior: "deny",
+        message: "The user denied this tool call.",
+      });
+
+      call.push({ type: "result", subtype: "success" });
+      call.finish();
+      await promptPromise;
+    });
+  }
+
+  test("a deny policy still refuses a rule-forced ask", async () => {
+    const session = createSession("rule-forced-deny");
+    track(session.id);
+    session.executionPolicy = DENY_POLICY;
+    const promptPromise = sendPrompt(session.id, "go");
+    const call = await nextQueryCall();
+
+    expect(
+      await call.options.canUseTool!("Bash", { command: "echo hi" }, context("dr", RULE_REASON)),
+    ).toEqual({
+      behavior: "deny",
+      message: "Bash is not allowed: this session's policy denies approvals.",
+    });
+    expect(getPendingInteractions(session.id)).toEqual([]);
+
+    call.push({ type: "result", subtype: "success" });
+    call.finish();
+    await promptPromise;
+  });
+});
+
+/**
  * A `deny` policy used to refuse nothing, for the same reason: the backend's
  * `bypassPermissions` replaced the policy's own mode. It runs in `default`,
  * not `dontAsk`, because the CLI refuses AskUserQuestion outright in `dontAsk`.

@@ -1333,9 +1333,15 @@ Billed: about 43 Claude turns, on haiku unless stated otherwise.
     tool also has its own decision reason.
   - `suppressAlwaysAllowRule` is unset.
 
-  The bridge reads only the two documented fields
-  (`session-manager-parked-interactions.ts`). A plain ask rule therefore stays
-  rule-eligible, and with approvals off the bridge allows it.
+  At the time the bridge read only the two documented fields, so a plain ask
+  rule stayed rule-eligible and, with approvals off, the bridge allowed it.
+  Fixed on 2026-11-30: `claudeAskIsRuleForced`
+  (`session-manager-parked-interactions.ts`) also reads
+  `decisionReasonType: "rule"`. Such a call, and one with `matchedAskRule`, is
+  marked `humanRequired` and parked for the user even with approvals off or in
+  `bypassPermissions`; a `deny` policy still refuses it. Covered by the
+  "rule-forced asks" unit tests with fake callbacks; a signed-in re-run of the
+  probe above has not been done.
 - **Task 12, tool hints:** pass. A stdio MCP server in the profile's user
   configuration declares `wipe_scratch` with `destructiveHint: true`
   (`output/qa-batch/scripts/hint-mcp.ts`). Its card read "Requested by MCP

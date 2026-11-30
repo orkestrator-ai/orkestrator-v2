@@ -37,7 +37,10 @@ import {
   isOwnClaudeWorkflowResultCall,
 } from "./claude-workflow-result-tools.js";
 import { abortSession } from "./session-manager-lifecycle.js";
-import { requestClaudeToolApproval } from "./session-manager-parked-interactions.js";
+import {
+  claudeAskIsRuleForced,
+  requestClaudeToolApproval,
+} from "./session-manager-parked-interactions.js";
 import type { TurnState } from "./session-manager-prompt-turn.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -451,7 +454,14 @@ export async function turnCanUseTool(
   }
   const turnPolicy = claudeTurnPolicy(session.executionPolicy, turn.options?.readOnly);
   const approvals = turnPolicy?.approvals;
-  if (claudeAsksForApproval(turnPolicy, turn.options)) {
+  // The user's own ask rule wants a person even where this session would
+  // otherwise allow the call (approvals off, `bypassPermissions`): the CLI
+  // still hands such a call to this callback, and allowing it here would
+  // silently override the rule. A `deny` policy still refuses it below.
+  if (
+    claudeAsksForApproval(turnPolicy, turn.options) ||
+    (approvals !== "deny" && claudeAskIsRuleForced(permissionContext))
+  ) {
     recordClaudeToolAwaitingApproval(sessionId, permissionContext?.toolUseID, toolName, input);
     // The CLI is waiting on this answer and still serves its status read, the
     // only place an MCP tool's annotations reach the bridge.

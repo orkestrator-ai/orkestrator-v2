@@ -834,11 +834,9 @@ describe("BuildChatTab reports and verdicts", () => {
 
     // Only an interactive-request failure moves the message and the control
     // into the recovery banner; every other failure keeps both here.
-    expect(
-      screen
-        .getAllByText("The prompt was never dispatched")
-        .filter((element) => element.className.includes("bg-destructive/10")),
-    ).toHaveLength(1);
+    expect(screen.getByTestId("build-pipeline-error-summary").textContent).toBe(
+      "The prompt was never dispatched",
+    );
     const header = within(screen.getByTestId("build-pipeline-header"));
     expect(header.queryByRole("button", { name: /^Restart/ }) === null).toBe(true);
     const retry = header.getByRole("button", { name: "Retry build stage" });

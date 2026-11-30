@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
 import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
 import { BuildCompletionStatus } from "./BuildCompletionStatus";
+import { PipelineErrorNotice } from "./PipelineErrorNotice";
 import { PipelineFlowView } from "./PipelineFlowView";
 import { buildErrorLabel } from "./pipeline-flow";
 import { PipelineKeyInformationButton } from "./PipelineKeyInformation";
@@ -349,9 +350,11 @@ export function BuildChatTab({
         notices={
           <>
             {pipeline.error && !interactionFailure && (
-              <div className="shrink-0 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-failure">
-                {buildErrorLabel(pipeline.error)}
-              </div>
+              <PipelineErrorNotice
+                error={buildErrorLabel(pipeline.error)}
+                title={pipeline.phase === "failed" ? "Pipeline failed" : "Pipeline error"}
+                taskTitle={pipeline.taskTitle}
+              />
             )}
             {showStallWarning && (
               <FloatingNotice

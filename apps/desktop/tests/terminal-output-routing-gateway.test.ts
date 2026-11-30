@@ -5,15 +5,16 @@
  * terminals a window shows reach main, in order, and never on the main
  * event stream.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { CONTROLLER_HEADER } from "@orkestrator/protocol/command-nodes";
 import { parseBackendId } from "@orkestrator/protocol/federation";
+import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@orkestrator/protocol/gateway-event-stream";
 
 import { ClientGrantService } from "../../backend/src/core/nodes/client-grants";
 import { registryCommandAccess } from "../../backend/src/core/nodes/workspace-grant-test-support";
@@ -21,30 +22,63 @@ import { OrkestratorGateway } from "../../backend/src/gateway";
 import { BackendHttpClient } from "../electron/backend-process";
 
 const SHOWN = "shown-terminal";
-const HIDDEN = "hidden-terminal";
+const HIDDEN = `${SHOWN}-extra`;
 const LEAF_NODE = "bk_leaf";
 const cleanups: Array<() => Promise<void> | void> = [];
 
+type NativeWebPlatform = Pick<
+  typeof globalThis,
+  "fetch" | "AbortController" | "AbortSignal" | "Response"
+>;
+const originalWebPlatform: NativeWebPlatform = {
+  fetch: globalThis.fetch,
+  AbortController: globalThis.AbortController,
+  AbortSignal: globalThis.AbortSignal,
+  Response: globalThis.Response,
+};
+const nativeWebPlatform = Reflect.get(
+  globalThis,
+  Symbol.for("orkestrator.tests.native-web-platform"),
+) as NativeWebPlatform | undefined;
+beforeEach(() => {
+  // Match Electron's native fetch and its abort classes even under the root DOM preload.
+  if (nativeWebPlatform) Object.assign(globalThis, nativeWebPlatform);
+});
 afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  try {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  } finally {
+    Object.assign(globalThis, originalWebPlatform);
+  }
 });
 
 /** A leaf whose terminals are all running, at generation 1 and the revision the test says. */
 function leafBackend() {
   const revisions = new Map<string, number>();
+  const snapshots: Array<{ sessionId: unknown; sinceRevision?: unknown }> = [];
+  const deltas = new Map<string, Array<{ revision: number; text: string }>>();
   const invoke = async (command: string, args: Record<string, unknown>) => {
     if (command === "get_terminal_session") return { id: args.sessionId, running: true };
     if (command === "get_terminal_output_snapshot") {
+      snapshots.push({ sessionId: args.sessionId, sinceRevision: args.sinceRevision });
+      const sessionId = String(args.sessionId);
+      const replay = typeof args.sinceRevision === "number" ? deltas.get(sessionId) : undefined;
       return {
+        ...(replay ? { mode: "delta", deltas: replay } : {}),
         output: "",
         generation: 1,
-        revision: revisions.get(String(args.sessionId)) ?? 0,
+        revision: revisions.get(sessionId) ?? 0,
         truncated: false,
       };
     }
     return null;
   };
-  return { backend: { invoke, commandAccess: registryCommandAccess }, revisions };
+  return {
+    backend: { invoke, commandAccess: registryCommandAccess },
+    revisions,
+    snapshots,
+    deltas,
+  };
 }
 
 async function startGateway(
@@ -94,16 +128,25 @@ function listeningClient(
 }
 
 async function waitUntil(predicate: () => boolean, message: string) {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 3_000;
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error(message);
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
 
+async function waitForTerminalPath(client: BackendHttpClient, sessionId: string) {
+  let ready = false;
+  void client.terminalOutputReady(sessionId).then(() => (ready = true));
+  await waitUntil(() => ready, "The terminal output path did not subscribe");
+}
+
 const output = (received: Received, sessionId: string) =>
   received
-    .filter(({ event }) => event === `terminal-output-${sessionId}`)
+    .filter(
+      ({ event, payload }) =>
+        event === `terminal-output-${sessionId}` && !(payload as { desynced?: boolean }).desynced,
+    )
     .map(({ payload }) => payload);
 
 /**
@@ -117,6 +160,12 @@ async function emitBothAndMark(
   shownTexts: string[],
   marker: string,
 ) {
+  // The authoritative stream is independent of terminal readiness. Wait for
+  // its gateway handshake before sending a marker that has no replay cursor.
+  await waitUntil(
+    () => received.some(({ event }) => event === NATIVE_EVENT_STREAM_CONNECTED_EVENT),
+    "The main stream did not finish subscribing",
+  );
   let revision = output(received, SHOWN).length;
   for (const text of shownTexts) {
     revision += 1;
@@ -134,6 +183,102 @@ async function emitBothAndMark(
   );
 }
 
+async function startRelayedLeaf() {
+  const leaf = leafBackend();
+  const grants = new ClientGrantService();
+  const controllerId = parseBackendId("bk_command");
+  const grant = grants.issue({ controllerId, label: "desktop workspace", ttlMs: 60_000 });
+  const leafGateway = await startGateway(leaf.backend, {
+    nodeHooks: {
+      isPortalOriginAllowed: () => false,
+      noteControllerContact: () => undefined,
+      authenticateGrant: (value) => grants.authenticate(value)?.expiresAt ?? null,
+      onGrantRevoked: (value, close) => grants.onRevoke(value, close),
+    },
+  });
+  const command = await startGateway(
+    { invoke: async () => null, commandAccess: registryCommandAccess },
+    {
+      nodeHooks: {
+        isPortalOriginAllowed: () => false,
+        noteControllerContact: () => undefined,
+        relayTarget: () => ({
+          baseUrl: leafGateway.url.href,
+          headers: {
+            authorization: `Bearer ${leafGateway.token}`,
+            [CONTROLLER_HEADER]: "bk_command",
+          },
+        }),
+      },
+    },
+  );
+  return { leafGateway, command, grant };
+}
+
+async function refusingProxy(upstreamUrl: URL, mainGate?: Promise<void>) {
+  const terminalStreams: Array<{ body: string; closed: boolean; query: URLSearchParams }> = [];
+  let upgrades = 0;
+  const proxy: Server = createServer((request, response) => {
+    const target = new URL(request.url ?? "/", upstreamUrl);
+    const controller = new AbortController();
+    response.on("close", () => controller.abort());
+    void (async () => {
+      try {
+        const terminalStream = target.searchParams.has("includeEventsExact")
+          ? { body: "", closed: false, query: target.searchParams }
+          : null;
+        if (terminalStream) {
+          terminalStreams.push(terminalStream);
+          response.on("close", () => (terminalStream.closed = true));
+        } else if (target.pathname.endsWith("/__orkestrator/events")) {
+          await mainGate;
+        }
+        const upstream = await Bun.fetch(target, {
+          headers: { authorization: String(request.headers.authorization ?? "") },
+          signal: controller.signal,
+        });
+        response.writeHead(upstream.status, {
+          "content-type": upstream.headers.get("content-type") ?? "application/octet-stream",
+        });
+        if (!upstream.body) return void response.end();
+        const body = Readable.fromWeb(upstream.body as never).on("error", () => response.destroy());
+        if (!terminalStream) {
+          body.pipe(response);
+          return;
+        }
+        const capture = new Transform({
+          transform(chunk: Buffer, _encoding, done) {
+            terminalStream.body += chunk.toString();
+            done(null, chunk);
+          },
+        });
+        body.pipe(capture).pipe(response);
+      } catch {
+        response.destroy();
+      }
+    })();
+  });
+  proxy.on("upgrade", (_request, socket) => {
+    upgrades += 1;
+    socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n");
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  cleanups.push(
+    () =>
+      new Promise<void>((resolve) => {
+        proxy.closeAllConnections();
+        proxy.close(() => resolve());
+      }),
+  );
+  const address = proxy.address();
+  if (!address || typeof address === "string") throw new Error("No address");
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    upgrades: () => upgrades,
+    terminalStreams: () => terminalStreams,
+  };
+}
+
 describe("shown terminals' output from a leaf workspace", () => {
   test("arrives on the shown terminal's socket channel, in order, and nothing else does", async () => {
     const leaf = leafBackend();
@@ -141,9 +286,15 @@ describe("shown terminals' output from a leaf workspace", () => {
     const { client, received } = listeningClient(url.origin, token);
 
     client.setTerminalOutputSessions([SHOWN]);
-    await client.terminalOutputReady(SHOWN);
+    await waitForTerminalPath(client, SHOWN);
     expect(client.terminalSocketStats()?.outputChannels).toBe(1);
     expect(client.terminalOutputStats()).toMatchObject({ onSocket: 1, onStream: 0 });
+    // Warming a different terminal creates an input-only channel on this socket.
+    await client.invoke("get_terminal_output_snapshot", { sessionId: HIDDEN });
+    await waitUntil(
+      () => client.terminalSocketStats()?.readyChannels === 2,
+      "The input-only channel did not subscribe",
+    );
 
     await emitBothAndMark(gateway, received, ["a", "b", "c"], "first");
     expect(output(received, SHOWN)).toEqual([
@@ -175,50 +326,60 @@ describe("shown terminals' output from a leaf workspace", () => {
     // Shown again: a fresh channel; the renderer reads the snapshot (revision 4)
     // after this readiness, and live output continues after it.
     client.setTerminalOutputSessions([SHOWN]);
-    await client.terminalOutputReady(SHOWN);
+    await waitForTerminalPath(client, SHOWN);
     gateway.emit(`terminal-output-${SHOWN}`, { text: "d", generation: 1, revision: 5 });
     await waitUntil(() => output(received, SHOWN).length === 4, "No output after showing again");
     expect(output(received, SHOWN).at(-1)).toEqual({ text: "d", generation: 1, revision: 5 });
     expect(output(received, HIDDEN)).toEqual([]);
   });
 
-  test("through a command node's relay, the relayed bytes leave out terminals not shown", async () => {
+  test("a retained replay exceeding the channel queue recovers via a fresh snapshot boundary", async () => {
     const leaf = leafBackend();
-    const grants = new ClientGrantService();
-    const controllerId = parseBackendId("bk_command");
-    const grant = grants.issue({ controllerId, label: "desktop workspace", ttlMs: 60_000 });
-    const leafGateway = await startGateway(leaf.backend, {
-      nodeHooks: {
-        isPortalOriginAllowed: () => false,
-        noteControllerContact: () => undefined,
-        authenticateGrant: (value) => grants.authenticate(value)?.expiresAt ?? null,
-        onGrantRevoked: (value, close) => grants.onRevoke(value, close),
-      },
-    });
-    const command = await startGateway(
-      { invoke: async () => null, commandAccess: registryCommandAccess },
-      {
-        nodeHooks: {
-          isPortalOriginAllowed: () => false,
-          noteControllerContact: () => undefined,
-          relayTarget: () => ({
-            baseUrl: leafGateway.url.href,
-            headers: {
-              authorization: `Bearer ${leafGateway.token}`,
-              [CONTROLLER_HEADER]: "bk_command",
-            },
-          }),
-        },
-      },
+    const { gateway, url, token } = await startGateway(leaf.backend);
+    const { client, received } = listeningClient(url.origin, token);
+    client.setTerminalOutputSessions([SHOWN]);
+    await waitForTerminalPath(client, SHOWN);
+    await emitBothAndMark(gateway, received, ["initial"], "before-replay");
+
+    leaf.revisions.set(SHOWN, 4);
+    leaf.deltas.set(
+      SHOWN,
+      [2, 3, 4].map((revision) => ({ revision, text: "x".repeat(200 * 1024) })),
     );
+    client.retarget(url.href, token, { preserveCursor: true });
+    await waitUntil(
+      () => (client.terminalOutputStats()?.reconciles ?? 0) >= 2,
+      "The oversized replay did not recover through a snapshot",
+    );
+    expect(leaf.snapshots.map(({ sinceRevision }) => sinceRevision)).toEqual([
+      undefined,
+      1,
+      undefined,
+    ]);
+    gateway.emit(`terminal-output-${SHOWN}`, { text: "after replay", generation: 1, revision: 5 });
+    await waitUntil(() => output(received, SHOWN).length === 2, "No output after oversized replay");
+    expect(output(received, SHOWN).at(-1)).toEqual({
+      text: "after replay",
+      generation: 1,
+      revision: 5,
+    });
+  });
+
+  test("through a command node's relay, the relayed bytes leave out terminals not shown", async () => {
+    const { leafGateway, command, grant } = await startRelayedLeaf();
     const baseUrl = `${command.url.origin}/__orkestrator/nodes/${LEAF_NODE}`;
     const { client, received } = listeningClient(baseUrl, command.token, {
       relayGrant: grant.token,
     });
 
     client.setTerminalOutputSessions([SHOWN]);
-    await client.terminalOutputReady(SHOWN);
+    await waitForTerminalPath(client, SHOWN);
     expect(client.terminalOutputStats()).toMatchObject({ onSocket: 1 });
+    await client.invoke("get_terminal_output_snapshot", { sessionId: HIDDEN });
+    await waitUntil(
+      () => client.terminalSocketStats()?.readyChannels === 2,
+      "The input-only channel did not subscribe through the relay",
+    );
     await emitBothAndMark(leafGateway.gateway, received, ["x", "y"], "relayed");
     expect(output(received, SHOWN).map((frame) => (frame as { text: string }).text)).toEqual([
       "x",
@@ -230,59 +391,14 @@ describe("shown terminals' output from a leaf workspace", () => {
   test("a route that refuses the socket carries just the shown terminals on a filtered stream", async () => {
     const leaf = leafBackend();
     const { gateway, url, token } = await startGateway(leaf.backend);
-    // An older relay: plain HTTP is passed on, the terminal upgrade refused.
-    let upgrades = 0;
-    const streamFilters: string[] = [];
-    const proxy: Server = createServer((request, response) => {
-      void (async () => {
-        const target = new URL(request.url ?? "/", url);
-        if (target.pathname === "/__orkestrator/events") {
-          streamFilters.push(target.searchParams.get("includeEvents") ?? "");
-        }
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) chunks.push(chunk as Buffer);
-        const controller = new AbortController();
-        response.on("close", () => controller.abort());
-        try {
-          const upstream = await fetch(target, {
-            method: request.method,
-            headers: { authorization: String(request.headers.authorization ?? "") },
-            body: chunks.length > 0 ? Buffer.concat(chunks) : undefined,
-            signal: controller.signal,
-          });
-          response.writeHead(upstream.status, {
-            "content-type": upstream.headers.get("content-type") ?? "application/octet-stream",
-          });
-          if (!upstream.body) return void response.end();
-          Readable.fromWeb(upstream.body as never)
-            .on("error", () => response.destroy())
-            .pipe(response);
-        } catch {
-          response.destroy();
-        }
-      })();
-    });
-    proxy.on("upgrade", (_request, socket) => {
-      upgrades += 1;
-      socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n");
-    });
-    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-    cleanups.push(
-      () =>
-        new Promise<void>((resolve) => {
-          proxy.closeAllConnections();
-          proxy.close(() => resolve());
-        }),
-    );
-    const address = proxy.address();
-    if (!address || typeof address === "string") throw new Error("No address");
-    const { client, received } = listeningClient(`http://127.0.0.1:${address.port}`, token);
+    const proxy = await refusingProxy(url);
+    const { client, received } = listeningClient(proxy.origin, token);
 
     client.setTerminalOutputSessions([SHOWN]);
-    await client.terminalOutputReady(SHOWN);
-    expect(upgrades).toBe(1);
+    await waitForTerminalPath(client, SHOWN);
+    expect(proxy.upgrades()).toBe(1);
     expect(client.terminalOutputStats()).toMatchObject({ onStream: 1, streamOpen: true });
-    expect(streamFilters).toContain(`terminal-output-${SHOWN}`);
+    expect(proxy.terminalStreams()).toHaveLength(1);
 
     await emitBothAndMark(gateway, received, ["p", "q"], "fallback");
     expect(output(received, SHOWN)).toEqual([
@@ -290,5 +406,58 @@ describe("shown terminals' output from a leaf workspace", () => {
       { text: "q", generation: 1, revision: 2 },
     ]);
     expect(output(received, HIDDEN)).toEqual([]);
+  });
+
+  test("through a refusing relay the raw fallback stream is exact and terminal-only", async () => {
+    const { leafGateway, command, grant } = await startRelayedLeaf();
+    const mainGate = Promise.withResolvers<void>();
+    cleanups.push(() => mainGate.resolve());
+    const proxy = await refusingProxy(command.url, mainGate.promise);
+    const { client, received } = listeningClient(
+      `${proxy.origin}/__orkestrator/nodes/${LEAF_NODE}`,
+      command.token,
+      { relayGrant: grant.token },
+    );
+    client.setTerminalOutputSessions([SHOWN]);
+    await waitForTerminalPath(client, SHOWN);
+    expect(proxy.upgrades()).toBe(1);
+    expect(received.some(({ event }) => event === NATIVE_EVENT_STREAM_CONNECTED_EVENT)).toBe(false);
+
+    mainGate.resolve();
+    await emitBothAndMark(leafGateway.gateway, received, ["one", "two"], "relay-fallback");
+    const [stream] = proxy.terminalStreams();
+    expect(stream?.query.get("excludeEvents")).toBe("terminal-output-");
+    expect(stream?.body).toContain(`"event":"terminal-output-${SHOWN}"`);
+    expect(stream?.body).not.toContain(`terminal-output-${HIDDEN}`);
+    expect(stream?.body).not.toContain("gateway.connected");
+    expect(stream?.body).not.toContain("id:");
+  });
+
+  test("a suspended fallback reopens only on the retargeted route and credential", async () => {
+    const leaf = leafBackend();
+    const first = await startGateway(leaf.backend);
+    const second = await startGateway(leaf.backend);
+    const oldProxy = await refusingProxy(first.url);
+    const newProxy = await refusingProxy(second.url);
+    const { client, received } = listeningClient(oldProxy.origin, first.token);
+
+    client.setTerminalOutputSessions([SHOWN]);
+    await waitForTerminalPath(client, SHOWN);
+    client.suspend();
+    await waitUntil(
+      () => oldProxy.terminalStreams()[0]?.closed === true,
+      "Suspension did not close the fallback",
+    );
+    expect(oldProxy.terminalStreams()).toHaveLength(1);
+    received.length = 0;
+    client.retarget(newProxy.origin, second.token, { preserveCursor: false });
+    await waitUntil(
+      () => client.terminalOutputStats()?.streamOpen === true,
+      "The fallback did not reopen on the new route",
+    );
+    await emitBothAndMark(second.gateway, received, ["retargeted"], "retargeted");
+    expect(oldProxy.terminalStreams()).toHaveLength(1);
+    expect(newProxy.terminalStreams()).toHaveLength(1);
+    expect(output(received, SHOWN)).toEqual([{ text: "retargeted", generation: 1, revision: 1 }]);
   });
 });

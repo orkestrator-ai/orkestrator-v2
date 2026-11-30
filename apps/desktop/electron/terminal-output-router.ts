@@ -15,8 +15,8 @@
  * Output is a live hint over the leaf's snapshot. Whenever a terminal's path
  * changes or reconnects without a continuous cursor, the router tells the
  * renderer with a `{ desynced: true }` frame, and the renderer reads its
- * snapshot again. The first path a terminal gets resolves its readiness
- * instead: the renderer reads its snapshot after that.
+ * snapshot again. The first path also resolves readiness. It sends a
+ * reconcile notice in case the renderer already proceeded after its deadline.
  *
  * Every timer here stops on `dispose`.
  */
@@ -139,7 +139,7 @@ export class TerminalOutputRouter {
 
   /** An output frame from the terminal's socket channel. */
   socketOutput(sessionId: string, frame: TerminalOutputFrame): void {
-    if (!this.routes.has(sessionId)) return;
+    if (this.routes.get(sessionId)?.path !== "socket") return;
     this.options.deliver(`${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`, frame);
   }
 
@@ -269,16 +269,14 @@ export class TerminalOutputRouter {
   }
 
   /**
-   * The first path resolves readiness; a later one that may have missed
-   * output asks the renderer to read its snapshot again.
+   * The first path can arrive after the renderer's initial snapshot.
+   * Every potentially discontinuous path asks it to reconcile.
    */
   private announce(sessionId: string, route: Route, continuous: boolean): void {
     if (!route.announced) {
       route.announced = true;
       route.resolveReady();
-      return;
-    }
-    if (continuous) return;
+    } else if (continuous) return;
     this.reconciles += 1;
     this.options.deliver(
       `${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`,
@@ -325,7 +323,7 @@ export class TerminalOutputRouter {
           this.backoff.connected();
           // Terminal output is never replayed, so whatever the previous
           // connection had in flight is gone: every terminal it now carries
-          // reconciles, except one this open makes ready for the first time.
+          // reconciles.
           for (const sessionId of sessions) {
             const route = this.routes.get(sessionId);
             if (route?.path === "stream") this.announce(sessionId, route, false);

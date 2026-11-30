@@ -2,10 +2,16 @@ import { isDesktopStartupMessage } from "@orkestrator/protocol/debug-logging";
 import { resetLogger } from "@orkestrator/protocol/logger";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { act, cleanup, waitFor } from "@testing-library/react";
-import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import {
+  cleanupNodeScopes,
+  FakeNodeClient,
+  renderHookInAppCommandScope,
+  renderInNodeScope,
+} from "@/test/render-in-node-scope";
 import {
   listen,
+  listenOn,
   NATIVE_EVENT_STREAM_CONNECTED_EVENT,
   TERMINAL_EVENT_STREAM_CONNECTED_EVENT,
 } from "@/lib/native/events";
@@ -14,6 +20,7 @@ import {
   mockToastDismiss as toastDismissMock,
   mockToastError as toastErrorMock,
 } from "../../../../tests/mocks/sonner";
+import { installControlledTimeout } from "../../../../tests/helpers/controlled-timeout";
 
 import {
   TERMINAL_INPUT_CLOSED_MESSAGE,
@@ -116,6 +123,7 @@ mock.module("@/lib/backend", () => ({
 }));
 
 const listenMock = listen as ReturnType<typeof mock>;
+const listenOnMock = listenOn as ReturnType<typeof mock>;
 const unlistenMock = mock(() => undefined);
 
 const { decodeTerminalOutputPayload, useTerminal } = await import("./useTerminal");
@@ -123,6 +131,60 @@ const { terminalSizeClientId } = await import("@/lib/terminal-size-client");
 
 afterAll(() => {
   mock.module("@/lib/backend", () => realBackendSnapshot);
+});
+
+describe("Desktop leaf terminal output readiness", () => {
+  afterEach(cleanupNodeScopes);
+
+  it("recovers a quiet final chunk after the first route opens past the readiness deadline", async () => {
+    // The suite-wide event mock skips the readiness wait. Exercise the real
+    // implementation once without replacing the mock shared by other tests.
+    const eventsModulePath = "../lib/native/events.ts?real";
+    const realEvents = (await import(eventsModulePath)) as typeof import("@/lib/native/events");
+    listenOnMock.mockImplementationOnce(realEvents.listenOn);
+    const ready = Promise.withResolvers<void>();
+    let snapshot = { output: "initial", generation: 1, revision: 1, truncated: false };
+    const client = new FakeNodeClient({
+      invoke: {
+        get_terminal_session: { id: "leaf-shell", running: true },
+        get_terminal_state_snapshot: null,
+        get_terminal_output_snapshot: () => snapshot,
+        terminal_snapshot_applied: undefined,
+        release_terminal_size: undefined,
+      },
+    });
+    client.terminal.outputReady = () => ready.promise;
+    let text = "";
+    function TerminalHarness() {
+      const terminal = useTerminal({
+        existingSessionId: "leaf-shell",
+        containerId: "leaf-container",
+        attachExistingOnly: true,
+        persistSession: true,
+        replayOutputBuffer: true,
+        onReplay: (data, { append }) => {
+          text = (append ? text : "") + new TextDecoder().decode(data);
+        },
+      });
+      return <button onClick={() => void terminal.connect()}>Connect</button>;
+    }
+    const deadline = installControlledTimeout(realEvents.NATIVE_EVENT_STREAM_READY_TIMEOUT_MS);
+    try {
+      const pane = renderInNodeScope(<TerminalHarness />, { role: "leaf", client });
+      fireEvent.click(pane.getByRole("button", { name: "Connect" }));
+      await waitFor(() => expect(deadline.pendingCount()).toBe(1));
+      await act(async () => expect(deadline.advance()).toBe(1));
+      await waitFor(() => expect(text).toBe("initial"));
+      snapshot = { ...snapshot, output: "initial and the last chunk", revision: 2 };
+      await act(async () => {
+        ready.resolve();
+        client.emitTerminalOutput("leaf-shell", { text: "", desynced: true });
+      });
+      await waitFor(() => expect(text).toBe("initial and the last chunk"));
+    } finally {
+      deadline.restore();
+    }
+  });
 });
 
 describe("useTerminal reconnect behavior", () => {

@@ -60,7 +60,7 @@ async function settled(promise: Promise<void>): Promise<boolean> {
 }
 
 describe("TerminalOutputRouter", () => {
-  test("a shown terminal's first socket channel resolves readiness without a reconcile", async () => {
+  test("a shown terminal's first channel resolves readiness and reconciles an earlier snapshot", async () => {
     const { router, setOutput, delivered, reconciles } = harness();
     router.setSessions(["s"]);
     expect(setOutput).toEqual([["s", true]]);
@@ -70,8 +70,11 @@ describe("TerminalOutputRouter", () => {
     expect(await settled(ready)).toBe(true);
     router.socketOutput("s", frame(1));
     router.socketOutput("other", frame(1));
-    expect(delivered).toEqual([{ event: "terminal-output-s", payload: frame(1) }]);
-    expect(reconciles("s")).toBe(0);
+    expect(delivered).toEqual([
+      { event: "terminal-output-s", payload: TERMINAL_OUTPUT_RECONCILE_PAYLOAD },
+      { event: "terminal-output-s", payload: frame(1) },
+    ]);
+    expect(reconciles("s")).toBe(1);
   });
 
   test("a channel that comes back asks for a reconcile only when output may have been missed", () => {
@@ -80,11 +83,11 @@ describe("TerminalOutputRouter", () => {
     router.socketRoute("s", "ready");
     router.socketRoute("s", "lost");
     router.socketRoute("s", "ready", { continuous: true });
-    expect(reconciles("s")).toBe(0);
+    expect(reconciles("s")).toBe(1);
     router.socketRoute("s", "lost");
     router.socketRoute("s", "ready", { continuous: false });
-    expect(reconciles("s")).toBe(1);
-    expect(router.getStats()).toMatchObject({ onSocket: 1, reconciles: 1 });
+    expect(reconciles("s")).toBe(2);
+    expect(router.getStats()).toMatchObject({ onSocket: 1, reconciles: 2 });
   });
 
   test("a terminal the socket cannot carry moves to a stream of just the terminals it carries", async () => {
@@ -98,8 +101,9 @@ describe("TerminalOutputRouter", () => {
     expect(await settled(ready)).toBe(false);
     openStreams()[0]!.handlers.onOpen();
     expect(await settled(ready)).toBe(true);
-    expect(reconciles("b")).toBe(0);
+    expect(reconciles("b")).toBe(1);
 
+    delivered.length = 0;
     openStreams()[0]!.handlers.onEvent("terminal-output-b", frame(1));
     // A late frame for a terminal on its socket channel is not taken from the stream.
     openStreams()[0]!.handlers.onEvent("terminal-output-a", frame(9));
@@ -121,7 +125,7 @@ describe("TerminalOutputRouter", () => {
     expect(openStreams().map((stream) => stream.events)).toEqual([["terminal-output-s"]]);
     openStreams()[0]!.handlers.onOpen();
     // Output was lost between the channel and the stream.
-    expect(reconciles("s")).toBe(1);
+    expect(reconciles("s")).toBe(2);
   });
 
   test("a stream that drops reconnects and every terminal on it reconciles", async () => {
@@ -130,12 +134,12 @@ describe("TerminalOutputRouter", () => {
     router.socketRoute("s", "unavailable");
     await tick();
     openStreams()[0]!.handlers.onOpen();
-    expect(reconciles("s")).toBe(0);
+    expect(reconciles("s")).toBe(1);
     openStreams()[0]!.handlers.onError();
     expect(openStreams()).toEqual([]);
     await until(() => streams.length === 2, "The stream did not reconnect");
     openStreams()[0]!.handlers.onOpen();
-    expect(reconciles("s")).toBe(1);
+    expect(reconciles("s")).toBe(2);
   });
 
   test("a terminal no longer shown stops its channel and resolves its readiness", async () => {

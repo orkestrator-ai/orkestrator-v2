@@ -35,7 +35,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ElectronApplication, Page } from "playwright";
@@ -72,7 +72,7 @@ import {
   type Topology,
   type TopologyNode,
 } from "./multi-node-window-support";
-import { loginUrl, repositoryRoot } from "./scope-proof-support";
+import { gateway, loginUrl, repositoryRoot } from "./scope-proof-support";
 import { focusedWebContentsUrls, trackWebContentsFocus } from "./webcontents-focus";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 
@@ -181,6 +181,44 @@ async function typeInTerminal(node: TopologyNode, line: string): Promise<void> {
 async function terminalText(node: TopologyNode): Promise<string> {
   const { target, nodeId } = terminalHost(node);
   return renderedTerminal(target, nodeId, node.environment.id).catch(() => "");
+}
+
+/** Capture only synthetic fixture output, without the shell prompt or paths. */
+async function captureTerminalLine(node: TopologyNode, marker: string, filename: string) {
+  if (process.env.ORKESTRATOR_AGENT_TEST_TERMINAL_VISUALS !== "1") return;
+  const { page } = s();
+  const position = await page.evaluate(
+    async ({ nodeId, environmentId, tabId, marker }) => {
+      const modulePath = "/src/stores/terminalPortalStore.ts";
+      const { useTerminalPortalStore } = await import(/* @vite-ignore */ modulePath);
+      const terminal = useTerminalPortalStore
+        .getState()
+        .getTerminal(nodeId, environmentId, tabId)?.terminal;
+      if (!terminal) return null;
+      const buffer = terminal.buffer.active;
+      for (let row = 0; row < terminal.rows; row += 1) {
+        if (buffer.getLine(buffer.viewportY + row)?.translateToString(true) === marker) {
+          return { row, rows: terminal.rows };
+        }
+      }
+      return null;
+    },
+    { nodeId: node.nodeId, environmentId: node.environment.id, tabId: SHELL_TAB, marker },
+  );
+  const bounds = await (await terminalLocator(node)).locator(".xterm-screen").boundingBox();
+  if (!bounds || !position) throw new Error("The fixture output line is not visible");
+  const rowHeight = bounds.height / position.rows;
+  const directory = path.join(repositoryRoot, "output", "visual-previews");
+  await mkdir(directory, { recursive: true });
+  await page.screenshot({
+    path: path.join(directory, filename),
+    clip: {
+      x: bounds.x,
+      y: Math.ceil(bounds.y + position.row * rowHeight),
+      width: Math.min(bounds.width, 420),
+      height: Math.floor(rowHeight),
+    },
+  });
 }
 
 /**
@@ -672,6 +710,85 @@ test("a leaf's workspace works: terminal, agent tab without a turn, files, previ
         : "unsupported-on-browser-same-as-command-node",
   };
   await checkScopes("surfaces", leaf);
+});
+
+test("a mounted Desktop leaf terminal pauses output while hidden and restores it on reveal", async () => {
+  test.skip(s().kind !== "desktop", "Requires Electron's workspace terminal transport.");
+  const { page, topology } = s();
+  const leaf = topology.leaves[0]!;
+  const region = inTreeRegion(page, leaf.nodeId);
+  const leafGateway = gateway(leafProfile);
+  const metrics = async () => {
+    const response = await fetch(new URL("/__orkestrator/metrics", leaf.origin), {
+      headers: { authorization: `Bearer ${leafGateway.secret()}`, origin: leaf.origin },
+    });
+    expect(response.ok).toBe(true);
+    const body = (await response.json()) as {
+      terminalWebSocket: { channelsClosed: number; outputFrames: number };
+      events: Record<string, { frames: number }>;
+    };
+    return {
+      closed: body.terminalWebSocket.channelsClosed,
+      socketFrames: body.terminalWebSocket.outputFrames,
+      streamFrames: body.events["terminal-output"]?.frames ?? 0,
+    };
+  };
+  const before = await metrics();
+  await openNode(leaf);
+  const nonce = Math.random().toString(36).slice(2, 8);
+  const shown = `shown-42-${nonce}`;
+  await typeInTerminal(leaf, `echo shown-$((40+2))-${nonce}`);
+  await expect.poll(() => terminalText(leaf)).toContain(shown);
+  await captureTerminalLine(leaf, shown, "desktop-leaf-terminal-before-hide.png");
+  await expect
+    .poll(async () => (await metrics()).socketFrames)
+    .toBeGreaterThan(before.socketFrames);
+  const sessions = await leaf.invoke<string[]>("list_terminal_sessions");
+  let sessionId: string | undefined;
+  for (const id of sessions) {
+    const snapshot = await leaf.invoke<{ output: string }>("get_terminal_output_snapshot", {
+      sessionId: id,
+    });
+    if (snapshot.output.includes(shown)) sessionId = id;
+  }
+  if (!sessionId) throw new Error("The fixture's shell session was not found");
+  const terminal = region.getByRole("tab", { name: /^Terminal/ }).first();
+  const beforeHide = await metrics();
+  await region.getByRole("button", { name: "New native agent tab" }).first().click();
+  await expect(terminal).toHaveAttribute("aria-selected", "false");
+  await expect(region.locator(".xterm")).toHaveCount(1);
+  await expect.poll(async () => (await metrics()).closed).toBeGreaterThan(beforeHide.closed);
+  const whileHidden = await metrics();
+
+  const hidden = `hidden-42-${nonce}`;
+  const write = await leaf.invoke<{ delivered: boolean }>("local_terminal_write", {
+    sessionId,
+    data: `echo hidden-$((40+2))-${nonce}\r`,
+  });
+  expect(write.delivered).toBe(true);
+  await expect
+    .poll(async () => {
+      const snapshot = await leaf.invoke<{ output: string }>("get_terminal_output_snapshot", {
+        sessionId,
+      });
+      return snapshot.output.includes(hidden);
+    })
+    .toBe(true);
+  expect(await metrics()).toMatchObject({
+    socketFrames: whileHidden.socketFrames,
+    streamFrames: whileHidden.streamFrames,
+  });
+  expect(await terminalText(leaf)).not.toContain(hidden);
+
+  await terminal.click();
+  await expect(terminal).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => terminalText(leaf)).toContain(hidden);
+  await captureTerminalLine(leaf, hidden, "desktop-leaf-terminal-after-reveal.png");
+  evidence.hiddenLeafTerminal = {
+    socketFramesWhileHidden: 0,
+    streamFramesWhileHidden: 0,
+    recoveredFromSnapshot: true,
+  };
 });
 
 test("inactive-environment cycle on a leaf: start, switch away, finish, return, reload", async () => {

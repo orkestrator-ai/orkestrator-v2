@@ -251,6 +251,7 @@ export function createDesktopNodeClient(options: DesktopNodeClientOptions): Node
     listen: typedListen(listenRaw),
     eventStreamReady,
     terminal: {
+      suspendOutputWhenHidden: true,
       listenOutput: (sessionId, handler) =>
         listenRaw(`${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`, handler),
       outputReady: (sessionId) => eventStreamReady(`${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`),

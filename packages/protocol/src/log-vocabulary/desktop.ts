@@ -64,6 +64,7 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       },
       "menu.open-external-failed":
         "A menu item could not open its page in the default browser (Help → Release Notes).",
+      "node-listen.failed": "A node listener notification could not be applied.",
       "process-memory":
         "Development only: working set per Electron process type, sampled on an interval.",
       "process-memory.failed": "Development only: one process memory sample could not be read.",

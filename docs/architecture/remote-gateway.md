@@ -404,8 +404,8 @@ its round trip is a loopback one.
   and streams output, which main discards. Input frames carry the generation
   of the `subscribed` frame, which the server pins to the channel. Container
   and worktree terminals share the leaf's terminal registry and wire input.
-- **Shown terminals.** A terminal is shown while the window's renderer listens
-  to its `terminal-output-<id>` event on that node: the preload reports node
+- **Shown terminals.** The renderer listens to `terminal-output-<id>` while
+  both the pane and its environment are visible. The preload reports node
   listens to main ([federation.md](federation.md#events)), and
   `DesktopWindowContexts` tells the workspace connection which terminals they
   are (`setTerminalOutputSessions`). `TerminalOutputRouter`
@@ -413,20 +413,24 @@ its round trip is a loopback one.
   input-only channel is replaced once its writes are answered) and hands its
   frames to the window as `{ text, generation, revision }`, the event stream's
   shape. A terminal no longer shown is unsubscribed, so its output stops at
-  the leaf.
+  the leaf. Its session stays attached and reads a snapshot when shown again.
 - **Recovery.** Output is a hint over the leaf's snapshot, never replayed by
   main. The renderer's `outputReady` waits for the terminal's first path
-  (`orkestrator:nodes:listen-ready`) and then reads its snapshot. A channel
-  that drops (socket closed, desync, a restart) is subscribed again with the
-  cursor of the last frame delivered: a `delta` or `current` answer is
+  (`orkestrator:nodes:listen-ready`) and then reads its snapshot. The first path
+  also sends a reconcile notice in case readiness timed out before it opened.
+  A closed socket or restarted channel resubscribes with the cursor of the last
+  frame delivered. A server desync clears that cursor so an oversized replay
+  cannot repeat. A `delta` or `current` answer is
   continuous, and anything else, including any change of path, sends the
   renderer `{ desynced: true }` so it reads its snapshot again. A closed socket
   is reopened for shown terminals without waiting for a keystroke.
 - **Output fallback.** A terminal the socket cannot carry (the upgrade refused
   by an older leaf or relay, the channel refused, or the channel not back
   within 2 s) moves to one filtered event stream
-  (`includeEvents=terminal-output-<id>,…`) holding just those terminals, as a
-  browser's terminal stream does. Each open of that stream asks its terminals
+  (`excludeEvents=terminal-output-&includeEvents=terminal-output-<id>,…&includeEventsExact=1`).
+  It uses the terminal-only handshake without a push connection or an
+  authoritative replay cursor. Older leaves ignore `includeEventsExact`
+  and keep their existing prefix filter. Each open of the stream asks its terminals
   to reconcile, because terminal output is never replayed. The terminal moves
   back to its channel when the socket offers one.
 - **Routes.** Direct and SSH-loopback routes authenticate the grant in band

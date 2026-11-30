@@ -483,9 +483,7 @@ export function createNodeApis(ipcRenderer: IpcRendererLike) {
         eventStreamReady: (event: string) =>
           open(entry).then(() =>
             event && entry.listeners.has(event)
-              ? ipcRenderer
-                  .invoke<void>("orkestrator:nodes:listen-ready", nodeId, event)
-                  .catch(() => undefined)
+              ? ipcRenderer.invoke<void>("orkestrator:nodes:listen-ready", nodeId, event)
               : undefined,
           ),
         eventStreamConnection: {

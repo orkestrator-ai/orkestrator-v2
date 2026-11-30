@@ -62,6 +62,9 @@ import { registerArtifactHostIpc, type ArtifactHostController } from "./artifact
 import { parseNodeId } from "./node-ipc.js";
 import { incompatibilityIpcMessage } from "@orkestrator/protocol/contract/errors";
 import { ipcErrorMessage } from "@orkestrator/protocol/contract/ipc-error";
+import { createLogger, logErrorKind } from "@orkestrator/protocol/logger";
+
+const log = createLogger("desktop");
 
 /**
  * The contract envelope (`{ command, args, domain?, version?, critical? }`,
@@ -499,8 +502,8 @@ export function registerMainIpc({
     on(channel, (event, ...args) => {
       try {
         listener(event, ...args);
-      } catch {
-        // The requesting window closed while this was on its way.
+      } catch (error) {
+        log.warn("node-listen.failed", { channel, kind: logErrorKind(error) });
       }
     });
   notifyNodes("orkestrator:nodes:listen", (event, nodeId, name) =>

@@ -6,6 +6,7 @@ import {
   relayedNodeEventNodeId,
 } from "@orkestrator/protocol/node-events";
 import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@orkestrator/protocol/gateway-event-stream";
+import { TERMINAL_WEBSOCKET_MAX_SESSION_ID_BYTES } from "@orkestrator/protocol/terminal-websocket";
 import type { ConnectionManager } from "./connection-manager.js";
 import { NODE_EVENT_CHANNEL, NODE_SCOPE_RELEASED_EVENT } from "./node-ipc.js";
 import { TERMINAL_OUTPUT_EVENT_PREFIX } from "./terminal-output-router.js";
@@ -63,14 +64,10 @@ const ALWAYS_FORWARDED_NODE_EVENTS: ReadonlySet<string> = new Set([
   NATIVE_EVENT_STREAM_CONNECTED_EVENT,
   NODE_SCOPE_RELEASED_EVENT,
 ]);
-/**
- * Distinct event names one document may listen to on one node. A document
- * past it gets every event of that node, as before listens were reported.
- */
+/** Distinct event names one document may listen to on one node. */
 export const MAX_NODE_LISTENS = 4_096;
-const MAX_NODE_EVENT_NAME_LENGTH = 512;
-
-type NodeListens = { events: Set<string>; overflowed: boolean };
+const MAX_NODE_EVENT_NAME_LENGTH =
+  TERMINAL_OUTPUT_EVENT_PREFIX.length + TERMINAL_WEBSOCKET_MAX_SESSION_ID_BYTES;
 
 type IpcSender = { sender?: { id: number } };
 
@@ -133,7 +130,7 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
    * The node events each window's document listens to, by renderer ID and
    * node. Only these cross IPC on `orkestrator:node-event`.
    */
-  private readonly nodeListens = new Map<number, Map<string, NodeListens>>();
+  private readonly nodeListens = new Map<number, Map<string, Set<string>>>();
   /** What each node scope connection was last told its windows show. */
   private readonly appliedTerminalOutput = new Map<string, string>();
   lastFocusedWindowId: number | null = null;
@@ -227,17 +224,14 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
   addNodeListen(event: IpcSender | undefined, nodeId: string, name: unknown): void {
     const context = this.forEvent(event);
     if (typeof name !== "string" || name.length === 0) throw new Error("Expected an event name");
-    const byNode = this.nodeListens.get(context.contents.id) ?? new Map<string, NodeListens>();
+    if (name.length > MAX_NODE_EVENT_NAME_LENGTH) throw new Error("Node event name is too long");
+    const byNode = this.nodeListens.get(context.contents.id) ?? new Map<string, Set<string>>();
+    const listens = byNode.get(nodeId) ?? new Set<string>();
+    if (listens.has(name)) return;
+    if (listens.size >= MAX_NODE_LISTENS) throw new Error("Node event listen limit reached");
     this.nodeListens.set(context.contents.id, byNode);
-    const listens = byNode.get(nodeId) ?? { events: new Set<string>(), overflowed: false };
     byNode.set(nodeId, listens);
-    if (listens.events.has(name)) return;
-    if (listens.events.size >= MAX_NODE_LISTENS || name.length > MAX_NODE_EVENT_NAME_LENGTH) {
-      // Forward everything rather than drop an event someone waits for.
-      listens.overflowed = true;
-      return;
-    }
-    listens.events.add(name);
+    listens.add(name);
     if (name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) this.syncNodeTerminalOutput();
   }
 
@@ -246,8 +240,8 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
     const context = this.forEvent(event);
     const byNode = this.nodeListens.get(context.contents.id);
     const listens = byNode?.get(nodeId);
-    if (!listens?.events.delete(name)) return;
-    if (listens.events.size === 0 && !listens.overflowed) byNode!.delete(nodeId);
+    if (!listens?.delete(name)) return;
+    if (listens.size === 0) byNode!.delete(nodeId);
     if (name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) this.syncNodeTerminalOutput();
   }
 
@@ -263,10 +257,13 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
    */
   nodeListenReady(event: IpcSender | undefined, nodeId: string, name: unknown): Promise<void> {
     const context = this.forEvent(event);
-    if (typeof name !== "string" || !name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX))
-      return Promise.resolve();
-    if (!this.nodeListens.get(context.contents.id)?.get(nodeId)?.events.has(name))
-      return Promise.resolve();
+    if (
+      typeof name !== "string" ||
+      !this.nodeListens.get(context.contents.id)?.get(nodeId)?.has(name)
+    ) {
+      return Promise.reject(new Error("Node event listen was not registered"));
+    }
+    if (!name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) return Promise.resolve();
     const connectionId = this.nodeConnectionOf(context.contents, nodeId);
     const connections = this.options.connections();
     if (!connectionId || !connections?.terminalOutputReady) return Promise.resolve();
@@ -287,8 +284,7 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
 
   private nodeListensTo(contents: RendererContents, nodeId: string, event: string): boolean {
     if (ALWAYS_FORWARDED_NODE_EVENTS.has(event)) return true;
-    const listens = this.nodeListens.get(contents.id)?.get(nodeId);
-    return listens !== undefined && (listens.overflowed || listens.events.has(event));
+    return this.nodeListens.get(contents.id)?.get(nodeId)?.has(event) ?? false;
   }
 
   /**
@@ -305,7 +301,7 @@ export class DesktopWindowContexts<T extends DesktopWindowContextRecord> {
         if (contents.isDestroyed()) continue;
         const listens = this.nodeListens.get(contents.id)?.get(nodeId);
         if (!listens) continue;
-        for (const name of listens.events) {
+        for (const name of listens) {
           if (name.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) {
             const sessionId = name.slice(TERMINAL_OUTPUT_EVENT_PREFIX.length);
             if (sessionId) sessions.add(sessionId);

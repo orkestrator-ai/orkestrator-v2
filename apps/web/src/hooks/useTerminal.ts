@@ -146,6 +146,8 @@ interface UseTerminalOptions {
   user?: string;
   /** Replay the backend's bounded output buffer when attaching to an existing PTY */
   replayOutputBuffer?: boolean;
+  /** Whether the pane and its environment are visible. Applies to demand-driven transports. */
+  outputVisible?: boolean;
   /** Attach only to an existing backend-owned PTY; never create a replacement session. */
   attachExistingOnly?: boolean;
   /** Persist prompt and settled-output activity for this environment-owned agent PTY. */
@@ -301,6 +303,7 @@ export function useTerminal({
   persistSession = false,
   user,
   replayOutputBuffer = false,
+  outputVisible = true,
   attachExistingOnly = false,
   trackEnvironmentActivity = false,
   onReconnectRequest,
@@ -314,6 +317,15 @@ export function useTerminal({
   // The node this terminal's PTY lives on (plan item 3010).
   const scope = useNodeScope();
   const api = useMemo(() => terminalBackendForScope(scope), [scope]);
+  const shouldListenOutput =
+    outputVisible || !replayOutputBuffer || !scope.client.terminal.suspendOutputWhenHidden;
+  const outputVisibleRef = useRef(shouldListenOutput);
+  const syncOutputVisibilityRef = useRef<((visible: boolean) => void) | null>(null);
+
+  useLayoutEffect(() => {
+    outputVisibleRef.current = shouldListenOutput;
+    syncOutputVisibilityRef.current?.(shouldListenOutput);
+  }, [shouldListenOutput]);
 
   const unlistenRef = useRef<UnlistenFn | null>(null);
   const listenAbortControllerRef = useRef<AbortController | null>(null);
@@ -598,6 +610,11 @@ export function useTerminal({
       let pendingLiveBytes = 0;
       let pendingLiveOverflow = false;
       let disposed = false;
+      let outputController: AbortController | null = null;
+      let stopOutput: UnlistenFn | null = null;
+      let outputReady = Promise.resolve();
+      let initialSnapshotRequested = false;
+      let outputSnapshotStarted = false;
       // Buffer immediately; output can arrive after the output listener is
       // registered but before the lifecycle listener and first snapshot exist.
       let snapshotPending = replayOutputBuffer;
@@ -808,7 +825,7 @@ export function useTerminal({
       };
 
       const reconcileSnapshot = (): Promise<void> => {
-        if (disposed || !isCurrentConnect() || !replayOutputBuffer) {
+        if (disposed || !isCurrentConnect() || !outputSnapshotStarted || !replayOutputBuffer) {
           return Promise.resolve();
         }
         if (reconciliationPromise) {
@@ -832,12 +849,13 @@ export function useTerminal({
               // wait for the next live/reconnect trigger instead of tight-looping.
               attempts < 2 &&
               !disposed &&
+              outputSnapshotStarted &&
               isCurrentConnect()
             );
           })
           .finally(() => {
             reconciliationPromise = null;
-            if (reconciliationQueued && !disposed && isCurrentConnect()) {
+            if (reconciliationQueued && !disposed && outputSnapshotStarted && isCurrentConnect()) {
               if (reconciliationRetryTimer) clearTimeout(reconciliationRetryTimer);
               reconciliationRetryTimer = setTimeout(() => {
                 reconciliationRetryTimer = null;
@@ -870,56 +888,88 @@ export function useTerminal({
         setIsConnecting(false);
       };
 
-      const outputUnlisten = await listenTerminalOutput(
-        scope,
-        id,
-        (payload) => {
-          const data = decodeTerminalOutputPayload(payload);
-          if (data === null) {
-            void releaseIfSessionStopped();
-            return reconcileSnapshot();
-          }
-          const cursor = terminalOutputCursor(payload);
-          const pending: PendingOutput = {
-            data,
-            revision: cursor.revision,
-            generation: cursor.generation,
-          };
+      const handleOutput = (payload: TerminalOutputPayload) => {
+        const data = decodeTerminalOutputPayload(payload);
+        if (data === null) {
+          void releaseIfSessionStopped();
+          return reconcileSnapshot();
+        }
+        const cursor = terminalOutputCursor(payload);
+        const pending: PendingOutput = {
+          data,
+          revision: cursor.revision,
+          generation: cursor.generation,
+        };
 
-          if (snapshotPending) {
-            bufferLiveOutput(pending);
-            return;
-          }
-          if (pending.revision === null || pending.generation === null) {
-            return applyLiveOutput(pending);
-          }
-          if (activeGeneration === null) {
-            activeGeneration = pending.generation;
-            lastAppliedRevision = 0;
-            lastReceivedRevision = pending.revision;
-            return applyLiveOutput(pending);
-          }
-          if (
-            pending.generation !== activeGeneration ||
-            pending.revision > lastReceivedRevision + 1
-          ) {
-            bufferLiveOutput(pending);
-            return reconcileSnapshot();
-          }
-          if (pending.revision <= lastReceivedRevision) return;
+        if (snapshotPending) {
+          bufferLiveOutput(pending);
+          return;
+        }
+        if (pending.revision === null || pending.generation === null) {
+          return applyLiveOutput(pending);
+        }
+        if (activeGeneration === null) {
+          activeGeneration = pending.generation;
+          lastAppliedRevision = 0;
           lastReceivedRevision = pending.revision;
           return applyLiveOutput(pending);
-        },
-        listenAbortController.signal,
-      );
+        }
+        if (
+          pending.generation !== activeGeneration ||
+          pending.revision > lastReceivedRevision + 1
+        ) {
+          bufferLiveOutput(pending);
+          return reconcileSnapshot();
+        }
+        if (pending.revision <= lastReceivedRevision) return;
+        lastReceivedRevision = pending.revision;
+        return applyLiveOutput(pending);
+      };
 
-      if (!isCurrentConnect()) {
-        safelyUnlisten(outputUnlisten);
-        return {
-          dispose: () => {},
-          reconcileInitial: async () => {},
-        };
-      }
+      const reconcileWhenReady = async (): Promise<void> => {
+        const controller = outputController;
+        if (!controller) return;
+        await outputReady;
+        if (controller !== outputController || disposed || !isCurrentConnect()) return;
+        outputSnapshotStarted = true;
+        await reconcileSnapshot();
+      };
+
+      const syncOutputVisibility = (visible: boolean): void => {
+        if (visible === Boolean(outputController)) return;
+        outputSnapshotStarted = false;
+        if (!visible) {
+          outputController?.abort();
+          outputController = null;
+          safelyUnlisten(stopOutput);
+          stopOutput = null;
+          outputReady = Promise.resolve();
+          return;
+        }
+        const controller = new AbortController();
+        outputController = controller;
+        snapshotPending = replayOutputBuffer;
+        outputReady = listenTerminalOutput(scope, id, handleOutput, controller.signal)
+          .then((unlisten) => {
+            if (controller.signal.aborted) safelyUnlisten(unlisten);
+            else stopOutput = unlisten;
+          })
+          .catch((error: unknown) => {
+            if (!controller.signal.aborted) throw error;
+          });
+        if (!initialSnapshotRequested) {
+          // The initial attachment awaits this; visibility can replace it
+          // while the lifecycle subscription is still being registered.
+          void outputReady.catch(() => undefined);
+        } else {
+          void reconcileWhenReady().catch((error: unknown) => {
+            if (disposed || outputController !== controller) return;
+            setError(
+              error instanceof Error ? error.message : "Failed to listen for terminal output",
+            );
+          });
+        }
+      };
 
       const reconnectUnlisteners: UnlistenFn[] = [];
       const dispose = () => {
@@ -929,17 +979,22 @@ export function useTerminal({
         if (listenAbortControllerRef.current === listenAbortController) {
           listenAbortControllerRef.current = null;
         }
-        safelyUnlisten(outputUnlisten);
+        if (syncOutputVisibilityRef.current === syncOutputVisibility) {
+          syncOutputVisibilityRef.current = null;
+        }
+        syncOutputVisibility(false);
         for (const unlisten of reconnectUnlisteners) safelyUnlisten(unlisten);
         if (reconciliationRetryTimer) clearTimeout(reconciliationRetryTimer);
         reconciliationRetryTimer = null;
       };
 
-      // Publish the generation-local disposer before lifecycle registration.
-      // Disconnect/identity changes can now cancel the output listener even if
-      // the second listen call is still pending.
+      // Lifecycle and live output have separate subscriptions. Hiding a pane
+      // changes only output demand, leaving the terminal attached.
       unlistenRef.current = dispose;
+      syncOutputVisibilityRef.current = syncOutputVisibility;
       try {
+        syncOutputVisibility(outputVisibleRef.current);
+        await outputReady;
         if (replayOutputBuffer) {
           reconnectUnlisteners.push(
             ...(await listenTerminalReconnects(
@@ -974,7 +1029,10 @@ export function useTerminal({
 
       return {
         dispose,
-        reconcileInitial: () => (replayOutputBuffer ? reconcileSnapshot() : Promise.resolve()),
+        reconcileInitial: () => {
+          initialSnapshotRequested = true;
+          return reconcileWhenReady();
+        },
       };
     };
 

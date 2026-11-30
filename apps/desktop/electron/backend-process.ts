@@ -1224,7 +1224,11 @@ export class BackendHttpClient {
     void (async () => {
       try {
         const url = this.endpoint("/__orkestrator/events");
+        // Older leaves ignore the exact-match modifier. The paired filters
+        // still give those leaves a terminal-only stream with legacy matching.
+        url.searchParams.set("excludeEvents", TERMINAL_OUTPUT_EVENT_PREFIX);
         url.searchParams.set("includeEvents", events.join(","));
+        url.searchParams.set("includeEventsExact", "1");
         const response = await fetch(
           url,
           this.init({

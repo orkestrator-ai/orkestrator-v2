@@ -354,8 +354,9 @@ A connection's events go to (`relayBackendEvent`, `desktop-window-contexts.ts`):
   and `orkestrator:nodes:listens-reset` for a new document), so an event no
   renderer listens to never crosses IPC. The stream's own state
   (`native-event-stream-connected`, `node-scope-released`) always does. A
-  document past `MAX_NODE_LISTENS` names on one node gets all of that node's
-  events. The terminals among those listens are the ones a leaf workspace
+  document at `MAX_NODE_LISTENS` names on one node keeps its registered events
+  and receives a registration error for new names. The terminals among those
+  listens are the ones a leaf workspace
   carries output for
   ([remote-gateway.md](remote-gateway.md#leaf-terminals-from-the-desktop)).
 

@@ -11,6 +11,7 @@ import {
 } from "@orkestrator/protocol/terminal-websocket";
 
 import { TERMINAL_INPUT_RESUME_COMMAND } from "@orkestrator/protocol/terminal-input-sequencer";
+import { installControlledTimeout } from "../../../tests/helpers/controlled-timeout";
 import { BackendHttpClient } from "../electron/backend-process";
 import {
   splitUtf8,
@@ -670,10 +671,10 @@ describe("TerminalInputSocket output of shown terminals", () => {
     expect(subscribes(connection)).toEqual([{ type: "subscribe", requestId: 1, sessionId: "s" }]);
     expect(routes).toEqual([["s", "ready", false]]);
     connection.receiveBinary(outputFrame(7, 1, "hé"));
-    connection.receiveBinary(outputFrame(7, 2, "llo"));
+    connection.receiveBinary(outputFrame(7, 2, "\uFEFFllo"));
     expect(outputs).toEqual([
       { sessionId: "s", text: "hé", revision: 1 },
-      { sessionId: "s", text: "llo", revision: 2 },
+      { sessionId: "s", text: "\uFEFFllo", revision: 2 },
     ]);
     expect(socket.getStats()).toMatchObject({ outputChannels: 1, outputFrames: 2 });
     // Input on the same terminal uses the same channel.
@@ -710,7 +711,7 @@ describe("TerminalInputSocket output of shown terminals", () => {
     expect(socket.getStats().outputChannels).toBe(1);
   });
 
-  test("a desync resubscribes from the last frame delivered, after pending input", async () => {
+  test("a desync abandons the replay cursor and waits for pending input", async () => {
     const { socket, show, subscribes, subscribed, outputs, routes } = outputHarness();
     const connection = await show();
     connection.receiveBinary(outputFrame(7, 1, "a"));
@@ -732,13 +733,73 @@ describe("TerminalInputSocket output of shown terminals", () => {
       type: "subscribe",
       requestId: 2,
       sessionId: "s",
-      knownGeneration: 5,
-      knownRevision: 1,
     });
-    subscribed(connection, resubscribe, 8, "delta");
-    expect(routes.at(-1)).toEqual(["s", "ready", true]);
-    connection.receiveBinary(outputFrame(8, 2, "b"));
+    subscribed(connection, resubscribe, 8);
+    expect(routes.at(-1)).toEqual(["s", "ready", false]);
+    connection.receiveBinary(outputFrame(8, 4, "b"));
     expect(outputs.map((output) => output.text)).toEqual(["a", "b"]);
+  });
+
+  test("a retired socket only settles input while its replacement advances output", async () => {
+    const { socket, show, connections, subscribes, subscribed, outputs, routes } = outputHarness({
+      reconnectDelayMs: 0,
+    });
+    const old = await show();
+    old.receiveBinary(outputFrame(7, 1, "old"));
+    const pending = socket.send(write("s", "y"))!;
+    socket.retarget({ baseUrl: "https://leaf.test", token: "okg_new", generation: 2 });
+    expect(routes.at(-1)).toEqual(["s", "lost", undefined]);
+    await tick();
+    const current = connections.at(-1)!;
+    current.receive({ type: "ready", version: 1, socketId: "replacement", features: [] });
+    subscribed(current, subscribes(current).at(-1)!, 8, "delta");
+    old.receiveBinary(outputFrame(7, 2, "duplicate"));
+    current.receiveBinary(outputFrame(8, 2, "current"));
+    old.receiveBinary(outputFrame(7, 99, "late"));
+    old.receive({ type: "input-results", channelId: 7, throughOperationId: 1 });
+    await pending;
+    expect(outputs.map(({ text }) => text)).toEqual(["old", "current"]);
+    current.finish(1006);
+    await tick();
+    const reopened = connections.at(-1)!;
+    reopened.receive({ type: "ready", version: 1, socketId: "reopened", features: [] });
+    expect(subscribes(reopened).at(-1)).toMatchObject({ knownGeneration: 5, knownRevision: 2 });
+  });
+
+  test("an idle denied output subscription retries and hiding cancels the next retry", async () => {
+    const retryMs = 123;
+    const clock = installControlledTimeout(retryMs);
+    try {
+      const { socket, connections, subscribes, subscribed, routes, advance } = outputHarness({
+        subscribeRetryDelayMs: retryMs,
+        maxSubscribeRetryDelayMs: retryMs,
+      });
+      socket.setOutput("s", true);
+      await tick();
+      const connection = connections[0]!;
+      connection.receive({ type: "ready", version: 1, socketId: "socket", features: [] });
+      const deny = () =>
+        connection.receive({
+          type: "error",
+          code: "subscription-denied",
+          message: "Terminal session is unavailable",
+          requestId: subscribes(connection).at(-1)!.requestId as number,
+        });
+      deny();
+      expect(routes.at(-1)).toEqual(["s", "unavailable", undefined]);
+      advance(retryMs);
+      expect(clock.advance()).toBe(1);
+      expect(subscribes(connection)).toHaveLength(2);
+      subscribed(connection, subscribes(connection).at(-1)!, 7);
+      expect(routes.at(-1)).toEqual(["s", "ready", false]);
+      connection.receive({ type: "unsubscribed", channelId: 7 });
+      deny();
+      socket.setOutput("s", false);
+      expect(clock.pendingCount()).toBe(0);
+      expect(subscribes(connection)).toHaveLength(3);
+    } finally {
+      clock.restore();
+    }
   });
 
   test("a closed socket is reopened for shown terminals without waiting for a keystroke", async () => {

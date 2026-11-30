@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import {
   DesktopWindowContexts,
   type DesktopWindowConnections,
@@ -282,6 +283,7 @@ function harness() {
       sent,
       ipcListenCount,
       raw: (channel: string, ...args: unknown[]) => handlers.get(channel)!(sender, ...args),
+      notify: (channel: string, ...args: unknown[]) => ipcRenderer.send?.(channel, ...args),
       close: () => {
         destroyed = true;
         closed();
@@ -309,6 +311,20 @@ function harness() {
 }
 
 describe("node-addressed invoke and events through main", () => {
+  test("invalid listener IPC is logged without including the submitted payload", () => {
+    const { renderer } = harness();
+    const window = renderer(1);
+    const logs = captureLogs();
+    try {
+      expect(() => window.notify("orkestrator:nodes:listen", "bk_a", "")).not.toThrow();
+      expect(logs.outputs.map(({ line }) => line)).toContain(
+        "[desktop] node-listen.failed channel=orkestrator:nodes:listen kind=Error",
+      );
+    } finally {
+      logs.restore();
+    }
+  });
+
   test("main rethrows an already coded refusal without replacing its instance", async () => {
     const h = harness();
     const w = h.renderer(1);

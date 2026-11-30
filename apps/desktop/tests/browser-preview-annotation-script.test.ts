@@ -397,6 +397,48 @@ describe("bounded, sanitized evidence", () => {
     expect(masks).toHaveLength(4);
   });
 
+  test("prepare waits for two frames even when each takes longer than 150 ms", async () => {
+    const harness = page(`<button id="go">Go</button>`);
+    setRect(harness.document.getElementById("go")!, { x: 10, y: 10, width: 40, height: 20 });
+    harness.start("element");
+    click(harness, harness.document.getElementById("go")!);
+    // A software-rendered DPR 2 surface: frames land about 160 ms apart.
+    let frames = 0;
+    Object.defineProperty(harness.window, "requestAnimationFrame", {
+      configurable: true,
+      value: (callback: (time: number) => void) =>
+        setTimeout(() => {
+          frames += 1;
+          callback(performance.now());
+        }, 160),
+    });
+    const probe = await harness.prepare();
+    expect(probe?.captureId).toBe("capture-1");
+    expect(frames).toBe(2);
+  });
+
+  test("prepare does not wait for frames a hidden page never produces", async () => {
+    const harness = page(`<button id="go">Go</button>`);
+    setRect(harness.document.getElementById("go")!, { x: 10, y: 10, width: 40, height: 20 });
+    harness.start("element");
+    click(harness, harness.document.getElementById("go")!);
+    Object.defineProperty(harness.document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    let requested = 0;
+    Object.defineProperty(harness.window, "requestAnimationFrame", {
+      configurable: true,
+      value: () => {
+        requested += 1;
+        return 0;
+      },
+    });
+    const probe = await harness.prepare();
+    expect(probe?.captureId).toBe("capture-1");
+    expect(requested).toBe(0);
+  });
+
   test("stable ids are recorded only when unique and not generated", () => {
     const harness = page(`
       <button id="dup">One</button><button id="dup">Two</button>

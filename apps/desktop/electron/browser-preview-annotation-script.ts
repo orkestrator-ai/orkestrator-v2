@@ -794,6 +794,16 @@ function installBrowserPreviewCaptureRuntime(
       sensitiveComplete: sensitive.complete,
     };
   };
+  /**
+   * Resolves once the frame after the last style change has been produced, so
+   * `capturePage()` sees the selected highlight and the masks. Two animation
+   * frames can take 100–150 ms on a software-rendered device-pixel-ratio 2
+   * surface, and a shorter cut-off let the capture take the previous frame,
+   * still showing the hover outline (flake 9806). The time limit only stops a
+   * page that has stopped producing frames from holding the capture; a hidden
+   * page produces none, so it does not wait at all. Inlined: this function is
+   * serialized into the page.
+   */
   const waitForPaint = (): Promise<void> =>
     new Promise((resolve) => {
       let done = false;
@@ -803,8 +813,12 @@ function installBrowserPreviewCaptureRuntime(
         resolve();
       };
       const request = window.requestAnimationFrame?.bind(window);
-      if (request) request(() => request(finish));
-      window.setTimeout(finish, 150);
+      if (!request || document.visibilityState === "hidden") {
+        finish();
+        return;
+      }
+      request(() => request(finish));
+      window.setTimeout(finish, 1_000);
     });
   /** Leave only the selected-target highlight, mask sensitive fields, and wait for paint. */
   const prepare = async (captureId: string) => {

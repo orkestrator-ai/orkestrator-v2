@@ -1445,7 +1445,8 @@ app.post("/session/:id/compact", async (c) => {
   if (outcome === "closing") return c.json({ error: SESSION_CLOSING_ERROR }, 409);
   if (outcome === "unavailable") return c.json({ error: "Compaction could not be started" }, 503);
   // 202: `thread/compact/start` returns before the rewrite has happened. The
-  // session stays busy until the bridge sees `thread/compacted`.
+  // session stays busy until the bridge sees a completed compaction item (or
+  // the deprecated `thread/compacted` from an older Codex).
   return c.json({ status: "accepted" }, 202);
 });
 

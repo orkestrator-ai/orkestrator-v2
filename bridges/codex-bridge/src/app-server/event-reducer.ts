@@ -389,17 +389,18 @@ export function reduceNotification(
     }
 
     /**
-     * The only terminal edge for `thread/compact/start`, which returns before the
-     * rewrite has happened. Without it the bridge could never learn that
-     * compaction finished, and the thread it marked busy would stay busy.
+     * A terminal edge for `thread/compact/start`, which returns before the
+     * rewrite has happened. Deprecated in Codex 0.169.0, which reports a
+     * completed `contextCompaction` item instead and no longer sends this; older
+     * Codex still does, so both finish a compaction, once
+     * (`app-server-runtime-compaction.ts`).
      *
-     * The notification's `turnId` is deliberately dropped: the compaction turn is
-     * never the thread's active turn, so a turn-scoped event would be parked and
-     * then discarded as stale.
+     * Retain the wire turn ID for correlation. The runtime handles this
+     * before the generic turn-scoped event queue.
      */
     case "thread/compacted": {
-      if (!threadId) return { events: [] };
-      return { events: [{ kind: "thread.compacted", threadId, ...base }] };
+      if (!threadId || !turnId) return { events: [] };
+      return { events: [{ kind: "thread.compacted", threadId, turnId, ...base }] };
     }
 
     // Another client rewound the thread (our own `thread/revert` reports here

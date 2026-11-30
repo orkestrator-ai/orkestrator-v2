@@ -1,3 +1,4 @@
+import type { CompactionAttempt, PendingCompactionRow } from "../app-server-runtime-compaction.js";
 /**
  * Two-layer session model for the app-server engine.
  *
@@ -237,11 +238,17 @@ export interface ThreadContext {
    *
    * Compaction is asynchronous: the RPC returns immediately and the model
    * rewrites the thread's context in the background, finishing with a
-   * `thread/compacted` notification. Until that arrives the thread is genuinely
+   * completed `contextCompaction` item (or `thread/compacted` before Codex
+   * 0.169.0). Until that arrives the thread is genuinely
    * busy — a prompt dispatched in the gap races the rewrite — so this holds the
    * overlap guard the way `activeTurn` does for a turn.
    */
   compacting: boolean;
+  compactionAttempt?: CompactionAttempt;
+  /** Recent standalone turn IDs, with the transcript position for legacy-first delivery. */
+  recentCompactionTurns?: Map<string, PendingCompactionRow | null>;
+  /** Released operations whose turn ID has yet to be observed. */
+  unidentifiedCompactions?: number;
   name?: string | null;
   cwd?: string;
   /** True once `thread/unsubscribe` has been sent. */

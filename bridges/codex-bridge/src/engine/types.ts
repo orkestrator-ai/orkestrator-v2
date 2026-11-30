@@ -526,7 +526,7 @@ export type EngineEvent = EngineEventMeta &
      * runtime parks turn-scoped events against the active turn, and compaction's
      * turn is never the active one, so it would be dropped as stale.
      */
-    | { kind: "thread.compacted"; threadId: string }
+    | { kind: "thread.compacted"; threadId: string; turnId: string }
     | {
         kind: "thread.usage.updated";
         threadId: string;

@@ -508,17 +508,44 @@ describe("usage and limits", () => {
 });
 
 describe("compaction", () => {
+  test("a completed contextCompaction item reaches the runtime as a compaction item", () => {
+    // Codex 0.169.0's terminal edge for `/compact`, replacing the deprecated
+    // `thread/compacted`. The runtime finishes the held compaction on it.
+    const events = reduce("item/completed", {
+      threadId: "t1",
+      turnId: "turn-compact",
+      item: { id: "c-1", type: "contextCompaction" },
+    });
+    expect(events).toEqual([
+      {
+        kind: "item.completed",
+        threadId: "t1",
+        turnId: "turn-compact",
+        item: { id: "c-1", type: "compaction", text: "" },
+        engineGeneration: 1,
+        handle: "handle-1",
+      },
+    ]);
+  });
+
   test("thread/compacted is a thread-scoped terminal edge, not a turn event", () => {
-    // The only signal that background compaction finished. It carries a turnId on
+    // The older signal that background compaction finished. It carries a turnId on
     // the wire, but the compaction turn is never the thread's active turn, so
     // including it would get the event parked and then dropped as stale.
     const events = reduce("thread/compacted", { threadId: "t1", turnId: "turn-9" });
     expect(events).toEqual([
-      { kind: "thread.compacted", threadId: "t1", engineGeneration: 1, handle: "handle-1" },
+      {
+        kind: "thread.compacted",
+        threadId: "t1",
+        turnId: "turn-9",
+        engineGeneration: 1,
+        handle: "handle-1",
+      },
     ]);
   });
 
-  test("thread/compacted without a thread id is dropped", () => {
+  test("thread/compacted without both IDs is dropped", () => {
+    expect(reduce("thread/compacted", { threadId: "t1" })).toEqual([]);
     expect(reduce("thread/compacted", { turnId: "turn-9" })).toEqual([]);
     expect(reduce("thread/compacted", undefined)).toEqual([]);
   });

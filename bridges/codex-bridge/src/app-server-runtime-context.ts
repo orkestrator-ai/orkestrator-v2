@@ -167,7 +167,8 @@ export class CodexRuntimeContext {
   /** Forces `recovering` → `failed`, keyed by thread, so it can never be permanent. */
   readonly recoveryBackstops = new Map<string, ReturnType<typeof setTimeout>>();
   /**
-   * Releases a thread whose `thread/compacted` never arrived.
+   * Releases a thread whose compaction never reported finishing (no completed
+   * `contextCompaction` item and no `thread/compacted`).
    *
    * Compaction has no response to wait on, so a lost notification would leave
    * the thread `running` for the life of the bridge.

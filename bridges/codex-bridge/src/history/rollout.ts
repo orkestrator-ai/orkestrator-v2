@@ -1256,13 +1256,7 @@ const ROLLOUT_TOOL_CALL_TYPES = new Set(["function_call", "custom_tool_call", "l
  * finishing while a code-mode cell runs is work the reload does not render on
  * its own, so that cell keeps its `exec` row.
  */
-const NON_TOOL_TURN_ITEM_TYPES = new Set([
-  "UserMessage",
-  "AgentMessage",
-  "Reasoning",
-  "ContextCompaction",
-  "Plan",
-]);
+const NON_TOOL_TURN_ITEM_TYPES = new Set(["UserMessage", "AgentMessage", "Reasoning", "Plan"]);
 
 /** Code-mode cells awaiting their output during one replay; the oldest settles beyond this. */
 export const MAX_OPEN_CODE_MODE_CELLS = 256;
@@ -1453,6 +1447,10 @@ async function replayPersistedRollout(
    * message ("fork from here") silently became impossible.
    */
   let currentTurnId: string | undefined;
+  // A checkpoint precedes its corresponding completed item. Legacy rollouts
+  // keep the checkpoint even when they omit the item.
+  let compactionCheckpointRendered = false;
+  let currentTurnHasUserMessage = false;
   let currentTurnModel: string | undefined;
   let currentAssistantMessage: NormalizedMessage | undefined;
   /**
@@ -1634,9 +1632,21 @@ async function replayPersistedRollout(
     commandSettlement.append(id!, cell.message.parts, parts);
   };
 
+  const appendCompaction = (timestamp: string): void => {
+    // Auto-compaction is a part in the prompt turn's assistant row. Manual
+    // compaction has a turn of its own and opens a dedicated row.
+    ensureAssistantMessage(timestamp).parts.push({ type: "compaction", content: "" });
+    if (!currentTurnHasUserMessage) closeAssistantRow();
+  };
+
   const visitCompletedItem = (item: unknown, timestamp: string): void => {
     if (!item || typeof item !== "object" || Array.isArray(item)) return;
     const fields = item as Record<string, unknown>;
+    if (fields.type === "ContextCompaction") {
+      if (!compactionCheckpointRendered) appendCompaction(timestamp);
+      compactionCheckpointRendered = false;
+      return;
+    }
     if (fields.type === ROLLOUT_COMMAND_EXECUTION_ITEM_TYPE) {
       visitCommandRecord(fields);
       return;
@@ -1767,6 +1777,8 @@ async function replayPersistedRollout(
       settleOpenCells();
       commandSettlement.reset();
       currentTurnId = recordTurnId;
+      compactionCheckpointRendered = false;
+      currentTurnHasUserMessage = false;
       turnCallIds.clear();
       typedPromptConsumed = false;
       currentTurnModel = undefined;
@@ -1778,6 +1790,12 @@ async function replayPersistedRollout(
 
     const timestamp =
       typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+
+    if (record.type === "compacted" && currentTurnId) {
+      appendCompaction(timestamp);
+      compactionCheckpointRendered = true;
+      return;
+    }
 
     if (record.type === "event_msg" && record.payload?.type === "item_completed") {
       visitCompletedItem(record.payload.item, timestamp);
@@ -1952,6 +1970,7 @@ async function replayPersistedRollout(
       return;
     }
 
+    currentTurnHasUserMessage = true;
     closeAssistantRow();
     messages.push({
       id: nextRowId("user"),

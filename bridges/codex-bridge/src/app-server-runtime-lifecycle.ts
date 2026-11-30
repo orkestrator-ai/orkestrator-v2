@@ -84,6 +84,7 @@ import { legacyCommandChange, type CodexEvidenceSource } from "./change-evidence
 
 import { isMissingRolloutError } from "./app-server/errors.js";
 import { CodexCapacityRetry } from "./app-server-runtime-capacity-retry.js";
+import { handleCompactionEvent } from "./app-server-runtime-compaction.js";
 
 import {
   isNativeAgentExecutionPolicy,
@@ -919,13 +920,8 @@ export class CodexRuntimeLifecycle {
       return;
     }
 
-    // Compaction is thread-scoped, not turn-scoped: its turn is never the active
-    // one, so routing it through the parking logic below would drop it and leave
-    // the thread busy forever.
-    if (event.kind === "thread.compacted") {
-      this.ctx.callbacks.finishCompaction(context);
-      return;
-    }
+    if (handleCompactionEvent(this.ctx, context, event)) return;
+
     // Thread-scoped too, and asynchronous: it reads the surviving turns, which
     // the read loop must never wait for.
     if (event.kind === "thread.reverted") {
@@ -1883,8 +1879,11 @@ export class CodexRuntimeLifecycle {
         continue;
       }
 
-      // The child that was compacting is gone, so its `thread/compacted` will
+      // The child that was compacting is gone, so its completion signal will
       // never arrive. Release the hold here or the thread stays busy forever.
+      context.compactionAttempt = undefined;
+      context.recentCompactionTurns = undefined;
+      context.unidentifiedCompactions = undefined;
       if (context.compacting) {
         context.compacting = false;
         this.ctx.callbacks.clearCompactionBackstop(context.threadId);

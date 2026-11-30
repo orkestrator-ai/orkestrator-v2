@@ -36,7 +36,8 @@ export type TabType =
   | "multi-review"
   | "pull-request";
 
-// Maximum number of tabs allowed (matches Ctrl+1-9 shortcuts)
+// Maximum number of tabs allowed, counted as the tab bar shows them
+// (`countTabsTowardLimit`: an agent embedded in a design is not a tab of its own).
 export const MAX_TABS = MAX_TABS_PER_ENVIRONMENT;
 
 // Options for creating a tab
@@ -49,6 +50,11 @@ export interface CreateTabOptions {
   designPlacement?: "split" | "current";
   /** Caller-owned ID used to bind durable backend work to the tab before it mounts. */
   tabId?: string;
+  /**
+   * Open this native agent directly inside the given design canvas tab.
+   * The design's embedded agent shares its tab slot.
+   */
+  embedIn?: string;
   /** Focus an existing caller-owned tab instead of treating its id as a collision. */
   activateExistingTab?: boolean;
   /** Initial prompt to send to agent (only for claude/opencode tabs) */
@@ -138,6 +144,7 @@ interface TerminalContextValue {
   setCreateTab: (
     fn: ((type: CreatableTabType, options?: CreateTabOptions) => boolean) | null,
   ) => void;
+  /** Selects a tab of the active pane by 0-based index; `LAST_TAB_INDEX` is the last. */
   selectTab: ((index: number) => void) | null;
   setSelectTab: (fn: ((index: number) => void) | null) => void;
   closeActiveTab: (() => void) | null;

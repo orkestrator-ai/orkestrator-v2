@@ -29,6 +29,7 @@ import {
 } from "./design-canvas-context";
 import { downloadBlob } from "@/lib/chat/artifact-download";
 import { writeImage as writeClipboardImage } from "@/lib/clipboard-image-write";
+import { detectShortcutPlatform, isZoomResetShortcut } from "@/lib/keyboard-shortcuts";
 import { failureOf, importDesignDocument } from "@/lib/design-client";
 import { useDesignApi, useDesignScope } from "./design-scope";
 import { useDesignCanvas } from "./design-controller";
@@ -1157,14 +1158,15 @@ export function DesignCanvasTab({
     zoomBy,
   ]);
 
-  // Ctrl/⌘+0 resets the canvas to 100%, not the app. The app-wide zoom
-  // shortcut (App.tsx) listens on window and is registered before any canvas
-  // mounts, so the canvas claims the key in the capture phase.
+  // ⌘0 (Ctrl+0 off macOS) resets the canvas to 100%, not the app. The
+  // app-wide zoom shortcut (App.tsx) listens on window and is registered
+  // before any canvas mounts, so the canvas claims the key in the capture
+  // phase. ⌃0 on macOS is left to the last-tab shortcut.
   useEffect(() => {
     if (!isActive || !ownsGlobalShortcuts) return;
     const onZoomReset = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || !(event.metaKey || event.ctrlKey)) return;
-      if (event.key !== "0" || isTextEditingTarget(event.target)) return;
+      if (event.defaultPrevented || !isZoomResetShortcut(event, detectShortcutPlatform())) return;
+      if (isTextEditingTarget(event.target)) return;
       event.preventDefault();
       zoom100();
     };

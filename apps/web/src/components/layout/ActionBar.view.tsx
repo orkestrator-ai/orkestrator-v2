@@ -565,7 +565,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         ) : createPrLaunchPending ? (
           "Pull request creation is already underway"
         ) : !canLaunchBackendJob ? (
-          "Maximum tabs reached"
+          `All ${MAX_TABS} tabs are in use`
         ) : (
           <>
             <p>Launch agent to create a pull request</p>
@@ -1489,7 +1489,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                           !isRunning
                             ? "Container must be running"
                             : !canLaunchBackendJob
-                              ? "Maximum tabs reached"
+                              ? `All ${MAX_TABS} tabs are in use`
                               : "Launch agent to commit and push changes"
                         }
                       >
@@ -1879,7 +1879,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                   ? "The environment must be ready to resolve conflicts."
                   : "The container must be running to resolve conflicts."
                 : !canLaunchResolve
-                  ? "Maximum tabs reached."
+                  ? `All ${MAX_TABS} tabs are in use. Close one first.`
                   : null,
           busy: resolveLaunchInFlight,
           onResolve: () => {

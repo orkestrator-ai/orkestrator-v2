@@ -30,6 +30,7 @@ import {
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useTerminalContext, MAX_TABS, type AgentLaunchModeOverride } from "@/contexts";
+import { detectShortcutPlatform, tabShortcutTarget } from "@/lib/keyboard-shortcuts";
 import type { DefaultAgent, Environment } from "@/types";
 import type {
   ActionDefaultKey,
@@ -1476,25 +1477,13 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
 
-      // Handle Ctrl+number for tab selection (1-9) - works on all platforms
-      // Using Ctrl specifically to avoid conflicts with ⌘+number on Mac (used for other OS shortcuts)
-      // Note: selectTab internally bounds-checks against the active pane's tab count
-      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-        // Use e.code (physical key) as primary since e.key can vary with keyboard layouts
-        // e.code is "Digit1", "Digit2", etc. for number keys
-        let num = NaN;
-        if (e.code?.startsWith("Digit")) {
-          num = parseInt(e.code.slice(5), 10);
-        } else {
-          // Fallback to e.key for compatibility
-          num = parseInt(e.key, 10);
-        }
-
-        if (num >= 1 && num <= 9 && selectTab) {
-          e.preventDefault();
-          selectTab(num - 1); // Convert to 0-based index
-          return;
-        }
+      // Ctrl+number selects a tab of the active pane on every platform (Ctrl,
+      // not ⌘, to stay clear of macOS's ⌘+number). selectTab bounds-checks.
+      const tabTarget = tabShortcutTarget(e, detectShortcutPlatform());
+      if (tabTarget !== null && selectTab) {
+        e.preventDefault();
+        selectTab(tabTarget);
+        return;
       }
 
       if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "c") {

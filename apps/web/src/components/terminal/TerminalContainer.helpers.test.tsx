@@ -1878,7 +1878,7 @@ describe("TerminalContainer", () => {
           root: {
             kind: "leaf",
             id: "default",
-            tabs: Array.from({ length: 9 }, (_, index) => ({
+            tabs: Array.from({ length: MAX_TABS }, (_, index) => ({
               id: `tab-${index}`,
               type: "plain" as const,
             })),
@@ -1903,7 +1903,7 @@ describe("TerminalContainer", () => {
 
       await waitFor(() => {
         const tabs = appCommandStore(paneLayoutStore).getState().getAllTabs("env-visible");
-        expect(tabs).toHaveLength(9);
+        expect(tabs).toHaveLength(MAX_TABS);
         expect(tabs.some((tab) => tab.type === "browser")).toBe(false);
       });
     });

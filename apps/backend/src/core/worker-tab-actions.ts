@@ -1,6 +1,7 @@
 import {
   MAX_TABS_PER_ENVIRONMENT,
   PANE_LAYOUT_VERSION,
+  countTabsTowardLimit,
   isPaneLayoutRevisionConflict,
 } from "@orkestrator/protocol/pane-layout";
 import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
@@ -104,7 +105,7 @@ function findTab(panes: MutablePaneLayoutLeaf[], match: (tab: Tab) => boolean) {
 }
 
 function tabCount(panes: MutablePaneLayoutLeaf[]): number {
-  return panes.reduce((sum, pane) => sum + pane.tabs.length, 0);
+  return countTabsTowardLimit(panes.flatMap((pane) => pane.tabs));
 }
 
 function select(

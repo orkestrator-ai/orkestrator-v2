@@ -15,10 +15,11 @@ function SearchRequests() {
 }
 
 export function KeyboardShortcutsFixture() {
-  return new URLSearchParams(window.location.search).has("in-tree") ? (
+  const query = new URLSearchParams(window.location.search);
+  return query.has("in-tree") ? (
     <InTreeFixture />
   ) : (
-    <WindowFixture />
+    <WindowFixture platform={query.get("platform") === "other" ? "other" : "mac"} />
   );
 }
 
@@ -74,7 +75,7 @@ function InTreeFixture() {
   );
 }
 
-function WindowFixture() {
+function WindowFixture({ platform }: { platform: "mac" | "other" }) {
   const host = useRef<HTMLDivElement>(null);
   const designBridge = useRef<DesignFrameBridge | null>(null);
   useEffect(() => () => designBridge.current?.close(), []);
@@ -120,7 +121,7 @@ function WindowFixture() {
       ) : (
         <SearchRequests />
       )}
-      <KeyboardShortcutsDialog platform="mac" />
+      <KeyboardShortcutsDialog platform={platform} />
     </main>
   );
 }

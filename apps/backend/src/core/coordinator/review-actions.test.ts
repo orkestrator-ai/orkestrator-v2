@@ -21,7 +21,7 @@ import type {
 } from "@orkestrator/protocol/multi-review";
 import type { ResourceChange } from "@orkestrator/protocol/resource-events";
 import type { PaneLayoutMergeInput } from "@orkestrator/protocol/pane-layout-merge";
-import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
+import { MAX_TABS_PER_ENVIRONMENT, PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { openMultiReviewTab } from "../review/tab-actions.js";
 
 let root: string;
@@ -248,8 +248,8 @@ async function fullLayout(workflowId?: string, tabId?: string) {
       root: {
         kind: "leaf",
         id: "default",
-        activeTabId: "tab-8",
-        tabs: Array.from({ length: 9 }, (_, i) =>
+        activeTabId: `tab-${MAX_TABS_PER_ENVIRONMENT - 1}`,
+        tabs: Array.from({ length: MAX_TABS_PER_ENVIRONMENT }, (_, i) =>
           i === 0 && workflowId
             ? {
                 id: tabId,
@@ -297,7 +297,7 @@ function consolidatedReport(): NonNullable<MultiReviewWorkflow["consolidatedRepo
 
 test("tab limit and environment readiness fail before launch", async () => {
   await fullLayout();
-  await expect(launch()).rejects.toThrow("maximum 9");
+  await expect(launch()).rejects.toThrow(`maximum ${MAX_TABS_PER_ENVIRONMENT}`);
   expect(start).not.toHaveBeenCalled();
   await storage.updateEnvironment(environmentId, { status: "stopped" });
   await expect(launch()).rejects.toThrow("Start the environment");
@@ -682,7 +682,7 @@ test("address does not arm hidden work when the root cannot be presented", async
     context,
   )) as MultiReviewActionResult;
   expect(outcome).toMatchObject({ outcome: "partial", ui: { status: "unavailable" } });
-  expect(outcome.recovery).toContain("maximum 9");
+  expect(outcome.recovery).toContain(`maximum ${MAX_TABS_PER_ENVIRONMENT}`);
   expect(outcome.recovery).toContain("No Address Findings handoff was queued");
   expect(outcome.recovery).not.toContain("durable handoff key");
   expect(address).not.toHaveBeenCalled();

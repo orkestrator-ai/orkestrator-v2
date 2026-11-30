@@ -1159,9 +1159,9 @@ export async function measureBusy(
           // 6. A Multi Review to completion, every slot on the fake model.
           if (reviewId) {
             await step(["review", "cancel", reviewId]);
-            // Each review opens tabs in its environment, which holds at most
-            // nine; close the last one's as a user would, or every launch
-            // after the ninth is refused (#1937's soak).
+            // Each review opens tabs in its environment, which holds only
+            // MAX_TABS_PER_ENVIRONMENT; close the last one's as a user would,
+            // or every launch past the limit is refused (#1937's soak).
             try {
               await closeReviewTabs(reviewEnvironment.id, reviewId);
             } catch (error) {

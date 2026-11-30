@@ -6,6 +6,8 @@ import {
   type TabInfo,
 } from "@/types/paneLayout";
 import type { EnvironmentPaneState, PaneLayoutState } from "@/stores/paneLayoutStore";
+import { hasRoomForTab, MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
+import { showTabLimitReachedToast } from "@/lib/tab-limit-toast";
 import {
   canHostEmbeddedTabs,
   designAgentPanelOf,
@@ -20,7 +22,7 @@ export interface EmbeddedTabActions {
    * Shows agent tab `tabId` inside design tab `hostTabId`, or with `null`
    * makes it an ordinary tab again (and selects it). Refused, returning false,
    * when either tab is missing, the tab is not an agent, or the design already
-   * shows another agent.
+   * shows another agent, or popping out would exceed the tab limit.
    */
   setTabEmbedding: (tabId: string, hostTabId: string | null, environmentId: string) => boolean;
   /** Changes where a design tab's agent panel is docked, its size or whether it shows. */
@@ -96,6 +98,10 @@ export function embeddedTabActions(get: () => PaneLayoutState, set: SetLayout): 
       if (!tab) return false;
       if (hostTabId === null) {
         if (!tab.embeddedIn) return true;
+        if (!hasRoomForTab(tabs)) {
+          showTabLimitReachedToast(MAX_TABS_PER_ENVIRONMENT);
+          return false;
+        }
         const { embeddedIn: _embeddedIn, ...detached } = tab;
         writeRoot(
           environmentId,

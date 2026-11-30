@@ -1,4 +1,5 @@
 import type { GraphTemplateRef } from "@orkestrator/protocol/graphs/library";
+import { hasRoomForTab } from "@orkestrator/protocol/pane-layout";
 import { createUniqueTabId } from "@/components/terminal/TerminalContainer.helpers";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
@@ -15,7 +16,7 @@ export function openGraphDesignerTab(options: {
   scope: NodeScope;
   environmentId: string;
   activePaneId: string;
-  allTabs: readonly Pick<TabInfo, "id" | "type">[];
+  allTabs: readonly Pick<TabInfo, "id" | "type" | "embeddedIn">[];
   maxTabs: number;
   template?: GraphTemplateRef;
   addTab: (paneId: string, tab: TabInfo, environmentId: string) => void;
@@ -34,7 +35,7 @@ export function openGraphDesignerTab(options: {
     store.setActiveTab(pane.id, openTab.id, environmentId);
     return true;
   }
-  if (options.allTabs.length >= options.maxTabs) {
+  if (!hasRoomForTab(options.allTabs, {}, options.maxTabs)) {
     options.onTabLimit();
     return false;
   }

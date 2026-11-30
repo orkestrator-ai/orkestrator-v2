@@ -6,11 +6,14 @@
  * open canvas) are unit-testable without mounting a layout.
  */
 
+import { hasRoomForTab } from "@orkestrator/protocol/pane-layout";
+
 export type DesignPlacement = "split" | "current";
 
 export interface DesignTabLike {
   id: string;
   type: string;
+  embeddedIn?: string;
   designCanvasData?: { canvasId: string };
 }
 
@@ -29,9 +32,8 @@ export type DesignOpenDecision =
   | { kind: "create"; placement: DesignPlacement; fellBack: boolean }
   | { kind: "refuse"; reason: "tab-limit" | "no-pane"; message: string };
 
-export function tabLimitMessage(maxTabs: number, needed = 1): string {
-  const room = needed > 1 ? `${needed} free tabs` : "a free tab";
-  return `This environment already has the maximum of ${maxTabs} tabs, and this needs ${room}. Close a tab you no longer need — closing a design tab never deletes the design, and you can reopen it from Saved designs.`;
+export function tabLimitMessage(maxTabs: number): string {
+  return `This environment already has the maximum of ${maxTabs} tabs, and this needs a free tab. Close a tab you no longer need — closing a design tab never deletes the design, and you can reopen it from Saved designs.`;
 }
 
 export const SPLIT_FALLBACK_MESSAGE =
@@ -58,7 +60,7 @@ export function decideDesignOpen(
 ): DesignOpenDecision {
   const existing = findDesignCanvasTab(facts.tabs, canvasId);
   if (existing) return { kind: "focus", tabId: existing.id };
-  if (facts.tabs.length >= facts.maxTabs)
+  if (!hasRoomForTab(facts.tabs, {}, facts.maxTabs))
     return { kind: "refuse", reason: "tab-limit", message: tabLimitMessage(facts.maxTabs) };
   if (!facts.hasCurrentPane)
     return {
@@ -101,12 +103,11 @@ export type DesignLaunchPlan =
 
 /**
  * Preflight for creating a new design: checked before any durable resource
- * exists so a refusal never leaves an orphan canvas behind. The agent tab is
- * embedded in the design tab but is still a tab, so it counts toward the limit.
+ * exists so a refusal never leaves an orphan canvas behind. The agent opens
+ * embedded in the design tab, so it adds nothing to the tab count.
  */
 export function planDesignLaunch(options: {
   environmentReady: boolean;
-  withAgent: boolean;
   facts: DesignLayoutFacts;
 }): DesignLaunchPlan {
   if (!options.environmentReady)
@@ -115,12 +116,11 @@ export function planDesignLaunch(options: {
       reason: "environment",
       message: "Start this environment before creating a design workspace.",
     };
-  const needed = options.withAgent ? 2 : 1;
-  if (options.facts.tabs.length + needed > options.facts.maxTabs)
+  if (!hasRoomForTab(options.facts.tabs, {}, options.facts.maxTabs))
     return {
       ok: false,
       reason: "tab-limit",
-      message: tabLimitMessage(options.facts.maxTabs, needed),
+      message: tabLimitMessage(options.facts.maxTabs),
     };
   if (!options.facts.hasCurrentPane)
     return { ok: false, reason: "no-pane", message: "There is no pane to open the design in." };

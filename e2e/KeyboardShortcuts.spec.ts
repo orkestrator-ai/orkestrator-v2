@@ -1,5 +1,24 @@
 import { expect, test } from "@playwright/test";
 
+test("Windows and Linux shortcut help reserves Ctrl+9 for the last tab", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/keyboard-shortcuts?platform=other");
+  await expect(page.getByTestId("terminal").locator("textarea")).toBeAttached();
+  await page.keyboard.press("Control+Shift+Slash");
+  await page.getByRole("textbox", { name: "Search keyboard shortcuts" }).fill("switch to");
+  const numbered = page.getByTestId("keyboard-shortcut-select-tab");
+  await expect(numbered).toContainText("Switch to a numbered tab");
+  await expect(numbered.getByText("Ctrl", { exact: true })).toBeVisible();
+  await expect(numbered.getByText("1–8", { exact: true })).toBeVisible();
+  const last = page.getByTestId("keyboard-shortcut-select-last-tab");
+  await expect(last).toContainText("Switch to the last tab");
+  await expect(last.getByText("9", { exact: true })).toBeVisible();
+  await page.getByTestId("keyboard-shortcuts-dialog").screenshot({
+    path: testInfo.outputPath("numbered-tab-shortcuts.png"),
+  });
+});
+
 test("Cmd+Shift+/ opens a searchable list of keyboard shortcuts", async ({ page }, testInfo) => {
   await page.goto("/keyboard-shortcuts");
   await expect(page.getByTestId("terminal").locator("textarea")).toBeAttached();

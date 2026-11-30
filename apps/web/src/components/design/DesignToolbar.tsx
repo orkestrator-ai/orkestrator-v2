@@ -21,7 +21,7 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
-import { DESIGN_KEYBOARD_SHORTCUTS } from "@/lib/keyboard-shortcuts";
+import { DESIGN_KEYBOARD_SHORTCUTS, detectShortcutPlatform } from "@/lib/keyboard-shortcuts";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -219,7 +219,7 @@ function toolsOf(props: DesignToolbarProps): DesignTool[] {
       icon: Percent,
       text: `${Math.round(props.zoom * 100)}%`,
       tooltip: "Zoom to 100%",
-      shortcut: "Ctrl/⌘+0",
+      shortcut: detectShortcutPlatform() === "mac" ? "⌘+0" : "Ctrl+0",
       onSelect: props.onZoom100,
       repeat: true,
     },

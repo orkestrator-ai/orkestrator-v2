@@ -1,7 +1,10 @@
 import { ipcErrorMessage } from "./contract/ipc-error.js";
 import { describe, expect, test } from "bun:test";
 import {
+  countTabsTowardLimit,
+  hasRoomForTab,
   isPaneLayoutUnsupportedVersion,
+  MAX_TABS_PER_ENVIRONMENT,
   isPaneLayoutRevisionConflict,
   LEGACY_PANE_LAYOUT_VERSION,
   PANE_LAYOUT_VERSION,
@@ -84,5 +87,47 @@ describe("isPaneLayoutRevisionConflict", () => {
     expect(isPaneLayoutRevisionConflict({ message: paneLayoutRevisionConflictMessage(1, 2) })).toBe(
       false,
     );
+  });
+});
+
+describe("the tab limit", () => {
+  const plain = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ id: `t${index}`, type: "plain" }));
+  const design = (id: string) => ({ id, type: "design-canvas" });
+
+  test("counts the tabs a tab bar shows, not a design's embedded agent", () => {
+    const tabs = [
+      ...plain(3),
+      design("d1"),
+      { id: "a1", type: "claude", embeddedIn: "d1" },
+      design("d2"),
+      { id: "a2", type: "codex", embeddedIn: "d2" },
+    ];
+    expect(countTabsTowardLimit(tabs)).toBe(5);
+  });
+
+  test("still counts orphaned, nested and second embeddings", () => {
+    const tabs = [
+      design("d1"),
+      { id: "a1", type: "claude", embeddedIn: "d1" },
+      { id: "a2", type: "claude", embeddedIn: "d1" },
+      { id: "a3", type: "claude", embeddedIn: "gone" },
+      { id: "d2", type: "design-canvas", embeddedIn: "d1" },
+    ];
+    expect(countTabsTowardLimit(tabs)).toBe(4);
+  });
+
+  test("a design's first agent fits at the limit; anything else does not", () => {
+    const full = [...plain(MAX_TABS_PER_ENVIRONMENT - 1), design("d1")];
+    expect(hasRoomForTab(full)).toBe(false);
+    expect(hasRoomForTab(full, { type: "claude", embeddedIn: "d1" })).toBe(true);
+    expect(
+      hasRoomForTab([...full, { id: "a1", type: "claude", embeddedIn: "d1" }], {
+        type: "codex",
+        embeddedIn: "d1",
+      }),
+    ).toBe(false);
+    expect(hasRoomForTab(plain(MAX_TABS_PER_ENVIRONMENT - 1))).toBe(true);
+    expect(hasRoomForTab(plain(2), {}, 2)).toBe(false);
   });
 });

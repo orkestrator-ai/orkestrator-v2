@@ -1,4 +1,6 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { countTabsTowardLimit, MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
+import { mockToastError } from "../../../../tests/mocks/sonner";
 import type { PaneLeaf, PaneNode, TabInfo } from "@/types/paneLayout";
 
 const teardownTab = mock(async (_input: unknown) => ({ completed: true }));
@@ -47,6 +49,7 @@ function seed(root: PaneNode, activePaneId = "p1") {
 
 beforeEach(() => {
   teardownTab.mockClear();
+  mockToastError.mockClear();
 });
 
 describe("agent tabs embedded in a design tab", () => {
@@ -112,6 +115,36 @@ describe("agent tabs embedded in a design tab", () => {
     const pane = leaves()[0]!;
     expect(pane.tabs.find((tab) => tab.id === "agent-1")?.embeddedIn).toBeUndefined();
     expect(pane.activeTabId).toBe("agent-1");
+  });
+
+  test("popping out needs a free tab slot across all panes", () => {
+    const ordinaryTabs = Array.from({ length: MAX_TABS_PER_ENVIRONMENT - 1 }, (_, index) => ({
+      id: `ordinary-${index}`,
+      type: "plain" as const,
+    }));
+    seed({
+      kind: "split",
+      id: "s1",
+      direction: "horizontal",
+      children: [leaf("p1", [design, agent("agent-1", design.id)]), leaf("p2", ordinaryTabs)],
+      sizes: [50, 50],
+      depth: 1,
+    });
+
+    const before = env().root;
+    expect(store().setTabEmbedding("agent-1", null, ENV)).toBe(false);
+    expect(env().root).toBe(before);
+    expect(mockToastError).toHaveBeenCalledWith(
+      "Tab limit reached",
+      expect.objectContaining({
+        description: `You can have up to ${MAX_TABS_PER_ENVIRONMENT} tabs open. Close a tab and try again.`,
+      }),
+    );
+
+    store().removeTab("p2", "ordinary-0", ENV);
+    expect(store().setTabEmbedding("agent-1", null, ENV)).toBe(true);
+    expect(countTabsTowardLimit(store().getAllTabs(ENV))).toBe(MAX_TABS_PER_ENVIRONMENT);
+    expect(store().getActivePane(ENV)?.activeTabId).toBe("agent-1");
   });
 
   test("showing the panel of a design with no stored state records it", () => {

@@ -1,8 +1,119 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { createEnvironment, StorageService } from "./service.js";
-import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
-import type { PaneLayoutMergeInput } from "@orkestrator/protocol/pane-layout-merge";
+import {
+  countTabsTowardLimit,
+  MAX_TABS_PER_ENVIRONMENT,
+  PANE_LAYOUT_VERSION,
+} from "@orkestrator/protocol/pane-layout";
+import type { PaneLayoutMergeInput, PaneLayoutTab } from "@orkestrator/protocol/pane-layout-merge";
+import { openMultiReviewTab } from "../review/tab-actions.js";
+import { openWorkerBrowserTab } from "../worker-tab-actions.js";
+import { paneLayoutLeaves } from "./index.js";
 import { storageDatabase, withTemporaryStorage } from "./test-support.js";
+
+describe("backend tab admission with a design agent", () => {
+  type Open = (storage: StorageService, environmentId: string, id: string) => Promise<unknown>;
+  const cases: Array<{ name: string; open: Open; rejectsAtLimit: boolean }> = [
+    {
+      name: "Multi Review",
+      open: (storage, environmentId, id) =>
+        openMultiReviewTab(storage, { id, environmentId, projectId: "project-1" }),
+      rejectsAtLimit: true,
+    },
+    {
+      name: "worker browser",
+      open: (storage, environmentId, id) =>
+        openWorkerBrowserTab(storage, {
+          environmentId,
+          newTabId: id,
+          navigationRequestId: id,
+          url: "https://example.test",
+        }),
+      rejectsAtLimit: true,
+    },
+    {
+      name: "native job",
+      open: (storage, environmentId, id) =>
+        storage.ensureNativeAgentJobTab({ environmentId, tabId: id, agent: "codex" }),
+      rejectsAtLimit: true,
+    },
+    {
+      name: "terminal job",
+      open: (storage, environmentId, id) =>
+        storage.ensureTerminalJobTab({ environmentId, tabId: id, type: "plain" }),
+      rejectsAtLimit: true,
+    },
+    {
+      name: "pipeline notes",
+      open: (storage, environmentId, id) =>
+        storage.ensureBuildPipelineNotesTab({ environmentId, pipelineId: id }),
+      rejectsAtLimit: false,
+    },
+    {
+      name: "setup",
+      open: (storage, environmentId) => storage.ensureSetupTab(environmentId),
+      rejectsAtLimit: false,
+    },
+  ];
+
+  test.each(cases)(
+    "$name counts visible slots and refuses a new tab at capacity",
+    async ({ open, rejectsAtLimit }) => {
+      await withTemporaryStorage(async (storage) => {
+        const environment = createEnvironment("project-1", { environmentType: "local" });
+        Object.assign(environment, {
+          status: "running",
+          setupPhase: "ready",
+          worktreePath: "/fixture",
+        });
+        await storage.addEnvironment(environment);
+        const tabs = [
+          { id: "design", type: "design-canvas", designCanvasData: { canvasId: "canvas" } },
+          {
+            id: "agent",
+            type: "agent-native",
+            embeddedIn: "design",
+            nativeAgentData: { platform: "codex", environmentId: environment.id },
+          },
+          ...Array.from({ length: MAX_TABS_PER_ENVIRONMENT - 2 }, (_, i) => ({
+            id: `plain-${i}`,
+            type: "plain",
+          })),
+        ];
+        const layoutWith = (leafTabs: PaneLayoutTab[]): PaneLayoutMergeInput => ({
+          version: PANE_LAYOUT_VERSION,
+          containerId: null,
+          activePaneId: "pane",
+          root: { kind: "leaf", id: "pane", tabs: leafTabs, activeTabId: "design" },
+        });
+        const initial = await storage.savePaneLayout(environment.id, layoutWith(tabs), 0);
+        await open(storage, environment.id, "first-new");
+        const opened = (await storage.getPaneLayout(environment.id))!;
+        const openedTabs = paneLayoutLeaves(opened.root).flatMap((pane) => pane.tabs);
+        expect(opened.revision).toBe(initial.revision + 1);
+        expect(openedTabs).toHaveLength(MAX_TABS_PER_ENVIRONMENT + 1);
+        expect(countTabsTowardLimit(openedTabs)).toBe(MAX_TABS_PER_ENVIRONMENT);
+        expect(openedTabs).toContainEqual(
+          expect.objectContaining({ id: "agent", embeddedIn: "design" }),
+        );
+
+        // Fill the last slot with an unrelated tab so every attempt is a new open,
+        // including setup, which otherwise finds and reuses its existing tab.
+        const full = await storage.savePaneLayout(
+          environment.id,
+          layoutWith([...tabs, { id: "last", type: "plain" }]),
+          opened.revision,
+        );
+        if (rejectsAtLimit) {
+          await expect(open(storage, environment.id, "second-new")).rejects.toThrow("maximum");
+        } else {
+          await open(storage, environment.id, "second-new");
+        }
+        expect(await storage.getPaneLayout(environment.id)).toEqual(full);
+      });
+    },
+  );
+});
 
 describe("pane layout intent persistence", () => {
   const layout = (activeTabId: string | null, tabs = ["tab-a", "tab-b"]): PaneLayoutMergeInput => ({

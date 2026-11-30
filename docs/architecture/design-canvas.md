@@ -67,8 +67,12 @@ design tab.
 
 - **Embedding.** The agent stays an ordinary native tab in the design tab's
   pane, marked `embeddedIn: <design tab id>`, so the backend, agent mail, tab
-  teardown and every tab lookup still find it. The tab strip and Ctrl+1–9
-  skip it and its host renders it. After every pane-store change
+  teardown and every tab lookup still find it. The tab strip and the
+  Ctrl+number shortcuts skip it and its host renders it, and it does not count
+  toward the environment's tab limit (`countTabsTowardLimit` in
+  `packages/protocol/src/pane-layout.ts`): a design and its agent use one
+  slot, so the dialog opens it straight into the design (`embedIn`) even when
+  only one slot is free. After every pane-store change
   `normalizeEmbeddedTabs` (`apps/web/src/lib/pane-layout-embedded.ts`)
   keeps three facts true: the agent follows its design to another pane (a
   pane left with nothing else closes), a pane never selects an embedded tab
@@ -401,7 +405,7 @@ cursors bound to structure) and virtualized, always keeping the focused and
 selected rows mounted so keyboard focus survives scrolling.
 
 Navigation: Fit all (Shift+1, the bare frame-corners icon), Zoom to selection
-(Shift+2, the frame corners with a target inside), 100% (Ctrl/⌘+0),
+(Shift+2, the frame corners with a target inside), 100% (⌘+0 on macOS, Ctrl+0 elsewhere),
 pointer-anchored wheel/pinch zoom, Shift+wheel and middle-drag pan, keyboard
 move/resize of frames (Arrow, Alt+Arrow, Shift for 10 px), numeric frame
 fields and device presets, frame selection (clicking a frame title outlines

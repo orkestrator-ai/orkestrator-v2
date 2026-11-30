@@ -1,4 +1,5 @@
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
+import { detectShortcutPlatform, isZoomResetShortcut } from "@/lib/keyboard-shortcuts";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { listen } from "@/lib/native/events";
 import { exit, restart } from "@/lib/native/process";
@@ -812,7 +813,7 @@ function ConnectedApp() {
   // Global keyboard shortcuts for zoom (CMD+/CMD- on Mac, Ctrl+/Ctrl- on Windows/Linux)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // A focused surface that owns the key (the design canvas's Ctrl/⌘+0) claimed it first.
+      // A focused design canvas can claim its zoom reset in the capture phase.
       if (e.defaultPrevented) return;
       // Handle CMD (Mac) or Ctrl (Windows/Linux) key combinations
       // Require exactly one modifier key (not both)
@@ -834,8 +835,8 @@ function ConnectedApp() {
         return;
       }
 
-      // CMD/Ctrl+0 (reset zoom)
-      if (e.key === "0") {
+      // CMD/Ctrl+0 (reset zoom); ⌃0 on macOS selects the last tab instead.
+      if (isZoomResetShortcut(e, detectShortcutPlatform())) {
         e.preventDefault();
         resetZoom();
         return;

@@ -38,7 +38,10 @@ import { forgetAgentHandoff } from "@/lib/agent-handoff";
 import { reportNativeTabTeardownFailure } from "@/lib/tab-teardown-notice";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { hasRoomForTab, MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
+import { canHostEmbeddedTabs, findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { withEmbeddedTabs, type EmbeddedTabActions } from "@/lib/pane-layout-embedded-actions";
+import { showTabLimitReachedToast } from "@/lib/tab-limit-toast";
 
 const log = createLogger("web.pane-layout");
 
@@ -211,6 +214,8 @@ export interface PaneLayoutState extends EmbeddedTabActions {
   hydration: Map<string, PaneLayoutHydrationStatus>;
   // Currently active environment ID
   activeEnvironmentId: string | null;
+  /** In-memory signal for revealing a tab explicitly selected again. */
+  tabReselection: { environmentId: string; paneId: string } | null;
 
   // Actions
   setActiveEnvironment: (environmentId: string) => void;
@@ -224,13 +229,14 @@ export interface PaneLayoutState extends EmbeddedTabActions {
   /**
    * Adds a tab and selects it. `activate: false` adds a new tab without
    * changing the pane's selection; an existing tab is selected either way.
+   * An embedded agent is added directly to its design's pane or refused.
    */
   addTab: (
     paneId: string,
     tab: TabInfo,
     environmentId?: string,
     options?: { activate?: boolean },
-  ) => void;
+  ) => boolean;
   canAddTabInSplit: (paneId: string, environmentId: string) => boolean;
   addTabInSplit: (paneId: string, tab: TabInfo, environmentId: string) => boolean;
   removeTab: (paneId: string, tabId: string, environmentId?: string) => void;
@@ -613,6 +619,7 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
     environments: new Map(),
     hydration: new Map(),
     activeEnvironmentId: null,
+    tabReselection: null,
 
     // Getter functions for current environment state
     getRoot: (environmentId) => getEnvironmentPaneState(get(), environmentId).root,
@@ -771,14 +778,15 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
       const state = get();
       // Use explicit environmentId if provided, otherwise fall back to activeEnvironmentId
       const envId = environmentId ?? state.activeEnvironmentId;
-      if (!envId) return;
+      if (!envId) return false;
 
       const envState = state.environments.get(envId);
-      if (!envState) return;
+      if (!envState) return false;
 
       // Check if a tab with this ID already exists in any pane
       const existingPane = findPaneWithTab(envState.root, tab.id);
       if (existingPane) {
+        if (tab.embeddedIn !== undefined) return false;
         // Tab already exists - just activate it instead of duplicating
         log.debug("tab.reactivated", () => ({ tabId: tab.id, paneId: existingPane.id }));
         const newRoot = updateLeaf(envState.root, existingPane.id, (leaf) => ({
@@ -788,7 +796,7 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
         const newEnvs = new Map(state.environments);
         newEnvs.set(envId, { ...envState, root: newRoot, activePaneId: existingPane.id });
         set({ environments: newEnvs });
-        return;
+        return true;
       }
 
       // Every newly-created native tab immediately carries the canonical
@@ -796,17 +804,41 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
       // restored from older pane records.
       const nativeAgentData = getNativeAgentData(tab);
       const canonicalTab = nativeAgentData ? { ...tab, nativeAgentData } : tab;
+      const hostId = tab.embeddedIn;
+      let targetPaneId = paneId;
+      if (hostId !== undefined) {
+        const hostPane = findPaneWithTab(envState.root, hostId);
+        const host = hostPane?.tabs.find((candidate) => candidate.id === hostId);
+        if (!nativeAgentData || !hostPane || !host || !canHostEmbeddedTabs(host)) return false;
+        if (findEmbeddedTab(hostPane.tabs, hostId)) return false;
+        const tabs = getAllLeaves(envState.root).flatMap((leaf) => leaf.tabs);
+        if (!hasRoomForTab(tabs, canonicalTab)) {
+          showTabLimitReachedToast(MAX_TABS_PER_ENVIRONMENT);
+          return false;
+        }
+        targetPaneId = hostPane.id;
+      } else if (!findLeaf(envState.root, paneId)) {
+        return false;
+      }
 
-      // Tab doesn't exist - add it to the specified pane
-      const newRoot = updateLeaf(envState.root, paneId, (leaf) => ({
+      // Publish the tab in its final pane with its selection.
+      const newRoot = updateLeaf(envState.root, targetPaneId, (leaf) => ({
         ...leaf,
         tabs: [...leaf.tabs, canonicalTab],
-        activeTabId: options?.activate === false && leaf.activeTabId ? leaf.activeTabId : tab.id,
+        activeTabId:
+          options?.activate === false && leaf.activeTabId ? leaf.activeTabId : (hostId ?? tab.id),
       }));
-
       const newEnvs = new Map(state.environments);
-      newEnvs.set(envId, { ...envState, root: newRoot });
+      newEnvs.set(envId, {
+        ...envState,
+        root: newRoot,
+        activePaneId:
+          hostId !== undefined && options?.activate !== false
+            ? targetPaneId
+            : envState.activePaneId,
+      });
       set({ environments: newEnvs });
+      return true;
     },
 
     canAddTabInSplit: (paneId, environmentId) => {
@@ -942,7 +974,12 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
 
       const newEnvs = new Map(get().environments);
       newEnvs.set(envId, { ...current, root: newRoot, activePaneId: paneId });
-      set({ environments: newEnvs });
+      set({
+        environments: newEnvs,
+        ...(pane.activeTabId === (host ?? tabId)
+          ? { tabReselection: { environmentId: envId, paneId } }
+          : {}),
+      });
     },
 
     moveTab: (fromPaneId, toPaneId, tabId, toIndex, environmentId) => {

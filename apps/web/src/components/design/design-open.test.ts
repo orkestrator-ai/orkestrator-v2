@@ -76,20 +76,29 @@ describe("decideDesignOpen", () => {
 });
 
 describe("planDesignLaunch", () => {
-  test("needs two free tabs with an agent and one without", () => {
-    const nearlyFull = facts({ tabs: tabs(MAX - 1) });
-    const withAgent = planDesignLaunch({
-      environmentReady: true,
-      withAgent: true,
-      facts: nearlyFull,
-    });
-    expect(withAgent.ok).toBe(false);
-    if (!withAgent.ok) {
-      expect(withAgent.reason).toBe("tab-limit");
-      expect(withAgent.message).toContain("2 free tabs");
-    }
+  test("needs one free tab, because the agent opens inside the design", () => {
     expect(
-      planDesignLaunch({ environmentReady: true, withAgent: false, facts: nearlyFull }),
+      planDesignLaunch({ environmentReady: true, facts: facts({ tabs: tabs(MAX - 1) }) }),
+    ).toEqual({
+      ok: true,
+      placement: "current",
+    });
+    const full = planDesignLaunch({ environmentReady: true, facts: facts({ tabs: tabs(MAX) }) });
+    expect(full.ok).toBe(false);
+    if (!full.ok) {
+      expect(full.reason).toBe("tab-limit");
+      expect(full.message).toContain("a free tab");
+    }
+  });
+
+  test("an agent embedded in an open design does not use up a tab", () => {
+    const withEmbedded = [
+      ...tabs(MAX - 2),
+      { id: "design-1", type: "design-canvas", designCanvasData: { canvasId: "c1" } },
+      { id: "agent-1", type: "claude", embeddedIn: "design-1" },
+    ];
+    expect(
+      planDesignLaunch({ environmentReady: true, facts: facts({ tabs: withEmbedded }) }),
     ).toEqual({
       ok: true,
       placement: "current",
@@ -97,7 +106,7 @@ describe("planDesignLaunch", () => {
   });
 
   test("refuses before creating anything when the environment is not ready", () => {
-    const plan = planDesignLaunch({ environmentReady: false, withAgent: false, facts: facts() });
+    const plan = planDesignLaunch({ environmentReady: false, facts: facts() });
     expect(plan.ok === false && plan.reason).toBe("environment");
   });
 
@@ -106,7 +115,6 @@ describe("planDesignLaunch", () => {
       expect(
         planDesignLaunch({
           environmentReady: true,
-          withAgent: true,
           facts: facts({ canSplit }),
         }),
       ).toEqual({ ok: true, placement: "current" });

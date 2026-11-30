@@ -1,6 +1,7 @@
 import {
   MAX_TABS_PER_ENVIRONMENT,
   PANE_LAYOUT_VERSION,
+  countTabsTowardLimit,
   isPaneLayoutRevisionConflict,
 } from "@orkestrator/protocol/pane-layout";
 import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
@@ -87,9 +88,11 @@ export async function openMultiReviewTab(
     const existing = existingPane?.tabs.find(matches);
     if (
       !existing &&
-      panes.reduce((sum, pane) => sum + pane.tabs.length, 0) >= MAX_TABS_PER_ENVIRONMENT
+      countTabsTowardLimit(panes.flatMap((pane) => pane.tabs)) >= MAX_TABS_PER_ENVIRONMENT
     )
-      throw new Error("Close a tab before opening Multi Review (maximum 9 tabs)");
+      throw new Error(
+        `Close a tab before opening Multi Review (maximum ${MAX_TABS_PER_ENVIRONMENT} tabs)`,
+      );
     const pane = existingPane ?? panes.find((pane) => pane.id === desired.activePaneId) ?? panes[0];
     if (!pane) throw new Error("The saved layout has no pane");
     const tabId =

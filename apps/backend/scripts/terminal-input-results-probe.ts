@@ -47,6 +47,7 @@ import {
 
 import { registryCommandAccess } from "../src/core/nodes/workspace-grant-test-support.js";
 import type { BackendHelloIdentity } from "../src/gateway.js";
+import type { OrkestratorGatewayOptions } from "../src/gateway-support-core.js";
 import { startGateway, type StartedGateway } from "./gateway-frame-costs.js";
 import type { ProbePageCounts, ProbePageStart } from "./terminal-input-results-probe-page.ts";
 
@@ -173,7 +174,10 @@ export function phaseBetween(before: ProbePageCounts, after: ProbePageCounts): P
 }
 
 /** The leaf: a fake terminal backend that records and echoes every write. */
-export async function startLeaf(rendererRoot: string) {
+export async function startLeaf(
+  rendererRoot: string,
+  nodeHooks?: OrkestratorGatewayOptions["nodeHooks"],
+) {
   const writes: string[] = [];
   let revision = 0;
   let leaf: StartedGateway | undefined;
@@ -198,7 +202,7 @@ export async function startLeaf(rendererRoot: string) {
         return null;
       },
     },
-    { rendererRoot, backendHello: async () => identity },
+    { rendererRoot, backendHello: async () => identity, ...(nodeHooks ? { nodeHooks } : {}) },
   );
   return {
     leaf,

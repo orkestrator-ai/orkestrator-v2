@@ -29,8 +29,10 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { configureLogger } from "@orkestrator/protocol/logger";
+import { parseBackendId } from "@orkestrator/protocol/federation";
 
 import { BackendHttpClient } from "../../desktop/electron/backend-process.js";
+import { ClientGrantService } from "../src/core/nodes/client-grants.js";
 import {
   BURST_KEYS,
   keysFor,
@@ -161,7 +163,18 @@ async function main(): Promise<boolean> {
     const rendererRoot = path.join(dir, "dist");
     await mkdir(rendererRoot);
     await writeFile(path.join(rendererRoot, "index.html"), "<div></div>");
-    const { leaf, writes, reset } = await startLeaf(rendererRoot);
+    const grants = new ClientGrantService();
+    const { token: relayGrant } = grants.issue({
+      controllerId: parseBackendId("bk_command"),
+      label: "Desktop terminal probe",
+      ttlMs: 60_000,
+    });
+    const { leaf, writes, reset } = await startLeaf(rendererRoot, {
+      isPortalOriginAllowed: () => false,
+      noteControllerContact: () => undefined,
+      authenticateGrant: (token) => grants.authenticate(token)?.expiresAt ?? null,
+      onGrantRevoked: (token, close) => grants.onRevoke(token, close),
+    });
     stops.push(leaf.stop);
     const command = await startCommand(rendererRoot, leaf);
     stops.push(command.stop);
@@ -182,6 +195,7 @@ async function main(): Promise<boolean> {
         const { baseUrl, token } = targets[route];
         const client = new BackendHttpClient(baseUrl, token, {
           terminalWebSocket: transport === "websocket",
+          ...(route === "relay" ? { relayGrant } : {}),
         });
         try {
           // A terminal mounting reads its snapshot, which opens the channel.

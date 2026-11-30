@@ -4,13 +4,13 @@ import {
   parseTerminalWebSocketServerControlFrame,
   TERMINAL_BINARY_FRAME_TYPE,
   TERMINAL_WEBSOCKET_CLOSE,
+  TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS_PER_SESSION,
   TERMINAL_WEBSOCKET_SOCKET_HARD_BUFFER_BYTES,
   TERMINAL_WEBSOCKET_SUBPROTOCOL,
   type TerminalWebSocketServerControlFrame,
 } from "@orkestrator/protocol/terminal-websocket";
 import type { WebSocket } from "ws";
 
-import { TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS_PER_SESSION } from "../src/terminal-websocket-server";
 import {
   nextTerminalControl,
   nextTurn,
@@ -106,6 +106,39 @@ const inputResult = (channelId: number, throughOperationId: number) => ({
 
 describe("terminal WebSocket cumulative input results", () => {
   const options = { protocols: TERMINAL_WEBSOCKET_SUBPROTOCOL };
+
+  test("an HTTP write waits for accepted input from a disconnected socket", async () => {
+    const { backend, writes, open } = gatedBackend();
+    const { gateway, info } = await startGateway({ backend });
+    const { socket, inbox } = await openTerminalSocket(info, options);
+    const channel = await subscribe(socket, inbox, "session", 1);
+    sendInput(socket, channel, 1, "first");
+    sendInput(socket, channel, 2, "second");
+    await serverCaughtUp(socket, inbox, 1);
+    socket.terminate();
+
+    const { terminalWebSocket } = gateway as unknown as {
+      terminalWebSocket: { drainAcceptedOperations(sessionId: string): Promise<void> | undefined };
+    };
+    const drain = spyOn(terminalWebSocket, "drainAcceptedOperations");
+    const request = fetch(new URL("/__orkestrator/invoke", info.url), {
+      method: "POST",
+      headers: { authorization: `Bearer ${info.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        command: "terminal_write",
+        args: { sessionId: "session", data: "third" },
+      }),
+    });
+    try {
+      await waitUntil(() => drain.mock.calls.length === 1, "HTTP request did not reach the drain");
+      expect(writes).toEqual(["first"]);
+    } finally {
+      open();
+      drain.mockRestore();
+    }
+    expect((await request).ok).toBe(true);
+    expect(writes).toEqual(["first", "second", "third"]);
+  });
 
   test("input that completes together is answered by one frame, and runs in order", async () => {
     const { backend, writes, open } = gatedBackend();

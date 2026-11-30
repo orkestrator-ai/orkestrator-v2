@@ -49,6 +49,8 @@ import type { CommandInvocation } from "./core/commands/index.js";
 import { decodeInvokeEnvelope } from "@orkestrator/protocol/contract/envelope";
 import { codedErrorWire } from "@orkestrator/protocol/contract/errors";
 import { mcpFailure } from "@orkestrator/protocol/mcp-management";
+import { parseTerminalInputRequest } from "@orkestrator/protocol/terminal-input-batcher";
+import { parseTerminalLifecycleCommand } from "@orkestrator/protocol/terminal-input-sequencer";
 import * as Result from "effect/Result";
 import { createHash } from "node:crypto";
 import {
@@ -206,6 +208,20 @@ export class GatewayHandlers {
         command === "public_action" && options.controllerId
           ? withRelayController(safeArgs, options.controllerId)
           : safeArgs;
+      const terminal =
+        parseTerminalInputRequest(command, invokeArgs) ??
+        parseTerminalLifecycleCommand(command, invokeArgs);
+      if (terminal && !("kind" in terminal && terminal.kind === "start")) {
+        const drain = this.ctx.terminalWebSocket.drainAcceptedOperations(terminal.sessionId);
+        if (drain) {
+          await drain;
+          if (cancel.signal.aborted) return;
+          if (!this.auth.requestCredentialMatches(request)) {
+            jsonResponse(response, 401, { error: "Authentication required" });
+            return;
+          }
+        }
+      }
       const result = await this.ctx.backend.invoke(command, invokeArgs, {
         ...invocation,
         signal: cancel.signal,

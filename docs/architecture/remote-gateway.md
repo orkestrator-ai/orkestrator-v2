@@ -398,20 +398,26 @@ keeps HTTP: its round trip is a loopback one.
   sends no output, replay or desync on that channel: the desktop already gets
   terminal output on main's event stream. An older server ignores the field
   and streams output, which main discards. Input frames carry the generation
-  of the `subscribed` frame, which the server pins to the channel.
+  of the `subscribed` frame, which the server pins to the channel. Container
+  and worktree terminals share the leaf's terminal registry and wire input.
 - **Routes.** Direct and SSH-loopback routes authenticate the grant in band
   (the leaf refuses an origin-less upgrade authenticated by header). The relay
-  route (`/__orkestrator/nodes/<id>/__orkestrator/terminal`) sends the command
-  node credential as a bearer header, which the relay requires, and the relay
-  forwards the upgrade to the leaf as it does for the browser. Sockets are
+  route (`/__orkestrator/nodes/<id>/__orkestrator/terminal/workspace`) sends the
+  command-node credential to authorize the upgrade at the relay and a separate
+  leaf grant. The relay authenticates to the leaf with that grant, which keeps
+  the socket subject to its workspace's renewal and revocation. An older relay
+  cannot serve this route. Sockets are
   `connectPreviewWebSocket` over `node:net`/`node:tls` with Nagle off.
 - **Fallback.** Until the channel is ready, and for five minutes after a route
   refuses the upgrade (400, 403, 404, 405, 426 or 501; an older leaf or command
-  node), `send` declines and the write goes over HTTP. HTTP is not ordered with
-  the socket at the gateway, so the shared sequencer holds an HTTP fallback
-  until every earlier socket write of that terminal is answered (a failure has
-  fenced the terminal by then), and writes after HTTP wait for its response as
-  before. Delivered once, in order, either way.
+  node), `send` declines and the write goes over HTTP. The shared sequencer
+  waits for earlier socket results before entering HTTP and batches input
+  while the channel is unavailable. A recovered channel waits for the HTTP
+  queue to drain. Resize, detach and explicit resume wait
+  for outstanding acknowledgements even after the callers have been cancelled.
+  After a disconnected socket, the leaf also drains previously accepted
+  operations before invoking HTTP input, resize or detach. Older leaves that
+  omit `input-preserves-bom` receive frame-leading U+FEFF over HTTP.
 - **Grants.** A renewal keeps the same token, so the socket carries on. A new
   route or credential retires the socket: it takes nothing new and closes once
   its writes are answered, and that terminal's next writes use HTTP until
@@ -421,9 +427,11 @@ keeps HTTP: its round trip is a loopback one.
   request does. Suspending the client (no verified route) retires the socket.
 - **Liveness and bounds.** A write unanswered for 30 s closes the socket and
   fails what it held. A quiet socket is pinged every 10 s (the `ping` feature)
-  and replaced after two unanswered pings. Pending input is capped at 1,024
-  writes and 2 MiB per socket (over that, HTTP); timers belong to a socket and
-  stop when it closes, and tearing the connection down disposes it.
+  and replaced after two unanswered pings. A missing ready or subscribe reply
+  also retires the link. Pending input is capped at 256 frames and 1 MiB per
+  terminal, and 1,024 frames and 2 MiB per socket. Overflow goes through the
+  ordered HTTP batcher. Idle channels are released on detach or eviction, and
+  timers stop when the socket closes.
 
 `apps/backend/scripts/terminal-input-desktop-probe.ts` types into the same fake
 leaf, relay and 40 ms-each-way proxy as the browser probe, with main's client

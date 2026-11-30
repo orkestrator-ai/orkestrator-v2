@@ -177,6 +177,7 @@ export type WorkspaceScopeInput = {
   workspaceId: string;
   baseUrl: string;
   token: string;
+  relayGrant?: string;
   nodeId?: string;
   onUnavailable?: () => void;
 };
@@ -1300,6 +1301,7 @@ export class ConnectionManager {
       // as a dropped stream does, rather than at the next renewal tick.
       onCredentialRefused: () => this.workspaceUnavailable(connectionId, client),
       terminalWebSocket: this.workspaceTerminalWebSocket,
+      relayGrant: input.relayGrant,
       ...(dispatcher ? { dispatcher } : {}),
     });
     const remote: RemoteConnection = {
@@ -1330,12 +1332,15 @@ export class ConnectionManager {
     client.setRelayedEvents(this.relayedEvents.get(connectionId) ?? []);
   }
 
-  rebindWorkspace(scope: string, input: { baseUrl: string; token: string }): void {
+  rebindWorkspace(
+    scope: string,
+    input: { baseUrl: string; token: string; relayGrant?: string },
+  ): void {
     const remote = this.remoteForScope(scope);
     if (!remote?.connectionId.startsWith(WORKSPACE_CONNECTION_PREFIX))
       throw new Error("Workspace is closed.");
     remote.transport = { baseUrl: input.baseUrl, release: () => undefined };
-    this.retargetRemote(remote, input.baseUrl, input.token, false);
+    this.retargetRemote(remote, input.baseUrl, input.token, false, input.relayGrant);
   }
 
   release(scope: string): void {
@@ -1600,11 +1605,12 @@ export class ConnectionManager {
     baseUrl: string | null,
     token: string,
     preserveCursor: boolean,
+    relayGrant?: string,
   ): void {
     remote.token = token;
     remote.epoch = this.nextEpoch++;
     remote.streamFailures = 0;
-    remote.client.retarget(baseUrl ?? remote.client.origin, token, { preserveCursor });
+    remote.client.retarget(baseUrl ?? remote.client.origin, token, { preserveCursor, relayGrant });
     this.emitStateChange();
   }
 

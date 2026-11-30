@@ -27,6 +27,19 @@ const packageRoot = path.join(repositoryRoot, "apps", "desktop");
 const webRoot = path.join(repositoryRoot, "apps", "web");
 const electronExecutable = path.join(packageRoot, "node_modules", ".bin", "electron");
 
+test("Electron fetch accepts the remote gateway keep-alive pool and reuses its socket", () => {
+  const probe = spawnSync(
+    "bun",
+    [path.join(packageRoot, "scripts", "remote-gateway-keepalive-probe.ts"), "--idle-ms", "6000"],
+    { cwd: repositoryRoot, encoding: "utf8", timeout: 30_000 },
+  );
+  expect(probe.status, probe.error?.message ?? probe.stderr).toBe(0);
+  expect(JSON.parse(probe.stdout)).toMatchObject({
+    electron: expect.any(String),
+    connections: { pool: 1 },
+  });
+});
+
 function backendChildPid(electronPid: number): number | null {
   const processes = spawnSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" });
   if (processes.status !== 0) return null;

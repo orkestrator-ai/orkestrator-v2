@@ -89,4 +89,46 @@ describe("remoteGatewayDispatcher", () => {
       }),
     ).toBeUndefined();
   });
+
+  test("Node fetch accepts the pool created from its built-in Agent", async () => {
+    const built = await Bun.build({
+      entrypoints: [new URL("../electron/remote-gateway-dispatcher.ts", import.meta.url).pathname],
+      target: "node",
+    });
+    expect(built.success).toBe(true);
+    const dispatcherModule = `data:text/javascript;base64,${Buffer.from(await built.outputs[0]!.text()).toString("base64")}`;
+    const child = Bun.spawn(
+      [
+        "node",
+        "--input-type=module",
+        "--eval",
+        `
+          import assert from "node:assert/strict";
+          import { createServer } from "node:http";
+          import { once } from "node:events";
+          import {
+            closeRemoteGatewayDispatcher, remoteGatewayDispatcher
+          } from ${JSON.stringify(dispatcherModule)};
+          const server = createServer((_request, response) => response.end("ok"));
+          server.listen(0, "127.0.0.1");
+          await once(server, "listening");
+          try {
+            const pool = remoteGatewayDispatcher();
+            const builtin = globalThis[Symbol.for("undici.globalDispatcher.1")];
+            assert.ok(builtin);
+            assert.ok(pool instanceof builtin.constructor);
+            assert.notEqual(pool, builtin);
+            const response = await fetch("http://127.0.0.1:" + server.address().port, { dispatcher: pool });
+            assert.equal(await response.text(), "ok");
+          } finally {
+            await closeRemoteGatewayDispatcher();
+            server.close();
+          }
+        `,
+      ],
+      { stderr: "pipe", stdout: "ignore", signal: AbortSignal.timeout(5_000) },
+    );
+    const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect(exit, stderr).toBe(0);
+  });
 });

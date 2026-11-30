@@ -37,11 +37,16 @@ import {
   TERMINAL_WEBSOCKET_CLOSE,
   TERMINAL_WEBSOCKET_MAX_BINARY_BYTES,
   TERMINAL_WEBSOCKET_MAX_CONTROL_BYTES,
+  TERMINAL_WEBSOCKET_MAX_PENDING_OPERATION_BYTES_PER_SESSION,
+  TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS_PER_SESSION,
   TERMINAL_WEBSOCKET_PATH,
   TERMINAL_WEBSOCKET_PROTOCOL_VERSION,
   TERMINAL_WEBSOCKET_SUBPROTOCOL,
+  TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER,
+  TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH,
   type TerminalWebSocketClientControlFrame,
   type TerminalWebSocketServerControlFrame,
+  type TerminalWebSocketFeature,
 } from "@orkestrator/protocol/terminal-websocket";
 
 const log = createLogger("backend.client");
@@ -68,6 +73,8 @@ export interface TerminalInputConnectRequest {
 export interface TerminalInputSocketTarget {
   baseUrl: string;
   token: string;
+  /** Leaf grant for the workspace relay, separate from its command-node bearer. */
+  relayGrant?: string;
   /** The client's credential generation, reported back with a refusal. */
   generation: number;
 }
@@ -116,7 +123,10 @@ const MAX_INPUT_CHUNK_BYTES =
 
 /** `ws(s)://…/__orkestrator/terminal` for a workspace base URL, relay prefix kept. */
 export function terminalInputSocketUrl(baseUrl: string): string {
-  const url = new URL(`${baseUrl.replace(/\/+$/, "")}${TERMINAL_WEBSOCKET_PATH}`);
+  const socketPath = isRelayedBaseUrl(baseUrl)
+    ? TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH
+    : TERMINAL_WEBSOCKET_PATH;
+  const url = new URL(`${baseUrl.replace(/\/+$/, "")}${socketPath}`);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 }
@@ -150,7 +160,9 @@ type Channel = {
   state: "subscribing" | "ready" | "unavailable";
   channelId: number | null;
   generation: number;
-  requestId: number | null;
+  subscribeTimer: ReturnType<typeof setTimeout> | null;
+  pendingOperations: number;
+  pendingBytes: number;
   /** Earliest time an unavailable channel is asked for again. */
   retryAt: number;
   attempts: number;
@@ -160,7 +172,7 @@ type Channel = {
 
 type Operation = {
   link: Link;
-  sessionId: string;
+  channel: Channel;
   channelId: number;
   bytes: number;
   resolve(): void;
@@ -176,12 +188,13 @@ type Link = {
   abort: AbortController;
   openedAt: number;
   retired: boolean;
-  pingFeature: boolean;
+  preservesBom: boolean;
   channels: Map<string, Channel>;
   byRequest: Map<number, Channel>;
   operations: Map<number, Operation>;
   operationBytes: number;
   heartbeat: ReturnType<typeof setInterval> | null;
+  authTimer: ReturnType<typeof setTimeout> | null;
   lastHeardAt: number;
   unansweredPings: number;
   /** Set once the socket was refused: no reconnect backoff is charged. */
@@ -208,6 +221,8 @@ export class TerminalInputSocket {
   private readonly retired = new Set<Link>();
   /** Terminals that used the socket, most recent last, subscribed again on a new socket. */
   private readonly wanted = new Set<string>();
+  /** Recently detached IDs cannot be warmed by an earlier queued write or read. */
+  private readonly forgotten = new Set<string>();
   private readonly connect: (
     request: TerminalInputConnectRequest,
   ) => Promise<TerminalInputConnection>;
@@ -282,7 +297,12 @@ export class TerminalInputSocket {
     if (this.disposed) return;
     const current = this.target;
     this.target = { ...target };
-    if (current && current.baseUrl === target.baseUrl && current.token === target.token) {
+    if (
+      current &&
+      current.baseUrl === target.baseUrl &&
+      current.token === target.token &&
+      current.relayGrant === target.relayGrant
+    ) {
       if (this.link) this.link.target.generation = target.generation;
       return;
     }
@@ -306,14 +326,15 @@ export class TerminalInputSocket {
    */
   prepare(sessionId: string, options: { restarted?: boolean } = {}): void {
     if (this.disposed || !this.target) return;
+    if (options.restarted) this.forgotten.delete(sessionId);
+    if (this.forgotten.has(sessionId)) return;
     this.want(sessionId);
     const link = this.ensureLink();
     if (!link || link.state !== "ready") return;
-    const channel = link.channels.get(sessionId);
-    if (channel?.state === "unavailable" && options.restarted) {
-      channel.retryAt = 0;
-      channel.attempts = 0;
+    if (options.restarted) {
+      this.releaseChannel(link, sessionId);
     }
+    const channel = link.channels.get(sessionId);
     if (!channel || (channel.state === "unavailable" && this.now() >= channel.retryAt)) {
       this.subscribe(link, sessionId);
     }
@@ -322,12 +343,23 @@ export class TerminalInputSocket {
   /** The terminal closed: its channel goes once its last write is answered. */
   forget(sessionId: string): void {
     this.wanted.delete(sessionId);
-    for (const link of [this.link, ...this.retired]) {
-      const channel = link?.channels.get(sessionId);
-      if (!link || !channel) continue;
-      channel.closing = true;
-      this.releaseIfIdle(link, channel);
+    this.forgotten.delete(sessionId);
+    this.forgotten.add(sessionId);
+    if (this.forgotten.size > this.settings.maxWantedSessions) {
+      const oldest = this.forgotten.values().next().value;
+      if (oldest !== undefined) this.forgotten.delete(oldest);
     }
+    for (const link of [this.link, ...this.retired]) {
+      if (link) this.releaseChannel(link, sessionId);
+    }
+  }
+
+  /** Lets HTTP keep batching while the socket or the terminal channel recovers. */
+  readyForInput(request: TerminalInputRequest): boolean {
+    this.prepare(request.sessionId);
+    const link = this.link;
+    const channel = link?.channels.get(request.sessionId);
+    return Boolean(link?.connection?.isOpen && channel?.state === "ready" && !channel.closing);
   }
 
   /**
@@ -336,13 +368,15 @@ export class TerminalInputSocket {
    * order without waiting for one another.
    */
   send(request: TerminalInputRequest): Promise<void> | null {
-    if (this.disposed || !this.target || request.command !== "terminal_write") return null;
+    if (this.disposed || !this.target || this.forgotten.has(request.sessionId)) return null;
+    // Both terminal command families use the same runtime terminal registry,
+    // session IDs, snapshots and byte writer on the leaf.
     this.want(request.sessionId);
     const link = this.ensureLink();
     // A retired socket's input for this terminal must land first; a new socket
     // (or route) is not ordered with it, but HTTP waits for its answers.
     for (const retired of this.retired) {
-      if (this.hasOperations(retired, request.sessionId)) return null;
+      if (retired.channels.get(request.sessionId)?.pendingOperations) return null;
     }
     if (!link || link.state !== "ready" || !link.connection?.isOpen) return null;
     const channel = link.channels.get(request.sessionId);
@@ -359,8 +393,14 @@ export class TerminalInputSocket {
     const bytes = new TextEncoder().encode(request.data);
     const chunks = splitUtf8(bytes, MAX_INPUT_CHUNK_BYTES);
     if (
+      channel.pendingOperations + chunks.length >
+        TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS_PER_SESSION ||
+      channel.pendingBytes + bytes.byteLength >
+        TERMINAL_WEBSOCKET_MAX_PENDING_OPERATION_BYTES_PER_SESSION ||
       link.operations.size + chunks.length > this.settings.maxPendingOperations ||
-      link.operationBytes + bytes.byteLength > this.settings.maxPendingOperationBytes
+      link.operationBytes + bytes.byteLength > this.settings.maxPendingOperationBytes ||
+      (!link.preservesBom &&
+        chunks.some((chunk) => chunk[0] === 0xef && chunk[1] === 0xbb && chunk[2] === 0xbf))
     ) {
       return null;
     }
@@ -387,7 +427,11 @@ export class TerminalInputSocket {
       }
       this.framesSent += 1;
     }
-    return Promise.all(completions).then(() => undefined);
+    // A failure in one chunk does not settle the other frames already sent.
+    return Promise.allSettled(completions).then((results) => {
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
+    });
   }
 
   getStats(): TerminalInputSocketStats {
@@ -429,6 +473,7 @@ export class TerminalInputSocket {
     this.link = null;
     this.retired.clear();
     this.wanted.clear();
+    this.forgotten.clear();
   }
 
   private want(sessionId: string): void {
@@ -438,14 +483,15 @@ export class TerminalInputSocket {
       const oldest = this.wanted.values().next().value;
       if (oldest === undefined) break;
       this.wanted.delete(oldest);
+      if (this.link) this.releaseChannel(this.link, oldest);
     }
   }
 
-  private hasOperations(link: Link, sessionId: string): boolean {
-    for (const operation of link.operations.values()) {
-      if (operation.sessionId === sessionId) return true;
-    }
-    return false;
+  private releaseChannel(link: Link, sessionId: string): void {
+    const channel = link.channels.get(sessionId);
+    if (!channel) return;
+    channel.closing = true;
+    this.releaseIfIdle(link, channel);
   }
 
   private retireCurrent(): void {
@@ -471,6 +517,7 @@ export class TerminalInputSocket {
     let url: string;
     try {
       route = isRelayedBaseUrl(target.baseUrl) ? "relay" : "direct";
+      if (route === "relay" && !target.relayGrant) return null;
       url = terminalInputSocketUrl(target.baseUrl);
     } catch {
       return null;
@@ -483,12 +530,13 @@ export class TerminalInputSocket {
       abort: new AbortController(),
       openedAt: now,
       retired: false,
-      pingFeature: false,
+      preservesBom: false,
       channels: new Map(),
       byRequest: new Map(),
       operations: new Map(),
       operationBytes: 0,
       heartbeat: null,
+      authTimer: null,
       lastHeardAt: now,
       unansweredPings: 0,
       refused: false,
@@ -503,7 +551,12 @@ export class TerminalInputSocket {
     // leaf refuses an origin-less upgrade that authenticates by header, so
     // the direct route authenticates in band instead.
     const headers: Array<[string, string]> =
-      link.route === "relay" ? [["authorization", `Bearer ${link.target.token}`]] : [];
+      link.route === "relay"
+        ? [
+            ["authorization", `Bearer ${link.target.token}`],
+            [TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER, link.target.relayGrant!],
+          ]
+        : [];
     let connection: TerminalInputConnection;
     try {
       connection = await this.connect({
@@ -515,6 +568,14 @@ export class TerminalInputSocket {
     } catch (error) {
       if (link.state === "closed") return;
       const status = error instanceof PreviewWebSocketHandshakeError ? error.status : null;
+      if (status === 401 && link.route === "relay") {
+        this.closeLink(
+          link,
+          TERMINAL_WEBSOCKET_CLOSE.authenticationRequired,
+          "Terminal grant refused",
+        );
+        return;
+      }
       if (status !== null && REFUSED_UPGRADE_STATUSES.has(status)) {
         link.refused = true;
         if (this.link === link) this.fallbackUntil = this.now() + this.settings.fallbackRetryMs;
@@ -533,6 +594,14 @@ export class TerminalInputSocket {
     // Before `start`, which may deliver a `ready` that arrived with the
     // handshake (a relayed upgrade is authenticated already).
     link.state = "authenticating";
+    link.authTimer = setTimeout(() => {
+      this.closeLink(
+        link,
+        TERMINAL_WEBSOCKET_CLOSE.internalError,
+        "Terminal socket did not become ready",
+      );
+    }, this.settings.connectTimeoutMs);
+    link.authTimer.unref?.();
     if (link.route === "direct") {
       this.sendControl(link, {
         type: "authenticate",
@@ -563,13 +632,14 @@ export class TerminalInputSocket {
     }
     switch (frame.type) {
       case "ready":
-        this.onReady(link, frame.features?.includes("ping") ?? false);
+        this.onReady(link, frame.features ?? []);
         return;
       case "subscribed": {
         const channel = link.byRequest.get(frame.requestId);
         if (!channel) return;
         link.byRequest.delete(frame.requestId);
-        channel.requestId = null;
+        clearTimeout(channel.subscribeTimer ?? undefined);
+        channel.subscribeTimer = null;
         channel.state = "ready";
         channel.channelId = frame.channelId;
         // The server pins this generation to the channel; input must carry it.
@@ -590,7 +660,7 @@ export class TerminalInputSocket {
         if (frame.operation !== "input") return;
         this.resultFrames += 1;
         const operation = link.operations.get(frame.operationId);
-        if (!operation) return;
+        if (!operation || operation.channelId !== frame.channelId) return;
         this.settle(
           frame.operationId,
           operation,
@@ -614,16 +684,18 @@ export class TerminalInputSocket {
     }
   }
 
-  private onReady(link: Link, pingFeature: boolean): void {
+  private onReady(link: Link, features: TerminalWebSocketFeature[]): void {
     if (link.state !== "authenticating") return;
+    clearTimeout(link.authTimer ?? undefined);
+    link.authTimer = null;
     link.state = "ready";
-    link.pingFeature = pingFeature;
+    link.preservesBom = features.includes("input-preserves-bom");
     if (this.link === link) this.reconnectFailures = 0;
     log.info("terminal-socket.opened", {
       route: link.route,
       durationMs: Math.max(0, Math.round(this.now() - link.openedAt)),
     });
-    if (pingFeature && this.settings.heartbeatIntervalMs > 0) {
+    if (features.includes("ping") && this.settings.heartbeatIntervalMs > 0) {
       link.heartbeat = setInterval(() => this.heartbeat(link), this.settings.heartbeatIntervalMs);
       link.heartbeat.unref?.();
     }
@@ -651,7 +723,8 @@ export class TerminalInputSocket {
       const channel = link.byRequest.get(frame.requestId);
       if (!channel) return;
       link.byRequest.delete(frame.requestId);
-      channel.requestId = null;
+      clearTimeout(channel.subscribeTimer ?? undefined);
+      channel.subscribeTimer = null;
       channel.state = "unavailable";
       channel.attempts += 1;
       channel.retryAt =
@@ -673,6 +746,7 @@ export class TerminalInputSocket {
     if (link.state !== "ready" || link.retired) return;
     let channel = link.channels.get(sessionId);
     if (channel?.state === "subscribing" || channel?.state === "ready") return;
+    if (!channel && link.channels.size >= this.settings.maxWantedSessions) return;
     const requestId = ++this.requestId;
     if (!channel) {
       channel = {
@@ -680,7 +754,9 @@ export class TerminalInputSocket {
         state: "subscribing",
         channelId: null,
         generation: 0,
-        requestId,
+        subscribeTimer: null,
+        pendingOperations: 0,
+        pendingBytes: 0,
         retryAt: 0,
         attempts: 0,
         closing: false,
@@ -688,9 +764,14 @@ export class TerminalInputSocket {
       link.channels.set(sessionId, channel);
     } else {
       channel.state = "subscribing";
-      channel.requestId = requestId;
     }
     link.byRequest.set(requestId, channel);
+    channel.subscribeTimer = setTimeout(() => {
+      // The gateway may have allocated the channel without returning its ID.
+      // Retire the link to release it without interrupting other writes.
+      if (this.link === link) this.retireCurrent();
+    }, this.settings.connectTimeoutMs);
+    channel.subscribeTimer.unref?.();
     this.sendControl(link, { type: "subscribe", requestId, sessionId, output: false });
   }
 
@@ -710,7 +791,7 @@ export class TerminalInputSocket {
       timer.unref?.();
       link.operations.set(operationId, {
         link,
-        sessionId: channel.sessionId,
+        channel,
         channelId: channel.channelId!,
         bytes,
         resolve,
@@ -718,6 +799,8 @@ export class TerminalInputSocket {
         timer,
       });
       link.operationBytes += bytes;
+      channel.pendingOperations += 1;
+      channel.pendingBytes += bytes;
     });
   }
 
@@ -725,11 +808,12 @@ export class TerminalInputSocket {
     const link = operation.link;
     if (!link.operations.delete(operationId)) return;
     link.operationBytes -= operation.bytes;
+    operation.channel.pendingOperations -= 1;
+    operation.channel.pendingBytes -= operation.bytes;
     clearTimeout(operation.timer);
     if (error) operation.reject(error);
     else operation.resolve();
-    const channel = link.channels.get(operation.sessionId);
-    if (channel) this.releaseIfIdle(link, channel);
+    this.releaseIfIdle(link, operation.channel);
     if (link.retired && link.operations.size === 0 && link.state !== "closed") {
       this.closeLink(link, TERMINAL_WEBSOCKET_CLOSE.normal, "Terminal route changed");
     }
@@ -737,8 +821,9 @@ export class TerminalInputSocket {
 
   /** Unsubscribes a closed terminal's channel once nothing on it awaits a result. */
   private releaseIfIdle(link: Link, channel: Channel): void {
+    if (link.channels.get(channel.sessionId) !== channel) return;
     if (!channel.closing || channel.state === "subscribing") return;
-    if (this.hasOperations(link, channel.sessionId)) return;
+    if (channel.pendingOperations > 0) return;
     link.channels.delete(channel.sessionId);
     if (channel.state === "ready" && channel.channelId !== null && link.state === "ready") {
       this.sendControl(link, { type: "unsubscribe", channelId: channel.channelId });
@@ -756,6 +841,7 @@ export class TerminalInputSocket {
     const wasCurrent = this.link === link;
     link.state = "closed";
     link.abort.abort();
+    clearTimeout(link.authTimer ?? undefined);
     if (link.heartbeat) clearInterval(link.heartbeat);
     link.heartbeat = null;
     const pending = link.operations.size;
@@ -766,6 +852,9 @@ export class TerminalInputSocket {
       operation.reject(failure);
     }
     link.operationBytes = 0;
+    for (const channel of link.byRequest.values()) {
+      clearTimeout(channel.subscribeTimer ?? undefined);
+    }
     link.channels.clear();
     link.byRequest.clear();
     if (link.connection?.isOpen) {

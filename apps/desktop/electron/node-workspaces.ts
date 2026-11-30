@@ -34,6 +34,7 @@ export interface WorkspaceBinding {
   nodeId: string;
   baseUrl: string;
   token: string;
+  relayGrant?: string;
   /** Non-secret parameters for the panel's info panel. */
   params: Record<string, string>;
 }
@@ -148,6 +149,7 @@ export async function openNodeWorkspace(options: {
       nodeId: opened.nodeId,
       baseUrl: `${relay.baseUrl.replace(/\/$/, "")}${opened.relayBase}`,
       token: relay.token,
+      relayGrant: opened.grant.token,
       params: {
         node: opened.nodeName,
         path: "relay",

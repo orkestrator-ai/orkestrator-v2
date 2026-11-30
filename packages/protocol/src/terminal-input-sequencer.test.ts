@@ -460,7 +460,7 @@ describe("TerminalInputSequencer", () => {
       });
     }
 
-    test("resume drops outstanding input and ignores its late acknowledgement failure", async () => {
+    test("resume waits for cancelled callers' dispatched writes", async () => {
       const { log, sequencer, acks } = pipelinedHarness();
       const old = ["a", "b"].map((data) =>
         outcome(sequencer.invoke("terminal_write", { sessionId: "s", data })),
@@ -469,12 +469,12 @@ describe("TerminalInputSequencer", () => {
       expect(log).toEqual(["socket:a", "socket:b"]);
       acks[0]!.reject(new Error("socket lost"));
       expect(await Promise.all(old)).toEqual(["rejected: socket lost", "rejected: socket lost"]);
-      expect(await sequencer.invoke(TERMINAL_INPUT_RESUME_COMMAND, { sessionId: "s" })).toEqual({
-        resumed: true,
-      });
+      const resume = sequencer.invoke(TERMINAL_INPUT_RESUME_COMMAND, { sessionId: "s" });
       const fresh = outcome(sequencer.invoke("terminal_write", { sessionId: "s", data: "new" }));
       await tick();
+      expect(log).toEqual(["socket:a", "socket:b"]);
       acks[1]!.reject(new Error("late socket loss"));
+      expect(await resume).toEqual({ resumed: true });
       await tick();
       acks[2]!.resolve();
       expect(await fresh).toBe("ok");

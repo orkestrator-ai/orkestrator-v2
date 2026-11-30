@@ -12,6 +12,8 @@ import {
   TERMINAL_WEBSOCKET_CLOSE,
   TERMINAL_WEBSOCKET_MAX_BINARY_BYTES,
   TERMINAL_WEBSOCKET_MAX_CONTROL_BYTES,
+  TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS_PER_SESSION,
+  TERMINAL_WEBSOCKET_MAX_PENDING_OPERATION_BYTES_PER_SESSION,
   TERMINAL_WEBSOCKET_PATH,
   TERMINAL_WEBSOCKET_SOCKET_HARD_BUFFER_BYTES,
   TERMINAL_WEBSOCKET_SOCKET_SOFT_BUFFER_BYTES,
@@ -43,8 +45,6 @@ type TerminalEvent = {
 };
 
 export const TERMINAL_WEBSOCKET_MAX_PENDING_OPERATION_SESSIONS = 4_096;
-export const TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS_PER_SESSION = 256;
-export const TERMINAL_WEBSOCKET_MAX_PENDING_OPERATION_BYTES_PER_SESSION = 1024 * 1024;
 export const TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS = 4_096;
 export const TERMINAL_WEBSOCKET_MAX_PENDING_OPERATION_BYTES = 8 * 1024 * 1024;
 /**
@@ -177,7 +177,7 @@ function rawDataBytes(data: RawData): Uint8Array {
 const sharedEncoder = new TextEncoder();
 // Neither decode streams, so neither decoder carries anything between messages.
 const controlFrameDecoder = new TextDecoder("utf-8", { fatal: true });
-const inputDecoder = new TextDecoder();
+const inputDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 function terminalEvent(payload: unknown): TerminalEvent | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
@@ -245,6 +245,7 @@ export class TerminalWebSocketGateway {
   private readonly maxSockets: number;
   private readonly maxChannelsPerSocket: number;
   private readonly maxChannels: number;
+  private pendingHttpDrains = 0;
 
   constructor(private readonly options: TerminalWebSocketServerOptions) {
     this.authTimeoutMs = options.authTimeoutMs ?? 5_000;
@@ -907,7 +908,20 @@ export class TerminalWebSocketGateway {
       type: "ready",
       version: TERMINAL_WEBSOCKET_PROTOCOL_VERSION,
       socketId: randomBytes(12).toString("hex"),
-      features: ["ping"],
+      features: ["ping", "input-preserves-bom"],
+    });
+  }
+
+  /** Accepted writes can still be draining after the client loses the socket. */
+  drainAcceptedOperations(sessionId: string): Promise<void> | undefined {
+    const tail = this.sessionOperations.get(sessionId)?.tail;
+    if (!tail) return undefined;
+    if (this.pendingHttpDrains >= TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS) {
+      throw new Error("Terminal operation queue is full");
+    }
+    this.pendingHttpDrains += 1;
+    return tail.finally(() => {
+      this.pendingHttpDrains -= 1;
     });
   }
 

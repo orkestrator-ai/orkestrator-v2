@@ -4,6 +4,7 @@ import {
   decodeTerminalBinaryFrame,
   TERMINAL_WEBSOCKET_CLOSE,
   TERMINAL_WEBSOCKET_SUBPROTOCOL,
+  TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER,
   type TerminalWebSocketServerControlFrame,
 } from "@orkestrator/protocol/terminal-websocket";
 
@@ -22,6 +23,7 @@ class FakeConnection implements TerminalInputConnection {
   isOpen = true;
   readonly sent: Array<{ data: Buffer | string; binary: boolean }> = [];
   closedWith: number | null = null;
+  readonly closed = Promise.withResolvers<void>();
   private messageListener: ((data: Buffer, isBinary: boolean) => void) | null = null;
   private closeListener: ((code: number, reason: string) => void) | null = null;
 
@@ -58,6 +60,7 @@ class FakeConnection implements TerminalInputConnection {
     this.isOpen = false;
     this.closedWith = code;
     this.closeListener?.(code, "");
+    this.closed.resolve();
   }
   controls(): Array<Record<string, unknown>> {
     return this.sent
@@ -161,7 +164,7 @@ describe("TerminalInputSocket", () => {
       "ws://127.0.0.1:4100/__orkestrator/terminal",
     );
     expect(terminalInputSocketUrl("https://mini.test/__orkestrator/nodes/bk_leaf")).toBe(
-      "wss://mini.test/__orkestrator/nodes/bk_leaf/__orkestrator/terminal",
+      "wss://mini.test/__orkestrator/nodes/bk_leaf/__orkestrator/terminal/workspace",
     );
   });
 
@@ -196,13 +199,17 @@ describe("TerminalInputSocket", () => {
     socket.retarget({
       baseUrl: "https://mini.test/__orkestrator/nodes/bk_leaf",
       token: "command-token",
+      relayGrant: "okg_grant",
       generation: 1,
     });
     const connection = await open();
     expect(requests[0]!.url).toBe(
-      "wss://mini.test/__orkestrator/nodes/bk_leaf/__orkestrator/terminal",
+      "wss://mini.test/__orkestrator/nodes/bk_leaf/__orkestrator/terminal/workspace",
     );
-    expect(requests[0]!.headers).toEqual([["authorization", "Bearer command-token"]]);
+    expect(requests[0]!.headers).toEqual([
+      ["authorization", "Bearer command-token"],
+      [TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER, "okg_grant"],
+    ]);
     expect(connection.controls().map((frame) => frame.type)).toEqual(["subscribe"]);
   });
 
@@ -250,6 +257,14 @@ describe("TerminalInputSocket", () => {
     connection.receiveBinary(new Uint8Array(32));
     expect(socket.getStats().discardedOutputFrames).toBe(1);
     expect(connection.isOpen).toBe(true);
+  });
+
+  test("uses HTTP for a frame-leading BOM on an older leaf", async () => {
+    const { socket, open } = harness();
+    socket.retarget({ baseUrl: "https://leaf.test", token: "okg_grant", generation: 1 });
+    const connection = await open();
+    expect(socket.send(write("s", "\uFEFFtext"))).toBeNull();
+    expect(connection.inputs()).toEqual([]);
   });
 
   test("a refused input is rejected on its own", async () => {
@@ -390,7 +405,54 @@ describe("TerminalInputSocket", () => {
     expect(await typed).toBe("ok");
     expect(connection.controls().at(-1)).toEqual({ type: "unsubscribe", channelId: 3 });
     expect(socket.getStats().channels).toBe(0);
+    expect(socket.send(write("s", "late"))).toBeNull();
+    expect(connection.controls().filter((frame) => frame.type === "subscribe")).toHaveLength(1);
+    connection.finish(1006);
+    socket.retarget({ baseUrl: "https://leaf.test", token: "okg_new", generation: 2 });
+    const replacement = await open("other");
+    expect(replacement.controls().filter((frame) => frame.type === "subscribe")).toMatchObject([
+      { sessionId: "other" },
+    ]);
   });
+
+  test("eviction releases ready and denied channels and keeps room for new terminals", async () => {
+    const { socket, open } = harness({ maxWantedSessions: 1 });
+    socket.retarget({ baseUrl: "https://leaf.test", token: "okg_grant", generation: 1 });
+    const connection = await open("first");
+    socket.prepare("second");
+    expect(connection.controls().slice(-2)).toMatchObject([
+      { type: "unsubscribe", channelId: 3 },
+      { type: "subscribe", sessionId: "second" },
+    ]);
+    connection.receive({
+      type: "error",
+      code: "subscription-denied",
+      message: "Terminal unavailable",
+      requestId: connection.controls().at(-1)!.requestId as number,
+    });
+    socket.prepare("third");
+    expect(connection.controls().at(-1)).toMatchObject({ type: "subscribe", sessionId: "third" });
+    expect(socket.getStats().channels).toBe(1);
+  });
+
+  for (const silent of ["ready", "subscribed"] as const) {
+    test(`a peer that omits ${silent} is replaced on later input`, async () => {
+      const { socket, connections, open, advance } = harness({ connectTimeoutMs: 25 });
+      socket.retarget({ baseUrl: "https://leaf.test", token: "okg_grant", generation: 1 });
+      socket.prepare("s");
+      await tick();
+      const connection = connections[0]!;
+      if (silent === "subscribed") {
+        connection.receive({ type: "ready", version: 1, socketId: "silent", features: ["ping"] });
+        connection.receive({ type: "pong", nonce: 1 });
+      }
+      expect(socket.send(write("s", "fallback"))).toBeNull();
+      await connection.closed.promise;
+      advance(500);
+      expect(await open()).not.toBe(connection);
+      expect(socket.getStats().readyChannels).toBe(1);
+    });
+  }
 
   test("a denied subscription is asked for again after its delay, or at once on restart", async () => {
     const { socket, connections, advance } = harness({ subscribeRetryDelayMs: 1_000 });

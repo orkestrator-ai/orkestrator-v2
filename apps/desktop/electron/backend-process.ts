@@ -557,6 +557,7 @@ const TERMINAL_SEND_CREDENTIAL_RETRIES = 3;
 const TERMINAL_SOCKET_PREPARE_COMMANDS = new Set([
   "get_terminal_output_snapshot",
   "terminal_resize",
+  "local_terminal_resize",
 ]);
 
 /** `fetch` options with undici's `dispatcher`, which the DOM `RequestInit` type lacks. */
@@ -590,6 +591,7 @@ export class BackendHttpClient {
    * answers at all. Input typed during an HTTP round trip still coalesces.
    */
   private readonly terminalInput: TerminalInputSequencer;
+  private relayGrant?: string;
   /**
    * The leaf's terminal WebSocket, for a workspace client (`terminalWebSocket`
    * option): input is sent without waiting for the previous write's answer.
@@ -651,6 +653,7 @@ export class BackendHttpClient {
        * back to HTTP whenever it cannot carry a write. For leaf workspaces.
        */
       terminalWebSocket?: boolean | Omit<TerminalInputSocketOptions, "onCredentialRefused">;
+      relayGrant?: string;
       /** Connection pool for every request this client makes (remote gateways). */
       dispatcher?: FetchDispatcher;
     } = {},
@@ -672,7 +675,13 @@ export class BackendHttpClient {
         })
       : null;
     this.terminalSocket = socket;
-    socket?.retarget({ baseUrl, token, generation: this.credentialGeneration });
+    this.relayGrant = options.relayGrant;
+    socket?.retarget({
+      baseUrl,
+      token,
+      relayGrant: this.relayGrant,
+      generation: this.credentialGeneration,
+    });
     this.terminalInput = new TerminalInputSequencer({
       batchDelayMs: 0,
       sendTimeoutMs: terminalSendTimeoutMs,
@@ -682,12 +691,22 @@ export class BackendHttpClient {
           { sessionId: request.sessionId, data: request.data },
           signal,
         ),
-      runLifecycle: (operation, signal) =>
-        this.sendTerminal(operation.command, operation.args, signal),
+      runLifecycle: async (operation, signal) => {
+        try {
+          const result = await this.sendTerminal(operation.command, operation.args, signal);
+          if (operation.kind === "start" && !signal.aborted && !this.suspended) {
+            socket?.prepare(operation.sessionId, { restarted: true });
+          }
+          return result;
+        } finally {
+          if (operation.kind === "close") socket?.forget(operation.sessionId);
+        }
+      },
       ...(socket
         ? {
             pipelined: {
               active: () => socket.active(),
+              readyForInput: (request) => !this.suspended && socket.readyForInput(request),
               // A parked client sends nothing; HTTP holds the write for the
               // next credential, as before.
               send: (request) => (this.suspended ? null : socket.send(request)),
@@ -806,12 +825,22 @@ export class BackendHttpClient {
    * cursor is kept only when the caller proved the backend generation did
    * not change (a cursor from another process lifetime is meaningless).
    */
-  retarget(baseUrl: string, token: string, options: { preserveCursor: boolean }): void {
+  retarget(
+    baseUrl: string,
+    token: string,
+    options: { preserveCursor: boolean; relayGrant?: string },
+  ): void {
     this.suspended = false;
     this.baseUrl = baseUrl;
     this.token = token;
+    this.relayGrant = options.relayGrant;
     this.credentialGeneration++;
-    this.terminalSocket?.retarget({ baseUrl, token, generation: this.credentialGeneration });
+    this.terminalSocket?.retarget({
+      baseUrl,
+      token,
+      relayGrant: this.relayGrant,
+      generation: this.credentialGeneration,
+    });
     if (!options.preserveCursor) {
       this.eventStream = new GatewayEventStreamState();
       this.relayedEvents.forgetCursor();
@@ -863,32 +892,19 @@ export class BackendHttpClient {
   ): Promise<T> {
     this.noteTerminalUse(command, args);
     const sequenced = this.terminalInput.invoke(command, args);
-    if (sequenced) {
-      if (this.terminalSocket && command === "start_terminal_session") {
-        const sessionId = args.sessionId;
-        // A restarted terminal may have been refused a channel while stopped.
-        if (typeof sessionId === "string") {
-          void sequenced.then(
-            () => this.terminalSocket?.prepare(sessionId, { restarted: true }),
-            () => undefined,
-          );
-        }
-      }
-      return sequenced as Promise<T>;
-    }
+    if (sequenced) return sequenced as Promise<T>;
     const contract = invokeEnvelopeFields(options?.envelope);
     return contract
       ? this.request<T>(command, args, undefined, contract)
       : this.request<T>(command, args);
   }
 
-  /** Opens or releases a terminal's socket channel as its terminal is used or closed. */
+  /** Opens the terminal's socket channel when the terminal is used. */
   private noteTerminalUse(command: string, args: Record<string, unknown>): void {
     const socket = this.terminalSocket;
     const sessionId = args.sessionId;
     if (!socket || this.suspended || typeof sessionId !== "string") return;
     if (TERMINAL_SOCKET_PREPARE_COMMANDS.has(command)) socket.prepare(sessionId);
-    else if (command === "detach_terminal") socket.forget(sessionId);
   }
 
   private async request<T>(
@@ -974,6 +990,7 @@ export class BackendHttpClient {
     this.terminalSocket?.retarget({
       baseUrl: this.baseUrl,
       token: settings.token,
+      relayGrant: this.relayGrant,
       generation: this.credentialGeneration,
     });
     return settings;
@@ -1246,14 +1263,17 @@ export class BackendHttpClient {
     method: "GET" | "PUT",
     body?: { token: string },
   ): Promise<GatewayTokenSettings> {
-    const response = await fetch(this.endpoint("/__orkestrator/gateway-settings"), {
-      method,
-      headers: {
-        authorization: `Bearer ${this.token}`,
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
+    const response = await fetch(
+      this.endpoint("/__orkestrator/gateway-settings"),
+      this.init({
+        method,
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          ...(body ? { "content-type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
     const payload = (await response.json().catch((error) => {
       if (!response.ok) return {};
       throw new Error("Backend settings returned malformed JSON", { cause: error });
@@ -1271,14 +1291,17 @@ export class BackendHttpClient {
     method: "GET" | "PUT" | "DELETE",
     body?: { enabled: boolean },
   ): Promise<WebClientStatus> {
-    const response = await fetch(this.endpoint("/__orkestrator/web-client-access"), {
-      method,
-      headers: {
-        authorization: `Bearer ${this.token}`,
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
+    const response = await fetch(
+      this.endpoint("/__orkestrator/web-client-access"),
+      this.init({
+        method,
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          ...(body ? { "content-type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
     const payload = (await response.json().catch((error) => {
       if (!response.ok) return {};
       throw new Error("Backend web client response was malformed JSON", { cause: error });

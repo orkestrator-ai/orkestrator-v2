@@ -237,7 +237,8 @@ export interface ThreadContext {
    *
    * Compaction is asynchronous: the RPC returns immediately and the model
    * rewrites the thread's context in the background, finishing with a
-   * `thread/compacted` notification. Until that arrives the thread is genuinely
+   * completed `contextCompaction` item (or `thread/compacted` before Codex
+   * 0.169.0). Until that arrives the thread is genuinely
    * busy — a prompt dispatched in the gap races the rewrite — so this holds the
    * overlap guard the way `activeTurn` does for a turn.
    */

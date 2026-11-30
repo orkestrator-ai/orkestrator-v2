@@ -29,6 +29,8 @@ import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
 import { unrefTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import type { CodexRuntimeLifecycle } from "./app-server-runtime-lifecycle.js";
 import { openAssistantRow } from "./app-server-runtime-rows.js";
+import { appendCompactionRow } from "./app-server-runtime-compaction.js";
+import type { CompactionItem } from "./codex-item-types.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   CODEX_SIGN_IN_REQUIRED_MESSAGE,
@@ -447,8 +449,9 @@ export class CodexRuntimeSessions {
    * Compacts the thread's context.
    *
    * `thread/compact/start` returns as soon as the request is accepted and the
-   * rewrite continues in the background, ending with `thread/compacted`. The
-   * thread is busy for that whole span: reporting `idle` in between let the next
+   * rewrite continues in the background, ending with a completed
+   * `contextCompaction` item or, on Codex before 0.169.0, `thread/compacted`
+   * (`app-server-runtime-compaction.ts`). The thread is busy for that whole span: reporting `idle` in between let the next
    * prompt — or a build-pipeline step — race a context rewrite in progress.
    */
   async compactSession(
@@ -484,7 +487,7 @@ export class CodexRuntimeSessions {
     }
 
     // Recheck after the round-trip: the hold may already have been released — by
-    // an abort, a generation change, or a `thread/compacted` delivered in the
+    // an abort, a generation change, or a completion signal delivered in the
     // same stdout chunk as the RPC response (the JSONL client dispatches every
     // line of a chunk synchronously). Announcing `compacting: true` then would be
     // the last frame clients ever see, with nothing left to retract it.
@@ -530,11 +533,17 @@ export class CodexRuntimeSessions {
    *
    * Never overrides a turn: an `abort` or a generation recovery may already have
    * moved the thread on, and compaction finishing must not drag it back to idle.
+   *
+   * Runs at most once per compaction: the first call clears `compacting` and
+   * every later one (the deprecated notification after the item) returns here.
+   * `boundary` is the completed compaction item when that is what finished it;
+   * its row is published before the idle frames.
    */
-  finishCompaction(context: ThreadContext, error?: string): void {
+  finishCompaction(context: ThreadContext, error?: string, boundary?: CompactionItem): void {
     this.clearCompactionBackstop(context.threadId);
     if (!context.compacting) return;
     context.compacting = false;
+    if (boundary && !error) appendCompactionRow(this.ctx, context, boundary);
     if (!error) {
       const previousUsage = this.ctx.usageByThread.get(context.threadId);
       // Compaction rewrote the prefix. Keep historical usage while marking

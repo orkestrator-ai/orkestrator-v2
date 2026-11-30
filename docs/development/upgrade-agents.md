@@ -1923,7 +1923,12 @@ access-only snapshot). Billed: 7 Codex turns, plus one sub-agent child turn.
   (`ContextCompactedNotification.ts`). Whether 0.169.0 still sends it was not
   checked. The transcript captures are in
   `output/visual-previews/qa-codex-switch-subagent-compact.png` and
-  `output/visual-previews/qa-codex-compact-failed-details.png`.
+  `output/visual-previews/qa-codex-compact-failed-details.png`. Fixed in
+  code on 2026-11-30: the bridge now finishes a compaction on a completed
+  `contextCompaction` item and still accepts `thread/compacted`, finishing
+  once whichever arrives first (`app-server-runtime-compaction.ts`). That is
+  covered by scripted app-server events only; a live `/compact` on 0.169.0
+  has not been re-run.
 
 See `docs/architecture/agent-engines.md` for the architectural and
 safety constraints behind this process. Upstream release source:

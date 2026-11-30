@@ -528,8 +528,9 @@ export function isJsonObject(value: unknown): value is Record<string, unknown> {
  * Longest a `thread/compact/start` may hold the thread busy.
  *
  * `thread/compact/start` returns immediately and compaction continues in the
- * background, so the only terminal signal is a `thread/compacted` notification.
- * If that is lost — a dropped frame, a child that dies mid-compaction — the
+ * background, so the only terminal signal is a completed `contextCompaction`
+ * item or, on Codex before 0.169.0, a `thread/compacted` notification
+ * (`app-server-runtime-compaction.ts`). If that is lost — a dropped frame, a child that dies mid-compaction — the
  * thread would report `running` forever and never accept another prompt. This
  * bounds that to one backstop rather than a wedged session.
  */

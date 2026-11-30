@@ -10,6 +10,11 @@ export const TERMINAL_WEBSOCKET_PROTOCOL_VERSION = 1 as const;
  */
 export const TERMINAL_WEBSOCKET_SUBPROTOCOL = "orkestrator-terminal.v1.input-results";
 export const TERMINAL_WEBSOCKET_PATH = "/__orkestrator/terminal";
+/** The relay's grant-bound desktop route. Older relays refuse this distinct path. */
+export const TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH = "/__orkestrator/terminal/workspace";
+export const TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER = "x-orkestrator-terminal-workspace-grant";
+export const TERMINAL_WEBSOCKET_MAX_PENDING_OPERATIONS_PER_SESSION = 256;
+export const TERMINAL_WEBSOCKET_MAX_PENDING_OPERATION_BYTES_PER_SESSION = 1024 * 1024;
 
 /** Control frames are deliberately small and never contain terminal bytes. */
 export const TERMINAL_WEBSOCKET_MAX_CONTROL_BYTES = 16 * 1024;
@@ -78,6 +83,14 @@ export type TerminalWebSocketClientControlFrame =
       clientId?: string;
       requestId: number;
       sessionId: string;
+      /**
+       * `false` asks for an input-only channel: the server sends no output
+       * frames, replay or desyncs for it. Electron main uses this, because the
+       * desktop already receives terminal output on its event stream. Optional
+       * and ignored by a server that predates it, which streams output as
+       * usual; such a client discards it.
+       */
+      output?: false;
     } & TerminalSubscriptionCursor)
   | { type: "unsubscribe"; channelId: number }
   | {
@@ -107,7 +120,7 @@ export type TerminalWebSocketClientControlFrame =
  * Optional behaviour a server advertises in its `ready` frame. A client must
  * ignore names it does not know, so a server can add one without a version bump.
  */
-export const TERMINAL_WEBSOCKET_FEATURES = ["ping"] as const;
+export const TERMINAL_WEBSOCKET_FEATURES = ["ping", "input-preserves-bom"] as const;
 export type TerminalWebSocketFeature = (typeof TERMINAL_WEBSOCKET_FEATURES)[number];
 const MAX_ADVERTISED_FEATURES = 32;
 
@@ -387,7 +400,11 @@ export function parseTerminalWebSocketClientControlFrame(
         return malformed("knownGeneration and knownRevision must be supplied together");
       }
       const clientId = parseTerminalSizeClientId(object.clientId);
-      const identity = clientId === null ? {} : { clientId };
+      const output = readBoolean(object, "output", true);
+      const identity = {
+        ...(clientId === null ? {} : { clientId }),
+        ...(output === false ? { output } : {}),
+      };
       if (!hasGeneration) return { type, requestId, sessionId, ...identity };
       return {
         type,

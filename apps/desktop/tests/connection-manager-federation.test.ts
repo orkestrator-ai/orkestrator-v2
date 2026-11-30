@@ -1339,3 +1339,63 @@ test("a refused event stream marks the machine authentication-required without r
     connections.dispose();
   }
 });
+
+test("a remote connection's and a workspace's clients send through the keep-alive pool", async () => {
+  installGateways({
+    "https://a.example": { installationId: "bk_a" },
+    "https://leaf.example": { installationId: "bk_leaf" },
+  });
+  const inner = globalThis.fetch;
+  const pool = { dispatch: () => true, close: async () => undefined };
+  const dispatched: Array<{ origin: string; path: string; method: string; pooled: boolean }> = [];
+  globalThis.fetch = mock(async (input: unknown, init?: RequestInit & { dispatcher?: unknown }) => {
+    const { origin, pathname } = new URL(String(input));
+    dispatched.push({
+      origin,
+      path: pathname,
+      method: init?.method ?? "GET",
+      pooled: init?.dispatcher === pool,
+    });
+    return inner(input as string, init);
+  }) as unknown as typeof fetch;
+  const connections = manager(
+    new MemoryStore(
+      catalogue([
+        savedBackend("a", ["https://a.example"], { verifiedInstallationId: "bk_a" as never }),
+      ]),
+    ),
+    { remoteGatewayDispatcher: () => pool, workspaceTerminalWebSocket: false },
+  );
+  try {
+    await connections.initialize();
+    await connections.bind("window", "a");
+    await connections.invoke("get_projects", {}, "window");
+    await connections.getGatewayTokenSettings("window");
+    await connections.getWebClientStatus("window");
+    await connections.setWebClientEnabled(true, "window");
+    await connections.resetWebClientServe("window");
+    await connections.bind("panel", "local");
+    connections.retargetScopeToWorkspace("panel", {
+      workspaceId: "w1",
+      nodeId: "bk_leaf",
+      baseUrl: "https://leaf.example",
+      token,
+    });
+    await connections.invoke("get_projects", {}, "panel");
+    // The clients' commands and streams; route probes and hello reads keep
+    // their own fetch.
+    const clientRequests = dispatched.filter((entry) => entry.pooled);
+    expect(clientRequests.some((entry) => entry.origin === "https://a.example")).toBe(true);
+    expect(clientRequests.some((entry) => entry.origin === "https://leaf.example")).toBe(true);
+    expect(
+      clientRequests.filter((entry) => /gateway-settings|web-client-access/.test(entry.path)),
+    ).toMatchObject([
+      { origin: "https://a.example", path: "/__orkestrator/gateway-settings", method: "GET" },
+      { origin: "https://a.example", path: "/__orkestrator/web-client-access", method: "GET" },
+      { origin: "https://a.example", path: "/__orkestrator/web-client-access", method: "PUT" },
+      { origin: "https://a.example", path: "/__orkestrator/web-client-access", method: "DELETE" },
+    ]);
+  } finally {
+    connections.dispose();
+  }
+});

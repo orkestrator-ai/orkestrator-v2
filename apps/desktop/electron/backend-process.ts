@@ -40,6 +40,8 @@ import {
 } from "@orkestrator/protocol/relayed-event-stream";
 import { TERMINAL_HTTP_INPUT_SEND_TIMEOUT_MS } from "@orkestrator/protocol/terminal-input-batcher";
 import { TerminalInputSequencer } from "@orkestrator/protocol/terminal-input-sequencer";
+import type { FetchDispatcher } from "./remote-gateway-dispatcher.js";
+import { TerminalInputSocket, type TerminalInputSocketOptions } from "./terminal-input-socket.js";
 import {
   createLogger,
   emitLogRecord,
@@ -546,6 +548,21 @@ export class RequestNotSentError extends Error {
  */
 const TERMINAL_SEND_CREDENTIAL_RETRIES = 3;
 
+/**
+ * Commands that show a terminal is on screen (it reads its snapshot when it
+ * mounts, and sizes itself): its input socket channel opens ahead of the
+ * first keystroke, so that keystroke need not go over HTTP. Status reads are
+ * left out, since they may be made for terminals nobody is looking at.
+ */
+const TERMINAL_SOCKET_PREPARE_COMMANDS = new Set([
+  "get_terminal_output_snapshot",
+  "terminal_resize",
+  "local_terminal_resize",
+]);
+
+/** `fetch` options with undici's `dispatcher`, which the DOM `RequestInit` type lacks. */
+type DispatchedRequestInit = RequestInit & { dispatcher?: FetchDispatcher };
+
 export class BackendHttpClient {
   private readonly pushListeners = new Map<
     (event: string, payload: unknown) => void,
@@ -568,10 +585,21 @@ export class BackendHttpClient {
   /**
    * Shared ordering contract for terminal input. After an ambiguous loss only
    * a successful start or an explicit resume re-arms; the sequencer answers
-   * resume itself, so it never becomes an HTTP request. There is no batching delay, because a loopback backend answers faster than
-   * a typing timer would; input typed during a round trip still coalesces.
+   * resume itself, so it never becomes an HTTP request. There is no batching
+   * delay: a loopback backend answers faster than a typing timer would, and a
+   * remote leaf's input goes over `terminalSocket` without waiting for
+   * answers at all. Input typed during an HTTP round trip still coalesces.
    */
   private readonly terminalInput: TerminalInputSequencer;
+  private relayGrant?: string;
+  /**
+   * The leaf's terminal WebSocket, for a workspace client (`terminalWebSocket`
+   * option): input is sent without waiting for the previous write's answer.
+   * Null for the local backend, whose HTTP round trip is a loopback one.
+   */
+  private readonly terminalSocket: TerminalInputSocket | null;
+  /** Keep-alive pool for a remote gateway (`remote-gateway-dispatcher.ts`). */
+  private readonly dispatcher: FetchDispatcher | undefined;
   private suspended = false;
   /** Whether the event stream asks for terminal output; see `setTerminalOutputRelay`. */
   private relayTerminalOutput: boolean;
@@ -593,6 +621,7 @@ export class BackendHttpClient {
 
   suspend(): void {
     this.suspended = true;
+    this.terminalSocket?.suspend();
     this.abortEvents?.abort();
     this.relayedEvents.dropConnection();
     for (const [listener, controller] of this.pushListeners) {
@@ -619,6 +648,14 @@ export class BackendHttpClient {
       relayTerminalOutput?: boolean;
       /** See the field: a workspace connection reopens its grant on a refusal. */
       onCredentialRefused?: () => void;
+      /**
+       * Send terminal input over the backend's terminal WebSocket, falling
+       * back to HTTP whenever it cannot carry a write. For leaf workspaces.
+       */
+      terminalWebSocket?: boolean | Omit<TerminalInputSocketOptions, "onCredentialRefused">;
+      relayGrant?: string;
+      /** Connection pool for every request this client makes (remote gateways). */
+      dispatcher?: FetchDispatcher;
     } = {},
   ) {
     const terminalSendTimeoutMs =
@@ -629,7 +666,22 @@ export class BackendHttpClient {
     this.eventReconnectDelayMs = options.eventReconnectDelayMs ?? EVENT_RECONNECT_DELAY_MS;
     this.relayTerminalOutput = options.relayTerminalOutput ?? true;
     this.onCredentialRefused = options.onCredentialRefused ?? null;
+    this.dispatcher = options.dispatcher;
     this.relayedEvents = this.createRelayedEventStream();
+    const socket = options.terminalWebSocket
+      ? new TerminalInputSocket({
+          ...(typeof options.terminalWebSocket === "object" ? options.terminalWebSocket : {}),
+          onCredentialRefused: (generation) => this.noteCredentialRefused(generation),
+        })
+      : null;
+    this.terminalSocket = socket;
+    this.relayGrant = options.relayGrant;
+    socket?.retarget({
+      baseUrl,
+      token,
+      relayGrant: this.relayGrant,
+      generation: this.credentialGeneration,
+    });
     this.terminalInput = new TerminalInputSequencer({
       batchDelayMs: 0,
       sendTimeoutMs: terminalSendTimeoutMs,
@@ -639,9 +691,39 @@ export class BackendHttpClient {
           { sessionId: request.sessionId, data: request.data },
           signal,
         ),
-      runLifecycle: (operation, signal) =>
-        this.sendTerminal(operation.command, operation.args, signal),
+      runLifecycle: async (operation, signal) => {
+        try {
+          const result = await this.sendTerminal(operation.command, operation.args, signal);
+          if (operation.kind === "start" && !signal.aborted && !this.suspended) {
+            socket?.prepare(operation.sessionId, { restarted: true });
+          }
+          return result;
+        } finally {
+          if (operation.kind === "close") socket?.forget(operation.sessionId);
+        }
+      },
+      ...(socket
+        ? {
+            pipelined: {
+              active: () => socket.active(),
+              readyForInput: (request) => !this.suspended && socket.readyForInput(request),
+              // A parked client sends nothing; HTTP holds the write for the
+              // next credential, as before.
+              send: (request) => (this.suspended ? null : socket.send(request)),
+            },
+          }
+        : {}),
     });
+  }
+
+  /** `fetch` options for this client: its keep-alive pool, when it has one. */
+  private init(init: RequestInit): DispatchedRequestInit {
+    return this.dispatcher ? { ...init, dispatcher: this.dispatcher } : init;
+  }
+
+  /** Content-free terminal socket counters, or null without a socket. */
+  terminalSocketStats(): ReturnType<TerminalInputSocket["getStats"]> | null {
+    return this.terminalSocket?.getStats() ?? null;
   }
 
   /**
@@ -743,11 +825,22 @@ export class BackendHttpClient {
    * cursor is kept only when the caller proved the backend generation did
    * not change (a cursor from another process lifetime is meaningless).
    */
-  retarget(baseUrl: string, token: string, options: { preserveCursor: boolean }): void {
+  retarget(
+    baseUrl: string,
+    token: string,
+    options: { preserveCursor: boolean; relayGrant?: string },
+  ): void {
     this.suspended = false;
     this.baseUrl = baseUrl;
     this.token = token;
+    this.relayGrant = options.relayGrant;
     this.credentialGeneration++;
+    this.terminalSocket?.retarget({
+      baseUrl,
+      token,
+      relayGrant: this.relayGrant,
+      generation: this.credentialGeneration,
+    });
     if (!options.preserveCursor) {
       this.eventStream = new GatewayEventStreamState();
       this.relayedEvents.forgetCursor();
@@ -797,12 +890,21 @@ export class BackendHttpClient {
     args: Record<string, unknown> = {},
     options?: { envelope?: Record<string, unknown> },
   ): Promise<T> {
+    this.noteTerminalUse(command, args);
     const sequenced = this.terminalInput.invoke(command, args);
     if (sequenced) return sequenced as Promise<T>;
     const contract = invokeEnvelopeFields(options?.envelope);
     return contract
       ? this.request<T>(command, args, undefined, contract)
       : this.request<T>(command, args);
+  }
+
+  /** Opens the terminal's socket channel when the terminal is used. */
+  private noteTerminalUse(command: string, args: Record<string, unknown>): void {
+    const socket = this.terminalSocket;
+    const sessionId = args.sessionId;
+    if (!socket || this.suspended || typeof sessionId !== "string") return;
+    if (TERMINAL_SOCKET_PREPARE_COMMANDS.has(command)) socket.prepare(sessionId);
   }
 
   private async request<T>(
@@ -812,12 +914,15 @@ export class BackendHttpClient {
     contract?: InvokeEnvelopeFields,
   ): Promise<T> {
     const generation = this.credentialGeneration;
-    const response = await fetch(this.endpoint("/__orkestrator/invoke"), {
-      method: "POST",
-      headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-      body: JSON.stringify(contract ? { command, args, ...contract } : { command, args }),
-      signal,
-    });
+    const response = await fetch(
+      this.endpoint("/__orkestrator/invoke"),
+      this.init({
+        method: "POST",
+        headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+        body: JSON.stringify(contract ? { command, args, ...contract } : { command, args }),
+        signal,
+      }),
+    );
     const payload = (await response.json().catch((error) => {
       if (!response.ok) return {};
       throw new Error("Backend command returned malformed JSON", { cause: error });
@@ -853,10 +958,13 @@ export class BackendHttpClient {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetch(this.endpoint("/__orkestrator/status"), {
-        headers: { authorization: `Bearer ${this.token}` },
-        signal: controller.signal,
-      });
+      const response = await fetch(
+        this.endpoint("/__orkestrator/status"),
+        this.init({
+          headers: { authorization: `Bearer ${this.token}` },
+          signal: controller.signal,
+        }),
+      );
       const payload = (await response.json().catch(() => ({}))) as { ok?: boolean };
       return response.ok && payload.ok === true;
     } catch {
@@ -879,6 +987,12 @@ export class BackendHttpClient {
   async setToken(token: string): Promise<GatewayTokenSettings> {
     const settings = await this.gatewaySettings("PUT", { token });
     this.token = settings.token;
+    this.terminalSocket?.retarget({
+      baseUrl: this.baseUrl,
+      token: settings.token,
+      relayGrant: this.relayGrant,
+      generation: this.credentialGeneration,
+    });
     return settings;
   }
 
@@ -973,6 +1087,8 @@ export class BackendHttpClient {
     this.relayedEvents.dispose();
     this.relayedEvents = this.createRelayedEventStream();
     this.relayedEventNames.clear();
+    // Torn down: input still awaiting a socket answer fails (and fences) now.
+    this.terminalSocket?.dispose();
   }
 
   private createRelayedEventStream(): RelayedEventStream {
@@ -1001,10 +1117,13 @@ export class BackendHttpClient {
         const url = this.endpoint("/__orkestrator/events");
         url.searchParams.set("includeEvents", events.join(","));
         if (since) url.searchParams.set(GATEWAY_EVENT_CURSOR_PARAM, since);
-        const response = await fetch(url, {
-          headers: { authorization: `Bearer ${this.token}` },
-          signal: watch.signal,
-        });
+        const response = await fetch(
+          url,
+          this.init({
+            headers: { authorization: `Bearer ${this.token}` },
+            signal: watch.signal,
+          }),
+        );
         if (!response.ok || !response.body)
           throw new Error(`Backend event stream returned HTTP ${response.status}`);
         watch.heard();
@@ -1067,10 +1186,13 @@ export class BackendHttpClient {
         if (!this.relayTerminalOutput && !pushOnly) {
           url.searchParams.set("excludeEvents", TERMINAL_OUTPUT_EVENT_PREFIX);
         }
-        const response = await fetch(url, {
-          headers: { authorization: `Bearer ${this.token}` },
-          signal: watch.signal,
-        });
+        const response = await fetch(
+          url,
+          this.init({
+            headers: { authorization: `Bearer ${this.token}` },
+            signal: watch.signal,
+          }),
+        );
         credentialRejected = response.status === 401;
         if (!response.ok || !response.body)
           throw new Error(`Backend event stream returned HTTP ${response.status}`);
@@ -1141,14 +1263,17 @@ export class BackendHttpClient {
     method: "GET" | "PUT",
     body?: { token: string },
   ): Promise<GatewayTokenSettings> {
-    const response = await fetch(this.endpoint("/__orkestrator/gateway-settings"), {
-      method,
-      headers: {
-        authorization: `Bearer ${this.token}`,
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
+    const response = await fetch(
+      this.endpoint("/__orkestrator/gateway-settings"),
+      this.init({
+        method,
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          ...(body ? { "content-type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
     const payload = (await response.json().catch((error) => {
       if (!response.ok) return {};
       throw new Error("Backend settings returned malformed JSON", { cause: error });
@@ -1166,14 +1291,17 @@ export class BackendHttpClient {
     method: "GET" | "PUT" | "DELETE",
     body?: { enabled: boolean },
   ): Promise<WebClientStatus> {
-    const response = await fetch(this.endpoint("/__orkestrator/web-client-access"), {
-      method,
-      headers: {
-        authorization: `Bearer ${this.token}`,
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
+    const response = await fetch(
+      this.endpoint("/__orkestrator/web-client-access"),
+      this.init({
+        method,
+        headers: {
+          authorization: `Bearer ${this.token}`,
+          ...(body ? { "content-type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
     const payload = (await response.json().catch((error) => {
       if (!response.ok) return {};
       throw new Error("Backend web client response was malformed JSON", { cause: error });

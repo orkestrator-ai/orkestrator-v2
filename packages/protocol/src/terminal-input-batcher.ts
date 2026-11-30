@@ -349,6 +349,14 @@ export class TerminalHttpInputBatcher {
     return this.pending.get(this.keyFor(command, sessionId))?.failed ?? false;
   }
 
+  /** A socket write may start only at a healthy, empty HTTP queue boundary. */
+  canSwitchToSocket(command: TerminalInputCommand, sessionId: string): boolean {
+    const state = this.pending.get(this.keyFor(command, sessionId));
+    if (!state) return true;
+    if (state.failed) throw state.failure;
+    return state.waiters.size === 0;
+  }
+
   /** Aggregate bounds usage, for tests and diagnostics. Carries no input. */
   getStats(): {
     terminals: number;

@@ -4,6 +4,11 @@ import type { Duplex } from "node:stream";
 import { Readable } from "node:stream";
 
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
+import {
+  TERMINAL_WEBSOCKET_PATH,
+  TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER,
+  TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH,
+} from "@orkestrator/protocol/terminal-websocket";
 
 import { compatibilityPathUsage } from "../compatibility-path-usage.js";
 import { isGlobalConfigEcho, isGlobalConfigWriteCommand } from "./workspace-grant-scope.js";
@@ -53,6 +58,7 @@ const DROPPED_REQUEST_HEADERS = new Set([
   "upgrade",
   "content-length",
   "x-orkestrator-controller",
+  TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER,
 ]);
 
 const DROPPED_RESPONSE_HEADERS = new Set([
@@ -89,7 +95,11 @@ export function parseRelayPath(pathname: string): { nodeId: BackendId; path: str
   // relays to the node's `/__orkestrator/invoke`, so clients join paths as usual.
   const path = rest.slice(slash);
   if (!isBackendId(nodeId)) return null;
-  if (!RELAYED_PATHS.some((pattern) => pattern.test(path))) return null;
+  if (
+    path !== TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH &&
+    !RELAYED_PATHS.some((pattern) => pattern.test(path))
+  )
+    return null;
   return { nodeId, path };
 }
 
@@ -190,7 +200,7 @@ export async function relayHttp(
   fetchImpl: typeof fetch = fetch,
 ): Promise<boolean> {
   const parsed = parseRelayPath(url.pathname);
-  if (!parsed) return false;
+  if (!parsed || parsed.path === TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH) return false;
   const target = resolve(parsed.nodeId);
   if (!target) {
     json(response, 503, { error: "That node is not connected to this command node." });
@@ -273,19 +283,29 @@ export function relayUpgrade(
   resolve: RelayResolver,
 ): boolean {
   const parsed = parseRelayPath(url.pathname);
-  if (!parsed || parsed.path !== "/__orkestrator/terminal") return false;
+  if (!parsed) return false;
+  const workspace = parsed.path === TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH;
+  if (!workspace && parsed.path !== TERMINAL_WEBSOCKET_PATH) return false;
+  const grant = request.headers[TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER];
+  if (workspace && (typeof grant !== "string" || !/^okg_[\w-]{16}\.[\w-]{43}$/.test(grant))) {
+    socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+    return true;
+  }
   const target = resolve(parsed.nodeId);
   if (!target) {
     socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
     return true;
   }
-  const destination = new URL(parsed.path + url.search, target.baseUrl);
+  const destination = new URL(TERMINAL_WEBSOCKET_PATH + url.search, target.baseUrl);
   const client = destination.protocol === "https:" ? https : http;
   const headers = forwardedHeaders(request, target);
   const upstreamRequest = client.request(destination, {
     method: "GET",
     headers: {
       ...headers,
+      // The leaf authorizes and watches this workspace grant itself. Even
+      // an expired grant must never fall through to the node-link bearer.
+      ...(workspace ? { authorization: `Bearer ${grant}` } : {}),
       // The leaf's terminal endpoint refuses an origin-less upgrade that
       // authenticates by header; this request comes from the leaf's own
       // command node, so it presents the leaf's own origin.

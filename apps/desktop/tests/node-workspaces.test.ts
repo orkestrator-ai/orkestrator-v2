@@ -35,6 +35,8 @@ test("remote command node relay is used when C is absent from local registry", a
   expect(calls).toEqual(["open_node_workspace"]);
   expect(opened.baseUrl).toBe("http://127.0.0.1:45001/__orkestrator/nodes/bk_c");
   expect(opened.nodeId).toBe("bk_c");
+  expect(opened.token).toBe("command-b-token");
+  expect(opened.relayGrant).toBe("grant");
 });
 
 test("workspace epoch changes and failed grant renewal replace binding through captured command node", async () => {

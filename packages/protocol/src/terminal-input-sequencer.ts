@@ -55,6 +55,8 @@ export interface TerminalLifecycleOperation {
  */
 export interface PipelinedTerminalInput {
   active(): boolean;
+  /** Whether to drain an active HTTP batch in preparation for a socket write. */
+  readyForInput?(request: TerminalInputRequest): boolean;
   send(request: TerminalInputRequest): Promise<void> | null;
 }
 
@@ -296,7 +298,7 @@ export class TerminalInputSequencer {
     });
     // Register the cancellation race before running work, even for synchronous overflow.
     const run = async () => {
-      if (this.options.pipelined?.active())
+      if (this.options.pipelined?.active() || this.pipelinedAcks.has(key))
         return this.writePipelined(input, key, entry, cancelled);
       const lifecycle = this.lifecycleTails.get(key);
       if (lifecycle) await Promise.race([lifecycle, cancelled]);
@@ -332,6 +334,9 @@ export class TerminalInputSequencer {
     const signal = entry.controller.signal;
     const lifecycle = this.lifecycleTails.get(key);
     const previousSend = this.pipelinedSendTails.get(key) ?? lifecycle ?? Promise.resolve();
+    // Snapshot at issue time, before this write registers its own: what an
+    // HTTP fallback below must not overtake.
+    const priorAcks = Array.from(this.pipelinedAcks.get(key) ?? []);
 
     const fail = (error: unknown): never => {
       // A start supersedes old reservations; overflow and disposal cancel
@@ -343,8 +348,7 @@ export class TerminalInputSequencer {
       throw error;
     };
 
-    const send = Promise.race([previousSend, cancelled])
-      .catch(() => undefined)
+    const send = previousSend
       .then(async () => {
         signal.throwIfAborted();
         this.assertUsable();
@@ -352,19 +356,31 @@ export class TerminalInputSequencer {
         this.assertUsable();
         signal.throwIfAborted();
         if (this.overflowFailures.has(key)) throw this.overflowFailures.get(key);
-        // A latched HTTP failure vetoes the channel too: a healthy socket says
-        // nothing about how much of the lost write reached the shell.
-        await Promise.race([this.batcher.flush(input.command, input.sessionId), cancelled]);
-        this.assertUsable();
-        signal.throwIfAborted();
-        const acknowledgement = this.options.pipelined?.send(input) ?? null;
+        // Keep feeding an active HTTP batch so input can coalesce. Its empty
+        // boundary is the only safe point to switch back to the socket.
+        const channel = this.options.pipelined;
+        let atHttpBoundary = this.batcher.canSwitchToSocket(input.command, input.sessionId);
+        if (!atHttpBoundary && channel?.active() && (channel.readyForInput?.(input) ?? true)) {
+          await Promise.race([this.batcher.flush(input.command, input.sessionId), cancelled]);
+          this.assertUsable();
+          signal.throwIfAborted();
+          atHttpBoundary = true;
+        }
+        const acknowledgement = atHttpBoundary && channel?.active() ? channel.send(input) : null;
         if (acknowledgement) {
           // Wrapped, not returned bare: an async function adopts a returned
           // promise, which would make the send tail wait for the acknowledgement.
           return { acknowledgement: acknowledgement.catch(fail) };
         }
-        await this.batcher.enqueue(input);
-        return null;
+        // HTTP does not join the socket's ordering at the gateway, so a write
+        // the channel could not carry waits until every earlier socket write
+        // is answered. A failed one has fenced the queue, which the enqueue
+        // below then reports instead of sending.
+        if (atHttpBoundary && priorAcks.length > 0)
+          await Promise.race([Promise.all(priorAcks), cancelled]);
+        this.assertUsable();
+        signal.throwIfAborted();
+        return { acknowledgement: this.batcher.enqueue(input).catch(fail) };
       })
       .catch(fail);
 
@@ -379,8 +395,8 @@ export class TerminalInputSequencer {
       if (this.pipelinedSendTails.get(key) === sendTail) this.pipelinedSendTails.delete(key);
     });
 
-    const acknowledged = Promise.race([send.then((result) => result?.acknowledgement), cancelled]);
-    const settled = acknowledged.then(
+    const acknowledgement = send.then((result) => result.acknowledgement);
+    const settled = acknowledgement.then(
       () => undefined,
       () => undefined,
     );
@@ -393,7 +409,7 @@ export class TerminalInputSequencer {
         this.pipelinedAcks.delete(key);
       }
     });
-    return acknowledged.then(() => ({ delivered: true }));
+    return Promise.race([acknowledgement, cancelled]).then(() => ({ delivered: true }));
   }
 
   private lifecycle(operation: TerminalLifecycleOperation): Promise<unknown> {
@@ -455,9 +471,12 @@ export class TerminalInputSequencer {
     if ((this.lifecycleCounts.get(key) ?? 0) >= this.maxPendingLifecycleOperations) {
       return Promise.reject(new Error("Terminal lifecycle queue limit exceeded"));
     }
+    const priorPipelined = Array.from(this.pipelinedAcks.get(key) ?? []);
     return this.chainLifecycle(key, async () => {
       this.assertUsable();
       if (this.closed.has(key)) return { resumed: false };
+      await Promise.all(priorPipelined);
+      this.assertUsable();
       const overflowed = this.overflowFailures.delete(key);
       const failed = this.batcher.clearFailure(inputCommand, sessionId);
       return { resumed: overflowed || failed };

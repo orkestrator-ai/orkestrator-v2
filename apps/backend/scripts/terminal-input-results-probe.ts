@@ -45,18 +45,20 @@ import {
   type Page,
 } from "playwright-core";
 
+import { registryCommandAccess } from "../src/core/nodes/workspace-grant-test-support.js";
 import type { BackendHelloIdentity } from "../src/gateway.js";
+import type { OrkestratorGatewayOptions } from "../src/gateway-support-core.js";
 import { startGateway, type StartedGateway } from "./gateway-frame-costs.js";
 import type { ProbePageCounts, ProbePageStart } from "./terminal-input-results-probe-page.ts";
 
 const ENGINES: Record<string, BrowserType> = { chromium, webkit, firefox };
-const SESSION = "input-results-probe";
-const LEAF_NODE = "bk_leaf";
+export const SESSION = "input-results-probe";
+export const LEAF_NODE = "bk_leaf";
 /** The same counts as the Chromium run in #1765: 52 typed keys, 316 with no delay. */
-const TYPED_KEYS = 52;
-const BURST_KEYS = 316;
+export const TYPED_KEYS = 52;
+export const BURST_KEYS = 316;
 const RELOAD_KEYS = 12;
-const TYPING_DELAY_MS = 25;
+export const TYPING_DELAY_MS = 25;
 const KEY_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 const identity: BackendHelloIdentity = {
@@ -144,13 +146,13 @@ export function keysFor(count: number, offset = 0): string {
   return text;
 }
 
-function percentile(values: number[], fraction: number): number {
+export function percentile(values: number[], fraction: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))] ?? 0;
 }
 
-const round = (value: number) => Math.round(value * 100) / 100;
+export const round = (value: number) => Math.round(value * 100) / 100;
 
 /** What happened between two snapshots of the page's counters. */
 export function phaseBetween(before: ProbePageCounts, after: ProbePageCounts): PhaseResult {
@@ -172,7 +174,10 @@ export function phaseBetween(before: ProbePageCounts, after: ProbePageCounts): P
 }
 
 /** The leaf: a fake terminal backend that records and echoes every write. */
-async function startLeaf(rendererRoot: string) {
+export async function startLeaf(
+  rendererRoot: string,
+  nodeHooks?: OrkestratorGatewayOptions["nodeHooks"],
+) {
   const writes: string[] = [];
   let revision = 0;
   let leaf: StartedGateway | undefined;
@@ -197,7 +202,7 @@ async function startLeaf(rendererRoot: string) {
         return null;
       },
     },
-    { rendererRoot, backendHello: async () => identity },
+    { rendererRoot, backendHello: async () => identity, ...(nodeHooks ? { nodeHooks } : {}) },
   );
   return {
     leaf,
@@ -210,9 +215,11 @@ async function startLeaf(rendererRoot: string) {
 }
 
 /** A command node whose relay reaches the leaf. */
-function startCommand(rendererRoot: string, leaf: StartedGateway) {
+export function startCommand(rendererRoot: string, leaf: StartedGateway) {
   return startGateway(
-    { invoke: async () => null },
+    // The registry's `access`, so a relayed HTTP terminal write is admitted as
+    // in production (the desktop probe's HTTP baseline goes this way).
+    { invoke: async () => null, commandAccess: registryCommandAccess },
     {
       rendererRoot,
       backendHello: async () => ({ ...identity, installationId: "bk_command-probe" }),
@@ -232,7 +239,7 @@ function startCommand(rendererRoot: string, leaf: StartedGateway) {
  * A TCP proxy that delays every chunk by `delayMs` in each direction, in order.
  * Equal delays keep order: timers of one duration fire first in, first out.
  */
-async function startLatencyProxy(target: URL, delayMs: number) {
+export async function startLatencyProxy(target: URL, delayMs: number) {
   const sockets = new Set<Socket>();
   const pipeDelayed = (from: Socket, to: Socket) => {
     from.on("data", (chunk) => {

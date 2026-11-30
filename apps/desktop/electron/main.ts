@@ -27,6 +27,7 @@ import { LOCAL_CONNECTION_ID } from "@orkestrator/protocol/connections";
 import { BackendProcess, type BackendHttpClient } from "./backend-process.js";
 import { logBackendExit } from "./backend-exit-diagnosis.js";
 import { registerDesktopShutdown } from "./desktop-shutdown.js";
+import { closeRemoteGatewayDispatcher } from "./remote-gateway-dispatcher.js";
 import {
   LINUX_DESKTOP_ENTRY_FILENAME,
   PRODUCT_NAME,
@@ -1679,4 +1680,8 @@ const essentialShutdown = registerDesktopShutdown({
 // The loopback handoff page only exists while a sign-in is pending.
 app.on("will-quit", () => {
   void previewExternalHandoff.close().catch(() => undefined);
+});
+// Idle keep-alive connections to remote gateways.
+app.on("will-quit", () => {
+  void closeRemoteGatewayDispatcher();
 });

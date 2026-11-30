@@ -69,6 +69,22 @@ describe("terminal WebSocket client control protocol", () => {
         }),
       ),
     ).toEqual({ type: "subscribe", requestId: 0, sessionId: "session-a" });
+    // An input-only channel; `output: true` is the default and is dropped.
+    expect(
+      parseTerminalWebSocketClientControlFrame(
+        encodeJson({ type: "subscribe", requestId: 1, sessionId: "s", output: false }),
+      ),
+    ).toEqual({ type: "subscribe", requestId: 1, sessionId: "s", output: false });
+    expect(
+      parseTerminalWebSocketClientControlFrame(
+        encodeJson({ type: "subscribe", requestId: 1, sessionId: "s", output: true }),
+      ),
+    ).toEqual({ type: "subscribe", requestId: 1, sessionId: "s" });
+    expect(() =>
+      parseTerminalWebSocketClientControlFrame(
+        encodeJson({ type: "subscribe", requestId: 1, sessionId: "s", output: "no" }),
+      ),
+    ).toThrow("output must be a boolean");
     expect(
       parseTerminalWebSocketClientControlFrame(
         encodeJson({

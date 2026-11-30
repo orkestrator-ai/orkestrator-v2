@@ -332,6 +332,9 @@ export class TerminalInputSequencer {
     const signal = entry.controller.signal;
     const lifecycle = this.lifecycleTails.get(key);
     const previousSend = this.pipelinedSendTails.get(key) ?? lifecycle ?? Promise.resolve();
+    // Snapshot at issue time, before this write registers its own: what an
+    // HTTP fallback below must not overtake.
+    const priorAcks = Array.from(this.pipelinedAcks.get(key) ?? []);
 
     const fail = (error: unknown): never => {
       // A start supersedes old reservations; overflow and disposal cancel
@@ -363,6 +366,13 @@ export class TerminalInputSequencer {
           // promise, which would make the send tail wait for the acknowledgement.
           return { acknowledgement: acknowledgement.catch(fail) };
         }
+        // HTTP does not join the socket's ordering at the gateway, so a write
+        // the channel could not carry waits until every earlier socket write
+        // is answered. A failed one has fenced the queue, which the enqueue
+        // below then reports instead of sending.
+        if (priorAcks.length > 0) await Promise.race([Promise.all(priorAcks), cancelled]);
+        this.assertUsable();
+        signal.throwIfAborted();
         await this.batcher.enqueue(input);
         return null;
       })

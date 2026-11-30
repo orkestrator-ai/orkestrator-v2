@@ -37,6 +37,8 @@ import {
 import { normalizeGatewayToken } from "@orkestrator/protocol/gateway-token";
 import type { GatewayTokenSettings, WebClientStatus } from "@orkestrator/protocol/web-client";
 import { BackendHttpClient, type BackendStreamState } from "./backend-process.js";
+import { remoteGatewayDispatcher, type FetchDispatcher } from "./remote-gateway-dispatcher.js";
+import type { TerminalInputSocketOptions } from "./terminal-input-socket.js";
 import { savedMachineImportEntry } from "./command-node-migration.js";
 import { checkBackendRoute, connectionCheckError, type HelloOutcome } from "./backend-hello.js";
 import { readNodeHelloAt } from "./scope-hello.js";
@@ -121,6 +123,14 @@ export type ConnectionManagerOptions = {
   onStateChange?: () => void;
   /** Reconnect delays for background recovery, in milliseconds. */
   reconnectDelaysMs?: readonly number[];
+  /**
+   * Terminal input of a leaf workspace goes over the leaf's terminal
+   * WebSocket (HTTP when it cannot). On by default; `false` keeps HTTP only,
+   * an object configures the socket (tests).
+   */
+  workspaceTerminalWebSocket?: boolean | Omit<TerminalInputSocketOptions, "onCredentialRefused">;
+  /** Keep-alive pool for requests to remote gateways; defaults to the shared one. */
+  remoteGatewayDispatcher?: () => FetchDispatcher | undefined;
 };
 
 const CONNECTION_TIMEOUT_MS = 10_000;
@@ -197,6 +207,10 @@ export class ConnectionManager {
   private readonly legacyCatalogue: LocalBackendCatalogueStore | null;
   private readonly sshTunnels: SshTunnelProvider | null;
   private readonly reconnectDelaysMs: readonly number[];
+  private readonly workspaceTerminalWebSocket: NonNullable<
+    ConnectionManagerOptions["workspaceTerminalWebSocket"]
+  >;
+  private readonly remoteDispatcher: () => FetchDispatcher | undefined;
   private catalogue: DeviceCatalogue = emptyDeviceCatalogue();
   private readonly bindings = new Map<string, string>();
   private readonly remoteConnections = new Map<string, RemoteConnection>();
@@ -242,6 +256,8 @@ export class ConnectionManager {
     this.legacyCatalogue = options.catalogueStore ? (options.legacyCatalogue ?? null) : null;
     this.sshTunnels = options.sshTunnels ?? null;
     this.reconnectDelaysMs = options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS;
+    this.workspaceTerminalWebSocket = options.workspaceTerminalWebSocket ?? true;
+    this.remoteDispatcher = options.remoteGatewayDispatcher ?? (() => remoteGatewayDispatcher());
     this.reconnects = new ReconnectScheduler(this.reconnectDelaysMs, (connectionId) => {
       if (!this.isWanted(connectionId)) return;
       if (this.remoteConnections.has(connectionId)) this.startHandover(connectionId, "retry");
@@ -1278,10 +1294,13 @@ export class ConnectionManager {
   }
 
   private installWorkspace(scope: string, connectionId: string, input: WorkspaceScopeInput): void {
+    const dispatcher = this.remoteDispatcher();
     const client: BackendHttpClient = new BackendHttpClient(input.baseUrl, input.token, {
       // The leaf refused the grant (revoked or expired): open a new one now,
       // as a dropped stream does, rather than at the next renewal tick.
       onCredentialRefused: () => this.workspaceUnavailable(connectionId, client),
+      terminalWebSocket: this.workspaceTerminalWebSocket,
+      ...(dispatcher ? { dispatcher } : {}),
     });
     const remote: RemoteConnection = {
       connectionId,
@@ -1543,7 +1562,12 @@ export class ConnectionManager {
       if (previousTransport !== transport) previousTransport.release();
       return;
     }
-    const client = new BackendHttpClient(transport.baseUrl, token);
+    const dispatcher = this.remoteDispatcher();
+    const client = new BackendHttpClient(
+      transport.baseUrl,
+      token,
+      dispatcher ? { dispatcher } : {},
+    );
     const remote: RemoteConnection = {
       connectionId,
       routeId: route.id,

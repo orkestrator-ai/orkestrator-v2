@@ -78,6 +78,11 @@ type Channel = {
   queuedBytes: number;
   desynced: boolean;
   reconciling: boolean;
+  /**
+   * False for an input-only channel (`subscribe` with `output: false`): no
+   * output, replay or desync is ever queued for it. Input is unaffected.
+   */
+  output: boolean;
   bufferedLive: TerminalEvent[];
   /** Running total of `bufferedLive`; re-summing it per event is quadratic. */
   bufferedLiveBytes: number;
@@ -306,7 +311,7 @@ export class TerminalWebSocketGateway {
     let output: TerminalEvent | null = null;
     for (const state of this.sockets) {
       const channel = state.sessions.get(sessionId);
-      if (!channel || channel.desynced || channel.pendingDesync) continue;
+      if (!channel || !channel.output || channel.desynced || channel.pendingDesync) continue;
       output ??= terminalEvent(payload);
       if (!output) return;
       if (channel.reconciling) {
@@ -676,6 +681,7 @@ export class TerminalWebSocketGateway {
       queuedBytes: 0,
       desynced: false,
       reconciling: true,
+      output: frame.output !== false,
       bufferedLive: [],
       bufferedLiveBytes: 0,
       pendingDesync: null,
@@ -756,7 +762,7 @@ export class TerminalWebSocketGateway {
               recovery,
             },
       );
-      if (recovery === "delta") {
+      if (recovery === "delta" && channel.output) {
         const deltas = snapshotValue.deltas ?? [
           { revision: snapshotValue.revision, text: snapshotValue.output },
         ];
@@ -816,7 +822,7 @@ export class TerminalWebSocketGateway {
   }
 
   private enqueueOutput(state: SocketState, channel: Channel, output: TerminalEvent): void {
-    if (channel.desynced || state.ws.readyState !== WebSocket.OPEN) return;
+    if (!channel.output || channel.desynced || state.ws.readyState !== WebSocket.OPEN) return;
     if (output.generation !== channel.generation) {
       this.desync(state, channel, "generation-changed", output.generation, output.revision);
       return;

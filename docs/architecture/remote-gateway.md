@@ -250,6 +250,9 @@ Terminals use HTTP/SSE unless the browser opts into the terminal WebSocket
 through the `terminalTransport` option or the
 `orkestrator-terminal-transport` localStorage key set to `websocket`
 (`TERMINAL_TRANSPORT_STORAGE_KEY` in `apps/web/src/lib/native/web-gateway.ts`).
+Leaf workspace clients always use it: the browser's node client for input and
+output, and Electron main for a desktop window's input only
+([below](#leaf-terminal-input-from-the-desktop)).
 The socket has process-wide socket and channel limits and a per-socket channel
 limit, uses no message compression, and is not touched by `--compression`.
 Output ACKs are cumulative and coalesced for 1 s; they are advisory, and flow
@@ -378,6 +381,62 @@ settled are in [remote-bandwidth.md](../development/remote-bandwidth.md).
 `e2e/SseGzipStreaming.spec.ts` prove incremental delivery directly, through
 HTTP/1.1 and HTTP/2 test proxies, and in real browsers.
 
+### Leaf terminal input from the desktop
+
+A desktop window shows a leaf workspace's terminals through Electron main, which
+holds the workspace grant: the page never sees it
+([renderer-security.md](renderer-security.md)). Main's workspace client
+(`BackendHttpClient` with `terminalWebSocket`, set for every leaf workspace by
+`ConnectionManager.installWorkspace`) sends that terminal input over the leaf's
+terminal WebSocket (`apps/desktop/electron/terminal-input-socket.ts`), so a key
+no longer waits for the previous batch's POST to come back. The local backend
+keeps HTTP: its round trip is a loopback one.
+
+- **Same protocol, input-only channels.** One socket per workspace connection,
+  one channel per terminal, opened when the terminal reads its snapshot,
+  resizes or starts. Its `subscribe` carries `output: false`, so the server
+  sends no output, replay or desync on that channel: the desktop already gets
+  terminal output on main's event stream. An older server ignores the field
+  and streams output, which main discards. Input frames carry the generation
+  of the `subscribed` frame, which the server pins to the channel.
+- **Routes.** Direct and SSH-loopback routes authenticate the grant in band
+  (the leaf refuses an origin-less upgrade authenticated by header). The relay
+  route (`/__orkestrator/nodes/<id>/__orkestrator/terminal`) sends the command
+  node credential as a bearer header, which the relay requires, and the relay
+  forwards the upgrade to the leaf as it does for the browser. Sockets are
+  `connectPreviewWebSocket` over `node:net`/`node:tls` with Nagle off.
+- **Fallback.** Until the channel is ready, and for five minutes after a route
+  refuses the upgrade (400, 403, 404, 405, 426 or 501; an older leaf or command
+  node), `send` declines and the write goes over HTTP. HTTP is not ordered with
+  the socket at the gateway, so the shared sequencer holds an HTTP fallback
+  until every earlier socket write of that terminal is answered (a failure has
+  fenced the terminal by then), and writes after HTTP wait for its response as
+  before. Delivered once, in order, either way.
+- **Grants.** A renewal keeps the same token, so the socket carries on. A new
+  route or credential retires the socket: it takes nothing new and closes once
+  its writes are answered, and that terminal's next writes use HTTP until
+  then. A revoked or expired grant closes the socket with 4003; the leaf
+  refuses what it had queued, main fails those writes (fencing the terminal,
+  since one may already have run) and reopens the grant, as a refused HTTP
+  request does. Suspending the client (no verified route) retires the socket.
+- **Liveness and bounds.** A write unanswered for 30 s closes the socket and
+  fails what it held. A quiet socket is pinged every 10 s (the `ping` feature)
+  and replaced after two unanswered pings. Pending input is capped at 1,024
+  writes and 2 MiB per socket (over that, HTTP); timers belong to a socket and
+  stop when it closes, and tearing the connection down disposes it.
+
+`apps/backend/scripts/terminal-input-desktop-probe.ts` types into the same fake
+leaf, relay and 40 ms-each-way proxy as the browser probe, with main's client
+before (`http`) and after (`websocket`), one key per turn as IPC delivers them.
+On macOS (2026-11-30, Bun 1.4.4, Apple Silicon) every run delivered exactly the
+typed bytes in order. On the latency route, 52 keys 25 ms apart took 17
+serialized POSTs over HTTP (key to result median 123 ms, p95 161 ms, about two
+round trips at worst) and 52 socket frames over the WebSocket (median 82 ms,
+p95 82 ms: one round trip). 316 keys with no delay took 6 POSTs (median
+127 ms, p95 160 ms) against 316 frames answered by 307 result frames (median
+81 ms, p95 84 ms). Direct and relayed loopback routes answered within 3 ms
+either way.
+
 ### Terminal size ownership
 
 One terminal can be open on several clients at once (a desktop window, a
@@ -436,6 +495,21 @@ CPU load widens that race but does not create it. Invoke is not retried to hide
 this, because terminal input sent twice would type twice. The evidence, and the
 live runs still to do, are in
 [4400-gateway-502-under-load-live-evidence.md](../todo/cross-cutting/4400-gateway-502-under-load-live-evidence.md).
+
+Electron main's own requests to remote gateways (remote connections and leaf
+workspaces) use a keep-alive pool that keeps an idle connection for 60 s
+(`apps/desktop/electron/remote-gateway-dispatcher.ts`), below the gateway's
+120 s and the at least 70 s Serve kept an idle client connection for in a probe,
+so the client still closes first. Node's `fetch` drops an idle connection after
+undici's 4 s default when the server sends no `Keep-Alive: timeout` hint (Serve
+sends none), so a command after a short pause paid a new TCP and TLS handshake:
+about 300 ms against about 7 ms reused, from a Mac on Wi-Fi (2026-11-30). The pool
+is an `Agent` of the undici Node's `fetch` runs on (taken from its global
+dispatcher), passed per request; the global dispatcher and main's other traffic
+are unchanged. `apps/desktop/scripts/remote-gateway-keepalive-probe.ts` runs in
+Electron's own Node against a server that sends no hint: with a 10 s pause the
+default opened 2 connections and the pool 1 (Electron 45.4.1, Node 24.22.3,
+undici 7.30.2, 2026-11-30).
 
 `apps/backend/scripts/sse-route-probe.ts` measures whether a route holds or
 changes a gzip stream; the steps for a real tailnet, and the 2026-11-01 results,

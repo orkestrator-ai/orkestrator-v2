@@ -494,4 +494,47 @@ describe("terminal WebSocket shared decoders", () => {
     await serverCaughtUp(good.socket, good.inbox, 1);
     good.socket.terminate();
   });
+
+  test("an input-only channel gets input results but never output", async () => {
+    const { backend, writes, open } = gatedBackend();
+    const { gateway, info } = await startGateway({ backend });
+    const { socket, inbox } = await openTerminalSocket(info, {
+      protocols: TERMINAL_WEBSOCKET_SUBPROTOCOL,
+    });
+    socket.send(JSON.stringify({ type: "subscribe", requestId: 1, sessionId: "s", output: false }));
+    const subscribed = await nextTerminalControl(inbox, "subscribed");
+    if (subscribed.type !== "subscribed") throw new Error("Expected subscribed frame");
+    await nextTerminalControl(inbox, "lifecycle");
+    expect(subscribed.targetGeneration).toBe(1);
+
+    gateway.emit("terminal-output-s", { text: "not for this channel", generation: 1, revision: 1 });
+    // A restart's output would desync an output channel; this one is not told.
+    gateway.emit("terminal-output-s", { text: "restarted", generation: 2, revision: 1 });
+    sendInput(socket, subscribed.channelId, 1, "a");
+    sendInput(socket, subscribed.channelId, 2, "b");
+    open();
+    const binary: unknown[] = [];
+    const frames: TerminalWebSocketServerControlFrame[] = [];
+    let results = false;
+    // The pong is queued after both writes answered, so everything the
+    // server sent for this channel arrives before it.
+    while (true) {
+      const message = await inbox.next();
+      if (message.binary) {
+        binary.push(message.data);
+        continue;
+      }
+      const frame = parseTerminalWebSocketServerControlFrame(message.data.toString("utf8"));
+      frames.push(frame);
+      if (frame.type === "input-results" && frame.throughOperationId === 2) {
+        results = true;
+        socket.send(JSON.stringify({ type: "ping", nonce: 7 }));
+      }
+      if (results && frame.type === "pong") break;
+    }
+    expect(binary).toEqual([]);
+    expect(frames.filter((frame) => frame.type === "desync")).toEqual([]);
+    expect(writes).toEqual(["a", "b"]);
+    socket.terminate();
+  });
 });

@@ -78,6 +78,14 @@ export type TerminalWebSocketClientControlFrame =
       clientId?: string;
       requestId: number;
       sessionId: string;
+      /**
+       * `false` asks for an input-only channel: the server sends no output
+       * frames, replay or desyncs for it. Electron main uses this, because the
+       * desktop already receives terminal output on its event stream. Optional
+       * and ignored by a server that predates it, which streams output as
+       * usual; such a client discards it.
+       */
+      output?: false;
     } & TerminalSubscriptionCursor)
   | { type: "unsubscribe"; channelId: number }
   | {
@@ -387,7 +395,11 @@ export function parseTerminalWebSocketClientControlFrame(
         return malformed("knownGeneration and knownRevision must be supplied together");
       }
       const clientId = parseTerminalSizeClientId(object.clientId);
-      const identity = clientId === null ? {} : { clientId };
+      const output = readBoolean(object, "output", true);
+      const identity = {
+        ...(clientId === null ? {} : { clientId }),
+        ...(output === false ? { output } : {}),
+      };
       if (!hasGeneration) return { type, requestId, sessionId, ...identity };
       return {
         type,

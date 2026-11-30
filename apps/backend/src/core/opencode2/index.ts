@@ -90,6 +90,7 @@ export {
   waitForOpenCode2Ready,
   writeOpenCode2HostConfig,
 } from "./server.js";
+export { openCode2ResumeSessionId } from "./sessions.js";
 export { resolveOpenCode2TerminalCommand } from "./terminal-launch.js";
 export { openCode2WorkerMailbox, type OpenCode2WorkerMailbox } from "./turn-connections.js";
 export {

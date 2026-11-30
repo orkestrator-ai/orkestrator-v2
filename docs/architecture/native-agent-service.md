@@ -221,6 +221,51 @@ catalogue reads, drains progressive reads and display tails, waits for every
 tracked scan, then loops until launch tasks, queue drains and recovery tasks are
 all gone before shutting the provider registry down and clearing caches.
 
+## Resume and the tab that holds a conversation
+
+One provider conversation is bound to at most one tab. Two tabs on one
+provider session each render the other's turns, and the second one, still
+holding the id it was opened with, failed every Retry and reload with "Native
+agent session provider collision". `orkestrator session resume` produced
+exactly that state on 2026-11-28
+([upgrade-agents.md](../development/upgrade-agents.md#signed-in-checks-at-the-2026-11-28-pins)).
+
+The documented behaviour, changed 2026-11-30:
+
+- **A resume of a conversation another open tab holds is refused** with
+  `NativeAgentConversationOpenElsewhereError` ("This conversation is already
+  open in another tab"), and nothing about either tab changes.
+  `resumeProjectionSession` reserves the conversation through the ownership
+  check, provider resume and mapping publication. The check uses Codex thread
+  IDs and normalises OpenCode's resume-list IDs. Adoption also checks the
+  returned handle under its lifecycle fence, which covers provider aliases
+  that can only be resolved by the resume call. The Codex mapping records the
+  thread identity as part of adoption. A native tab with a saved pane takes
+  precedence over a mapping still in its creation grace period. Pending closes,
+  expired mappings without panes and retained workflow records do not count
+  as holders.
+- **Callers send the user to the holding tab.** The resume picker uses the
+  holder on the refusal and preserves any held prompt on the source tab.
+  The palette checks the history result's holder against the current layout
+  before switching to it. The public `session.resume` action answers with the
+  holder's `sessionId`, `alreadyOpen: true` and a warning naming both sessions.
+  A conversation the target session already holds answers `alreadyOpen` with
+  its own ID.
+- **A free conversation is rebound and saved.** The resume writes the live
+  handle into the pane under the logical tab's mutation fence, before waiting
+  for the old session's close. The public action reports that handle as
+  `resumed`. A tab that was offscreen adopts the same session its mapping holds.
+- **A tab follows the backend's mapping.** When adopting the tab's saved id
+  fails with the provider-collision error, the tab ensures its logical session
+  instead (the backend's mapping wins) and the projection rewrites the saved
+  id. A tab opened to resume one exact conversation
+  (`requireExistingResumeSession`, Address Findings) still reports the error.
+
+Other adoption paths (the renderer's own adopt on connect, Multi Review's
+"Open session") are unchanged, and a pair of tabs left sharing one session
+before this change keeps working: tab teardown's last-owner rule still covers
+it.
+
 ## Editing a queued prompt in place
 
 A person can edit a queued prompt where it stands, from any client, without

@@ -13,6 +13,8 @@ import {
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import {
+  isNativeAgentConversationOpenElsewhereError,
+  NativeAgentConversationOpenElsewhereError,
   NativeAgentProviderSessionMissingError,
   type NativeAgentRuntimeProvider,
 } from "./service-shared.js";
@@ -329,7 +331,14 @@ describe("resume closes the session it replaced", () => {
     await withService(
       { prefix: "orkestrator-resume-close-reopen-", provider: async () => provider },
       async ({ service, storage }) => {
-        const identity = tab("grok");
+        // The first owner is not a tab: a conversation an open tab holds is
+        // never resumed into a second tab (see the describe block below), so
+        // this race needs an owner the one-tab rule does not count.
+        const identity = {
+          environmentId: "env-1",
+          agent: "grok" as const,
+          logicalSessionKey: "owner-1",
+        };
         const other = tab("grok", "tab-other");
         await service.ensureSession(identity);
         const resolveProvider = internals(service).provider.bind(service);
@@ -484,6 +493,242 @@ describe("resume closes the session it replaced", () => {
         // The resume checked after the teardown, found no other owner, and
         // closed the session exactly once.
         expect(closeSession.mock.calls).toEqual([["provider-session"]]);
+      },
+    );
+  });
+});
+
+/*
+ * One conversation, one tab (docs/architecture/native-agent-service.md,
+ * "Resume and the tab that holds a conversation"). `orkestrator session
+ * resume` bound a second tab to a conversation an open tab still held; the
+ * first tab then rendered the second tab's turns.
+ */
+describe("resume never binds a conversation to a second tab", () => {
+  const keyOf = (tabId: string) =>
+    nativeAgentSessionStorageKey("env-1", "grok", `env-env-1:${tabId}`);
+
+  test("a conversation another open tab holds is refused before reaching the provider", async () => {
+    const { provider, resumeSession, closeSession } = resumableStub("grok", "provider-session");
+    await withService(
+      { prefix: "orkestrator-resume-held-", provider: async () => provider },
+      async ({ service, storage }) => {
+        await service.ensureSession(tab("grok", "tab-holder"));
+        const second = tab("grok", "tab-second");
+        await service.adoptSession({ ...second, providerSessionId: "provider-second" });
+
+        const refused = await service
+          .resumeProjectionSession({ ...second, providerSessionId: "provider-session" })
+          .then(
+            () => undefined,
+            (error: unknown) => error,
+          );
+
+        expect(refused).toBeInstanceOf(NativeAgentConversationOpenElsewhereError);
+        expect((refused as NativeAgentConversationOpenElsewhereError).holderTabId).toBe(
+          "tab-holder",
+        );
+        expect(isNativeAgentConversationOpenElsewhereError(refused)).toBe(true);
+        expect(resumeSession).not.toHaveBeenCalled();
+        expect(closeSession).not.toHaveBeenCalled();
+        // Neither tab moved.
+        expect((await storage.getNativeAgentSession(keyOf("tab-holder")))?.providerSessionId).toBe(
+          "provider-session",
+        );
+        expect((await storage.getNativeAgentSession(keyOf("tab-second")))?.providerSessionId).toBe(
+          "provider-second",
+        );
+      },
+    );
+  });
+
+  test("a resume-list id the provider resolves to a held session is refused before adoption", async () => {
+    const { provider, resumeSession, closeSession } = resumableStub("grok", "provider-session");
+    await withService(
+      { prefix: "orkestrator-resume-held-alias-", provider: async () => provider },
+      async ({ service, storage }) => {
+        await service.ensureSession(tab("grok", "tab-holder"));
+        const second = tab("grok", "tab-second");
+        await service.adoptSession({ ...second, providerSessionId: "provider-second" });
+
+        await expect(
+          service.resumeProjectionSession({ ...second, providerSessionId: "vendor-alias" }),
+        ).rejects.toBeInstanceOf(NativeAgentConversationOpenElsewhereError);
+
+        expect(resumeSession.mock.calls.map(([id]) => id)).toEqual(["vendor-alias"]);
+        expect(closeSession).not.toHaveBeenCalled();
+        expect((await storage.getNativeAgentSession(keyOf("tab-second")))?.providerSessionId).toBe(
+          "provider-second",
+        );
+      },
+    );
+  });
+
+  test("a queued resume cannot reach the provider or overwrite the winner's controls", async () => {
+    const { provider } = resumableStub("grok");
+    const entered = gate();
+    const release = gate();
+    const resume = mock<NonNullable<NativeAgentRuntimeProvider["resumeSession"]>>(async (id) => {
+      entered.open();
+      await release.opened;
+      return id;
+    });
+    provider.resumeSession = resume;
+    await withService(
+      { prefix: "orkestrator-resume-race-", provider: async () => provider },
+      async ({ service, storage }) => {
+        const first = tab("grok", "tab-a");
+        const second = tab("grok", "tab-b");
+        await service.adoptSession({ ...first, providerSessionId: "provider-a" });
+        await service.adoptSession({ ...second, providerSessionId: "provider-b" });
+
+        const winning = service.resumeProjectionSession({
+          ...first,
+          providerSessionId: "provider-free",
+          controls: { modelId: "winning-model" },
+        });
+        await Promise.race([
+          entered.opened,
+          winning.then(() => {
+            throw new Error("Resume finished without reaching the provider");
+          }),
+        ]);
+        const losing = service
+          .resumeProjectionSession({
+            ...second,
+            providerSessionId: "provider-free",
+            controls: { modelId: "losing-model" },
+          })
+          .catch((error: unknown) => error);
+        release.open();
+        await winning;
+        expect(await losing).toBeInstanceOf(NativeAgentConversationOpenElsewhereError);
+
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(resume.mock.calls[0]?.[1]).toEqual({ modelId: "winning-model" });
+        expect(await storage.getNativeAgentSession(keyOf("tab-a"))).toMatchObject({
+          providerSessionId: "provider-free",
+          controls: { modelId: "winning-model" },
+        });
+        expect(await storage.getNativeAgentSession(keyOf("tab-b"))).toMatchObject({
+          providerSessionId: "provider-b",
+        });
+      },
+    );
+  });
+
+  test.each([true, false])(
+    "Codex thread identity is exclusive across distinct handles (persisted: %s)",
+    async (persisted) => {
+      const { provider } = resumableStub("codex", "bridge-a", {
+        sessionStateSnapshot: async (id) => ({
+          status: "idle",
+          ...(id === "bridge-a" ? { resumableSessionId: "thread-1" } : {}),
+        }),
+      });
+      const resume = mock(async () => "bridge-b");
+      provider.resumeSession = resume;
+      await withService(
+        { prefix: "orkestrator-resume-codex-thread-", provider: async () => provider },
+        async ({ service, storage }) => {
+          const holder = tab("codex", "tab-holder");
+          const second = tab("codex", "tab-second");
+          const holderKey = nativeAgentSessionStorageKey(
+            "env-1",
+            "codex",
+            holder.logicalSessionKey,
+          );
+          await service.adoptSession({ ...holder, providerSessionId: "bridge-a" });
+          if (persisted) {
+            await storage.recordNativeAgentSessionResumeIdentity(holderKey, "bridge-a", "thread-1");
+          }
+          await service.adoptSession({ ...second, providerSessionId: "bridge-source" });
+          const result = service.resumeProjectionSession({
+            ...second,
+            providerSessionId: "thread-1",
+          });
+          await expect(result).rejects.toMatchObject({ holderTabId: "tab-holder" });
+          expect(resume).not.toHaveBeenCalled();
+          expect(await storage.getNativeAgentSession(holderKey)).toMatchObject({
+            providerSessionId: "bridge-a",
+          });
+          expect(
+            await storage.getNativeAgentSession(
+              nativeAgentSessionStorageKey("env-1", "codex", second.logicalSessionKey),
+            ),
+          ).toMatchObject({ providerSessionId: "bridge-source" });
+        },
+      );
+    },
+  );
+
+  test("Codex publishes the thread identity as soon as the resumed handle is adopted", async () => {
+    const { provider, resumeSession } = resumableStub("codex", "bridge-a");
+    await withService(
+      { prefix: "orkestrator-resume-codex-publish-", provider: async () => provider },
+      async ({ service, storage }) => {
+        const first = tab("codex", "tab-first");
+        await service.resumeProjectionSession({ ...first, providerSessionId: "thread-1" });
+        expect(
+          await storage.getNativeAgentSession(
+            nativeAgentSessionStorageKey("env-1", "codex", first.logicalSessionKey),
+          ),
+        ).toMatchObject({
+          providerSessionId: "bridge-a",
+          resumeIdentity: { providerSessionId: "bridge-a", resumableSessionId: "thread-1" },
+        });
+        await expect(
+          service.resumeProjectionSession({
+            ...tab("codex", "tab-second"),
+            providerSessionId: "thread-1",
+          }),
+        ).rejects.toMatchObject({ holderTabId: "tab-first" });
+        expect(resumeSession).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
+  test("a tab whose close is pending no longer holds its conversation", async () => {
+    const { provider } = resumableStub("grok", "provider-session");
+    await withService(
+      { prefix: "orkestrator-resume-held-closing-", provider: async () => provider },
+      async ({ service, storage }) => {
+        await service.ensureSession(tab("grok", "tab-holder"));
+        await storage.setTabTeardownIntent("env-1", {
+          tabId: "tab-holder",
+          kind: "grok-native",
+          sessionId: "provider-session",
+          createdAt: new Date(0).toISOString(),
+        });
+        const second = tab("grok", "tab-second");
+
+        await expect(
+          service.resumeProjectionSession({ ...second, providerSessionId: "provider-session" }),
+        ).resolves.toMatchObject({ sessionId: "provider-session" });
+        expect((await storage.getNativeAgentSession(keyOf("tab-second")))?.providerSessionId).toBe(
+          "provider-session",
+        );
+      },
+    );
+  });
+
+  test("a backend workflow's session is not a tab and does not block a resume", async () => {
+    const { provider } = resumableStub("grok", "provider-worker");
+    await withService(
+      { prefix: "orkestrator-resume-held-workflow-", provider: async () => provider },
+      async ({ service }) => {
+        await service.adoptSession({
+          environmentId: "env-1",
+          agent: "grok",
+          logicalSessionKey: "pipeline-1:build:0",
+          providerSessionId: "provider-worker",
+        });
+        await expect(
+          service.resumeProjectionSession({
+            ...tab("grok", "tab-viewer"),
+            providerSessionId: "provider-worker",
+          }),
+        ).resolves.toMatchObject({ sessionId: "provider-worker" });
       },
     );
   });

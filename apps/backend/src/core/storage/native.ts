@@ -707,6 +707,7 @@ export class NativeAgentSessionsRepository {
           | "executionPolicy"
           | "policy"
           | "initialPromptPresentation"
+          | "resumeIdentity"
         >
       > & {
         expectedProviderSessionId?: string;
@@ -771,11 +772,15 @@ export class NativeAgentSessionsRepository {
             ownerChanged ||
             policyChanged ||
             normalizedPolicyChanged ||
+            (input.resumeIdentity !== undefined &&
+              input.resumeIdentity.resumableSessionId !==
+                existing.resumeIdentity?.resumableSessionId) ||
             promptPresentationChanged
           ) {
             const updated: PersistedNativeAgentSession = {
               ...existing,
               controls,
+              ...(input.resumeIdentity ? { resumeIdentity: input.resumeIdentity } : {}),
               ...(input.owner ? { owner: input.owner } : {}),
               ...(input.executionPolicy ? { executionPolicy: input.executionPolicy } : {}),
               ...(input.policy ? { policy: input.policy } : {}),

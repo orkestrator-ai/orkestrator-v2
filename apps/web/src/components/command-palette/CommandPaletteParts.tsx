@@ -176,7 +176,8 @@ function historyRowLabel(result: HistoryResult, where: string): string {
     return `${result.kind} in ${result.title}: ${result.snippet}. In ${result.environmentName}${where}; opens the tab at this message`;
   }
   if (result.source === "session") {
-    return `${result.title}, ${result.kind} in ${result.environmentName}${where}; resumes it in a new tab`;
+    const action = result.holder ? "opens its existing tab" : "resumes it in a new tab";
+    return `${result.title}, ${result.kind} in ${result.environmentName}${where}; ${action}`;
   }
   return `${result.title}, ${result.kind} tab in ${result.environmentName}${where}`;
 }

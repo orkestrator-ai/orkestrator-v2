@@ -139,6 +139,38 @@ export class NativeAgentProviderSessionMissingError extends Data.TaggedError(
   }
 }
 
+/**
+ * The message of {@link NativeAgentConversationOpenElsewhereError}. Renderers
+ * and the public CLI recognize the refusal by these words.
+ */
+export const NATIVE_AGENT_CONVERSATION_OPEN_ELSEWHERE_MESSAGE =
+  "This conversation is already open in another tab";
+
+/**
+ * A resume named a conversation another open tab of the same environment
+ * already holds. Binding it to a second tab would leave both tabs driving one
+ * provider session, each rendering the other's turns, so the resume is refused
+ * and nothing about either tab changes. Callers send the user to the holding
+ * tab instead (docs/architecture/native-agent-service.md, "Resume and the tab
+ * that holds a conversation").
+ */
+export class NativeAgentConversationOpenElsewhereError extends Data.TaggedError(
+  "NativeAgentConversationOpenElsewhereError",
+)<{ readonly message: string; readonly holderTabId: string }> {
+  constructor(holderTabId: string) {
+    super({
+      message: `${NATIVE_AGENT_CONVERSATION_OPEN_ELSEWHERE_MESSAGE} [tab=${encodeURIComponent(holderTabId)}]`,
+      holderTabId,
+    });
+  }
+}
+
+export function isNativeAgentConversationOpenElsewhereError(error: unknown): boolean {
+  if (error instanceof NativeAgentConversationOpenElsewhereError) return true;
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return message.includes(NATIVE_AGENT_CONVERSATION_OPEN_ELSEWHERE_MESSAGE);
+}
+
 export type CommandInvoker = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 export const REQUIRED_CONVERSATION_CHANGED =
@@ -245,6 +277,15 @@ export interface AdoptNativeAgentSessionInput extends EnsureNativeAgentSessionIn
   providerSessionId: string;
   expectedProviderSessionId?: string;
   controls?: NativeAgentControlUpdate;
+  /**
+   * Refuse with {@link NativeAgentConversationOpenElsewhereError} when another
+   * open tab already holds `providerSessionId`. Checked under the provider
+   * session's lifecycle fence, so two tabs resuming one conversation at once
+   * cannot both bind it. Set by resume only, never from a renderer.
+   */
+  exclusiveToTab?: boolean;
+  /** Stable provider history identity established by a successful resume. */
+  resumableSessionId?: string;
 }
 
 /**

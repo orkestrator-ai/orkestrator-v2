@@ -798,20 +798,38 @@ export const sessionCommands: CommandSpec[] = [
     path: ["session", "resume"],
     action: "session.resume",
     summary: "Rebind the session to an earlier conversation from `session history`.",
-    description: "The current conversation's history is kept; nothing is deleted.",
+    description:
+      "The current conversation's history is kept; nothing is deleted. A conversation another session already has open is not bound a second time: the session is left as it is and the result names the session that holds it (`alreadyOpen`).",
     positionals: [
       { name: "session", required: true },
       { name: "history-id", required: true },
     ],
     options: [REQUEST_ID_OPTION],
     async run(context, parsed) {
-      const { session, result, receipt, warnings } = await submit(
+      const { session, result, receipt, warnings } = await submit<{
+        sessionId?: string;
+        resumed?: string;
+        alreadyOpen?: boolean;
+      }>(
         context,
         "session.resume",
         { sessionId: parsed.positionals.session, historyId: parsed.positionals["history-id"] },
         parsed.options,
       );
-      return { action: "session.resume", result, receipt, warnings, connection: session.identity };
+      const human =
+        result?.alreadyOpen === true && typeof result.sessionId === "string"
+          ? [`already open in ${result.sessionId}`]
+          : typeof result?.sessionId === "string"
+            ? [`resumed in ${result.sessionId}`]
+            : undefined;
+      return {
+        action: "session.resume",
+        result,
+        receipt,
+        warnings,
+        connection: session.identity,
+        ...(human ? { human } : {}),
+      };
     },
   },
   {

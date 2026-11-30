@@ -1287,6 +1287,16 @@ Billed: about 43 Claude turns, on haiku unless stated otherwise.
   ended `ok: false` with no error and left no transcript row. The same prompt
   sent again answered the codeword. The failure did not recur on that retry.
   `output/qa-batch/ctr-resume-prompt.json` records the successful retry.
+  2026-11-30: not reproduced. With a controlled provider, the first
+  `session prompt` after `session resume` reached the resumed conversation,
+  and a refused send answered with an error
+  (`public-api-session-resume.test.ts`). Every failure path of a public
+  mutation carries an error (`finishExecution` falls back to "The operation
+  failed", a failed turn to "The agent turn failed", and the CLI to
+  "Operation ended <state>"), so a bare `ok: false` envelope does not come
+  from those paths. Whether that container resume had also bound a
+  conversation another tab held (the bug above) is not recorded. A live
+  container rerun is still needed to close it.
   Separate container captures for the abort, catalogue and background task
   were unavailable.
 - **Coordinator-skills probe** (1031 task 9 step 1): pass in both scenarios
@@ -1371,6 +1381,22 @@ Billed: about 43 Claude turns, on haiku unless stated otherwise.
   reload capture is in
   `output/visual-previews/qa-claude-resume-after-reload.png`. The first tab
   showed the turns sent through the second.
+  - **Outcome (2026-11-30, fixed):** one conversation, one tab. A resume of a
+    conversation another open tab holds is refused before it reaches the
+    provider and rebinds nothing; `session resume` answers with the holding
+    session (`alreadyOpen: true` and a warning), the in-app picker switches
+    to the holding tab, and a free conversation resumes as before with its id
+    also saved on the tab. A tab whose saved id disagrees with the backend's
+    mapping now follows the mapping instead of failing on "provider
+    collision". Cause of the stuck tab, read from the code rather than
+    observed live: the CLI rebound the second tab's
+    mapping but not the id in its saved layout, so every connect re-adopted
+    the old id. Design in
+    [native-agent-service.md](../architecture/native-agent-service.md#resume-and-the-tab-that-holds-a-conversation);
+    covered with a controlled provider (no paid calls) by
+    `service-resume-close.test.ts`, `public-api-session-resume.test.ts`,
+    `session-resume-command.test.ts` and
+    `AgentNativeTab.resume-holder.test.tsx`. Not rerun live.
 
 Upstream references: [Claude Code](https://github.com/anthropics/claude-code)
 and [Claude Agent SDK TypeScript](https://github.com/anthropics/claude-agent-sdk-typescript).

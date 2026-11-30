@@ -221,6 +221,11 @@ import {
   useNativeComposeStore,
 } from "@/stores/nativeComposeStore";
 import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
+import {
+  conversationHolderTabId,
+  findTabHoldingConversation,
+  isConversationOpenElsewhereError,
+} from "@/lib/native-conversation-holder";
 import { useNativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import {
   useNativeNoticeDismissalStore,
@@ -3871,10 +3876,7 @@ export function SharedNativeAgentController({
   /** The picker's resume handler; a tab opened to resume a chosen conversation runs it too. */
   const resumeChosenSession = (providerSessionId: string) => {
     setResumeDialogOpen(false);
-    const sourceSessionId = projection?.sessionId;
-    if (heldSubmit && providerSessionId !== heldSessionId) {
-      settleHeldSubmit(HELD_SUBMIT_CONVERSATION_CHANGED);
-    }
+    const sourceSessionId = projection?.sessionId ?? data.sessionId;
     // A tab still waiting on its resume choice has no composer of its
     // own; the resumed conversation keeps its settings.
     return resume(
@@ -3891,9 +3893,17 @@ export function SharedNativeAgentController({
           }
         : undefined,
     )
-      .then(() => {
+      .then((resumed) => {
         setAwaitingResumeChoice(false);
-        if (agentHandoffId && sourceSessionId && providerSessionId !== sourceSessionId) {
+        const changed = resumed?.sessionId && resumed.sessionId !== sourceSessionId;
+        if (
+          changed &&
+          heldSubmit &&
+          nativeComposeDraft(composeDrafts.getState(), sessionKey).heldSubmit === heldSubmit
+        ) {
+          settleHeldSubmit(HELD_SUBMIT_CONVERSATION_CHANGED);
+        }
+        if (changed && agentHandoffId && sourceSessionId) {
           clearTabAgentHandoff(tabId, data.environmentId);
         }
         clearPersistedVirtuosoState(sessionKey);
@@ -3901,7 +3911,31 @@ export function SharedNativeAgentController({
       })
       .catch((error) => {
         setAwaitingResumeChoice(false);
-        toast.error(error instanceof Error ? error.message : `Failed to resume ${label}`);
+        if (isConversationOpenElsewhereError(error)) {
+          // One conversation, one tab: go to the tab that already has it.
+          const panes = paneLayouts.getState();
+          const holder = findTabHoldingConversation(
+            panes.environments.get(data.environmentId)?.root,
+            platform,
+            providerSessionId,
+            tabId,
+            conversationHolderTabId(error),
+          );
+          if (holder) {
+            panes.setActiveTab(holder.paneId, holder.tabId, data.environmentId);
+            toast("That conversation is already open in another tab", {
+              description: "Switched to it; this tab keeps its own conversation.",
+            });
+            return;
+          }
+        }
+        toast.error(
+          isConversationOpenElsewhereError(error)
+            ? "That conversation is already open in another tab"
+            : error instanceof Error
+              ? error.message
+              : `Failed to resume ${label}`,
+        );
       });
   };
   const { resumeSaveFailed, retryResumeSave } = usePaletteResume({

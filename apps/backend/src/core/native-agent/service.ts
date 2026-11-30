@@ -54,6 +54,7 @@ import {
   BUILD_PIPELINE_AGENTS,
   INITIAL_PROMPT_STAGING_DIRECTORY,
   INTERACTIVE_AGENT_INTERACTION_POLICY,
+  NativeAgentConversationOpenElsewhereError,
   NativeAgentProviderSessionMissingError,
   UNATTENDED_AGENT_INTERACTION_POLICY,
   controlsFromSessionInput,
@@ -71,7 +72,10 @@ import {
   ACP_SESSION_CREATE_RETRY_BASE_MS,
 } from "./service-shared.js";
 import { schedulingEnabled } from "../commands/index.js";
-import { withProviderSessionTeardownLock } from "../provider-session-ownership.js";
+import {
+  providerSessionTabHolder,
+  withProviderSessionTeardownLock,
+} from "../provider-session-ownership.js";
 import {
   agentMessagingEnabled,
   coordinatorResearchLine,
@@ -820,7 +824,7 @@ export class NativeAgentService {
       replaceBridgeForWiderPolicy: (input) => this.replaceBridgeForWiderPolicy(input),
       observeProvider: (input) => this.observeProvider(input),
       trustedSessionInput: (input) => this.trustedSessionInput(input),
-      adoptSession: (input) => this.adoptSession(input),
+      adoptSessionUnderFence: (input) => this.adoptSessionUnderFence(input),
       getProjection: (input) => this.getProjection(input),
       performProjectionSteer: (input, resolved, action) =>
         this.promptDispatch.performProjectionSteer(input, resolved, action),
@@ -1747,6 +1751,17 @@ export class NativeAgentService {
       input.agent,
       input.providerSessionId,
       async () => {
+        if (input.exclusiveToTab) {
+          // Under the fence: a concurrent resume of the same conversation into
+          // another tab is queued behind this one and sees its mapping.
+          const holder = await providerSessionTabHolder(this.storage, {
+            environmentId: input.environmentId,
+            agent: input.agent,
+            providerSessionId: input.providerSessionId,
+            exceptLogicalSessionKey: input.logicalSessionKey,
+          });
+          if (holder) throw new NativeAgentConversationOpenElsewhereError(holder.tabId);
+        }
         provider.registerSession?.(input.providerSessionId, {
           origin: input.origin ?? "interactive-native",
           interactionPolicy:
@@ -1777,6 +1792,14 @@ export class NativeAgentService {
           policy: input.policy,
           initialPromptPresentation: input.initialPromptPresentation,
           expectedProviderSessionId: input.expectedProviderSessionId,
+          ...(input.resumableSessionId
+            ? {
+                resumeIdentity: {
+                  providerSessionId: input.providerSessionId,
+                  resumableSessionId: input.resumableSessionId,
+                },
+              }
+            : {}),
         });
         const retired = input.expectedProviderSessionId;
         if (retired && retired !== session.providerSessionId) {

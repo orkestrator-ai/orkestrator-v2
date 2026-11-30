@@ -37,7 +37,10 @@ import {
   textInput,
 } from "./input.js";
 import type { PublicOperationRecord } from "./operation-ledger.js";
+import { alreadyOpenOutcome, openConversationHolder } from "./session-resume.js";
 import { activeRunFor, stopSessionTurn } from "./session-turn-stop.js";
+import { sessionHoldsConversation } from "../provider-session-ownership.js";
+import { NativeAgentConversationOpenElsewhereError } from "../native-agent/service-shared.js";
 import { providerCapabilities } from "./providers.js";
 import {
   isCoordinatorSession,
@@ -469,6 +472,28 @@ const sessionResume: MutationActionHandler<TargetInput & { historyId: string }> 
         `${session.agent} sessions cannot resume history`,
       );
     }
+    const resources = {
+      environmentId: session.environment.id,
+      sessionId: session.sessionId,
+      tabId: session.tab.tabId,
+    };
+    const storage = context.command.storage;
+    // One conversation, one tab: a conversation this session or another open
+    // tab already holds is answered with the session that holds it, and no
+    // tab is rebound (docs/architecture/native-agent-service.md).
+    if (session.record && sessionHoldsConversation(session.record, input.historyId)) {
+      return {
+        resources,
+        execute: async () => alreadyOpenOutcome(session, input.historyId, null),
+      };
+    }
+    const holder = await openConversationHolder(storage, session, input.historyId);
+    if (holder) {
+      return {
+        resources,
+        execute: async () => alreadyOpenOutcome(session, input.historyId, holder),
+      };
+    }
     const history = await context.invoke<Array<{ sessionId?: string }>>(
       "list_native_agent_resumable_sessions",
       triple(session),
@@ -480,20 +505,37 @@ const sessionResume: MutationActionHandler<TargetInput & { historyId: string }> 
       );
     }
     return {
-      resources: {
-        environmentId: session.environment.id,
-        sessionId: session.sessionId,
-        tabId: session.tab.tabId,
-      },
+      resources,
       async execute() {
         // Rebinds this tab; the conversation being left keeps its history.
-        await context.invoke("resume_native_agent_session", {
-          ...triple(session),
-          providerSessionId: input.historyId,
-        });
+        let projection: NativeAgentSessionProjection | null;
+        try {
+          projection = await context.invoke<NativeAgentSessionProjection | null>(
+            "resume_native_agent_session",
+            { ...triple(session), providerSessionId: input.historyId },
+          );
+        } catch (error) {
+          // Another tab took the conversation between the check above and the
+          // resume, or holds it under the id the provider resolved it to.
+          if (!(error instanceof NativeAgentConversationOpenElsewhereError)) throw error;
+          const resolved = await openConversationHolder(
+            storage,
+            session,
+            input.historyId,
+            error.holderTabId,
+          );
+          if (resolved) return alreadyOpenOutcome(session, input.historyId, resolved);
+          throw new PublicActionError(
+            "conflict",
+            "That conversation is being opened in another tab. Try again shortly.",
+          );
+        }
         return {
           state: "succeeded",
-          result: { sessionId: session.sessionId, resumed: input.historyId },
+          result: {
+            sessionId: session.sessionId,
+            resumed: projection?.sessionId ?? input.historyId,
+          },
         };
       },
     };

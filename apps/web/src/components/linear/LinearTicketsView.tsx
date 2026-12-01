@@ -1219,7 +1219,7 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
                       aria-label="Add Linear comment"
                       aria-keyshortcuts="Meta+Enter Control+Enter"
                       className="min-h-24 resize-none"
-                      disabled={commentState === "loading"}
+                      readOnly={commentState === "loading"}
                     />
                     {commentError && (
                       <div className="flex items-start gap-2 text-sm text-failure">

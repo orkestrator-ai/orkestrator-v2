@@ -8,6 +8,7 @@ import { DesignAgentDockFixture } from "./DesignAgentDockFixture";
 import { LinearBoardDragFixture } from "./LinearBoardDragFixture";
 import { LinearBoardAssigneesFixture } from "./LinearBoardAssigneesFixture";
 import { LinearBoardLabelsFixture } from "./LinearBoardLabelsFixture";
+import { installLinearCommentFixture, LinearCommentFixture } from "./LinearCommentFixture";
 import { EndedAgentFixture } from "./EndedAgentFixture";
 import { SessionHistoryControlsFixture } from "./SessionHistoryControlsFixture";
 import {
@@ -2339,6 +2340,7 @@ function fixtureForPath() {
   if (window.location.pathname === "/delivery-policy") return <DeliveryPolicyFixture />;
   if (window.location.pathname === "/linear-board-drag") return <LinearBoardDragFixture />;
   if (window.location.pathname === "/linear-board-labels") return <LinearBoardLabelsFixture />;
+  if (window.location.pathname === "/linear-comment") return <LinearCommentFixture />;
   if (window.location.pathname === "/linear-board-assignees")
     return <LinearBoardAssigneesFixture />;
   if (window.location.pathname === "/status-readability") return <StatusReadabilityFixture />;
@@ -2513,6 +2515,7 @@ if (window.location.pathname === "/diff-base") installDiffBaseFixture();
 if (window.location.pathname === "/change-tracking") installChangeTrackingFixture();
 if (window.location.pathname === "/status-readability") installStatusReadabilityFixture();
 if (window.location.pathname === "/tab-styles") installTabStylesFixture();
+if (window.location.pathname === "/linear-comment") installLinearCommentFixture();
 const launchBaseState = new URLSearchParams(window.location.search).get("launchBase");
 if (window.location.pathname === "/" && launchBaseState) installLaunchBaseFixture(launchBaseState);
 // The app's window scope and command scope, as `App.tsx` mounts them: a

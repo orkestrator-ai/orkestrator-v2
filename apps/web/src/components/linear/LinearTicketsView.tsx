@@ -62,6 +62,7 @@ import {
 } from "@/stores/buildPipelineStore";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { openInBrowser } from "@/lib/backend";
+import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import { cn } from "@/lib/utils";
 import type {
   LinearBoardLink,
@@ -1206,10 +1207,19 @@ function LinearTicketsViewProject({ projectId, buildPipeline }: LinearTicketsVie
                         setCommentBody(event.target.value);
                         if (commentError) setCommentError(null);
                       }}
+                      onKeyDown={(event) => {
+                        // ⌘↵ / Ctrl+Enter posts, as the Comment button does;
+                        // plain Enter still inserts a new line.
+                        if (!isSubmitShortcut(event)) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        void handlePostComment();
+                      }}
                       placeholder="Add a comment"
                       aria-label="Add Linear comment"
+                      aria-keyshortcuts="Meta+Enter Control+Enter"
                       className="min-h-24 resize-none"
-                      disabled={commentState === "loading"}
+                      readOnly={commentState === "loading"}
                     />
                     {commentError && (
                       <div className="flex items-start gap-2 text-sm text-failure">

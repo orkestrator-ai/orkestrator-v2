@@ -1,5 +1,20 @@
 import { expect, test } from "@playwright/test";
 
+for (const [platform, modifier, enter] of [
+  ["mac", "⌘", "↵"],
+  ["other", "Ctrl", "Enter"],
+]) {
+  test(`searching for Linear shows the comment shortcut on ${platform}`, async ({ page }) => {
+    await page.goto(`/keyboard-shortcuts?platform=${platform}`);
+    await expect(page.getByTestId("terminal").locator("textarea")).toBeAttached();
+    await page.keyboard.press("Control+Shift+Slash");
+    await page.getByRole("textbox", { name: "Search keyboard shortcuts" }).fill("Linear");
+    const shortcut = page.getByTestId("keyboard-shortcut-send-linear-comment");
+    await expect(shortcut.getByText("Post a Linear ticket comment")).toBeVisible();
+    await expect(shortcut.locator("kbd")).toHaveText([modifier, enter]);
+  });
+}
+
 test("Windows and Linux shortcut help reserves Ctrl+9 for the last tab", async ({
   page,
 }, testInfo) => {

@@ -450,6 +450,12 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
         other: ["Ctrl", "Enter"],
       },
       {
+        id: "send-linear-comment",
+        description: "Post a Linear ticket comment",
+        mac: ["⌘", "↵"],
+        other: ["Ctrl", "Enter"],
+      },
+      {
         id: "answer-question",
         description: "Send the answer to an agent's question",
         mac: ["⌘", "↵"],

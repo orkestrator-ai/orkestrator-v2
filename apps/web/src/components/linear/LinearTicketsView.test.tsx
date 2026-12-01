@@ -1168,6 +1168,63 @@ describe("LinearTicketsView", () => {
     });
   });
 
+  test("posts a Linear comment with Cmd+Enter or Ctrl+Enter but not plain Enter", async () => {
+    renderLinearTicketsView();
+
+    fireEvent.click(await screen.findByText("Add Linear integration"));
+    await screen.findByText("Initial Linear comment");
+    const textarea = screen.getByLabelText("Add Linear comment");
+
+    fireEvent.change(textarea, { target: { value: "Posted with the keyboard" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true, shiftKey: true });
+    expect(postLinearIssueCommentMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+    await waitFor(() =>
+      expect(postLinearIssueCommentMock).toHaveBeenCalledWith(
+        "issue-1",
+        "Posted with the keyboard",
+        "project-1",
+      ),
+    );
+    await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith("Linear comment added"));
+    expect(postLinearIssueCommentMock).toHaveBeenCalledTimes(1);
+
+    postLinearIssueCommentMock.mockResolvedValueOnce({
+      id: "comment-3",
+      body: "Posted with Ctrl+Enter",
+      createdAt: "2026-06-28T12:11:00.000Z",
+      authorName: "Ada",
+    });
+    fireEvent.change(screen.getByLabelText("Add Linear comment"), {
+      target: { value: "Posted with Ctrl+Enter" },
+    });
+    fireEvent.keyDown(screen.getByLabelText("Add Linear comment"), {
+      key: "Enter",
+      ctrlKey: true,
+    });
+    await waitFor(() =>
+      expect(postLinearIssueCommentMock).toHaveBeenLastCalledWith(
+        "issue-1",
+        "Posted with Ctrl+Enter",
+        "project-1",
+      ),
+    );
+  });
+
+  test("ignores Cmd+Enter in an empty Linear comment box", async () => {
+    renderLinearTicketsView();
+
+    fireEvent.click(await screen.findByText("Add Linear integration"));
+    await screen.findByText("Initial Linear comment");
+    fireEvent.keyDown(screen.getByLabelText("Add Linear comment"), {
+      key: "Enter",
+      metaKey: true,
+    });
+    expect(postLinearIssueCommentMock).not.toHaveBeenCalled();
+  });
+
   test("refreshes the file list and inline images after posting a comment", async () => {
     const url = "https://uploads.linear.app/issue/comment.png";
     const body = `![New comment diagram](${url})`;

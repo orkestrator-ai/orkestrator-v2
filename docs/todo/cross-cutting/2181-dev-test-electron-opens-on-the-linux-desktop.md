@@ -14,11 +14,13 @@ covered-window decision to 7568), and on 2026-11-15 against `main` at
 MacBook Pro `mbp3`, at the user's request; the suite itself ran at
 `a8b89f154`), and on 2026-11-28 against `main` at `a8e5ea708` (task 1's
 Linux real-display run of the whole Electron suite on beelink, under Xvfb
-with openbox, once the user had installed a disposable display there).
+with openbox, once the user had installed a disposable display there), and
+on 2026-12-02 against `main` at `1d7dbe8fa` (task 1's terminal resume case
+on a small screen, fixed in the spec and re-run on beelink).
 
 ### Tasks
 
-1. **A headless mode for agent-test Electron**: an agent run of `dev:test` on a Linux desktop puts a window on the user's live session. Status: open. The Linux real-display run of the whole Electron suite was done on beelink on 2026-11-28 under Xvfb with openbox: 81 passed, 6 skipped, 1 failed. A covered window paused its polls under Xvfb with openbox. The decision in 7568 remains conditional on a covered window reporting `visible` in the Windows run or the first scheduled CI runs under Xvfb without a window manager. On beelink, `terminal-input-resume-electron.spec.ts` failed at 1280x800 under Xvfb with and without openbox, and passed at 1920x1200 with openbox. How to handle that failure is a coordinator choice (Assumptions and decisions, 2026-11-28). Implementation done 2026-11-03; macOS qualified 2026-11-06; Linux re-checked on current `main` and the CI real-display run repaired 2026-11-11; the Windows check moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10; the macOS real-display run of the whole suite done on `mbp3` on 2026-11-15 (hidden, minimised and covered windows all pause there; one spec defect fixed, the rest filed by 8300 (retired 2026-11-17) as flakes 9938 to 9942 and 9949 and a named focus-loss failure).
+1. **A headless mode for agent-test Electron**: an agent run of `dev:test` on a Linux desktop puts a window on the user's live session. Status: open. The Linux real-display run of the whole Electron suite was done on beelink on 2026-11-28 under Xvfb with openbox: 81 passed, 6 skipped, 1 failed. A covered window paused its polls under Xvfb with openbox. The decision in 7568 remains conditional on a covered window reporting `visible` in the Windows run or the first scheduled CI runs under Xvfb without a window manager. On beelink, `terminal-input-resume-electron.spec.ts` failed at 1280x800 under Xvfb with and without openbox, and passed at 1920x1200 with openbox. Fixed 2026-12-02 in the spec (the user chose to fix the test): it now fits its window to the screen and picks a resize the window's minimum cannot undo, and it passed 7 of 7 runs at 1280x800 and 5 of 5 at 1920x1200 on beelink (Current state, "Terminal resume on a small screen"). macOS was not re-checked. Implementation done 2026-11-03; macOS qualified 2026-11-06; Linux re-checked on current `main` and the CI real-display run repaired 2026-11-11; the Windows check moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10; the macOS real-display run of the whole suite done on `mbp3` on 2026-11-15 (hidden, minimised and covered windows all pause there; one spec defect fixed, the rest filed by 8300 (retired 2026-11-17) as flakes 9938 to 9942 and 9949 and a named focus-loss failure).
 2. **Home terminal on a host without systemd OSC context**: qualify the repaired exact-line assertion outside beelink. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06, passed on macOS).
 3. **Audit other terminal snapshot line comparisons**: check for the same OSC-sensitive assertion elsewhere. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06; every whole-line comparison already used visible text, so no spec changed).
 4. **Keep agent-test Electron off the macOS desktop**: on macOS `--headless` changed nothing, so every agent's profile opened a window (and a detached DevTools window) on the user's desktop. Status: done (2026-11-13: the browser smoke and the native-dialog checks passed on macOS with the window kept hidden; implementation done 2026-11-06; the checks that need a person watching the Mac's screen are in [7568](../manual-test/7568-manual-test-checklist.md) since 2026-11-11).
@@ -85,7 +87,9 @@ openbox) and keeps it, and the whole suite ran there under Xvfb with openbox
 all reported `hidden` and read nothing. Only one case failed:
 `terminal-input-resume-electron.spec.ts` timed out at the native resize.
 On beelink it failed again at 1280x800 under Xvfb with openbox and without a
-window manager, and passed at 1920x1200 with openbox.
+window manager, and passed at 1920x1200 with openbox. That failure was fixed
+in the spec on 2026-12-02 (Current state, "Terminal resume on a small
+screen").
 
 **Decisions.**
 
@@ -206,6 +210,39 @@ display was isolated. The failure artifacts that `test:logged` wrote to an
 directories off limits. The evidence came from the run's
 `output/agent-testing/<run>/electron/results.json`, the failure screenshots
 and the attachments.
+
+### Task 1: fit the terminal resume case's window to the screen (2026-12-02)
+
+The user chose the first option below: fix the spec. Before its native
+resize, `terminal-input-resume-electron.spec.ts` now fits the window to its
+display's work area on a real display (`screen.getDisplayMatching(...)
+.workArea`), never below the window's minimum, and leaves a window that
+already fits alone. It then asks for a size from `nativeResizeTarget`
+(`e2e/agent-testing/native-window-resize.ts`): shrink by 240x80 DIPs as
+before when the window has room above its 800x600 minimum, otherwise grow
+within the work area, and grow past it only when the minimum already fills
+the work area, where no size fits on screen. The spec also asserts that the
+native size changed before it waits for the terminal resize, so a resize the
+window refuses fails with the sizes in its message instead of a 30 s count
+timeout, and it records the sizes as a `native-resize` annotation. Its
+assertions are otherwise unchanged; it still requires a
+`local_terminal_resize` after the native resize, a fenced `Y`, and Resume.
+Headless Ozone keeps its fixed 1280x860 start.
+
+- **Fit and choose the target from the window's real geometry (implemented).**
+  - Pros: works on any screen and any display scale; a no-op where the
+    window already fits and has room to shrink by the full step, which is
+    the previous behaviour.
+  - Cons: on a screen smaller than the window's minimum the resize grows the
+    window past the screen edge.
+- **Lower the window's minimum size from the spec.**
+  - Pros: the window could always fit on screen.
+  - Cons: drives the app's layout below the size it supports, which the
+    ticket ruled out as changing app window sizing.
+- **Force `--force-device-scale-factor=1` in the spec.**
+  - Pros: removes the inherited scale.
+  - Cons: fixes only the scaled case; a small unscaled screen (Arch's
+    `xvfb-run` default is 640x480) would still put the window at its minimum.
 
 ### Task 1: the terminal resume case on a 1280x800 screen (2026-11-28)
 
@@ -1059,13 +1096,61 @@ case reported:
 `hidden` with 0 reads; `visible` with throttling off, first read after
 158 ms and 10 reads; `hidden` with 0 reads once throttling was back on.
 
+### Terminal resume on a small screen, 2026-12-02 (task 1)
+
+**Root cause.** The agent shell on beelink inherits `GDK_SCALE=2` from its
+Hyprland session, and `xvfb-run` passes it on, so Electron sees a 1280x800
+Xvfb screen as a 640x400 DIP work area and a 1920x1200 screen as 960x600.
+The app's window asks for 1400x900 with an 800x600 minimum
+(`apps/desktop/electron/window.ts`), so on the 1280x800 screen it opened at
+800x600 (a diagnostic run read 801x600 with openbox). The spec's
+`setSize(width - 240, height - 80)` asked for 561x520, which the minimum
+clamped back to 800x600: the window did not change, so the renderer sent no
+`local_terminal_resize`. At 1920x1200 the window was 960x600 and the same
+request became 800x600, a real change, which is why that size passed. With
+`GDK_SCALE` unset the unchanged spec passed at 1280x800 with openbox (one
+run). Whether CI's `xvfb-run -a` screen is small enough to hit the same
+clamp was not observed.
+
+**Runs.** Each was the spec alone on beelink at `1d7dbe8fa` plus this
+change, through `mise run test:agent:electron
+terminal-input-resume-electron.spec.ts` under `xvfb-run -a -s "-screen 0
+<size>x24" dbus-run-session`, with `DISPLAY`, `WAYLAND_DISPLAY`,
+`ELECTRON_OZONE_PLATFORM_HINT`, `XDG_SESSION_TYPE` and
+`HYPRLAND_INSTANCE_SIGNATURE` cleared and
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, as in the 2026-11-28 run.
+"openbox" means a wrapper started `openbox --sm-disable` on the Xvfb
+display first. Sizes are the `native-resize` annotation, in DIPs.
+
+| Screen | Window manager | `GDK_SCALE` | Spec | Runs | Window before, work area, target |
+| --- | --- | --- | --- | --- | --- |
+| 1280x800 | openbox | 2 | before the fix | 1 failed (resize count stayed 2) | 801x600, 640x400, 561x520 |
+| 1280x800 | openbox | 2 | fixed | 4 passed | 800x600, 640x400, 1040x680 |
+| 1280x800 | none | 2 | fixed | 1 passed | 800x600, 640x400, 1040x680 |
+| 1280x800 | openbox | unset | fixed | 2 passed | 1278x775, 1280x800, 1038x695 |
+| 1280x800 | none | unset | fixed | 1 passed | 1279x799, 1280x800, 1039x719 |
+| 1920x1200 | openbox | 2 | fixed | 3 passed | 960x600, 960x600, 800x600 |
+| 1920x1200 | none | 2 | fixed | 1 passed | 960x600, 960x600, 800x600 |
+| 1920x1200 | openbox | unset | fixed | 1 passed | 1400x900, 1920x1200, 1160x820 |
+| 1280x800 | openbox | unset | before the fix | 1 passed | — |
+| 1920x1200 | openbox | 2 | before the fix | 1 passed | — |
+
+So the fixed spec passed 7 of 7 runs at 1280x800 and 5 of 5 at 1920x1200,
+each in about 38 s. The last fixed row is the case the old code already
+handled: the window fits, and the target is the old 1160x820. On macOS the
+change is a no-op whenever the work area is at least 1400x900, because the
+fit then leaves the window alone and the target is the old one; it was not
+run on a Mac, so `mbp3` remains the place to confirm it.
+
 ## Needs verification
 
 - The Electron specs under a real display on Linux ran in full on beelink on
   2026-11-28 under Xvfb with openbox (Current state, "Real-display run on
-  beelink"). One case still needs a passing whole-suite run:
-  `terminal-input-resume-electron.spec.ts`, once the observed 1280x800 Xvfb
-  failure has been handled (Assumptions and decisions, 2026-11-28). On macOS
+  beelink"). The one failing case, `terminal-input-resume-electron.spec.ts`,
+  was fixed in the spec on 2026-12-02 and passed alone at 1280x800 and
+  1920x1200 there (Current state, "Terminal resume on a small screen"); a
+  whole-suite run with it passing has not been made, and it has not been
+  re-run on macOS since the change (`mbp3`). On macOS
   the whole suite ran on `mbp3` on 2026-11-15 (Current state).
   The design canvas spec is intermittent on beelink (flake
   [4250](../../tests/flaky-tests/design-canvas-and-artifacts/4250-design-electron-reachability-dialog-race.md)),

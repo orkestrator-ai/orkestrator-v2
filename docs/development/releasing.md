@@ -95,14 +95,19 @@ Updates → Channel**, then updates as usual.
    release runs this itself rather than asking the maintainer to.
 
 4. From either machine, once both builds have finished, publish from the tagged
-   checkout while npm trusted publishing is deferred:
+   checkout:
 
    ```bash
-   mise run release:publish -- --npm-local
+   mise run release:publish
    ```
 
-   This publishes the npm package from that machine before making the release
-   public. See [npm authentication](#npm-authentication-from-this-machine).
+   This starts the "Publish npm package" GitHub workflow, which waits for you
+   to approve its `npm-publish` deployment on GitHub, publishes the npm
+   package with provenance, and then makes the release public. See
+   [Publishing the npm package from GitHub](#publishing-the-npm-package-from-github).
+   `mise run release:publish -- --npm-local` publishes from this machine
+   instead, for a day when GitHub Actions is unavailable; see
+   [npm authentication](#npm-authentication-from-this-machine).
 
 5. After a **Stable** release only, pin the installer to it and merge the change
    through a pull request:
@@ -162,10 +167,11 @@ dependency of `packages/cli`, or to take a transitive security fix;
 
 ### Publishing the npm package from GitHub
 
-The maintainer deferred trusted publishing on 2026-11-26. Use
-`mise run release:publish -- --npm-local` while it is deferred and keep tokens
-allowed. The GitHub procedure below applies once the maintainer resumes
-trusted publishing and completes both setup steps.
+This is how releases publish to npm. Every release from 2.38.3-beta
+(2026-11-15) onwards was published by this workflow, and each version's npm
+entry carries a provenance attestation. Tokens are still allowed on the
+package (the "disallow tokens" step below has not been taken), which is what
+keeps the `--npm-local` fallback working.
 
 The desktop builds stay on the maintainer's machines. Only the npm package is
 published by GitHub Actions, through
@@ -205,8 +211,11 @@ lose. Anyone who can push a branch can dispatch the workflow from it; the
 workflow runs only from `main`, and the `npm-publish` environment may deploy
 only from `main`, which is what stops another branch's copy publishing.
 
-When the maintainer resumes trusted publishing, complete this one-time setup
-before the first workflow run. See task 5021 in the
+The one-time setup below is done: the `npm-publish` environment exists with a
+required reviewer and a branch rule, and npm accepts the workflow as the
+package's trusted publisher. It is kept here for re-creating either side, for
+example after a repository move. The remaining optional step is the last
+sentence of the npm item; see task 5021 in the
 [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 
 - **GitHub:** create the `npm-publish` environment (Settings → Environments)
@@ -241,7 +250,7 @@ from GitHub-hosted runners.
 
 `mise run release:publish -- --npm-local` (or `mise run publish:cli` for the
 npm step alone) publishes with `bun publish` from the machine that runs it.
-This is the active path while trusted publishing is deferred. It carries no
+It is the fallback for when the GitHub workflow cannot run, and it carries no
 provenance. The script keeps
 no npm token on disk (a token file is no longer read). It authenticates in one
 of two ways.
@@ -273,24 +282,37 @@ new notification, up to `ORKESTRATOR_NPM_AUTH_ATTEMPTS` attempts (default 3).
 An expired sign-in publishes nothing, so a retry cannot publish twice. Any
 other failure is not retried.
 
+**A stale token in `~/.npmrc` blocks both routes.** The script only looks for
+an exported token, but `bun publish` also reads a
+`//registry.npmjs.org/:_authToken` line from `~/.npmrc`. When npm no longer
+accepts that token (an expired granular token, for example), `bun publish`
+sends it anyway and npm answers the publish with
+`404 Not Found: https://registry.npmjs.org/orkestrator` instead of asking for
+browser approval. Nothing is published. `npm whoami` answering 401 confirms
+it: remove the line or replace the token (`npm login`), then run the command
+again.
+
 ### Running `release:publish` as an agent
 
-While trusted publishing is deferred, an agent should:
+An agent should:
 
-- start `mise run release:publish -- --npm-local 2>&1; echo "EXIT=$?"` as a background task
+- start `mise run release:publish 2>&1; echo "EXIT=$?"` as a background task
   (the `EXIT=` line is the status: a background task reports success even when
   the publish failed);
-- use a bounded poll for `npmjs.com/auth|EXIT=`. If npm asks for browser
-  approval, give the sign-in URL to the user promptly and pass on each fresh
-  URL a retried attempt prints;
-- check `EXIT=` to confirm the outcome.
+- use a bounded poll for `actions/runs|workflow: waiting|EXIT=`. Send the
+  workflow run address to the user promptly, and again when the deployment is
+  waiting for approval. A worker under an Orkestrator coordinator sends the
+  address to the coordinator and ends its turn so the coordinator receives
+  the mail promptly;
+- check `EXIT=` to confirm the outcome. `npm accepted ..., but the registry
+  does not list it yet` before a successful exit is normal; the channel's
+  dist-tag moves within a few minutes.
 
-Once trusted publishing resumes and both setup steps are complete, start
-`mise run release:publish 2>&1; echo "EXIT=$?"` as a background task and use a
-bounded poll for `workflow: waiting|EXIT=`. Send the workflow run address to
-the user promptly when the deployment is waiting for approval. A worker
-under an Orkestrator coordinator sends an approval URL to the coordinator and
-ends its turn so the coordinator receives the mail promptly.
+For the `--npm-local` fallback, run
+`mise run release:publish -- --npm-local 2>&1; echo "EXIT=$?"` the same way
+and poll for `npmjs.com/auth|EXIT=`. If npm asks for browser approval, give
+the sign-in URL to the user promptly and pass on each fresh URL a retried
+attempt prints.
 
 Do not pipe input into the command (such as `sleep 900 | mise run
 release:publish`). The pipeline outlives the publish, so `EXIT=` is not written
@@ -494,7 +516,11 @@ How it reaches things, so no one has to work them out again:
 - **SSH.** Tailscale SSH may ask for a browser check (a
   `https://login.tailscale.com/a/...` link) the first time in a while. The
   script raises the same desktop notification as npm's sign-in and keeps
-  waiting; approve it and the build continues. ssh exits 255 both when it
+  waiting; approve it and the build continues. The wait is not open-ended:
+  left unapproved for about five minutes, ssh gives up with
+  `Connection to <address> port 22 timed out` (exit 255). Run the same command
+  again for a new wait; Tailscale may print the same link again, and it works
+  only while a command is waiting on it. ssh exits 255 both when it
   cannot connect and when an established session dies (Tailscale dropping,
   or three minutes without a keep-alive answer). Once the builder has printed
   `started the Linux release build`, a 255 means the connection dropped and

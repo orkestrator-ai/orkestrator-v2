@@ -20,8 +20,7 @@
  * --provenance`, authenticated by npm trusted publishing (the job's OIDC
  * token), so no npm credential exists anywhere. It refuses to run anywhere
  * else. The rest of this comment describes the local path, kept as the
- * fallback (`release:publish --npm-local`) until CI publishing has shipped a
- * release.
+ * fallback (`release:publish --npm-local`) for when the workflow cannot run.
  *
  * Authentication of the local path (docs/development/releasing.md, "npm authentication"):
  *

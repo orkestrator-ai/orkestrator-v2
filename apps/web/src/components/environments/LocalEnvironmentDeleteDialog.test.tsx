@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import type { BackendId } from "@orkestrator/protocol/federation";
+import type { NodeSummary } from "@orkestrator/protocol/node-summaries";
+import {
+  cleanupNodeScopes,
+  renderInAppCommandScope,
+  renderInNodeScope,
+} from "@/test/render-in-node-scope";
 import * as federation from "@/components/federation/FederationProvider";
 import { resetCapabilities } from "@/lib/design-client";
 import { invoke } from "@/lib/native/backend";
@@ -29,6 +35,7 @@ const environment: Environment = {
 beforeEach(() => resetCapabilities());
 afterEach(() => {
   cleanup();
+  cleanupNodeScopes();
   mock.restore();
   invokeMock.mockReset();
   invokeMock.mockImplementation(() => Promise.resolve());
@@ -47,6 +54,89 @@ function openDialog(overrides: Partial<Environment> = {}) {
   );
   return { onCancel, onConfirm };
 }
+
+const COMMAND_NODE = "bk_mini" as BackendId;
+const LEAF_NODE = "bk_mbp3" as BackendId;
+
+function leafSummary(nodeId: BackendId, displayName: string): NodeSummary {
+  return {
+    nodeId,
+    view: {
+      nodeId,
+      enabled: true,
+      displayName,
+      fallbackName: displayName,
+      colorToken: "violet",
+      routes: [],
+      routeOrder: [],
+      hasCredential: true,
+      attachment: { status: "attached" },
+      connection: { state: "connected", epoch: 1 },
+      addedAt: "t",
+      source: "portal",
+    },
+    available: true,
+    freshness: "current",
+    loadedAt: 1,
+    truncated: false,
+    lastError: null,
+    projects: [],
+    environments: [],
+  } as NodeSummary;
+}
+
+/** A window connected to "mini" (the command node) that also shows "mbp3". */
+function federatedWindow(nodes: NodeSummary[]) {
+  const portalState = { ...portalStore.getState(), selfId: COMMAND_NODE, nodes };
+  spyOn(federation, "useFederation").mockReturnValue({
+    portal: portalStore,
+    portalState,
+    bound: { backendId: COMMAND_NODE, name: "mini" } as ReturnType<
+      typeof federation.useFederation
+    >["bound"],
+    supported: true,
+    enabled: true,
+    kind: "browser",
+    boundMachine: { name: "mini", colorToken: "teal" },
+  });
+}
+
+function openLeafDialog() {
+  const onCancel = mock(() => {});
+  const onConfirm = mock(() => {});
+  renderInNodeScope(
+    <LocalEnvironmentDeleteDialog
+      environment={environment}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />,
+    { role: "leaf", nodeId: LEAF_NODE },
+  );
+  return { onCancel, onConfirm };
+}
+
+describe("LocalEnvironmentDeleteDialog on another node", () => {
+  test("names the leaf node that owns the environment, not the window's command node", () => {
+    federatedWindow([leafSummary(LEAF_NODE, "mbp3")]);
+    const { onConfirm } = openLeafDialog();
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).toContain("Are you sure you want to delete feature-env on mbp3?");
+    expect(dialog.textContent).toContain("This will delete the git worktree from mbp3.");
+    expect(dialog.textContent).not.toContain("mini");
+    fireEvent.click(screen.getByRole("button", { name: "Delete on mbp3" }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  test("never names the window's machine for a node it cannot name yet", () => {
+    federatedWindow([]);
+    openLeafDialog();
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).not.toContain("mini");
+    expect(dialog.textContent).not.toContain("your machine");
+    expect(dialog.textContent).toContain("This will delete the git worktree from another machine.");
+    expect(screen.getByRole("button", { name: "Delete on another machine" })).toBeTruthy();
+  });
+});
 
 describe("LocalEnvironmentDeleteDialog warning parity", () => {
   test("names the owning machine in the confirmation, worktree warning and action", () => {

@@ -4,7 +4,7 @@
  * the same overlay as the sidebar rows (plan item 5007).
  */
 import { afterEach, expect, test } from "bun:test";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
@@ -16,13 +16,14 @@ import {
   connectionList,
   installDesktopFake,
   remoteConnection,
+  SELF_NODE_ID,
   sharedIdDataset,
   uninstallDesktopFake,
 } from "@/test/federation-desktop-fake";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import type { Environment, Project } from "@/types";
 import { FederationProvider } from "./FederationProvider";
-import { useRemoteMachineView } from "./useMachineViews";
+import { useNodeScopeMachine, useRemoteMachineView } from "./useMachineViews";
 
 const LEAF = "bk_leaf" as BackendId;
 let scope: NodeScope | null = null;
@@ -39,6 +40,17 @@ function Probe() {
   const environment = machine?.environmentsByProject.get("project-1")?.[0];
   return <output data-testid="probe">{environment ? environment.name : "none"}</output>;
 }
+
+test("a leaf-role scope for the bound node uses the bound machine", async () => {
+  installDesktopFake({ list: connectionList([]), datasets: {} });
+  const { result } = renderHook(() => useNodeScopeMachine({ role: "leaf", nodeId: SELF_NODE_ID }), {
+    wrapper: FederationProvider,
+  });
+
+  await waitFor(() =>
+    expect(result.current).toEqual({ name: "This computer", colorToken: "violet" }),
+  );
+});
 
 test("the shown node's names come from its warm scope, and from its summary otherwise", async () => {
   installDesktopFake({

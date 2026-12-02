@@ -51,6 +51,31 @@ export function releaseNotesUrl(release: Pick<ReleaseSummary, "tag">): string {
 
 export const RELEASES: readonly ReleaseSummary[] = [
   {
+    version: "2.39.16-beta",
+    tag: "v2.39.16-beta",
+    date: "2026-12-02",
+    channel: "beta",
+    intro: "Changes since 2.39.15-beta.",
+    new: [
+      "The main coordinator can read GitHub issues, pull requests and Actions runs, and make small changes such as comments, labels and re-runs on the project's own repository, without launching a worker.",
+    ],
+    improved: [
+      "Each environment can hold up to 20 tabs, and an agent inside a design canvas no longer takes a tab slot.",
+      "Starting a build from a Kanban ticket keeps you on the board while the build sets up.",
+      "A failed build shows a short error in its header, with a button to open and copy the full error.",
+      "Copying a table or chart pastes cell for cell into Google Sheets, Excel and Numbers.",
+      "Terminals on another machine respond faster to typing and stream their output more efficiently.",
+      "A new design tab with an empty brief no longer sends an automatic opening prompt; the design guidance goes with your first message instead.",
+    ],
+    fixed: [
+      "Compacting a Codex conversation finishes again on Codex 0.169.0 instead of hanging for five minutes and failing.",
+      "Claude now always asks before running a tool that a project rule says must be confirmed, even when approvals are off.",
+      "Resuming a conversation that is already open in another tab no longer binds both tabs to it.",
+      "Logging out or shutting down the computer closes Orkestrator cleanly.",
+      "Timers on one-line task and agent headers line up with the title.",
+    ],
+  },
+  {
     version: "2.39.15-beta",
     tag: "v2.39.15-beta",
     date: "2026-11-27",
@@ -127,23 +152,6 @@ export const RELEASES: readonly ReleaseSummary[] = [
       "Agent results with a stray closing bracket are repaired instead of refused.",
       "Repository headings in the sidebar line up with their environment rows.",
       "Health reports tell a computer restart apart from a backend crash, and record why the backend stopped unexpectedly.",
-    ],
-  },
-  {
-    version: "2.39.11-beta",
-    tag: "v2.39.11-beta",
-    date: "2026-11-20",
-    channel: "beta",
-    intro: "Changes since 2.39.10-beta.",
-    new: [],
-    improved: [
-      "Sidebar search sits on the header line, and the command node switcher moves to the title bar.",
-      "A machine with an update available shows a green up arrow on its sidebar tile, and the tooltip names the versions.",
-      "The sidebar no longer adds a separate line for an unread result; the bell marks it, and opening the row takes you to the tab with that result.",
-      "The composer's session tools now offer the deliverables panel and demonstration recording only; the context tray and point-and-talk buttons are gone.",
-    ],
-    fixed: [
-      "A project on another machine reads its icon, Git remote and settings from that machine, and the folder picker says which machine it is browsing.",
     ],
   },
 ];

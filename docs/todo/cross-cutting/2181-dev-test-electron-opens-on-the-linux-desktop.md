@@ -1142,6 +1142,14 @@ change is a no-op whenever the work area is at least 1400x900, because the
 fit then leaves the window alone and the target is the old one; it was not
 run on a Mac, so `mbp3` remains the place to confirm it.
 
+The build pipeline re-ran the committed change on beelink the same day with
+the same command and `--repeat-each`, with openbox throughout: 3 of 3 passed
+at 1280x800 with `GDK_SCALE=2` (800x600, 640x400, 1040x680), 2 of 2 at
+1280x800 with `GDK_SCALE` unset (1278x775, 1280x800, 1038x695) and 3 of 3
+at 1920x1200 with `GDK_SCALE=2` (960x600, 960x600, 800x600). With these,
+the fixed spec has passed 12 of 12 runs at 1280x800 and 8 of 8 at
+1920x1200.
+
 ## Needs verification
 
 - The Electron specs under a real display on Linux ran in full on beelink on

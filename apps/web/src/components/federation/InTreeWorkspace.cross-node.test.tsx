@@ -3,10 +3,10 @@
  * title bar's meters and popovers, Settings, Report a bug and the app
  * shortcuts are the window's own direct calls.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, type mock, test } from "bun:test";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { NodeInvokeOptions } from "@orkestrator/protocol/node-client";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   connectionList,
   installDesktopFake,
@@ -18,6 +18,7 @@ import {
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { setFilesPanelTestState } from "@/test/files-panel-state";
 import { closeInTreeScopes, configureInTreeScopes } from "@/lib/federation/in-tree-scopes";
+import { invoke } from "@/lib/native/backend";
 import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
 import { WindowScopeProvider } from "@/lib/node-scope/providers";
 import { portalStore } from "@/lib/portal/portal-store";
@@ -125,6 +126,10 @@ beforeEach(() => {
             get_environments: [environment],
             get_environment_snapshots: [environment],
             check_docker: { available: false },
+            list_build_pipelines: { ids: [], records: [] },
+            list_multi_review_workflows: [],
+            delete_sessions_by_environment: undefined,
+            delete_environment: undefined,
           },
         });
         return windowScope.open({ role: "leaf", client });
@@ -149,6 +154,28 @@ afterEach(() => {
   resetReadCoordinatorForTests();
   resetWindowScopeForTests();
   document.body.innerHTML = "";
+});
+
+test("the workspace toolbar names the leaf and sends the confirmed deletion there", async () => {
+  const { client } = await openLeaf({ projectId: project.id, environmentId: environment.id });
+  if (!(client instanceof LeafClient)) throw new Error("Expected the fixture's leaf client");
+  const workspace = within(screen.getByTestId("in-tree-workspace"));
+  fireEvent.click(await workspace.findByRole("button", { name: "Delete environment" }));
+
+  const dialog = await screen.findByRole("alertdialog", { name: "Delete environment" });
+  expect(dialog.textContent).toContain("Are you sure you want to delete feature on Machine A?");
+  expect(dialog.textContent).toContain("This will delete the git worktree from Machine A.");
+  expect(client.calls("delete_environment")).toHaveLength(0);
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete on Machine A" }));
+
+  await waitFor(() =>
+    expect(client.calls("delete_environment").map(({ args }) => args)).toEqual([
+      { environmentId: environment.id },
+    ]),
+  );
+  const commandCalls = (invoke as unknown as ReturnType<typeof mock>).mock.calls;
+  expect(commandCalls.map(([command]) => command)).not.toContain("delete_environment");
 });
 
 test("Settings, Report a bug and every app shortcut are direct calls from an in-tree node", async () => {

@@ -23,6 +23,7 @@ import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagn
 import { dismissStartupDialogs } from "./electron-startup-dialogs";
 import { electronSpecEnvironment } from "./electron-spec-environment";
 import { seedLocalWindowTransport } from "./local-window-transport-config";
+import { fitWithinWorkArea, nativeResizeTarget, type WindowSize } from "./native-window-resize";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { watchElectronStartup } from "./electron-startup-recovery";
 
@@ -95,6 +96,47 @@ async function installFetchFault(app: ElectronApplication): Promise<void> {
       throw new TypeError("fetch failed");
     }) as typeof fetch;
   }, TERMINAL_WRITE);
+}
+
+type WindowGeometry = { size: WindowSize; minimum: WindowSize; workArea: WindowSize };
+
+/** The main window's outer size, minimum size and its display's work area, in DIPs. */
+async function readWindowGeometry(app: ElectronApplication): Promise<WindowGeometry> {
+  return app.evaluate(({ BrowserWindow, screen }) => {
+    const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]!;
+    const [width, height] = window.getSize();
+    const [minWidth, minHeight] = window.getMinimumSize();
+    const { workArea } = screen.getDisplayMatching(window.getBounds());
+    return {
+      size: { width: width!, height: height! },
+      minimum: { width: minWidth!, height: minHeight! },
+      workArea: { width: workArea.width, height: workArea.height },
+    };
+  });
+}
+
+/**
+ * Shrinks the main window to its display's work area when it is larger, and
+ * waits for the window manager to settle it. A window that already fits is
+ * left alone.
+ */
+async function fitWindowToWorkArea(app: ElectronApplication): Promise<void> {
+  const geometry = await readWindowGeometry(app);
+  const fitted = fitWithinWorkArea(geometry.size, geometry.workArea, geometry.minimum);
+  if (fitted.width === geometry.size.width && fitted.height === geometry.size.height) return;
+  await app.evaluate(({ BrowserWindow, screen }, size) => {
+    const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]!;
+    const { workArea } = screen.getDisplayMatching(window.getBounds());
+    window.setBounds({ x: workArea.x, y: workArea.y, ...size });
+  }, fitted);
+  // The window manager applies the request asynchronously and may adjust it,
+  // so wait for the size to move rather than for an exact size. The resize
+  // step reads the size again and works from whatever the window settled at.
+  await expect
+    .poll(async () => (await readWindowGeometry(app)).size, {
+      message: `fit window ${JSON.stringify(geometry)} to ${JSON.stringify(fitted)}`,
+    })
+    .not.toEqual(geometry.size);
 }
 
 test.beforeAll(() => {
@@ -183,6 +225,10 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
       await electronApp.evaluate(({ BrowserWindow }) => {
         BrowserWindow.getAllWindows()[0]?.setSize(1280, 860);
       });
+    } else {
+      // On a screen smaller than the 1400x900 window, fit it to the work area
+      // first, so the native resize below starts from a size it can change.
+      await fitWindowToWorkArea(electronApp);
     }
     const invoke = <T>(command: string, args: Record<string, unknown> = {}) =>
       window.evaluate(
@@ -324,19 +370,49 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     // precise check.
     await expect.poll(screen).toMatch(/before-[^]*X/);
 
+    const resizes = async () =>
+      (await mainProcessState()).sent.filter(
+        (entry) => entry.command === "local_terminal_resize" && entry.args.sessionId === sessionId,
+      );
+    const resizeTerminalWindow = async (phase: "fenced" | "resumed") => {
+      const resizesBefore = await resizes();
+      const previousGrid = resizesBefore.at(-1)?.args;
+      const beforeResize = await readWindowGeometry(electronApp);
+      const resizeTarget = nativeResizeTarget(
+        beforeResize.size,
+        beforeResize.minimum,
+        beforeResize.workArea,
+      );
+      await electronApp.evaluate(({ BrowserWindow }, { width, height }) => {
+        const focused = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]!;
+        focused.setSize(width, height);
+      }, resizeTarget);
+      await expect
+        .poll(async () => (await readWindowGeometry(electronApp)).size, {
+          message: `${phase} native window resize from ${JSON.stringify(beforeResize)} to ${JSON.stringify(resizeTarget)}`,
+        })
+        .not.toEqual(beforeResize.size);
+      await expect
+        .poll(
+          async () =>
+            (await resizes())
+              .slice(resizesBefore.length)
+              .some(
+                ({ args }) => args.cols !== previousGrid?.cols || args.rows !== previousGrid?.rows,
+              ),
+          { message: `new terminal grid for the ${phase} session` },
+        )
+        .toBe(true);
+      test.info().annotations.push({
+        type: "native-resize",
+        description: JSON.stringify({ phase, from: beforeResize, to: resizeTarget }),
+      });
+    };
+
     // Restore the backend, then resize the native window.
     await setFault("none");
     expect((await mainProcessState()).lost).toBe(1);
-    const resizes = async () =>
-      (await mainProcessState()).sent.filter((entry) => entry.command === "local_terminal_resize")
-        .length;
-    const resizesBefore = await resizes();
-    await electronApp.evaluate(({ BrowserWindow }) => {
-      const focused = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]!;
-      const [width, height] = focused.getSize();
-      focused.setSize(width! - 240, height! - 80);
-    });
-    await expect.poll(resizes).toBeGreaterThan(resizesBefore);
+    await resizeTerminalWindow("fenced");
     const writesWhileFenced = (await writes()).length;
     await focusTerminal();
     await window.keyboard.type("Y");
@@ -356,6 +432,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     await expect
       .poll(async () => (await writes()).some((entry) => String(entry.args.data).endsWith("Z")))
       .toBe(true);
+    await resizeTerminalWindow("resumed");
     await window.keyboard.press("Escape");
     await window.keyboard.type(":wq");
     await window.keyboard.press("Enter");

@@ -1958,7 +1958,14 @@ an agent shell on its Hyprland session clears, are recorded in to-do
 ("Real-display run on beelink"). On beelink,
 `terminal-input-resume-electron.spec.ts` timed out at its native resize on
 1280x800 Xvfb both with openbox and without a window manager. It passed at
-1920x1200 with openbox.
+1920x1200 with openbox. Fixed in the spec on 2026-12-02: an agent shell there
+inherits `GDK_SCALE=2`, which made the 1280x800 screen a 640x400 work area,
+so the window sat at its 800x600 minimum and the spec's shrink was clamped
+away. The spec now fits its window to the work area and picks a resize the
+minimum cannot undo, and passed at 1280x800 and 1920x1200 with and without
+openbox and with `GDK_SCALE` set and unset (2181, "Terminal resume on a
+small screen"). Electron sizes are in DIPs, so a display scale inherited
+from the desktop session shrinks the screen a spec sees.
 
 With neither `DISPLAY` nor `WAYLAND_DISPLAY` the run stops before its first
 launch and says this (`electron-display-setup.ts`), rather than letting every

@@ -22,6 +22,7 @@ import type { MachineView } from "@/lib/federation/aggregate";
 import { orderMachines, registryOrder } from "@/lib/federation/sidebar-layout";
 import { usePortalLayout } from "@/lib/portal/portal-layout";
 import { useWindowScopeWithFallback } from "@/lib/node-scope/providers";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
 import {
   machineViewWithScopeRows,
   scopeRowsSource,
@@ -239,6 +240,25 @@ export function useRemoteMachineView(nodeId: BackendId | null): MachineView | nu
     () => (nodeId ? (machines.find((machine) => machine.backendId === nodeId) ?? null) : null),
     [machines, nodeId],
   );
+}
+
+/**
+ * The machine a node scope works on, named the way its rows name it: the
+ * window's own machine for the scope of the node the window is bound to, and
+ * that other machine's view for any other node's scope. A leaf scope whose
+ * machine the window cannot name yet is "another machine", never the window's
+ * own: naming the bound machine there would put the wrong host in a
+ * destructive confirmation.
+ */
+export function useNodeScopeMachine(
+  scope: Pick<NodeScope, "role" | "nodeId">,
+): { name: string; colorToken: string } | null {
+  const { bound, boundMachine } = useFederation();
+  const own = scope.role === "command" || scope.nodeId === (bound?.backendId ?? null);
+  const remote = useRemoteMachineView(own ? null : scope.nodeId);
+  if (own) return boundMachine;
+  if (remote) return { name: remote.name, colorToken: remote.colorToken };
+  return { name: "another machine", colorToken: FALLBACK_MACHINE_COLOR };
 }
 
 /**

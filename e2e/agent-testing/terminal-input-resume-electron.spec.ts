@@ -370,34 +370,49 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     // precise check.
     await expect.poll(screen).toMatch(/before-[^]*X/);
 
+    const resizes = async () =>
+      (await mainProcessState()).sent.filter(
+        (entry) => entry.command === "local_terminal_resize" && entry.args.sessionId === sessionId,
+      );
+    const resizeTerminalWindow = async (phase: "fenced" | "resumed") => {
+      const resizesBefore = await resizes();
+      const previousGrid = resizesBefore.at(-1)?.args;
+      const beforeResize = await readWindowGeometry(electronApp);
+      const resizeTarget = nativeResizeTarget(
+        beforeResize.size,
+        beforeResize.minimum,
+        beforeResize.workArea,
+      );
+      await electronApp.evaluate(({ BrowserWindow }, { width, height }) => {
+        const focused = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]!;
+        focused.setSize(width, height);
+      }, resizeTarget);
+      await expect
+        .poll(async () => (await readWindowGeometry(electronApp)).size, {
+          message: `${phase} native window resize from ${JSON.stringify(beforeResize)} to ${JSON.stringify(resizeTarget)}`,
+        })
+        .not.toEqual(beforeResize.size);
+      await expect
+        .poll(
+          async () =>
+            (await resizes())
+              .slice(resizesBefore.length)
+              .some(
+                ({ args }) => args.cols !== previousGrid?.cols || args.rows !== previousGrid?.rows,
+              ),
+          { message: `new terminal grid for the ${phase} session` },
+        )
+        .toBe(true);
+      test.info().annotations.push({
+        type: "native-resize",
+        description: JSON.stringify({ phase, from: beforeResize, to: resizeTarget }),
+      });
+    };
+
     // Restore the backend, then resize the native window.
     await setFault("none");
     expect((await mainProcessState()).lost).toBe(1);
-    const resizes = async () =>
-      (await mainProcessState()).sent.filter((entry) => entry.command === "local_terminal_resize")
-        .length;
-    const resizesBefore = await resizes();
-    const beforeResize = await readWindowGeometry(electronApp);
-    const resizeTarget = nativeResizeTarget(
-      beforeResize.size,
-      beforeResize.minimum,
-      beforeResize.workArea,
-    );
-    await electronApp.evaluate(({ BrowserWindow }, { width, height }) => {
-      const focused = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]!;
-      focused.setSize(width, height);
-    }, resizeTarget);
-    await expect
-      .poll(async () => (await readWindowGeometry(electronApp)).size, {
-        message: `native window resize from ${JSON.stringify(beforeResize)} to ${JSON.stringify(resizeTarget)}`,
-      })
-      .not.toEqual(beforeResize.size);
-    // The sizes in the report, so a run on another screen can be compared.
-    test.info().annotations.push({
-      type: "native-resize",
-      description: JSON.stringify({ from: beforeResize, to: resizeTarget }),
-    });
-    await expect.poll(resizes).toBeGreaterThan(resizesBefore);
+    await resizeTerminalWindow("fenced");
     const writesWhileFenced = (await writes()).length;
     await focusTerminal();
     await window.keyboard.type("Y");
@@ -417,6 +432,7 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     await expect
       .poll(async () => (await writes()).some((entry) => String(entry.args.data).endsWith("Z")))
       .toBe(true);
+    await resizeTerminalWindow("resumed");
     await window.keyboard.press("Escape");
     await window.keyboard.type(":wq");
     await window.keyboard.press("Enter");

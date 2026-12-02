@@ -20,6 +20,10 @@ export interface WindowSize {
 /** How far the spec's resize moves each dimension. */
 export const NATIVE_RESIZE_STEP: WindowSize = { width: 240, height: 80 };
 
+// Leave room for a terminal column or row to change at the fixture's default
+// font and line height. The spec checks the resulting grid dimensions.
+const MINIMUM_GRID_RESIZE: WindowSize = { width: 16, height: 24 };
+
 /**
  * The size at which `current` fits inside `workArea`, never below `minimum`.
  * A window that already fits keeps its size, so the step is a no-op on a
@@ -38,16 +42,12 @@ export function fitWithinWorkArea(
 }
 
 /**
- * The size the spec resizes the window to from `current`. At least one
- * dimension moves by half a step or more, enough to change the terminal's
- * rows or columns, and the window's `minimum` cannot clamp that move away.
+ * The size the spec resizes the window to from `current`, respecting the
+ * window's minimum. Prefer a half-step or more, starting with a shrink.
  *
- * - It shrinks when the window has that much room above its minimum; a
- *   smaller window stays on screen.
- * - Otherwise it grows each dimension that has that much room left in
- *   `workArea`, up to the edge of the work area.
- * - Only when neither is possible (the minimum already fills the work area,
- *   so no size fits on screen) does it grow past the work area.
+ * Try smaller moves within the work area before asking for growth past it.
+ * A work area at or below the window minimum may have no room for a
+ * change large enough to affect the terminal grid.
  */
 export function nativeResizeTarget(
   current: WindowSize,
@@ -77,6 +77,16 @@ export function nativeResizeTarget(
       width: widthMoves ? grown.width : current.width,
       height: heightMoves ? grown.height : current.height,
     };
+  }
+  for (const target of [shrunk, grown]) {
+    if (
+      target.width <= workArea.width &&
+      target.height <= workArea.height &&
+      (Math.abs(target.width - current.width) >= MINIMUM_GRID_RESIZE.width ||
+        Math.abs(target.height - current.height) >= MINIMUM_GRID_RESIZE.height)
+    ) {
+      return target;
+    }
   }
   return { width: current.width + step.width, height: current.height + step.height };
 }

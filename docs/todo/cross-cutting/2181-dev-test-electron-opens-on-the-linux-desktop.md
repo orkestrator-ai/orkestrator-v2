@@ -20,7 +20,7 @@ on a small screen, fixed in the spec and re-run on beelink).
 
 ### Tasks
 
-1. **A headless mode for agent-test Electron**: an agent run of `dev:test` on a Linux desktop puts a window on the user's live session. Status: open. The Linux real-display run of the whole Electron suite was done on beelink on 2026-11-28 under Xvfb with openbox: 81 passed, 6 skipped, 1 failed. A covered window paused its polls under Xvfb with openbox. The decision in 7568 remains conditional on a covered window reporting `visible` in the Windows run or the first scheduled CI runs under Xvfb without a window manager. On beelink, `terminal-input-resume-electron.spec.ts` failed at 1280x800 under Xvfb with and without openbox, and passed at 1920x1200 with openbox. Fixed 2026-12-02 in the spec (the user chose to fix the test): it now fits its window to the screen and picks a resize the window's minimum cannot undo, and it passed 7 of 7 runs at 1280x800 and 5 of 5 at 1920x1200 on beelink (Current state, "Terminal resume on a small screen"). macOS was not re-checked. Implementation done 2026-11-03; macOS qualified 2026-11-06; Linux re-checked on current `main` and the CI real-display run repaired 2026-11-11; the Windows check moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10; the macOS real-display run of the whole suite done on `mbp3` on 2026-11-15 (hidden, minimised and covered windows all pause there; one spec defect fixed, the rest filed by 8300 (retired 2026-11-17) as flakes 9938 to 9942 and 9949 and a named focus-loss failure).
+1. **A headless mode for agent-test Electron**: an agent run of `dev:test` on a Linux desktop puts a window on the user's live session. Status: open. The Linux real-display run of the whole Electron suite was done on beelink on 2026-11-28 under Xvfb with openbox: 81 passed, 6 skipped, 1 failed. A covered window paused its polls under Xvfb with openbox. The decision in 7568 remains conditional on a covered window reporting `visible` in the Windows run or the first scheduled CI runs under Xvfb without a window manager. On beelink, `terminal-input-resume-electron.spec.ts` failed at 1280x800 under Xvfb with and without openbox, and passed at 1920x1200 with openbox. Fixed 2026-12-02 in the spec (the user chose to fix the test): it now fits its window to the screen and picks a resize the window's minimum cannot undo, and it passed 13 of 13 runs at 1280x800 and 8 of 8 at 1920x1200 on beelink (Current state, "Terminal resume on a small screen"). macOS was not re-checked. Implementation done 2026-11-03; macOS qualified 2026-11-06; Linux re-checked on current `main` and the CI real-display run repaired 2026-11-11; the Windows check moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10; the macOS real-display run of the whole suite done on `mbp3` on 2026-11-15 (hidden, minimised and covered windows all pause there; one spec defect fixed, the rest filed by 8300 (retired 2026-11-17) as flakes 9938 to 9942 and 9949 and a named focus-loss failure).
 2. **Home terminal on a host without systemd OSC context**: qualify the repaired exact-line assertion outside beelink. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06, passed on macOS).
 3. **Audit other terminal snapshot line comparisons**: check for the same OSC-sensitive assertion elsewhere. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06; every whole-line comparison already used visible text, so no spec changed).
 4. **Keep agent-test Electron off the macOS desktop**: on macOS `--headless` changed nothing, so every agent's profile opened a window (and a detached DevTools window) on the user's desktop. Status: done (2026-11-13: the browser smoke and the native-dialog checks passed on macOS with the window kept hidden; implementation done 2026-11-06; the checks that need a person watching the Mac's screen are in [7568](../manual-test/7568-manual-test-checklist.md) since 2026-11-11).
@@ -219,14 +219,15 @@ display's work area on a real display (`screen.getDisplayMatching(...)
 .workArea`), never below the window's minimum, and leaves a window that
 already fits alone. It then asks for a size from `nativeResizeTarget`
 (`e2e/agent-testing/native-window-resize.ts`): shrink by 240x80 DIPs as
-before when the window has room above its 800x600 minimum, otherwise grow
-within the work area, and grow past it only when the minimum already fills
-the work area, where no size fits on screen. The spec also asserts that the
-native size changed before it waits for the terminal resize, so a resize the
-window refuses fails with the sizes in its message instead of a 30 s count
-timeout, and it records the sizes as a `native-resize` annotation. Its
-assertions are otherwise unchanged; it still requires a
-`local_terminal_resize` after the native resize, a fenced `Y`, and Resume.
+before when the window has room above its 800x600 minimum. It prefers
+a smaller move within the work area when a full-size move will not fit,
+and grows past the work area only when there is too little room to change
+the terminal grid. The spec checks that the native window changes size
+and that the terminal's rows or columns change in a new
+`local_terminal_resize` command for the same session. It runs that check
+while input is fenced and again after Resume, and records both attempts
+as `native-resize` annotations. It still verifies that the fenced `Y`
+never reaches the editor and that Resume preserves the PTY.
 Headless Ozone keeps its fixed 1280x860 start.
 
 - **Fit and choose the target from the window's real geometry (implemented).**
@@ -1135,20 +1136,27 @@ display first. Sizes are the `native-resize` annotation, in DIPs.
 | 1280x800 | openbox | unset | before the fix | 1 passed | — |
 | 1920x1200 | openbox | 2 | before the fix | 1 passed | — |
 
-So the fixed spec passed 7 of 7 runs at 1280x800 and 5 of 5 at 1920x1200,
+So the fixed spec passed 8 of 8 runs at 1280x800 and 5 of 5 at 1920x1200,
 each in about 38 s. The last fixed row is the case the old code already
 handled: the window fits, and the target is the old 1160x820. On macOS the
-change is a no-op whenever the work area is at least 1400x900, because the
-fit then leaves the window alone and the target is the old one; it was not
-run on a Mac, so `mbp3` remains the place to confirm it.
+fit leaves the window alone when the work area is at least 1400x900, and
+the first resize still targets 1160x820. A confirming run on `mbp3`
+remains outstanding.
 
 The build pipeline re-ran the committed change on beelink the same day with
 the same command and `--repeat-each`, with openbox throughout: 3 of 3 passed
 at 1280x800 with `GDK_SCALE=2` (800x600, 640x400, 1040x680), 2 of 2 at
 1280x800 with `GDK_SCALE` unset (1278x775, 1280x800, 1038x695) and 3 of 3
 at 1920x1200 with `GDK_SCALE=2` (960x600, 960x600, 800x600). With these,
-the fixed spec has passed 12 of 12 runs at 1280x800 and 8 of 8 at
-1920x1200.
+the first version of the fix passed 13 of 13 runs at 1280x800 and 8 of 8
+at 1920x1200.
+
+The review follow-up passed once at each resolution on beelink under Xvfb
+with openbox and `GDK_SCALE=2`. Both runs observed a new grid for the same
+terminal while input was fenced and after Resume. The requested sizes
+were 1040x680 then 801x600 DIPs at 1280x800, and 800x600 then 960x600
+DIPs at 1920x1200. The geometry unit test also covers both directions in
+a 919x639 DIP work area.
 
 ## Needs verification
 

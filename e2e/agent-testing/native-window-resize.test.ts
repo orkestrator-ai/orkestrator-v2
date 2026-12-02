@@ -66,7 +66,32 @@ describe("nativeResizeTarget", () => {
     expect(target.height).toBeGreaterThanOrEqual(MINIMUM.height);
   });
 
-  test("never moves a dimension by less than half a step", () => {
+  test("uses a smaller shrink or growth when the work area is close to the minimum", () => {
+    const workArea = { width: 919, height: 639 };
+    expect(nativeResizeTarget(workArea, MINIMUM, workArea)).toEqual(MINIMUM);
+    expect(nativeResizeTarget(MINIMUM, MINIMUM, workArea)).toEqual(workArea);
+  });
+
+  test("stays within the work area when at least one terminal-sized move fits", () => {
+    for (const width of [816, 850, 919, 920, 1000, 1280]) {
+      for (const height of [600, 601, 639, 640, 700, 800]) {
+        const workArea = { width, height };
+        for (const current of [MINIMUM, workArea]) {
+          const target = nativeResizeTarget(current, MINIMUM, workArea);
+          expect(target.width).toBeGreaterThanOrEqual(MINIMUM.width);
+          expect(target.height).toBeGreaterThanOrEqual(MINIMUM.height);
+          expect(target.width).toBeLessThanOrEqual(width);
+          expect(target.height).toBeLessThanOrEqual(height);
+          expect(
+            Math.abs(target.width - current.width) >= 16 ||
+              Math.abs(target.height - current.height) >= 24,
+          ).toBe(true);
+        }
+      }
+    }
+  });
+
+  test("moves at least half a step when the work area allows it", () => {
     for (const width of [800, 801, 850, 919, 920, 1000, 1400]) {
       for (const height of [600, 601, 639, 640, 700, 900]) {
         const current = { width, height };

@@ -85,6 +85,7 @@ import type {
   CreateSessionResponse,
   SessionListResponse,
   MessagesResponse,
+  PermissionMode,
 } from "../types/index.js";
 import { isJsonSchema } from "@orkestrator/protocol/structured-output";
 import { parseWorkflowResultTurn } from "@orkestrator/protocol/workflow-results";
@@ -616,8 +617,11 @@ session.post("/:id/config", async (c) => {
           approvalMode !== undefined && sessionData.planMode !== true
           ? approvalMode
           : undefined;
+  // The mode the running CLI says is in effect, which can differ from the one
+  // asked for (Agent SDK 0.3.335); undefined when no CLI is running.
+  let effectiveMode: PermissionMode | undefined;
   try {
-    await configureClaudeSession(sessionData, {
+    effectiveMode = await configureClaudeSession(sessionData, {
       ...(typeof body.model === "string" ? { model: body.model } : {}),
       ...(effort !== undefined ? { effort } : {}),
       ...(typeof body.fastMode === "boolean" ? { fastMode: body.fastMode } : {}),
@@ -637,10 +641,11 @@ session.post("/:id/config", async (c) => {
   if (nextPolicy) {
     sessionData.executionPolicy = structuredClone(nextPolicy);
   }
+  const appliedMode = effectiveMode ?? permissionMode;
   if (body.mode === "plan" || body.mode === "build") {
-    await setSessionPreferences(sessionData.id, { planMode: body.mode === "plan" });
-  } else if (permissionMode === "plan" || permissionMode === "bypassPermissions") {
-    await setSessionPreferences(sessionData.id, { planMode: permissionMode === "plan" });
+    await setSessionPreferences(sessionData.id, { planMode: appliedMode === "plan" });
+  } else if (appliedMode === "plan" || appliedMode === "bypassPermissions") {
+    await setSessionPreferences(sessionData.id, { planMode: appliedMode === "plan" });
   }
   return c.json({ ok: true, policy: claudeReportedPolicy(sessionData) });
 });
@@ -705,7 +710,11 @@ session.post("/:id/steer", async (c) => {
   if (!text || !requestId || !expectedRunId) {
     return c.json({ error: "input, requestId, and expectedRunId are required" }, 400);
   }
-  const outcome = await steerClaudeSession(c.req.param("id"), text, requestId, expectedRunId);
+  // `relayed: true` marks text the user did not write (agent mail); see
+  // `steerClaudeSession`. Only a literal `true` counts.
+  const outcome = await steerClaudeSession(c.req.param("id"), text, requestId, expectedRunId, {
+    relayed: body.relayed === true,
+  });
   if (typeof outcome === "object") return c.json(outcome, NATIVE_AGENT_STEER_REJECTION_HTTP_STATUS);
   return c.json({ outcome }, outcome === "unknown" ? 503 : 200);
 });

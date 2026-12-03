@@ -235,6 +235,24 @@ The backend learns that a session moved without reading it (to-do 8102 task
   disconnect, closing session and unparseable answer **denies**. A turn that
   ends with a call still parked denies it too — leaving it unanswered wedges the
   turn and, with it, the environment's activity state.
+- An extension dialog follows its Pi 1.6.1 `blockedKind`
+  (`src/extension-dialogs.ts`): `confirm` marked `permission` parks in
+  `approvals` as a `permission` card, anything else is a `question` on
+  `/interactions` (answered at `POST …/interactions/:id`, paused at
+  `…/hold`). Like an approval, every timeout, decline, turn end and `deny`
+  policy gives the extension no answer, never a guessed one.
+- Pi 1.6+ facts ride the shared shapes ("Provider-neutral turn shapes" in
+  [agent-engines.md](../../docs/architecture/agent-engines.md)):
+  `after_provider_response` headers become `rateLimits` windows on `/status`
+  and `failedTurn.retryAfterMs` (`src/provider-limits.ts`, parsed numbers
+  only, never a raw header value); `takeUnreportedDiagnostics()` and
+  models.json warnings become provider notices with a `code` and a stable id
+  (`src/pi-diagnostics.ts`); `pi.appendUsage` records are the turn row's
+  `subagentCostUsd` / `subagentTokens` (already inside `costUsd`). A cancelled
+  turn gets one interruption row (`interruption.source`: `user` for the
+  cancel routes, `system` for the bridge's own timeout, `session` for an
+  extension's `ctx.abort()`, `provider` otherwise), keyed on its last Pi entry
+  (`interruptedEntries`) so a re-render from Pi's file writes it again.
 - A pause (`POST …/approvals/:approvalId/hold`) only moves the approval's
   deadline — to the 24 h ceiling, capped by the turn budget
   (`turnDeadlineAt`) — and expiry there still denies. It never answers the

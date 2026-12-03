@@ -51,6 +51,7 @@ import {
   type SessionState,
 } from "./state.js";
 import { revisionChanged } from "./observation.js";
+import { dismissAllDialogs, publicDialogs } from "./extension-dialogs.js";
 
 /** Built-ins that only observe. Gating these is noise, not safety. */
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
@@ -243,6 +244,8 @@ export function denyAllApprovals(state: SessionState, reason: string): void {
   for (const pending of Array.from(state.approvals.values())) {
     pending.settle("deny", reason);
   }
+  // An extension dialog parked by the same turn or session gets "no answer".
+  dismissAllDialogs(state);
 }
 
 /**
@@ -265,6 +268,16 @@ export function publicApprovals(state: SessionState): JsonObject {
       hold: pending.deadline.hold(),
       reason: `Pi requested to run the ${pending.toolName} tool.`,
     };
+    if (pending.dialog) {
+      // An extension's `confirm()` marked `permission` (`extension-dialogs.ts`):
+      // its own words, never a command or a rule-eligible operation.
+      return {
+        ...base,
+        kind: "permission",
+        title: pending.dialog.title,
+        reason: pending.dialog.message ?? pending.dialog.title,
+      };
+    }
     if (pending.toolName === "bash" || pending.toolName === "powershell") {
       const command = readString(pending.input.command);
       return {
@@ -315,12 +328,13 @@ export function publicApprovals(state: SessionState): JsonObject {
 /**
  * The second interaction family the backend also reads.
  *
- * Pi has no questions, forms or plan reviews of its own, so this is always
- * empty — but it is answered rather than 404'd, because the backend treats two
- * 404s as "this bridge predates the routes" and one as a fault.
+ * Pi has no questions, forms or plan reviews of its own; what appears here is
+ * an extension's dialog (`extension-dialogs.ts`), as a Codex-shaped
+ * `question`. Empty is still answered rather than 404'd, because the backend
+ * treats two 404s as "this bridge predates the routes" and one as a fault.
  */
 export function publicInteractions(state: SessionState): JsonObject {
-  return { interactions: [], revision: state.revision };
+  return { interactions: publicDialogs(state), revision: state.revision };
 }
 
 function boundedArguments(input: JsonObject): string {

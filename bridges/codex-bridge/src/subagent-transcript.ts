@@ -1,4 +1,9 @@
+import {
+  moderationNoticeText,
+  type NativeAgentModeration,
+} from "@orkestrator/protocol/native-agent";
 import { parseSpawnResult } from "./subagent-spawn.js";
+import { codexModeration } from "./messages/moderation.js";
 
 type ToolState = "success" | "failure" | "pending";
 
@@ -11,6 +16,8 @@ export interface TranscriptActionPart {
   toolTitle?: string;
   toolOutput?: string;
   toolError?: string;
+  /** The provider hid or blocked this reply; `content` is the notice. */
+  moderation?: NativeAgentModeration;
 }
 
 export interface TranscriptSubagentPart {
@@ -685,7 +692,17 @@ export interface ChildTranscriptFoldState {
   endedAt?: string;
   /** Rough retained size, for the transcript cache's byte accounting. */
   approxChars: number;
+  /**
+   * Replies the child's rollout recorded as hidden or blocked, by their text.
+   * Kept for the whole fold: the same reply is recorded more than once (an
+   * `agent_message` event and a `response_item`), and every copy must become
+   * the notice. Bounded by {@link MAX_CHILD_MODERATED_REPLIES}.
+   */
+  moderatedReplies: Map<string, NativeAgentModeration>;
 }
+
+/** Moderated replies one child fold remembers; later ones still replace a part already shown. */
+const MAX_CHILD_MODERATED_REPLIES = 64;
 
 export function createChildTranscriptFoldState(): ChildTranscriptFoldState {
   return {
@@ -696,6 +713,7 @@ export function createChildTranscriptFoldState(): ChildTranscriptFoldState {
     sawTerminalState: false,
     reopenedAfterTerminal: false,
     approxChars: 0,
+    moderatedReplies: new Map(),
   };
 }
 
@@ -785,14 +803,24 @@ export function foldChildTranscriptRecord(
     }
   }
 
+  if (record.type === "event_msg" && payload.type === "item_completed") {
+    noteChildModeratedReply(fold, payload.item);
+    return;
+  }
+
   if (record.type === "event_msg" && payload.type === "agent_message") {
+    noteChildModeratedReply(fold, {
+      type: "AgentMessage",
+      text: payload.message,
+      moderation: payload.moderation,
+    });
     const phase = asString(payload.phase);
     // A partial answer (codex 0.162) is visible answer text from a child that
     // is still working, so it shows like commentary and never settles the row.
     if (phase === "commentary" || phase === "partial_answer") {
       markPending();
       const content = asString(payload.message);
-      if (content) pushChildAction(fold, { type: "text", content });
+      if (content) pushChildAction(fold, childTextAction(fold, content));
     } else if (phase === "final_answer") {
       appendChildTextAction(fold, payload.message);
     }
@@ -876,9 +904,55 @@ export function foldChildTranscriptRecord(
   }
 }
 
+/** A child's reply as an action: its notice when the rollout recorded it moderated. */
+function childTextAction(fold: ChildTranscriptFoldState, content: string): TranscriptActionPart {
+  const moderation = fold.moderatedReplies.get(content.trim());
+  return moderation
+    ? { type: "text", content: moderationNoticeText(moderation), moderation }
+    : { type: "text", content };
+}
+
+/**
+ * A child's `AgentMessage` turn item (or `agent_message` event) carrying a
+ * hide or block (Codex 0.173.0): remembered by its text, and any action
+ * already holding that text becomes the notice. See
+ * `history/rollout-moderation.ts` for the parent rollout's equivalent.
+ */
+function noteChildModeratedReply(fold: ChildTranscriptFoldState, item: unknown): void {
+  if (!isRecord(item) || item.type !== "AgentMessage") return;
+  const moderation = codexModeration(item.moderation);
+  if (!moderation) return;
+  const text =
+    typeof item.text === "string"
+      ? item.text
+      : Array.isArray(item.content)
+        ? item.content
+            .map((entry) => (isRecord(entry) && typeof entry.text === "string" ? entry.text : ""))
+            .join("")
+        : undefined;
+  if (!text) return;
+  const trimmed = text.trim();
+  if (fold.moderatedReplies.size < MAX_CHILD_MODERATED_REPLIES) {
+    fold.moderatedReplies.set(trimmed, moderation);
+  }
+  fold.actions.forEach((action, index) => {
+    if (action.type === "text" && !action.moderation && action.content.trim() === trimmed) {
+      fold.actions[index] = { type: "text", content: moderationNoticeText(moderation), moderation };
+    }
+  });
+}
+
 function appendChildTextAction(fold: ChildTranscriptFoldState, value: unknown): void {
   const before = fold.actions.length;
-  appendTextAction(fold.actions, value);
+  const content = asString(value);
+  const moderation = content === undefined ? undefined : fold.moderatedReplies.get(content.trim());
+  appendTextAction(fold.actions, moderation ? moderationNoticeText(moderation) : value);
+  if (moderation && fold.actions.length > before) {
+    fold.actions[fold.actions.length - 1] = {
+      ...fold.actions[fold.actions.length - 1]!,
+      moderation,
+    };
+  }
   if (fold.actions.length > before) {
     fold.approxChars += fold.actions[fold.actions.length - 1]!.content.length;
   }

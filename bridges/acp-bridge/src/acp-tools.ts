@@ -669,6 +669,7 @@ export function activateSubagent(
     state.status = "error";
     state.error = `${provider} exceeded the active sub-agent limit`;
     markStateChanged(state);
+    state.systemCancelledPromptSequence = state.promptSequence;
     state.child?.notify("session/cancel", { sessionId: state.acpSessionId });
     return false;
   }
@@ -1184,7 +1185,12 @@ function isCurrentTodoToolPart(part: BridgeMessagePart): part is BridgeToolPart 
  * whichever response row holds it, so a Grok `todo_write` plus plan in the
  * same turn is one checklist.
  */
-export function applyAcpPlanUpdate(state: SessionState, update: JsonObject): void {
+export function applyAcpPlanUpdate(
+  state: SessionState,
+  update: JsonObject,
+  /** Stable ACP `plan_update`'s `planId`, stamped on the card for `plan_removed`. */
+  planId?: string,
+): void {
   if (state.historyReplay === "ignore") return;
   const incoming = parseAcpPlanEntries(update);
   if (incoming === undefined) return;
@@ -1227,6 +1233,10 @@ export function applyAcpPlanUpdate(state: SessionState, update: JsonObject): voi
     acpToolSourceStates.set(part, source);
   }
   stampCursorTodos(source, state, false);
+  if (planId) {
+    const { cleared: _cleared, ...args } = source.toolArgs ?? {};
+    source.toolArgs = { ...args, planId };
+  }
   if (source.toolState === undefined) source.toolState = "success";
   renderAcpToolSource(part, source);
   commitToolPartMutation(state, part, source);

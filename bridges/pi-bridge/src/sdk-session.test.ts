@@ -85,6 +85,8 @@ async function withSdkSession(
     policy?: NativeAgentExecutionPolicy;
     mcpTools?: string[];
     loopback?: string;
+    /** Raw `models.json` text written before the runtime reads it. */
+    modelsJson?: string;
   },
   body: (context: {
     state: SessionState;
@@ -116,6 +118,9 @@ async function withSdkSession(
           }),
         ),
       );
+    }
+    if (options.modelsJson !== undefined) {
+      await writeFile(join(directory, "models.json"), options.modelsJson);
     }
     const runtime = await ModelRuntime.create({
       authPath: join(directory, "auth.json"),
@@ -462,6 +467,118 @@ test("a real Pi session completes through a loopback provider without a login", 
   expect(requests).toEqual([{ url: "/v1/chat/completions", method: "POST" }]);
 });
 
+describe("provider response headers (Pi 1.6.1 after_provider_response)", () => {
+  /** Serve `respond` on a loopback provider for `body`, on the runtime's own fetch. */
+  async function withLoopback(
+    respond: Parameters<typeof createServer>[1],
+    body: (baseUrl: string) => Promise<void>,
+  ): Promise<void> {
+    const previousPlatform = {
+      fetch: globalThis.fetch,
+      AbortController: globalThis.AbortController,
+      AbortSignal: globalThis.AbortSignal,
+      Response: globalThis.Response,
+    };
+    const nativePlatform = (globalThis as Record<symbol, unknown>)[
+      Symbol.for("orkestrator.tests.native-web-platform")
+    ] as typeof previousPlatform | undefined;
+    if (nativePlatform) Object.assign(globalThis, nativePlatform);
+    globalThis.fetch = nativeFetch;
+    const endpoint = createServer(respond);
+    await new Promise<void>((resolve) => endpoint.listen(0, "127.0.0.1", resolve));
+    try {
+      await body(`http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/v1`);
+    } finally {
+      Object.assign(globalThis, previousPlatform);
+      endpoint.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        endpoint.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  }
+
+  test("rate-limit headers become windows; a failed response's retry-after reaches the failure", async () => {
+    let fail = false;
+    const resetAt = "2099-01-01T00:00:00Z";
+    await withLoopback(
+      (_request, response) => {
+        if (fail) {
+          response.writeHead(400, {
+            "content-type": "application/json",
+            "retry-after": "30",
+            "anthropic-ratelimit-requests-limit": "50",
+            "anthropic-ratelimit-requests-remaining": "0",
+            "anthropic-ratelimit-requests-reset": resetAt,
+            "x-secret-echo": "never-copied",
+          });
+          response.end(
+            JSON.stringify({ error: { message: "slow down", type: "invalid_request_error" } }),
+          );
+          return;
+        }
+        response.writeHead(200, {
+          "content-type": "text/event-stream",
+          "x-ratelimit-limit-requests": "100",
+          "x-ratelimit-remaining-requests": "75",
+          "x-ratelimit-reset-requests": "6m0s",
+        });
+        response.end(
+          piCompletionChunk(
+            "audit-fixture",
+            "audit",
+            { role: "assistant", content: "Fine." },
+            null,
+          ) +
+            piCompletionChunk("audit-fixture", "audit", {}, "stop") +
+            "data: [DONE]\n\n",
+        );
+      },
+      async (loopback) => {
+        await withSdkSession(
+          { clientSessionKey: "sdk-provider-limits", loopback },
+          async ({ state, prompt }) => {
+            await prompt("First.");
+            await waitFor(() => state.status === "idle" && !state.dispatching);
+            expect(state.rateLimits).toEqual([
+              expect.objectContaining({
+                label: "audit-loopback requests",
+                limit: 100,
+                remaining: 75,
+                usedPercent: 25,
+                resetsAt: expect.any(String),
+              }),
+            ]);
+
+            fail = true;
+            await prompt("Second.");
+            await waitFor(() => state.status === "error" && !state.dispatching);
+            const status = await (await call(`/session/${state.id}/status`)).json();
+            // The shape the backend's `bridgeSessionErrorFields` reads.
+            expect(status.failedTurn).toEqual({
+              id: expect.stringMatching(/^pi:/),
+              occurredAt: expect.any(String),
+              retryAfterMs: 30_000,
+            });
+            expect(status.rateLimits).toContainEqual({
+              label: "audit-loopback requests",
+              limit: 50,
+              remaining: 0,
+              usedPercent: 100,
+              resetsAt: new Date(resetAt).toISOString(),
+              retryAfterMs: 30_000,
+            });
+            const failure = state.messages
+              .flatMap((message) => message.parts)
+              .find((part) => part.type === "status" && part.severity === "error");
+            expect(failure).toMatchObject({ retryAfterMs: 30_000 });
+            expect(JSON.stringify(status)).not.toContain("never-copied");
+          },
+        );
+      },
+    );
+  });
+});
+
 describe("exact branch selection", () => {
   for (const kind of ["user", "custom"] as const) {
     test(`switching to a ${kind} leaf retains it in the SDK context and after reattach`, async () => {
@@ -505,6 +622,348 @@ describe("exact branch selection", () => {
       );
     });
   }
+
+  // Pi 1.8 moves a user or custom message selected at the leaf to its parent,
+  // where 1.5 treated it as a no-op; the "at" re-branch must undo that.
+  test("switching to the reply-less prompt the session is already on keeps it", async () => {
+    await withSdkSession({ clientSessionKey: "branch-leaf-same" }, async ({ state }) => {
+      const session = state.session!;
+      const manager = session.sessionManager;
+      manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+      const leaf = manager.appendMessage({ role: "user", content: "pending prompt", timestamp: 0 });
+      session.refreshContext();
+      const switched = await call(`/session/${state.id}/branches/${leaf}`, { method: "POST" });
+      expect(switched.status).toBe(200);
+      expect(manager.getLeafId()).toBe(leaf);
+      expect(state.historyLeaf?.entryId).toBe(leaf);
+      expect(
+        session.messages.some((message) => JSON.stringify(message).includes("pending prompt")),
+      ).toBe(true);
+    });
+  });
+
+  test("a rewind of the reply-less prompt at the leaf cuts it", async () => {
+    await withSdkSession({ clientSessionKey: "rewind-leaf-prompt" }, async ({ state }) => {
+      const session = state.session!;
+      const manager = session.sessionManager;
+      const root = manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+      const leaf = manager.appendMessage({ role: "user", content: "pending prompt", timestamp: 0 });
+      session.refreshContext();
+      const rewound = await call(`/session/${state.id}/rewind-messages`, {
+        method: "POST",
+        body: JSON.stringify({ messageId: leaf }),
+      });
+      expect(rewound.status).toBe(200);
+      expect(manager.getLeafId()).toBe(root);
+      expect(state.historyLeaf?.entryId).toBe(root);
+      expect(
+        session.messages.some((message) => JSON.stringify(message).includes("pending prompt")),
+      ).toBe(false);
+    });
+  });
+
+  for (const leafKind of ["answer", "reply-less prompt"] as const) {
+    test(`a summarized switch stopped during the summary leaves the ${leafKind} leaf in place`, async () => {
+      await withSdkSession(
+        { clientSessionKey: `branch-summary-stop-${leafKind.replaceAll(" ", "-")}` },
+        async ({ state }) => {
+          const session = state.session!;
+          const manager = session.sessionManager;
+          const model = session.model!;
+          const reply = (
+            text: string,
+            stopReason: "stop" | "aborted" = "stop",
+          ): AssistantMessage => ({
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            timestamp: 0,
+            stopReason,
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: text ? [{ type: "text", text }] : [],
+          });
+          const root = manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+          const target = manager.appendMessage(reply("kept answer"));
+          manager.branch(root);
+          const prompt = manager.appendMessage({
+            role: "user",
+            content: "left prompt",
+            timestamp: 0,
+          });
+          const leaf = leafKind === "answer" ? manager.appendMessage(reply("left answer")) : prompt;
+          session.refreshContext();
+          const entriesBefore = manager.getEntryCount();
+
+          // The summary request is held until the bridge aborts it, then ends
+          // the way a provider stream does when its signal fires.
+          const summaryRequested = Promise.withResolvers<void>();
+          session.agent.streamFunction = (_model, _context, options) => {
+            summaryRequested.resolve();
+            const stream = createAssistantMessageEventStream();
+            const finish = () => {
+              const message = reply("", "aborted");
+              stream.push({ type: "error", reason: "aborted", error: message });
+              stream.end(message);
+            };
+            if (options?.signal?.aborted) finish();
+            else options?.signal?.addEventListener("abort", finish, { once: true });
+            return stream;
+          };
+
+          const switching = call(`/session/${state.id}/branches/${target}`, {
+            method: "POST",
+            body: JSON.stringify({ summarize: true }),
+          });
+          await summaryRequested.promise;
+          const cancelled = await call(`/session/${state.id}/cancel`, { method: "POST" });
+          expect(cancelled.status).toBe(200);
+          expect(await cancelled.json()).toEqual({ cancelled: true });
+
+          const answer = await switching;
+          expect(answer.status).toBe(409);
+          expect(await answer.json()).toMatchObject({ cancelled: true, reason: "cancelled" });
+          expect(manager.getLeafId()).toBe(leaf);
+          expect(manager.getEntryCount()).toBe(entriesBefore);
+          expect(manager.getEntries().some((entry) => entry.type === "branch_summary")).toBe(false);
+          expect(state.historyLeaf).toBeUndefined();
+          expect(
+            session.messages.some((message) => JSON.stringify(message).includes("left prompt")),
+          ).toBe(true);
+          expect(state.branchSummary).toBeUndefined();
+          expect(state.dispatching).toBe(false);
+        },
+      );
+    });
+  }
+});
+
+describe("sub-agent spend (Pi 1.8.0 pi.appendUsage)", () => {
+  test("usage an extension records mid-turn is in the turn's cost and named as sub-agent spend", async () => {
+    await withSdkSession({ clientSessionKey: "sdk-append-usage" }, async ({ state, prompt }) => {
+      const session = state.session!;
+      // What `pi.appendUsage()` calls (`dist/core/extensions/loader.js`).
+      const runtime = (
+        session.extensionRunner as unknown as {
+          runtime: { appendUsage(record: Record<string, unknown>): void };
+        }
+      ).runtime;
+      const usage = (input: number, output: number, cost: number) => ({
+        input,
+        output,
+        cacheRead: 10,
+        cacheWrite: 0,
+        totalTokens: input + output + 10,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: cost },
+      });
+      const previous = session.agent.streamFunction;
+      session.agent.streamFunction = (model, context, options) => {
+        runtime.appendUsage({
+          kind: "subagent",
+          provider: "anthropic",
+          model: "claude-haiku-5",
+          usage: usage(100, 20, 0.25),
+          note: "explorer",
+        });
+        runtime.appendUsage({
+          kind: "subagent",
+          provider: "anthropic",
+          model: "claude-haiku-5",
+          usage: usage(50, 5, 0.125),
+        });
+        return previous(model, context, options);
+      };
+      await prompt("Delegate.");
+      await waitFor(() => state.status === "idle" && !state.dispatching);
+      const turn = state.usage?.turns?.at(-1);
+      expect(turn).toMatchObject({
+        costUsd: 0.375,
+        subagentCostUsd: 0.375,
+        subagentTokens: { input: 170, output: 25 },
+      });
+      const published = await (await call(`/session/${state.id}/status`)).json();
+      expect(published.contextUsage.turns.at(-1)).toMatchObject({ subagentCostUsd: 0.375 });
+    });
+  });
+});
+
+describe("interruption source", () => {
+  function interruptionRows(state: SessionState) {
+    return state.messages.flatMap((message) =>
+      message.parts.flatMap((part) =>
+        part.type === "status" && part.interruption
+          ? [{ content: part.content, interruption: part.interruption }]
+          : [],
+      ),
+    );
+  }
+
+  /** A model call that waits for its abort signal and then ends aborted. */
+  function holdUntilAborted(state: SessionState, onCall: () => void): void {
+    const session = state.session!;
+    session.agent.streamFunction = (model, _context, options) => {
+      const stream = createAssistantMessageEventStream();
+      const finish = () => {
+        const message = {
+          role: "assistant" as const,
+          api: model.api,
+          provider: model.provider,
+          model: model.id,
+          timestamp: Date.now(),
+          stopReason: "aborted" as const,
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          content: [],
+        };
+        stream.push({ type: "error", reason: "aborted", error: message });
+        stream.end(message);
+      };
+      if (options?.signal?.aborted) finish();
+      else options?.signal?.addEventListener("abort", finish, { once: true });
+      onCall();
+      return stream;
+    };
+  }
+
+  test("an extension's ctx.abort() ends the turn interrupted by the session", async () => {
+    await withSdkSession(
+      { clientSessionKey: "sdk-interrupt-session" },
+      async ({ state, prompt }) => {
+        const runner = state.session!.extensionRunner as unknown as { abortFn: () => void };
+        holdUntilAborted(state, () => runner.abortFn());
+        await prompt("Run.");
+        await waitFor(() => state.status === "idle" && !state.dispatching);
+        expect(state.lastInterruption).toEqual({ source: "session" });
+        expect(interruptionRows(state)).toEqual([
+          { content: "Stopped by the session", interruption: { source: "session" } },
+        ]);
+      },
+    );
+  });
+
+  test("a cancel route ends the turn interrupted by the user", async () => {
+    await withSdkSession({ clientSessionKey: "sdk-interrupt-user" }, async ({ state, prompt }) => {
+      let called = false;
+      holdUntilAborted(state, () => {
+        called = true;
+      });
+      await prompt("Run.");
+      await waitFor(() => called);
+      const cancelled = await call(`/session/${state.id}/cancel`, { method: "POST" });
+      expect(cancelled.status).toBe(200);
+      await waitFor(() => state.status === "idle" && !state.dispatching);
+      expect(state.lastInterruption).toEqual({ source: "user" });
+      const row = [{ content: "Interrupted by user", interruption: { source: "user" } }];
+      expect(interruptionRows(state)).toEqual(row);
+
+      // A re-render from Pi's own file (here a switch onto the current leaf)
+      // writes the same single row after the turn it ended.
+      const leaf = state.session!.sessionManager.getLeafId();
+      const switched = await call(`/session/${state.id}/branches/${leaf}`, { method: "POST" });
+      expect(switched.status).toBe(200);
+      expect(interruptionRows(state)).toEqual(row);
+      expect(state.messages.at(-1)?.parts[0]).toMatchObject({ interruption: { source: "user" } });
+    });
+  });
+});
+
+describe("runtime diagnostics (Pi 1.6.0 takeUnreportedDiagnostics)", () => {
+  test("an invalid models.json is a config-not-applied warning notice with a stable id, once", async () => {
+    await withSdkSession(
+      { clientSessionKey: "sdk-models-json-warning", modelsJson: '{ "providers": ' },
+      async ({ state, reattach }) => {
+        const read = async () => {
+          const health = await (await call(`/session/${state.id}/runtime-health`)).json();
+          const coded = (notices: Array<{ method?: string }> = []) =>
+            notices.filter((notice) => notice.method === "models/config");
+          // The top-level notices the backend reads carry the same code and id.
+          expect(coded(health.notices)).toEqual(coded(health.summary.notices));
+          return coded(health.summary.notices);
+        };
+        const [notice] = await read();
+        expect(notice).toMatchObject({
+          code: "config-not-applied",
+          id: "pi:config-not-applied",
+          severity: "warning",
+          source: "provider",
+          count: 1,
+        });
+        expect(JSON.stringify(notice)).not.toContain(tmpdir());
+        // A reattach builds a new runtime, which reports it again into the same notice.
+        await reattach();
+        expect((await read())[0]).toMatchObject({ id: "pi:config-not-applied" });
+      },
+    );
+  });
+});
+
+describe("extension dialogs (Pi 1.6.1 blockedKind)", () => {
+  test("the bound UI context raises a permission approval and a question card over HTTP", async () => {
+    await withSdkSession({ clientSessionKey: "sdk-extension-dialogs" }, async ({ state }) => {
+      const runner = state.session!.extensionRunner;
+      expect(runner.hasUI()).toBe(true);
+      const ui = runner.getUIContext();
+
+      const permitted = ui.confirm("Deploy now?", "Ships the build", { blockedKind: "permission" });
+      const listed = await (await call(`/session/${state.id}/approvals`)).json();
+      expect(listed.approvals).toEqual([
+        expect.objectContaining({
+          kind: "permission",
+          title: "Deploy now?",
+          reason: "Ships the build",
+        }),
+      ]);
+      const approved = await call(
+        `/session/${state.id}/approvals/${listed.approvals[0].approvalId}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ decision: "approve" }),
+        },
+      );
+      expect(approved.status).toBe(200);
+      expect(await permitted).toBe(true);
+
+      const chosen = ui.select("Which target?", ["staging", "production"], {
+        blockedKind: "question",
+      });
+      const asked = await (await call(`/session/${state.id}/interactions`)).json();
+      expect(asked.interactions).toEqual([
+        expect.objectContaining({ kind: "question", blockedKind: "question", isBlocking: true }),
+      ]);
+      const id = asked.interactions[0].interactionId;
+      const option = asked.interactions[0].questions[0].options[0];
+      expect(option).toEqual({ label: "staging", value: "0" });
+      const held = await call(`/session/${state.id}/interactions/${id}/hold`, {
+        method: "POST",
+        body: JSON.stringify({ held: true }),
+      });
+      expect(held.status).toBe(200);
+      const answered = await call(`/session/${state.id}/interactions/${id}`, {
+        method: "POST",
+        body: JSON.stringify({ action: "accept", answers: { answer: [option.value] } }),
+      });
+      expect(answered.status).toBe(200);
+      expect(await chosen).toBe("staging");
+      const gone = await call(`/session/${state.id}/interactions/${id}`, {
+        method: "POST",
+        body: JSON.stringify({ action: "accept", answers: { answer: [option.value] } }),
+      });
+      expect(gone.status).toBe(404);
+    });
+  });
 });
 
 describe("forking", () => {

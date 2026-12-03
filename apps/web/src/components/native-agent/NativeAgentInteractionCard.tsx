@@ -20,6 +20,7 @@ import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import { nativeAgentInteractionDraftKey, usePromptDraftField } from "@/stores/promptDraftStore";
 import { useInteractionResolver } from "@/components/native-agent/use-interaction-resolver";
 import { RememberRulePanel } from "@/components/native-agent/RememberRulePanel";
+import { InteractionFileChanges } from "@/components/native-agent/InteractionFileChanges";
 import type { PermissionRuleChoiceInput } from "@/lib/backend/permission-rules";
 import { cn } from "@/lib/utils";
 
@@ -437,6 +438,12 @@ export function NativeAgentInteractionCard({
               className="border-t border-border/60 px-3 py-2 text-xs"
             />
           </details>
+        ) : null}
+        {interaction.presentation.fileChanges || interaction.presentation.fileChangesOmitted ? (
+          <InteractionFileChanges
+            changes={interaction.presentation.fileChanges ?? []}
+            omitted={interaction.presentation.fileChangesOmitted}
+          />
         ) : null}
         {interaction.presentation.url ? (
           externalUrl ? (

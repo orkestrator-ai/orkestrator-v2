@@ -92,6 +92,23 @@ export function claudeStartupFailureMessage(reason: SDKStartupFailureReason): st
     // later delivery change still gets guidance rather than a bare reason.
     case "managed_settings_not_delivered":
       return "Claude Code did not receive the managed settings Orkestrator sends at start-up, so it refused to start. Something between Orkestrator and Claude Code (such as a wrapper script for the claude executable) changed its input or arguments; remove the wrapper or restart the agent.";
+    // Added in Agent SDK 0.3.335 / Claude Code 2.1.335. The CLI writes these
+    // five as a result only when the host sets
+    // CLAUDE_CODE_STARTUP_FAILURE_RESULTS, which every turn's CLI gets
+    // (`withStartupFailureResults` in `runtime-env.ts`).
+    //
+    // `--initialize-fields` comes from the SDK's `settingsDelivery` /
+    // `disallowedToolsDelivery`, which the bridge leaves at `argv`.
+    case "initialize_fields_not_delivered":
+      return "Claude Code did not receive the settings or disallowed-tool list Orkestrator sends at start-up, so it refused to start. Something between Orkestrator and Claude Code (such as a wrapper script for the claude executable) changed its input or arguments; remove the wrapper or restart the agent.";
+    case "sideload_flags_disabled":
+      return "Your organization's managed Claude settings turn off plugins, agents and MCP servers supplied at launch (disableSideloadFlags), and Orkestrator supplies its own, so Claude refused to start. Ask an administrator to allow launch-supplied plugins and MCP servers for Orkestrator.";
+    case "resume_target_not_found":
+      return "Claude could not find the conversation to resume. It may have been deleted, be out of reach for now (for example, its folder is not mounted or cannot be read), or be stored twice. Restore access to it and retry, or start a new conversation.";
+    case "consumer_terms_review_in_terminal":
+      return "Your Claude account has not yet answered the updated Consumer Terms, and Claude cannot ask about them here. Run claude in a terminal to review them, then start the agent again.";
+    case "consumer_terms_accept_on_web":
+      return "Your Claude account must accept the updated Consumer Terms on claude.ai before it can be used. Accept them at the address in the provider error below, then start the agent again.";
   }
 }
 

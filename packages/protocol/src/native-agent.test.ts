@@ -179,6 +179,16 @@ describe("native agent capability table", () => {
     // `archive` is the resume picker's remove/restore for 2.x conversations;
     // 1.x rows opt out per row (`archivable: false`).
     expect(nativeAgentCapabilities("opencode").actions?.archive).toBe(true);
+    // OpenCode 2.4 job events: every background job is listed and stoppable.
+    expect(nativeAgentCapabilities("opencode").backgroundTasks).toBe(true);
+    // Antigravity 1.5.23: standard ACP fork (narrowed per session when agy does
+    // not advertise it), sub-agents as background tasks, and standard
+    // elicitation shown as the MCP form and link cards.
+    expect(nativeAgentCapabilities("antigravity").fork).toBe(true);
+    expect(nativeAgentCapabilities("antigravity").backgroundTasks).toBe(true);
+    expect(nativeAgentCapabilities("antigravity").interactions?.kinds).toEqual(
+      expect.arrayContaining(["mcp-form", "mcp-url"]),
+    );
 
     expect(nativeAgentCapabilities("pi")).toMatchObject({
       attachments: { files: true, images: true },

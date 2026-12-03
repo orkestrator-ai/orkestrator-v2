@@ -21,6 +21,7 @@ import type { EngineError } from "../engine/types.js";
 export {
   DEFAULT_CAPACITY_RETRY_POLICY,
   capacityRetryDelayMs,
+  capacityRetryWaitMs,
   formatRetryDelay,
   type CapacityRetryPolicy,
 } from "@orkestrator/protocol/capacity-retry";

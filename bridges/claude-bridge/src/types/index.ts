@@ -1,4 +1,8 @@
-import type { NativeAgentMcpServer } from "@orkestrator/protocol/native-agent";
+import type {
+  NativeAgentInterruption,
+  NativeAgentMcpServer,
+  NativeAgentNoticeCode,
+} from "@orkestrator/protocol/native-agent";
 // Type definitions for Claude Bridge Server
 import type { RecentlyRevisedRows } from "@orkestrator/protocol/node/revised-rows";
 import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/structured-output";
@@ -312,6 +316,31 @@ export interface ToolDiffMetadata {
   diff?: string;
 }
 
+/**
+ * Why a turn was interrupted: the shared `NativeAgentInterruption`, filled
+ * from the CLI's `Interrupt` hook (`InterruptHookInput` in the Agent SDK's
+ * `sdk.d.ts`): `reason` is the hook's `stop` | `permission_denied` | `rewind`
+ * | `other`, `via` its `terminal` | `client`. See "Provider-neutral turn
+ * shapes" in docs/architecture/agent-engines.md.
+ */
+export type ClaudeInterruption = NativeAgentInterruption;
+
+/**
+ * A runtime notice with a stable identity, in the shape of the shared
+ * `NativeAgentRuntimeNotice`, with the shared notice `code`.
+ */
+export interface ClaudeTaggedRuntimeNotice {
+  id: string;
+  message: string;
+  method: string;
+  subject?: string;
+  code?: NativeAgentNoticeCode;
+  count: number;
+  severity: "info" | "warning" | "error";
+  source: "provider" | "bridge";
+  occurrences: Array<{ detail?: string; receivedAt: string }>;
+}
+
 /** Normalized message part */
 export interface NormalizedPart {
   type:
@@ -389,6 +418,14 @@ export interface NormalizedPart {
   elapsedMs?: number;
   /** Severity of a `status` row. */
   severity?: "info" | "warning" | "error";
+  /**
+   * On the interruption `status` row: who stopped the turn and why, from the
+   * CLI's `Interrupt` hook (Claude Code 2.1.335+). Defaults to `{ source:
+   * "user" }` for the CLI's "[Request interrupted by user]" marker when no
+   * hook said otherwise. The shared `NativeAgentInterruption`; the row's
+   * `content` is its `interruptionNoticeText`.
+   */
+  interruption?: ClaudeInterruption;
   /** Readable summary of a token count, shown beside a compaction boundary. */
   tokenCountText?: string;
   /** Resolvable location of an `image` part's bytes. */
@@ -437,7 +474,17 @@ export interface ClaudeQueryControl {
   pushInput?: (
     message: import("@anthropic-ai/claude-agent-sdk").SDKUserMessage,
   ) => boolean | "capacity-exceeded";
-  setPermissionMode?: (mode: PermissionMode) => Promise<void>;
+  /**
+   * Since Agent SDK 0.3.335 this resolves with the mode now in effect, which
+   * can differ from the one asked for, or `undefined` when the CLI's answer
+   * names none. Read it through `setClaudePermissionMode`
+   * (`session-manager-core.ts`), which records the effective mode.
+   */
+  setPermissionMode?: (
+    mode: PermissionMode,
+  ) => Promise<
+    import("@anthropic-ai/claude-agent-sdk").SDKControlSetPermissionModeResponse | undefined | void
+  >;
   setModel?: (model?: string) => Promise<void>;
   setMaxThinkingTokens?: (
     tokens: number | null,
@@ -694,6 +741,20 @@ export interface SessionState {
    */
   health?: RuntimeHealthRecorder;
   /**
+   * Runtime notices with a stable `id`, one per provider condition (the CLI's
+   * `system/informational` tags such as `settings_not_in_effect`). Kept apart
+   * from `health` because its recorder keys notices by message and carries no
+   * `id`; `sessionRuntimeHealthBody` serves both. Runtime-only, like `health`.
+   */
+  taggedNotices?: Map<string, ClaudeTaggedRuntimeNotice>;
+  /**
+   * Why the CLI's latest turn was interrupted, from its `Interrupt` hook,
+   * waiting for the interruption row it describes. The hook and the CLI's
+   * interruption marker arrive in either order; whichever comes second
+   * completes the row. Runtime-only.
+   */
+  pendingInterruptCause?: { cause: ClaudeInterruption; at: number };
+  /**
    * Protocol capabilities the CLI advertised on `system/init`.
    *
    * An open set the SDK documents as "ignore unknown values; check each
@@ -934,7 +995,15 @@ export interface ClaudeSteerJournalEntry {
 
 export interface SessionRateLimitWindow {
   label: string;
+  /** The CLI's whole-number `utilization`: what limit decisions read. */
   usedPercent?: number;
+  /**
+   * The same percentage to one decimal (`utilization_precise`, Agent SDK
+   * 0.3.335), for display only: a blocked account can read just under 100
+   * here, so nothing decides on it. Bridge-local until the shared window
+   * carries a display value.
+   */
+  usedPercentPrecise?: number;
   resetsAt?: string;
 }
 
@@ -1044,6 +1113,14 @@ export interface BackgroundTaskSnapshot {
   summary?: string;
   /** Where the CLI wrote the task's full output, from `task_notification`. */
   outputFile?: string;
+  /**
+   * How long a shell task's command ran, in ms, from the terminal
+   * `task_notification`'s top-level `duration_ms` (Claude Code 2.1.335+).
+   * Distinct from `usage.durationMs`, an agent's own run time. Served as the
+   * shared summary's `durationMs` ("Provider-neutral turn shapes" in
+   * docs/architecture/agent-engines.md).
+   */
+  durationMs?: number;
   /** Latest usage the SDK reported for the task (progress or terminal edge). */
   usage?: BackgroundTaskUsage;
   /**

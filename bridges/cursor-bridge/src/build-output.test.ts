@@ -11,6 +11,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import { isBuiltin } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -56,15 +57,28 @@ describe.if(existsSync(distEntry))("the built bundle", () => {
   test("vendors the SDK and the closure its flat build imports", async () => {
     expect(existsSync(path.join(vendored, "@cursor", "sdk"))).toBe(true);
     // The flat build the `bun` condition selects imports these by bare
-    // specifier, so an absent one fails at the first transport call.
-    // `zod` is a peer dependency of the SDK, so it is only here because the
-    // vendor walk follows required peers too.
-    for (const dependency of [
-      path.join("@bufbuild", "protobuf"),
-      path.join("@connectrpc", "connect"),
-      "zod",
-    ]) {
-      expect(existsSync(path.join(vendored, dependency))).toBe(true);
+    // specifier, so an absent one fails at the first transport call. Since
+    // 1.5.3 the SDK inlines `@bufbuild/protobuf` and `@connectrpc/connect`;
+    // `zod` is a peer dependency, so it is only here because the vendor walk
+    // follows required peers too.
+    expect(existsSync(path.join(vendored, "zod"))).toBe(true);
+    // Every package the flat build imports statically, read from the bundle
+    // itself so a new one fails here rather than in a live session. Workspace
+    // `node_modules` would mask a missing one at runtime on a dev host.
+    const bundled = path.join(vendored, "@cursor", "sdk", "dist", "bundled", "index.js");
+    const source = await readFile(bundled, "utf8");
+    const packages = new Set<string>();
+    for (const [, specifier] of source.matchAll(/\bfrom"([^".][^"]*)"/g)) {
+      if (!specifier || isBuiltin(specifier) || specifier.startsWith("bun:")) continue;
+      const segments = specifier.split("/");
+      packages.add(segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/"));
+    }
+    expect(packages.size).toBeGreaterThan(0);
+    for (const name of packages) {
+      expect({ name, vendored: existsSync(path.join(vendored, name)) }).toEqual({
+        name,
+        vendored: true,
+      });
     }
   });
 

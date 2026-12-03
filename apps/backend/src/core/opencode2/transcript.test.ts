@@ -589,6 +589,195 @@ function reportRow(id: string, childId: string, state: string, body: string) {
   };
 }
 
+/**
+ * The same report as 2.4.0 writes it (`session/background-result.ts`): one
+ * `<background-result>` element for every kind of background work.
+ */
+function backgroundResultRow(id: string, childId: string, state: string, body: string) {
+  return {
+    ...reportRow(id, childId, state, body),
+    text: `<background-result kind="subagent" sessionID="${childId}" state="${state}" description="probe child">\n${body}\n</background-result>`,
+  };
+}
+
+describe("background reports as <background-result> (OpenCode 2.4.0)", () => {
+  const cardOf = (result: Record<string, unknown>[], callId: string) =>
+    result.flatMap((row) => partsOf(row)).find((part) => part.toolUseId === callId);
+
+  test("a sub-agent's report folds onto its launch without its tags", () => {
+    const result = rows([
+      launchRow("a1", "call_1", "ses_c"),
+      backgroundResultRow("r1", "ses_c", "completed", "found it"),
+    ]);
+    expect(result.map((row) => row.id)).toEqual(["a1"]);
+    expect(cardOf(result, "call_1")).toMatchObject({
+      agentState: "finished",
+      toolOutput: "found it",
+    });
+    expect(JSON.stringify(result)).not.toContain("background-result");
+  });
+
+  test("a sub-agent's error fails its card, and work still running keeps it active", () => {
+    const failed = rows([
+      launchRow("a1", "call_1", "ses_c"),
+      backgroundResultRow("r1", "ses_c", "error", "model refused"),
+    ]);
+    expect(cardOf(failed, "call_1")).toMatchObject({
+      agentState: "failed",
+      toolError: "model refused",
+    });
+    // 2.4.0 appends the list after a single newline and marks the tag running.
+    const still = "partial\nBackground work still running:\n- shell (shl_1): sleep 9";
+    const active = rows([
+      launchRow("a1", "call_1", "ses_c"),
+      {
+        ...backgroundResultRow("r1", "ses_c", "completed", still),
+        text: `<background-result kind="subagent" sessionID="ses_c" state="running" description="probe child">\n${still}\n</background-result>`,
+      },
+    ]);
+    expect(cardOf(active, "call_1")).toMatchObject({ agentState: "active", toolOutput: still });
+  });
+
+  test("a report whose launch was not read is a status row with the body alone", () => {
+    const description = 'Check "quoted" > things';
+    const result = rows([
+      {
+        ...backgroundResultRow("r1", "ses_c", "completed", "found it"),
+        description,
+        text: `<background-result kind="subagent" sessionID="ses_c" state="completed" description="${description}">\nfound it\n</background-result>`,
+      },
+    ]);
+    expect(result.map((row) => row.content)).toEqual([
+      `Sub-agent reported: ${description}\nfound it`,
+    ]);
+  });
+
+  test("a background shell's report shows its command and output, whatever the command holds", () => {
+    const commands = [
+      "bun test",
+      `echo "it's" > out && grep -r 'a"b' .`,
+      "bun test \\\n  --parallel=4",
+    ];
+    const result = rows(
+      commands.map((command, index) => ({
+        id: `t${index}`,
+        type: "synthetic",
+        description: command,
+        text: `<background-result kind="shell" id="job_${index}" state="completed" command="${command}">\nPASS ${index}\n</background-result>`,
+        metadata: {
+          source: "shell",
+          shellID: `shl_${index}`,
+          jobID: `job_${index}`,
+          state: "completed",
+          truncated: index === 0,
+          exit: 0,
+        },
+        time: { created: index + 1 },
+      })),
+    );
+    expect(result.map((row) => row.content)).toEqual(
+      commands.map(
+        (command, index) =>
+          `Background command completed: ${command}\nPASS ${index}${index === 0 ? "\n(output truncated)" : ""}`,
+      ),
+    );
+    expect(JSON.stringify(result)).not.toContain("background-result");
+  });
+
+  test("a stopped background command reads as stopped, and a report of another kind is not a shell's", () => {
+    const result = rows([
+      {
+        id: "x1",
+        type: "synthetic",
+        description: "sleep 60",
+        text: '<background-result kind="shell" id="job_9" state="error" command="sleep 60">\nShell.NotFoundError\n</background-result>',
+        metadata: { source: "shell", shellID: "shl_9", jobID: "job_9", state: "error" },
+        time: { created: 1 },
+      },
+      {
+        id: "x2",
+        type: "synthetic",
+        description: "Video generation",
+        text: '<background-result kind="video" id="vid_1" state="completed">\nSaved out.mp4\n</background-result>',
+        metadata: { source: "shell", jobID: "vid_1", state: "completed" },
+        time: { created: 2 },
+      },
+    ]);
+    expect(result.map((row) => row.content)).toEqual([
+      "Background command stopped: sleep 60",
+      "Video generation",
+    ]);
+  });
+
+  test("a subagent call's output names its child in either tag", () => {
+    for (const tag of ["subagent", 'background-result kind="subagent"']) {
+      const part = openCode2ToolPart({
+        type: "tool",
+        id: "call_1",
+        name: "subagent",
+        state: {
+          status: "completed",
+          input: { description: "look" },
+          content: [{ type: "text", text: `<${tag} sessionID="ses_x" state="running">` }],
+        },
+      });
+      expect(part).toMatchObject({ subagentId: "ses_x", agentState: "active" });
+    }
+  });
+
+  test("a generated image's, a video's and a Code Mode script's report is a background report with its body", () => {
+    const report = (id: string, source: string, kind: string, state: string, extra = {}) => ({
+      id,
+      type: "synthetic",
+      description:
+        kind === "video" ? "Video generation" : kind === "image" ? "Image generation" : "Script",
+      text: `<background-result kind="${kind}" id="${id}" state="${state}">\nbody ${id}\n</background-result>`,
+      metadata: { source, jobID: id, state, ...extra },
+      time: { created: 1 },
+    });
+    const rowsOf = [
+      report("vid_1", "generate_video", "video", "completed", { path: "clip.mp4" }),
+      report("img_1", "generate_image", "image", "error", { path: "a.png" }),
+      report("cm_1", "codemode", "codemode", "cancelled"),
+    ];
+    expect(rows(rowsOf).map((row) => row.content)).toEqual([
+      "Video generation completed: clip.mp4\nbody vid_1",
+      "Image generation failed: a.png\nbody img_1",
+      "Script stopped\nbody cm_1",
+    ]);
+    for (const row of rowsOf) expect(openCode2BackgroundReport(row)).toBe(true);
+    // Without a job id it is a note, not a report that wakes anything.
+    expect(
+      openCode2BackgroundReport({ ...rowsOf[0], metadata: { source: "generate_video" } }),
+    ).toBe(false);
+  });
+
+  test("a stopped run's row says who stopped it, in the shared wording", () => {
+    const [row] = rows([{ id: "i1", type: "idle", outcome: "interrupted", time: { created: 1 } }]);
+    expect(row).toMatchObject({ role: "system", content: "Interrupted by user" });
+    expect(partsOf(row)).toEqual([
+      expect.objectContaining({
+        type: "status",
+        content: "Interrupted by user",
+        interruption: { source: "user" },
+      }),
+    ]);
+  });
+
+  test("both shapes are background reports", () => {
+    expect(
+      openCode2BackgroundReport({
+        type: "synthetic",
+        text: '<background-result kind="shell" id="job_1" state="completed" command="ls">\nx\n</background-result>',
+        metadata: { source: "shell", shellID: "shl_1", jobID: "job_1", state: "completed" },
+      }),
+    ).toBe(true);
+    expect(openCode2BackgroundReport(backgroundResultRow("r1", "ses_c", "completed", "ok"))).toBe(
+      true,
+    );
+  });
+});
+
 describe("background sub-agent reports (OpenCode 2.3.0)", () => {
   const cardOf = (result: Record<string, unknown>[], callId: string) =>
     result.flatMap((row) => partsOf(row)).find((part) => part.toolUseId === callId);

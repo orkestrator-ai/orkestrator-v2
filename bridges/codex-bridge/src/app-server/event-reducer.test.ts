@@ -1,4 +1,5 @@
 import { describe, test, expect } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   isIgnoredNotification,
   reduceHistoricalTurns,
@@ -920,6 +921,21 @@ describe("unknown and ignored notifications", () => {
     }
   });
 
+  test("every notification the pinned protocol defines is either reduced or ignored", () => {
+    // A Codex bump that adds a notification fails here until it is given a
+    // fate, instead of only showing up in `protocol.unknownNotifications`.
+    const manifest = JSON.parse(
+      readFileSync(new URL("./generated/protocol-manifest.json", import.meta.url), "utf8"),
+    ) as { serverNotificationMethods: string[] };
+    expect(manifest.serverNotificationMethods.length).toBeGreaterThan(0);
+    const unknown = manifest.serverNotificationMethods.filter(
+      (method) =>
+        reduceNotification(notify(method, { threadId: "t1", turnId: "turn-1" }), 1)
+          .unknownMethod !== undefined,
+    );
+    expect(unknown).toEqual([]);
+  });
+
   test("skills/changed is reduced to a payload-free invalidation mark", () => {
     const result = reduceNotification(notify("skills/changed", {}), 3);
     expect(result.events).toEqual([{ kind: "skills.changed", engineGeneration: 3 }]);
@@ -1291,7 +1307,7 @@ describe("plan synthesis", () => {
       type: "todo_list",
       items: [
         { text: "First", completed: true },
-        { text: "Second", completed: false },
+        { text: "Second", completed: false, inProgress: true },
       ],
     });
   });

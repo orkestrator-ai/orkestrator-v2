@@ -20,6 +20,7 @@
  * idle row), so it never reads the transcript itself.
  */
 import type {
+  NativeAgentBackgroundTaskSummary,
   NativeAgentContextUsage,
   NativeAgentNotice,
   NativeAgentTurnPhase,
@@ -54,7 +55,14 @@ export interface OpenCode2SessionState {
   lastAssistantReasoningId?: string;
   /** The running run's id ({@link openCode2RunId}) while the session is running or waiting. */
   turnRunId?: string;
+  /** The background jobs of the session and its descendants (`jobs.ts`). */
+  backgroundTasks?: NativeAgentBackgroundTaskSummary[];
 }
+
+/** Reads the session's background tasks; a failure leaves them out of the snapshot. */
+export type OpenCode2BackgroundTaskReader = (
+  sessionId: string,
+) => Promise<NativeAgentBackgroundTaskSummary[]>;
 
 /**
  * The id of a session's current run: the session plus the newest `idle` row
@@ -131,6 +139,7 @@ export async function openCode2SessionState(
   status: ProviderStatus,
   recentRows?: readonly OpenCode2Message[],
   runBoundary?: OpenCode2RunBoundary,
+  backgroundTasks?: OpenCode2BackgroundTaskReader,
 ): Promise<OpenCode2SessionState> {
   let session: OpenCode2Session;
   try {
@@ -143,7 +152,7 @@ export async function openCode2SessionState(
   }
   const settled = status === "idle";
   const active = status === "running" || status === "blocked";
-  const [assistant, idle] = await Promise.all([
+  const [assistant, idle, tasks] = await Promise.all([
     recentRows
       ? Promise.resolve(recentRows.filter((row) => row.type === "assistant"))
       : newest(client, sessionId, "assistant").then((row) => (row ? [row] : [])),
@@ -151,6 +160,9 @@ export async function openCode2SessionState(
     // status (`runBoundary`), never here.
     settled && session.outcome === "failed"
       ? newest(client, sessionId, "idle")
+      : Promise.resolve(undefined),
+    backgroundTasks
+      ? backgroundTasks(sessionId).catch(() => undefined)
       : Promise.resolve(undefined),
   ]);
   // The run id is optional metadata: an unreadable or absent boundary leaves it out.
@@ -198,6 +210,7 @@ export async function openCode2SessionState(
     ...(sessionModel.reasoningId ? { sessionReasoningId: sessionModel.reasoningId } : {}),
     ...(lastModel.modelId ? { lastAssistantModelId: lastModel.modelId } : {}),
     ...(lastModel.reasoningId ? { lastAssistantReasoningId: lastModel.reasoningId } : {}),
+    ...(tasks && tasks.length > 0 ? { backgroundTasks: tasks } : {}),
   };
 }
 

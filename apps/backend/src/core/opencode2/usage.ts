@@ -10,6 +10,16 @@
  * occupancy (`usedTokens`) is the newest response's own prompt size, read
  * from its assistant row.
  *
+ * Since 2.4.4 (anomalyco/opencode#67758, #67833) a row's `tokens` are
+ * context-sized: `input + cache.read + cache.write` is the prompt the model
+ * saw, even when the provider billed more (Anthropic's refusal fallback bills
+ * the declined attempt too, which made 2.3.x rows, and the gauge, read about
+ * twice the real prompt). `output` excludes reasoning, which is its own
+ * field. The session's totals are the sum of those rows plus the usage of
+ * requests outside a step (compaction, titles), so they are the same kind of
+ * figure; `cost` stays the billed amount. Nothing here adds a row's figures
+ * to the session's, so neither is counted twice.
+ *
  * Cost source: 2.x prices every response from the model's catalogue rate
  * (`SessionUsage.calculateCost(model.cost, tokens)` at 2.2.6), as 1.x did,
  * so a cost is an `estimate`. GitHub Copilot is the one provider whose 1.x

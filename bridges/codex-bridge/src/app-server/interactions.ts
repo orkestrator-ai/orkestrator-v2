@@ -4,6 +4,7 @@ import {
   type AgentInteractionToolHints,
 } from "@orkestrator/protocol/agent-interactions";
 import type { EngineGeneration } from "../engine/types.js";
+import { boundedEnvironmentId } from "./item-adapter.js";
 
 export type InteractionMethod = "item/tool/requestUserInput" | "mcpServer/elicitation/request";
 
@@ -59,6 +60,12 @@ export interface InteractionRequest {
   autoResolutionMs?: number;
   questions?: InteractionQuestion[];
   serverName?: string;
+  /**
+   * For an MCP elicitation, the environment whose registration of `serverName`
+   * asked (Codex 0.173.0; a registration scope, not necessarily where the
+   * server runs). Absent for a thread-wide server.
+   */
+  environmentId?: string;
   message?: string;
   schema?: unknown;
   url?: string;
@@ -254,6 +261,7 @@ export function describeInteraction(options: {
     return null;
   }
   const toolHints = mode === "url" ? undefined : mcpToolApprovalHints(params._meta);
+  const environmentId = boundedEnvironmentId(params.environmentId);
   return {
     interactionId: options.interactionId,
     kind: mode === "url" ? "mcp-url" : "mcp-form",
@@ -266,6 +274,7 @@ export function describeInteraction(options: {
     isBlocking: true,
     expiresAt: options.defaultExpiresAt,
     serverName: text(params.serverName),
+    ...(environmentId ? { environmentId } : {}),
     message: text(params.message),
     ...(mode === "url"
       ? {

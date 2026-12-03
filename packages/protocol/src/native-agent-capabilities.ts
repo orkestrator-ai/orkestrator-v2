@@ -448,7 +448,9 @@ export function nativeAgentPolicyForBridge(
 /**
  * Environment variables that hand a GitHub credential to `gh`, Git helpers
  * and GitHub MCP servers (`GITHUB_PERSONAL_ACCESS_TOKEN` is the official
- * GitHub plugin's header variable).
+ * GitHub plugin's header variable). `COPILOT_GITHUB_TOKEN` is the only
+ * variable OpenCode 2.4's GitHub Copilot provider reads (it stopped reading
+ * `GITHUB_TOKEN` in 2.4.0), so a withheld session must not inherit it either.
  */
 export const GITHUB_CREDENTIAL_ENV_VARS = Object.freeze([
   "GH_TOKEN",
@@ -456,6 +458,7 @@ export const GITHUB_CREDENTIAL_ENV_VARS = Object.freeze([
   "GH_ENTERPRISE_TOKEN",
   "GITHUB_ENTERPRISE_TOKEN",
   "GITHUB_PERSONAL_ACCESS_TOKEN",
+  "COPILOT_GITHUB_TOKEN",
 ] as const);
 
 /**

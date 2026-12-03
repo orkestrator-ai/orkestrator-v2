@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { NOTICE_DISMISSAL_LIMITS } from "@orkestrator/protocol/notice-dismissals";
-import { nativeNoticeDismissalId } from "./native-notice-identity";
+import { nativeNoticeDismissalId, nativeNoticeDisplayText } from "./native-notice-identity";
 
 describe("nativeNoticeDismissalId", () => {
   test("keeps an occurrence or a short message as the identity", () => {
@@ -20,5 +20,22 @@ describe("nativeNoticeDismissalId", () => {
     expect(nativeNoticeDismissalId({ kind: "error", message: `${"x".repeat(9_000)}a` })).toBe(
       first,
     );
+  });
+});
+
+describe("nativeNoticeDisplayText", () => {
+  test("a coded advisory leads with the shared title; other notices are their message", () => {
+    expect(
+      nativeNoticeDisplayText({
+        kind: "advisory",
+        severity: "error",
+        message: "socket closed",
+        code: "reconnecting",
+      }),
+    ).toBe("Reconnecting to the provider: socket closed");
+    expect(nativeNoticeDisplayText({ kind: "advisory", severity: "error", message: "plain" })).toBe(
+      "plain",
+    );
+    expect(nativeNoticeDisplayText({ kind: "error", message: "boom" })).toBe("boom");
   });
 });

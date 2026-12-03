@@ -70,6 +70,7 @@ export interface ResolvedMcpServer {
   id: string;
   scope: McpScope;
   transport: McpTransport;
+  protocol?: "2026-07-28";
   url?: string;
   headers?: Record<string, string>;
   command?: string;
@@ -257,6 +258,7 @@ function acceptedTransport(value: Record<string, unknown>): McpTransport | undef
   if (value.timeout !== undefined && (typeof value.timeout !== "number" || !(value.timeout > 0))) {
     return undefined;
   }
+  if (value.protocol !== undefined && !PI_MCP_PROTOCOLS.has(value.protocol)) return undefined;
   const declared = typeof value.transport === "string" ? value.transport : value.type;
   if (
     typeof value.url === "string" &&
@@ -287,6 +289,9 @@ function acceptedTransport(value: Record<string, unknown>): McpTransport | undef
   }
   return undefined;
 }
+
+/** The `protocol` values Pi's validator accepts (pi-mcp's `validateBaseFields`). */
+const PI_MCP_PROTOCOLS: ReadonlySet<unknown> = new Set(["auto", "2026-07-28"]);
 
 /** Hosts Pi lets `auth` reach over plain HTTP; URL.hostname retains IPv6 brackets. */
 const PI_LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -461,6 +466,7 @@ function normalizeMcpServer(
       scope,
       transport: "http",
       url: url.toString(),
+      ...pinnedMcpProtocol(value),
       ...(headers ? { headers } : {}),
     };
   }
@@ -476,12 +482,17 @@ function normalizeMcpServer(
     scope,
     transport: "stdio",
     command: expandHome(value.command),
+    ...pinnedMcpProtocol(value),
     ...(Array.isArray(value.args) && value.args.every((entry) => typeof entry === "string")
       ? { args: value.args.slice(0, MAX_ARG_ENTRIES).map(expandHome) }
       : {}),
     ...(serverEnv ? { env: serverEnv } : {}),
     ...(nonBlank(value.cwd) && typeof value.cwd === "string" ? { cwd: expandHome(value.cwd) } : {}),
   };
+}
+
+function pinnedMcpProtocol(value: Record<string, unknown>): Pick<ResolvedMcpServer, "protocol"> {
+  return value.protocol === "2026-07-28" ? { protocol: value.protocol } : {};
 }
 
 /** `~` and `~/…` name the home directory, as Pi's MCP client reads them. */

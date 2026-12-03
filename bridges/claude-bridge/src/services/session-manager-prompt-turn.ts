@@ -130,7 +130,11 @@ export interface TurnState {
   readonly splitAssistantAfterSteer: () => void;
 
   sdkMessageCount: number;
-  /** The mode this turn asked the CLI for. Set once the query policy is resolved. */
+  /**
+   * The mode this turn started in. Set to the mode it asks for once the query
+   * policy is resolved; a turn joining a running CLI then records the mode
+   * that CLI says is in effect (`applyClaudeLiveSettings`).
+   */
   permissionMode: PermissionMode | undefined;
   /** Names of the MCP servers this turn configured. Set once they are resolved. */
   mcpServerNames: Set<string>;

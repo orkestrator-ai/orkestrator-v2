@@ -125,6 +125,33 @@ describe("OpenCode2ModelCatalogueCache", () => {
     await cache.read();
     expect(reads).toBe(3);
   });
+
+  test("an empty list from a location still loading is read again once its plugins are listed (2.4.0)", async () => {
+    let loaded = false;
+    let waits = 0;
+    const client = {
+      api: async (_method: string, path: string) =>
+        path === "/api/model" ? (loaded ? [fakeOpenCode2Model("opencode", "a")] : []) : null,
+      awaitPlugins: async () => {
+        waits += 1;
+        loaded = true;
+        return "loaded" as const;
+      },
+    } as never;
+    const cache = new OpenCode2ModelCatalogueCache(
+      client,
+      async () => [],
+      () => 0,
+      1_000,
+    );
+    expect((await cache.read()).models.map((model) => model.id)).toEqual(["opencode/a"]);
+    expect(waits).toBe(1);
+    // A list that is empty after the plugins loaded (nothing connected) is the answer.
+    const empty = { api: async () => [], awaitPlugins: async () => "loaded" as const } as never;
+    expect((await new OpenCode2ModelCatalogueCache(empty, async () => []).read()).models).toEqual(
+      [],
+    );
+  });
 });
 
 describe("resolveOpenCode2DefaultModel", () => {

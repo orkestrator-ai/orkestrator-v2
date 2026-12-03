@@ -10,6 +10,7 @@ import { handleFinalMessage } from "./fake-agent-final.js";
 import { handlePromptSetup } from "./fake-agent-prompt-setup.js";
 import { handlePromptStart } from "./fake-agent-prompt-start.js";
 import { handleSessionMessage } from "./fake-agent-session.js";
+import { handleStableScenario } from "./fake-agent-stable.js";
 
 // Capture only the launch contract under test, never the child's full environment.
 if (process.env.FAKE_ACP_SPAWN_FILE) {
@@ -26,6 +27,7 @@ if (process.env.FAKE_ACP_SPAWN_FILE) {
 lines.on("line", (line) => {
   const message = JSON.parse(line) as JsonObject;
   if (handleSessionMessage(message)) return;
+  if (handleStableScenario(message)) return;
   if (handlePromptSetup(message)) return;
   if (handlePolicyDenial(message)) return;
   if (handlePromptStart(message)) return;

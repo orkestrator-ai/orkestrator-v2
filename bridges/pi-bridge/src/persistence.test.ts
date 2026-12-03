@@ -662,6 +662,8 @@ describe("loading", () => {
                 apiDurationMs: 2_000,
                 costUsd: 0.03,
                 costSource: "provider",
+                subagentCostUsd: 0.01,
+                subagentTokens: { input: 40, output: "many" },
               },
               // A source that is not one of the two, or one with no amount
               // beside it, is not restored.
@@ -696,11 +698,15 @@ describe("loading", () => {
           apiDurationMs: 2_000,
           costUsd: 0.03,
           costSource: "provider",
+          // Sub-agent spend (`pi.appendUsage`) survives; a malformed count does not.
+          subagentCostUsd: 0.01,
+          subagentTokens: { input: 40 },
         },
         { turnId: "t2", costUsd: 0.01 },
         { turnId: "t3" },
       ],
     });
+    expect(restored.usage?.turns?.[0]?.subagentTokens).toEqual({ input: 40 });
     expect(restored.usage?.turns?.[1]).not.toHaveProperty("costSource");
     expect(restored.usage?.turns?.[2]).not.toHaveProperty("costSource");
   });

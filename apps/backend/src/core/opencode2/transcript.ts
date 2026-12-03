@@ -23,8 +23,9 @@
  *   A `synthetic` row that reports a finished background shell (a
  *   `background: true` command, or since 2.3.1 one whose timeout expired)
  *   shows the command and the output it emitted (`backgroundShellNotice`).
- * - A `synthetic` row that reports a background sub-agent (`<subagent …>`,
- *   `metadata.source: "subagent"`) is folded onto the `subagent` call that
+ * - A `synthetic` row that reports a background sub-agent
+ *   (`<background-result kind="subagent" …>` since 2.4.0, `<subagent …>`
+ *   before; `metadata.source: "subagent"`) is folded onto the `subagent` call that
  *   launched it, as the Claude bridge folds a `<task-notification>` onto its
  *   launch: the report's body becomes the card's output and its state the
  *   card's `agentState`, and the row itself shows nothing. A report whose
@@ -36,7 +37,11 @@
  * through `onUnknown`, never guessed at, so a newer row degrades instead of
  * throwing. Rows are grouped per 2.x row because history pages by whole rows.
  */
-import { providerInlineErrorMessageId } from "@orkestrator/protocol/native-agent";
+import {
+  interruptionNoticeText,
+  providerInlineErrorMessageId,
+  type NativeAgentInterruption,
+} from "@orkestrator/protocol/native-agent";
 import { asRecord, nonEmptyString } from "../agent-provider-runtime.js";
 import {
   OPENCODE2_TOOL_VALUE_LIMIT,
@@ -49,8 +54,15 @@ const UNKNOWN_CREATED_AT = "1970-01-01T00:00:00.000Z";
 const MAX_PARTS = 2_048;
 /** Longest status text (a synthetic notice, a compaction summary) kept inline. */
 const MAX_NOTICE_CHARS = 16_384;
-/** Text shown for a stopped run, as the Claude bridge shows it. */
-export const OPENCODE2_INTERRUPTED_TEXT = "Interrupted by user";
+/**
+ * Who stopped a run 2.x records as `interrupted`: the user, through Stop
+ * (docs/architecture/agent-engines.md, "Provider-neutral turn shapes").
+ * 2.x writes such an `idle` row only for a run it interrupted itself; a run
+ * a server stop cut short has no row at all (`restart-cut.ts`).
+ */
+export const OPENCODE2_INTERRUPTION: NativeAgentInterruption = Object.freeze({ source: "user" });
+/** Text shown for a stopped run: the shared wording, as every bridge shows it. */
+export const OPENCODE2_INTERRUPTED_TEXT = interruptionNoticeText(OPENCODE2_INTERRUPTION);
 /** Bound on a sub-agent report shown as a row of its own, as the Claude bridge bounds one. */
 const MAX_SUBAGENT_NOTICE_CHARS = 4_000;
 /**
@@ -59,7 +71,10 @@ const MAX_SUBAGENT_NOTICE_CHARS = 4_000;
  * is admitted before it starts draining (2.3.0 `subagent.ts`).
  */
 export const OPENCODE2_SUBAGENT_START_GRACE_MS = 15_000;
-/** What OpenCode appends to a report whose child still has background work (2.3.0). */
+/**
+ * What OpenCode appends to a report whose child still has background work
+ * (2.3.0; 2.4.0 writes it after a single newline). Matched trimmed.
+ */
 const SUBAGENT_STILL_RUNNING = "\n\nBackground work still running:\n";
 
 /**
@@ -101,6 +116,43 @@ export async function openCode2HeadContext(
   return { liveSessions: await liveSessions().catch(() => "unknown" as const) };
 }
 
+/**
+ * The body of a background report's text, or undefined when the text is not
+ * one of `kind`. 2.4.0 wraps every report in `<background-result kind="…"
+ * …>` (`session/background-result.ts`: the attributes, a newline, the body,
+ * a newline, the closing tag); 2.3.x wrote `<subagent …>` and `<shell …>`,
+ * which rows from those servers still hold. OpenCode writes attribute values
+ * unescaped, so a value with a quote or a newline (a long command, a
+ * sub-agent's description) is found by its known text first (`knownTail`,
+ * the tag's last attribute and its `>`), before the tag is parsed.
+ */
+export function openCode2BackgroundReportBody(
+  text: string,
+  kind: "subagent" | "shell" | "image" | "video" | "codemode",
+  knownTail?: string,
+): string | undefined {
+  const tag = new RegExp(`^\\s*<background-result\\s+kind="${kind}"`).test(text)
+    ? "background-result"
+    : new RegExp(`^\\s*<${kind}\\b`).test(text)
+      ? kind
+      : undefined;
+  if (!tag) return undefined;
+  const close = new RegExp(`</${tag}>\\s*$`).exec(text);
+  if (!close) return undefined;
+  let start: number | undefined;
+  if (knownTail) {
+    const at = text.indexOf(knownTail);
+    if (at >= 0 && at + knownTail.length <= close.index) start = at + knownTail.length;
+  }
+  if (start === undefined) {
+    // Attributes are quoted, and a quoted value may itself contain `>`.
+    const open = new RegExp(`^\\s*<${tag}\\b(?:[^>"]|"[^"]*")*>`).exec(text);
+    if (!open || open[0].length > close.index) return undefined;
+    start = open[0].length;
+  }
+  return text.slice(start, close.index).replace(/^\r?\n/, "");
+}
+
 /** A sub-agent's report to its parent (2.3.0 `subagent-completion.ts`). */
 interface OpenCode2SubagentReport {
   childId: string;
@@ -118,15 +170,17 @@ export function openCode2SubagentReport(message: unknown): OpenCode2SubagentRepo
   const childId = nonEmptyString(meta?.childID);
   if (meta?.source !== "subagent" || !childId) return undefined;
   const text = typeof row.text === "string" ? row.text : "";
-  // Attributes are quoted; the body sits between the tag's lines.
-  const wrapped = /^\s*<subagent\b(?:[^>"]|"[^"]*")*>\r?\n?([\s\S]*?)\r?\n?<\/subagent>\s*$/.exec(
-    text,
-  );
   const description = nonEmptyString(row.description);
+  // The description is the tag's last attribute (2.3.0 and 2.4.x alike).
+  const body = openCode2BackgroundReportBody(
+    text,
+    "subagent",
+    description ? ` description="${description}">` : undefined,
+  );
   return {
     childId,
     state: nonEmptyString(meta.state) ?? "completed",
-    body: (wrapped ? (wrapped[1] ?? "") : text).trim(),
+    body: (body ?? text).trim(),
     ...(description ? { description } : {}),
   };
 }
@@ -203,47 +257,95 @@ export function openCode2ShellReportMetadata(
     : undefined;
 }
 
+/** The `metadata.source` of a generated image's, a video's and a Code Mode script's report (2.4.x). */
+const JOB_REPORT_KINDS = {
+  generate_image: "image",
+  generate_video: "video",
+  codemode: "codemode",
+} as const;
+
+/**
+ * A background image, video or Code Mode script's report to its session
+ * (2.4.x `tool/plugin/image-generate.ts`, `video-generate.ts`,
+ * `codemode/job.ts`): a `synthetic` row with `metadata: { source, jobID,
+ * state, path? }`, admitted to the inbox and waking the session.
+ */
+export function openCode2JobReport(
+  message: unknown,
+): { kind: "image" | "video" | "codemode"; meta: Record<string, unknown> } | undefined {
+  const row = asRecord(message);
+  const meta = asRecord(row?.metadata);
+  if (row?.type !== "synthetic" || !meta || !nonEmptyString(meta.jobID)) return undefined;
+  const source = meta.source;
+  if (typeof source !== "string") return undefined;
+  const kind = Object.hasOwn(JOB_REPORT_KINDS, source)
+    ? JOB_REPORT_KINDS[source as keyof typeof JOB_REPORT_KINDS]
+    : undefined;
+  return kind ? { kind, meta } : undefined;
+}
+
 /**
  * Whether a row reports background work to the session it wakes: a
- * sub-agent's report (2.3.0) or a background shell's (2.3.1). The run such a
- * report wakes continues the request whose run launched the work.
+ * sub-agent's report (2.3.0), a background shell's (2.3.1), or a generated
+ * image's, video's or Code Mode script's (2.4.x). The run such a report wakes
+ * continues the request whose run launched the work.
  */
 export function openCode2BackgroundReport(message: unknown): boolean {
-  return openCode2SubagentReport(message) !== undefined || openCode2BackgroundShellReport(message);
+  return (
+    openCode2SubagentReport(message) !== undefined ||
+    openCode2BackgroundShellReport(message) ||
+    openCode2JobReport(message) !== undefined
+  );
+}
+
+/**
+ * A finished image, video or Code Mode script, as a status row: its heading
+ * (the row's description, its state and its file) over the report's body.
+ */
+function backgroundJobNotice(message: unknown): string | null {
+  const report = openCode2JobReport(message);
+  if (!report) return null;
+  const row = asRecord(message);
+  const text = typeof row?.text === "string" ? row.text : "";
+  const body = (openCode2BackgroundReportBody(text, report.kind) ?? "").trim();
+  const label =
+    nonEmptyString(row?.description) ??
+    (report.kind === "codemode"
+      ? "Script"
+      : report.kind === "video"
+        ? "Video generation"
+        : "Image generation");
+  const state = nonEmptyString(report.meta.state) ?? "completed";
+  const verb = state === "cancelled" ? "stopped" : state === "error" ? "failed" : state;
+  const path = nonEmptyString(report.meta.path);
+  const heading = `${label} ${verb}${path ? `: ${path}` : ""}`;
+  return body ? `${heading}\n${body}` : heading;
 }
 
 /** The whole report body of a background command that was removed while it ran (2.3.1). */
 const OPENCODE2_REMOVED_SHELL_ERROR = "Shell.NotFoundError";
 
 /**
- * The output inside a `<shell …>` report. OpenCode writes the command into
- * the tag without escaping it (2.3.1 `shell/result.ts`), so a command with an
- * unbalanced quote or a newline, common in a long test run that timed out, is
- * found by its known text (the row's description) before the tag is parsed.
+ * The output inside a shell report (`<background-result kind="shell" …>`
+ * since 2.4.0, `<shell …>` before). OpenCode writes the command into the tag
+ * without escaping it (`shell/result.ts`), so a command with an unbalanced
+ * quote or a newline, common in a long test run that timed out, is found by
+ * its known text (the row's description) before the tag is parsed.
  */
 function shellReportBody(text: string, command: string | undefined): string | undefined {
-  const close = /<\/shell>\s*$/.exec(text);
-  if (!/^\s*<shell\b/.test(text) || !close) return undefined;
-  let start: number | undefined;
-  if (command) {
-    const marker = ` command="${command}">`;
-    const at = text.indexOf(marker);
-    if (at >= 0 && at + marker.length <= close.index) start = at + marker.length;
-  }
-  if (start === undefined) {
-    // Attributes are quoted, and a quoted command may itself contain `>`.
-    const tag = /^\s*<shell\b(?:[^>"]|"[^"]*")*>/.exec(text);
-    if (!tag || tag[0].length > close.index) return undefined;
-    start = tag[0].length;
-  }
-  return text.slice(start, close.index).replace(/^\r?\n/, "");
+  return openCode2BackgroundReportBody(
+    text,
+    "shell",
+    command ? ` command="${command}">` : undefined,
+  );
 }
 
 /**
  * A finished background shell, as 2.x reports it: a `synthetic` row whose
  * metadata names `source: "shell"`, whose description is the command line
- * and whose text wraps the command's output in a `<shell …>` element (2.2.6,
- * unchanged in 2.3.1). The output is what the command emitted, so the row
+ * and whose text wraps the command's output in a report element
+ * (`<shell …>` from 2.2.6 to 2.3.x, `<background-result kind="shell" …>`
+ * since 2.4.0). The output is what the command emitted, so the row
  * shows it under the command rather than the command alone; null when the
  * row is not one.
  */
@@ -285,13 +387,22 @@ function statusRow(
   createdAt: string,
   content: string,
   severity: "info" | "warning" | "error" = "info",
+  interruption?: NativeAgentInterruption,
 ): Record<string, unknown> {
   const text = clip(content);
   return {
     id,
     role: "system",
     content: text,
-    parts: [{ type: "status", content: text, severity, createdAt }],
+    parts: [
+      {
+        type: "status",
+        content: text,
+        severity,
+        createdAt,
+        ...(interruption ? { interruption } : {}),
+      },
+    ],
     createdAt,
   };
 }
@@ -497,7 +608,11 @@ export function normalizeOpenCode2Group(
         ];
       }
       if (row.outcome === "interrupted") {
-        return [statusRow(id, createdAt, OPENCODE2_INTERRUPTED_TEXT)];
+        return [
+          statusRow(id, createdAt, OPENCODE2_INTERRUPTED_TEXT, "info", {
+            ...OPENCODE2_INTERRUPTION,
+          }),
+        ];
       }
       return [];
     case "synthetic": {
@@ -507,6 +622,16 @@ export function normalizeOpenCode2Group(
       const text = typeof row.text === "string" ? row.text : "";
       const shell = backgroundShellNotice(row.metadata, description, text);
       if (shell) return [statusRow(id, createdAt, shell)];
+      const job = backgroundJobNotice(row);
+      if (job)
+        return [
+          statusRow(
+            id,
+            createdAt,
+            job,
+            row.metadata && asRecord(row.metadata)?.state === "error" ? "error" : "info",
+          ),
+        ];
       return [statusRow(id, createdAt, description ?? (text || "OpenCode added a note"))];
     }
     case "system":

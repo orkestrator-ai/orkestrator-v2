@@ -485,4 +485,53 @@ describe("TodoToolPart", () => {
       expect(container.textContent).toContain("Legacy task");
     });
   });
+
+  test("a normalised todo snapshot wins over the call's own args", () => {
+    const { container } = render(
+      <TodoToolPart
+        toolName="todo_list"
+        toolState="success"
+        toolArgs={{ todos: [{ content: "Stale arg", status: "pending" }] }}
+        todoSnapshot={{
+          items: [
+            { id: "1", content: "From snapshot", status: "completed" },
+            { content: "Second", status: "in_progress" },
+          ],
+          truncated: 3,
+        }}
+      />,
+    );
+    expect(container.textContent).toContain("1/2 complete");
+    expect(container.textContent).toContain("+3 more");
+    fireEvent.click(screen.getByRole("button", { name: /todo list/i }));
+    expect(screen.getByText("From snapshot")).toBeTruthy();
+    expect(screen.getByText("#1")).toBeTruthy();
+    expect(screen.queryByText("Stale arg") === null).toBe(true);
+  });
+
+  test("a cleared plan says so", () => {
+    const { container } = render(
+      <TodoToolPart toolName="todo_list" todoSnapshot={{ items: [], cleared: true }} />,
+    );
+    expect(container.textContent).toContain("plan cleared");
+    fireEvent.click(screen.getByRole("button", { name: /todo list/i }));
+    expect(screen.getByText("The agent removed this plan.")).toBeTruthy();
+  });
+
+  test("a Claude task snapshot still wins over a todo snapshot", () => {
+    const taskSnapshot: TaskListSnapshot = {
+      items: [{ id: "4", subject: "Task item", status: "pending" }],
+      complete: true,
+    };
+    render(
+      <TodoToolPart
+        toolName="TaskCreate"
+        taskSnapshot={taskSnapshot}
+        todoSnapshot={{ items: [{ content: "Todo item", status: "pending" }] }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /task create/i }));
+    expect(screen.getByText("Task item")).toBeTruthy();
+    expect(screen.queryByText("Todo item") === null).toBe(true);
+  });
 });

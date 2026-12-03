@@ -25,8 +25,8 @@ import {
   capacityRetriesExhaustedError,
   capacityRetryClientId,
   capacityRetryContinuationText,
-  capacityRetryDelayMs,
   capacityRetryItemId,
+  capacityRetryWaitMs,
   capacityRetryStartedText,
   capacityRetryWaitingText,
   isModelCapacityError,
@@ -104,7 +104,10 @@ export class CodexCapacityRetry {
     }
 
     const attempt = plan.attempt + 1;
-    const delayMs = capacityRetryDelayMs(policy, attempt, this.ctx.options.capacityRetryRandom);
+    const delayMs = capacityRetryWaitMs(policy, attempt, {
+      failure: error,
+      random: this.ctx.options.capacityRetryRandom,
+    });
     const itemId = capacityRetryItemId(turn.requestId, attempt);
     turn.settleEndedAttempt();
     turn.error = undefined;

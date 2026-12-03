@@ -39,6 +39,8 @@ pins undercut one of them is it raised below (task 1).
 11. **Grok `costUsdTicks` qualification**: establish the tick unit and scope, then show ticks-only costs. Status: open (depends on the billed two-turn qualification in manual checklist 7568). Accounting is implemented and tick-derived dollars remain disabled.
 12. **OpenCode `find.*` and Session V2 features**: unused 1.x file search; V2 waits on 0008. Status: done for `find.*` (moved to "Decided out"); Session V2 stays with 0008.
 13. **Living-doc drift**: fix `agent-engines.md` (Grok Build, Claude compatibility surface) and `upgrade-agents.md`. Status: done (`docs(agent-engines): fix Claude compatibility surface and Grok ACP drift`).
+14. **Signed-in re-qualification at the 2026-12-03 pins**: the slash-command and `live-session` scenario for each of the seven providers whose pin moved, plus the features their changelogs touched. Status: open (depends on 7568; billed, run outside any pipeline).
+15. **Live qualification of the provider-neutral shapes**: interruption cause, moderation, background task fields, notice codes, rate-limit detail and retry-after, sub-agent spend and normalised todos, once per provider that feeds them. Status: open (depends on 7568; billed).
 
 ### 1. Re-check the backlog against current pins
 
@@ -403,6 +405,42 @@ Probed live 2026-10-31 on 1.0.67: `agent stdio` does forward both modes, the ans
     - Pros: one combined edit.
     - Cons: the stale guidance is what that bump would follow.
 
+### 14. Signed-in re-qualification at the 2026-12-03 pins
+
+**Problem.** Every pinned agent moved on 2026-12-03, and the runbook's rule makes the slash-command re-qualification mandatory for each provider whose pin moved; nothing in CI can run it, because it needs real logins and billed turns.
+
+**Context.** The rule is [Re-qualify live features after a bump](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump). The pins are Claude CLI `2.1.335` / Agent SDK `0.3.335`, Codex `0.173.0`, OpenCode `2.4.4`, `@cursor/sdk` `1.5.3`, Grok `1.0.100`, Pi `1.8.0` and Antigravity `1.5.23`. The user approved the paid runs on 2026-12-03 on the condition that they run separately, never inside a pipeline.
+
+**Investigation.** The credential-free halves passed in the upgrade itself (replay corpora, bridge suites, the no-credential live probes listed in each provider's runbook section). The signed-in halves were not run.
+
+**Decisions.**
+
+- **Where to run it.**
+  - **The manual-test checklist, as one item per bump (recommended).**
+    - Pros: one place the user works through billed runs; follows the 2026-11-14 rule.
+    - Cons: waits on the user's sign-ins for Cursor, Grok and Antigravity.
+  - **A scheduled CI job with stored credentials.**
+    - Pros: automatic.
+    - Cons: puts provider logins in CI and bills every run; the user has ruled out paid calls in routine validation.
+
+### 15. Live qualification of the provider-neutral shapes
+
+**Problem.** The 2026-12-03 upgrade added shared shapes that several providers feed (see [Provider-neutral turn shapes](../../architecture/agent-engines.md#provider-neutral-turn-shapes)); they are proved with scripted and fake providers only.
+
+**Context.** Each shape is optional and default off, so a provider that never sends the underlying event simply omits it. The risk is a real provider sending a variant the fakes do not, which shows as a missing notice or row rather than a wrong one.
+
+**Investigation.** Covered by bridge, backend and renderer tests against recorded or synthetic frames; no signed-in run yet.
+
+**Decisions.**
+
+- **How much to run.**
+  - **Once per shape and provider that feeds it, in the same profile as task 14 (recommended).**
+    - Pros: one billed session per provider covers both tasks.
+    - Cons: some shapes (moderation, rate limits) are hard to provoke on demand; those are recorded as not observed rather than forced.
+  - **Only on a user report.**
+    - Pros: no cost.
+    - Cons: a silent gap would only be found by a user.
+
 ## Assumptions and decisions
 
 ### Recheck at the 2026-10-30 upgrade
@@ -766,14 +804,38 @@ token and cost contributors all identify the same model. Mixed and
 unidentified spend goes into usage history without a model ID. How it works is under "Model
 attribution" in [`bridges/pi-bridge/AGENTS.md`](../../../bridges/pi-bridge/AGENTS.md#model-attribution).
 
+### Recheck at the 2026-12-03 upgrade
+
+Rechecked 2026-12-03 against `main` at `e6888b770` while every pin moved
+(Claude Agent SDK `0.3.335` / CLI `2.1.335`, Anthropic SDK `1.16.0`, Codex
+`0.173.0`, OpenCode `2.4.4`, `@cursor/sdk` `1.5.3`, Grok `1.0.100`,
+`@agentclientprotocol/sdk` `2.12.1`, Pi `1.8.0`, Antigravity `1.5.23`). The
+same change adopted, through the provider-neutral shapes in
+[agent-engines.md](../../architecture/agent-engines.md#provider-neutral-turn-shapes):
+Claude's `Interrupt` hook, `utilization_precise`, `tool_progress.description`,
+`task_notification.duration_ms` and the informational config tags; Codex
+moderation (`hide` and `block`, the user's decision), `environmentId` on MCP
+items and elicitations and `ThreadListParams.includedThreadIds`; Cursor's
+connection-state callback, `RateLimitError.rateLimit`/`retryAfterMs`, usage
+on cancelled runs and `InlineMcpServersBlockedError`; Pi's `appendUsage`,
+extension-dialog `blockedKind`, runtime diagnostics and
+`after_provider_response` rate-limit headers; the stable ACP sub-agent,
+session-message, plan-removal, compaction and `elicitation/create` updates and
+standard `session/fork` (Antigravity); and OpenCode's job events and job
+cancel route. Todos are normalised in `packages/protocol/src/task-list.ts` for
+every provider. Pi's extension-dialog candidate (`ctx.ui.custom({ blocked })`)
+is therefore adopted as `blockedKind` routing. New candidates and decisions are
+listed under "Candidates" and "Decided out" with the date.
+
 ## Current state
 
-- Pins (upgraded 2026-11-06, 1031 (retired)):
-  Claude Agent SDK `0.3.319` / CLI `2.1.319`, Codex `0.167.0`, `@cursor/sdk`
-  `1.3.1`, Pi `1.5.0`, Grok `1.0.77`, `@agentclientprotocol/sdk` `2.4.0`.
-  OpenCode is the 2.x binary `opencode2` `2.2.6` with no SDK
-  (`packages/toolchain/src/manifest.ts`): the 1.x SDK and CLI `1.19.5` were
-  retired on 2026-11-11 (see 0008 "OpenCode 1.x retired (2026-11-11)"). `tests/unit/version-drift.test.ts` keeps
+- Pins (upgraded 2026-12-03):
+  Claude Agent SDK `0.3.335` / CLI `2.1.335`, Codex `0.173.0`, `@cursor/sdk`
+  `1.5.3`, Pi `1.8.0`, Grok `1.0.100`, Antigravity `1.5.23`,
+  `@agentclientprotocol/sdk` `2.12.1`. OpenCode is the 2.x binary `opencode2`
+  `2.4.4` with no SDK (`packages/toolchain/src/manifest.ts`): the 1.x SDK and
+  CLI were retired on 2026-11-11 (see 0008 "OpenCode 1.x retired
+  (2026-11-11)"). `tests/unit/version-drift.test.ts` keeps
   every mirror of each pin in step.
 - Drift detection:
   - Each bridge dispatches over its vendor's typed union and turns an unknown
@@ -848,6 +910,17 @@ reason.
 - **Grok private `plan_kept` / `plan_cleared` / `plan_executing` updates.** The
   supported `x.ai/exit_plan_mode` reverse request covers plan review; these stay
   private.
+- **Claude `PreSkillShellCommand` (2026-12-03, user decision).** The
+  coordinator keeps `disableSkillShellExecution: true`; a hook that vets skill
+  shell commands would reopen a path the read-only boundary closes outright.
+- **Pinning Claude's `autoCompactWindow` (2026-12-03, user decision).** The
+  CLI's new default (about 400K on 1M-context models) is accepted; recorded in
+  the Claude section of [upgrade-agents.md](../../development/upgrade-agents.md#claude).
+- **OpenCode automations (2026-12-03, user decision).** Every generated
+  config sets `automations: false`.
+- **Cursor `sandboxOptions.binaryPath` (2026-12-03).** The vendored platform
+  package already supplies the helper, and the path is process-wide: the
+  first agent's value wins and a different one fails the run.
 
 ### Candidates
 
@@ -953,6 +1026,21 @@ Unadopted today. Each line says what blocks it or what decision it needs.
   - `ctx.ui.custom({ blocked })` when extension dialogs are routed;
     `PI_SELF_UPDATE_COMMAND` so `pi update` in a terminal tab defers to the
     managed pin.
+- Added at the 2026-12-03 upgrade:
+  - OpenCode `model_speeds` (2.4.x experimental flag): stays off until it
+    graduates (user decision); then map it onto the composer's speed control.
+  - Codex `multi_environment_mcp` (under development in 0.173.0): the bridge
+    carries `environmentId` on MCP rows and elicitations, but nothing scopes
+    MCP servers per environment yet.
+  - Codex `turn/moderationMetadata`: untyped metadata only; nothing to show.
+  - Pi MCP servers that speak only the stateless `2026-07-28` revision:
+    implemented during upgrade review. An explicit `protocol` in `mcp.json`
+    pins negotiation. The HTTP loopback test covers discovery and tool calls.
+  - Grok Build 2.0 "unified": evaluation is
+    [8342](8342-evaluate-grok-build-2-unified.md).
+  - Cursor `onMcpAuthRequest` (`@internal`) and
+    `configureCursorSdk({ local: { diagnosticLogs } })`: not adopted; the
+    bounded diagnostics seam already covers stalls.
 - OpenCode: `reference.list` and the other Session V2 features wait for
   0008 (retired; `git show 17d28238c:docs/todo/agent-engines/0008-opencode-v2.md`).
 

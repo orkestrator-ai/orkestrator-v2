@@ -114,6 +114,7 @@ import { readBridgeSessionBranches, switchBridgeSessionBranch } from "./session-
 import { readBridgeHumanPrompts } from "./human-prompts.js";
 import { HttpBridgeSteerQualification } from "./steer-qualification.js";
 import { isAcpBridgeAgent, servesSharedBridgeSurface } from "./bridge-agents.js";
+import { bridgeStatusFields, bridgeTranscriptNotices } from "./snapshot-status.js";
 
 export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   readonly agent: HttpBridgeAgent;
@@ -717,15 +718,6 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       }
       const readiness = normalizeProviderReadiness(payload?.readiness);
       const policy = isNativeAgentExecutionPolicy(payload?.policy) ? payload.policy : undefined;
-      const reportedKinds = asRecord(asRecord(payload?.capabilities)?.interactions)?.kinds;
-      const interactionKinds = Array.isArray(reportedKinds)
-        ? reportedKinds.filter((kind): kind is string => typeof kind === "string")
-        : undefined;
-      const noticeOptions: Parameters<typeof snapshotNotices>[0] = {
-        transcriptTruncated: transcript.omittedByTransport,
-        ...(runtime ? { runtime } : {}),
-      };
-      const statusNotices = snapshotNotices(noticeOptions);
       return {
         status,
         messages,
@@ -749,12 +741,11 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
         ...(Array.isArray(bridgeQueue?.items)
           ? { providerQueue: { items: bridgeQueue.items.slice(0, 512) } }
           : {}),
-        // The bridge's own answer for this session, which overrides the
-        // platform table. Pi reports it; the others do not, and absent leaves
-        // the table standing.
-        ...(interactionKinds ? { interactionKinds } : {}),
-        ...(statusNotices.length > 0 ? { notices: statusNotices } : {}),
-        ...(typeof providerError === "string" ? { error: providerError } : {}),
+        ...bridgeStatusFields(this.agent, payload ?? {}, {
+          sameTurn: !hasTranscriptSnapshot || providerRevision === payload?.revision,
+          error: providerError,
+        }),
+        ...bridgeTranscriptNotices(transcript, runtime),
       };
     }
 
@@ -1165,7 +1156,8 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   }
 
   async stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {
-    if (this.agent !== "claude") {
+    // An ACP bridge stops a sub-agent whose agent granted `capabilities.cancel`.
+    if (this.agent !== "claude" && !isAcpBridgeAgent(this.agent)) {
       throw new PromptRejectedError(`${this.agent} does not support background tasks`);
     }
     const response = await bridgeFetch(
@@ -1174,7 +1166,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       { method: "POST" },
       this.fetchImpl,
     );
-    await assertOkWithErrorDetail(response, "Claude background task stop");
+    await assertOkWithErrorDetail(response, `${this.agent} background task stop`);
   }
 
   async dismissSuggestedPrompt(sessionId: string): Promise<void> {

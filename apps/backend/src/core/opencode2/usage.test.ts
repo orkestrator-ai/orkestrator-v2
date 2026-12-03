@@ -58,6 +58,41 @@ describe("openCode2ContextUsage", () => {
     ]);
   });
 
+  test("a 2.4.4 context-sized row is the gauge as it is, and is never added to the session's totals", () => {
+    // 2.4.4 scales a row's prompt fields to the context the model saw (an
+    // Anthropic fallback billed 2 × 60k; the row says 60k) and keeps the
+    // billed cost. The session's totals already include the row.
+    const usage = openCode2ContextUsage(
+      {
+        cost: 0.9,
+        tokens: {
+          input: 9_000,
+          output: 700,
+          reasoning: 300,
+          cache: { read: 110_000, write: 1_000 },
+        },
+        model: { providerID: "anthropic", id: "claude" },
+      },
+      [
+        assistant(
+          "msg_fallback",
+          { input: 4_000, output: 500, reasoning: 300, cache: { read: 55_000, write: 1_000 } },
+          0.6,
+          "anthropic",
+        ),
+      ],
+    )!;
+    expect(usage).toMatchObject({
+      usedTokens: 60_000,
+      lastTurnTokens: 60_500,
+      sessionTokens: 9_000 + 700 + 110_000 + 1_000,
+      inputTokens: 9_000,
+      cacheReadTokens: 110_000,
+      costUsd: 0.9,
+    });
+    expect(usage.turns?.[0]).toMatchObject({ costUsd: 0.6, inputTokens: 4_000 });
+  });
+
   test("nothing spent is no usage; a Copilot cost has no stated source", () => {
     expect(openCode2ContextUsage({ cost: 0, tokens: {} }, [])).toBeUndefined();
     const copilot = openCode2ContextUsage({ cost: 1, tokens: { input: 1, output: 1 } }, [

@@ -71,6 +71,7 @@ import {
   providerArgv,
   emptyGhConfigDir,
   providerEnv,
+  stableClientCapabilities,
   undeclaredPromptCapabilities,
 } from "./acp-provider-config.js";
 import { createReadOnlyProfile } from "./acp-readonly-profile.js";
@@ -247,6 +248,8 @@ export interface BridgeStatusPart {
   sourceMessageId: string;
   createdAt?: string;
   severity?: "info" | "warning" | "error";
+  /** Why a turn stopped, on the interruption row (`acp-turn-notices.ts`). */
+  interruption?: import("@orkestrator/protocol/native-agent").NativeAgentInterruption;
 }
 
 /** The bridge's own wait before continuing a turn a transient provider error ended. */
@@ -259,13 +262,30 @@ export interface BridgeRetryPart {
   createdAt?: string;
 }
 
+/**
+ * A context compaction the agent reported with stable ACP `compaction_update` /
+ * `compaction_summary_chunk` (`acp-stable-updates.ts`), keyed by its
+ * `compactionId`. `content` is the summary, `toolState` its lifecycle.
+ */
+export interface BridgeCompactionPart {
+  type: "compaction";
+  content: string;
+  toolState: "pending" | "success" | "failure";
+  toolError?: string;
+  compactionId: string;
+  sourcePartId: string;
+  sourceMessageId: string;
+  createdAt?: string;
+}
+
 export type BridgeMessagePart =
   | BridgeTextPart
   | BridgeFilePart
   | BridgeToolPart
   | BridgeImagePart
   | BridgeStatusPart
-  | BridgeRetryPart;
+  | BridgeRetryPart
+  | BridgeCompactionPart;
 
 export interface PromptJournalEntry {
   requestId: string;
@@ -287,6 +307,29 @@ export interface ActiveSubagentDescriptor {
   toolState?: BridgeToolPart["toolState"];
 }
 
+/** A child session the agent announced with stable ACP `subagent_update`. */
+export interface AcpSubagentSession {
+  /** The card's tool id: `acp-subagent:<child session id>`. */
+  toolUseId: string;
+  /** `capabilities.cancel` as last reported: the client may cancel the child's work. */
+  cancel: boolean;
+  /** The child's lifecycle as its background task reports it. */
+  status?: "running" | "completed" | "failed" | "killed";
+  /** Epoch ms of the latest start, and of the settle that followed it. */
+  startedAt?: number;
+  endedAt?: number;
+  /** The card's title or description, for the task list. */
+  description?: string;
+}
+
+/** One inter-session message (`session_message` / `session_message_chunk`). */
+export interface AcpSessionMessageView {
+  /** The card the message belongs to, once an upsert names a known child. */
+  toolUseId?: string;
+  /** Chunks received before that, appended in order once it is known. */
+  pending: string;
+}
+
 export interface SessionState {
   id: string;
   clientSessionKey?: string;
@@ -306,6 +349,19 @@ export interface SessionState {
   subagentLimitExceeded: boolean;
   /** Grok's terminal sub-agent notifications identify the child, not its tool call. */
   subagentToolIds: Map<string, string>;
+  /**
+   * Child sessions announced by stable ACP `subagent_update`, keyed by the
+   * child's ACP session id (`acp-stable-updates.ts`). Process memory only: a
+   * new agent process announces its children again.
+   */
+  acpSubagentSessions?: Map<string, AcpSubagentSession>;
+  /** Whether the last initialized child offered a fork (`publicForkSupport`). */
+  lastForkSupported?: boolean;
+  /**
+   * Stable ACP `session_message` views not yet tied to a known child: chunks
+   * that arrived before the upsert naming their participants.
+   */
+  acpSessionMessages?: Map<string, AcpSessionMessageView>;
   /**
    * Session todo/plan list (Cursor `updateTodos`, Grok `todo_write`, ACP `plan`).
    * Each matching tool part already carries the list as of that call; this is the
@@ -480,6 +536,8 @@ export interface SessionState {
   promptTurnClock?: PromptTurnClock;
   /** A user cancellation suppresses any retriable-provider retry still in backoff. */
   retryCancelledPromptSequence?: number;
+  /** The active turn cancelled by a bridge-enforced limit. */
+  systemCancelledPromptSequence?: number;
   /**
    * Ends the retry wait now, so its owner rechecks the turn: Stop, a close and
    * an agent exit must not sit out a wait of up to a minute. Never persisted.
@@ -1045,6 +1103,15 @@ export class AcpProcess {
    * `_meta.antigravity.systemPrompt.append` (`sessionInstructionsCarrier`).
    */
   antigravitySystemPromptAppend = false;
+  /**
+   * Whether this child's `initialize` advertised ACP's (still unstable)
+   * `sessionCapabilities.fork`, so a fork may use standard `session/fork`.
+   */
+  sessionForkSupported = false;
+  /** Set once `initialize` has answered, so `sessionForkSupported` is known. */
+  forkCapabilityKnown = false;
+  /** The stable client capabilities this child was offered at `initialize`. */
+  readonly clientCapabilityGrant = stableClientCapabilities(provider);
 
   constructor(spawnOptions: AcpSpawnOptions = {}) {
     if (!executable) {
@@ -1150,7 +1217,14 @@ export class AcpProcess {
       clientCapabilities: {
         fs: { readTextFile: true, writeTextFile: this.clientMethodGrant.writeTextFile },
         terminal: this.clientMethodGrant.terminal,
-        session: { configOptions: { boolean: {} }, notices: {} },
+        session: {
+          configOptions: { boolean: {} },
+          notices: {},
+          ...(this.clientCapabilityGrant.compaction ? { compaction: {} } : {}),
+        },
+        ...(this.clientCapabilityGrant.plan ? { plan: {} } : {}),
+        ...(this.clientCapabilityGrant.subagents ? { subagents: {} } : {}),
+        ...(this.clientCapabilityGrant.elicitation ? { elicitation: { form: {}, url: {} } } : {}),
         _meta: { parameterizedModelPicker: true },
       },
       // The real application version (the backend exports it to every bridge).
@@ -1176,6 +1250,8 @@ export class AcpProcess {
     rememberAgentRuntime(initialized);
     this.sessionCloseSupported = supportsSessionCapability(initialized, "close");
     this.systemPromptSupported = supportsSessionCapability(initialized, "systemPrompt");
+    this.sessionForkSupported = supportsSessionCapability(initialized, "fork");
+    this.forkCapabilityKnown = true;
     this.antigravitySystemPromptAppend =
       provider === ANTIGRAVITY_PROVIDER_ID && antigravityAppendsSystemPrompt(initialized);
     await this.authenticateIfRequired(initialized, signal);
@@ -1410,6 +1486,13 @@ export class AcpProcess {
           pending.reject(new CredentialError(acpSignInRequiredMessage(provider)));
           return;
         }
+        if (error.code === ACP_SESSION_NOT_FOUND && SESSION_SCOPED_METHODS.has(pending.method)) {
+          // ACP's `-32002` (`RequestError.sessionNotFound`): the agent does not
+          // know this session. Answered as the bridge answers a session id it
+          // cannot resolve itself, with fixed text (the agent's may name paths).
+          pending.reject(new HttpError(404, ACP_SESSION_NOT_FOUND_MESSAGE));
+          return;
+        }
         pending.reject(
           new AcpRpcError(
             formatAcpRpcError(error, provider),
@@ -1620,6 +1703,12 @@ export function parseBoundedInteger(
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
+
+/** ACP's "resource not found" code, which `RequestError.sessionNotFound` sends. */
+export const ACP_SESSION_NOT_FOUND = -32002;
+export const ACP_SESSION_NOT_FOUND_MESSAGE = "ACP session was not found";
+/** Requests where `-32002` names the session itself rather than another resource. */
+const SESSION_SCOPED_METHODS = new Set(["session/load", "session/resume", "session/prompt"]);
 
 export class HttpError extends Error {
   constructor(

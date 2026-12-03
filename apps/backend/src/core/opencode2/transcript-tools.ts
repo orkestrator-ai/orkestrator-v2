@@ -94,10 +94,15 @@ function boundedDiff<T extends Record<string, unknown>>(diff: T | undefined): T 
   return rest as T;
 }
 
-/** `<subagent sessionID="…" state="…">` in a completed subagent call's output. */
+/**
+ * `<subagent sessionID="…" state="…">` (2.2.6 to 2.3.x), or 2.4.0's
+ * `<background-result kind="subagent" sessionID="…" state="…">`, in a
+ * subagent call's output. A 2.4.x call names its child in `metadata` and its
+ * output only mentions the tag, without attributes.
+ */
 function subagentEnvelope(output: string | undefined): { sessionId?: string; state?: string } {
   const match = output?.match(
-    /<subagent\s+sessionID=["']([^"']+)["'](?:\s+state=["']([a-z]+)["'])?/i,
+    /<(?:subagent|background-result\s+kind=["']subagent["'])\s+sessionID=["']([^"']+)["'](?:\s+state=["']([a-z]+)["'])?/i,
   );
   return match ? { sessionId: match[1], ...(match[2] ? { state: match[2] } : {}) } : {};
 }

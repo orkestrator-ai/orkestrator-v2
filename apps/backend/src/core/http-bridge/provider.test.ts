@@ -1317,10 +1317,12 @@ describe("HTTP bridge provider", () => {
         status: "running",
         description: "Run validation",
         toolUseId: "tool-launch-1",
+        cancellable: true,
       },
       {
         id: "oversized",
         status: "paused",
+        cancellable: true,
       },
     ]);
   });
@@ -1358,9 +1360,10 @@ describe("HTTP bridge provider", () => {
         id: "finished",
         status: "completed",
         settledAt: "2026-08-17T10:30:00.000Z",
+        cancellable: false,
       },
-      { id: "revived", status: "running" },
-      { id: "unstamped", status: "failed" },
+      { id: "revived", status: "running", cancellable: true },
+      { id: "unstamped", status: "failed", cancellable: false },
     ]);
   });
 
@@ -1391,9 +1394,9 @@ describe("HTTP bridge provider", () => {
     const snapshot = await provider.interactiveSnapshot!("session-1");
 
     expect(snapshot.backgroundTasks).toEqual([
-      { id: "out-of-range", status: "completed" },
-      { id: "not-a-number", status: "completed" },
-      { id: "wrong-type", status: "failed" },
+      { id: "out-of-range", status: "completed", cancellable: false },
+      { id: "not-a-number", status: "completed", cancellable: false },
+      { id: "wrong-type", status: "failed", cancellable: false },
     ]);
   });
 
@@ -1422,12 +1425,20 @@ describe("HTTP bridge provider", () => {
     const snapshot = await provider.interactiveSnapshot!("session-1");
 
     expect(snapshot.backgroundTasks).toEqual([
-      { id: "live", status: "running", startedAt: "2026-08-17T10:00:00.000Z" },
+      {
+        id: "live",
+        status: "running",
+        startedAt: "2026-08-17T10:00:00.000Z",
+        cancellable: true,
+      },
       {
         id: "done",
         status: "completed",
         startedAt: "2026-08-17T10:00:00.000Z",
         settledAt: "2026-08-17T10:30:00.000Z",
+        // No duration from the CLI: the distance between start and end.
+        durationMs: 30 * 60 * 1000,
+        cancellable: false,
       },
     ]);
   });
@@ -1471,10 +1482,71 @@ describe("HTTP bridge provider", () => {
         summary: 'Background command "Check" failed with exit code 1',
         outputFile: "/tmp/claude/tasks/failed.output",
         usage: { totalTokens: 0, toolUses: 0, durationMs: 1_500 },
+        cancellable: false,
       },
-      { id: "malformed", status: "completed" },
+      { id: "malformed", status: "completed", cancellable: false },
     ]);
   });
+
+  test.each([cursorConnection, piConnection])(
+    "keeps quota, failure and task fields aligned across status reads ($agent)",
+    async (connection) => {
+      const fields = {
+        error: "Quota exhausted",
+        failureReason: "rate-limit",
+        failedTurn: { id: "turn", occurredAt: "2026-12-01T00:00:00.000Z", retryAfterMs: 30000 },
+        rateLimits: [{ label: "Requests", limit: 30, remaining: 0 }],
+      };
+      const { provider } = httpProvider(
+        (url) =>
+          Response.json(
+            url.endsWith("/messages")
+              ? { messages: [] }
+              : {
+                  status: "error",
+                  revision: 1,
+                  composer: {
+                    models: [],
+                    modes: [],
+                    fastModeEnabled: null,
+                    fastModeAvailable: false,
+                  },
+                  ...fields,
+                  ...(connection.agent === "cursor"
+                    ? {
+                        backgroundTasks: {
+                          active: { status: "running", kind: "agent", cancellable: false },
+                          done: {
+                            status: "completed",
+                            kind: "agent",
+                            durationMs: 2000,
+                            cancellable: false,
+                          },
+                        },
+                      }
+                    : {}),
+                },
+          ),
+        connection,
+      );
+      const full = await provider.interactiveSnapshot!("s");
+      const progressive = await provider.sessionStateSnapshot!("s");
+      expect(full).toMatchObject(fields);
+      expect(progressive).toMatchObject(fields);
+      expect(full.backgroundTasks).toEqual(progressive.backgroundTasks);
+      if (connection.agent === "cursor") {
+        expect(full.backgroundTasks).toEqual([
+          expect.objectContaining({ id: "active", status: "running", cancellable: false }),
+          expect.objectContaining({
+            id: "done",
+            status: "completed",
+            durationMs: 2000,
+            cancellable: false,
+          }),
+        ]);
+      }
+    },
+  );
 
   test("reads the ACP snapshot as a small status plus a bounded transcript", async () => {
     /*

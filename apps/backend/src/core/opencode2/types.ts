@@ -171,22 +171,52 @@ export interface OpenCode2InboxItem {
   payload?: { text?: string; metadata?: Record<string, unknown> };
 }
 
-/**
- * A background job (`GET /api/experimental/job`, `Job.Info`; unchanged 2.3.0
- * to 2.3.1). Listed from the moment the work moves to the background until
- * its report has been admitted to the owning session's inbox, whatever its
- * `status`. Only the fields the provider reads are typed.
- */
-export interface OpenCode2BackgroundJob {
+/** `Job.Kind` at 2.4.4 (`packages/schema/src/job.ts`). */
+export const OPENCODE2_BACKGROUND_JOB_KINDS = [
+  "shell",
+  "subagent",
+  "image",
+  "video",
+  "codemode",
+] as const;
+export type OpenCode2BackgroundJobKind = (typeof OPENCODE2_BACKGROUND_JOB_KINDS)[number];
+export type OpenCode2BackgroundJobStatus = "running" | "completed" | "error" | "cancelled";
+
+/** The fields every `Job.Info` carries. */
+interface OpenCode2BackgroundJobBase {
+  /** The job's id: a shell's id, a sub-agent's child session id, a `videoID`, `cm_…`. */
   id: string;
-  kind: string;
   /** The session the job reports to (for a sub-agent, its parent). */
   sessionID: string;
-  status: "running" | "completed" | "error" | "cancelled";
+  status: OpenCode2BackgroundJobStatus;
+  title?: string;
+  /** Milliseconds since the epoch; `completed` once the job settled. */
   time: { started: number; completed?: number };
-  /** `kind: "shell"`: the command's id under `/api/shell/{id}`. */
-  shellID?: string;
 }
+
+/**
+ * A background job, as `GET /api/experimental/job` lists it and the
+ * ephemeral `experimental.job.updated` event carries it (`Job.Info`, 2.4.4;
+ * `video` joined the union in 2.4.0). Listed from the moment the work moves
+ * to the background until its report has been admitted to the owning
+ * session's inbox, whatever its `status`.
+ */
+export type OpenCode2BackgroundJob =
+  | (OpenCode2BackgroundJobBase & {
+      kind: "shell";
+      /** The command's id under `/api/shell/{id}`. */
+      shellID: string;
+      command: string;
+    })
+  | (OpenCode2BackgroundJobBase & {
+      kind: "subagent";
+      childSessionID: string;
+      agent: string;
+      description: string;
+    })
+  | (OpenCode2BackgroundJobBase & { kind: "image"; path: string; model: string })
+  | (OpenCode2BackgroundJobBase & { kind: "video"; path: string })
+  | (OpenCode2BackgroundJobBase & { kind: "codemode" });
 
 export interface OpenCode2PermissionRequest {
   id: string;

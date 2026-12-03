@@ -90,6 +90,55 @@ describe("Codex archive", () => {
     ]);
   });
 
+  test("the archived lookup asks only about rollouts on disk, repeating them on every page", async () => {
+    writeRollout("sessions", "thread-on-disk");
+    writeRollout("sessions", "thread-later-archived");
+    writeRollout("archived_sessions", "thread-moved");
+    const h = await harness({
+      "thread/list": (params) => {
+        if (params.archived !== true) return { data: [], nextCursor: null };
+        return params.cursor === "page-2"
+          ? { data: [threadPayload("thread-later-archived")], nextCursor: null }
+          : { data: [], nextCursor: "page-2" };
+      },
+    });
+    const ids = (await h.runtime.listSessions()).sessions.map((session) => session.id);
+    expect(ids).toContain("thread-on-disk");
+    expect(ids).not.toContain("thread-later-archived");
+    expect(ids).not.toContain("thread-moved");
+    const archivedRequests = h
+      .child()
+      .requests.filter((request) => request.method === "thread/list")
+      .map((request) => request.params as Record<string, unknown>)
+      .filter((params) => params.archived === true);
+    expect(archivedRequests).toHaveLength(2);
+    for (const params of archivedRequests) {
+      // A rollout already under `archived_sessions` needs no asking.
+      expect([...(params.includedThreadIds as string[])].sort()).toEqual([
+        "thread-later-archived",
+        "thread-on-disk",
+      ]);
+    }
+    expect(archivedRequests[1]).toMatchObject({ cursor: "page-2" });
+  });
+
+  test("an app-server that refuses includedThreadIds gets the full archived listing", async () => {
+    writeRollout("sessions", "thread-on-disk");
+    writeRollout("sessions", "thread-listed-archived");
+    const h = await harness({
+      "thread/list": (params) => {
+        if (params.archived !== true) return { data: [], nextCursor: null };
+        if (params.includedThreadIds !== undefined) {
+          throw Object.assign(new Error("unknown field `includedThreadIds`"), { rpcCode: -32602 });
+        }
+        return { data: [threadPayload("thread-listed-archived")], nextCursor: null };
+      },
+    });
+    const ids = (await h.runtime.listSessions()).sessions.map((session) => session.id);
+    expect(ids).toContain("thread-on-disk");
+    expect(ids).not.toContain("thread-listed-archived");
+  });
+
   test("archived conversations are listed last and flagged, only when asked for", async () => {
     writeRollout("sessions", "thread-live");
     writeRollout("sessions", "thread-listed-archived");

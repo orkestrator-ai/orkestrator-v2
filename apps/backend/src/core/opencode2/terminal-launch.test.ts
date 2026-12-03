@@ -69,9 +69,11 @@ describe("buildOpenCode2TerminalCommand", () => {
         },
       );
       expect(result.status).toBe(0);
-      expect(Bun.JSONC.parse(await Bun.file(report).text())).toEqual(
-        model && model !== "default" ? { ...config, model } : config,
-      );
+      expect(Bun.JSONC.parse(await Bun.file(report).text())).toEqual({
+        ...config,
+        automations: false,
+        ...(model && model !== "default" ? { model } : {}),
+      });
       expect(result.stdout).toBe(inherited);
       expect(await Bun.file(marker).exists()).toBe(false);
     },
@@ -142,7 +144,7 @@ describe("buildOpenCode2TerminalCommand", () => {
       `arg=${prompt}`,
     ]);
     expect(lines.filter((line) => !line.startsWith("arg="))).toEqual([
-      `OPENCODE_CONFIG_CONTENT=${JSON.stringify({ model: "opencode-go/claude-haiku-5-5" })}`,
+      `OPENCODE_CONFIG_CONTENT=${JSON.stringify({ automations: false, model: "opencode-go/claude-haiku-5-5" })}`,
       `OPENCODE_CONFIG_DIR=${configDir}`,
       `OPENCODE_DB=${openCode2HostPaths(dataDir).database}`,
       "OPENCODE_DISABLE_AUTOUPDATE=1",
@@ -164,9 +166,9 @@ describe("buildOpenCode2TerminalCommand", () => {
     expect(command).toContain(
       `OPENCODE_CONFIG=${JSON.stringify(openCode2HostPaths("/data").customConfig).replaceAll('"', "'")}`,
     );
-    expect(command).not.toContain("OPENCODE_CONFIG_CONTENT");
+    expect(command).toContain("export OPENCODE_CONFIG_CONTENT &&");
     expect(command).not.toContain("--prompt");
-    expect(command).toEndWith("'/managed/opencode2' --standalone");
+    expect(command).toEndWith("'/managed/opencode2' --standalone )");
   });
 });
 
@@ -203,7 +205,7 @@ describe("resolveOpenCode2TerminalCommand", () => {
       initialPrompt: "Hi",
     });
     expect(command).toContain("'/toolchains/bin/current/opencode2' --standalone --prompt 'Hi'");
-    expect(command).toContain('model: "anthropic/claude-sonnet"');
+    expect(command).toContain('"model":"anthropic/claude-sonnet"');
     expect(writeConfig).toHaveBeenCalledTimes(1);
   });
 

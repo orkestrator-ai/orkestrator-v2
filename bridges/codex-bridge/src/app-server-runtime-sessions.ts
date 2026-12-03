@@ -63,6 +63,7 @@ import { normalizeExplicitSessionTitle, persistSessionTitle } from "./session-ti
 import {
   AppServerRpcError,
   codexFailureReason,
+  isCodexUsageLimitCode,
   isMissingRolloutError,
 } from "./app-server/errors.js";
 
@@ -1553,7 +1554,7 @@ export class CodexRuntimeSessions {
     phase: SessionPhase;
     title?: string;
     error?: string;
-    /** `usage-limit` beside `error` when app-server said `usageLimitExceeded`. */
+    /** `usage-limit` beside `error` when app-server said a usage or spend limit stopped it. */
     errorCode?: typeof USAGE_LIMIT_ERROR_CODE;
     /** The provider-neutral reason beside `error`, when app-server's code settles it. */
     failureReason?: ProviderFailureReason;
@@ -1616,7 +1617,7 @@ export class CodexRuntimeSessions {
       error,
       // The provider's own word that the account's plan is used up, so the
       // backend need not match `error`'s wording. Only beside that failure.
-      ...(phase === "failed" && error !== undefined && context?.errorCode === "usageLimitExceeded"
+      ...(phase === "failed" && error !== undefined && isCodexUsageLimitCode(context?.errorCode)
         ? { errorCode: USAGE_LIMIT_ERROR_CODE }
         : {}),
       ...failureReasonField(

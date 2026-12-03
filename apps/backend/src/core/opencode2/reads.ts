@@ -25,6 +25,7 @@ import {
   hydrateOpenCode2Subagents,
   openCode2RunBoundary,
   openCode2SessionState,
+  type OpenCode2BackgroundTaskReader,
   type OpenCode2RunBoundary,
   type OpenCode2SessionState,
 } from "./session-state.js";
@@ -65,6 +66,8 @@ export class OpenCode2SessionReads {
     private readonly client: OpenCode2Client,
     live: () => boolean,
     private readonly liveSessions?: OpenCode2LiveSessions,
+    /** The session's background tasks for its state snapshots (`jobs.ts`). */
+    private readonly backgroundTasks?: OpenCode2BackgroundTaskReader,
   ) {
     this.interactions = new OpenCode2InteractionAdapter(client, client.directory);
     this.transcript = new OpenCode2TranscriptState(live);
@@ -115,7 +118,14 @@ export class OpenCode2SessionReads {
     status: ProviderStatus,
     runBoundary?: OpenCode2RunBoundary,
   ): Promise<OpenCode2SessionState> {
-    return openCode2SessionState(this.client, sessionId, status, undefined, runBoundary);
+    return openCode2SessionState(
+      this.client,
+      sessionId,
+      status,
+      undefined,
+      runBoundary,
+      this.backgroundTasks,
+    );
   }
 
   /** State plus the newest rows (normalized, sub-agents hydrated), for `interactiveSnapshot`. */
@@ -129,7 +139,14 @@ export class OpenCode2SessionReads {
     const rows = await this.newestRows(sessionId, OPENCODE2_TRANSCRIPT_READ_LIMIT + 1);
     const complete = rows.length <= OPENCODE2_TRANSCRIPT_READ_LIMIT;
     const window = rows.slice(-OPENCODE2_TRANSCRIPT_READ_LIMIT);
-    const state = await openCode2SessionState(this.client, sessionId, status, window, runBoundary);
+    const state = await openCode2SessionState(
+      this.client,
+      sessionId,
+      status,
+      window,
+      runBoundary,
+      this.backgroundTasks,
+    );
     const context = await openCode2HeadContext(window, this.liveSessions);
     const messages = await hydrateOpenCode2Subagents(
       this.client,

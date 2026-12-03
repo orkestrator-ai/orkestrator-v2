@@ -35,6 +35,8 @@ import {
   publicInteractions,
   resolveApproval,
 } from "./interactions.js";
+import { holdDialog, resolveDialog } from "./extension-dialogs.js";
+import { withPiNoticeFields } from "./pi-diagnostics.js";
 import { observeSessionRequest, publicLiveness } from "./liveness.js";
 import { listModels, markSessionDefault, refreshModels } from "./models.js";
 import { parseAgentMcpConnection } from "./mcp-config.js";
@@ -579,7 +581,11 @@ async function routeSession(
   const match = SESSION_ROUTE.exec(url.pathname);
   // `/hold` exists only under one approval; anywhere else it is a path this
   // bridge does not serve, exactly as before the suffix was routed.
-  if (!match || (match[4] !== undefined && !(match[2] === "approvals" && match[3]))) {
+  if (
+    !match ||
+    (match[4] !== undefined &&
+      !((match[2] === "approvals" || match[2] === "interactions") && match[3]))
+  ) {
     return json(response, 404, { error: "Not found" });
   }
   const state = sessions.get(match[1]!);
@@ -739,9 +745,12 @@ async function routeSession(
     // generation was built from (digests only), so the backend can report a
     // configuration change as applied on evidence rather than assumption.
     const mcpConfig = publicPiMcpConfig(state);
+    const health = state.health.snapshot();
     return json(response, 200, {
       summary: publicRuntime(state),
-      ...state.health.snapshot(),
+      ...health,
+      // The coded notices the backend keeps (`pi-diagnostics.ts`).
+      notices: health.notices.map(withPiNoticeFields),
       // On every body, so the backend can tell this bridge from one too old
       // to report which MCP configuration it loaded.
       mcpConfigReporting: MCP_CONFIG_REPORTING_VERSION,
@@ -887,8 +896,21 @@ async function routeSession(
   if (action === "approvals" && request.method === "POST" && subject) {
     return await handleApprovalDecision(request, response, state, subject);
   }
-  if (action === "interactions" && request.method === "GET") {
+  if (action === "interactions" && detail === "hold") {
+    if (request.method !== "POST") return json(response, 404, { error: "Not found" });
+    return await handleApprovalHold(request, response, state, subject!, holdDialog);
+  }
+  if (action === "interactions" && request.method === "GET" && !subject) {
     return json(response, 200, publicInteractions(state));
+  }
+  if (action === "interactions" && request.method === "POST" && subject) {
+    // An extension dialog's answer (`extension-dialogs.ts`). Anything that is
+    // not an accepted, offered answer is "no answer".
+    const body = await readJson(request);
+    if (!resolveDialog(state, decodeURIComponent(subject), body)) {
+      return json(response, 404, { error: "Interaction is no longer pending" });
+    }
+    return json(response, 200, { resolved: true });
   }
   if (action === "prompt" && request.method === "POST") {
     return await handlePrompt(request, response, state, clientSignal);
@@ -1366,14 +1388,17 @@ async function handleApprovalHold(
   response: ServerResponse,
   state: SessionState,
   approvalId: string,
+  // An extension dialog's card (`/interactions/:id/hold`) pauses the same way.
+  hold: typeof holdApproval | typeof holdDialog = holdApproval,
 ): Promise<void> {
   const body = await readJson(request);
   if (typeof body.held !== "boolean") {
     return json(response, 400, { error: "'held' must be a boolean" });
   }
-  const outcome = holdApproval(state, decodeURIComponent(approvalId), body.held);
+  const outcome = hold(state, decodeURIComponent(approvalId), body.held);
   if (outcome.result === "missing" || outcome.result === "settled") {
-    return json(response, 409, { error: "Approval is no longer pending", status: "stale" });
+    const what = hold === holdApproval ? "Approval" : "Interaction";
+    return json(response, 409, { error: `${what} is no longer pending`, status: "stale" });
   }
   if (outcome.result === "unavailable") {
     return json(response, 422, {

@@ -234,6 +234,19 @@ export const PI_MCP_CONFIG_FIXTURES: readonly PiMcpConfigFixture[] = [
     bridge: ["user:alias", "user:kept"],
   },
   {
+    name: "Pi rejects an unknown protocol revision and accepts auto and 2026-07-28",
+    user: {
+      $schema: "https://pi.dev/schemas/mcp.schema.json",
+      mcpServers: {
+        badProtocol: { command: "x", protocol: "2025-06-18" },
+        numericProtocol: { url: "https://p.example/mcp", protocol: 2026 },
+        auto: { command: "x", protocol: "auto" },
+        stateless: { url: "https://s.example/mcp", protocol: "2026-07-28" },
+      },
+    },
+    bridge: ["user:auto", "user:stateless"],
+  },
+  {
     name: "a bare map is read by the bridge only",
     user: { bare: { command: "x" } },
     bridge: ["user:bare"],

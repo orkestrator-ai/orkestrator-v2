@@ -1,10 +1,13 @@
 /**
  * Resolving the credential the SDK runs under, and minting one interactively.
  *
- * The SDK accepts three credentials in a fixed order — an explicit key, then
- * `CURSOR_API_KEY`, then a stored login. This bridge makes that order explicit
- * so an environment cannot silently fall back to an ambient key the user did
- * not choose, and so the settings UI can say which one is in play.
+ * Left to itself the SDK (1.5.3) takes an explicit key, then
+ * `GROK_BUILD_API_KEY`, then `CURSOR_API_KEY` (either non-blank, matched
+ * case-insensitively), then its stored login. This bridge resolves the key
+ * itself — `CURSOR_API_KEY`, then the login in Orkestrator's own store — and
+ * always passes it explicitly, so an environment cannot silently fall back to
+ * an ambient key the user did not choose (`GROK_BUILD_API_KEY` included), and
+ * so the settings UI can say which one is in play.
  *
  * Nothing here logs, returns or persists a key outside the SDK's own store.
  * `authStatus` deliberately reports only presence and expiry.

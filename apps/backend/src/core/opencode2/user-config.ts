@@ -29,6 +29,9 @@
  *   Neither the `plugin` key nor the user's plugin directories reach 2.x.
  * - **`OPENCODE_CONFIG`**, when the backend has one, is mirrored the same way
  *   to a file of its own and passed in its place.
+ * - **Orkestrator's own settings** ({@link OPENCODE2_FORCED_CONFIG}, 2.4.0's
+ *   `automations: false`) replace the user's in both, so the global mirror
+ *   is written even when the user has no file.
  *
  * Nothing is ever written below the user's directory. The mirror holds what
  * the user's files hold (API keys included), so it is owner-only, beside the
@@ -53,6 +56,47 @@ export const OPENCODE_USER_CONFIG_FILES = [
 
 /** The merged mirror inside the 2.x config directory. */
 export const OPENCODE2_USER_CONFIG_MIRROR_FILE = "opencode.jsonc";
+
+/**
+ * Settings every mirror carries over whatever the user's files say, so a
+ * server or terminal Orkestrator starts has them even when the user has no
+ * configuration at all.
+ *
+ * - `automations: false`: 2.4.0 shipped automations (prompts, scripts and
+ *   shell commands run on a timer, a cron schedule or an MCP event) as a
+ *   top-level key that defaults to on and replaced the `automations` flag.
+ *   They wake sessions with prompts Orkestrator never sent, so they stay
+ *   off (owner decision, 2026-12-03). With it off OpenCode offers no
+ *   automation tools and refuses the automation routes. Launchers also enforce
+ *   this in inline configuration or in the filtered project layer.
+ */
+export const OPENCODE2_FORCED_CONFIG: Readonly<Record<string, unknown>> = Object.freeze({
+  automations: false,
+});
+
+/** Merge the final inline layer while keeping the caller's other settings. */
+export function openCode2InlineConfig(inline?: string, model?: string): string {
+  const config = Bun.JSONC.parse(inline?.trim() || "{}");
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("OpenCode inline configuration must be a JSONC object.");
+  }
+  return JSON.stringify({ ...config, ...OPENCODE2_FORCED_CONFIG, ...(model ? { model } : {}) });
+}
+
+/** The same merge, evaluated by Bun in the terminal's own login environment. */
+export function openCode2TerminalInlineConfigScript(model?: string): string {
+  const overlay = { ...OPENCODE2_FORCED_CONFIG, ...(model ? { model } : {}) };
+  return [
+    "try {",
+    'const config = Bun.JSONC.parse(process.env.OPENCODE_CONFIG_CONTENT?.trim() || "{}");',
+    'if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error();',
+    `process.stdout.write(JSON.stringify({ ...config, ...${JSON.stringify(overlay)} }));`,
+    "} catch {",
+    'process.stderr.write("OpenCode inline configuration must be a JSONC object.\\n");',
+    "process.exitCode = 1;",
+    "}",
+  ].join(" ");
+}
 
 /**
  * Global-directory entries 2.2.6 reads (`config/plugin/agent.ts`,
@@ -92,9 +136,12 @@ export interface OpenCodeUserConfigMerge {
  * Merge the user's files into one 2.x-safe document. Self-contained (it uses
  * only `Bun.JSONC` and built-ins), because the container start script runs
  * its source with the image's Bun (`buildOpenCode2ContainerUserConfigScript`).
+ * `forced` keys replace the user's; with any, a document is written even
+ * when no file could be read.
  */
 export function mergeOpenCodeUserConfig(
   files: readonly OpenCodeUserConfigFile[],
+  forced: Readonly<Record<string, unknown>> = {},
 ): OpenCodeUserConfigMerge {
   type Json = unknown;
   type JsonObject = Record<string, Json>;
@@ -156,6 +203,11 @@ export function mergeOpenCodeUserConfig(
       merged.instructions = [...new Set(instructions.flat() as Json[])];
     }
   }
+  const forcedKeys = Object.keys(forced).filter((key) => key !== "__proto__");
+  if (forcedKeys.length > 0) {
+    merged ??= {};
+    for (const key of forcedKeys) merged[key] = forced[key];
+  }
   if (!merged) return { rejected, droppedPlugins };
   const text =
     "// Written by Orkestrator from your OpenCode configuration for its OpenCode 2 servers.\n" +
@@ -214,7 +266,7 @@ for (const name of ${JSON.stringify(OPENCODE_USER_CONFIG_FILES)}) {
     files.push({ name, directory: source, text: fs.readFileSync(path.join(source, name), "utf8") });
   } catch {}
 }
-const result = merge(files);
+const result = merge(files, ${JSON.stringify(OPENCODE2_FORCED_CONFIG)});
 if (result.rejected.length) {
   process.stderr.write("OpenCode 2 left out unreadable configuration: " + result.rejected.join(", ") + "\\n");
 }
@@ -281,7 +333,7 @@ async function mirrorFiles(
     });
     if (text !== undefined) read.push({ name, directory: path.dirname(file), text });
   }
-  const result = mergeOpenCodeUserConfig(read);
+  const result = mergeOpenCodeUserConfig(read, OPENCODE2_FORCED_CONFIG);
   // Names only: the files themselves may hold credentials.
   if (result.rejected.length) {
     log.warn("user-config.rejected", { source: label, files: result.rejected.join(",") });

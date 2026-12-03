@@ -51,7 +51,7 @@ import {
   type ClaudeRuntimeTasks,
   createClaudeRuntimeTasks,
 } from "./session-manager-background-tasks.js";
-import { sessionOperationError } from "./session-manager-core.js";
+import { sessionOperationError, setClaudePermissionMode } from "./session-manager-core.js";
 import { sessionHasPendingInteractions } from "./session-manager-lifecycle.js";
 import type { ClaudeRuntimeIdleTimer } from "./session-manager-runtime-idle.js";
 import { requestsUltracode } from "./ultracode.js";
@@ -71,6 +71,7 @@ export interface ClaudeRuntimeTurn {
   recordBackgroundTaskHook: HookCallback;
   recordPreCompact: HookCallback;
   recordPostCompact: HookCallback;
+  recordInterrupt: HookCallback;
   /** The workflow-result attempt this turn declared, if any. */
   workflowResultTurn(): WorkflowResultTurn | undefined;
   applyCommandChanges(toolUseId: string, change: MeasuredWorkspaceChange): void;
@@ -704,17 +705,21 @@ export function claudeLiveSettings(input: {
  * sent: the CLI changes some of them itself (an approved plan leaves plan mode,
  * a refusal can fall back to another model), so a remembered value can be
  * stale. Each is an idempotent control request on the live process.
+ *
+ * Returns the permission mode the CLI says is now in effect (see
+ * `setClaudePermissionMode`), which the caller records in place of the one
+ * asked for.
  */
 export async function applyClaudeLiveSettings(
   runtime: ClaudeRuntime,
   next: ClaudeLiveSettings,
-): Promise<void> {
+): Promise<PermissionMode | undefined> {
   if (next.thinking === "adaptive" && runtime.launch.thinking !== "adaptive") {
     throw sessionOperationError("conflict", "Adaptive thinking requires a new Claude runtime");
   }
   const control: ClaudeQueryControl = runtime.control;
   await control.setModel?.(next.model);
-  await control.setPermissionMode?.(next.permissionMode);
+  const permissionMode = await setClaudePermissionMode(control, next.permissionMode);
   if (next.thinking === "disabled") await control.setMaxThinkingTokens?.(0, "omitted");
   else if (next.thinking.startsWith("budget-")) {
     const tokens = Number(next.thinking.slice("budget-".length));
@@ -730,4 +735,5 @@ export async function applyClaudeLiveSettings(
   });
   runtime.session.ultracode = next.ultracode;
   runtime.session.ultracodeApplied = next.ultracode;
+  return permissionMode;
 }

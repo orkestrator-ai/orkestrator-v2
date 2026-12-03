@@ -54,6 +54,7 @@ describe("codexGitHubCredentialThreadConfig", () => {
         "GH_ENTERPRISE_TOKEN",
         "GITHUB_ENTERPRISE_TOKEN",
         "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "COPILOT_GITHUB_TOKEN",
         "ORKESTRATOR_GITHUB_CREDENTIAL_FILE",
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_KEY_*",

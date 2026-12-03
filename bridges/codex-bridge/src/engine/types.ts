@@ -80,6 +80,12 @@ export interface EngineError {
    * `responseStreamDisconnected`, …), when it had one.
    */
   httpStatusCode?: number;
+  /**
+   * How long the provider asked to wait before retrying. Codex 0.173.0 reports
+   * none (`TurnError` has no such field), so nothing sets it yet; the capacity
+   * backoff honours it when something does (`capacityRetryWaitMs`).
+   */
+  retryAfterMs?: number;
 }
 
 export type EngineTurnStatus = "completed" | "interrupted" | "failed";
@@ -179,11 +185,14 @@ export interface EngineRateLimitWindow {
    * be merged per window rather than replaced. The label cannot be that key: for
    * the primary window it is the account's plan name and changes independently.
    */
-  slot: "primary" | "secondary";
+  slot: "primary" | "secondary" | "spend";
   label: string;
   usedPercent?: number;
   resetsAt?: string;
   windowMinutes?: number;
+  /** The `spend` window's ceiling and what is left of it, in the account's currency. */
+  limit?: number;
+  remaining?: number;
 }
 
 /**
@@ -199,6 +208,8 @@ export interface EngineRateLimitWindowUpdate {
   usedPercent?: number;
   resetsAt?: string;
   windowMinutes?: number;
+  limit?: number;
+  remaining?: number;
 }
 
 export interface EngineTurnUsage {
@@ -229,6 +240,21 @@ export interface EngineAccountUsageWindow {
   tokens?: number;
 }
 
+/**
+ * The account's spend control (Codex 0.173.0 `RateLimitSnapshot.individualLimit`
+ * and `spendControlReached`): amounts parsed from app-server's decimal
+ * strings, `usedPercent` from its `remainingPercent`. `limit`, `remaining`,
+ * `usedPercent` and `resetsAt` are the provider-neutral window's names.
+ */
+export interface EngineSpendControl {
+  limit?: number;
+  used?: number;
+  remaining?: number;
+  usedPercent?: number;
+  resetsAt?: string;
+  reached?: boolean;
+}
+
 export interface EngineUsageSnapshot {
   usedTokens: number;
   occupancyUnknown?: true;
@@ -243,6 +269,8 @@ export interface EngineUsageSnapshot {
   lastTurnTokens?: number;
   sessionTokens?: number;
   rateLimits?: EngineRateLimitWindow[];
+  /** Which limit stopped the account (`RateLimitSnapshot.rateLimitReachedType`). */
+  rateLimitReachedType?: string;
   turns?: EngineTurnUsage[];
   account?: EngineAccountUsageWindow[];
   estimated: false;
@@ -338,7 +366,16 @@ export interface ListThreadsOptions {
   cursor?: string;
   /** true returns archived threads only; false/absent returns active threads. */
   onlyArchived?: boolean;
+  /**
+   * Only these threads (Codex 0.173.0 `includedThreadIds`): at most
+   * {@link MAX_INCLUDED_THREAD_IDS}, repeated on every page; empty matches
+   * nothing. An older app-server rejects the request.
+   */
+  includedThreadIds?: readonly string[];
 }
+
+/** app-server's limit on `ThreadListParams.includedThreadIds`. */
+export const MAX_INCLUDED_THREAD_IDS = 100;
 
 export interface ListThreadsResult {
   threads: EngineThread[];
@@ -536,6 +573,8 @@ export type EngineEvent = EngineEventMeta &
     | {
         kind: "account.rateLimits.updated";
         rateLimits: EngineRateLimitWindowUpdate[];
+        spendControl?: EngineSpendControl;
+        rateLimitReachedType?: string;
       }
     | { kind: "engine.state"; state: EngineState; detail?: string }
     /**

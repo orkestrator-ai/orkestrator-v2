@@ -40,13 +40,13 @@ describe("containerOpenCodeTerminalCommand", () => {
     expect(line.startsWith("( ")).toBe(true);
   });
 
-  test("the model goes through inline configuration; the default one adds nothing", () => {
+  test("the model goes through inline configuration; the default adds no model", () => {
     const withModel = containerOpenCodeTerminalCommand(opencodeTab({ model: "opencode/big" }));
-    expect(withModel).toContain('model: "opencode/big"');
+    expect(withModel).toContain('"opencode/big"');
     expect(withModel).toContain("export OPENCODE_CONFIG_CONTENT &&");
     expect(withModel).not.toContain("--model");
-    expect(containerOpenCodeTerminalCommand(opencodeTab({ model: "default" }))).not.toContain(
-      "OPENCODE_CONFIG_CONTENT",
+    expect(containerOpenCodeTerminalCommand(opencodeTab({ model: "default" }))).toContain(
+      "export OPENCODE_CONFIG_CONTENT &&",
     );
   });
 
@@ -125,6 +125,7 @@ describe("running the command", () => {
     expect(env.ARGS).toBe(`--standalone --prompt it's "$HOME"`);
     expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!)).toEqual({
       theme: "mine",
+      automations: false,
       model: "fixture/model",
     });
     expect(env.OPENCODE_CONFIG_DIR).toBe(configDir);

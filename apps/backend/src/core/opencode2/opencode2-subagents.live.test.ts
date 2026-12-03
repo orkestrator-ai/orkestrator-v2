@@ -116,6 +116,11 @@ liveTest(
     };
     await p.send(id, launch(20), { requestId: "bg-stop" });
     await until(async () => (await idleRows(id)) === 1 && (await p.activity(id)) === "working");
+    // 2.4.4 lists the child as a sub-agent job; the stop cancels it through the job route.
+    await until(async () => (await p.backgroundTasks(id)).some((task) => task.kind === "agent"));
+    expect(await p.backgroundTasks(id)).toEqual([
+      expect.objectContaining({ kind: "agent", status: "running", cancellable: true }),
+    ]);
     await p.abort(id);
     fixture!.model.hold = undefined;
     await until(async () => (await p.activity(id)) === "idle", 10_000);
@@ -131,6 +136,10 @@ liveTest(
     ).toBe(true);
     const [card] = await subagentCards(id);
     expect(card).toMatchObject({ agentState: "failed" });
+    // The child's own foreground command is not background work, so only the child's job is listed.
+    expect((await p.backgroundTasks(id)).map((task) => [task.kind, task.status])).toEqual([
+      ["agent", "killed"],
+    ]);
     await Bun.sleep(1_000);
     expect(await p.activity(id)).toBe("idle");
   },

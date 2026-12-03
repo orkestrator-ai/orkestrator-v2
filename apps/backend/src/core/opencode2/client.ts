@@ -19,8 +19,10 @@
  * request took effect.
  */
 import { ProviderUnavailableError } from "../agent-provider-contract.js";
+import { parseOpenCode2BackgroundJob } from "./jobs.js";
 import type {
   OpenCode2BackgroundJob,
+  OpenCode2BackgroundJobKind,
   OpenCode2Form,
   OpenCode2InboxDelivery,
   OpenCode2InboxItem,
@@ -370,16 +372,17 @@ export class OpenCode2Client {
   }
 
   /**
-   * Background jobs (`GET /api/experimental/job`): the work a session moved
-   * to the background whose report has not reached its inbox yet. Since
-   * 2.3.1 every foreground shell still running at its timeout becomes one.
-   * The route is experimental upstream (no compatibility promise), so it is
-   * held to the exact pin like `/api/experimental/mcp/*` and re-read on every
-   * bump. `sessionId` filters to that session's jobs, `descendants` adds its
-   * child sessions'; an unknown session is a 404.
+   * Background jobs (`GET /api/experimental/job`, `Job.Info`): the work a
+   * session moved to the background whose report has not reached its inbox
+   * yet (shells since 2.3.1, sub-agents, images, videos and Code Mode
+   * scripts). The route is experimental upstream (no compatibility promise),
+   * so it is held to the exact pin like `/api/experimental/mcp/*` and re-read
+   * on every bump. `sessionId` filters to that session's jobs, `descendants`
+   * adds its child sessions'; an unknown session is a 404. A job of a kind
+   * this pin does not know is skipped; a malformed entry rejects the read.
    */
   async listBackgroundJobs(
-    filter: { sessionId?: string; kind?: "shell"; descendants?: boolean } = {},
+    filter: { sessionId?: string; kind?: OpenCode2BackgroundJobKind; descendants?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<OpenCode2BackgroundJob[]> {
     const data = await this.request<unknown>(
@@ -400,34 +403,29 @@ export class OpenCode2Client {
     }
     const jobs: OpenCode2BackgroundJob[] = [];
     for (const entry of data) {
-      const job = asRecord(entry);
-      const time = asRecord(job?.time);
-      const status = job?.status;
-      if (
-        !job ||
-        typeof job.id !== "string" ||
-        !job.id ||
-        typeof job.kind !== "string" ||
-        !job.kind ||
-        typeof job.sessionID !== "string" ||
-        !job.sessionID ||
-        (status !== "running" &&
-          status !== "completed" &&
-          status !== "error" &&
-          status !== "cancelled") ||
-        typeof time?.started !== "number" ||
-        !Number.isFinite(time.started) ||
-        (time.completed !== undefined &&
-          (typeof time.completed !== "number" || !Number.isFinite(time.completed))) ||
-        (status !== "running" && time.completed === undefined) ||
-        (job.kind === "shell" &&
-          (typeof job.shellID !== "string" || !/^[a-zA-Z0-9_-]+$/.test(job.shellID)))
-      ) {
+      const job = parseOpenCode2BackgroundJob(entry);
+      if (job === undefined) {
         throw new ProviderUnavailableError("OpenCode background jobs contains a malformed entry");
       }
-      if (!filter.kind || job.kind === filter.kind) jobs.push(entry as OpenCode2BackgroundJob);
+      if (job && (!filter.kind || job.kind === filter.kind)) jobs.push(job);
     }
     return jobs;
+  }
+
+  /**
+   * Cancel a running background job (`POST /api/experimental/job/{id}/cancel`,
+   * 2.4.0): the job's own cancel step runs first (a sub-agent's child is
+   * interrupted, a video request is cancelled with its provider), then its
+   * work is interrupted and it settles `cancelled`, reporting to its session.
+   * A job that already finished, or an unknown id, answers 204 too.
+   */
+  async cancelJob(jobId: string, signal?: AbortSignal): Promise<void> {
+    await this.request(
+      "POST",
+      `/api/experimental/job/${seg(jobId)}/cancel`,
+      "OpenCode background job cancel",
+      { signal },
+    );
   }
 
   /**

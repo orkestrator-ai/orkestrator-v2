@@ -30,10 +30,13 @@ test("a compaction timeout cancels the run and fails its boundary after acknowle
     gate.resolve();
     await completion;
     expect(state.status).toBe("idle");
+    // The boundary failed, then the row saying the bridge's budget stopped it.
     expect(state.messages.flatMap((row) => row.parts)).toMatchObject([
       { type: "compaction", toolState: "failure", content: ABANDONED_COMPACTION_NOTE },
+      { type: "status", content: "Stopped by the system", interruption: { source: "system" } },
     ]);
-    expect(state.messages.every((row) => row.content === "")).toBe(true);
+    // No assistant prose was backfilled from the discarded summary.
+    expect(state.messages.slice(0, -1).every((row) => row.content === "")).toBe(true);
   } finally {
     gate.resolve();
     await completion;

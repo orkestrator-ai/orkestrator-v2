@@ -262,17 +262,34 @@ export function codexErrorInfoToCode(info: unknown): string | undefined {
 }
 
 /**
+ * The `codexErrorInfo` codes saying the account can spend no more: the plan's
+ * usage limit, or (0.173.0) the spend limit set on the API key, its project or
+ * its organization ("Your API … has reached its spend limit."). Each is the
+ * `usage-limit` failure kind, so the backend's account switch acts on it.
+ */
+const CODEX_USAGE_LIMIT_CODES: ReadonlySet<string> = new Set([
+  "usageLimitExceeded",
+  "apiKeySpendLimitExceeded",
+  "projectSpendLimitExceeded",
+  "organizationSpendLimitExceeded",
+]);
+
+/** Whether an app-server `codexErrorInfo` code is a usage or spend limit. */
+export function isCodexUsageLimitCode(code: string | undefined): boolean {
+  return code !== undefined && CODEX_USAGE_LIMIT_CODES.has(code);
+}
+
+/**
  * The provider-neutral failure reason for an app-server `codexErrorInfo`
  * code, or undefined when the code does not settle it (`badRequest`,
  * `other`, a policy refusal) and the error text should decide. See
  * `@orkestrator/protocol/provider-failures`.
  */
 export function codexFailureReason(code: string | undefined): ProviderFailureReason | undefined {
+  if (isCodexUsageLimitCode(code)) return "usage-limit";
   switch (code) {
     case "unauthorized":
       return "authentication";
-    case "usageLimitExceeded":
-      return "usage-limit";
     case "rateLimitExceeded":
       return "rate-limit";
     case "modelNotFound":

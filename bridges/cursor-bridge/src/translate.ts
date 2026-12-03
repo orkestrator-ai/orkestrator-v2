@@ -24,6 +24,10 @@ import {
 } from "./config.js";
 import type { InteractionUpdate, NestedTaskUpdate } from "@cursor/sdk";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
+import {
+  interruptionNoticeText,
+  type NativeAgentInterruption,
+} from "@orkestrator/protocol/native-agent";
 import { recordObservedMcpTool } from "./mcp.js";
 import {
   EncodedObjectSizes,
@@ -32,6 +36,13 @@ import {
 } from "@orkestrator/protocol/node/transcript-budget";
 import { nextPartOrdinal } from "@orkestrator/protocol/transcript-part-ids";
 import { renderToolCall, type RenderedToolCall } from "./tool-rendering.js";
+import {
+  DETACHED_SUBAGENT_NOTE,
+  forgetSubagentLaunch,
+  noteBackgroundSubagentRunning,
+  noteSubagentLaunch,
+  settleBackgroundTask,
+} from "./background-tasks.js";
 import { sessionChanged, stateChanged, transcriptChanged } from "./state-revision.js";
 import {
   appendBounded,
@@ -95,6 +106,10 @@ const HANDLED_UPDATE_TYPES: Record<InteractionUpdate["type"] | NestedTaskUpdate[
     "tool-call-completed": true,
     "tool-call-delta": true,
     "shell-output-delta": true,
+    // SDK 1.5.3: a running shell call's stdout/stderr, addressed by its call
+    // id. Same buffer and progress line as `shell-output-delta`, which in
+    // 1.5.3 carries only a user shell-command action's output.
+    "shell-tool-call-delta": true,
     summary: true,
     "turn-ended": true,
     // A message the SDK appended to the conversation itself — which is where a
@@ -208,6 +223,9 @@ function applyUpdate(state: SessionState, update: unknown, context: UpdateContex
       break;
     case "shell-output-delta":
       applyShellOutputDelta(state, update, context);
+      break;
+    case "shell-tool-call-delta":
+      applyShellToolCallDelta(state, update);
       break;
     case "summary":
       applySummary(state, readText(update.summary), context);
@@ -445,6 +463,7 @@ function applySubagentLifecycle(
       agentId: subagent.agentId,
       toolState: "pending",
     });
+    noteSubagentLaunch(state, part.toolUseId, subagent);
     part.agentState = "active";
     return;
   }
@@ -458,8 +477,12 @@ function applySubagentLifecycle(
     const descriptor = state.activeSubagentDescriptors.get(part.toolUseId);
     if (descriptor) descriptor.toolState = "success";
     part.agentState = "active";
+    if (!state.backgroundTasks?.has(part.toolUseId)) {
+      noteBackgroundSubagentRunning(state, part.toolUseId, subagent);
+    }
     return;
   }
+  forgetSubagentLaunch(state, part.toolUseId);
   state.activeSubagentDescriptors.delete(part.toolUseId);
   part.agentState = failed ? "failed" : "finished";
 }
@@ -478,6 +501,8 @@ export function settleBackgroundChildren(state: SessionState): void {
   if (state.activeSubagentDescriptors.size === 0) return;
   const active = new Set(state.activeSubagentDescriptors.keys());
   state.activeSubagentDescriptors.clear();
+  // The task summaries settle even when a trim took the card out of view.
+  for (const callId of active) settleBackgroundTask(state, callId);
   for (const message of state.messages) {
     for (const part of message.parts) {
       if (part.type !== "tool-invocation" || !active.has(part.toolUseId)) continue;
@@ -489,8 +514,7 @@ export function settleBackgroundChildren(state: SessionState): void {
 }
 
 /** What a card says once nothing can observe its child any more. */
-export const DETACHED_SUBAGENT_NOTE =
-  "The turn ended while this sub-agent was still running in the background.";
+export { DETACHED_SUBAGENT_NOTE };
 
 /**
  * Close one sub-agent card, saying it was detached rather than that it finished.
@@ -579,8 +603,40 @@ function applyShellOutputDelta(
   // unrelated card happens to be last.
   const found = trailingPendingToolPart(state, "shell", context.parentTaskUseId);
   if (!found) return;
+  appendShellOutput(state, found, text, "event");
+}
+
+/**
+ * A running shell call's output as the SDK (1.5.3+) relays it: one stdout or
+ * stderr chunk, addressed by the call's own id, so it needs no guess about
+ * which card is newest. A chunk for a call that has settled, or that a trim
+ * evicted, is dropped: the result supersedes anything streamed.
+ */
+function applyShellToolCallDelta(state: SessionState, update: JsonObject): void {
+  const text = readText(update.content);
+  if (!text || !nonBlank(update.callId)) return;
+  const found = findToolPart(state, update.callId);
+  if (!found || found.part.toolState !== "pending") return;
+  appendShellOutput(state, found, text, "call");
+}
+
+/**
+ * Append streamed output to a pending shell card and its progress line.
+ *
+ * A card takes output from one channel only. Should the SDK ever send the same
+ * output both as `shell-output-delta` and `shell-tool-call-delta`, the second
+ * channel to arrive is ignored for that card rather than doubling its output.
+ */
+function appendShellOutput(
+  state: SessionState,
+  found: { message: BridgeMessage; part: BridgeToolPart },
+  text: string,
+  channel: "event" | "call",
+): void {
   const { message, part } = found;
   const source = toolSourceStates.get(part) ?? {};
+  if (source.streamChannel && source.streamChannel !== channel) return;
+  source.streamChannel = channel;
   const before = source.streamedOutput ?? "";
   // Continuing the buffer the card already shows is the per-frame case: charge
   // just the appended text instead of re-encoding a card whose output can be
@@ -1035,7 +1091,7 @@ function sumUsage(current: TurnUsage | undefined, next: TurnUsage): TurnUsage {
   return summed;
 }
 
-function usageLowerBound(...sources: Array<TurnUsage | undefined>): TurnUsage | undefined {
+export function usageLowerBound(...sources: Array<TurnUsage | undefined>): TurnUsage | undefined {
   const present = sources.filter((source): source is TurnUsage => source !== undefined);
   if (present.length === 0) return undefined;
   const lowerBound: TurnUsage = {};
@@ -1118,22 +1174,50 @@ export const RESUME_FELL_BACK_NOTICE =
  * the replacement agent's id, so a reload or a restart still shows it.
  */
 export function appendResumeFallbackNotice(state: SessionState): void {
+  appendStatusRow(state, RESUME_FELL_BACK_NOTICE, "warning");
+}
+
+/**
+ * The row that stands for an interrupted turn, written once when the turn
+ * ends: `interruption` says who stopped it (Stop = `user`, the bridge's turn
+ * budget = `system`, a close = `session`, the run ending on its own as
+ * cancelled = `provider`), and `content` is the shared wording for it, which
+ * older renderers show as is. It rides in the persisted transcript, so a
+ * restart restores it with the rest.
+ */
+export function appendInterruptionNotice(
+  state: SessionState,
+  interruption: NativeAgentInterruption,
+): void {
+  appendStatusRow(state, interruptionNoticeText(interruption), "info", {
+    interruption: { ...interruption },
+  });
+}
+
+/** A status line on a row of its own, between turns. */
+function appendStatusRow(
+  state: SessionState,
+  content: string,
+  severity: NonNullable<BridgeStatusPart["severity"]>,
+  extra: Pick<BridgeStatusPart, "interruption"> = {},
+): void {
   closeTextParts(state, undefined);
   state.currentAssistantMessageId = undefined;
   const messageId = randomBytes(12).toString("hex");
   const createdAt = new Date().toISOString();
   const part: BridgeStatusPart = {
     type: "status",
-    content: RESUME_FELL_BACK_NOTICE,
-    severity: "warning",
+    content,
+    severity,
     sourcePartId: `${messageId}:0`,
     sourceMessageId: messageId,
     createdAt,
+    ...extra,
   };
   const message: BridgeMessage = {
     id: messageId,
     role: "assistant",
-    content: RESUME_FELL_BACK_NOTICE,
+    content,
     parts: [part],
     createdAt,
   };

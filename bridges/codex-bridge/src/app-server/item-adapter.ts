@@ -17,6 +17,8 @@
  */
 import { isAbsolute } from "node:path";
 import type { EngineItem } from "../engine/types.js";
+import { moderationNoticeText } from "@orkestrator/protocol/native-agent";
+import { codexModeration } from "../messages/moderation.js";
 import type { CodexCollabAgentStatus, CodexCollabToolCallItem } from "../codex-collaboration.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -30,6 +32,21 @@ function str(value: unknown): string | undefined {
 /** A provider-reported duration; anything but a finite, non-negative number is unknown. */
 function durationMs(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** Longest MCP registration `environmentId` the bridge keeps. */
+export const MAX_ENVIRONMENT_ID_LENGTH = 128;
+
+/**
+ * An MCP registration's `environmentId` (Codex 0.173.0), or undefined when it
+ * is null, empty, too long or not a plain single-line string. An id is never
+ * truncated: a shortened one would name a different environment.
+ */
+export function boundedEnvironmentId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const id = value.trim();
+  if (!id || id.length > MAX_ENVIRONMENT_ID_LENGTH) return undefined;
+  return /[\u0000-\u001f\u007f]/.test(id) ? undefined : id;
 }
 
 function strArray(value: unknown): string[] {
@@ -223,9 +240,22 @@ export function adaptAppServerItem(raw: unknown): ItemAdaptationResult {
         raw.phase === "commentary" || raw.phase === "partial_answer" || raw.phase === "final_answer"
           ? raw.phase
           : undefined;
-      // `moderation` (0.169) is a ChatGPT presentation hint on a final answer
-      // ("unknown actions must be left for the producing client"). Codex's own
-      // TUI ignores it and the text is unchanged, so it is not read here.
+      // `moderation.display` (0.173) is `show`, `hide` or `block`. A hidden or
+      // blocked reply's text never enters the bridge: the item carries the
+      // notice instead, so no renderer, transcript read or structured-output
+      // parse can see it, and a completed item replaces any streamed deltas.
+      const moderation = codexModeration(raw.moderation);
+      if (moderation) {
+        return {
+          item: {
+            id,
+            type: "agent_message",
+            text: moderationNoticeText(moderation),
+            ...(phase ? { phase } : {}),
+            moderation,
+          } as EngineItem,
+        };
+      }
       return {
         item: {
           id,
@@ -293,6 +323,7 @@ export function adaptAppServerItem(raw: unknown): ItemAdaptationResult {
           }
         : undefined;
       const duration = durationMs(raw.durationMs);
+      const environmentId = boundedEnvironmentId(raw.environmentId);
       return {
         item: {
           id,
@@ -304,6 +335,7 @@ export function adaptAppServerItem(raw: unknown): ItemAdaptationResult {
           ...(result ? { result } : {}),
           ...(error ? { error: { message: error } } : {}),
           ...(duration === undefined ? {} : { duration_ms: duration }),
+          ...(environmentId ? { environment_id: environmentId } : {}),
         } as EngineItem,
       };
     }
@@ -508,6 +540,7 @@ export function planUpdateToTodoList(turnId: string, plan: unknown): EngineItem 
     .map((step) => ({
       text: str(step.step) ?? "",
       completed: step.status === "completed",
+      ...(step.status === "inProgress" ? { inProgress: true as const } : {}),
     }))
     .filter((step) => step.text.length > 0);
   if (items.length === 0) return null;

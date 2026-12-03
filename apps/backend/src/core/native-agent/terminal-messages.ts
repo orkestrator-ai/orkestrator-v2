@@ -49,7 +49,7 @@ export function nativeTerminalMessages(input: {
   error?: string;
   /** The bridge's structured reason for `error`. */
   failureReason?: ProviderFailureReason;
-  failedTurn?: { id: string; occurredAt: string; resetsAt?: string };
+  failedTurn?: { id: string; occurredAt: string; resetsAt?: string; retryAfterMs?: number };
   failureRequestId?: string;
   /** Provider-reported quota windows, for a usage limit's reset time. */
   rateLimits?: readonly NativeAgentRateLimitWindow[];
@@ -63,11 +63,14 @@ export function nativeTerminalMessages(input: {
       ? (input.failedTurn?.resetsAt ??
         exhaustedWindowReset(input.rateLimits, input.now ?? Date.now()))
       : undefined;
+  // Whatever the reason, a provider's Retry-After is worth showing on the row.
+  const retryAfterMs = input.error ? input.failedTurn?.retryAfterMs : undefined;
   const sessionFailure: ProviderFailureDescriptor | undefined =
-    input.failureReason || resetsAt
+    input.failureReason || resetsAt || retryAfterMs !== undefined
       ? {
           ...(input.failureReason ? { reason: input.failureReason } : {}),
           ...(resetsAt ? { resetsAt } : {}),
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
         }
       : undefined;
   const terminal: Array<{ kind: "error" | "stopped"; message: string }> = [

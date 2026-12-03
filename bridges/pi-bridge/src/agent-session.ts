@@ -100,6 +100,7 @@ import {
   appendLostWriteNotice,
   appendResumeFallbackNotice,
   applySessionEvent,
+  interruptionPart,
   providerDuration,
   replayNestedToolCalls,
 } from "./translate.js";
@@ -146,6 +147,9 @@ import {
   type BridgeMessagePart,
   type SessionState,
 } from "./state.js";
+import { extensionDialogBindings } from "./extension-dialogs.js";
+import { reportRuntimeDiagnostics } from "./pi-diagnostics.js";
+import { recordProviderResponse } from "./provider-limits.js";
 import { revisionChanged, stateChanged } from "./observation.js";
 
 const log = createLogger("bridge.pi");
@@ -747,13 +751,12 @@ async function createPiAgentSession(
  * errors have no listener and are swallowed. Discarding the create result left
  * every one of those silently off.
  *
- * No UI context is bound. Every field of `ExtensionBindings` is optional, and
- * an `ExtensionUIContext` is a terminal surface — overlays, footers, widgets,
- * raw key handlers — with no counterpart in a session served over HTTP.
- * Binding a stub that resolves every dialog to "no answer" would be
- * indistinguishable to an extension from a user dismissing it, which is the
- * honest answer here: this host cannot show one. Routing extension dialogs
- * through the interaction contract is plan 04's work, not a stub's.
+ * The UI context bound is Pi's own headless one with its three answerable
+ * dialogs (`select`, `confirm`, `input`) routed to interaction cards by their
+ * `blockedKind` (`extension-dialogs.ts`). The rest of an `ExtensionUIContext`
+ * is a terminal surface — overlays, footers, widgets, raw key handlers — with
+ * no counterpart in a session served over HTTP, so it keeps the headless
+ * behaviour. `ctx.hasUI` is therefore true.
  */
 export async function bindSessionExtensions(
   state: SessionState,
@@ -763,6 +766,8 @@ export async function bindSessionExtensions(
     await session.bindExtensions({
       // Not a terminal. `rpc` is the mode Pi's own programmatic host uses.
       mode: "rpc",
+      // Dialogs as cards; `ctx.abort()` recorded as the session's interruption.
+      ...extensionDialogBindings(state, session),
       onError: (error) => {
         // A command handler that throws is caught by Pi and reported only
         // here; the turn running it needs the failure as its outcome.
@@ -790,6 +795,9 @@ export async function bindSessionExtensions(
       detail: error instanceof Error ? error.message : String(error),
     });
   }
+  // What Pi's runtime collected while building this session (Pi 1.6.0+),
+  // including an invalid models.json (1.7.0+): reported once each.
+  reportRuntimeDiagnostics(state);
 }
 
 /**
@@ -1341,6 +1349,10 @@ function approvalExtension(state: SessionState): (pi: ExtensionAPI) => void {
         event.input,
       );
       return decision.block ? { block: true, reason: decision.reason } : undefined;
+    });
+    // Pi 1.6.1+: every provider HTTP response, errors and retries included.
+    pi.on("after_provider_response", (event, ctx) => {
+      recordProviderResponse(state, event, ctx.model?.provider);
     });
   };
 }
@@ -1915,6 +1927,14 @@ function hydrateHistory(state: SessionState): void {
       selectedModelId = boundedModelId(entry.provider, entry.modelId) ?? selectedModelId;
     }
     appendHistoricEntry(state, entry, selectedModelId);
+    // The turn that ended on this entry was interrupted: the same row the
+    // live turn wrote (`appendTurnInterruption`).
+    const interrupted = state.interruptedEntries?.get(entry.id);
+    if (interrupted) {
+      const messageId = randomBytes(12).toString("hex");
+      const part = interruptionPart({ source: interrupted }, messageId, entryCreatedAt(entry));
+      pushMessage(state, "assistant", part.content, [part], part.createdAt!, messageId);
+    }
   }
   boundTranscript(state);
   revisionChanged(state);

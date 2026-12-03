@@ -16,6 +16,7 @@ import path from "node:path";
 import { quoteShell } from "../commands/agent-support.js";
 import {
   OPENCODE2_CONTAINER_BUN,
+  OPENCODE2_FORCED_CONFIG,
   OPENCODE2_USER_CONFIG_MIRROR_FILE,
   buildOpenCode2ContainerUserConfigScript,
   mergeOpenCodeUserConfig,
@@ -138,6 +139,19 @@ describe("mergeOpenCodeUserConfig", () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(mergeOpenCodeUserConfig([])).toEqual({ rejected: [], droppedPlugins: false });
   });
+
+  test("forced settings replace the user's, and are written with no user file at all", () => {
+    const result = mergeOpenCodeUserConfig(
+      [{ name: "opencode.json", directory: "/u", text: '{"automations": true, "model": "a/b"}' }],
+      OPENCODE2_FORCED_CONFIG,
+    );
+    expect(parse(result.text)).toEqual({ automations: false, model: "a/b" });
+    expect(parse(mergeOpenCodeUserConfig([], OPENCODE2_FORCED_CONFIG).text)).toEqual({
+      automations: false,
+    });
+    // Automations (2.4.0) stay off on every server and terminal Orkestrator starts.
+    expect(OPENCODE2_FORCED_CONFIG).toEqual({ automations: false });
+  });
 });
 
 describe("openCodeUserConfigDirectory", () => {
@@ -182,6 +196,7 @@ describe("mirrorOpenCodeUserConfig", () => {
     const mirror = path.join(f.configDir, OPENCODE2_USER_CONFIG_MIRROR_FILE);
     expect(parse(await readFile(mirror, "utf8"))).toEqual({
       mcp: { mine: { type: "local", command: ["m"] } },
+      automations: false,
     });
     expect((await stat(mirror)).mode & 0o777).toBe(0o600);
     for (const entry of ["command", "skills", "AGENTS.md"]) {
@@ -202,11 +217,12 @@ describe("mirrorOpenCodeUserConfig", () => {
       customConfigFile: f.customConfigFile,
       env,
     });
-    expect(parse(await readFile(mirror, "utf8"))).toEqual({ model: "a/b" });
+    expect(parse(await readFile(mirror, "utf8"))).toEqual({ model: "a/b", automations: false });
     expect(await lstat(path.join(f.configDir, "command")).catch(() => undefined)).toBeUndefined();
     expect(await readlink(path.join(f.configDir, "skills"))).toBe(path.join(f.userDir, "skills"));
 
-    // No user files: no mirror, and a stale `opencode.json` 2.x may have written is removed.
+    // No user files: a mirror of Orkestrator's own settings only, and a stale
+    // `opencode.json` 2.x may have written is removed.
     await rm(path.join(f.userDir, "opencode.json"));
     await writeFile(path.join(f.configDir, "opencode.json"), "{}");
     await mirrorOpenCodeUserConfig({
@@ -214,7 +230,7 @@ describe("mirrorOpenCodeUserConfig", () => {
       customConfigFile: f.customConfigFile,
       env,
     });
-    await expect(stat(mirror)).rejects.toThrow();
+    expect(parse(await readFile(mirror, "utf8"))).toEqual({ automations: false });
     await expect(stat(path.join(f.configDir, "opencode.json"))).rejects.toThrow();
   });
 
@@ -246,6 +262,7 @@ describe("mirrorOpenCodeUserConfig", () => {
     });
     expect(parse(await readFile(f.customConfigFile, "utf8"))).toEqual({
       agent: { a: { prompt: `{file:${path.dirname(custom)}/./p.md}` } },
+      automations: false,
     });
     // Unset again: the mirror goes too.
     await mirrorOpenCodeUserConfig({
@@ -276,7 +293,10 @@ describe("buildOpenCode2ContainerUserConfigScript", () => {
     const run = Bun.spawnSync(["bash", "-c", `set -e\n${local}`], { stderr: "pipe" });
     expect(run.exitCode).toBe(0);
     const mirror = await readFile(path.join(configDir, OPENCODE2_USER_CONFIG_MIRROR_FILE), "utf8");
-    expect(parse(mirror)).toEqual({ mcp: { m: { type: "local", command: ["x"] } } });
+    expect(parse(mirror)).toEqual({
+      mcp: { m: { type: "local", command: ["x"] } },
+      automations: false,
+    });
     expect(await readlink(path.join(configDir, "agents"))).toBe(path.join(userDir, "agents"));
     expect(await lstat(path.join(configDir, "plugins")).catch(() => undefined)).toBeUndefined();
 

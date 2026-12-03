@@ -3821,7 +3821,8 @@ printf '["exists","missing"]'
       if (user === "node") {
         expect(written).toContain(`'${OPENCODE2_CONTAINER_CLI_PATH}' --standalone --prompt 'Hi'`);
         expect(written).toEndWith(" fi )\n");
-        expect(written).toContain('model: "opencode/big-pickle"');
+        expect(written).toContain('"model":"opencode/big-pickle"');
+        expect(written).toContain('"automations":false');
         expect(written).not.toContain("--model");
       } else {
         // Root never runs a binary through the agent's own path.

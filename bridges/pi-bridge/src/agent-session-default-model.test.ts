@@ -39,6 +39,8 @@ function installRuntimeWithModels(
           provider === "openai-codex" ? (chatGpt?.backend ?? []) : [],
         isUsingSubscription: (provider: string) => provider === chatGpt?.subscription,
         refresh: async () => undefined,
+        // Since Pi 1.7 `createAgentSessionServices` reads the models.json error.
+        getError: () => undefined,
       }) as unknown as ModelRuntime,
   );
   refreshModels();
@@ -293,16 +295,16 @@ describe("default model", () => {
   });
 
   test("constructs a ChatGPT login's session with no saved default on a model it runs", async () => {
-    const runs = model("openai", "gpt-6.1-sol");
+    const runs = model("openai", "gpt-6.2-sol");
     installRuntimeWithModels([model("openai", "gpt-4"), model("openai", "gpt-5.5"), runs], {
       subscription: "openai",
-      backend: [model("openai-codex", "gpt-6.1-sol")],
+      backend: [model("openai-codex", "gpt-6.2-sol")],
     });
     const state = newSessionState();
     try {
       const attached = await ensureSession(state);
       expect(attached.model).toBe(runs);
-      expect(state.composer.selectedModelId).toBe("openai/gpt-6.1-sol");
+      expect(state.composer.selectedModelId).toBe("openai/gpt-6.2-sol");
       let promptedModel: Model<Api> | undefined;
       const prompt = spyOn(attached, "prompt").mockImplementation(async (_text, options) => {
         promptedModel = attached.model;

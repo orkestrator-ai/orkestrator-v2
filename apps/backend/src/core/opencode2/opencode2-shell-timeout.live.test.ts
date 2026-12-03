@@ -62,6 +62,33 @@ async function idleRows(id: string): Promise<number> {
 }
 
 liveTest(
+  "the provider follows a background job from experimental.job.updated, not from job reads (2.4.4)",
+  async () => {
+    const p = provider!;
+    await until(async () => p.jobs.current);
+    const id = await p.createSession("build", "live", { model: "fixture/fixture" });
+    const events = p.jobs.events;
+    await p.send(id, timedOut("sleep 3; echo LIVE-JOB-EVENT"), { requestId: "job-event" });
+    // The job is known from its event while the tracker stays current.
+    await until(async () =>
+      (await p.backgroundTasks(id)).some((task) => task.status === "running"),
+    );
+    expect(await p.backgroundTasks(id)).toEqual([
+      expect.objectContaining({ kind: "shell", status: "running", cancellable: true }),
+    ]);
+    await until(async () =>
+      (await p.backgroundTasks(id)).some((task) => task.status === "completed"),
+    );
+    const [task] = await p.backgroundTasks(id);
+    expect(task?.durationMs).toBeGreaterThanOrEqual(2_000);
+    expect(p.jobs.current).toBe(true);
+    // Started and ended, at least: the server published both on the location's stream.
+    expect(p.jobs.events - events).toBeGreaterThanOrEqual(2);
+  },
+  60_000,
+);
+
+liveTest(
   "a timed-out command finishes while nobody reads the session, and its outcome is there on return",
   async () => {
     const p = provider!;
@@ -125,7 +152,8 @@ liveTest(
       expect(snapshot).toContain(`Background command completed: ${command}\\nLIVE-SHELL-DONE`);
       const report = (await rows(id)).find((row) => row.type === "synthetic");
       expect(report?.metadata).toMatchObject({ source: "shell", state: "completed" });
-      expect(report?.metadata?.shellID).toBe(jobs[0]?.shellID);
+      const [job] = jobs;
+      expect(report?.metadata?.shellID).toBe(job?.kind === "shell" ? job.shellID : undefined);
       expect(await client!.listBackgroundJobs({ sessionId: id })).toEqual([]);
     } finally {
       await fresh.dispose();

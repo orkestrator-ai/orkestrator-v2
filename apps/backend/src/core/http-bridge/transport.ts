@@ -1,5 +1,6 @@
 import { turnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import {
+  boundedRetryAfterMs,
   providerFailureReason,
   type ProviderFailureReason,
 } from "@orkestrator/protocol/provider-failures";
@@ -372,11 +373,20 @@ export function bridgeSessionErrorFields(payload: Record<string, unknown>): {
   const id = raw?.id;
   const occurredAt = normalizedFailureTime(raw?.occurredAt);
   const resetsAt = normalizedFailureTime(raw?.resetsAt);
+  // The provider's own Retry-After, bounded to a day; absent when unreported.
+  const retryAfterMs = boundedRetryAfterMs(raw?.retryAfterMs);
   return {
     error: payload.error,
     ...(failureReason ? { failureReason } : {}),
     ...(typeof id === "string" && id.length > 0 && id.length <= 512 && occurredAt
-      ? { failedTurn: { id, occurredAt, ...(resetsAt ? { resetsAt } : {}) } }
+      ? {
+          failedTurn: {
+            id,
+            occurredAt,
+            ...(resetsAt ? { resetsAt } : {}),
+            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+          },
+        }
       : {}),
   };
 }

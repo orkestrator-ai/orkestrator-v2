@@ -234,6 +234,7 @@ import {
 } from "@/stores/nativeNoticeDismissalStore";
 import {
   nativeNoticeDismissalId,
+  nativeNoticeDisplayText,
   nativeNoticeToastId,
   nativeNoticeToastType,
 } from "./native-notice-identity";
@@ -3620,7 +3621,8 @@ export function SharedNativeAgentController({
       const noticeId = nativeNoticeDismissalId(notice);
       const toastId = nativeNoticeToastId(noticeSessionIdentity, noticeId);
       const type = nativeNoticeToastType(notice);
-      const signature = `${type}\u0000${notice.message}`;
+      const text = nativeNoticeDisplayText(notice);
+      const signature = `${type}\u0000${text}`;
       nextRecords.set(toastId, signature);
       if (toastRecords.get(toastId) === signature) continue;
 
@@ -3633,10 +3635,10 @@ export function SharedNativeAgentController({
           dismissNotice(noticeSessionIdentity, noticeId);
         },
       };
-      if (type === "loading") toast.loading(notice.message, options);
-      else if (type === "error") toast.error(notice.message, options);
-      else if (type === "warning") toast.warning(notice.message, options);
-      else toast.info(notice.message, options);
+      if (type === "loading") toast.loading(text, options);
+      else if (type === "error") toast.error(text, options);
+      else if (type === "warning") toast.warning(text, options);
+      else toast.info(text, options);
     }
 
     for (const toastId of toastRecords.keys()) {

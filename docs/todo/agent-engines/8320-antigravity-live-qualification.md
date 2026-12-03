@@ -13,7 +13,7 @@ built and tested without a signed-in Antigravity account.
 2. **Record the signed-in session shapes the bridge has not seen**: `configOptions`, model and thinking IDs, mode IDs, tool-call metadata, usage. Status: open (depends on 1).
 3. **Prove HTTP MCP tool delivery with `--process-per-session`**, per tab and per provider. Status: open (depends on 1).
 4. **Decide a container route for Antigravity**. Status: open (depends on 1).
-5. **Qualify steering, elicitation and workflow results**, then lift the matching gates. Status: open (depends on 2 and 3).
+5. **Qualify steering, elicitation and workflow results**, then lift the matching gates. Status: open (depends on 2 and 3; standard `elicitation/create` and `session/fork` were built on 2026-12-03 against a fake agent and are offered, so only their signed-in qualification is left for them).
 
 ### 1. Qualify an interactive session on a signed-in host
 
@@ -126,6 +126,24 @@ and `nativeAgentCapabilities`.
   - **All at once after one live sweep.**
     - Pros: one qualification run.
     - Cons: one failure blocks every surface.
+
+## Assumptions and decisions
+
+### Task 5: standard elicitation and fork offered before the signed-in run (2026-12-03)
+
+The 2026-12-03 agent upgrade moved agy to 1.5.23, which advertises
+`sessionCapabilities.fork` and asks questions through standard ACP
+`elicitation/create`. The ACP bridge now answers `elicitation/create` with the
+same MCP form and link cards as Grok's `_x.ai/mcp/elicit` (timeouts,
+disconnects and closing sessions decline), and drives standard
+`session/fork` when the agent advertises it. `nativeAgentCapabilities` lists
+`mcp-form` and `mcp-url` for Antigravity and turns `fork` on; a session whose
+agent does not advertise fork reports it and the backend narrows the tab with
+`capabilityLimits.withoutFork`. Chosen because leaving the bridge to refuse
+elicitation (`-32601`) made agy fall back to asking in chat, and the bridge
+paths are covered by fake-agent tests; the signed-in check is still task 1 and
+the live items in 7568. Steer, workflow results and the other gates in this
+task are unchanged.
 
 ## Constraints and rationale
 

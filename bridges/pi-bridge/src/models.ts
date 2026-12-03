@@ -379,7 +379,7 @@ const CHATGPT_LOGIN_PROVIDERS: ReadonlySet<string> = new Set(["openai", CHATGPT_
  * backend catalogue lists it. `models.test.ts` reads the shipped table and
  * fails when a Pi bump moves it.
  */
-export const PI_CHATGPT_DEFAULT_MODEL = "gpt-6.1-sol";
+export const PI_CHATGPT_DEFAULT_MODEL = "gpt-6.2-sol";
 
 /**
  * The models a ChatGPT subscription login on `providerId` should start on,

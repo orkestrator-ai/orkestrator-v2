@@ -75,6 +75,19 @@ export const AGENT_INTERACTION_LIMITS = Object.freeze({
   maxSourceNameLength: 256,
   maxJournalEntries: 512,
   maxWorkflowSummaries: 64,
+  /** File changes one approval card shows; the rest are counted in `fileChangesOmitted`. */
+  maxFileChanges: 20,
+  /** One file change's path. */
+  maxFileChangePathLength: 4_096,
+  /** One file change's `diff`, `oldText` or `newText`, in UTF-16 code units. */
+  maxFileChangeTextLength: 64 * 1024,
+  /**
+   * Every file change's text together (`agentInteractionFileChanges` counts
+   * serialized bytes against it). Leaves room in the 256 KiB request for the
+   * rest of the presentation; the mapper drops changes past it and counts them
+   * as omitted rather than failing the request.
+   */
+  maxFileChangesTotalLength: 160 * 1024,
 } as const);
 
 /** Terminal journal records are retained for seven days during normal cleanup. */
@@ -217,6 +230,26 @@ export interface AgentInteractionQuestion {
   options: AgentInteractionOption[];
 }
 
+/**
+ * One change an approval would make, shown as its own compact diff. An agent
+ * that edits several hunks sends one each (ACP `diff` content items;
+ * Antigravity 1.5.22+). File contents: presentation only, like `url`. The
+ * content-free serializers (transcript events, workflow summaries, telemetry)
+ * are allow-lists and never carry it, and nothing derives approval eligibility
+ * from it.
+ */
+export interface AgentInteractionFileChange {
+  path: string;
+  /** A rendered unified diff of this change (`---`/`+++`/`@@` lines). */
+  diff?: string;
+  /** Whole text before the change, when the provider sent states rather than a diff. */
+  oldText?: string;
+  /** Whole text after the change; required when `diff` is absent. */
+  newText?: string;
+  additions?: number;
+  deletions?: number;
+}
+
 export interface AgentInteractionPresentation {
   title: string;
   body?: string;
@@ -239,6 +272,15 @@ export interface AgentInteractionPresentation {
    * refused.
    */
   ruleOffer?: PermissionRuleOffer;
+  /**
+   * The changes a file approval would make, one compact diff each, bounded
+   * by `AGENT_INTERACTION_LIMITS.maxFileChanges` and the text limits. File
+   * contents: presented only to the user, never copied by a content-free
+   * serializer. Absent from a bridge that predates it.
+   */
+  fileChanges?: AgentInteractionFileChange[];
+  /** Changes the provider sent that were left out of `fileChanges` to stay bounded. */
+  fileChangesOmitted?: number;
 }
 
 /**
@@ -803,7 +845,10 @@ const PRESENTATION_KEYS = new Set([
   "planAvailable",
   "approveForSessionLabel",
   "ruleOffer",
+  "fileChanges",
+  "fileChangesOmitted",
 ]);
+const FILE_CHANGE_KEYS = new Set(["path", "diff", "oldText", "newText", "additions", "deletions"]);
 const QUESTION_KEYS = new Set([
   "id",
   "prompt",
@@ -899,7 +944,8 @@ function presentationTextLength(presentation: AgentInteractionPresentation): num
     (presentation.declineLabel?.length ?? 0) +
     (presentation.approveForSessionLabel?.length ?? 0) +
     (presentation.ruleOffer?.patterns.reduce((sum, pattern) => sum + pattern.length, 0) ?? 0) +
-    (presentation.ruleOffer?.unavailableReason?.length ?? 0);
+    (presentation.ruleOffer?.unavailableReason?.length ?? 0) +
+    fileChangesTextLength(presentation.fileChanges ?? []);
   for (const question of presentation.questions) {
     total += question.id.length + question.prompt.length + (question.description?.length ?? 0);
     for (const option of question.options) {
@@ -913,6 +959,105 @@ function presentationTextLength(presentation: AgentInteractionPresentation): num
     }
   }
   return total;
+}
+
+/** The text every file change carries, summed; see `maxFileChangesTotalLength`. */
+export function fileChangesTextLength(changes: readonly AgentInteractionFileChange[]): number {
+  let total = 0;
+  for (const change of changes) {
+    total +=
+      change.path.length +
+      (change.diff?.length ?? 0) +
+      (change.oldText?.length ?? 0) +
+      (change.newText?.length ?? 0);
+  }
+  return total;
+}
+
+function isFileChange(value: unknown): value is AgentInteractionFileChange {
+  if (!isRecord(value) || !hasOnlyKeys(value, FILE_CHANGE_KEYS)) return false;
+  const max = AGENT_INTERACTION_LIMITS.maxFileChangeTextLength;
+  return (
+    isBoundedString(value.path, AGENT_INTERACTION_LIMITS.maxFileChangePathLength) &&
+    isOptionalBoundedString(value.diff, max) &&
+    isOptionalBoundedString(value.oldText, max) &&
+    // An empty new text is a real state (a file emptied), unlike an empty diff.
+    (value.newText === undefined ||
+      (typeof value.newText === "string" && value.newText.length <= max)) &&
+    (value.diff !== undefined || value.newText !== undefined) &&
+    (value.additions === undefined || isNonNegativeInteger(value.additions)) &&
+    (value.deletions === undefined || isNonNegativeInteger(value.deletions))
+  );
+}
+
+function isFileChangeList(value: unknown): value is AgentInteractionFileChange[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= AGENT_INTERACTION_LIMITS.maxFileChanges &&
+    value.every(isFileChange) &&
+    fileChangesTextLength(value) <= AGENT_INTERACTION_LIMITS.maxFileChangesTotalLength
+  );
+}
+
+/**
+ * A provider's per-change diffs as bounded presentation fields, for a mapper
+ * reading a bridge's approval. Accepts `path` or `filePath`, `diff`, and
+ * `oldText`/`newText` (or `before`/`after`). A change that is malformed or
+ * past a bound is left out and counted, with any count the bridge already
+ * reported, in `fileChangesOmitted`. Nothing reported gives `{}`, so an older
+ * bridge's approval keeps its previous presentation.
+ */
+export function agentInteractionFileChanges(
+  values: unknown,
+  reportedOmitted?: unknown,
+): Pick<AgentInteractionPresentation, "fileChanges" | "fileChangesOmitted"> {
+  const changes: AgentInteractionFileChange[] = [];
+  let omitted = isNonNegativeInteger(reportedOmitted) ? reportedOmitted : 0;
+  let total = 0;
+  for (const candidate of Array.isArray(values) ? values : []) {
+    const record = isRecord(candidate) ? candidate : undefined;
+    const path = record?.path ?? record?.filePath;
+    const oldText = record?.oldText ?? record?.before;
+    const newText = record?.newText ?? record?.after;
+    const change: AgentInteractionFileChange | undefined =
+      record && typeof path === "string"
+        ? {
+            path,
+            ...(typeof record.diff === "string" && record.diff ? { diff: record.diff } : {}),
+            ...(typeof oldText === "string" && oldText ? { oldText } : {}),
+            ...(typeof newText === "string" ? { newText } : {}),
+            ...(isNonNegativeInteger(record.additions) ? { additions: record.additions } : {}),
+            ...(isNonNegativeInteger(record.deletions) ? { deletions: record.deletions } : {}),
+          }
+        : undefined;
+    // A diff makes the whole-file states redundant; keep only what renders.
+    if (change?.diff !== undefined) {
+      delete change.oldText;
+      delete change.newText;
+    }
+    if (!change || !isFileChange(change)) {
+      omitted += 1;
+      continue;
+    }
+    // Counted as serialized bytes, not characters: JSON escaping and UTF-8
+    // can make a change larger on the wire than its text length, and the
+    // whole request must still fit `maxSerializedPayloadBytes`.
+    const length = serializedBytes(change);
+    if (
+      changes.length >= AGENT_INTERACTION_LIMITS.maxFileChanges ||
+      total + length > AGENT_INTERACTION_LIMITS.maxFileChangesTotalLength
+    ) {
+      omitted += 1;
+      continue;
+    }
+    total += length;
+    changes.push(change);
+  }
+  return {
+    ...(changes.length > 0 ? { fileChanges: changes } : {}),
+    ...(omitted > 0 ? { fileChangesOmitted: Math.min(omitted, 1_000_000) } : {}),
+  };
 }
 
 function answerTextLength(answers: readonly AgentInteractionQuestionAnswer[]): number {
@@ -997,6 +1142,9 @@ function isPresentation(
     (value.planAvailable !== undefined && typeof value.planAvailable !== "boolean") ||
     !isOptionalBoundedString(value.approveForSessionLabel) ||
     (value.ruleOffer !== undefined && parsePermissionRuleOffer(value.ruleOffer) === null) ||
+    (value.fileChanges !== undefined && !isFileChangeList(value.fileChanges)) ||
+    (value.fileChangesOmitted !== undefined &&
+      (!isNonNegativeInteger(value.fileChangesOmitted) || value.fileChangesOmitted === 0)) ||
     !Array.isArray(value.questions) ||
     value.questions.length > AGENT_INTERACTION_LIMITS.maxQuestionsPerRequest ||
     !value.questions.every(isQuestion)
@@ -1006,6 +1154,13 @@ function isPresentation(
   const questionIds = value.questions.map((question) => question.id);
   if (!hasUniqueStrings(questionIds)) return false;
   if (kind !== "plan-approval" && value.planAvailable !== undefined) return false;
+  // Only a file approval shows what it would change.
+  if (
+    kind !== "file-approval" &&
+    (value.fileChanges !== undefined || value.fileChangesOmitted !== undefined)
+  ) {
+    return false;
+  }
   if (kind === "mcp-url" && !isBoundedString(value.url)) return false;
   if (
     (kind === "question" || kind === "mcp-form" || kind === "terminal-selection") &&

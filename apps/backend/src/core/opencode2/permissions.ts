@@ -94,10 +94,13 @@ export function toOpenCode2Rules(rules: readonly LegacyRule[]): OpenCode2Permiss
 }
 
 /**
- * The mutation boundary of a read-only turn: every 2.2.6 tool that writes a
- * file, runs a command, starts a sub-agent (a child session takes none of its
- * parent's session rules), reaches the network, or acts on OpenCode itself
- * (the `opencode_*` worktree, schedule, artifact and session tools).
+ * The mutation boundary of a read-only turn: every tool that writes a file,
+ * runs a command, starts a sub-agent (a child session takes none of its
+ * parent's session rules), reaches the network, generates media, or acts on
+ * OpenCode itself (the `opencode_*` worktree, artifact and session tools).
+ * 2.4.0 renamed `experimental_image_generate` to `generate_image` and added
+ * `generate_video` (on whenever a connected provider has a video model); it
+ * maps the old name only in configuration files, not in a session's rules.
  */
 export const OPENCODE2_READ_ONLY_RULES: readonly OpenCode2PermissionRule[] = Object.freeze(
   [
@@ -107,7 +110,8 @@ export const OPENCODE2_READ_ONLY_RULES: readonly OpenCode2PermissionRule[] = Obj
     "todowrite",
     "webfetch",
     "websearch",
-    "experimental_image_generate",
+    "generate_image",
+    "generate_video",
     "opencode_*",
   ].map((action) => ({ action, resource: "*", effect: "deny" as const })),
 );

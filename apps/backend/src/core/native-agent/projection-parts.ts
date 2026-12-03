@@ -84,6 +84,7 @@ import {
   redactArtifactGrant,
 } from "./projection-helpers.js";
 import { deferredThinkingPreview, deferredToolArgsPreview } from "./deferred-display.js";
+import { applyNeutralPartShapes } from "./projection-neutral-shapes.js";
 import {
   toolDetailEntryBytes,
   type PromptPresentationKind,
@@ -604,6 +605,10 @@ export class NativeAgentProjectionParts {
     const deferredImagePath = providerReportedImagePath(part);
     const backgroundTaskId = backgroundTaskIdFromProjectedLaunch(part);
     if (backgroundTaskId) projected.backgroundTaskId = backgroundTaskId;
+    // Provider-neutral shapes (agent-engines.md, "Provider-neutral turn
+    // shapes"): normalised here for every provider, from the whole input and
+    // output before either moves behind a detail reference.
+    applyNeutralPartShapes(part, projected);
 
     /*
      * A file/image part can name its bytes three ways: a readable workspace

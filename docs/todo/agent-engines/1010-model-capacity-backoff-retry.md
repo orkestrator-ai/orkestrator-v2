@@ -70,6 +70,8 @@ Read from the 2.1.314 bundle, not run:
 
 **Investigation.** The SDK's error shape for a capacity refusal is not known from the code, and no fixture shows one. The reading of 1.2.0 in 1020 (retired) does not change that: the error classes are unchanged (`RateLimitError`, `NetworkError`, `isRetryable` on `CursorSdkError`), no overload or capacity code exists, and the SDK's own retries have usually run out by the time the bridge sees an error. `RateLimitError` must stay excluded, and `isRetryable` does not separate a capacity refusal from a rate limit, so there is still nothing safe to classify on.
 
+Re-read at `@cursor/sdk` 1.5.3 (2026-12-03): still no capacity or overload code. `RateLimitError` gained `rateLimit` (`X-RateLimit-*`) and every SDK error `retryAfterMs`. The bridge now reports a rate-limited turn as `failureReason: "rate-limit"` with `failedTurn.retryAfterMs` and a `rateLimits` window (`bridges/cursor-bridge/src/provider-failure.ts`), so whatever retries a Cursor rate limit can wait the provider's `retryAfterMs` (`capacityRetryWaitMs`). The bridge itself still retries nothing, so there was no `capacityRetryDelayMs` call to switch, and this task stays blocked on a real refusal's shape.
+
 **Decisions.**
 - **How to proceed?**
   - **Record one real refusal first (recommended),** then classify on its structured field, as Codex does. Recording it needs a Cursor login and a real refusal, so that part is in 7568 (1010 task 4).

@@ -16,6 +16,7 @@ import {
   sdkSessionIdFromBridgeId,
   sessionOperationError,
   sessions,
+  setClaudePermissionMode,
 } from "./session-manager-core.js";
 import { resetClaudeModelCatalogForTesting } from "./claude-model-catalog.js";
 import { resetClaudeSignInForTesting } from "./claude-sign-in.js";
@@ -390,11 +391,24 @@ export async function performSessionMcpAction(
   }
 }
 
+/**
+ * Write `text` into the running turn as a mid-turn message.
+ *
+ * `relayed` marks text the user did not write: agent mail a backend relays
+ * into the turn. Since Claude Code 2.1.332 a mid-turn message counts as the
+ * user's own where feature flags are not fetched, and the CLI asks hosts to
+ * mark relayed text `isSynthetic: true`. At 2.1.335 such a message still
+ * reaches the model, but the CLI writes it with `isMeta: true` and the SDK's
+ * `getSessionMessages` leaves it out, so a reload loses the bubble
+ * (`claude-synthetic-steer.live-probe.ts`). The backend's mail steer therefore
+ * does not ask for it; the option stays for when a reload keeps such text.
+ */
 export async function steerClaudeSession(
   sessionId: string,
   text: string,
   requestId: string,
   expectedRunId: string,
+  options: { relayed?: boolean } = {},
 ): Promise<"applied" | "idle" | "mismatch" | "unknown" | NativeAgentSteerRejectedOutcome> {
   const capacityRefusal: NativeAgentSteerRejectedOutcome = {
     outcome: "rejected",
@@ -450,6 +464,7 @@ export async function steerClaudeSession(
     priority: "now",
     uuid: requestId as SDKUserMessage["uuid"],
     session_id: session.sdkSessionId,
+    ...(options.relayed === true ? { isSynthetic: true } : {}),
   };
   await steerTestHooks?.beforePushInput?.();
   const pushed = session.queryControl.pushInput(message);
@@ -491,6 +506,12 @@ export async function steerClaudeSession(
   return "applied";
 }
 
+/**
+ * Apply a settings change to the session's running CLI, if it has one.
+ * Resolves with the permission mode the CLI says is now in effect when a mode
+ * was asked for and reached it (see `setClaudePermissionMode`), else
+ * `undefined`.
+ */
 export async function configureClaudeSession(
   session: SessionState,
   input: {
@@ -500,15 +521,17 @@ export async function configureClaudeSession(
     permissionMode?: PermissionMode;
     parameterValues?: Record<string, string | boolean>;
   },
-): Promise<void> {
+): Promise<PermissionMode | undefined> {
   const control = session.queryControl ?? readableControl(session);
-  if (!control) return;
+  if (!control) return undefined;
+  let effectiveMode: PermissionMode | undefined;
   try {
     if (input.model !== undefined) await control.setModel?.(input.model);
     // Capped like a turn's mode: leaving plan mode must not lift an `ask` or
     // `deny` session into `bypassPermissions`.
     if (input.permissionMode !== undefined) {
-      await control.setPermissionMode?.(
+      effectiveMode = await setClaudePermissionMode(
+        control,
         claudePermissionMode(
           claudeTurnPolicy(session.executionPolicy, undefined),
           input.permissionMode,
@@ -553,6 +576,7 @@ export async function configureClaudeSession(
       "The Claude turn ended before the settings change was applied",
     );
   }
+  return effectiveMode;
 }
 
 export async function gracefulInterruptClaudeSession(

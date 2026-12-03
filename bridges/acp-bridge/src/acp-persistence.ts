@@ -6,8 +6,10 @@ import {
 } from "@orkestrator/protocol/node/command-change-journal";
 import { effectiveExecutionPolicy } from "./acp-policy.js";
 import {
+  interruptionNoticeText,
   isNativeAgentCostSource,
   isNativeAgentExecutionPolicy,
+  parseNativeAgentInterruption,
   type NativeAgentComposerState,
   type NativeAgentExecutionPolicy,
 } from "@orkestrator/protocol/native-agent";
@@ -583,6 +585,50 @@ export function normalizeBridgePart(
         ? "Provider temporarily unavailable, automatic retry interrupted by restart"
         : content,
       toolState: interrupted ? "failure" : (value.toolState as "success" | "failure"),
+      sourcePartId,
+      sourceMessageId,
+      ...(createdAt ? { createdAt } : {}),
+    };
+  }
+
+  if (value.type === "status") {
+    const interruption = parseNativeAgentInterruption(value.interruption);
+    const content = interruption
+      ? interruptionNoticeText(interruption)
+      : boundedString(value.content, MAX_TOOL_TITLE_BYTES);
+    if (!content) return null;
+    const severity =
+      value.severity === "info" || value.severity === "warning" || value.severity === "error"
+        ? value.severity
+        : undefined;
+    return {
+      type: "status",
+      content,
+      ...(severity ? { severity } : {}),
+      ...(interruption ? { interruption } : {}),
+      sourcePartId,
+      sourceMessageId,
+      ...(createdAt ? { createdAt } : {}),
+    };
+  }
+
+  if (value.type === "compaction") {
+    const compactionId = boundedString(value.compactionId, MAX_TOOL_ID_BYTES)?.trim();
+    if (!compactionId || typeof value.content !== "string") return null;
+    // One still running when the process stopped never finishes: nothing will
+    // report it again, so it is shown as ended rather than as live work.
+    const settled = value.toolState === "success" || value.toolState === "failure";
+    const toolError = settled ? boundedString(value.toolError, MAX_TOOL_TITLE_BYTES) : undefined;
+    return {
+      type: "compaction",
+      content: truncateUtf8(value.content, MAX_MESSAGE_TEXT_BYTES),
+      toolState: settled ? (value.toolState as "success" | "failure") : "failure",
+      ...(settled
+        ? toolError
+          ? { toolError }
+          : {}
+        : { toolError: "Compaction interrupted by a restart" }),
+      compactionId,
       sourcePartId,
       sourceMessageId,
       ...(createdAt ? { createdAt } : {}),

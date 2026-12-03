@@ -246,22 +246,46 @@ export function openCode2ModelSelection(
   };
 }
 
-/** One read of both routes; throws on a refused or malformed answer. */
+/** How long a read waits for a fresh location's plugins before trusting an empty model list. */
+export const OPENCODE2_MODEL_PLUGIN_WAIT_MS = 10_000;
+
+/** A client that can read the catalogue, and wait for a location's plugins when it has the route. */
+export type OpenCode2CatalogueClient = Pick<OpenCode2Client, "api"> &
+  Partial<Pick<OpenCode2Client, "awaitPlugins">>;
+
+/**
+ * One read of both routes; throws on a refused or malformed answer.
+ *
+ * Since 2.4.0 the model routes no longer wait for a location's plugins
+ * (2.2.7 waited up to 5 s): the first read in a freshly booted location
+ * answers an empty list, and the providers' models appear about 200 ms later,
+ * before `GET /api/plugin` fills (measured on 2.4.4). An empty list is
+ * therefore read again once the plugins are listed, so it is never cached as
+ * the truth.
+ */
 export async function readOpenCode2ModelCatalogue(
-  client: Pick<OpenCode2Client, "api">,
+  client: OpenCode2CatalogueClient,
   allowedProviders: readonly string[],
   signal?: AbortSignal,
   options: OpenCode2ModelCatalogueOptions = {},
 ): Promise<OpenCode2ModelCatalogue> {
-  const [models, defaultModel] = await Promise.all([
-    client.api<unknown>("GET", "/api/model", "OpenCode model list", {
-      maxBytes: MAX_CATALOGUE_BYTES,
-      signal,
-    }),
-    client
-      .api<unknown>("GET", "/api/model/default", "OpenCode default model", { signal })
-      .catch(() => undefined),
-  ]);
+  const read = () =>
+    Promise.all([
+      client.api<unknown>("GET", "/api/model", "OpenCode model list", {
+        maxBytes: MAX_CATALOGUE_BYTES,
+        signal,
+      }),
+      client
+        .api<unknown>("GET", "/api/model/default", "OpenCode default model", { signal })
+        .catch(() => undefined),
+    ]);
+  let [models, defaultModel] = await read();
+  if (Array.isArray(models) && models.length === 0 && client.awaitPlugins) {
+    const loaded = await client
+      .awaitPlugins({ timeoutMs: OPENCODE2_MODEL_PLUGIN_WAIT_MS, signal })
+      .catch(() => undefined);
+    if (loaded !== undefined) [models, defaultModel] = await read();
+  }
   if (!Array.isArray(models)) throw new Error("OpenCode model list is malformed");
   return normalizeOpenCode2ModelCatalogue(models, defaultModel, allowedProviders, options);
 }
@@ -275,7 +299,7 @@ export class OpenCode2ModelCatalogueCache {
   private flight: { key: string; promise: Promise<OpenCode2ModelCatalogue> } | undefined;
 
   constructor(
-    private readonly client: Pick<OpenCode2Client, "api">,
+    private readonly client: OpenCode2CatalogueClient,
     private readonly allowedProviders: () => Promise<readonly string[]>,
     private readonly now: () => number = Date.now,
     private readonly ttlMs = OPENCODE2_MODEL_CATALOGUE_TTL_MS,

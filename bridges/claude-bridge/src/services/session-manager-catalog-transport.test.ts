@@ -225,6 +225,25 @@ describe("catalog writes against a closed transport", () => {
     await finish();
   });
 
+  test("returns the permission mode the CLI says is in effect", async () => {
+    const { session, finish } = await inspectDuringTurn([], (s) => Boolean(s.queryControl));
+    // Agent SDK 0.3.335: the answer names the effective mode, which can differ.
+    session.queryControl!.setPermissionMode = mock(async (_mode: string) => ({
+      mode: "acceptEdits" as const,
+    }));
+    await expect(
+      configureClaudeSession(session, { permissionMode: "bypassPermissions" }),
+    ).resolves.toBe("acceptEdits");
+    // An answer that names no mode leaves the requested one as the best guess.
+    session.queryControl!.setPermissionMode = mock(async (_mode: string) => undefined);
+    await expect(configureClaudeSession(session, { permissionMode: "plan" })).resolves.toBe("plan");
+    // No mode asked for: nothing to report.
+    await expect(
+      configureClaudeSession(session, { model: "claude-opus-mock" }),
+    ).resolves.toBeUndefined();
+    await finish();
+  });
+
   test("configuring a session with no live control is a no-op", async () => {
     const session = createSession("no control");
     track(session.id);

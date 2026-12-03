@@ -8,6 +8,7 @@ import {
   capacityRetriesExhaustedError,
   capacityRetryContinuationText,
   capacityRetryDelayMs,
+  capacityRetryWaitMs,
   capacityRetryWaitingText,
   isModelCapacityError,
   parseCapacityRetryContinuation,
@@ -53,6 +54,9 @@ describe("isModelCapacityError", () => {
 
   test.each([
     "usageLimitExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
     "rateLimitExceeded",
     "sessionBudgetExceeded",
     "flexUnavailable",
@@ -102,6 +106,30 @@ describe("capacityRetryDelayMs", () => {
       total += capacityRetryDelayMs(policy, attempt, () => 1);
     }
     expect(total).toBe(80_000);
+  });
+});
+
+describe("capacityRetryWaitMs", () => {
+  const policy = DEFAULT_CAPACITY_RETRY_POLICY;
+  const random = () => 1;
+
+  test("is the backoff while Codex reports no retry-after (0.173.0)", () => {
+    const failure = toTurnError({
+      message: CODEX_SERVER_OVERLOADED_MESSAGE,
+      codexErrorInfo: "serverOverloaded",
+    });
+    expect(failure).not.toHaveProperty("retryAfterMs");
+    expect(capacityRetryWaitMs(policy, 2, { failure, random })).toBe(
+      capacityRetryDelayMs(policy, 2, random),
+    );
+  });
+
+  test("waits at least a retry-after the failure carries, beyond maxDelayMs", () => {
+    const failure = { message: "busy", code: "serverOverloaded", retryAfterMs: 90_000 };
+    expect(capacityRetryWaitMs(policy, 2, { failure, random })).toBe(90_000);
+    expect(
+      capacityRetryWaitMs(policy, 2, { failure: { ...failure, retryAfterMs: 1 }, random }),
+    ).toBe(2_000);
   });
 });
 

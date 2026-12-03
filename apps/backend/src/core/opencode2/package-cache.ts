@@ -24,9 +24,12 @@
  * bare `@ai-sdk/<name>` to `@ai-v6` and whose `packages/util/src/npm.ts`
  * changed only an error message, read 2026-11-17; unchanged again in 2.3.1,
  * whose `npm.ts` is identical and whose `sdk-factory.ts` keeps the `@ai-v6`
- * mapping, read 2026-11-18). 2.2.6 imports the newest numeric generation whose
+ * mapping, read 2026-11-18; unchanged in 2.4.4, whose `sdk-factory.ts` keeps
+ * the mapping and whose `npm.ts` adds only plugin self-updates and a
+ * `<generation>.rejected` marker that skips a generation, read 2026-12-03).
+ * 2.2.6 imports the newest numeric generation whose
  * `node_modules/<name>` exists without installing again; root's is always
- * `1`. That rule is the binary's, not the configuration's, so it is pinned to
+ * `1`, which carries no such marker. That rule is the binary's, not the configuration's, so it is pinned to
  * {@link OPENCODE2_PACKAGE_LAYOUT_VERSION} and re-checked on every bump
  * (`opencode2-package-cache.live.test.ts`). 2.x withholds npm plugins
  * (`opencode2/user-config.ts`), so only providers are installed. Packages stay
@@ -56,7 +59,7 @@ export const OPENCODE_PACKAGE_CACHE_TIMEOUT_MS =
  * reproduces. A bump of the pinned `opencode2` fails a test until the layout
  * is checked against the new binary and this is moved.
  */
-export const OPENCODE2_PACKAGE_LAYOUT_VERSION = "2.3.1";
+export const OPENCODE2_PACKAGE_LAYOUT_VERSION = "2.4.4";
 
 /** The image's Bun, run as root from `/` with no configuration or `.env` of the working directory. */
 const ROOT_BUN = "/usr/local/bin/bun --config=/dev/null --no-env-file";

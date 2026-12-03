@@ -1,4 +1,4 @@
-import type { NativeAgentNotice } from "@orkestrator/protocol/native-agent";
+import { codedNoticeText, type NativeAgentNotice } from "@orkestrator/protocol/native-agent";
 
 /** Longest notice text used as its own identity; the backend stores ids bounded. */
 const MAX_TEXT_IDENTITY_CHARS = 512;
@@ -46,4 +46,13 @@ export function nativeNoticeToastType(
     return "warning";
   }
   return "info";
+}
+
+/**
+ * The words a notice is shown with: a coded advisory leads with the shared
+ * title for its code (`noticeCodeTitle`), so the same condition reads the same
+ * whichever provider raised it. Every other notice is its message.
+ */
+export function nativeNoticeDisplayText(notice: NativeAgentNotice): string {
+  return notice.kind === "advisory" ? codedNoticeText(notice) : notice.message;
 }

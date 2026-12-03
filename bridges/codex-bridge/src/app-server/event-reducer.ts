@@ -12,6 +12,7 @@
  */
 import { adaptAppServerItem, planUpdateToTodoList } from "./item-adapter.js";
 import { codexErrorInfoHttpStatus, codexErrorInfoToCode } from "./errors.js";
+import { rateLimitReachedType, spendControlFromSnapshot } from "./spend-control.js";
 import type { InboundNotification } from "./envelope-validation.js";
 import type {
   EngineError,
@@ -166,6 +167,11 @@ const IGNORED_METHODS = new Set([
   // Thread sections are decided out (0007); 0.167.0 sends this only after a
   // `thread/section/move`, which the bridge never calls.
   "thread/section/changed",
+  // Codex's own thread attachments (`thread/attachment/add`) and thread
+  // search stream (`thread/search/stream`, 0.173.0). The bridge calls
+  // neither, so neither is ever about something it asked for.
+  "thread/attachment/updated",
+  "thread/search/partial",
   "hook/started",
   "hook/completed",
   "item/autoApprovalReview/started",
@@ -370,11 +376,15 @@ export function reduceNotification(
           ...(windowMinutes !== undefined ? { windowMinutes } : {}),
         });
       }
+      const spendControl = spendControlFromSnapshot(snapshot);
+      const reachedType = rateLimitReachedType(snapshot);
       return {
         events: [
           {
             kind: "account.rateLimits.updated",
             rateLimits: windows,
+            ...(spendControl ? { spendControl } : {}),
+            ...(reachedType ? { rateLimitReachedType: reachedType } : {}),
             ...base,
           },
         ],

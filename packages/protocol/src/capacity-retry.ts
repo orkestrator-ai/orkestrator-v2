@@ -6,6 +6,8 @@
  * Pure: no timers, no I/O.
  */
 
+import { boundedRetryAfterMs } from "./provider-failures.js";
+
 export interface CapacityRetryPolicy {
   /** Attempts in total, the original one included. 1 turns retrying off. */
   maxAttempts: number;
@@ -47,6 +49,32 @@ export function capacityRetryDelayMs(
   const nominal = Math.min(policy.maxDelayMs, policy.baseDelayMs * policy.multiplier ** retryIndex);
   const unit = Math.min(1, Math.max(0, random()));
   return Math.round(nominal / 2 + (nominal / 2) * unit);
+}
+
+/**
+ * The wait before attempt `nextAttempt` when the refusal may carry the
+ * provider's own `Retry-After` (`ProviderFailureDescriptor.retryAfterMs`).
+ *
+ * Never shorter than the provider asked: the result is the larger of the
+ * jittered backoff and the retry-after. The retry-after is bounded to a day
+ * (`MAX_PROVIDER_RETRY_AFTER_MS`) and is not capped by `maxDelayMs`, which
+ * bounds only Orkestrator's own guess. A missing or malformed retry-after
+ * leaves the backoff unchanged.
+ */
+export function capacityRetryWaitMs(
+  policy: CapacityRetryPolicy,
+  nextAttempt: number,
+  options: {
+    /** The provider's retry-after, or the failure descriptor carrying it. */
+    retryAfterMs?: unknown;
+    failure?: { retryAfterMs?: unknown };
+    random?: () => number;
+  } = {},
+): number {
+  const backoff = capacityRetryDelayMs(policy, nextAttempt, options.random);
+  const retryAfter =
+    boundedRetryAfterMs(options.retryAfterMs) ?? boundedRetryAfterMs(options.failure?.retryAfterMs);
+  return retryAfter === undefined ? backoff : Math.max(backoff, retryAfter);
 }
 
 /** Whole seconds for the transcript; a sub-second wait still reads "1 s". */

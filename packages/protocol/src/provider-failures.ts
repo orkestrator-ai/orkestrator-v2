@@ -56,6 +56,35 @@ export interface ProviderFailureDescriptor {
    * as "resets 3pm" is never parsed into one.
    */
   resetsAt?: string;
+  /**
+   * How long the provider asked callers to wait before trying again, in
+   * milliseconds (its `Retry-After`), bounded by {@link boundedRetryAfterMs}.
+   * Unattended retries (the to-do 1010 capacity backoff) wait at least this
+   * long; the failure row shows it.
+   */
+  retryAfterMs?: number;
+}
+
+/** Longest `retryAfterMs` any hop accepts: a day. A longer wait is a usage limit, not a retry. */
+export const MAX_PROVIDER_RETRY_AFTER_MS = 24 * 60 * 60 * 1_000;
+
+/**
+ * A wire value narrowed to a usable retry-after: a finite, non-negative number
+ * of milliseconds, rounded and clamped to {@link MAX_PROVIDER_RETRY_AFTER_MS}.
+ * Anything else is `undefined`, which every consumer reads as "not reported".
+ */
+export function boundedRetryAfterMs(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.min(MAX_PROVIDER_RETRY_AFTER_MS, Math.round(value));
+}
+
+/** A retry-after as `45 s`, `3 min` or `2 h`: compact, for a row. */
+export function formatRetryAfter(retryAfterMs: number): string {
+  const seconds = Math.max(1, Math.round(retryAfterMs / 1_000));
+  if (seconds < 120) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 120) return `${minutes} min`;
+  return `${Math.round(minutes / 60)} h`;
 }
 
 /** A recovery action a failure can offer. */

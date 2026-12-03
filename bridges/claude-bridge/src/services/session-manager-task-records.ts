@@ -31,6 +31,11 @@ export interface BackgroundTaskSystemMessage {
   status?: "completed" | "failed" | "stopped";
   /** Only on `task_notification`. */
   output_file?: string;
+  /**
+   * Only on `task_notification` (Claude Code 2.1.335+): how long a shell
+   * task's command ran, in ms. Absent on other task types.
+   */
+  duration_ms?: number;
   /** On `task_progress` and `task_notification`; already validated. */
   usage?: BackgroundTaskUsage;
   /** Only on `task_started`. */
@@ -132,6 +137,19 @@ export function persistedTaskName(value: unknown): string | undefined {
 /** A non-negative duration in milliseconds, or nothing. */
 export function persistedTaskDuration(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * A terminal edge's `durationMs`: the CLI's own `duration_ms`, else what an
+ * earlier record of the same run kept. Spread, so a task without one carries
+ * no field.
+ */
+export function terminalTaskDuration(
+  message: Pick<BackgroundTaskSystemMessage, "duration_ms">,
+  previous: Pick<BackgroundTaskSnapshot, "durationMs"> | undefined,
+): { durationMs?: number } {
+  const durationMs = message.duration_ms ?? previous?.durationMs;
+  return durationMs !== undefined ? { durationMs } : {};
 }
 
 export function persistedTaskText(value: unknown): string | undefined {
@@ -243,6 +261,9 @@ export function persistedBackgroundTaskMessage(raw: {
       status: notificationStatus,
       output_file: persistedTaskPath(message.output_file),
       usage: persistedTaskUsage(message.usage),
+      ...(persistedTaskDuration(message.duration_ms) !== undefined
+        ? { duration_ms: persistedTaskDuration(message.duration_ms) }
+        : {}),
       ...(taskType ? { task_type: taskType } : {}),
       ...(parentTaskId ? { parent_task_id: parentTaskId } : {}),
       ...(prompt ? { prompt } : {}),
@@ -341,6 +362,7 @@ export function reducePersistedBackgroundTaskMessage(
         error: undefined,
         summary: undefined,
         outputFile: undefined,
+        durationMs: undefined,
         usage: undefined,
       }
     : stored;
@@ -374,6 +396,7 @@ export function reducePersistedBackgroundTaskMessage(
         summary: message.summary ?? previous?.summary,
         outputFile: message.output_file ?? previous?.outputFile,
         usage: message.usage ?? previous?.usage,
+        ...terminalTaskDuration(message, previous),
         subagentType: previous?.subagentType,
         ...carriedTaskMetadata(previous),
         ...taskMessageMetadata(message, previous),

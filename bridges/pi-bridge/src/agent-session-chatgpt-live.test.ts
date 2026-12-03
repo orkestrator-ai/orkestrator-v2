@@ -77,13 +77,13 @@ test.skipIf(process.env.ORKESTRATOR_PI_CHATGPT_LIVE !== "1")(
       );
       refreshModels();
       expect((await modelRuntime()).isUsingSubscription("openai")).toBe(true);
-      expect((await listModels())[0]?.id).toBe("openai/gpt-4");
+      expect((await listModels())[0]?.id).toBe("openai/chat-latest");
       state = await createSession("chatgpt-live-default", undefined);
       expect(defaultModelIds(state)).toEqual([]);
-      expect(state.composer.selectedModelId).toBe("openai/gpt-6.1-sol");
+      expect(state.composer.selectedModelId).toBe("openai/gpt-6.2-sol");
       const session = await ensureSession(state);
       expect(session.model?.provider).toBe("openai");
-      expect(session.model?.id).toBe("gpt-6.1-sol");
+      expect(session.model?.id).toBe("gpt-6.2-sol");
 
       state.status = "running";
       state.promptSequence = 1;
@@ -107,7 +107,7 @@ test.skipIf(process.env.ORKESTRATOR_PI_CHATGPT_LIVE !== "1")(
       expect(response?.role).toBe("assistant");
       if (response?.role !== "assistant") throw new Error("No assistant response");
       expect(response.provider).toBe("openai");
-      expect(response.model).toBe("gpt-6.1-sol");
+      expect(response.model).toBe("gpt-6.2-sol");
       expect(response.stopReason).toBe("stop");
       expect(
         response.content

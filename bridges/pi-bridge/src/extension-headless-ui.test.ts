@@ -30,10 +30,12 @@ export default function (pi) {
 /*
  * Pins the headless extension semantics this bridge relies on, against the
  * real SDK rather than a fake (decided in to-do 0016 (retired) item 4, since retired;
- * see the Pi note in docs/architecture/native-agent-commands.md). `bindSessionExtensions` binds no
- * UI context, so an extension command must see `ctx.hasUI === false` and get
- * "no answer" from every dialog at once, never a hang and never a fake
- * answer. Pi also gives a registered command no way to say it needs a UI, so
+ * see the Pi note in docs/architecture/native-agent-commands.md). With no UI context an
+ * extension command sees `ctx.hasUI === false` and gets "no answer" from
+ * every dialog at once, never a hang and never a fake answer.
+ * `bindSessionExtensions` builds on exactly this headless context, routing
+ * only `select`, `confirm` and `input` to cards (`extension-dialogs.ts`), so
+ * every other member keeps these answers. Pi also gives a registered command no way to say it needs a UI, so
  * the bridge cannot label such commands unavailable in advance; the bounded
  * outcome row (`settleCommandRun`) is the answer instead. If a pin bump adds
  * such a marker or changes the no-UI context, this fails.

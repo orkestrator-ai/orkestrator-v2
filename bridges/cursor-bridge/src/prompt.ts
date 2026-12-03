@@ -14,6 +14,7 @@ import { readRepositoryInstructions } from "@orkestrator/protocol/node/repositor
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { tryParseStructuredOutputText } from "@orkestrator/protocol/structured-output";
 import type {
+  NativeAgentInterruptionSource,
   NativeAgentPricingTier,
   NativeAgentTurnUsage,
 } from "@orkestrator/protocol/native-agent";
@@ -47,7 +48,11 @@ import {
   endStepBeforeAnswer,
   settleAbandonedToolParts,
   settleBackgroundChildren,
+  usageLowerBound,
+  appendInterruptionNotice,
 } from "./translate.js";
+import { clearConnectionState, connectionStateListener } from "./connection-state.js";
+import { clearRateLimitAfterSuccess, recordTurnFailure } from "./provider-failure.js";
 import { boundTranscript, rowChanged, turnStartIndex } from "./transcript.js";
 import {
   mergeAccountWindows,
@@ -215,14 +220,14 @@ export async function dispatchPrompt(
         // the attached map here so a resumed/recovered reviewer cannot retain
         // the tool descriptor while losing the callback and reporting
         // `Unknown custom tool` when it submits its workflow result.
-        ...(state.hostedMcpTools
-          ? {
-              local: {
-                ...state.agentLocalOptions,
-                customTools: state.hostedMcpTools,
-              },
-            }
-          : {}),
+        local: {
+          ...(state.hostedMcpTools
+            ? { ...state.agentLocalOptions, customTools: state.hostedMcpTools }
+            : {}),
+          // Not persisted by the SDK, and a send's `local` replaces the
+          // agent's, so it is repeated on every send (`connection-state.ts`).
+          onConnectionStateChange: connectionStateListener(state),
+        },
         ...(input.requestId ? { idempotencyKey: input.requestId } : {}),
       },
     );
@@ -348,6 +353,8 @@ async function followStartedRun(
       diagnostics?.close();
       onSettled();
       unsubscribeStatus();
+      // A retry the run never reported recovering from ends with the run.
+      clearConnectionState(state);
       if (state.activeRun === run) {
         state.activeRun = undefined;
         stateChanged(state);
@@ -472,6 +479,8 @@ export async function followRun(
     // terminal result, the turn is failed explicitly rather than held running
     // forever.
     if (error instanceof TurnTimeoutError) {
+      // The bridge's own budget stopped this turn: the system, not the user.
+      streamed.timedOut = true;
       void (diagnostics ? diagnostics.cancel(run, "timeout") : run.cancel().catch(() => undefined));
       // A permanent close waits on this completion to know the run has
       // stopped, so for a closed session it must not settle before the SDK's
@@ -554,13 +563,7 @@ function finishTurn(
   state.pendingCancelPromptSequence = undefined;
 
   if (result.status === "error") {
-    failTurn(
-      state,
-      new Error(result.error?.message ?? "The Cursor turn failed"),
-      input,
-      result,
-      streamed,
-    );
+    failTurn(state, result.error ?? new Error("The Cursor turn failed"), input, result, streamed);
     return;
   }
 
@@ -577,9 +580,14 @@ function finishTurn(
   // transcript is the honest record of what ran.
   state.status = "idle";
   state.error = undefined;
+  if (result.status === "finished") clearRateLimitAfterSuccess(state);
   if (!input.compaction) backfillTerminalAssistantText(state, result.result);
   recordUsage(state, result, streamed, input);
   recordStructuredOutput(state, result.result, input);
+  // A cancelled run nobody here asked to stop was stopped by Cursor.
+  if (result.status === "cancelled") {
+    appendInterruptionNotice(state, { source: interruptionSource(state, streamed) ?? "provider" });
+  }
   journal(state, input.requestId, "completed");
   sessionChanged(state);
   boundTranscript(state);
@@ -611,13 +619,40 @@ function failTurn(
   state.activeRun = undefined;
   state.pendingCancelPromptSequence = undefined;
   state.status = "error";
-  state.error = errorText(error);
+  state.error = errorText(result?.error?.message ?? error);
+  // The SDK's error class says more than its text: a 429's quota window and,
+  // on any error, how long to wait before retrying (`provider-failure.ts`).
+  recordTurnFailure(
+    state,
+    error,
+    state.error,
+    result?.id ?? input.requestId ?? `turn-${state.promptSequence}`,
+  );
   recordUsage(state, result, streamed, input);
   recordStructuredOutput(state, undefined, input);
+  // Stopping a run can make it fail rather than cancel; it was still stopped.
+  const stoppedBy = interruptionSource(state, streamed);
+  if (stoppedBy) appendInterruptionNotice(state, { source: stoppedBy });
   journal(state, input.requestId, "failed");
   sessionChanged(state);
   boundTranscript(state);
   schedulePersist();
+}
+
+/**
+ * Who asked this turn to stop, when someone here did: the bridge's own budget
+ * (`system`), a permanent close (`session`) or the Stop route (`user`).
+ * Undefined when nothing here asked, which a cancelled result then reads as
+ * the provider stopping the run.
+ */
+function interruptionSource(
+  state: SessionState,
+  streamed: StreamedUsage,
+): NativeAgentInterruptionSource | undefined {
+  if (streamed.timedOut) return "system";
+  if (state.closed) return "session";
+  if (state.turnCancelRequested === true) return "user";
+  return undefined;
 }
 
 /**
@@ -632,6 +667,8 @@ interface StreamedUsage {
   last?: TurnUsage;
   /** The run ended normally but its `summary` message reported `error`. */
   summaryFailed?: boolean;
+  /** The bridge's turn budget ran out and it cancelled the run. */
+  timedOut?: boolean;
 }
 
 /** Status of the summarization, not the run: the run can still finish. */
@@ -653,8 +690,17 @@ function recordUsage(
   // (1.3.1 and 1.4.1 alike) declares `RunResult.usage` optional ("absent when none did"), and a
   // turn failed without a terminal result (`failTurn` after a timeout or a
   // rejected wait) has no `RunResult` at all, only what streamed.
+  //
+  // A run that did not finish is the exception. Since 1.5.3 its
+  // `RunResult.usage` also counts the model calls that completed in the turn
+  // it cut short, but an older or partial report can still hold less than the
+  // calls this bridge watched complete. What a cancelled or failed run spent
+  // is therefore the larger reading in each category: a lower bound, never an
+  // estimate.
+  const finished = result?.status === "finished";
+  const terminal = terminalTurnUsage(result?.usage);
   const turn =
-    terminalTurnUsage(result?.usage) ??
+    (finished ? terminal : usageLowerBound(terminal, streamed.total, state.currentRunUsage)) ??
     streamed.total ??
     state.currentRunUsage ??
     state.currentTurnUsage;

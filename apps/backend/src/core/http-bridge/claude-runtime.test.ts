@@ -15,9 +15,9 @@ describe("normalizeClaudeBackgroundTasks", () => {
         shell: { status: "running", description: "Watch" },
       }),
     ).toEqual([
-      { id: "agent", status: "running", agentRole: "Explore" },
-      { id: "main", status: "running", agentRole: "main-session" },
-      { id: "shell", status: "running", description: "Watch" },
+      { id: "agent", status: "running", agentRole: "Explore", cancellable: true },
+      { id: "main", status: "running", agentRole: "main-session", cancellable: true },
+      { id: "shell", status: "running", description: "Watch", cancellable: true },
     ]);
   });
 
@@ -30,10 +30,10 @@ describe("normalizeClaudeBackgroundTasks", () => {
         long: { status: "running", subagentType: "x".repeat(257) },
       }),
     ).toEqual([
-      { id: "blank", status: "running" },
-      { id: "number", status: "running" },
-      { id: "control", status: "running" },
-      { id: "long", status: "running" },
+      { id: "blank", status: "running", cancellable: true },
+      { id: "number", status: "running", cancellable: true },
+      { id: "control", status: "running", cancellable: true },
+      { id: "long", status: "running", cancellable: true },
     ]);
   });
 
@@ -179,7 +179,7 @@ describe("normalizeClaudeBackgroundTasks", () => {
     });
     expect(
       normalizeClaudeBackgroundTasks({ wf: { status: "running", workflowAgents: "nope" } }),
-    ).toEqual([{ id: "wf", status: "running" }]);
+    ).toEqual([{ id: "wf", status: "running", cancellable: true }]);
   });
 
   test("maps every provider kind and preserves prompt and workflow name", () => {
@@ -198,9 +198,48 @@ describe("normalizeClaudeBackgroundTasks", () => {
           task: { status: "running", taskType, prompt: "Review docs", workflowName: "spec" },
         }),
       ).toEqual([
-        { id: "task", status: "running", kind, prompt: "Review docs", workflowName: "spec" },
+        {
+          id: "task",
+          status: "running",
+          kind,
+          prompt: "Review docs",
+          workflowName: "spec",
+          cancellable: true,
+        },
       ]);
     }
+  });
+
+  test("a settled task carries its duration and no stop control", () => {
+    const [shell, agent, live, bogus] = normalizeClaudeBackgroundTasks({
+      // The CLI's own figure (task_notification `duration_ms`) wins.
+      shell: { status: "completed", startedAt: 1_000, endedAt: 9_000, durationMs: 4_250 },
+      // Otherwise the distance between start and end.
+      agent: { status: "failed", startedAt: 1_000, endedAt: 3_500 },
+      // A running task has no duration yet, and can be stopped.
+      live: { status: "running", startedAt: 1_000, durationMs: 50 },
+      bogus: { status: "killed", startedAt: 5_000, endedAt: 1_000, durationMs: -1 },
+    })!;
+    expect(shell).toMatchObject({ durationMs: 4_250, cancellable: false });
+    expect(agent).toMatchObject({ durationMs: 2_500, cancellable: false });
+    expect(live?.durationMs).toBeUndefined();
+    expect(live?.cancellable).toBe(true);
+    expect(bogus?.durationMs).toBeUndefined();
+    expect(bogus?.cancellable).toBe(false);
+  });
+
+  test("a bridge's own neutral kind and cancellable: false win", () => {
+    const [cursorChild, acpChild, claudeTask] = normalizeClaudeBackgroundTasks({
+      // A Cursor sub-agent: running, but the SDK has no per-child stop.
+      cursorChild: { status: "running", kind: "agent", taskType: "local_bash", cancellable: false },
+      // A neutral kind the Claude map does not know is still kept.
+      acpChild: { status: "running", kind: "media" },
+      // An unknown neutral kind falls back to the Claude task type.
+      claudeTask: { status: "running", kind: "bogus", taskType: "local_agent" },
+    })!;
+    expect(cursorChild).toMatchObject({ kind: "agent", cancellable: false });
+    expect(acpChild).toMatchObject({ kind: "media", cancellable: true });
+    expect(claudeTask).toMatchObject({ kind: "agent", cancellable: true });
   });
 
   test("names an unknown task kind other and drops unusable metadata", () => {

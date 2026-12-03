@@ -554,6 +554,7 @@ export function recordBackgroundTaskLaunch(
         error: undefined,
         summary: undefined,
         outputFile: undefined,
+        durationMs: undefined,
         usage: undefined,
       }
     : stored;

@@ -82,12 +82,14 @@ import {
   workingDirectory,
   type AcpSpawnOptions,
   type BridgeTextPart,
+  type BridgeToolDiff,
   type JsonObject,
   type SessionState,
 } from "./acp-context.js";
 import {
   appendBounded,
   appendSaturating,
+  approvalContentDiffs,
   boundTranscript,
   boundedString,
   contentBlockParts,
@@ -122,6 +124,22 @@ import {
   turnStartIndex,
 } from "./acp-rows.js";
 import { reconcileStaleToolParts } from "./acp-reconciliation.js";
+import { earliest, parkedDeadline, turnHoldLimit } from "./acp-parked-deadline.js";
+import {
+  completeStandardElicitation,
+  parkElicitationCard,
+  parkStandardElicitation,
+} from "./acp-elicitation.js";
+import {
+  adoptChildSessionRequest,
+  applyAcpCompactionUpdate,
+  applyAcpPlanContentUpdate,
+  applyAcpPlanRemoved,
+  applyAcpSessionMessage,
+  applyAcpSubagentUpdate,
+  childSessionToolUpdate,
+  rememberAcpSubagentSession,
+} from "./acp-stable-updates.js";
 import { emptySessionConfig } from "./acp-persistence.js";
 import { persistState, schedulePersist, scheduleStreamingPersist } from "./acp-persist-writer.js";
 import { applyGrokInterjectionBroadcast } from "./grok-interjection.js";
@@ -143,12 +161,7 @@ import {
   isAntigravityQuestionRequest,
 } from "./antigravity-acp.js";
 import { sessionInstructions } from "./acp-session-instructions.js";
-import {
-  AGENT_INTERACTION_DEFAULT_TIMEOUT_MS,
-  AGENT_INTERACTION_LIMITS,
-} from "@orkestrator/protocol/agent-interactions";
-import { isSupportedMcpForm } from "@orkestrator/protocol/mcp-elicitation-form";
-import { InteractionDeadline } from "@orkestrator/protocol/agent-interaction-deadline";
+import { AGENT_INTERACTION_LIMITS } from "@orkestrator/protocol/agent-interactions";
 import { applyCommandInventory } from "./acp-commands.js";
 import { applyJournaledCommandChanges, trackCommandChangeWindow } from "./acp-command-changes.js";
 import { recordAcpToolApproval, recordAcpToolEvidence } from "./change-evidence.js";
@@ -1057,7 +1070,9 @@ export function attachChild(state: SessionState, child: AcpProcess): void {
     if (state.child !== child || sessions.get(state.id) !== state) return;
     applyVendorUpdate(state, method, params);
   };
-  child.onPermission = (requestId, params) => {
+  child.onPermission = (requestId, received) => {
+    // A known child's request is answered by this session's tab.
+    const params = adoptChildSessionRequest(state, received);
     // A closing session answers nothing it parked, so it parks nothing new.
     if (state.child !== child || sessions.get(state.id) !== state || state.closing) {
       child.respond(requestId, { outcome: { outcome: "cancelled" } });
@@ -1125,7 +1140,18 @@ export function attachChild(state: SessionState, child: AcpProcess): void {
     }
     parkPermission(state, child, requestId, params);
   };
-  child.onInteraction = (requestId, method, params) => {
+  child.onInteraction = (requestId, method, received) => {
+    if (method === "elicitation/create") {
+      // Refused as unsupported (-32601) unless this child was offered it.
+      if (child.clientCapabilityGrant?.elicitation !== true) return false;
+      if (state.child !== child || sessions.get(state.id) !== state || state.closing) {
+        child.respond(requestId, { action: "cancel" });
+        return true;
+      }
+      parkStandardElicitation(state, child, requestId, adoptChildSessionRequest(state, received));
+      return true;
+    }
+    const params = received;
     if (provider !== "grok") return false;
     if (method === "x.ai/mcp/elicit" || method === "_x.ai/mcp/elicit") {
       if (state.child !== child || sessions.get(state.id) !== state || state.closing) {
@@ -1425,48 +1451,6 @@ export function grokQuestionTimeoutMs(
   return child?.questionTimeout ? child.questionTimeout.timeoutMs : grokQuestionTimeoutFromEnv(env);
 }
 
-/**
- * The turn's deadline as a limit on how long a pause may hold, or undefined
- * when holding a request stops the turn's clock (`acp-prompt-clock.ts`). A
- * turn without that clock still ends every pause at its timeout.
- */
-function turnHoldLimit(state: SessionState): number | undefined {
-  return state.promptTurnClock ? undefined : state.promptDeadlineAt;
-}
-
-/**
- * The countdown of one parked request.
- *
- * `limitAt` is the latest moment the agent still waits, read again at every
- * pause and resume. The first deadline is capped by it and by the turn's
- * timeout as it stands now, so a request raised near the end of a turn never
- * shows more time than the agent will give it. Unref'd, so a parked request
- * cannot by itself keep the bridge alive.
- */
-function parkedDeadline(
-  state: SessionState,
-  requestedAt: number,
-  limitAt: () => number | undefined,
-  onExpire: () => void,
-): InteractionDeadline {
-  const limit = earliest(limitAt(), state.promptDeadlineAt);
-  const windowEnd = requestedAt + AGENT_INTERACTION_DEFAULT_TIMEOUT_MS;
-  return new InteractionDeadline({
-    requestedAt,
-    onExpire,
-    providerLimitAt: limitAt,
-    unref: true,
-    ...(limit !== undefined && limit > requestedAt && limit < windowEnd
-      ? { expiresAt: limit }
-      : {}),
-  });
-}
-
-function earliest(...values: Array<number | undefined>): number | undefined {
-  const defined = values.filter((value): value is number => value !== undefined);
-  return defined.length > 0 ? Math.min(...defined) : undefined;
-}
-
 export function parkGrokInteraction(
   state: SessionState,
   child: AcpProcess,
@@ -1698,87 +1682,21 @@ export function parkGrokElicitation(
       0,
       MAX_MCP_SERVER_NAME_LENGTH,
     ) || "An MCP server";
-  const message = (typeof params.message === "string" ? params.message : "").slice(
-    0,
-    AGENT_INTERACTION_LIMITS.maxTextLength,
+  parkElicitationCard(
+    state,
+    child,
+    requestId,
+    {
+      id: toolCallId,
+      serverName,
+      message: typeof params.message === "string" ? params.message : "",
+      mode: params.mode,
+      url: params.url,
+      requestedSchema: params.requestedSchema,
+    },
+    // Grok reads the card's own `outcome` shape.
+    (outcome) => outcome,
   );
-  const url = params.mode === "url" ? elicitationWebLink(params.url) : undefined;
-  const schema =
-    params.mode === "form" && isObject(params.requestedSchema) ? params.requestedSchema : undefined;
-  const collectable =
-    url !== undefined ||
-    (schema !== undefined &&
-      Buffer.byteLength(JSON.stringify(schema)) <= AGENT_INTERACTION_LIMITS.maxTextLength &&
-      isSupportedMcpForm(schema));
-  if (!collectable) {
-    state.health.recordNotice({
-      method: "mcp/elicit",
-      severity: "warning",
-      message: `${serverName} asked for input this tab cannot collect, so it was declined.`,
-    });
-    markSessionChanged(state);
-    child.respond(requestId, { outcome: "decline" });
-    return;
-  }
-
-  state.interactions.get(toolCallId)?.respond({ outcome: "cancel" });
-  const requestedAt = Date.now();
-  const promptSequence = state.promptSequence;
-  const finish = (result: JsonObject) => {
-    const interaction = state.interactions.get(toolCallId);
-    if (!interaction) return;
-    interaction.deadline.settle();
-    state.interactions.delete(toolCallId);
-    syncPromptTurnClock(state);
-    child.respond(requestId, result);
-    markSessionChanged(state);
-    schedulePersist();
-  };
-  const expire = () => {
-    if (state.promptSequence === promptSequence) {
-      state.expiredRequestPromptSequence = promptSequence;
-    }
-    finish({ outcome: "cancel" });
-  };
-  const deadline = parkedDeadline(state, requestedAt, () => turnHoldLimit(state), expire);
-  state.interactions.set(
-    toolCallId,
-    url !== undefined
-      ? {
-          id: toolCallId,
-          kind: "mcp-url",
-          serverName,
-          message,
-          url,
-          requestedAt,
-          respond: finish,
-          deadline,
-        }
-      : {
-          id: toolCallId,
-          kind: "mcp-form",
-          serverName,
-          message,
-          schema: schema!,
-          requestedAt,
-          respond: finish,
-          deadline,
-        },
-  );
-  markSessionChanged(state);
-  schedulePersist();
-}
-
-function elicitationWebLink(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.length > AGENT_INTERACTION_LIMITS.maxTextLength) {
-    return undefined;
-  }
-  try {
-    const { protocol } = new URL(value);
-    return protocol === "https:" || protocol === "http:" ? value : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -1810,7 +1728,19 @@ function withdrawResolvedElicitation(state: SessionState, params: JsonObject): v
  */
 export type AcpApprovalDetail =
   | { kind: "command"; command: string; commandTruncated?: true; ruleEligible?: true }
-  | { kind: "file-change"; paths: string[]; pathsOmitted?: number; ruleEligible?: true }
+  | {
+      kind: "file-change";
+      paths: string[];
+      pathsOmitted?: number;
+      ruleEligible?: true;
+      /**
+       * One rendered diff per `diff` item of `toolCall.content` (an agent that
+       * edits several hunks sends one each), bounded by `approvalContentDiffs`.
+       * Display only: whether the request may be approved rests on `paths`.
+       */
+      diffs?: BridgeToolDiff[];
+      diffsOmitted?: number;
+    }
   | { kind: "permission" };
 
 const MAX_APPROVAL_COMMAND_BYTES = 4_096;
@@ -1847,11 +1777,14 @@ export function permissionDetail(
     (candidate): candidate is string =>
       typeof candidate === "string" && candidate !== "other" && candidate !== "unknown",
   );
+  const content = approvalContentDiffs(call.content);
   const kind =
     declaredKind ??
     permissionToolNames(params, recorded)
       .map((name) => PERMISSION_KIND_BY_TOOL[name.toLowerCase()])
-      .find((value) => value !== undefined);
+      .find((value) => value !== undefined) ??
+    // A request carrying file diffs and no kind is a file change.
+    (content.paths.length > 0 ? "edit" : undefined);
   if (kind === "execute") {
     const raw = input?.command ?? input?.cmd;
     const command = Array.isArray(raw)
@@ -1875,7 +1808,7 @@ export function permissionDetail(
           isObject(location) ? [boundedString(location.path, MAX_TOOL_PATH_BYTES)] : [],
         )
       : [recorded.locationPath];
-    const paths = [...new Set([...located, toolArgumentPath(input)])].filter(
+    const paths = [...new Set([...located, toolArgumentPath(input), ...content.paths])].filter(
       (path): path is string => typeof path === "string" && path.trim().length > 0,
     );
     return paths.length > 0
@@ -1885,6 +1818,8 @@ export function permissionDetail(
           ...(paths.length > MAX_APPROVAL_PATHS
             ? { pathsOmitted: paths.length - MAX_APPROVAL_PATHS }
             : { ruleEligible: true as const }),
+          ...(content.diffs.length > 0 ? { diffs: content.diffs } : {}),
+          ...(content.omitted > 0 ? { diffsOmitted: content.omitted } : {}),
         }
       : { kind: "permission" };
   }
@@ -2090,8 +2025,13 @@ function applySessionInfoUpdate(state: SessionState, update: JsonObject): void {
 }
 
 export function applySessionUpdate(state: SessionState, params: JsonObject): void {
-  if (params.sessionId !== state.acpSessionId || !isObject(params.update)) return;
-  const update = params.update;
+  if (!isObject(params.update)) return;
+  // A child session the agent announced (`subagent_update`) reports on this
+  // connection under its own id; its tool calls nest under its card.
+  const childUpdate =
+    params.sessionId === state.acpSessionId ? undefined : childSessionToolUpdate(state, params);
+  if (params.sessionId !== state.acpSessionId && !childUpdate) return;
+  const update = childUpdate ?? params.update;
   const kind =
     typeof update.sessionUpdate === "string"
       ? update.sessionUpdate
@@ -2167,7 +2107,11 @@ export function applySessionUpdate(state: SessionState, params: JsonObject): voi
   // `tool_call` upserts by id within the current turn only, so a replayed
   // historical call finds no owner and appends a duplicate to whatever is at
   // the tail.
-  if (state.historyReplay === "ignore" && isTranscriptUpdateKind(kind)) return;
+  if (state.historyReplay === "ignore" && isTranscriptUpdateKind(kind)) {
+    // The rows are already held, but a later child frame still needs its card.
+    if (kind === "subagent_update") rememberAcpSubagentSession(state, update);
+    return;
+  }
   if (kind === "subagent_spawned") {
     applySubagentSpawned(state, update);
     return;
@@ -2187,8 +2131,28 @@ export function applySessionUpdate(state: SessionState, params: JsonObject): voi
     }
     return;
   }
-  if (kind === "plan" || kind === "plan_update") {
+  if (kind === "plan") {
     applyAcpPlanUpdate(state, update);
+    return;
+  }
+  if (kind === "plan_update") {
+    applyAcpPlanContentUpdate(state, update);
+    return;
+  }
+  if (kind === "plan_removed") {
+    applyAcpPlanRemoved(state, update);
+    return;
+  }
+  if (kind === "subagent_update") {
+    applyAcpSubagentUpdate(state, update);
+    return;
+  }
+  if (kind === "session_message" || kind === "session_message_chunk") {
+    applyAcpSessionMessage(state, update, kind === "session_message_chunk");
+    return;
+  }
+  if (kind === "compaction_update" || kind === "compaction_summary_chunk") {
+    applyAcpCompactionUpdate(state, update, kind === "compaction_summary_chunk");
     return;
   }
   if (
@@ -2500,6 +2464,11 @@ async function dispatchComposerCalls(
 }
 
 export function applyVendorUpdate(state: SessionState, method: string, params: JsonObject): void {
+  // Only a card `parkStandardElicitation` parked can match.
+  if (method === "elicitation/complete") {
+    completeStandardElicitation(state, params);
+    return;
+  }
   if (method === "_x.ai/session_notification" || method === "x.ai/session_notification") {
     withdrawResolvedElicitation(state, params);
   }

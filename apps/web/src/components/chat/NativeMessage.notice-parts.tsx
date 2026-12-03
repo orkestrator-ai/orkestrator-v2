@@ -7,7 +7,23 @@
  * learn which. A provider with no source for a kind simply never emits it.
  */
 import { useContext, useMemo } from "react";
-import { AlertTriangle, Info, RefreshCw, Scissors, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  CircleStop,
+  EyeOff,
+  Info,
+  RefreshCw,
+  Scissors,
+  ShieldAlert,
+  XCircle,
+} from "lucide-react";
+import {
+  interruptionNoticeText,
+  moderationReplacementText,
+  moderationTitle,
+  type NativeAgentInterruption,
+  type NativeAgentModeration,
+} from "@orkestrator/protocol/native-agent";
 import { cn } from "@/lib/utils";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useMessagePartExpansion } from "@/lib/chat/message-part-expansion";
@@ -155,6 +171,7 @@ const STATUS_CLASSES = {
  * shared failure alert (`ProviderFailureAlert`).
  */
 export function StatusPart({ part }: { part: Extract<NativeMessagePart, { type: "status" }> }) {
+  if (part.interruption) return <InterruptionLine interruption={part.interruption} />;
   // A reply's own error line is how Codex, Pi and a Claude startup failure
   // say the turn failed: it gets the same presentation as any failed turn.
   if (part.severity === "error") return <TurnFailureStatusPart part={part} />;
@@ -167,6 +184,7 @@ export function StatusPart({ part }: { part: Extract<NativeMessagePart, { type: 
  * its tool's outcome, not the turn's).
  */
 export function StatusLine({ part }: { part: Extract<NativeMessagePart, { type: "status" }> }) {
+  if (part.interruption) return <InterruptionLine interruption={part.interruption} />;
   const severity = part.severity ?? "info";
   const Icon = STATUS_ICONS[severity];
   const content = useMemo(() => part.content.trim(), [part.content]);
@@ -179,6 +197,66 @@ export function StatusLine({ part }: { part: Extract<NativeMessagePart, { type: 
       <Icon className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
       <div className="min-w-0 leading-relaxed">
         <InlineMessageMarkdown content={content} />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * An interrupted turn, in the shared wording for whoever stopped it
+ * (`interruptionNoticeText`), so a Stop reads the same on every provider. The
+ * route the stop took (`via`, e.g. a terminal) follows when the provider named
+ * one. The row's own `content` is not shown: it is the same sentence, written
+ * for renderers that predate the field.
+ */
+export function InterruptionLine({ interruption }: { interruption: NativeAgentInterruption }) {
+  return (
+    <div
+      className="my-1 flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground"
+      data-interruption-source={interruption.source}
+    >
+      <CircleStop className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 truncate">{interruptionNoticeText(interruption)}</span>
+      {interruption.via ? (
+        <span className="shrink-0 text-muted-foreground/70">via {interruption.via}</span>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A reply the provider hid or blocked. Only the notice is shown: the moderated
+ * text never reaches the renderer (the backend replaces it), and this row
+ * renders nothing from `content` in case an older backend did not. A
+ * replacement the provider asked for (a wellbeing helpline prompt) follows in
+ * Orkestrator's own words.
+ */
+export function ModerationNotice({ moderation }: { moderation: NativeAgentModeration }) {
+  const blocked = moderation.mode === "block";
+  const Icon = blocked ? ShieldAlert : EyeOff;
+  const replacement = moderationReplacementText(moderation.replacement);
+  return (
+    <div
+      role="note"
+      data-moderation-mode={moderation.mode}
+      className={cn(
+        "my-1 flex items-start gap-2 rounded-md border px-3 py-2 text-xs",
+        blocked
+          ? "border-amber-500/25 bg-amber-500/10 text-amber-100/90"
+          : "border-border/70 bg-muted/20 text-muted-foreground",
+      )}
+    >
+      <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <div className="min-w-0 space-y-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-medium text-foreground/90">{moderationTitle(moderation)}</span>
+          {moderation.reason ? (
+            <span className="rounded border border-current/20 px-1.5 py-px font-mono text-[10px] opacity-80">
+              {moderation.reason}
+            </span>
+          ) : null}
+        </div>
+        {replacement ? <p className="leading-relaxed text-foreground/80">{replacement}</p> : null}
       </div>
     </div>
   );

@@ -496,6 +496,75 @@ describe("HTTP bridge provider (ACP)", () => {
     expect(bodies).toEqual([{ optionId: "allow" }, { decision: "deny" }]);
   });
 
+  test("shows each hunk of a file approval as its own change, bounded", async () => {
+    const requestedAt = Date.now();
+    const options = [
+      { optionId: "allow", name: "Allow once", kind: "allow_once" },
+      { optionId: "reject", name: "Reject", kind: "reject_once" },
+    ];
+    const timing = { requestedAt, expiresAt: requestedAt + 300_000 };
+    const hunk = (line: string) => `--- src/a.ts\n+++ src/a.ts\n@@ -1,1 +1,1 @@\n-old\n+${line}\n`;
+    const { provider } = httpProvider((url) => {
+      if (url.endsWith("/approvals")) {
+        return Response.json({
+          approvals: [
+            {
+              id: "hunks",
+              title: "Edit file",
+              kind: "file-change",
+              paths: ["src/a.ts"],
+              diffs: [
+                { filePath: "src/a.ts", additions: 1, deletions: 1, diff: hunk("first") },
+                { filePath: "src/a.ts", additions: 1, deletions: 1, diff: hunk("second") },
+                // Malformed: no path. Left out and counted.
+                { diff: hunk("orphan") },
+              ],
+              diffsOmitted: 2,
+              options,
+              ...timing,
+            },
+            // A bridge that predates per-change diffs.
+            {
+              id: "old",
+              title: "Edit",
+              kind: "file-change",
+              paths: ["src/b.ts"],
+              options,
+              ...timing,
+            },
+            // Diffs on a command never reach the card.
+            {
+              id: "cmd",
+              title: "Run",
+              kind: "command",
+              command: "ls",
+              diffs: [{ filePath: "x", diff: hunk("x") }],
+              options,
+              ...timing,
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/interactions")) return Response.json({ interactions: [] });
+      return Response.json({ sessionId: "grok-1" });
+    }, grokConnection);
+
+    await provider.createSession("build", "Grok");
+    const { requests } = await provider.interactions!.listPendingInteractions("grok-1");
+    const [hunks, old, command] = requests;
+    expect(hunks!.kind).toBe("file-approval");
+    expect(hunks!.presentation.fileChanges).toEqual([
+      { path: "src/a.ts", diff: hunk("first"), additions: 1, deletions: 1 },
+      { path: "src/a.ts", diff: hunk("second"), additions: 1, deletions: 1 },
+    ]);
+    expect(hunks!.presentation.fileChangesOmitted).toBe(3);
+    // Display only: the approval stays actionable on its paths.
+    expect(hunks!.presentation.confirmDisabled).toBe(false);
+    expect(old!.presentation).not.toHaveProperty("fileChanges");
+    expect(old!.presentation).not.toHaveProperty("fileChangesOmitted");
+    expect(command!.presentation).not.toHaveProperty("fileChanges");
+  });
+
   test("unreadable successful dispatch bodies remain retryable", async () => {
     const bodies = [
       "{",

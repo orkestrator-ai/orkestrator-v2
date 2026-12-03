@@ -248,7 +248,7 @@ describe("default model", () => {
   // supplying the backend catalogue separately, as the runtime does.
   const spark = model({ provider: "openai-codex", id: "gpt-5.3-codex-spark" });
   const gpt55 = model({ provider: "openai-codex", id: "gpt-5.5" });
-  const backendModel = model({ provider: "openai-codex", id: "gpt-6.1-sol" });
+  const backendModel = model({ provider: "openai-codex", id: "gpt-6.2-sol" });
   const kimi = model({ provider: "opencode-go", id: "kimi-k3" });
 
   function catalogue(models: Model<Api>[]): void {
@@ -293,11 +293,11 @@ describe("default model", () => {
     catalogue([spark, gpt55, backendModel]);
 
     expect((await hydrateComposer(emptyComposer())).selectedModelId).toBe(
-      "openai-codex/gpt-6.1-sol",
+      "openai-codex/gpt-6.2-sol",
     );
     expect(
       (await hydrateComposer(emptyComposer(), undefined, ["signed-out/model"])).selectedModelId,
-    ).toBe("openai-codex/gpt-6.1-sol");
+    ).toBe("openai-codex/gpt-6.2-sol");
   });
 
   test("resolves a missing or stale selection to the first preferred model offered", async () => {
@@ -320,12 +320,12 @@ describe("ChatGPT login fallback", () => {
   const gpt4 = openai("gpt-4");
   const gpt55 = openai("gpt-5.5");
   const gpt6Sol = openai("gpt-6-sol");
-  const gpt61Sol = openai("gpt-6.1-sol");
+  const gpt62Sol = openai("gpt-6.2-sol");
   const anthropic = model({ provider: "anthropic", id: "claude-opus-4-8" });
   /** pi-ai's ChatGPT-backend catalogue, in its own id order. */
   const backend = [
     model({ provider: "openai-codex", id: "gpt-6-sol" }),
-    model({ provider: "openai-codex", id: "gpt-6.1-sol" }),
+    model({ provider: "openai-codex", id: "gpt-6.2-sol" }),
   ];
 
   function catalogue(
@@ -348,14 +348,14 @@ describe("ChatGPT login fallback", () => {
   }
 
   test("opens on the newest model the login runs instead of the refused first model", async () => {
-    catalogue([gpt4, gpt55, gpt6Sol, gpt61Sol]);
+    catalogue([gpt4, gpt55, gpt6Sol, gpt62Sol]);
 
-    expect((await hydrateComposer(emptyComposer())).selectedModelId).toBe("openai/gpt-6.1-sol");
+    expect((await hydrateComposer(emptyComposer())).selectedModelId).toBe("openai/gpt-6.2-sol");
     expect(
       (await hydrateComposer(emptyComposer(), undefined, ["signed-out/model"])).selectedModelId,
-    ).toBe("openai/gpt-6.1-sol");
-    expect(await resolveModel(undefined)).toBe(gpt61Sol);
-    expect(await resolveModel("signed-out/model", ["signed-out/x"])).toBe(gpt61Sol);
+    ).toBe("openai/gpt-6.2-sol");
+    expect(await resolveModel(undefined)).toBe(gpt62Sol);
+    expect(await resolveModel("signed-out/model", ["signed-out/x"])).toBe(gpt62Sol);
   });
 
   test("takes the next newest when the catalogue lacks the newest", async () => {
@@ -366,7 +366,7 @@ describe("ChatGPT login fallback", () => {
   });
 
   test("an explicit selection and a saved default keep winning", async () => {
-    catalogue([gpt4, gpt55, gpt61Sol]);
+    catalogue([gpt4, gpt55, gpt62Sol]);
 
     expect(
       (await hydrateComposer({ ...emptyComposer(), selectedModelId: "openai/gpt-4" }))
@@ -380,14 +380,14 @@ describe("ChatGPT login fallback", () => {
   });
 
   test("an API key on openai keeps the catalogue's first model", async () => {
-    catalogue([gpt4, gpt55, gpt61Sol], []);
+    catalogue([gpt4, gpt55, gpt62Sol], []);
 
     expect((await hydrateComposer(emptyComposer())).selectedModelId).toBe("openai/gpt-4");
     expect(await resolveModel(undefined)).toBe(gpt4);
   });
 
   test("a first model from another provider is kept", async () => {
-    catalogue([anthropic, gpt4, gpt61Sol]);
+    catalogue([anthropic, gpt4, gpt62Sol]);
 
     expect((await hydrateComposer(emptyComposer())).selectedModelId).toBe(
       "anthropic/claude-opus-4-8",
@@ -403,7 +403,7 @@ describe("ChatGPT login fallback", () => {
   });
 
   test("keeps the first model when the runtime cannot say how the provider signed in", async () => {
-    catalogue([gpt4, gpt61Sol], ["openai"], {
+    catalogue([gpt4, gpt62Sol], ["openai"], {
       isUsingSubscription: () => {
         throw new Error("no auth snapshot");
       },
@@ -422,14 +422,14 @@ describe("ChatGPT login fallback", () => {
     ],
     ["returns a non-array", () => ({ models: backend })],
   ])("keeps the first model when getModels %s", async (_label, getModels) => {
-    catalogue([gpt4, gpt61Sol], ["openai"], { getModels });
+    catalogue([gpt4, gpt62Sol], ["openai"], { getModels });
 
     expect((await hydrateComposer(emptyComposer())).selectedModelId).toBe("openai/gpt-4");
     expect(await resolveModel(undefined)).toBe(gpt4);
   });
 
   test("hydrates from the cached catalogue when runtime reconstruction rejects", async () => {
-    catalogue([gpt4, gpt61Sol]);
+    catalogue([gpt4, gpt62Sol]);
     // Populate the catalogue before losing the runtime, so this exercises the
     // fallback's runtime read, rather than listModels returning an empty list.
     const cached = await listModels();
@@ -454,29 +454,29 @@ describe("ChatGPT login fallback", () => {
 
     expect(chatGptLoginModelIds(runtime, "anthropic")).toEqual([]);
     expect(chatGptLoginModelIds(runtime, "openai")).toEqual([
-      "openai/gpt-6.1-sol",
+      "openai/gpt-6.2-sol",
       "openai/gpt-6-sol",
     ]);
     expect(chatGptLoginModelIds(runtime, "openai-codex")).toEqual([
-      "openai-codex/gpt-6.1-sol",
+      "openai-codex/gpt-6.2-sol",
       "openai-codex/gpt-6-sol",
     ]);
   });
 
   test("puts Pi's own default ahead of a newer backend model, and falls back to newest first", () => {
-    const withTerra = [...backend, model({ provider: "openai-codex", id: "gpt-6.1-terra" })];
+    const withTerra = [...backend, model({ provider: "openai-codex", id: "gpt-6.2-terra" })];
     const runtime = { getModels: () => withTerra, isUsingSubscription: () => true };
     expect(chatGptLoginModelIds(runtime, "openai")).toEqual([
-      "openai/gpt-6.1-sol",
-      "openai/gpt-6.1-terra",
+      "openai/gpt-6.2-sol",
+      "openai/gpt-6.2-terra",
       "openai/gpt-6-sol",
     ]);
     const withoutDefault = {
-      getModels: () => withTerra.filter((m) => m.id !== "gpt-6.1-sol"),
+      getModels: () => withTerra.filter((m) => m.id !== "gpt-6.2-sol"),
       isUsingSubscription: () => true,
     };
     expect(chatGptLoginModelIds(withoutDefault, "openai")).toEqual([
-      "openai/gpt-6.1-terra",
+      "openai/gpt-6.2-terra",
       "openai/gpt-6-sol",
     ]);
   });
@@ -514,9 +514,9 @@ describe("ChatGPT login fallback against the pinned SDK", () => {
       // the backend's list does not name (`gpt-4` before Pi 1.5.0). If a Pi
       // bump changes that, revisit the fallback.
       expect(composer.models[0]?.id).toBe("openai/chat-latest");
-      expect(composer.selectedModelId).toBe("openai/gpt-6.1-sol");
+      expect(composer.selectedModelId).toBe("openai/gpt-6.2-sol");
       const resolved = await resolveModel(undefined);
-      expect(resolved && composeModelId(resolved.provider, resolved.id)).toBe("openai/gpt-6.1-sol");
+      expect(resolved && composeModelId(resolved.provider, resolved.id)).toBe("openai/gpt-6.2-sol");
     } finally {
       await cleanup();
     }
@@ -540,7 +540,7 @@ describe("ChatGPT login fallback against the pinned SDK", () => {
     const cleanup = await sdkCatalogue({ "openai-codex": { ...oauth, accountId: "fixture" } });
     try {
       expect((await hydrateComposer(emptyComposer())).selectedModelId).toBe(
-        "openai-codex/gpt-6.1-sol",
+        "openai-codex/gpt-6.2-sol",
       );
     } finally {
       await cleanup();

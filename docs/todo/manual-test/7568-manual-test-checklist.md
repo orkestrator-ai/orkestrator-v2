@@ -197,7 +197,7 @@ is fixed (0039 task 18). No item was added or ticked.
 
 ### Tasks
 
-1. **Manual tests and live checks** (369 items): run each check under
+1. **Manual tests and live checks** (371 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -375,7 +375,7 @@ agent can apply it.
 
 | Area | Manual tests and live checks | Decisions, approvals and outward actions |
 | --- | --- | --- |
-| Agent engines and provider SDKs | 74 | 2 |
+| Agent engines and provider SDKs | 76 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
@@ -384,7 +384,7 @@ agent can apply it.
 | MCP | 8 | 0 |
 | Service previews and web annotations | 18 | 1 |
 | Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 369 | 12 |
+| **Total** | 371 | 12 |
 
 
 
@@ -394,6 +394,17 @@ agent can apply it.
 
 #### Agent engines and provider SDKs
 
+- [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 14: signed-in re-qualification at the 2026-12-03 pins.** ([runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)). Billed; approved in principle by the user on 2026-12-03, but run separately from any pipeline. Pins: Claude CLI 2.1.335 / Agent SDK 0.3.335, Codex 0.173.0, OpenCode 2.4.4, Cursor SDK 1.5.3, Grok 1.0.100, Pi 1.8.0, Antigravity 1.5.23. Cursor, Grok and Antigravity need you to sign in first. In a throwaway profile (`mise run dev:test --profile qa-bump-20261203 --fixture`), for each of the seven providers whose pin moved:
+  1. The slash-command re-qualification: `slash-command-inactive.spec.ts` for that provider, and `mise run test:cli:scenarios -- --scenario live-session --provider <name>` ([cli-testing.md](../../development/cli-testing.md)).
+  2. Claude: a local and a container native session with the managed CLI (streaming, a question, abort, resume, model discovery, a background task); a Stop shows "Interrupted by user"; a plan-mode exit still leaves plan mode (the effective permission mode is now recorded); the auto-compact default (about 400K on 1M models, not pinned) compacts where expected.
+  3. Codex: a turn that the provider hides or blocks (if one can be provoked safely) shows the hidden or blocked notice without the text; a spend-limit failure, if an account has one, reads as a usage limit.
+  4. OpenCode: a background sub-agent and a background shell report render as cards (the `<background-result kind=…>` tags); stopping a sub-agent or media job cancels it; a job that finishes while you are in another environment shows the right status when you return; `automations` stay off.
+  5. Cursor: a turn streaming shell output shows live output; a dropped connection shows the reconnecting notice and the tab is not idle-detached; a cancelled turn records the usage of its finished model calls; a rate-limit refusal shows limit, remaining, reset and retry-after.
+  6. Grok: `session/new`, an edit, a Stop, a resume; note whether 1.0.100 sends any stable ACP update (sub-agent, session message, plan removal, compaction).
+  7. Pi: a ChatGPT login with no saved default starts on `gpt-6.2-sol`; a branch switch stopped during summarisation leaves the leaf unchanged; an extension's permission or question dialog raises the matching card.
+  8. Antigravity: fork from the conversation menu starts a new conversation from that point; a question arrives as a form card and the answer reaches the agent (standard elicitation).
+  Record: pass/fail per step with result paths, under each provider's section in [upgrade-agents.md](../../development/upgrade-agents.md).
+- [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 15: live checks of the new cross-provider features.** Billed; same profile as the item above. For each provider that feeds the feature ([agent-engines.md](../../architecture/agent-engines.md)), check the shared presentation once with a real model: the interruption row names who stopped the turn; coded notices (reconnecting, configuration not applied, MCP starting, extension diagnostic) use the same wording on every provider; the background panel shows each task's kind and duration and a stop control only when it can be cancelled; rate-limit detail (limit, remaining, reset, retry-after) shows in the usage panel and on the failure, and an unattended pipeline step waits at least the retry-after; sub-agent spend is included in the turn's cost; the todo panel renders from the normalised snapshot after a reload for Claude, Codex, OpenCode, Cursor, Pi and Grok. Record per feature and provider: pass/fail with result paths, in agent-engines.md beside the feature.
 - [ ] **[8320](../agent-engines/8320-antigravity-live-qualification.md) task 1: a signed-in Antigravity session.** Sign in with `agy acp --login` on the host (Settings → Antigravity → Sign in), then in a disposable profile (`mise run dev:test --profile qa-antigravity --fixture --agent-platforms antigravity`) open an Antigravity tab in a local fixture environment. Send a prompt that edits a file, one that makes agy ask a question, then Stop a long turn, reload, and reopen the tab after restarting the profile; also switch to another environment while a turn runs and come back. Record in 8320 task 1: the date and agy version, whether the session started without a sign-in prompt, whether the edit showed as a native diff, the question card and the option agy received, and whether resume kept the transcript without duplicate rows.
 - [ ] **0006 (retired) task 6: Cursor fork and rewind on a real login.** In a disposable profile with Cursor signed in (`mise run dev:test --profile <name> --fixture --credential-source cursor --agent-platforms cursor`), hold a three-turn Cursor conversation. Fork at the first response, then rewind the original to before its second prompt, then restart the bridge (or the profile) and reopen both tabs. Record in [agent-engines.md](../../architecture/agent-engines.md#qualification-of-fork-rewind-and-titles) ("Qualification of fork, rewind and titles"; 0006 was retired on 2026-11-14): the date, the `@cursor/sdk` version, whether the fork holds only turn 1, and whether the rewind drops turns 2 and 3 and they stay dropped after the reload.
 - [ ] **0006 (retired) task 7: signed-in title run with real cost.** In a disposable profile with real Codex and Claude logins, open a new interactive session on each platform you can sign in to, send a first message, and wait for the backend title. Repeat once with **Session titles** set to none, to confirm the first-message fallback. Record in [agent-engines.md](../../architecture/agent-engines.md#qualification-of-fork-rewind-and-titles) (0006 was retired on 2026-11-14), per platform: the title shown, which generator wrote it (Codex or Claude), the latency, and the cost per title from the provider's usage page.

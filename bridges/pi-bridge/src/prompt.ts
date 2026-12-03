@@ -29,12 +29,18 @@ import { denyAllApprovals } from "./interactions.js";
 import { piSessionCostSource, piTurnCostSource, type PiCostParts } from "./cost-source.js";
 import { schedulePersist } from "./persistence.js";
 import { boundTranscript } from "./transcript.js";
-import { appendTurnFailure, settleInterruptedTools } from "./translate.js";
+import {
+  appendTurnFailure,
+  appendTurnInterruption,
+  rememberInterruptedEntry,
+  settleInterruptedTools,
+} from "./translate.js";
 import {
   latestStoredModel,
   readEntryCount,
   readPiCost,
   readSessionEntries,
+  readSubagentUsage,
   readTurnResponses,
 } from "./turn-usage.js";
 import { TimeoutError, withTimeout } from "./timeout.js";
@@ -241,6 +247,8 @@ export async function dispatchPrompt(
   state.turnAborted = undefined;
   state.turnCancelRequested = undefined;
   state.turnError = undefined;
+  state.turnRetryAfterMs = undefined;
+  state.turnAbortSource = undefined;
   clearTurnUsage(state);
   state.turnEntryOffset = readEntryCount(session);
   let run: Promise<void>;
@@ -356,6 +364,7 @@ export async function dispatchPrompt(
   const cancelTurn = (reason: CancellationReason = "user"): Promise<void> => {
     if (cancelling) return cancelling;
     if (reason === "user") state.turnCancelRequested = true;
+    state.turnAbortSource ??= reason === "user" ? "user" : "system";
     const operation = (async () => {
       if (commandRun) {
         commandRun.cancelled = true;
@@ -488,6 +497,7 @@ function abandonStartup(
         clearTurnUsage(state);
         state.turnAborted = undefined;
         state.turnError = undefined;
+        state.turnRetryAfterMs = undefined;
         state.turnStartedAt = undefined;
       }
       if (input.requestId) {
@@ -600,11 +610,27 @@ function finishTurn(state: SessionState, session: AgentSession, input: DispatchI
   // A run that resolved on a failed response did not answer; it failed, and
   // the transcript says why.
   if (!cancelled && state.turnError !== undefined) {
-    appendTurnFailure(state, state.turnError);
+    appendTurnFailure(state, state.turnError, state.turnRetryAfterMs);
     failTurn(state, session, new Error(state.turnError), input);
     return;
   }
-  if (cancelled) settleInterruptedTools(state);
+  if (cancelled) {
+    settleInterruptedTools(state);
+    // Who stopped it: the shared interruption row, written once per turn.
+    const interruption = { source: state.turnAbortSource ?? ("provider" as const) };
+    state.lastInterruption = interruption;
+    appendTurnInterruption(state, interruption);
+    // Keyed on the turn's last Pi entry, so a re-render from Pi's file writes
+    // the same row there. A run Pi stopped before writing anything has none.
+    const entries = readEntryCount(session);
+    if (
+      entries !== undefined &&
+      state.turnEntryOffset !== undefined &&
+      entries > state.turnEntryOffset
+    ) {
+      rememberInterruptedEntry(state, session.sessionManager.getLeafId(), interruption.source);
+    }
+  }
   settleTurn(state, session);
   recordTurnEnded(state, piRunId(state), cancelled ? "cancelled" : "succeeded");
   // A cancelled turn is not an error: someone asked for it, and the partial
@@ -641,6 +667,10 @@ export function settleCancelledBeforeSend(
   state.status = "idle";
   state.error = undefined;
   state.dispatching = false;
+  // The user's prompt row is already up; say it was stopped. Nothing reached
+  // Pi, so there is no entry to key a re-render on.
+  state.lastInterruption = { source: "user" };
+  appendTurnInterruption(state, state.lastInterruption);
   recordInterruptedOutput(state, input, "The turn was cancelled before it was sent to Pi");
   journal(state, input.requestId, "completed");
   releasePromptClaim(state, claim);
@@ -684,6 +714,14 @@ function failTurn(
   recordTurnEnded(state, piRunId(state), "failed");
   state.status = "error";
   state.error = errorText(error);
+  // Published as the snapshot's `failedTurn`, with the wait the provider's
+  // last failed response asked for (`provider-limits.ts`), if it said.
+  state.failedTurn = {
+    id: piRunId(state),
+    occurredAt: new Date().toISOString(),
+    ...(state.turnRetryAfterMs === undefined ? {} : { retryAfterMs: state.turnRetryAfterMs }),
+    error: state.error,
+  };
   recordUsage(state, input);
   recordStructuredOutput(state, session, input, false);
   journal(state, input.requestId, "failed");
@@ -767,8 +805,11 @@ function recordUsage(state: SessionState, input: DispatchInput): void {
   );
   const turnCost =
     sessionCost === undefined ? responses?.costUsd : Math.max(0, sessionCost - previousCost);
+  // Extension-recorded usage (`pi.appendUsage`, Pi 1.8): already in the
+  // session sum, so in `turnCost`; named here as the sub-agent share.
+  const subagent = readSubagentUsage(entries, state.turnEntryOffset);
 
-  if (responses?.parts || responses?.latestModelId || (turnCost ?? 0) > 0) {
+  if (responses?.parts || responses?.latestModelId || (turnCost ?? 0) > 0 || subagent) {
     const turnId = storedTurnId ?? input.requestId ?? `turn-${state.promptSequence}`;
     const latestModelId =
       responses?.latestModelId ??
@@ -817,6 +858,12 @@ function recordUsage(state: SessionState, input: DispatchInput): void {
       ...(toolCalls === undefined ? {} : { toolCalls }),
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(turnModelId ? { modelId: turnModelId } : {}),
+      ...(subagent
+        ? {
+            subagentCostUsd: subagent.costUsd,
+            subagentTokens: { input: subagent.input, output: subagent.output },
+          }
+        : {}),
     };
     const sessionCostSource =
       sessionCost !== undefined && costParts ? piSessionCostSource(costParts) : undefined;
@@ -848,6 +895,7 @@ function recordUsage(state: SessionState, input: DispatchInput): void {
   clearTurnUsage(state);
   state.turnAborted = undefined;
   state.turnError = undefined;
+  state.turnRetryAfterMs = undefined;
   state.turnStartedAt = undefined;
 }
 

@@ -2,6 +2,7 @@ import {
   AGENT_INTERACTION_CONTRACT_VERSION,
   AGENT_INTERACTION_DEFAULT_TIMEOUT_MS,
   AGENT_INTERACTION_LIMITS,
+  agentInteractionFileChanges,
   isAgentInteractionHold,
   isAgentInteractionResolution,
   mcpServerInteractionSource,
@@ -471,9 +472,12 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
         ? "command-approval"
         : providerKind === "file-change"
           ? "file-approval"
-          : providerKind === "permissions"
+          : providerKind === "permissions" || providerKind === "permission"
             ? "permission"
             : null;
+    // `permission` (singular) is a Pi extension's own confirmation dialog
+    // (pi-bridge `extension-dialogs.ts`): it names no operation, only its words.
+    const dialog = providerKind === "permission";
     if (!kind) throw new ProviderUnavailableError("Codex returned an unknown approval kind");
     const command = nonEmptyString(request.command);
     const cwd = nonEmptyString(request.cwd);
@@ -508,7 +512,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
           command !== null || networkHost !== null
         : kind === "file-approval"
           ? rawChanges.length > 0
-          : requestedPermissions.length > 0;
+          : requestedPermissions.length > 0 || (dialog && reason !== null);
     const actionable = inferredActionable && request.actionable !== false;
     // A person must answer it (Codex `humanCommand`): one-time answers only,
     // so no session-wide approval either, whatever the bridge advertised.
@@ -540,7 +544,9 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
               : "Approve command"
             : kind === "file-approval"
               ? "Approve file changes"
-              : "Approve permissions",
+              : dialog && nonEmptyString(request.title)
+                ? boundedText(request.title, "Approve permissions")
+                : "Approve permissions",
         body: body === undefined ? undefined : boundedText(body, "Approval requested"),
         questions: [],
         confirmLabel: "Approve",
@@ -601,6 +607,13 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       .slice(0, MAX_RENDERED_FILE_CHANGES)
       .map((path) => truncatedText(path, "File", MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH));
     const kind = command ? "command-approval" : paths.length > 0 ? "file-approval" : "permission";
+    // One compact diff per change the bridge sent (Antigravity 1.5.22+ sends
+    // one per hunk), bounded again here. Display only: whether the request may
+    // be approved still rests on `paths`. A bridge without `diffs` adds nothing.
+    const fileChanges =
+      kind === "file-approval"
+        ? agentInteractionFileChanges(request.diffs, request.diffsOmitted)
+        : {};
     const incomplete =
       request.commandTruncated === true ||
       (Number.isSafeInteger(request.pathsOmitted) && (request.pathsOmitted as number) > 0);
@@ -656,6 +669,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
         confirmLabel: "Continue",
         confirmDisabled: incomplete,
         declineLabel: "Deny",
+        ...fileChanges,
       },
       createdAt,
       updatedAt: createdAt,
@@ -816,7 +830,11 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       presentation: {
         title:
           kind === "question"
-            ? "Codex needs input"
+            ? this.agent === "pi"
+              ? request.blockedKind === "auth"
+                ? "Pi needs you to sign in"
+                : "Pi needs input"
+              : "Codex needs input"
             : kind === "mcp-form"
               ? "MCP server needs input"
               : "MCP authorization",
@@ -929,11 +947,12 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
           if (!option || !label) {
             throw new ProviderUnavailableError("Codex returned a malformed question option");
           }
+          const value = this.agent === "pi" ? (nonEmptyString(option.value) ?? label) : label;
           return {
             id: opaqueOptionId(questionIndex, optionIndex),
             label: boundedText(label, label),
             providerValue: boundedText(
-              label,
+              value,
               label,
               AGENT_INTERACTION_LIMITS.maxProviderValueLength,
             ),

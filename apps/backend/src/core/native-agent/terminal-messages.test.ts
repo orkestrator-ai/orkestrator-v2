@@ -68,3 +68,12 @@ test("byte-identical failure text yields one stable retry ID per occurrence", ()
     providerFailureRetryRequestId(first.id, first.createdAt),
   );
 });
+
+test("the session error's row carries the provider's retry-after", () => {
+  const rows = nativeTerminalMessages({
+    error: "Too many requests",
+    failureReason: "rate-limit",
+    failedTurn: { id: "t1", occurredAt: "2026-12-03T10:00:00.000Z", retryAfterMs: 30_000 },
+  });
+  expect(rows[0]?.failure).toEqual({ reason: "rate-limit", retryAfterMs: 30_000 });
+});

@@ -752,7 +752,7 @@ const defaultTransport: PiMcpTransport = {
   async connect(server, context) {
     const client = new McpClient(
       { name: "orkestrator-pi-bridge", version: "1.0.0" },
-      { versionNegotiation: { mode: "auto" } },
+      { versionNegotiation: { mode: server.protocol ? { pin: server.protocol } : "auto" } },
     );
     const transport =
       server.transport === "http" && server.url

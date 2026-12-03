@@ -56,6 +56,7 @@ describe("filterProjectOpenCodeConfig", () => {
           name: "opencode.json",
           text: JSON.stringify({
             model: "a/b",
+            automations: true,
             plugin: ["opencode-planted"],
             agent: { review: { prompt: "Review it" } },
             command: { ship: { template: "ship" } },
@@ -71,6 +72,7 @@ describe("filterProjectOpenCodeConfig", () => {
     expect(result.dropped.plugins).toBe(true);
     expect(parse(result.text)).toEqual({
       model: "c/d",
+      automations: false,
       agent: { review: { prompt: "Review it" } },
       command: { ship: { template: "ship" } },
       mcp: { local: { type: "local", command: ["bun", "x"] } },

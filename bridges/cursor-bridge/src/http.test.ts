@@ -853,6 +853,55 @@ describe("prompt dispatch", () => {
     expect(state.agent).toBeNull();
   });
 
+  test("a send the SDK refused for a rate limit or MCP policy says so on /status", async () => {
+    const { RateLimitError } = await import("@cursor/sdk");
+    const state = await createSession();
+    attachFake(state, {
+      failToStart: new RateLimitError("Too many requests", {
+        rateLimit: { limit: 50, remaining: 0 },
+        retryAfterMs: 12_000,
+      }),
+    });
+    await call(`/session/${state.id}/prompt`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "hi", requestId: "r1" }),
+    });
+    const status = (await (await call(`/session/${state.id}/status`)).json()) as Record<
+      string,
+      unknown
+    >;
+    expect(status).toMatchObject({
+      status: "error",
+      failureReason: "rate-limit",
+      failedTurn: { id: "r1" },
+      rateLimits: [{ limit: 50, remaining: 0, usedPercent: 100, retryAfterMs: 12_000 }],
+    });
+    expect(state.turnFailure?.retryAfterMs).toBe(12_000);
+
+    const blocked = await createSession();
+    attachFake(blocked, {
+      failToStart: Object.assign(new Error("Inline mcpServers were rejected"), {
+        name: "InlineMcpServersBlockedError",
+        servers: [{ name: "docs", reason: "teamPolicy", message: "blocked" }],
+      }),
+    });
+    await call(`/session/${blocked.id}/prompt`, {
+      method: "POST",
+      body: JSON.stringify({ prompt: "hi", requestId: "r2" }),
+    });
+    const health = (await (await call(`/session/${blocked.id}/runtime-health`)).json()) as {
+      notices: unknown[];
+    };
+    expect(health.notices).toContainEqual(
+      expect.objectContaining({
+        id: "cursor-inline-mcp-blocked",
+        code: "config-not-applied",
+        severity: "warning",
+        subject: "docs",
+      }),
+    );
+  });
+
   test("a send that fails to start releases the agent so a retry can re-attach", async () => {
     const state = await createSession();
     const refused = attachFake(state, { failToStart: new Error("provider refused") });

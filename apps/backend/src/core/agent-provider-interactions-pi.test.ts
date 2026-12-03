@@ -123,4 +123,121 @@ describe("Pi interaction adapter", () => {
       },
     ]);
   });
+
+  test("an extension dialog maps by its blockedKind: permission approval, question, sign-in", async () => {
+    const requestedAt = Date.now();
+    const expiresAt = requestedAt + 60_000;
+    const hold = { available: true };
+    // What `publicApprovals` and `publicDialogs` in the Pi bridge serve for
+    // `ctx.ui.confirm()` marked permission, `select()` and `input()` marked auth.
+    let approvals: Array<Record<string, unknown>> = [
+      {
+        approvalId: "pi-dialog-permission",
+        requestedAt,
+        expiresAt,
+        hold,
+        kind: "permission",
+        title: "Delete the release branch?",
+        reason: "This cannot be undone.",
+      },
+    ];
+    let interactions: Array<Record<string, unknown>> = [
+      {
+        interactionId: "pi-dialog-question",
+        kind: "question",
+        blockedKind: "question",
+        requestedAt,
+        expiresAt,
+        hold,
+        isBlocking: true,
+        questions: [
+          {
+            id: "answer",
+            question: "Which target?",
+            options: [
+              { label: "staging", value: "0" },
+              { label: "production", value: "1" },
+            ],
+            isOther: false,
+            isSecret: false,
+          },
+        ],
+      },
+      {
+        interactionId: "pi-dialog-auth",
+        kind: "question",
+        blockedKind: "auth",
+        requestedAt,
+        expiresAt,
+        hold,
+        isBlocking: true,
+        message: "Paste the API key",
+        questions: [
+          {
+            id: "answer",
+            question: "API key",
+            header: "Sign-in requested",
+            options: [],
+            isOther: false,
+            isSecret: true,
+          },
+        ],
+      },
+    ];
+    const writes: Array<{ url: string; body: unknown }> = [];
+    const { provider } = httpProvider((url, init) => {
+      if (url.endsWith("/approvals")) return Response.json({ approvals, revision: 1 });
+      if (url.endsWith("/interactions")) return Response.json({ interactions, revision: 1 });
+      writes.push({ url, body: JSON.parse(String(init.body)) });
+      approvals = approvals.filter((entry) => !url.endsWith(`/${String(entry.approvalId)}`));
+      interactions = interactions.filter(
+        (entry) => !url.endsWith(`/${String(entry.interactionId)}`),
+      );
+      return Response.json({ resolved: true });
+    }, piConnection);
+
+    const { requests } = await provider.interactions!.listPendingInteractions("session-1");
+    expect(requests.map(({ kind }) => kind)).toEqual(["permission", "question", "question"]);
+    const [permission, question, auth] = requests as [
+      AgentInteractionRequest,
+      AgentInteractionRequest,
+      AgentInteractionRequest,
+    ];
+    expect(permission.presentation).toMatchObject({
+      title: "Delete the release branch?",
+      body: "Reason: This cannot be undone.",
+      confirmDisabled: false,
+    });
+    expect(question.presentation.title).toBe("Pi needs input");
+    expect(question.presentation.questions[0]?.options.map((option) => option.label)).toEqual([
+      "staging",
+      "production",
+    ]);
+    expect(auth.presentation).toMatchObject({ title: "Pi needs you to sign in" });
+    expect(auth.presentation.questions[0]).toMatchObject({ secret: true, allowFreeText: true });
+
+    for (const request of [permission, question, auth]) {
+      await expect(
+        provider.interactions!.resolveInteraction(
+          "session-1",
+          request.id,
+          answerResolution(request),
+        ),
+      ).resolves.toMatchObject({ result: "applied" });
+    }
+    expect(writes).toEqual([
+      {
+        url: expect.stringContaining("/approvals/pi-dialog-permission"),
+        body: { decision: "approve" },
+      },
+      {
+        url: expect.stringContaining("/interactions/pi-dialog-question"),
+        body: { action: "accept", answers: { answer: ["0"] } },
+      },
+      {
+        url: expect.stringContaining("/interactions/pi-dialog-auth"),
+        body: { action: "accept", answers: { answer: ["safe answer"] } },
+      },
+    ]);
+  });
 });

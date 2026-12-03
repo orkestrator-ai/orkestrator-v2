@@ -19,6 +19,7 @@ import {
   getSession,
   nextQueryCall,
   pendingCalls,
+  queryControlOverrides,
   readSdkPrompt,
   readSessionPreferences,
   respondToPlanApproval,
@@ -935,6 +936,35 @@ describe("plan approval flow", () => {
     } finally {
       await releaseTemporaryClaudeHome(directory);
     }
+  });
+
+  test("keeps plan mode enabled when the CLI says plan mode is still in effect", async () => {
+    // Agent SDK 0.3.335 answers set_permission_mode with the effective mode.
+    const asked: string[] = [];
+    queryControlOverrides.setPermissionMode = async (mode: string) => {
+      asked.push(mode);
+      return { mode: "plan" };
+    };
+    const session = createSession("exit-plan-refused");
+    track(session.id);
+    const promptPromise = sendPrompt(session.id, "make a plan", {
+      permissionMode: "plan",
+      approvalMode: "default",
+    });
+    const call = await nextQueryCall();
+    const toolPromise = call.options.canUseTool!("ExitPlanMode", { plan: "do stuff" });
+    await waitFor(() => getPendingPlanApprovals(session.id).length === 1);
+    const [approval] = getPendingPlanApprovals(session.id);
+    expect(respondToPlanApproval(approval!.id, true)).toBe(true);
+
+    const result = (await toolPromise) as { behavior: string; message?: string };
+    expect(result.behavior).toBe("deny");
+    expect(result.message).toContain("Claude stayed in plan mode");
+    expect(session.planMode).toBe(true);
+    expect(asked).toEqual(["default", "plan"]);
+
+    call.finish();
+    await promptPromise;
   });
 
   test("denies and removes an unanswered plan approval after five minutes", async () => {

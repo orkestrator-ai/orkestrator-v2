@@ -36,6 +36,28 @@ describe("failure codes", () => {
     });
   });
 
+  for (const codexErrorInfo of [
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+  ]) {
+    test(`a turn app-server failed with ${codexErrorInfo} (0.173.0) reports usage-limit`, async () => {
+      const h = await harness();
+      const sessionId = await failedTurn(h, {
+        message: "Your API key has reached its spend limit.",
+        codexErrorInfo,
+      });
+
+      expect(h.runtime.getStatus(sessionId)).toMatchObject({
+        status: "error",
+        phase: "failed",
+        error: "Your API key has reached its spend limit.",
+        errorCode: "usage-limit",
+        failureReason: "usage-limit",
+      });
+    });
+  }
+
   test("any other failure code reports no errorCode", async () => {
     const h = await harness();
     const sessionId = await failedTurn(h, {

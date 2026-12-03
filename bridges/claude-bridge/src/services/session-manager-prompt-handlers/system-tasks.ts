@@ -25,6 +25,7 @@ import {
   persistedTaskIdentifier,
   persistedTaskName,
   persistedTaskUsage,
+  terminalTaskDuration,
 } from "../session-manager-messages.js";
 import {
   ignoreWorkflowTaskEdge,
@@ -152,6 +153,7 @@ export function handleTaskEdge(turn: TurnState, message: SDKMessage): void | "st
         error: undefined,
         summary: undefined,
         outputFile: undefined,
+        durationMs: undefined,
         usage: undefined,
       }
     : (stored ?? (terminalPatch ? parked : undefined) ?? correlated.task);
@@ -307,6 +309,7 @@ export function handleTaskNotification(turn: TurnState, message: SDKMessage): vo
     summary: notification.summary ?? previous?.summary,
     outputFile: notification.output_file ?? previous?.outputFile,
     usage: notification.usage ?? previous?.usage,
+    ...terminalTaskDuration(notification, previous),
     subagentType: previous?.subagentType,
     ...carriedTaskMetadata(previous),
     ...taskMessageMetadata(notification, previous),

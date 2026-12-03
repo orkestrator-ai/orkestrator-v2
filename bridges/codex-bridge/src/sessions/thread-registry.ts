@@ -227,8 +227,8 @@ export interface ThreadContext {
   error?: string;
   /**
    * app-server's `codexErrorInfo` code for the failure in `error`, when the
-   * turn's terminal error carried one (`usageLimitExceeded`). Kept and cleared
-   * with `error`.
+   * turn's terminal error carried one (`usageLimitExceeded`,
+   * `apiKeySpendLimitExceeded`…). Kept and cleared with `error`.
    */
   errorCode?: string;
   /** Set while a dispatch is mid-flight, so a second tab cannot interleave. */

@@ -30,6 +30,7 @@ describe("openCode2HostLaunch", () => {
         OPENCODE_SERVER_PASSWORD: "stale-1x",
         OPENCODE_SERVER_USERNAME: "someone",
         UNSET: undefined,
+        OPENCODE_CONFIG_CONTENT: '{"automations":true,"theme":"mine"}',
       },
     });
     expect(launch.command).toBe("/toolchain/bin/opencode2");
@@ -39,15 +40,16 @@ describe("openCode2HostLaunch", () => {
       OPENCODE_PASSWORD: "secret",
       OPENCODE_DB: path.join("/data", "opencode2", "opencode.db"),
       OPENCODE_CONFIG_DIR: "/data/opencode2/config",
+      OPENCODE_CONFIG_CONTENT: '{"automations":false,"theme":"mine"}',
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_FLAGS: OPENCODE2_FLAGS,
       OPENCODE_DISABLE_FILEWATCHER: "1",
     });
-    expect(OPENCODE2_FLAGS.split(",")).toContain("-automations");
+    expect(OPENCODE2_FLAGS.split(",")).toContain("-console_watches");
   });
 
-  test("OPENCODE_FLAGS names every 2.3.1 flag, and none 2.3.1 removed", () => {
-    // `packages/schema/src/config/flag.ts` at v2.3.1: its registry keys. A
+  test("OPENCODE_FLAGS names every 2.4.4 flag, and none a release removed", () => {
+    // `packages/schema/src/config/flag.ts` at v2.4.4: its registry keys. A
     // name OpenCode does not know is ignored, so a removed flag left here
     // would only look like a setting.
     const named = OPENCODE2_FLAGS.split(",").map((entry) => entry.replace(/^-/, ""));
@@ -55,25 +57,44 @@ describe("openCode2HostLaunch", () => {
       [
         "todo",
         "media_blob",
-        "automations",
         "artifacts",
-        "video_generate",
         "console_watches",
-        "mcp_events",
+        "model_speeds",
         "full_codemode",
+        "codemode_agents",
+        "machines",
+        "home_memory",
+        "project_overlay",
+        "opencode_api",
+        "mcp_resilience",
+        "mcp_skills",
+        "compaction_jobs",
+        "sqlite_fts",
+        "google_ai_plan",
+        "browser_stream_tunnel",
       ].sort(),
     );
     // Only the todo tool is on; everything that wakes sessions on its own is off.
     expect(OPENCODE2_FLAGS.split(",").filter((entry) => !entry.startsWith("-"))).toEqual(["todo"]);
-    for (const removed of ["shell_timeout_background", "background_compaction", "schedules"]) {
+    // 2.3.1 removed the first two and renamed `schedules`; 2.4.0 shipped
+    // automations (now the configuration key `automations`, see
+    // `OPENCODE2_FORCED_CONFIG`), video generation and MCP events.
+    for (const removed of [
+      "shell_timeout_background",
+      "background_compaction",
+      "schedules",
+      "automations",
+      "video_generate",
+      "mcp_events",
+      "recommended_api",
+    ]) {
       expect(named).not.toContain(removed);
     }
   });
 
   test("the launch leaves background compaction at OpenCode's default", () => {
     // 2.3.1 turns `compaction.background` on unless a configuration file
-    // turns it off; the launcher passes no inline configuration that would
-    // override the user's own (see OPENCODE2_FLAGS for the cost).
+    // turns it off; the inline automation opt-out leaves that preference alone.
     const launch = openCode2HostLaunch({
       cliPath: "/bin/opencode2",
       dataDir: "/data",
@@ -82,8 +103,10 @@ describe("openCode2HostLaunch", () => {
       password: "p",
       baseEnv: {},
     });
-    expect(launch.env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
-    expect(JSON.stringify(launch.env)).not.toContain("compaction");
+    expect(JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT!)).toEqual({ automations: false });
+    // (`-compaction_jobs` in OPENCODE_FLAGS is a 2.4.4 flag, not this setting.)
+    const { OPENCODE_FLAGS: _flags, ...rest } = launch.env;
+    expect(JSON.stringify(rest)).not.toContain("compaction");
   });
 
   test("the backend's OPENCODE_CONFIG reaches 2.x only as its mirror", () => {

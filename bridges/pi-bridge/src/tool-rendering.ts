@@ -46,6 +46,34 @@ export interface RenderedToolCall {
    * something the user should be able to look at too.
    */
   images?: Array<{ fileUrl: string; content: string }>;
+  /**
+   * One bounded line about the result that its text may not say: `bash`'s
+   * `details.fullOutputError` (Pi 1.6.1, the full output of a truncated run
+   * could not be saved) or `read`'s `details.imageUnsupportedByModel` (Pi
+   * 1.6.0, the model that read the image cannot see images). Also appended to
+   * the card's text when that text lacks it.
+   */
+  toolNotice?: string;
+}
+
+/** Longest `toolNotice`. */
+const MAX_TOOL_NOTICE_CHARS = 300;
+
+function toolNotice(toolName: string, details: JsonObject | undefined): string | undefined {
+  if (!details) return undefined;
+  const clip = (text: string) =>
+    text.length > MAX_TOOL_NOTICE_CHARS ? `${text.slice(0, MAX_TOOL_NOTICE_CHARS - 1)}…` : text;
+  if (nonBlank(details.fullOutputError)) {
+    return clip(
+      `The full output could not be saved: ${details.fullOutputError.trim().split("\n")[0]}`,
+    );
+  }
+  if (toolName === "read" && nonBlank(details.imageUnsupportedByModel)) {
+    return clip(
+      `${details.imageUnsupportedByModel.trim()} cannot see images; the model was sent a placeholder instead.`,
+    );
+  }
+  return undefined;
 }
 
 export interface ToolCallSource {
@@ -94,6 +122,25 @@ export function renderToolCall(source: ToolCallSource): RenderedToolCall {
 
   const diff = readDiff(toolName, input, details);
   if (diff) rendered.toolDiff = diff;
+
+  const notice = toolNotice(toolName, details);
+  if (notice) {
+    rendered.toolNotice = notice;
+    // Visible on today's card too. Pi's bash text already ends on "Could not
+    // save the full output: …"; a read's image note is shown only in Pi's TUI.
+    const said = (text: string | undefined) =>
+      text?.includes("Could not save the full output") || text?.includes(notice);
+    if (rendered.toolError !== undefined) {
+      if (!said(rendered.toolError)) {
+        rendered.toolError = boundText(`${rendered.toolError}\n\n${notice}`, MAX_TOOL_OUTPUT_BYTES);
+      }
+    } else if (!said(rendered.toolOutput)) {
+      rendered.toolOutput = boundText(
+        rendered.toolOutput ? `${rendered.toolOutput}\n\n${notice}` : notice,
+        MAX_TOOL_OUTPUT_BYTES,
+      );
+    }
+  }
   return rendered;
 }
 

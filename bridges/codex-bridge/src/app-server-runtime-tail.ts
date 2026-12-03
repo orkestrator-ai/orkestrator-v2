@@ -13,6 +13,7 @@ import {
   type PersistedSessionMeta,
 } from "./history/rollout.js";
 import { readPersistedSessionTitleEntries } from "./session-title-index.js";
+import { listArchivedThreads } from "./sessions/archived-thread-ids.js";
 import type { BridgeModel } from "./models-cache.js";
 import { toBridgeModel } from "./app-server-runtime-helpers.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -67,8 +68,10 @@ export class CodexRuntimeTail {
     return stopping.length;
   }
 
+  /** `source`: the user's Stop, or a closing tab stopping its session's turn. */
   async abort(
     sessionId: string,
+    source: "user" | "session" = "user",
   ): Promise<{ status: "cancelling" | "idle"; phase: SessionPhase } | null> {
     const session = this.ctx.registry.getSession(sessionId);
     if (!session) return null;
@@ -97,7 +100,7 @@ export class CodexRuntimeTail {
       return { status: "cancelling", phase: "cancelling" };
     }
     this.ctx.threadState.get(context.threadId)?.refusedCellTail?.tail.close();
-    turn.markCancelling();
+    turn.markCancelling(source);
     this.ctx.registry.setPhase(context, "cancelling");
     this.lifecycle.emitStatus(context);
 
@@ -193,7 +196,7 @@ export class CodexRuntimeTail {
         if (!turn || turn.isTerminal()) break;
         if (interrupted !== turn) {
           interrupted = turn;
-          await this.ctx.callbacks.abort(sessionId);
+          await this.ctx.callbacks.abort(sessionId, "session");
           continue;
         }
       }
@@ -285,38 +288,6 @@ export class CodexRuntimeTail {
       log.warn("threads.list-failed", { error: formatLogError(error, { stack: false }) });
     }
 
-    // A failed archived listing only loses the id filter; the path filter stays.
-    const archived = new Set<string>();
-    try {
-      let cursor: string | undefined;
-      do {
-        const page = await this.ctx.options.engine.listThreads({
-          cwd,
-          onlyArchived: true,
-          ...(cursor ? { cursor } : {}),
-        });
-        for (const thread of page.threads) {
-          if (!thread.id) continue;
-          archived.add(thread.id);
-          archivedRows.set(thread.id, {
-            id: thread.id,
-            title: thread.name ?? thread.preview ?? undefined,
-            updatedAt: thread.updatedAt ?? new Date(this.ctx.now()).toISOString(),
-          });
-        }
-        cursor = page.nextCursor ?? undefined;
-      } while (cursor);
-    } catch {
-      // Keep IDs from pages already read, plus the path filter below.
-    }
-    const archivedRoot = join(this.ctx.options.codexHome, "archived_sessions");
-    const isArchived = (meta: PersistedSessionMeta) => {
-      if (archived.has(meta.id)) return true;
-      if (!meta.transcriptPath) return false;
-      const fromRoot = relative(archivedRoot, meta.transcriptPath);
-      return fromRoot !== "" && !fromRoot.startsWith("..") && !isAbsolute(fromRoot);
-    };
-
     let persisted: PersistedSessionMeta[] = [];
     // The listing already read and parsed the generated-title index; reuse its
     // map instead of paying a second read + line parse per request.
@@ -328,6 +299,32 @@ export class CodexRuntimeTail {
     } catch {
       persisted = [];
     }
+
+    const archivedRoot = join(this.ctx.options.codexHome, "archived_sessions");
+    const inArchivedRoot = (meta: PersistedSessionMeta) => {
+      if (!meta.transcriptPath) return false;
+      const fromRoot = relative(archivedRoot, meta.transcriptPath);
+      return fromRoot !== "" && !fromRoot.startsWith("..") && !isAbsolute(fromRoot);
+    };
+    // Listed threads are never archived, so only the rollouts found on disk
+    // need asking about, unless the archived rows are shown too. A failed
+    // listing only loses the id filter; the path filter stays.
+    const archived = await listArchivedThreads(
+      this.ctx.options.engine,
+      cwd,
+      options.includeArchived
+        ? undefined
+        : persisted.filter((meta) => !inArchivedRoot(meta)).map((meta) => meta.id),
+    );
+    for (const thread of archived.threads.values()) {
+      archivedRows.set(thread.id!, {
+        id: thread.id!,
+        title: thread.name ?? thread.preview ?? undefined,
+        updatedAt: thread.updatedAt ?? new Date(this.ctx.now()).toISOString(),
+      });
+    }
+    const isArchived = (meta: PersistedSessionMeta) =>
+      archived.ids.has(meta.id) || inArchivedRoot(meta);
     for (const meta of persisted) {
       if (isArchived(meta)) {
         merged.delete(meta.id);

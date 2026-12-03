@@ -392,6 +392,60 @@ to the Agents panel, and not claimed or announced as finished, because its outco
 (`applyClaudeBackgroundTaskStates`, to-do 8303, retired). This is a floor for
 a stale copy of a row, not the fix for one; the bridge settles the cause.
 
+## Provider-neutral turn shapes
+
+Several things a provider says about a turn arrive in each vendor's own
+words. These shapes carry them in one form, so the renderer reads the same
+row whichever provider raised it. Every field is optional and off by default:
+an older backend or bridge that never sets one leaves the renderer on its
+previous behaviour, and an older renderer ignores the field (bridges also
+write the shared wording into `content`). The words live in
+`packages/protocol/src/native-agent-notices.ts`, re-exported from
+`@orkestrator/protocol/native-agent`. The backend projection
+(`native-agent/projection-neutral-shapes.ts`, called from `projectionPart`)
+re-validates them for every provider on the live, progressive and
+history-page paths. The providers column is what feeds each shape since the
+2026-12-03 SDK upgrade; a provider not listed never sets the field.
+
+| Shape | Where it rides | Shared wording | Providers that feed it |
+| --- | --- | --- | --- |
+| `NativeAgentInterruption { source: user \| session \| system \| provider, reason?, via? }` | `interruption` on the interruption `status` part | `interruptionNoticeText`: "Interrupted by user", "Stopped by the session", "Stopped by the system", "Stopped by the provider", plus "(permission denied)" or "(rewind)" | Claude, full detail from its `Interrupt` hook (`stop`, `permission_denied`, `rewind`, via `terminal`/`client`; live only, a reload shows `user`); Codex (`user`, `session`, `system`, `provider`, and on reload the rollout's `turn_aborted` reason); Cursor, Pi and the ACP bridge (source; Grok's refused-permission cancel adds `permission_denied`); OpenCode (`user`). OpenCode's server-restart cut has no row of its own |
+| `NativeAgentModeration { mode: hide \| block, reason?, replacement? }` | `moderation` on a `text` part | `moderationNoticeText`; a `wellbeingPromptHelpline` replacement adds Orkestrator's own helpline text | Codex `AgentMessageDisplay` hide/block (not `show`), live, on rollout reload and in sub-agent cards. Grok 1.0.100 names `x.ai/withheld` only as a bare identifier, so it is not mapped |
+| `NativeAgentNoticeCode` (`reconnecting`, `config-not-applied`, `mcp-starting`, `extension-diagnostic`) | `code` on `NativeAgentRuntimeNotice` and the `advisory` `NativeAgentNotice` | `noticeCodeTitle`, shown above the provider's message | Cursor (`reconnecting`; `config-not-applied` for blocked inline MCP servers); Claude (`config-not-applied` for `settings_not_in_effect`, `managed_hooks_not_loaded` and an Ultracode setting not applied); Pi (`extension-diagnostic`, and `config-not-applied` for `models.json`). The ACP bridge reports no configuration or MCP-startup notice, and no provider raises `mcp-starting` yet |
+| `ProviderFailureDescriptor.retryAfterMs` | `failure` on the session error's row (`failedTurn.retryAfterMs` from the bridge) | "<Agent> asked to wait 45 s before retrying." | Cursor (`retryAfterMs` on any SDK error) and Pi (`retry-after-ms`/`retry-after` on a 4xx/5xx). Codex exposes none; Claude applies the header inside its own retries and reports a usage limit's reset as `resetsAt` instead |
+| `NativeAgentRateLimitWindow.limit`, `remaining`, `retryAfterMs` | `rateLimits` in usage | Usage panel rows: Quota, Remaining, Retry after; counts without a percentage fill the bar | Cursor (`RateLimitError.rateLimit`), Pi (`x-ratelimit-*` and `anthropic-ratelimit-*` response headers), Codex (its spend control, as a "Spend limit" window) |
+| `NativeAgentTurnUsage.subagentCostUsd`, `subagentTokens` | `turns[]` in usage | Usage panel "Sub-agents" metric for the newest turn that reports it | Pi (`appendUsage` usage entries recorded during the turn) |
+| `NativeAgentBackgroundTaskSummary.kind: "media"`, `durationMs`, `cancellable` | background task snapshot | Card kind label "Media"; settled duration from `durationMs` | Claude (the CLI's `duration_ms`, else end minus start; cancellable while running); OpenCode (every 2.4 job: shell, sub-agent, image and video as `media`, Code Mode; cancellable while running); ACP sub-agents (cancellable while running when the agent granted cancel); Cursor sub-agents (settled when the parent run ends; never cancellable) |
+| `TodoListSnapshot { items, planId?, cleared?, truncated? }` | `todoSnapshot` on a tool part | One todo card | Claude `TodoWrite`, OpenCode `todowrite`/`todoread`, Cursor `updateTodos`, Codex plan items and `update_plan`, ACP/Grok plan entries (with `planId`, and `cleared` for `plan_removed`). Pi ships no todo tool; its example `todo` extension keeps the list in `details`, which the parser does not read |
+
+Rules the renderer and backend keep:
+
+- **Moderated text never reaches a reader.** A bridge puts
+  `moderationNoticeText` in `content`, and the projection replaces `content`
+  with it again whenever `moderation` is set, so a bridge that left the text
+  in still shows only the notice.
+- **Unknown notice codes are dropped** at the backend hop
+  (`normalizeProviderRuntimeNotices`); the notice reads as its message alone.
+- **The stop control.** It appears on a live task only where the platform has
+  `backgroundTasks` and the session state is authoritative, as before. A task
+  with `cancellable: false` hides it; `true` or absent keeps it, so a Claude
+  task (which predates the field) still shows Stop. The control calls the
+  existing `stop_native_agent_background_task`; no new command was added.
+- **Retry-after bounds.** `boundedRetryAfterMs` accepts 0 to 24 hours. The
+  to-do 1010 capacity backoff (`capacityRetryWaitMs` in
+  `packages/protocol/src/capacity-retry.ts`) waits the larger of its jittered
+  delay and the retry-after; the retry-after is not capped by the policy's
+  `maxDelayMs`.
+- **Todos are normalised once.** `todoListSnapshotFromToolCall` in
+  `packages/protocol/src/task-list.ts` holds the parsing rules for every
+  provider. The projection stamps the result from the call's whole input and
+  output, before either moves behind a detail reference, and re-bounds a
+  snapshot a bridge stamped itself (200 items, 1,000 characters each, ids of
+  at most 128). `TodoToolPart` reads `taskSnapshot` (Claude's `Task*` tools),
+  then `todoSnapshot`, then falls back to parsing the call
+  (`apps/web/src/lib/todo-tool.ts`, which delegates to protocol). A tool row
+  with a `todoSnapshot` is shown as the todo card whatever its name.
+
 ## What survives a restart
 
 "Bridge restart" means the bridge process dies and a successor starts on the
@@ -1064,7 +1118,8 @@ OpenCode bump, re-check:
 **Background sub-agents (2.3.0).** Every `subagent` call returns at once with
 its child's session id (`metadata.status: "running"`), the parent's run
 settles while the child works, and each time the child goes idle a
-`<subagent>` report (a `synthetic` row, `metadata: { source: "subagent",
+`<subagent>` report (`<background-result kind="subagent">` since 2.4.0; a
+`synthetic` row, `metadata: { source: "subagent",
 childID, state }`, `state` one of `completed`, `error`, `cancelled`) reaches
 the parent and wakes it into a run Orkestrator never prompted. That is a
 Claude turn released to background agents, and is reported the same way
@@ -1107,7 +1162,8 @@ expires (120 s unless the call names another; a foreground `timeout: 0` means
 the default too) moves to the background instead of being killed, in every
 build: 2.3.1 removed the `shell_timeout_background` flag that 2.3.0 kept off.
 The call returns `metadata.status: "running"` with its shell id, the run
-settles, and when the command ends a `<shell>` report (a `synthetic` row,
+settles, and when the command ends a `<shell>` report (`<background-result
+kind="shell">` since 2.4.0; a `synthetic` row,
 `metadata: { source: "shell", shellID, jobID, state }`, `state` one of
 `completed`, `error`, `cancelled`) is admitted to the session and wakes it into
 a run Orkestrator never prompted. A command run with `background: true`
@@ -1144,6 +1200,27 @@ sub-agent (`opencode2/background-subagents.ts`):
 The job route is experimental upstream (no compatibility promise) and is held
 to the exact pin; an unreadable job list keeps a workflow waiting, as an
 unreadable inbox does, and leaves activity to the session's own run.
+
+**Background jobs from events (2.4.x).** Every job kind is background work:
+shells, sub-agents, generated images and videos (`generate_image`,
+`generate_video`) and backgrounded Code Mode scripts. The provider follows
+them from the ephemeral `experimental.job.updated` event
+(`opencode2/jobs.ts`) rather than reading the job list for every activity
+read. It reconciles with one `GET /api/experimental/job` read when the
+stream connects, reconnects or reports a desync, and in the background after
+a durable sequence gap. A list read started before invalidation is discarded.
+If a previously running job has left the list, the tracker checks a bounded
+page of synthetic history for its settlement report. An exact job ID and a
+terminal report preserve the task summary after reconnect. 2.4.4 skips durable
+sequence numbers at every step, so gap-triggered reads are rate-limited. An end event for a job never seen running
+is a foreground command's and is ignored. A stop reads the jobs fresh. It
+removes shells with `DELETE /api/shell/{id}`, the 2.3.1-qualified path whose
+effect on the command is the same as a job cancel. Every other kind is
+cancelled with `POST /api/experimental/job/{id}/cancel`, and its `cancelled`
+report wakes the session as before. Image, video and Code Mode reports
+(`metadata.source` `generate_image`, `generate_video`, `codemode`) are
+background reports that wake a run of the same request, and the transcript
+shows them as status rows.
 
 **Background compaction (2.3.1).** `compaction.background` is a configuration
 key, on by default; the launcher leaves it there and writes no setting, so the
@@ -1747,7 +1824,7 @@ store untouched, so `/session/list` + `session/load` reopen the conversation.
 
 **Bridge:** `bridges/acp-bridge/` (shared with Grok, a separate process) ·
 **Transport:** ACP JSON-RPC over stdio · **Runtime:** Google's `agy` CLI,
-pinned at 1.5.12
+pinned at 1.5.23
 
 Antigravity is Google's agent CLI. It ships an official ACP server
 (`agy acp`), so Orkestrator runs it on the ACP bridge Grok already uses
@@ -1833,6 +1910,26 @@ and Orkestrator's own permission rules; agy's `allow_always` is never sent.
 Native modes that are approval policies (`auto`, `accept-edits`) are left out
 of the composer's Build/Plan modes (`session-config.ts`).
 
+Since 1.5.23 agy also asks through standard ACP `elicitation/create`, which
+the bridge offers (form and url) and shows as the shared MCP form and link
+cards; a timeout, disconnect or closing session declines, and a form the card
+cannot collect is declined so agy asks in chat. An `edit_file` with several
+edits asks permission with one diff per hunk, and each diff is its own entry
+on the approval card.
+
+### Fork and sub-agents
+
+agy 1.5.23 advertises `sessionCapabilities.fork`, so the bridge forks through
+standard `session/fork` (Grok keeps `_x.ai/session/fork`). Standard fork
+copies the whole conversation, so a fork at any message before the latest
+turn is refused (422). `/status` reports the child's advertised fork
+capability; when it is `false` the backend narrows the tab with
+`capabilityLimits.withoutFork`, so an agent that does not advertise it is not
+offered Fork. Stable ACP `subagent_update`s become sub-agent cards and
+background tasks (kind `agent`), stoppable while they run when agy granted
+cancel; 1.5.23's binary names none of the stable sub-agent, plan-removal or
+compaction updates, so these wait on a release that sends them.
+
 ### What is not offered yet
 
 These are explicit gates, not omissions; each needs live qualification first:
@@ -1847,9 +1944,10 @@ These are explicit gates, not omissions; each needs live qualification first:
   coordinator table marks it `unavailable`; enforcement tiers are `advisory`;
   goals, suborks and native mail are off; public-CLI completion is
   `unqualified`.
-- **Steer, fork, elicitation.** A follow-up waits in the queue; agy steers with
-  a second `session/prompt`, which is not qualified. ACP fork is not
-  advertised. Standard `elicitation/create` is not implemented.
+- **Steer.** A follow-up waits in the queue; agy steers with a second
+  `session/prompt`, which is not qualified. Fork and standard elicitation are
+  offered since 1.5.23 (above) but are proved only against a fake agent; the
+  signed-in check is [8320](../todo/agent-engines/8320-antigravity-live-qualification.md).
 - **Native configuration.** Skills, rules, plugins and agy's own MCP file are
   neither discovered nor edited; Orkestrator's tools reach it over the
   injected per-tab MCP connection.

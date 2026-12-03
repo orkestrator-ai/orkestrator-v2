@@ -432,8 +432,8 @@ export function DesignWorkspaceDialog({
             designPlacement: placement,
           }),
         createAgentTab: (platform, tabId, opening) => {
-          // Seed the images before the tab mounts so the initial prompt,
-          // which the tab sends from its draft, carries them.
+          // Keep the staged images visible while the opening prompt is pending.
+          // The renderer fallback and backend queue each receive the launch's files.
           const sessionKey = createSessionKey(environmentId, tabId);
           if (!addDesignImagesToDraft(sessionKey, images, composeDrafts))
             throw new Error(
@@ -465,7 +465,7 @@ export function DesignWorkspaceDialog({
               agentLaunchMode: "native",
               displayTitle: "Design",
               lockNativePlatform: true,
-              ...(initialPrompt ? { initialPrompt } : {}),
+              ...(initialPrompt ? { initialPrompt, initialPromptAttachments: images } : {}),
               initialAgentModel: promptOptions.model,
               initialReasoningEffort: promptOptions.reasoningEffort,
               initialFastMode: promptOptions.fastMode,

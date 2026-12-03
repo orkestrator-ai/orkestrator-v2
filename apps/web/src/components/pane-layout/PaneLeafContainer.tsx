@@ -302,6 +302,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
               hiddenByLayout={view.hiddenByLayout}
               ownsGlobalShortcuts={view.ownsGlobalShortcuts}
               initialPrompt={tab.initialPrompt}
+              initialPromptAttachments={tab.initialPromptAttachments}
               isReviewTab={tab.isReviewTab}
               hideStructuredOutput={tab.hideStructuredOutput}
               initialAgentPlatform={tab.initialAgentPlatform}

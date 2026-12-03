@@ -184,6 +184,9 @@ describe("pane layout persistence", () => {
           id: "native",
           type: "agent-native",
           initialPrompt: "do not persist",
+          initialPromptAttachments: [
+            { id: "opening", type: "image", path: ".orkestrator/opening.png", name: "opening.png" },
+          ],
           agentHandoffId: "handoff-1",
           consumedAgentHandoffId: "handoff-consumed",
           initialAgentPlatform: "codex",

@@ -142,6 +142,7 @@ import {
   hasStandaloneAnnotations,
 } from "@/lib/chat/design-opening-context";
 import { buildInitialPromptWithAttachmentReferences } from "@/lib/initial-prompt-attachments";
+import { extractMarkedAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { beginTabInitialPromptFallback, tabInitialPromptRequestId } from "@/lib/tab-initial-prompt";
 import { STARTUP_AGENT_TAB_ID } from "@/lib/startup-agent-handoff";
 import { prependAgentHandoffHistory } from "@/lib/agent-handoff";
@@ -219,6 +220,7 @@ import {
   nativeComposePersistence,
   nativeComposeStore,
   useNativeComposeStore,
+  type NativeComposeDraft,
 } from "@/stores/nativeComposeStore";
 import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import {
@@ -358,6 +360,7 @@ export function SharedNativeAgentController({
   data,
   isActive,
   initialPrompt,
+  initialPromptAttachments,
   coordinatorOpeningPrompt,
   onCoordinatorOpeningPromptSettled,
   claimCoordinatorOpeningPrompt,
@@ -1907,6 +1910,24 @@ export function SharedNativeAgentController({
     ],
   );
 
+  const removeSentLaunchAttachments = useCallback(
+    (sent: NativeComposeDraft["attachments"]) => {
+      if (sent.length === 0) return;
+      const current = composeDrafts.getState().drafts.get(sessionKey);
+      if (!current) return;
+      const pathsById = new Map(sent.map(({ id, path }) => [id, path]));
+      const attachments = current.attachments.filter(({ id, path }) => pathsById.get(id) !== path);
+      if (attachments.length !== current.attachments.length) {
+        updateDraft(sessionKey, {
+          attachments,
+          requestId: current.requestId,
+          pendingTranscriptConfirmation: current.pendingTranscriptConfirmation,
+        });
+      }
+    },
+    [composeDrafts, sessionKey, updateDraft],
+  );
+
   // An authentication prompt supersedes a send error from before it appeared.
   const [sawAuthenticationRequired, setSawAuthenticationRequired] =
     useState(authenticationRequired);
@@ -1940,15 +1961,34 @@ export function SharedNativeAgentController({
         !optimisticPrompts.some((old) => old.echoId === row.echoId)
       ) {
         confirm(row.requestId);
+        if (row.launchAttachments) {
+          removeSentLaunchAttachments(row.launchAttachments);
+          if (row.requestId === tabInitialPromptRequestId(data.environmentId, tabId))
+            clearTabInitialPrompt(tabId, data.environmentId);
+        }
       }
     }
     // Keep echo placement only for rows shown before dispatch. The next
     // projection that no longer includes an echo drops its placement record.
-    const remaining = reconciledPrompts.filter((row) => !row.echoId || row.shownBeforeDispatch);
+    const remaining = reconciledPrompts
+      .filter((row) => !row.echoId || row.shownBeforeDispatch)
+      .map((row) =>
+        row.echoId && row.launchAttachments ? { ...row, launchAttachments: undefined } : row,
+      );
     // An async submit may already have added a row since this render.
     // oxlint-disable-next-line react/set-state-in-effect
     setOptimisticPrompts((current) => (current === optimisticPrompts ? remaining : current));
-  }, [clearConfirmedDraft, optimisticPrompts, reconciledPrompts, recoveredEcho, savedConfirmation]);
+  }, [
+    clearConfirmedDraft,
+    clearTabInitialPrompt,
+    data.environmentId,
+    optimisticPrompts,
+    reconciledPrompts,
+    recoveredEcho,
+    removeSentLaunchAttachments,
+    savedConfirmation,
+    tabId,
+  ]);
 
   /**
    * OpenCode has no conversation-mode list; Plan/Build are primary agents.
@@ -2127,12 +2167,17 @@ export function SharedNativeAgentController({
       // so a copy the backend already sent would run twice. Retried by the
       // caller once the turn ends and this callback changes with `canQueue`.
       if (submitOptions?.noQueue && canQueue) return false;
-      // Claim the intent before validation or dispatch. A remount cannot replay
-      // it a second time, and every terminal validation return releases it.
-      settleHeldSubmit();
+      const failureRetry = submitOptions?.failureSessionId !== undefined;
+      const launchRequestId = preparedPrompt && !failureRetry ? requestId : undefined;
+      // A composer send claims its held intent before validation. Launches have
+      // their own request id and leave any separate held composer send intact.
+      if (launchRequestId === undefined) settleHeldSubmit();
+      const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
+      const launchDraft = launchRequestId === undefined ? undefined : currentDraft();
       const reportSendError = (error: string | null) => {
         setSendError(error);
-        updateDraft(sessionKey, { submissionError: error ?? undefined });
+        if (launchRequestId === undefined || currentDraft().requestId === launchRequestId)
+          updateDraft(sessionKey, { submissionError: error ?? undefined });
       };
       const restoreComposerFocus = Boolean(
         inputContainerRef.current?.contains(document.activeElement),
@@ -2176,7 +2221,31 @@ export function SharedNativeAgentController({
           setIsSubmitting(false);
         }
       }
-      const sourceAttachments = draft.attachments;
+      let sourceAttachments = draft.attachments;
+      let ownsDraft = !failureRetry;
+      if (launchRequestId !== undefined && launchDraft) {
+        const explicitAttachments =
+          launchRequestId === tabInitialPromptRequestId(data.environmentId, tabId)
+            ? initialPromptAttachments
+            : undefined;
+        // Coordinator and bug-report prompts already carry the staged paths
+        // captured by the unassigned composer at submission.
+        const paths = new Set(
+          extractMarkedAttachmentReferences(text).attachments.map(({ path }) => path),
+        );
+        sourceAttachments =
+          explicitAttachments?.slice() ??
+          launchDraft.attachments.filter(({ path }) => paths.has(path));
+        const launchPathsById = new Map(sourceAttachments.map(({ id, path }) => [id, path]));
+        ownsDraft =
+          launchDraft.attachments.every(({ id, path }) => launchPathsById.get(id) === path) &&
+          launchPromptOwnsDraft(
+            launchDraft,
+            { text, requestId: launchRequestId },
+            tabId,
+            serializeForLLM,
+          );
+      }
       const providerSupportedAttachments = retainSupportedAttachments(
         sourceAttachments,
         attachmentCapabilities,
@@ -2197,7 +2266,7 @@ export function SharedNativeAgentController({
         return false;
       }
       const submittedAttachments = providerSupportedAttachments;
-      const submittedBrowserAnnotationIds = draft.annotations
+      const submittedBrowserAnnotationIds = (launchDraft?.annotations ?? draft.annotations)
         .filter((annotation) => annotation.source === "browser")
         .map((annotation) => annotation.id);
       const literal = submitOptions?.literal === true;
@@ -2464,7 +2533,6 @@ export function SharedNativeAgentController({
         return false;
       }
       if (!prompt || sendLocked || isDispatching) return false;
-      const failureRetry = submitOptions?.failureSessionId !== undefined;
       const retryStillCurrent = () =>
         currentRetryTarget.current.requestId === requestId &&
         currentRetryTarget.current.sessionId === submitOptions?.failureSessionId;
@@ -2478,22 +2546,6 @@ export function SharedNativeAgentController({
       const openingPrompt = submitOptions?.openingPrompt;
       const preflighted = submitOptions?.preflight === true && beforeSend !== undefined;
       const shownAsSent = beforeSend !== undefined && !canQueue;
-      /*
-       * A launch prompt is sent from its own text, so the draft is only its
-       * own when it is that text (or holds nothing typed). A different
-       * message typed while the launch waited is not claimed, hidden or
-       * cleared by it.
-       */
-      const launchRequestId = preparedPrompt && !failureRetry ? requestId : undefined;
-      const draftIsPrompt =
-        launchRequestId === undefined ||
-        launchPromptOwnsDraft(
-          nativeComposeDraft(composeDrafts.getState(), sessionKey),
-          { text, requestId: launchRequestId },
-          tabId,
-          serializeForLLM,
-        );
-      const ownsDraft = !failureRetry && draftIsPrompt;
       const hidesDraft = shownAsSent && ownsDraft;
       const showInTranscript = (shown: boolean) => {
         const shownSession = shown ? sessionKey : null;
@@ -2588,7 +2640,6 @@ export function SharedNativeAgentController({
         reportSendError("That failure is no longer current. No retry was sent.");
         return false;
       }
-      updateDraft(sessionKey, { submissionError: undefined });
       submitInFlightRef.current = true;
       setIsSubmitting(true);
       const dispatchRequestId = canQueue
@@ -2653,6 +2704,7 @@ export function SharedNativeAgentController({
             shownAsSent || openingPrompt ? priorDisplayIds : transcriptAtDispatch.displayIds,
           shownBeforeDispatch: shownAsSent || Boolean(openingPrompt),
           confirmation: transcriptConfirmation,
+          launchAttachments: launchRequestId === undefined ? undefined : submittedAttachments,
         });
       }
       const openingFallback =
@@ -2728,15 +2780,8 @@ export function SharedNativeAgentController({
             clearDraft(sessionKey);
             consumeBrowserAnnotations(data.environmentId, submittedBrowserAnnotationIds);
             discardProvisionalDraft();
-          } else if (!failureRetry && !draftIsPrompt && ownedDraft) {
-            // The user's own message stays; only the attachments the launch
-            // carried with it were sent, so they leave the composer.
-            const sent = new Set(submittedAttachments.map((attachment) => attachment.id));
-            const remaining = ownedDraft.attachments.filter(
-              (attachment) => !sent.has(attachment.id),
-            );
-            if (remaining.length !== ownedDraft.attachments.length)
-              updateDraft(sessionKey, { attachments: remaining });
+          } else if (launchRequestId !== undefined) {
+            removeSentLaunchAttachments(submittedAttachments);
           }
           if (agentHandoffId && !rawCommand && !handoff.backendDelivers)
             consumeTabAgentHandoff(tabId, data.environmentId);
@@ -2778,12 +2823,17 @@ export function SharedNativeAgentController({
           queueMicrotask(() => inputRef.current?.focus());
         }
       }
-      if (failureRetry) return false;
+      if (
+        failureRetry ||
+        (launchRequestId !== undefined &&
+          (!ownsDraft || currentDraft().requestId !== launchRequestId))
+      )
+        return false;
       updateDraft(sessionKey, {
-        text: openingPrompt ? draft.text : text,
-        mentions: draft.mentions,
-        annotations: draft.annotations,
-        attachments: submittedAttachments,
+        text: openingPrompt ? (launchDraft?.text ?? draft.text) : text,
+        mentions: launchDraft?.mentions ?? draft.mentions,
+        annotations: launchDraft?.annotations ?? draft.annotations,
+        ...(launchRequestId === undefined ? { attachments: submittedAttachments } : {}),
         ...(requestIdRetired
           ? { requestId: undefined }
           : dispatchRequestId
@@ -2828,6 +2878,7 @@ export function SharedNativeAgentController({
       enqueue,
       handoff.backendDelivers,
       handoff.pendingHistory,
+      initialPromptAttachments,
       isDispatching,
       isRunning,
       label,
@@ -2840,6 +2891,7 @@ export function SharedNativeAgentController({
       recoverableDispatch,
       actionableDispatch,
       releaseRetiredRequestId,
+      removeSentLaunchAttachments,
       runGoalCommand,
       setGoalPanelOpen,
       selectedModel?.supportsImageInput,

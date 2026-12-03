@@ -32,7 +32,8 @@ export function firstPromptFromDraft(
  * it under its request id and clear it once the dispatch is accepted.
  *
  * A launch prompt (a tab's opening prompt, a coordinator's first prompt) is
- * sent from its own text, not from the composer. The draft is the launch's
+ * sent from its own text, not from the composer. The caller first verifies
+ * that every draft attachment belongs to the launch. The draft is the launch's
  * when it:
  * - already carries the launch's request id (an earlier attempt restored it);
  * - holds no typed text, only what the launch seeded (opening images); or
@@ -47,7 +48,7 @@ export function launchPromptOwnsDraft(
   tabId: string,
   serializeForLLM: SerializeMentions,
 ): boolean {
-  if (draft.requestId === launch.requestId) return true;
+  if (draft.requestId !== undefined) return draft.requestId === launch.requestId;
   if (!draft.text.trim() && draft.annotations.length === 0) return true;
   return firstPromptFromDraft(draft, tabId, serializeForLLM).trim() === launch.text.trim();
 }

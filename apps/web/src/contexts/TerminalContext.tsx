@@ -1,3 +1,4 @@
+import type { WorkspaceAttachment } from "@/components/chat/NativeAttachmentMenu";
 // Context for sharing terminal functionality across components
 import { createContext, useContext, useCallback, useMemo, useState, ReactNode } from "react";
 import { MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
@@ -59,6 +60,8 @@ export interface CreateTabOptions {
   activateExistingTab?: boolean;
   /** Initial prompt to send to agent (only for claude/opencode tabs) */
   initialPrompt?: string;
+  /** Renderer-local snapshot of the opening prompt's staged files. */
+  initialPromptAttachments?: readonly WorkspaceAttachment[];
   /** Initial commands to execute (only for plain terminal tabs) */
   initialCommands?: string[];
   /** Optional tab chrome title; the tab number is appended by the tab bar. */

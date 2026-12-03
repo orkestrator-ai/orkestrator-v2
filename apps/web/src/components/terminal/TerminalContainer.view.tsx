@@ -1521,7 +1521,13 @@ export function TerminalContainer({
       const addNativeTab = (tab: TabInfo, deferredPlatform?: AgentPlatform) => {
         const created = addTab(
           activePaneId,
-          hostId === undefined ? tab : { ...tab, embeddedIn: hostId },
+          {
+            ...tab,
+            ...(hostId !== undefined ? { embeddedIn: hostId } : {}),
+            ...(tab.initialPrompt && options?.initialPromptAttachments
+              ? { initialPromptAttachments: options.initialPromptAttachments }
+              : {}),
+          },
           environmentId,
         );
         if (created && deferredPlatform)

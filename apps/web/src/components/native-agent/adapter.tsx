@@ -1,3 +1,4 @@
+import type { WorkspaceAttachment } from "@/components/chat/NativeAttachmentMenu";
 import type { CoordinatorOpeningPrompt } from "./startup-prompt-preview";
 import type { NativeAgentResumeIntent } from "@/lib/native-agent-resume-requests";
 import type { ReactNode } from "react";
@@ -21,6 +22,8 @@ export interface AgentNativeTabProps {
   hiddenByLayout?: boolean;
   ownsGlobalShortcuts?: boolean;
   initialPrompt?: string;
+  /** Renderer-local snapshot of the opening prompt's staged files. */
+  initialPromptAttachments?: readonly WorkspaceAttachment[];
   coordinatorOpeningPrompt?: CoordinatorOpeningPrompt;
   claimCoordinatorOpeningPrompt?: (requestId: string) => boolean;
   onCoordinatorOpeningPromptSettled?: (requestId: string, error?: string) => void;

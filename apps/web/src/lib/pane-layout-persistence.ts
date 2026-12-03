@@ -134,7 +134,12 @@ export function onPaneLayoutWriteSettled(
 }
 
 function sanitizeTab(tab: TabInfo): TabInfo {
-  const { initialPrompt: _initialPrompt, initialCommands: _initialCommands, ...rest } = tab;
+  const {
+    initialPrompt: _initialPrompt,
+    initialPromptAttachments: _initialPromptAttachments,
+    initialCommands: _initialCommands,
+    ...rest
+  } = tab;
 
   const nativeAgentData = getNativeAgentData(rest);
   const persistedNativeAgentData = nativeAgentData

@@ -62,6 +62,17 @@ describe("launchPromptOwnsDraft", () => {
     ).toBe(true);
   });
 
+  test("a different dispatch keeps ownership even when the draft text matches the launch", () => {
+    expect(
+      launchPromptOwnsDraft(
+        { ...empty, text: "Fix the crash", requestId: "another-dispatch" },
+        launch("Fix the crash"),
+        tabId,
+        serialize,
+      ),
+    ).toBe(false);
+  });
+
   test("the whole draft the unassigned composer built the launch from is the launch's", () => {
     const draft = {
       text: "Read @notes.ts",

@@ -2262,7 +2262,7 @@ describe("AgentNativeTab", () => {
           path: ".orkestrator/opening.png",
           name: "opening.png",
         };
-        seedAssignedPane(tabId, { initialPrompt: prompt });
+        seedAssignedPane(tabId, { initialPrompt: prompt, initialPromptAttachments: [image] });
         appCommandStore(nativeComposeStore)
           .getState()
           .updateDraft(sessionKey, { attachments: [image] });

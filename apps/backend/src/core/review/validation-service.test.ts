@@ -321,7 +321,7 @@ test.each(["reserved", "failed"])(
   },
 );
 
-test("stop-command stops one command through the backend runner and rejects foreign IDs", async () => {
+test("stop-command and run-now control one command through the backend runner and reject foreign IDs", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "validation-service-stop-"));
   const git = (...args: string[]) =>
     execFileSync("git", args, {
@@ -372,6 +372,12 @@ test("stop-command stops one command through the backend runner and rejects fore
     await expect(
       controlReviewValidation("env", initial, "stop-command", context, { resultId: "other" }),
     ).rejects.toThrow("Review validation command is unavailable");
+    await expect(
+      controlReviewValidation("env", initial, "run-now", context, { resultId: "../slow" }),
+    ).rejects.toThrow("Invalid review validation result ID");
+    await expect(
+      controlReviewValidation("env", initial, "run-now", context, { resultId: "other" }),
+    ).rejects.toThrow("Review validation command is unavailable");
     let run = await controlReviewValidation("env", initial, "start", context);
     const deadline = Date.now() + 10000;
     while (run.results[0]!.status !== "running" && Date.now() < deadline) {
@@ -386,6 +392,10 @@ test("stop-command stops one command through the backend runner and rejects fore
     }
     expect(run.status).toBe("completed");
     expect(run.results.map((result) => result.status)).toEqual(["incomplete", "passed"]);
+    // A settled command is left as it is.
+    expect(
+      await controlReviewValidation("env", run, "run-now", context, { resultId: "quick" }),
+    ).toEqual(run);
   } finally {
     await controlReviewValidation("env", initial, "cancel", context).catch(() => {});
     if (previousScheduler === undefined) delete process.env.ORKESTRATOR_TEST_SCHEDULER_DIR;

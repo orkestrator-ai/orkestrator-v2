@@ -584,6 +584,73 @@ test("resource exclusion, queue bounds, cancellation and frozen budgets", () => 
   scheduler.release(first);
 });
 
+test("a forced admission starts a blocked job at once and still counts against later ones", () => {
+  const { scheduler, request } = fixture();
+  const holder = scheduler.enqueue({ ...request, resources: ["simulator"] });
+  const forced = scheduler.enqueue({
+    ...request,
+    memoryMiB: 1,
+    resources: ["simulator"],
+  });
+  expect(scheduler.poll(forced).state).toBe("queued");
+  expect(scheduler.forceAdmit(forced)).toBe(true);
+  const admitted = scheduler.poll(forced);
+  expect(admitted).toMatchObject({
+    state: "running",
+    workers: request.workers,
+    queueReason: undefined,
+  });
+  // Already running: a repeated request changes nothing.
+  expect(scheduler.forceAdmit(forced)).toBe(true);
+  // The host is oversubscribed until it finishes, so others keep waiting.
+  const later = scheduler.enqueue({ ...request, workers: 1, memoryMiB: 1 });
+  expect(scheduler.poll(later).state).toBe("queued");
+  scheduler.release(holder);
+  expect(scheduler.poll(later).state).toBe("queued");
+  scheduler.release(forced);
+  expect(scheduler.poll(later).state).toBe("running");
+  expect(scheduler.forceAdmit("unknown")).toBe(false);
+  scheduler.release(later);
+});
+
+test("a cooperative group stops waiting when review validation asks to run it now", async () => {
+  const { directory } = fixture();
+  const channel = path.join(directory, "scheduler-0.json");
+  const a = createTestAdmission(directory, { ORKESTRATOR_TEST_SCHEDULER_DIR: directory }, () => {}),
+    b = createTestAdmission(
+      directory,
+      {
+        ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
+        ORKESTRATOR_VALIDATION_SCHEDULER_STATE: channel,
+      },
+      () => {},
+      { queuePollMs: 20 },
+    );
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const group = { name: "fixture", command: "unused", args: [], exclusive: true };
+  const running = a.run(group, async () => {
+    await gate;
+    return { status: 0 };
+  });
+  let forcedStarted = false;
+  const forced = b.run(group, async () => {
+    forcedStarted = true;
+    return { status: 0 };
+  });
+  await Bun.sleep(150);
+  expect(forcedStarted).toBe(false);
+  writeFileSync(channel + ".run-now", "");
+  expect(await forced).toMatchObject({ status: 0 });
+  expect(forcedStarted).toBe(true);
+  finish();
+  expect(await running).toMatchObject({ status: 0 });
+  a.close();
+  b.close();
+});
+
 test("cooperative constituents share exclusive resources without exposing them to other runs", () => {
   const { scheduler, request } = fixture();
   const cohort = "a".repeat(36);

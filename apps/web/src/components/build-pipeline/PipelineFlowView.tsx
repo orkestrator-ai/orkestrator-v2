@@ -1086,6 +1086,7 @@ function InspectorBody({
         environmentId={environmentId}
         run={node.validationRun ?? pipeline.validationRun!}
         stopCommand={node.superseded ? null : undefined}
+        runNowCommand={node.superseded ? null : undefined}
         now={now}
         {...validationStop}
       />

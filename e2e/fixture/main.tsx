@@ -1720,6 +1720,21 @@ function ReviewValidationOutputFixture() {
           setRun((value) => ({
             ...value,
             results: value.results.map((result) =>
+              result.id === "typecheck"
+                ? { ...result, status: "running", queueReason: undefined }
+                : result,
+            ),
+          }))
+        }
+      >
+        Start queued command
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          setRun((value) => ({
+            ...value,
+            results: value.results.map((result) =>
               result.status === "queued"
                 ? { ...result, status: "passed", exitCode: 0, queueReason: undefined }
                 : result,
@@ -1734,6 +1749,7 @@ function ReviewValidationOutputFixture() {
           environmentId="env-1"
           run={run}
           stopCommand={async () => run}
+          runNowCommand={async () => run}
           loadOutput={async () => ({
             resultId: "test",
             status: "passed",

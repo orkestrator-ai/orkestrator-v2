@@ -2063,6 +2063,17 @@ yet is recorded as `incomplete` without running. Commands that depend on it are
 skipped, and every other command continues, so the run still completes and its
 partial evidence is packaged for review.
 
+A command shown as "waiting for capacity" also has a run button in its row
+(`run_review_validation_command_now`). It writes a per-command `run-now-command-<id>`
+request beside the run's state, which survives backend restarts like the stop
+tombstone. The worker then stops waiting for that command: it skips the shared
+resource and local budget checks, force-admits its host scheduler ticket
+(`forceAdmit`, which keeps the command's preferred slots and oversubscribes the
+host until it finishes, while still counting against later admissions), and for
+a cooperative command writes `scheduler-<n>.json.run-now` beside its scheduler
+channel so the child's own admission loop does the same. Prerequisites still
+apply: a command whose dependencies have not passed does not start early.
+
 Discovery scopes the plan to the change. It reads `AGENTS.md` (and
 `CLAUDE.md` or equivalents) at the root and in changed directories and follows
 their guidance on which suites a given kind of change needs, omitting suites for

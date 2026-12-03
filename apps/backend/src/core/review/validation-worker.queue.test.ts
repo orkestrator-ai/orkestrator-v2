@@ -46,6 +46,38 @@ test("waiting for a shared workspace resource is reported as queue time with its
   expect(done.results[1]!.queueReason).toBeUndefined();
 });
 
+test("run now starts a command waiting for a shared workspace resource", async () => {
+  const { root, run } = await fixture([
+    command("build", "while [ ! -f .orkestrator/release-build ]; do sleep 0.05; done", {
+      resources: ["dist"],
+      timeoutMs: 20_000,
+    }),
+    command("check", "touch .orkestrator/check-ran", { resources: ["dist"] }),
+    command("after-check", "exit 0", { dependsOn: ["check"] }),
+  ]);
+  await control(root, run, "start");
+  await observeUntil(
+    root,
+    run,
+    (next) => next.results[0]?.status === "running" && next.results[1]?.status === "queued",
+    5000,
+  );
+  const started = await control(root, run, "run-now", {}, "check");
+  expect(started.results[1]!.status).not.toBe("queued");
+  const ran = await observeUntil(root, run, (next) => next.results[1]?.status === "passed", 5000);
+  // It ran beside the command holding the resource, which is still running.
+  expect(ran.results[0]!.status).toBe("running");
+  expect(ran.results[1]!.queueReason).toBeUndefined();
+  await writeFile(path.join(root, ".orkestrator", "release-build"), "");
+  const done = await completed(root, run);
+  expect(done.results.map((r) => r.status)).toEqual(["passed", "passed", "passed"]);
+  // A settled command is left alone; unknown commands are rejected.
+  expect(await control(root, run, "run-now", {}, "check")).toEqual(done);
+  await expect(control(root, run, "run-now", {}, "missing")).rejects.toThrow(
+    "Validation control failed",
+  );
+});
+
 // The change's own tests run before the suites, so their result exists even
 // when an unrelated suite stalls or the host runs out of capacity.
 test("a changed-scope command is admitted ahead of earlier general commands", async () => {
@@ -242,6 +274,32 @@ test("host queue survives reconnect, excludes wait from timeout, and cancels wit
     expect(done.results[0]!.status).toBe("passed");
     expect(done.results[0]!.queuedMs).toBeGreaterThan(1000);
     expect(done.results[0]!.durationMs).toBeLessThan(1000);
+  } finally {
+    scheduler.release(ticket);
+    scheduler.close();
+  }
+});
+
+test("run now admits a command waiting for host capacity while the host stays busy", async () => {
+  const { root, run } = await fixture([command("check", "printf admitted")]);
+  const scheduler = createHostTestScheduler({
+    directory: path.join(root, ".orkestrator", "scheduler"),
+  });
+  const capacity = scheduler.capacity();
+  const ticket = scheduler.enqueue({
+    owner: scheduler.owner(root),
+    workers: capacity.workers,
+    memoryMiB: capacity.memoryMiB,
+  });
+  try {
+    await control(root, run);
+    await waitUntilQueued(root, run);
+    await control(root, run, "run-now", {}, "check");
+    const done = await completed(root, run);
+    expect(done.results[0]!.status).toBe("passed");
+    expect(done.results[0]!.queueReason).toBeUndefined();
+    // The blocking reservation was never released.
+    expect(scheduler.poll(ticket).state).toBe("running");
   } finally {
     scheduler.release(ticket);
     scheduler.close();

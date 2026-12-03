@@ -35,6 +35,14 @@ const STOPPED_BY_USER = "Stopped by the user before it completed; validation is 
 const STOPPED_BEFORE_START = "Stopped by the user before it started; validation is incomplete";
 // Commands the user stopped individually. The rest of the run continues.
 const stoppedCommands = new Set();
+// Per-command requests written by the "run-now" control action: start the
+// command without waiting for capacity (a shared resource, this review's local
+// budget or host admission). Prerequisites still apply.
+const commandRunNowPath = id => path.join(directory, "run-now-command-" + id);
+// A cooperative command admits itself inside its child; this marker beside its
+// scheduler channel tells that child's admission loop to stop waiting too.
+const cooperativeRunNowPath = index => path.join(directory, "scheduler-" + index + ".json.run-now");
+const runNowCommands = new Set();
 const lockPath = path.join(path.dirname(directory), ".validation-lock");
 const active = new Map();
 const createScheduler = (${HOST_TEST_SCHEDULER_SOURCE});
@@ -82,6 +90,13 @@ function stopRequestedCommands() {
     stoppedCommands.add(result.id);
     // A queued command has no process yet; its admission loop observes the set.
     active.get(result.id)?.stop(STOPPED_BY_USER);
+  }
+}
+function runNowRequestedCommands() {
+  for (const [index, result] of run.results.entries()) {
+    if (runNowCommands.has(result.id) || !fs.existsSync(commandRunNowPath(result.id))) continue;
+    runNowCommands.add(result.id);
+    try { fs.writeFileSync(cooperativeRunNowPath(index), "", { mode: 0o600, flag: "a" }); } catch {}
   }
 }
 // Use the shared guard; evidence stores the failure without leaking the rejected
@@ -224,6 +239,8 @@ async function execute(cmd, index, readyAt) {
       const hostQueuedAt = Date.now();
       let published = false;
       while (true) {
+        // The user asked to start without waiting: admit the reservation now.
+        if (runNowCommands.has(cmd.id)) scheduler.forceAdmit(ticket);
         const status = scheduler.poll(ticket);
         result.queueReason = status.queueReason;
         // Publish the queued state together with its reason, never before it.
@@ -468,6 +485,7 @@ async function main() {
     try {
       if (fs.existsSync(cancelPath)) stop("Validation was cancelled");
       stopRequestedCommands();
+      runNowRequestedCommands();
       persist();
     } catch { stop("Validation state could not be persisted"); }
   }, 500);
@@ -639,7 +657,7 @@ async function main() {
         // flooding the host queue. Two heavy or four light commands at once.
         const overBudget = jobs.reduce((sum, job) => sum + job.weight, 0) + cmd.weight > LOCAL_WEIGHT_BUDGET;
         const blockers = jobs.filter(job => conflicts(cmd, job.cmd)).map(job => job.cmd.id);
-        if (overBudget || blockers.length) {
+        if ((overBudget || blockers.length) && !runNowCommands.has(cmd.id)) {
           const result = run.results[index];
           result.status = "queued";
           result.queuedMs = Date.now() - readyAt.get(index);
@@ -732,6 +750,28 @@ async function main() {
       fs.writeFileSync(path.join(directory, "cancel-command-" + id), "", { mode: 0o600, flag: "a" });
       const deadline = Date.now() + 5000;
       while (!settled(current) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        current = read();
+      }
+    }
+    process.stdout.write(JSON.stringify(current));
+    return;
+  }
+  if (input.action === "run-now") {
+    // Starts one command that is waiting for capacity. The request is
+    // environment-owned, so it survives backend restarts; the worker skips the
+    // command's remaining capacity wait but still honours its prerequisites.
+    const id = input.resultId;
+    if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !input.run.plan.commands.some(cmd => cmd.id === id)) throw new Error("Validation command is unavailable");
+    if (!fs.existsSync(statePath)) throw new Error("Validation state is missing");
+    const waiting = run => ["planned", "running"].includes(run.status) && ["pending", "queued"].includes(run.results.find(result => result.id === id)?.status);
+    const queued = run => ["planned", "running"].includes(run.status) && run.results.find(result => result.id === id)?.status === "queued";
+    let current = read();
+    if (waiting(current)) {
+      fs.writeFileSync(path.join(directory, "run-now-command-" + id), "", { mode: 0o600, flag: "a" });
+      // Only a capacity wait ends promptly; a prerequisite wait keeps the request.
+      const deadline = Date.now() + 5000;
+      while (queued(current) && Date.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 100));
         current = read();
       }

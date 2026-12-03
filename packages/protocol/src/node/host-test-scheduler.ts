@@ -432,6 +432,26 @@ export function createHostTestScheduler(
         .get(key);
       return row?.peak == null ? undefined : Math.max(1, Math.ceil(row.peak));
     },
+    /**
+     * Admits one of this process's queued jobs now, at the user's request,
+     * whatever its resources or the budget say. It keeps its preferred size,
+     * so the host may be oversubscribed until it finishes, and it still counts
+     * against later admissions like any running job. Returns whether the job
+     * is running afterwards.
+     */
+    forceAdmit(id: string): boolean {
+      return transaction(() => {
+        const job = jobs().find((job) => job.id === id && job.pid === process.pid);
+        if (!job) return false;
+        if (job.state !== "queued") return job.state === "running";
+        db.query("UPDATE jobs SET state='running', admitted=? WHERE id=?").run(Date.now(), id);
+        const served = db
+          .query<{ served: number | null }, []>("SELECT MAX(served) AS served FROM owners")
+          .get();
+        db.query("UPDATE owners SET served=? WHERE id=?").run((served?.served ?? 0) + 1, job.owner);
+        return true;
+      });
+    },
     registerChild(id: string, child: number) {
       if (!Number.isSafeInteger(child) || child <= 1) throw new Error("Invalid child process");
       db.query("UPDATE jobs SET child=?, childBorn=? WHERE id=? AND pid=? AND state='running'").run(

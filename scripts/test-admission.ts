@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createHostTestScheduler } from "../packages/protocol/src/node/host-test-scheduler";
-import { renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
@@ -385,6 +385,9 @@ export function createTestAdmission(
         let granted: number;
         let queuedMs: number;
         while (true) {
+          // Review validation writes this marker when the user asks to start
+          // the command without waiting for capacity.
+          if (channel && existsSync(channel + ".run-now")) scheduler.forceAdmit(id);
           const status = scheduler.poll(id);
           const job = jobs.get(id)!;
           job.queueReason = status.queueReason;

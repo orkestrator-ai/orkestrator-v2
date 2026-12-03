@@ -8,6 +8,7 @@ import {
   createHostTestScheduler,
   HOST_TEST_SCHEDULER_SOURCE,
   testSchedulingPolicy,
+  VALIDATION_RUN_NOW_SUFFIX,
 } from "../../packages/protocol/src/node/host-test-scheduler";
 import {
   ADAPTIVE_RESERVATION_ENV,
@@ -584,71 +585,88 @@ test("resource exclusion, queue bounds, cancellation and frozen budgets", () => 
   scheduler.release(first);
 });
 
-test("a forced admission starts a blocked job at once and still counts against later ones", () => {
+test("forced admission bypasses worker and memory budgets while preserving exclusive resources", () => {
   const { scheduler, request } = fixture();
   const holder = scheduler.enqueue({ ...request, resources: ["simulator"] });
-  const forced = scheduler.enqueue({
-    ...request,
-    memoryMiB: 1,
-    resources: ["simulator"],
+  const exclusive = scheduler.enqueue({ ...request, resources: ["simulator"] });
+  expect(scheduler.forceAdmit(exclusive)).toBe(false);
+  expect(scheduler.poll(exclusive)).toMatchObject({
+    state: "queued",
+    blockedOn: ["simulator"],
+    queueReason: expect.stringContaining("exclusive resource"),
   });
+  const forced = scheduler.enqueue({ ...request });
   expect(scheduler.poll(forced).state).toBe("queued");
   expect(scheduler.forceAdmit(forced)).toBe(true);
-  const admitted = scheduler.poll(forced);
-  expect(admitted).toMatchObject({
+  expect(scheduler.poll(forced)).toMatchObject({
     state: "running",
     workers: request.workers,
     queueReason: undefined,
   });
-  // Already running: a repeated request changes nothing.
   expect(scheduler.forceAdmit(forced)).toBe(true);
-  // The host is oversubscribed until it finishes, so others keep waiting.
-  const later = scheduler.enqueue({ ...request, workers: 1, memoryMiB: 1 });
-  expect(scheduler.poll(later).state).toBe("queued");
-  scheduler.release(holder);
-  expect(scheduler.poll(later).state).toBe("queued");
-  scheduler.release(forced);
-  expect(scheduler.poll(later).state).toBe("running");
   expect(scheduler.forceAdmit("unknown")).toBe(false);
-  scheduler.release(later);
+  scheduler.release(holder);
+  // The forced job still holds its reservation and blocks later admission.
+  expect(scheduler.poll(exclusive).state).toBe("queued");
+  scheduler.release(forced);
+  expect(scheduler.poll(exclusive).state).toBe("running");
+  scheduler.release(exclusive);
 });
 
-test("a cooperative group stops waiting when review validation asks to run it now", async () => {
-  const { directory } = fixture();
+test("one cooperative Run request admits just one group with host capacity held", async () => {
+  const { scheduler, directory, request } = fixture();
+  const holder = scheduler.enqueue(request);
   const channel = path.join(directory, "scheduler-0.json");
-  const a = createTestAdmission(directory, { ORKESTRATOR_TEST_SCHEDULER_DIR: directory }, () => {}),
-    b = createTestAdmission(
-      directory,
-      {
-        ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
-        ORKESTRATOR_VALIDATION_SCHEDULER_STATE: channel,
-      },
-      () => {},
-      { queuePollMs: 20 },
-    );
-  let finish!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  const group = { name: "fixture", command: "unused", args: [], exclusive: true };
-  const running = a.run(group, async () => {
-    await gate;
-    return { status: 0 };
-  });
-  let forcedStarted = false;
-  const forced = b.run(group, async () => {
-    forcedStarted = true;
-    return { status: 0 };
-  });
-  await Bun.sleep(150);
-  expect(forcedStarted).toBe(false);
-  writeFileSync(channel + ".run-now", "");
-  expect(await forced).toMatchObject({ status: 0 });
-  expect(forcedStarted).toBe(true);
-  finish();
-  expect(await running).toMatchObject({ status: 0 });
-  a.close();
-  b.close();
+  const blocked = new Map(
+    ["first", "second", "late"].map((name) => [name, Promise.withResolvers<void>()]),
+  );
+  const admission = createTestAdmission(
+    directory,
+    {
+      ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
+      ORKESTRATOR_VALIDATION_SCHEDULER_STATE: channel,
+    },
+    (line) => {
+      const name = /^QUEUED (\w+): Waiting for (?:worker slots|estimated memory budget)/.exec(
+        line,
+      )?.[1];
+      if (name) blocked.get(name)?.resolve();
+    },
+    { queuePollMs: 20 },
+  );
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const starts: string[] = [];
+  const run = (name: string) =>
+    admission.run({ name, command: "unused", args: [], workers: request.workers }, async () => {
+      starts.push(name);
+      started.resolve();
+      await finish.promise;
+      return { status: 0 };
+    });
+  const groups = [run("first"), run("second")];
+  try {
+    await Promise.all([blocked.get("first")!.promise, blocked.get("second")!.promise]);
+    expect(starts).toEqual([]);
+    const { runNowEpoch } = JSON.parse(readFileSync(channel, "utf8"));
+    writeFileSync(channel + VALIDATION_RUN_NOW_SUFFIX, runNowEpoch + ":" + (Date.now() + 5000));
+    await started.promise;
+    const projection = JSON.parse(readFileSync(channel, "utf8"));
+    expect(projection.runNowAcceptedEpoch).toBe(runNowEpoch);
+    expect(projection.runNowEpoch).toBe(runNowEpoch + 1);
+    expect(starts).toHaveLength(1);
+    finish.resolve();
+    expect(await Promise.race(groups)).toMatchObject({ status: 0 });
+    groups.push(run("late"));
+    await blocked.get("late")!.promise;
+    expect(starts).toHaveLength(1);
+    expect(scheduler.poll(holder).state).toBe("running");
+  } finally {
+    finish.resolve();
+    scheduler.release(holder);
+    await Promise.allSettled(groups);
+    admission.close();
+  }
 });
 
 test("cooperative constituents share exclusive resources without exposing them to other runs", () => {

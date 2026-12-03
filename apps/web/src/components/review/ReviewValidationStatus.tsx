@@ -340,32 +340,21 @@ function emptyPendingRequests(runId: string): PendingCommandRequests {
   return { runId, stop: new Set(), start: new Set() };
 }
 
-/**
- * Drops the requests a new snapshot settled: a stop once its command settles,
- * a start once its command stops waiting for capacity.
- */
+/** Stop follows the snapshot. Run stays pending until its control response. */
 function settlePendingRequests(
   current: PendingCommandRequests,
   run: ReviewValidationRun,
   runActive: boolean,
 ): PendingCommandRequests {
   if (current.runId !== run.id) return emptyPendingRequests(run.id);
-  const keep = (
-    ids: ReadonlySet<string>,
-    waiting: (status: ReviewValidationResult["status"]) => boolean,
-  ) => {
-    if (ids.size === 0) return ids;
-    const next = new Set(
-      Array.from(ids).filter((id) => {
-        const status = run.results.find((result) => result.id === id)?.status;
-        return runActive && status !== undefined && waiting(status);
-      }),
-    );
-    return next.size === ids.size ? ids : next;
-  };
-  const stop = keep(current.stop, (status) => UNSETTLED_RESULT_STATUSES.has(status));
-  const start = keep(current.start, (status) => status === "queued" || status === "pending");
-  return stop === current.stop && start === current.start ? current : { ...current, stop, start };
+  if (current.stop.size === 0) return current;
+  const stop = new Set(
+    Array.from(current.stop).filter((id) => {
+      const status = run.results.find((result) => result.id === id)?.status;
+      return runActive && status !== undefined && UNSETTLED_RESULT_STATUSES.has(status);
+    }),
+  );
+  return stop.size === current.stop.size ? current : { ...current, stop };
 }
 
 /** Ids of the commands the plan scoped to the change's own tests. */
@@ -496,19 +485,25 @@ export function ReviewValidationStatus({
         const base = current.runId === run.id ? current : emptyPendingRequests(run.id);
         return { ...base, [kind]: new Set(base[kind]).add(result.id) };
       });
+      let failed = false;
       try {
         await action(environmentId, run, result.id);
       } catch (reason) {
-        setPendingRequests((current) => {
-          if (current.runId !== run.id) return current;
-          const ids = new Set(current[kind]);
-          ids.delete(result.id);
-          return { ...current, [kind]: ids };
-        });
+        failed = true;
         if (currentRunId.current === run.id)
           toast.error(
             `Failed to ${kind === "stop" ? "stop" : "start"} ${result.command}: ${reason instanceof Error ? reason.message : String(reason)}`,
           );
+      } finally {
+        // A cooperative group can start and return the suite to the queue
+        // before the next snapshot. Run settles with the control response.
+        if (kind === "start" || failed)
+          setPendingRequests((current) => {
+            if (current.runId !== run.id || !current[kind].has(result.id)) return current;
+            const ids = new Set(current[kind]);
+            ids.delete(result.id);
+            return { ...current, [kind]: ids };
+          });
       }
     },
     [environmentId, run, stopCommand, runNowCommand],

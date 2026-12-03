@@ -1678,6 +1678,7 @@ const reviewValidationOutputRun: ReviewValidationRun = {
 function ReviewValidationOutputFixture() {
   const [visible, setVisible] = useState(true);
   const [run, setRun] = useState(reviewValidationOutputRun);
+  const runRequest = useRef<((snapshot: ReviewValidationRun) => void) | null>(null);
   return (
     <main className="min-h-screen bg-background p-4 text-foreground">
       <button type="button" onClick={() => setVisible((value) => !value)}>
@@ -1692,7 +1693,14 @@ function ReviewValidationOutputFixture() {
             status: "running",
             completedAt: undefined,
             results: reviewValidationOutputRun.results.map((result) =>
-              result.id === "typecheck" ? { ...result, status: "queued" } : { ...result },
+              result.id === "typecheck"
+                ? {
+                    ...result,
+                    status: "queued",
+                    queueReason:
+                      "Waiting for worker slots; 8/8 slots and 8192/85196 MiB reserved; needs 3 slots and 3072 MiB.",
+                  }
+                : { ...result },
             ),
           })
         }
@@ -1716,18 +1724,30 @@ function ReviewValidationOutputFixture() {
       </button>
       <button
         type="button"
-        onClick={() =>
-          setRun((value) => ({
-            ...value,
-            results: value.results.map((result) =>
+        onClick={() => {
+          const started: ReviewValidationRun = {
+            ...run,
+            results: run.results.map((result) =>
               result.id === "typecheck"
                 ? { ...result, status: "running", queueReason: undefined }
                 : result,
             ),
-          }))
-        }
+          };
+          setRun(started);
+          runRequest.current?.(started);
+          runRequest.current = null;
+        }}
       >
         Start queued command
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          runRequest.current?.(run);
+          runRequest.current = null;
+        }}
+      >
+        Acknowledge queued command
       </button>
       <button
         type="button"
@@ -1749,7 +1769,11 @@ function ReviewValidationOutputFixture() {
           environmentId="env-1"
           run={run}
           stopCommand={async () => run}
-          runNowCommand={async () => run}
+          runNowCommand={() =>
+            new Promise<ReviewValidationRun>((resolve) => {
+              runRequest.current = resolve;
+            })
+          }
           loadOutput={async () => ({
             resultId: "test",
             status: "passed",

@@ -101,9 +101,8 @@ export const stopReviewValidationCommandCommand = defineCommand({
 });
 
 /**
- * Starts one command that is waiting for capacity (a shared resource, the
- * review's local budget or host admission) without waiting any longer. The
- * command still waits for its prerequisites.
+ * Overrides local or host capacity budgets for a queued command. Shared
+ * resources and prerequisites still apply.
  */
 export const runReviewValidationCommandNowCommand = defineCommand({
   domain: multiReviewDomain,

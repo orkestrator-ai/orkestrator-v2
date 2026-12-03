@@ -2064,15 +2064,18 @@ skipped, and every other command continues, so the run still completes and its
 partial evidence is packaged for review.
 
 A command shown as "waiting for capacity" also has a run button in its row
-(`run_review_validation_command_now`). It writes a per-command `run-now-command-<id>`
-request beside the run's state, which survives backend restarts like the stop
-tombstone. The worker then stops waiting for that command: it skips the shared
-resource and local budget checks, force-admits its host scheduler ticket
-(`forceAdmit`, which keeps the command's preferred slots and oversubscribes the
-host until it finishes, while still counting against later admissions), and for
-a cooperative command writes `scheduler-<n>.json.run-now` beside its scheduler
-channel so the child's own admission loop does the same. Prerequisites still
-apply: a command whose dependencies have not passed does not start early.
+(`run_review_validation_command_now`). Run can override the review's local
+command budget and the host's worker and estimated memory budgets. Workspace
+and host resource locks and prerequisites still apply. A conflicting resource
+leaves the command queued with its existing queue reason. An early start keeps
+its scheduler reservation and counts against later admissions.
+
+Run writes a short-lived request beside the command's scheduler channel
+(`scheduler-<n>.json.run-now-v2`). If a cooperative suite is already waiting
+inside its own scheduler, its runner can use that request to admit one group
+at its current queue wait. Subsequent groups use normal admission. A runner
+with an older scheduler channel reports that Run is unavailable and continues
+waiting on normal admission.
 
 Discovery scopes the plan to the change. It reads `AGENTS.md` (and
 `CLAUDE.md` or equivalents) at the root and in changed directories and follows

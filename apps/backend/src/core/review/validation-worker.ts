@@ -2,6 +2,8 @@ import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejectio
 import {
   HOST_TEST_SCHEDULER_SOURCE,
   TEST_SCHEDULING_POLICY_SOURCE,
+  hasValidationRunNowRequest,
+  VALIDATION_RUN_NOW_SUFFIX,
 } from "@orkestrator/protocol/node/host-test-scheduler";
 import {
   REVIEW_VALIDATION_ENVIRONMENT_CHANGE_PATH_MAX,
@@ -35,14 +37,11 @@ const STOPPED_BY_USER = "Stopped by the user before it completed; validation is 
 const STOPPED_BEFORE_START = "Stopped by the user before it started; validation is incomplete";
 // Commands the user stopped individually. The rest of the run continues.
 const stoppedCommands = new Set();
-// Per-command requests written by the "run-now" control action: start the
-// command without waiting for capacity (a shared resource, this review's local
-// budget or host admission). Prerequisites still apply.
-const commandRunNowPath = id => path.join(directory, "run-now-command-" + id);
-// A cooperative command admits itself inside its child; this marker beside its
-// scheduler channel tells that child's admission loop to stop waiting too.
-const cooperativeRunNowPath = index => path.join(directory, "scheduler-" + index + ".json.run-now");
-const runNowCommands = new Set();
+const hasRunNowRequest = (${hasValidationRunNowRequest.toString()});
+const runNowPath = index => path.join(directory, "scheduler-" + index + ".json${VALIDATION_RUN_NOW_SUFFIX}");
+// Control-only metadata travels in the same atomic snapshot as the results.
+// Epoch zero is for this worker. A cooperative child advertises its own epoch.
+const admission = run.results.map(() => ({ epoch: 0, resourceBlocked: false }));
 const lockPath = path.join(path.dirname(directory), ".validation-lock");
 const active = new Map();
 const createScheduler = (${HOST_TEST_SCHEDULER_SOURCE});
@@ -74,7 +73,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function persist() {
   const temp = statePath + "." + process.pid + "." + (++stateWrites);
-  fs.writeFileSync(temp, JSON.stringify({ run, heartbeat: Date.now(), pid: process.pid }), { mode: 0o600, flag: "wx" });
+  fs.writeFileSync(temp, JSON.stringify({ run, heartbeat: Date.now(), pid: process.pid, runNowVersion: 2, admission }), { mode: 0o600, flag: "wx" });
   fs.renameSync(temp, statePath);
 }
 function killTree(child, signal) {
@@ -90,13 +89,6 @@ function stopRequestedCommands() {
     stoppedCommands.add(result.id);
     // A queued command has no process yet; its admission loop observes the set.
     active.get(result.id)?.stop(STOPPED_BY_USER);
-  }
-}
-function runNowRequestedCommands() {
-  for (const [index, result] of run.results.entries()) {
-    if (runNowCommands.has(result.id) || !fs.existsSync(commandRunNowPath(result.id))) continue;
-    runNowCommands.add(result.id);
-    try { fs.writeFileSync(cooperativeRunNowPath(index), "", { mode: 0o600, flag: "a" }); } catch {}
   }
 }
 // Use the shared guard; evidence stores the failure without leaking the rejected
@@ -239,9 +231,11 @@ async function execute(cmd, index, readyAt) {
       const hostQueuedAt = Date.now();
       let published = false;
       while (true) {
-        // The user asked to start without waiting: admit the reservation now.
-        if (runNowCommands.has(cmd.id)) scheduler.forceAdmit(ticket);
+        if (!stopping && !stoppedCommands.has(cmd.id) &&
+            Date.now() - hostQueuedAt < QUEUE_TIMEOUT_MS &&
+            hasRunNowRequest(fs, runNowPath(index), 0)) scheduler.forceAdmit(ticket);
         const status = scheduler.poll(ticket);
+        admission[index].resourceBlocked = status.blockedOn.length > 0;
         result.queueReason = status.queueReason;
         // Publish the queued state together with its reason, never before it.
         if (!published) {
@@ -361,6 +355,11 @@ async function execute(cmd, index, readyAt) {
         legacyAt = readAt;
         projection = value;
         lastProgressAt = readAt;
+        admission[index] = {
+          epoch: Number.isSafeInteger(value.runNowEpoch) && value.runNowEpoch > 0 ? value.runNowEpoch : -1,
+          acceptedEpoch: Number.isSafeInteger(value.runNowAcceptedEpoch) ? value.runNowAcceptedEpoch : undefined,
+          resourceBlocked: value.resourceBlocked === true,
+        };
         result.status = value.state === "queued" ? "queued" : "running";
         result.durationMs = value.executionMs;
         result.queuedMs = localQueuedMs + value.queuedMs;
@@ -485,7 +484,6 @@ async function main() {
     try {
       if (fs.existsSync(cancelPath)) stop("Validation was cancelled");
       stopRequestedCommands();
-      runNowRequestedCommands();
       persist();
     } catch { stop("Validation state could not be persisted"); }
   }, 500);
@@ -657,7 +655,8 @@ async function main() {
         // flooding the host queue. Two heavy or four light commands at once.
         const overBudget = jobs.reduce((sum, job) => sum + job.weight, 0) + cmd.weight > LOCAL_WEIGHT_BUDGET;
         const blockers = jobs.filter(job => conflicts(cmd, job.cmd)).map(job => job.cmd.id);
-        if ((overBudget || blockers.length) && !runNowCommands.has(cmd.id)) {
+        admission[index].resourceBlocked = blockers.length > 0;
+        if (blockers.length || (overBudget && !hasRunNowRequest(fs, runNowPath(index), 0))) {
           const result = run.results[index];
           result.status = "queued";
           result.queuedMs = Date.now() - readyAt.get(index);
@@ -724,7 +723,7 @@ function confinedDirectory(target) {
     if (!fs.lstatSync(current).isDirectory() || fs.realpathSync(current) !== current) throw new Error("Validation artifact directory is not confined");
   }
 }
-function read() {
+function readRecord() {
   const stat = fs.lstatSync(statePath);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error("Invalid validation state file");
   const state = JSON.parse(fs.readFileSync(statePath, "utf8"));
@@ -732,8 +731,10 @@ function read() {
   if (["planned", "running"].includes(state.run.status) && Date.now() - state.heartbeat > 30000 && input.action !== "cancel") {
     throw new Error("Validation worker stopped reporting progress; execution is uncertain and will not be automatically repeated");
   }
-  return state.run;
+  return state;
 }
+const read = () => readRecord().run;
+function refuseRunNow(message) { process.stderr.write(message); process.exitCode = 1; }
 const UNSETTLED = ["pending", "queued", "running"];
 async function main() {
   confinedDirectory(directory);
@@ -758,25 +759,44 @@ async function main() {
     return;
   }
   if (input.action === "run-now") {
-    // Starts one command that is waiting for capacity. The request is
-    // environment-owned, so it survives backend restarts; the worker skips the
-    // command's remaining capacity wait but still honours its prerequisites.
     const id = input.resultId;
     if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !input.run.plan.commands.some(cmd => cmd.id === id)) throw new Error("Validation command is unavailable");
     if (!fs.existsSync(statePath)) throw new Error("Validation state is missing");
-    const waiting = run => ["planned", "running"].includes(run.status) && ["pending", "queued"].includes(run.results.find(result => result.id === id)?.status);
-    const queued = run => ["planned", "running"].includes(run.status) && run.results.find(result => result.id === id)?.status === "queued";
-    let current = read();
-    if (waiting(current)) {
-      fs.writeFileSync(path.join(directory, "run-now-command-" + id), "", { mode: 0o600, flag: "a" });
-      // Only a capacity wait ends promptly; a prerequisite wait keeps the request.
-      const deadline = Date.now() + 5000;
-      while (queued(current) && Date.now() < deadline) {
+    let current = readRecord();
+    const index = current.run.results.findIndex(result => result.id === id);
+    const status = () => current.run.results[index]?.status;
+    const active = () => ["planned", "running"].includes(current.run.status);
+    const admission = () => current.admission?.[index];
+    const resourceHeld = "An exclusive resource is still in use. See the command's queue reason.";
+    if (active() && status() === "pending") {
+      return refuseRunNow("Run is available once the command is waiting for capacity.");
+    }
+    if (active() && status() === "queued") {
+      if (current.runNowVersion !== 2 || !Number.isSafeInteger(admission()?.epoch) || admission().epoch < 0) {
+        return refuseRunNow("This validation runner does not support Run. The command is still queued.");
+      }
+      if (admission().resourceBlocked) return refuseRunNow(resourceHeld);
+      const epoch = admission().epoch;
+      const expiresAt = Date.now() + 5000;
+      // Readers see a complete request or none. A stale request cannot apply
+      // to the next cooperative group or after the control wait expires.
+      const request = path.join(directory, "scheduler-" + index + ".json${VALIDATION_RUN_NOW_SUFFIX}");
+      const temp = request + "." + process.pid;
+      fs.writeFileSync(temp, epoch + ":" + expiresAt, { mode: 0o600, flag: "wx" });
+      try { fs.renameSync(temp, request); }
+      finally { fs.rmSync(temp, { force: true }); }
+      const waiting = () => active() && status() === "queued" &&
+        !(epoch > 0 && admission()?.acceptedEpoch === epoch);
+      while (waiting() && Date.now() < expiresAt + 750) {
         await new Promise(resolve => setTimeout(resolve, 100));
-        current = read();
+        current = readRecord();
+      }
+      if (waiting()) {
+        return refuseRunNow(admission()?.resourceBlocked ? resourceHeld :
+          "Run could not confirm admission. The command is still queued.");
       }
     }
-    process.stdout.write(JSON.stringify(current));
+    process.stdout.write(JSON.stringify(current.run));
     return;
   }
   if (input.action === "cancel") {

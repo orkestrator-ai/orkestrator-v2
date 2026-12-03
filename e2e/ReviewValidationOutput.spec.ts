@@ -298,6 +298,10 @@ test("a command waiting for capacity can be run now without opening output", asy
   await expect(runNow).toBeDisabled();
   await expect(label).toHaveText("starting");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Acknowledge queued command" }).click();
+  await expect(label).toHaveText("waiting for capacity");
+  await expect(runNow).toBeEnabled();
+  await runNow.click();
   await page.getByRole("button", { name: "Start queued command" }).click();
   await expect(label).toHaveText("running");
   await expect(runNow).toHaveCount(0);

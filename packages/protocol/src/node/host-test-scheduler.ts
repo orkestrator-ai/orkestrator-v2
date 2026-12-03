@@ -1,4 +1,44 @@
 /**
+ * The review worker and the checkout's cooperative runner share this mailbox.
+ * The versioned suffix keeps the previous unconditional marker protocol inert.
+ */
+export const VALIDATION_RUN_NOW_SUFFIX = ".run-now-v2";
+
+/** Epoch zero targets the worker. Positive epochs target one cooperative queue wait. */
+export function hasValidationRunNowRequest(
+  fs: typeof import("node:fs"),
+  file: string,
+  epoch: number,
+): boolean {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(
+      file,
+      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+    );
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 64) return false;
+    const bytes = Buffer.alloc(65);
+    const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    if (length !== stat.size) return false;
+    const request = bytes.toString("utf8", 0, length).split(":");
+    const expiresAt = Number(request[1]);
+    const now = Date.now();
+    return (
+      request.length === 2 &&
+      request[0] === String(epoch) &&
+      Number.isSafeInteger(expiresAt) &&
+      expiresAt > now &&
+      expiresAt <= now + 5000
+    );
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/**
  * Cooperative host admission. SQLite owns the cross-process transaction lock;
  * no renderer or daemon needs to stay alive to preserve a queue position.
  * Keep the factory self-contained: validation workers embed its compiled body.
@@ -203,8 +243,9 @@ export function createHostTestScheduler(
       ),
     );
   };
-  const conflict = (a: string, b: string, aOwner: string, bOwner: string) =>
-    conflictsOn(a, b, aOwner, bOwner).length > 0;
+  const conflicts = (candidate: Job, job: Job) =>
+    (!candidate.cohort || job.cohort !== candidate.cohort || job.owner !== candidate.owner) &&
+    conflictsOn(job.resources, candidate.resources, job.owner, candidate.owner).length > 0;
   // Smallest reservation a job may start with. CPU slots are elastic: a job
   // starts with whatever is free above this floor. Memory and exclusive
   // resources are not elastic and must fit whole.
@@ -232,9 +273,6 @@ export function createHostTestScheduler(
       const budget = limits();
       const freeWorkers = budget.workers - running.reduce((sum, job) => sum + job.workers, 0);
       const freeMemory = budget.memory - running.reduce((sum, job) => sum + job.memory, 0);
-      const conflicts = (candidate: Job, job: Job) =>
-        (!candidate.cohort || job.cohort !== candidate.cohort || job.owner !== candidate.owner) &&
-        conflict(job.resources, candidate.resources, job.owner, candidate.owner);
       const starved = (job: Job) => freeWorkers < floor(job) || freeMemory < job.memory;
       const grant = (candidate: Job) =>
         starved(candidate) || running.some((job) => conflicts(candidate, job))
@@ -360,11 +398,7 @@ export function createHostTestScheduler(
         const budget = limits();
         const usedWorkers = running.reduce((sum, candidate) => sum + candidate.workers, 0);
         const usedMemory = running.reduce((sum, candidate) => sum + candidate.memory, 0);
-        const blockers = running.filter(
-          (candidate) =>
-            (!job.cohort || candidate.cohort !== job.cohort || candidate.owner !== job.owner) &&
-            conflict(candidate.resources, job.resources, candidate.owner, job.owner),
-        );
+        const blockers = running.filter((candidate) => conflicts(job, candidate));
         const blocker = blockers[0];
         const reason = blocker
           ? `exclusive resource held by worktree ${blocker.owner.slice(0, 12)} (PID ${blocker.pid})`
@@ -434,16 +468,20 @@ export function createHostTestScheduler(
     },
     /**
      * Admits one of this process's queued jobs now, at the user's request,
-     * whatever its resources or the budget say. It keeps its preferred size,
+     * bypassing the budget while honouring exclusive resources. It keeps its preferred size,
      * so the host may be oversubscribed until it finishes, and it still counts
      * against later admissions like any running job. Returns whether the job
      * is running afterwards.
      */
     forceAdmit(id: string): boolean {
       return transaction(() => {
-        const job = jobs().find((job) => job.id === id && job.pid === process.pid);
+        reap();
+        const all = jobs();
+        const job = all.find((job) => job.id === id && job.pid === process.pid);
         if (!job) return false;
         if (job.state !== "queued") return job.state === "running";
+        if (all.some((candidate) => candidate.state !== "queued" && conflicts(job, candidate)))
+          return false;
         db.query("UPDATE jobs SET state='running', admitted=? WHERE id=?").run(Date.now(), id);
         const served = db
           .query<{ served: number | null }, []>("SELECT MAX(served) AS served FROM owners")

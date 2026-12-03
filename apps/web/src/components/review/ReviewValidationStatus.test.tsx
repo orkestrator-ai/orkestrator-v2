@@ -261,11 +261,11 @@ describe("ReviewValidationStatus", () => {
     expect(screen.queryByRole("button", { name: "Stop bun run check" }) === null).toBe(true);
   });
 
-  test("runs a command waiting for capacity now and shows it starting until it runs", async () => {
+  test("shows starting until Run is acknowledged, even if the next group is queued", async () => {
     const run = runningValidation();
     Object.assign(run.results[0]!, {
       status: "queued",
-      queueReason: "Waiting for build to release a shared workspace resource",
+      queueReason: "Waiting for worker slots",
     });
     const loadOutput = mock(async () => {
       throw new Error("output must not load");
@@ -304,8 +304,10 @@ describe("ReviewValidationStatus", () => {
       (screen.getByRole("button", { name: "Run bun run check now" }) as HTMLButtonElement).disabled,
     ).toBe(true);
     await act(async () => finish());
-    // Accepted, but the snapshot still shows it waiting.
-    expect(status()).toBe("starting");
+    expect(status()).toBe("waiting for capacity");
+    expect(
+      (screen.getByRole("button", { name: "Run bun run check now" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
 
     const started = runningValidation();
     view.rerender(

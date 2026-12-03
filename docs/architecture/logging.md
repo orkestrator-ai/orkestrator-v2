@@ -1550,16 +1550,25 @@ what each bridge's running turn picks up.
 ## electron-updater
 
 `createUpdaterLibraryLogger` (`apps/desktop/electron/updater-log.ts`) replaces the
-library's default `console` logger. Its lines become `updater` `library.message`
-entries at the library's own level, with credential shapes redacted, so a signed
-download URL loses its signature.
+library's default `console` logger. It redacts credential shapes from vendor
+text, including signatures on download URLs. The library's echo of each emitted
+error and its differential-download fallback are written to `updater`
+`library.message` at Warn. Other library errors keep their severity.
+
+The controller records emitted errors as `update.failed`. Transient connectivity
+and server failures during checks are warnings. Unexpected failures, including
+native staging, verification and installation errors, are errors and reach the
+essential log. Differential-download file-close failures can occur after a
+successful download, so the adapter logs them at Error as
+`library.file-close-failed`. The essential log retains that event name without
+the vendor text, which may contain a local path.
 
 The differential download plan is the library's `debug` output. It made up most of
 the lines in a sampled log. It is now off by default, and neither built nor written.
 To see it, set `updater` to Debug in **Log detail**, or
 `ORKESTRATOR_LOG_LEVEL=updater=debug`; it appears as one line cut at 2 KiB.
 
-`library.message` is the one event whose field is vendor text rather than ours.
+`library.message` and `library.file-close-failed` carry vendor text in the normal log.
 
 ## What stays out of the persistent log
 

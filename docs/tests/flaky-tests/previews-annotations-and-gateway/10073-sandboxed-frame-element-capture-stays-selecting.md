@@ -101,13 +101,17 @@ desktop host (16 cores).
   appears can be routed into the out-of-process frame, where the top
   document never sees it. `clickAt` now waits, up to 10 s, until the top
   document has received a `pointermove` at the click point before clicking.
-  It nudges the pointer while waiting. If that never happens it throws
-  `the top document never received pointer input at (x, y)`, not the
-  selection poll's `not selected`. A user, likewise, clicks once the hover
-  highlight shows. The assertions are unchanged. After the change: 13 of 13
+  It nudges the pointer while waiting. A user, likewise, clicks once the hover
+  highlight shows. After the initial pointer probe change: 13 of 13
   with the Playwright build, and 65 of 65 (`--rerun-each=5`) under system
   Chrome.
 
-Status stays open: without a reproduction this is not proven. A later CI
-failure that reports the new error confirms the routing suspicion. One that
-still reports `not selected` rules it out.
+Status stays open pending a reproduction of the CI failure. A
+`no pointermove observed in the top document` error identifies missing hover
+evidence at the click point. After hover is observed, a separate capture-phase
+listener records whether it saw a trusted click in the top window before
+the capture handler can consume it. A `not selected` error includes that
+observation. A missing click leaves click delivery open as a cause, while
+an observed click confirms delivery to the probe and leaves the handler's
+outcome open. The integration test exercises the diagnostic by suppressing
+the click before both the probe and the capture handler.

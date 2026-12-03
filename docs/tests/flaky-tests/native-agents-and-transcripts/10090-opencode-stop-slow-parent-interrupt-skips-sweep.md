@@ -25,9 +25,11 @@
   child or removed its shell, so the final check found them and the user's
   Stop answered "still pending". A loaded host was enough to hit it in the
   test; a slow OpenCode server could hit it in production.
-- **Fix:** the settle window starts once the parent has been interrupted, so
-  the children, their shells and the runs their reports wake always get the
-  full window. The cleanup timer that bounds the whole stop is unchanged.
+- **Fix:** parent preparation and descendant cleanup each have a 4 s
+  deadline in production. The second phase starts after the parent interrupt
+  and allows 3 s for polling and 1 s for final reconciliation. Manual-clock
+  tests cover slow parent interrupts followed by a delayed final read, and
+  hung requests in each phase.
   New test: `a parent interrupt that outlasts the settle window still stops
   the children and shells` (manual clock; fails without the fix with
   `false`, passes with it).

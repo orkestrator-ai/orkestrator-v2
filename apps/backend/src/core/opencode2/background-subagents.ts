@@ -228,10 +228,8 @@ export class OpenCode2BackgroundWork {
     const monotonicNow = this.deps.monotonicNow ?? (() => performance.now());
     const settleMs = this.deps.stopSettleMs ?? OPENCODE2_STOP_SETTLE_MS;
     const timers = this.deps.timers ?? runtimeTimeoutTimers;
-    const timeout = timers.setTimeout(
-      () => controller.abort(),
-      settleMs + (OPENCODE2_STOP_CLEANUP_MS - OPENCODE2_STOP_SETTLE_MS),
-    );
+    const cleanupMs = settleMs + (OPENCODE2_STOP_CLEANUP_MS - OPENCODE2_STOP_SETTLE_MS);
+    let timeout = timers.setTimeout(() => controller.abort(), cleanupMs);
     const sleep = this.deps.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
     const inputHead = async () => {
       const page = await this.client.listMessages(sessionId, { limit: 199, order: "desc", signal });
@@ -245,12 +243,11 @@ export class OpenCode2BackgroundWork {
       const ownsStop = async () =>
         !signal.aborted && (await inputHead()) === initialInput && !signal.aborted;
       await interruptParent?.(signal);
-      // The settle window starts once the parent is interrupted: it is the
-      // time given to children and shells, and to the runs their reports
-      // wake. Starting it before the parent's interrupt let a slow one (a
-      // loaded host) use it up, so the stop broke before its first sweep and
-      // reported pending without having tried a child. The cleanup timer
-      // above still bounds the whole stop.
+      if (signal.aborted) return false;
+      // Bound parent preparation and cleanup separately. A slow parent can
+      // consume neither the report polling window nor the final read allowance.
+      timers.clearTimeout(timeout);
+      timeout = timers.setTimeout(() => controller.abort(), cleanupMs);
       const settleUntil = monotonicNow() + settleMs;
       const attempted = new Set<string>();
       const lastPoll = Math.ceil(settleMs / STOP_POLL_MS);

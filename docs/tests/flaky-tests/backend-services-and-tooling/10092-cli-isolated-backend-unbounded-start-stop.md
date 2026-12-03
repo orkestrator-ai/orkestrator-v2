@@ -47,7 +47,9 @@ changed.
   pid N neither became ready nor closed stdout (exitCode …, signal …)`.
 - `stop()` waits at most 25 s (SIGKILL at 20 s plus the grace). Then it
   throws `Isolated backend pid N did not report an exit after SIGTERM and
-  SIGKILL (exitCode …, signal …)`.
+  SIGKILL (exitCode …, signal …)`. The scenario runner records this as a
+  cleanup failure, undoes fixture preparation, applies the requested root
+  retention policy and continues to the remaining scenarios.
 - **Reproduced:** no. Neither failure has recurred in CI since 2026-11-27.
   The change only names the stalled step.
 - **Verified:** `bun test --preload ../../tests/setup-node.ts --parallel=2

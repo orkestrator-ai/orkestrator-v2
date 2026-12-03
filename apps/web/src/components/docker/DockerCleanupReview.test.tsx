@@ -23,6 +23,8 @@ const preview: CleanupPreview = {
   selectionToken: "token-1",
   expiresAt: new Date(Date.now() + 60_000).toISOString(),
   truncated: false,
+  legacyRuntimes: [],
+  legacyRuntimesUnchecked: 0,
   rows: [
     {
       kind: "container",
@@ -149,23 +151,13 @@ describe("docker cleanup review", () => {
 
   describe("older containers", () => {
     test("lists nothing when no environment has an older container", async () => {
-      install({ docker_cleanup_preview: () => ({ ...preview, legacyRuntimes: [] }) });
-      render(
-        <DockerCleanupReview open onOpenChange={() => undefined} onFinished={() => undefined} />,
-      );
-      await screen.findByText("Can be removed (2)");
-      expect(screen.queryByText(/Older containers/) === null).toBe(true);
-      expect(screen.queryByRole("button", { name: /^Rebuild / }) === null).toBe(true);
-    });
-
-    test("a backend that predates the list shows no section and no claim", async () => {
       install({ docker_cleanup_preview: () => preview });
       render(
         <DockerCleanupReview open onOpenChange={() => undefined} onFinished={() => undefined} />,
       );
       await screen.findByText("Can be removed (2)");
       expect(screen.queryByText(/Older containers/) === null).toBe(true);
-      expect(screen.queryByText(/did not answer/) === null).toBe(true);
+      expect(screen.queryByRole("button", { name: /^Rebuild / }) === null).toBe(true);
     });
 
     test("lists each one with what it exposes and a Rebuild action per environment", async () => {
@@ -191,7 +183,6 @@ describe("docker cleanup review", () => {
       install({
         docker_cleanup_preview: () => ({
           ...preview,
-          legacyRuntimes: [],
           legacyRuntimesUnchecked: 2,
         }),
       });
@@ -207,7 +198,7 @@ describe("docker cleanup review", () => {
       install({
         docker_cleanup_preview: () => {
           reads.push("preview");
-          return reads.length === 1 ? withLegacy : { ...preview, legacyRuntimes: [] };
+          return reads.length === 1 ? withLegacy : preview;
         },
         get_rebuild_preview: () => rebuildPreview,
         recreate_environment: recreate,

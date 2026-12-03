@@ -495,7 +495,7 @@ exit 0
       });
       const preview = await previewDockerCleanup(context);
       expect(
-        (preview.legacyRuntimes ?? [])
+        preview.legacyRuntimes
           .filter((row) => row.exposures.includes("host-mounts"))
           .map((row) => row.environmentId),
       ).toEqual(["a"]);

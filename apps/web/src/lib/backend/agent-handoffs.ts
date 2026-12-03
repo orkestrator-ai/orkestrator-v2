@@ -21,16 +21,6 @@ export interface CreateAgentHandoffInput {
   sourceModel?: string;
 }
 
-/** What this backend does with handoffs on its own. */
-export interface AgentHandoffCapabilities {
-  /** `create_agent_handoff` builds handoffs from the authoritative transcript. */
-  create: boolean;
-  /** The first dispatch to a destination tab carries its pending handoff. */
-  delivery: boolean;
-  /** Unreferenced handoffs are pruned by the backend. */
-  pruning: boolean;
-}
-
 /**
  * This file's commands on `client`'s node (plan item 3002). A scoped store or
  * service passes its own node's client; the named exports below are this
@@ -47,21 +37,12 @@ export function createAgentHandoffsApi(client: BackendClient) {
 
   /**
    * Builds and stores a handoff on the backend from the source session's full
-   * transcript, with change summaries measured there. Refused with "Unknown
-   * backend command" by a backend that predates it.
+   * transcript, with change summaries measured there.
    */
   async function createAgentHandoff(
     input: CreateAgentHandoffInput,
   ): Promise<PersistedAgentHandoff> {
     return asWebModel<PersistedAgentHandoff>(native().create_agent_handoff({ ...input }));
-  }
-
-  /**
-   * The backend's handoff capabilities: folded into `native-sessions`, so every
-   * supported node builds, delivers and prunes handoffs and nothing is asked.
-   */
-  async function getAgentHandoffCapabilities(): Promise<AgentHandoffCapabilities> {
-    return native().handoffCapabilities();
   }
 
   /**
@@ -80,7 +61,6 @@ export function createAgentHandoffsApi(client: BackendClient) {
   return {
     getAgentHandoff,
     createAgentHandoff,
-    getAgentHandoffCapabilities,
     getNativeAgentSignInResend,
   };
 }
@@ -88,9 +68,5 @@ export function createAgentHandoffsApi(client: BackendClient) {
 export type AgentHandoffsApi = ReturnType<typeof createAgentHandoffsApi>;
 
 /** The window's command-scope binding (the counted shim, plan item 3002). */
-export const {
-  getAgentHandoff,
-  createAgentHandoff,
-  getAgentHandoffCapabilities,
-  getNativeAgentSignInResend,
-} = createAgentHandoffsApi(commandBackendClient);
+export const { getAgentHandoff, createAgentHandoff, getNativeAgentSignInResend } =
+  createAgentHandoffsApi(commandBackendClient);

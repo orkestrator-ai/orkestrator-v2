@@ -296,7 +296,7 @@ test("a failed delete is relayed as failed, not as still running", () => {
   expect(failed?.deleting).toBe(true);
   expect(failed?.deleteFailure).toBe("Deletion failed. Retry on the owning machine.");
   expect(failed?.deleteFailure?.length).toBeLessThanOrEqual(240);
-  expect(failed?.deletingSince).toBeUndefined();
+  expect(failed?.deletingSince).toBeNull();
 
   const running = toNodeEnvironmentSummary("bk_test" as never, {
     id: "env",
@@ -305,7 +305,7 @@ test("a failed delete is relayed as failed, not as still running", () => {
     lifecycleOperationStartedAt: "2026-11-05T12:00:00.000Z",
   });
   expect(running?.deleting).toBe(true);
-  expect(running?.deleteFailure).toBeUndefined();
+  expect(running?.deleteFailure).toBeNull();
   expect(running?.deletingSince).toBe("2026-11-05T12:00:00.000Z");
   expect(running?.deletingStep).toBeUndefined();
 
@@ -316,7 +316,8 @@ test("a failed delete is relayed as failed, not as still running", () => {
     cleanupAfterMergeError: "old",
   });
   expect(stale?.deleting).toBe(false);
-  expect(stale?.deleteFailure).toBeUndefined();
+  expect(stale?.deleteFailure).toBeNull();
+  expect(stale?.deletingSince).toBeNull();
 });
 
 test("a running delete relays the step it is on, and a failed or unknown one does not", () => {

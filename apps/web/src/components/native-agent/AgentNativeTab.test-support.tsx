@@ -173,11 +173,6 @@ export const setNativeAgentResumableSessionArchivedMock = mock(
   }),
 );
 export const getAgentHandoffMock = mock(async (_handoffId: string): Promise<unknown> => null);
-export const getAgentHandoffCapabilitiesMock = mock(async () => ({
-  create: false,
-  delivery: false,
-  pruning: false,
-}));
 export const getNativeAgentSignInResendMock = mock(async () => ({ pending: false }));
 export const performNativeAgentSessionActionMock = mock(
   async (_input: {
@@ -901,7 +896,6 @@ export async function installAgentNativeTabFixture() {
     listNativeAgentResumableSessions: listNativeAgentResumableSessionsMock,
     setNativeAgentResumableSessionArchived: setNativeAgentResumableSessionArchivedMock,
     getAgentHandoff: getAgentHandoffMock,
-    getAgentHandoffCapabilities: getAgentHandoffCapabilitiesMock,
     getNativeAgentSignInResend: getNativeAgentSignInResendMock,
     dispatchNativeAgentIntent: dispatchNativeAgentIntentMock,
     retryNativeAgentDispatch: retryNativeAgentDispatchMock,
@@ -1010,12 +1004,6 @@ export async function installAgentNativeTabFixture() {
     setNativeAgentResumableSessionArchivedMock.mockClear();
     getAgentHandoffMock.mockReset();
     getAgentHandoffMock.mockResolvedValue(null);
-    getAgentHandoffCapabilitiesMock.mockReset();
-    getAgentHandoffCapabilitiesMock.mockResolvedValue({
-      create: false,
-      delivery: false,
-      pruning: false,
-    });
     getNativeAgentSignInResendMock.mockReset();
     getNativeAgentSignInResendMock.mockResolvedValue({ pending: false });
     resetAgentHandoffCache();

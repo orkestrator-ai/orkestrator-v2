@@ -23,7 +23,6 @@ import {
   revealCoordinatorConversation,
   splitCoordinatorPaneAtEdge,
 } from "@/lib/coordinator-pane-layout";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import { resetUpstreamCheckForTests } from "@/lib/coordinator-upstream-check";
 import { installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
 import { dispatchResourceChange } from "@/lib/resource-sync";
@@ -304,7 +303,6 @@ beforeEach(() => {
   appCommandStore(nativeAgentProjectionStore).getState().reset();
   appCommandStore(coordinatorPaneLayoutStore).getState().reset();
   resetUpstreamCheckForTests();
-  resetClientStateCapabilitiesForTests();
 });
 
 afterEach(() => {

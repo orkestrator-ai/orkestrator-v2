@@ -10,7 +10,6 @@ import type {
   CoordinatorPaneLayout,
   CoordinatorPaneLayoutRecord,
 } from "@orkestrator/protocol/coordinator-pane-layout";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import {
   collectCoordinatorLeaves,
   reconcileCoordinatorLayout,
@@ -104,14 +103,12 @@ beforeEach(() => {
   invokeMock.mockReset();
   localStorage.removeItem(LEGACY_COORDINATOR_LAYOUT_KEY);
   appCommandStore(coordinatorPaneLayoutStore).getState().reset();
-  resetClientStateCapabilitiesForTests();
 });
 
 afterEach(() => {
   cleanup();
   appCommandStore(coordinatorPaneLayoutStore).getState().reset();
   localStorage.removeItem(LEGACY_COORDINATOR_LAYOUT_KEY);
-  resetClientStateCapabilitiesForTests();
   invokeMock.mockImplementation(() => Promise.resolve());
 });
 

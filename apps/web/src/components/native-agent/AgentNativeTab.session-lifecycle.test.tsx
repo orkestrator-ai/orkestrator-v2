@@ -59,7 +59,6 @@ import {
   recoverMultiReviewAddressFindingsSessionMock,
   listNativeAgentResumableSessionsMock,
   getAgentHandoffMock,
-  getAgentHandoffCapabilitiesMock,
   enqueuePromptQueueMessageMock,
   dispatchNativeAgentIntentMock,
   retryNativeAgentDispatchMock,
@@ -2624,14 +2623,8 @@ describe("AgentNativeTab", () => {
       agent?: string;
       prompt?: string;
     };
-    expect(dispatched).toMatchObject({ agent: "cursor", prompt: transported });
-    expect(dispatched.prompt).toContain('<orkestrator-handoff format="json-v2">');
-    expect(dispatched.prompt).toContain("Investigate the layout");
-    expect(dispatched.prompt).toContain("I found three concrete gaps");
-    expect(dispatched.prompt).toContain(
-      "The handoff above is prior conversation history. Respond to the user's new",
-    );
-    expect(dispatched.prompt?.endsWith("Keep going in Cursor")).toBe(true);
+    // Plain text: the backend adds the carrier, which the transcript echoes.
+    expect(dispatched).toMatchObject({ agent: "cursor", prompt: "Keep going in Cursor" });
 
     const list = await screen.findByTestId("native-agent-transcript-test-list");
     await waitFor(() => {
@@ -2643,19 +2636,10 @@ describe("AgentNativeTab", () => {
       expect(replyIndex).toBeGreaterThan(historyIndex);
       expect(promptIndex).toBeGreaterThan(replyIndex);
     });
-
-    const tab = appCommandStore(paneLayoutStore).getState().getAllTabs("env-1")[0];
-    expect(tab?.agentHandoffId).toBe(snapshot.id);
-    expect(tab?.consumedAgentHandoffId).toBe(snapshot.id);
   });
 
-  test("leaves delivery to a backend that does it, even for a queued prompt", async () => {
+  test("leaves delivery to the backend, even for a queued prompt", async () => {
     fixtureState.renderVirtualizedMessages = true;
-    getAgentHandoffCapabilitiesMock.mockResolvedValue({
-      create: true,
-      delivery: true,
-      pruning: true,
-    });
     const snapshot = grokToCursorHandoff("handoff-backend-delivers");
     getAgentHandoffMock.mockResolvedValue({
       id: snapshot.id,
@@ -2701,93 +2685,6 @@ describe("AgentNativeTab", () => {
     const tab = appCommandStore(paneLayoutStore).getState().getAllTabs("env-1")[0];
     expect(tab?.agentHandoffId).toBe(snapshot.id);
     expect(tab?.consumedAgentHandoffId).toBeUndefined();
-  });
-
-  test("sends plain text and leaves delivery to the backend when its capabilities cannot be read", async () => {
-    fixtureState.renderVirtualizedMessages = true;
-    getAgentHandoffCapabilitiesMock.mockRejectedValue(new Error("connection lost"));
-    const snapshot = grokToCursorHandoff("handoff-capabilities-unreadable");
-    getAgentHandoffMock.mockResolvedValue({
-      id: snapshot.id,
-      environmentId: snapshot.environmentId,
-      version: AGENT_HANDOFF_VERSION,
-      snapshot,
-    });
-    const tabId = "tab-capabilities-unreadable";
-    seedEnvTab({
-      id: tabId,
-      type: "agent-native",
-      agentHandoffId: snapshot.id,
-      nativeAgentData: identity("cursor"),
-    });
-
-    renderInAppCommandScope(<PaneBackedAgentNativeTab tabId={tabId} />);
-
-    expect(await screen.findByText("Investigate the layout")).toBeTruthy();
-    const input = await screen.findByRole("textbox");
-    fireEvent.input(input, { target: { textContent: "First instruction" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
-    const dispatched = dispatchNativeAgentIntentMock.mock.calls[0]?.[0] as { prompt?: string };
-    // The backend adds the carrier once it has built the final prompt.
-    expect(dispatched.prompt).toBe("First instruction");
-    expect(dispatched.prompt).not.toContain("orkestrator-handoff");
-    const tab = appCommandStore(paneLayoutStore).getState().getAllTabs("env-1")[0];
-    expect(tab?.agentHandoffId).toBe(snapshot.id);
-    expect(tab?.consumedAgentHandoffId).toBeUndefined();
-  });
-
-  test("consumes and retains a first handoff after enqueueing on a running turn", async () => {
-    fixtureState.renderVirtualizedMessages = true;
-    const snapshot = grokToCursorHandoff("handoff-queue-cursor");
-    getAgentHandoffMock.mockResolvedValue({
-      id: snapshot.id,
-      environmentId: snapshot.environmentId,
-      version: AGENT_HANDOFF_VERSION,
-      snapshot,
-    });
-    const transported = prependAgentHandoffHistory(
-      snapshot.bootstrapPrompt,
-      "Queue this follow-up",
-    );
-    sessionProjectionMock.mockImplementation(async (input) => {
-      const projection = await defaultProjection(input);
-      return {
-        ...projection,
-        capabilities: { ...projection.capabilities, queue: true },
-        turn: { phase: "running" as const },
-        messages: [],
-      };
-    });
-    const tabId = "tab-handoff-queue";
-    seedEnvTab({
-      id: tabId,
-      type: "agent-native",
-      agentHandoffId: snapshot.id,
-      nativeAgentData: identity("cursor"),
-    });
-
-    renderInAppCommandScope(<PaneBackedAgentNativeTab tabId={tabId} />);
-
-    expect(await screen.findByText("Investigate the layout")).toBeTruthy();
-    const input = await screen.findByRole("textbox");
-    fireEvent.input(input, { target: { textContent: "Queue this follow-up" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-
-    await waitFor(() =>
-      expect(enqueuePromptQueueMessageMock).toHaveBeenCalledWith(
-        `cursor\0${createSessionKey("env-1", tabId)}`,
-        "env-1",
-        expect.objectContaining({ text: transported }),
-      ),
-    );
-    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
-    expect(await screen.findByText("Investigate the layout")).toBeTruthy();
-    expect(screen.getByText("I found three concrete gaps")).toBeTruthy();
-    const tab = appCommandStore(paneLayoutStore).getState().getAllTabs("env-1")[0];
-    expect(tab?.agentHandoffId).toBe(snapshot.id);
-    expect(tab?.consumedAgentHandoffId).toBe(snapshot.id);
   });
 
   test("drops imported history when a consumed destination session is replaced", async () => {
@@ -2839,7 +2736,7 @@ describe("AgentNativeTab", () => {
     expect(getNativeAgentData(tab!)?.sessionId).toBe("cursor-replacement");
   });
 
-  test("remounts consumed history and hides the carrier after resuming another session", async () => {
+  test("mounts consumed history and hides the carrier, then drops it after resuming another session", async () => {
     fixtureState.renderVirtualizedMessages = true;
     const snapshot = grokToCursorHandoff("handoff-remount-resume");
     getAgentHandoffMock.mockResolvedValue({
@@ -2852,21 +2749,19 @@ describe("AgentNativeTab", () => {
       snapshot.bootstrapPrompt,
       "Keep going in Cursor",
     );
-    dispatchNativeAgentIntentMock.mockImplementationOnce(async (input) => {
-      sessionProjectionMock.mockImplementation(async (projectionInput) => ({
-        ...(await defaultProjection(projectionInput)),
-        messages: [
-          {
-            id: "cursor-bootstrap",
-            role: "user" as const,
-            content: transported,
-            parts: [{ type: "text" as const, content: transported }],
-            createdAt: "2026-09-14T22:03:00.000Z",
-          },
-        ],
-      }));
-      return { outcome: "accepted" as const, requestId: input.requestId };
-    });
+    // The backend delivered the handoff with the first prompt and marked it consumed.
+    sessionProjectionMock.mockImplementation(async (projectionInput) => ({
+      ...(await defaultProjection(projectionInput)),
+      messages: [
+        {
+          id: "cursor-bootstrap",
+          role: "user" as const,
+          content: transported,
+          parts: [{ type: "text" as const, content: transported }],
+          createdAt: "2026-09-14T22:03:00.000Z",
+        },
+      ],
+    }));
     listNativeAgentResumableSessionsMock.mockImplementation(
       async () =>
         [
@@ -2911,21 +2806,9 @@ describe("AgentNativeTab", () => {
       id: tabId,
       type: "agent-native",
       agentHandoffId: snapshot.id,
+      consumedAgentHandoffId: snapshot.id,
       nativeAgentData: identity("cursor"),
     });
-
-    const first = renderInAppCommandScope(<PaneBackedAgentNativeTab tabId={tabId} />);
-    expect(await screen.findByText("Investigate the layout")).toBeTruthy();
-    const input = await screen.findByRole("textbox");
-    fireEvent.input(input, { target: { textContent: "Keep going in Cursor" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect(
-        appCommandStore(paneLayoutStore).getState().getAllTabs("env-1")[0]?.consumedAgentHandoffId,
-      ).toBe(snapshot.id),
-    );
-    first.unmount();
 
     renderInAppCommandScope(<PaneBackedAgentNativeTab tabId={tabId} />);
     expect(await screen.findByText("Investigate the layout")).toBeTruthy();

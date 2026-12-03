@@ -1790,8 +1790,6 @@ describe("backend command wrapper coverage", () => {
       "getNativeAgentModelCatalog",
       // Folded into native-sessions: answered without a call.
       "getNativeAgentSyncCapabilities",
-      "getAgentHandoffCapabilities",
-      "getClientStateCapabilities",
       "getNativeAgentTranscriptUpdate",
       "getNativeAgentSessionStateUpdate",
       "getNativeAgentDiscoveryUpdate",

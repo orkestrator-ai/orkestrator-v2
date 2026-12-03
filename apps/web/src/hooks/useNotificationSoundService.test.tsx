@@ -6,7 +6,6 @@ import {
   ENVIRONMENT_ATTENTION_EVENT,
 } from "@orkestrator/protocol/environment-attention";
 import { useActiveCoordinatorConversationStore } from "@/stores/activeCoordinatorConversationStore";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import { listen as nativeListen } from "@/lib/native/events";
 import * as realNotificationSounds from "@/lib/notification-sounds";
 import { configStore } from "@/stores/configStore";
@@ -104,7 +103,6 @@ afterEach(() => {
   if (hasFocusDescriptor) Object.defineProperty(document, "hasFocus", hasFocusDescriptor);
   else delete (document as unknown as { hasFocus?: unknown }).hasFocus;
   cleanup();
-  resetClientStateCapabilitiesForTests();
   listenMock.mockImplementation(() => Promise.resolve(() => {}));
 });
 
@@ -231,13 +229,6 @@ describe("from the backend's attention events", () => {
 
   beforeEach(() => {
     handlers.clear();
-    resetClientStateCapabilitiesForTests({
-      coordinatorPaneLayouts: false,
-      coordinatorUpstreamMerge: false,
-      coordinatorUpstreamAutoMerge: false,
-      noticeDismissals: false,
-      environmentAttention: true,
-    });
     listenMock.mockImplementation(
       (event: string, handler: (event: { payload: unknown }) => void) => {
         if (event !== ENVIRONMENT_ATTENTION_EVENT) return Promise.resolve(() => {});
@@ -270,6 +261,20 @@ describe("from the backend's attention events", () => {
     deliver(attention("one", "a1"));
     deliver(attention("two", "a2"));
     deliver(attention("three", "a3"));
+    expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
+  });
+
+  test("Home stays quiet while visible, and sounds while the board obscures it", async () => {
+    const home = { ...environment("home", false), projectHome: true };
+    appCommandStore(environmentStore).setState({ environments: [home] });
+    appCommandStore(uiStore).setState({ selectedEnvironmentId: home.id, projectBoardTab: "home" });
+    await mounted();
+    deliver(attention(home.id, "a1"));
+    expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
+    act(() => {
+      appCommandStore(uiStore).getState().setProjectBoardTab("kanban");
+    });
+    deliver(attention(home.id, "a2"));
     expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
   });
 
@@ -435,100 +440,6 @@ describe("from the backend's attention events", () => {
 });
 
 describe("useNotificationSoundService", () => {
-  test("sounds only for a newly raised completed-activity bell", () => {
-    appCommandStore(environmentStore).setState({
-      environments: [environment("existing-unread", true), environment("worker", false)],
-    });
-    renderHookInAppCommandScope(() => useNotificationSoundService());
-
-    act(() => {
-      appCommandStore(environmentStore).setState({
-        environments: [environment("existing-unread", true), environment("worker", true)],
-      });
-    });
-
-    expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
-    expect(playConfiguredNotificationSound).toHaveBeenCalledWith("agent-stopped");
-
-    act(() => {
-      appCommandStore(environmentStore).setState({
-        environments: [environment("existing-unread", true), environment("worker", true)],
-      });
-    });
-    expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
-  });
-
-  test("a question edge from an older backend plays the question cue and notifies", async () => {
-    appCommandStore(environmentStore).setState({
-      environments: [environment("finished", false), environment("asking", false)],
-    });
-    renderHookInAppCommandScope(() => useNotificationSoundService());
-    act(() => {
-      appCommandStore(environmentStore).setState({
-        environments: [
-          environment("finished", true),
-          { ...environment("asking", true), unreadReason: "agent_question" },
-        ],
-      });
-    });
-    expect(playConfiguredNotificationSound.mock.calls.map((call) => call[0])).toEqual([
-      "agent-stopped",
-      "agent-question",
-    ]);
-    await act(async () => {});
-    expect(shownNotifications.map((shown) => shown.options.tag)).toEqual([
-      "orkestrator-question:asking",
-    ]);
-  });
-
-  test("baselines a newly hydrated unread environment without replaying it", () => {
-    renderHookInAppCommandScope(() => useNotificationSoundService());
-    act(() => {
-      appCommandStore(environmentStore).setState({
-        environments: [environment("late-snapshot", true)],
-      });
-    });
-    expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
-  });
-
-  test("does not replay a cue when the selected environment unread clear is reconciled", () => {
-    appCommandStore(uiStore).setState({ selectedEnvironmentId: "worker" });
-    appCommandStore(environmentStore).setState({ environments: [environment("worker", true)] });
-    renderHookInAppCommandScope(() => useNotificationSoundService());
-
-    act(() => {
-      appCommandStore(environmentStore).setState({ environments: [environment("worker", false)] });
-    });
-    act(() => {
-      appCommandStore(environmentStore).setState({ environments: [environment("worker", true)] });
-    });
-
-    expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
-  });
-
-  test("coalesces simultaneous completion edges into one cue", () => {
-    appCommandStore(environmentStore).setState({
-      environments: [
-        environment("one", false),
-        environment("two", false),
-        environment("three", false),
-      ],
-    });
-    renderHookInAppCommandScope(() => useNotificationSoundService());
-
-    act(() => {
-      appCommandStore(environmentStore).setState({
-        environments: [
-          environment("one", true),
-          environment("two", true),
-          environment("three", true),
-        ],
-      });
-    });
-
-    expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
-  });
-
   test("retries audio priming after a gesture fails and unregisters after success", async () => {
     primeNotificationSounds.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     renderHookInAppCommandScope(() => useNotificationSoundService());
@@ -567,35 +478,9 @@ describe("useNotificationSoundService", () => {
   });
 });
 
-test("Home completion sounds while the board obscures it, but not while Home is visible", () => {
-  const home = { ...environment("home", false), projectHome: true };
-  appCommandStore(environmentStore).setState({ environments: [home] });
-  appCommandStore(uiStore).setState({ selectedEnvironmentId: home.id, projectBoardTab: "kanban" });
-  renderHookInAppCommandScope(() => useNotificationSoundService());
-  act(() =>
-    appCommandStore(environmentStore)
-      .getState()
-      .updateEnvironment(home.id, { hasUnreadWork: true }),
-  );
-  expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
-  act(() => {
-    appCommandStore(uiStore).getState().setProjectBoardTab("home");
-    appCommandStore(environmentStore)
-      .getState()
-      .updateEnvironment(home.id, { hasUnreadWork: false });
-  });
-  act(() =>
-    appCommandStore(environmentStore)
-      .getState()
-      .updateEnvironment(home.id, { hasUnreadWork: true }),
-  );
-  expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
-});
-
 test.each([false, true])(
   "disabled paired cue does not suppress enabled cue (agent=%s)",
   async (agentStopped) => {
-    resetClientStateCapabilitiesForTests({ environmentAttention: true } as never);
     const handlers = new Map<string, (event: { payload: unknown }) => void>();
     listenMock.mockImplementation(
       (event: string, handler: (event: { payload: unknown }) => void) => {

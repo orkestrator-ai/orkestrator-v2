@@ -307,18 +307,16 @@ export const CleanupPreviewSchema = Schema.Struct({
     }),
   ),
   truncated: Schema.Boolean,
-  legacyRuntimes: Schema.optional(
-    mutableArray(
-      Schema.Struct({
-        environmentId: Schema.String,
-        environmentName: Schema.String,
-        containerId: Schema.String,
-        exposures: mutableArray(Schema.Literals(["host-mounts", "shared-bridge"])),
-        busy: Schema.Boolean,
-      }),
-    ),
+  legacyRuntimes: mutableArray(
+    Schema.Struct({
+      environmentId: Schema.String,
+      environmentName: Schema.String,
+      containerId: Schema.String,
+      exposures: mutableArray(Schema.Literals(["host-mounts", "shared-bridge"])),
+      busy: Schema.Boolean,
+    }),
   ),
-  legacyRuntimesUnchecked: Schema.optional(Schema.Finite),
+  legacyRuntimesUnchecked: Schema.Finite,
 });
 
 /** `CleanupExecuteResult`: one outcome per selected resource, and the totals. */

@@ -33,7 +33,6 @@ import {
   splitCoordinatorPaneAtEdge,
 } from "@/lib/coordinator-pane-layout";
 import { dispatchResourceChange } from "@/lib/resource-sync";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import { resetUpstreamCheckForTests } from "@/lib/coordinator-upstream-check";
 import { resetNativeAgentSyncCapabilityForTests } from "@/hooks/useNativeAgentSession";
 import { createSessionKey } from "@/lib/utils";
@@ -255,7 +254,6 @@ describe("CoordinatorPanel tab strip", () => {
     appCommandStore(nativeAgentProjectionStore).getState().reset();
     appCommandStore(coordinatorPaneLayoutStore).getState().reset();
     resetUpstreamCheckForTests();
-    resetClientStateCapabilitiesForTests();
     for (const fn of [ensure, getCoordinatorView, getGit, fetchGit, select, assignAgent]) {
       fn.mockClear();
     }

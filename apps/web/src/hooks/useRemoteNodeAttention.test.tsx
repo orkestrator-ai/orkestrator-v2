@@ -1,7 +1,6 @@
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { ENVIRONMENT_ATTENTION_EVENT } from "@orkestrator/protocol/environment-attention";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import * as nodeEvents from "@/lib/federation/node-events";
 import * as realNotificationSounds from "@/lib/notification-sounds";
 import { portalStore } from "@/lib/portal/portal-store";
@@ -162,7 +161,6 @@ afterEach(() => {
   useRemoteWorkspaceStore.setState({ active: null, openNodes: [] });
   if (notificationDescriptor) Object.defineProperty(window, "Notification", notificationDescriptor);
   else delete (window as unknown as { Notification?: unknown }).Notification;
-  resetClientStateCapabilitiesForTests();
 });
 
 describe("subscriptions", () => {

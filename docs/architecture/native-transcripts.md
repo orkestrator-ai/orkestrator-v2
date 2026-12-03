@@ -441,10 +441,11 @@ are quoted as its words.
 A visible tab polls, so what a round costs matters more than what one read
 costs. A background round over tokens the view already holds sends
 `get_native_agent_live_update`, which answers transcript and state with the same
-reads and token rules as their own commands (`native-agent/live-update.ts`). A
-backend advertises it in `liveUpdateVersions`; one that does not gets the two
-commands, and so does any first, manual or post-mutation read, so a cold
-transcript never travels with session state. The reads were separate so that a
+reads and token rules as their own commands (`native-agent/live-update.ts`).
+Every supported backend serves it; the client goes back to the two commands
+only after an answer it cannot use (oversized or invalid), and any first,
+manual or post-mutation read uses them too, so a cold transcript never travels
+with session state. The reads were separate so that a
 slow transcript could not hold back state, which carries pending approvals and
 the turn phase. The combined read keeps that: a part still running after 250 ms
 answers `pending` and the client reads it on its own, joining the read already in

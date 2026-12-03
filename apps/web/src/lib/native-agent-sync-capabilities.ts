@@ -15,7 +15,6 @@
  * See docs/architecture/version-compatibility.md ("The support window").
  */
 
-import { NATIVE_AGENT_LIVE_UPDATE_VERSION } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_OBSERVATION_EVENT_VERSION } from "@orkestrator/protocol/native-agent-observation";
 import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/native-agent-transcript-patch";
 import { getNativeAgentSyncCapabilities } from "@/lib/backend";
@@ -35,8 +34,12 @@ interface SyncCapability {
   observationEvents?: boolean;
   /** The backend can answer transcript deltas with part-level patches. */
   transcriptPatches?: boolean;
-  /** The backend answers transcript and state in one request. */
-  liveUpdate?: boolean;
+  /**
+   * The combined read (`get_native_agent_live_update`) answered something
+   * unusable (oversized or invalid): transcript and state are read apart
+   * until the backend is replaced.
+   */
+  liveUpdateDisabled?: boolean;
   checkedAt: number;
   generation: number;
 }
@@ -106,8 +109,6 @@ export async function nativeAgentProgressiveSyncSupported(scope?: NodeScope): Pr
         transcriptPatches:
           capabilities.transcriptPatchVersions?.includes(NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION) ===
           true,
-        liveUpdate:
-          capabilities.liveUpdateVersions?.includes(NATIVE_AGENT_LIVE_UPDATE_VERSION) === true,
         checkedAt: Date.now(),
         generation,
       };
@@ -148,15 +149,15 @@ export function nativeTranscriptPatchesSupported(scope?: NodeScope): boolean {
   return Boolean(current(scope)?.transcriptPatches);
 }
 
-/** Synchronous and conservative: false until this backend generation answered. */
-export function nativeLiveUpdateSupported(scope?: NodeScope): boolean {
-  return Boolean(current(scope)?.liveUpdate);
+/** Whether this backend generation's combined read answered something unusable. */
+export function nativeLiveUpdateDisabled(scope?: NodeScope): boolean {
+  return Boolean(current(scope)?.liveUpdateDisabled);
 }
 
-/** The backend turned out not to answer `get_native_agent_live_update`. */
+/** The backend answered `get_native_agent_live_update` with something unusable. */
 export function disableNativeLiveUpdate(scope?: NodeScope): void {
   const value = syncCapabilityState(scope).value;
-  if (value) value.liveUpdate = false;
+  if (value) value.liveUpdateDisabled = true;
 }
 
 /**

@@ -85,11 +85,11 @@ export interface NativeAgentSessionBackendOptions {
   /**
    * Optional protocol features to advertise beyond the floor every supported
    * backend speaks (sync v1, history paging v1, progressive views v1). Off by
-   * default, so a suite opts into combined live reads or stamped observation
-   * announcements only when it tests them.
+   * default, so a suite opts into stamped observation announcements or
+   * transcript patches only when it tests them. The combined live read needs
+   * no opt-in: the renderer always uses it.
    */
   capabilities?: {
-    liveUpdate?: boolean;
     observationEvents?: boolean;
     transcriptPatches?: boolean;
   };
@@ -299,9 +299,6 @@ export function createNativeAgentSessionBackend(options: NativeAgentSessionBacke
         : {}),
       ...(options.capabilities?.transcriptPatches
         ? { transcriptPatchVersions: [NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION] }
-        : {}),
-      ...(options.capabilities?.liveUpdate
-        ? { liveUpdateVersions: [NATIVE_AGENT_LIVE_UPDATE_VERSION] }
         : {}),
     })),
     getNativeAgentTranscriptUpdate: mock(transcript),

@@ -10,8 +10,7 @@
  *   tier, a `suspended` scope, a scope the region no longer holds) is heard
  *   through the command node's relay, `subscribeNodeEvents`.
  * - **Skipped.** The window's own node: the sound service hears it on the
- *   command scope's client (`@/lib/native/events` `listen`), together with its
- *   fallback for backends that predate the event.
+ *   command scope's client (`@/lib/native/events` `listen`).
  *
  * **Moving between sources.** When a node's source changes (a tier change, the
  * region taking or releasing it), the new source is subscribed first and the

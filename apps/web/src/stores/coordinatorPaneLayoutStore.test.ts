@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import type { ClientStateCapabilities } from "@orkestrator/protocol/client-state";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type {
   CoordinatorPaneLayout,
@@ -15,14 +14,7 @@ import {
   coordinatorPaneLayoutStore,
 } from "./coordinatorPaneLayoutStore";
 import { appCommandStore } from "@/test/app-command-store";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
-import {
-  focusCoordinatorPane,
-  reconcileCoordinatorLayout,
-  reorderCoordinatorConversations,
-  resizeCoordinatorSplit,
-  splitCoordinatorPaneAtEdge,
-} from "@/lib/coordinator-pane-layout";
+import { focusCoordinatorPane, reconcileCoordinatorLayout } from "@/lib/coordinator-pane-layout";
 import { invoke as nativeInvoke } from "@/lib/native/backend";
 import {
   dispatchResourceChange,
@@ -35,14 +27,6 @@ import { FakeNodeClient } from "@/test/render-in-node-scope";
 const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
 const key = LEGACY_COORDINATOR_LAYOUT_KEY;
 const single = () => reconcileCoordinatorLayout(null, ["main", "side-1", "side-2"]);
-
-const capabilities = (coordinatorPaneLayouts: boolean): ClientStateCapabilities => ({
-  coordinatorPaneLayouts,
-  coordinatorUpstreamMerge: false,
-  coordinatorUpstreamAutoMerge: false,
-  noticeDismissals: false,
-  environmentAttention: false,
-});
 
 function seedBrowserCopy(layouts: unknown) {
   localStorage.setItem(key, JSON.stringify({ state: { layouts }, version: 0 }));
@@ -142,13 +126,10 @@ afterEach(() => {
   // Stops any retry a failed read scheduled (invariant 15).
   appCommandStore(coordinatorPaneLayoutStore).getState().reset();
   localStorage.removeItem(key);
-  resetClientStateCapabilitiesForTests();
   invokeMock.mockImplementation(() => Promise.resolve());
 });
 
-describe("against a backend that owns coordinator layouts", () => {
-  beforeEach(() => resetClientStateCapabilitiesForTests(capabilities(true)));
-
+describe("against the backend", () => {
   test("reads the stored layout on hydrate and is not ready before it", async () => {
     const server = fakeBackend();
     const layout = single();
@@ -316,6 +297,42 @@ describe("against a backend that owns coordinator layouts", () => {
       selectCoordinatorPaneLayoutReady("p")(appCommandStore(coordinatorPaneLayoutStore).getState()),
     ).toBe(true);
     expect(localStorage.getItem(key)).not.toBeNull();
+  });
+
+  test("imports the latest well-formed record of each recent project in the browser copy", async () => {
+    const server = fakeBackend();
+    const layout = single();
+    if (layout.root.kind !== "leaf") throw new Error("expected leaf");
+    const latest = focusCoordinatorPane(layout, layout.activePaneId, "side-2");
+    const recent = [
+      null,
+      4,
+      { projectId: 7, layout },
+      { projectId: "", layout },
+      { projectId: "x".repeat(201), layout },
+      { projectId: "bad", layout: { root: { ...layout.root, id: "x".repeat(201) } } },
+      { projectId: "dup", layout },
+      { projectId: "dup", layout: latest },
+    ];
+    seedBrowserCopy([
+      // Older than the most recent MAX_REMEMBERED_COORDINATOR_LAYOUTS entries.
+      { projectId: "oldest", layout },
+      ...Array.from({ length: MAX_REMEMBERED_COORDINATOR_LAYOUTS - recent.length }, (_, index) => ({
+        projectId: `p-${index}`,
+        layout,
+      })),
+      ...recent,
+    ]);
+    await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("dup");
+    expect(
+      selectCoordinatorPaneLayout("dup")(appCommandStore(coordinatorPaneLayoutStore).getState()),
+    ).toEqual(latest);
+    expect(server.records.get("p-0")?.layout).toEqual(layout);
+    for (const projectId of ["oldest", "bad", "", "x".repeat(201)]) {
+      expect(server.records.has(projectId)).toBe(false);
+    }
+    expect(server.saves).toHaveLength(MAX_REMEMBERED_COORDINATOR_LAYOUTS - recent.length + 1);
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   test("a failed read is not ready, so nothing is reconciled against it", async () => {
@@ -499,12 +516,6 @@ describe("against a backend that owns coordinator layouts", () => {
         return healthy(command, args);
       });
       await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("p");
-      // A remount after a reconnect, whose capability read fails.
-      resetClientStateCapabilitiesForTests();
-      invokeMock.mockImplementation(async () => {
-        throw new Error("transport closed");
-      });
-      await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("p");
       await flushPromises();
 
       const state = appCommandStore(coordinatorPaneLayoutStore).getState();
@@ -550,139 +561,5 @@ describe("against a backend that owns coordinator layouts", () => {
     } finally {
       retryTimers.restore();
     }
-  });
-});
-
-describe("against an older backend", () => {
-  beforeEach(() => resetClientStateCapabilitiesForTests(capabilities(false)));
-
-  test("keeps isolated projects with group order, active tabs and split sizes in the browser copy", async () => {
-    const first = single();
-    let split = splitCoordinatorPaneAtEdge(
-      first,
-      first.activePaneId,
-      "right",
-      "side-1",
-      first.activePaneId,
-    );
-    if (split.root.kind !== "split") throw new Error("expected split");
-    split = resizeCoordinatorSplit(split, split.root.id, [65, 35]);
-    split = reorderCoordinatorConversations(split, first.activePaneId, 1, 0);
-    split = focusCoordinatorPane(split, first.activePaneId, "side-2");
-    await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("first");
-    appCommandStore(coordinatorPaneLayoutStore).getState().setLayout("first", split);
-    appCommandStore(coordinatorPaneLayoutStore).getState().setLayout("second", first);
-    expect(invokeMock).not.toHaveBeenCalledWith("save_coordinator_pane_layout", expect.anything());
-
-    appCommandStore(coordinatorPaneLayoutStore).getState().reset();
-    await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("first");
-    await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("second");
-    expect(
-      selectCoordinatorPaneLayout("first")(appCommandStore(coordinatorPaneLayoutStore).getState()),
-    ).toEqual(split);
-    expect(
-      selectCoordinatorPaneLayout("second")(appCommandStore(coordinatorPaneLayoutStore).getState()),
-    ).toEqual(first);
-  });
-
-  test("sanitizes tabs, active IDs and sizes when reading the browser copy", async () => {
-    const layout = single();
-    if (layout.root.kind !== "leaf") throw new Error("expected leaf");
-    seedBrowserCopy([
-      {
-        projectId: "p",
-        updatedAt: "bad",
-        layout: {
-          ...layout,
-          activePaneId: "missing",
-          root: {
-            ...layout.root,
-            conversationIds: ["main", "main", 12, "", "x".repeat(201)],
-            activeConversationId: "missing",
-          },
-        },
-      },
-    ]);
-    await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("p");
-    expect(
-      selectCoordinatorPaneLayout("p")(appCommandStore(coordinatorPaneLayoutStore).getState()),
-    ).toEqual({
-      activePaneId: layout.root.id,
-      root: { ...layout.root, conversationIds: ["main"], activeConversationId: "main" },
-    });
-  });
-
-  test("rejects malformed records, oversized IDs and trees and bounds tab counts", async () => {
-    const layout = single();
-    if (layout.root.kind !== "leaf") throw new Error("expected leaf");
-    let deep: unknown = layout.root;
-    for (let index = 0; index < 20; index += 1) {
-      deep = {
-        kind: "split",
-        id: `split-${index}`,
-        direction: "horizontal",
-        children: [deep, { kind: "leaf", id: `leaf-${index}`, conversationIds: [] }],
-      };
-    }
-    seedBrowserCopy([
-      null,
-      4,
-      {},
-      { projectId: 7, layout },
-      { projectId: "", layout },
-      { projectId: "x".repeat(201), layout },
-      { projectId: "bad", layout: { root: { ...layout.root, id: "x".repeat(201) } } },
-      { projectId: "deep", layout: { root: deep } },
-      {
-        projectId: "bounded",
-        layout: {
-          ...layout,
-          root: {
-            ...layout.root,
-            conversationIds: Array.from({ length: 100 }, (_, index) => `tab-${index}`),
-          },
-        },
-      },
-    ]);
-    for (const projectId of ["bad", "deep", "x".repeat(201), "bounded"]) {
-      await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate(projectId);
-    }
-    expect(
-      selectCoordinatorPaneLayout("bad")(appCommandStore(coordinatorPaneLayoutStore).getState()),
-    ).toBeUndefined();
-    expect(
-      selectCoordinatorPaneLayout("deep")(appCommandStore(coordinatorPaneLayoutStore).getState()),
-    ).toBeUndefined();
-    expect(
-      selectCoordinatorPaneLayout("x".repeat(201))(
-        appCommandStore(coordinatorPaneLayoutStore).getState(),
-      ),
-    ).toBeUndefined();
-    const root = selectCoordinatorPaneLayout("bounded")(
-      appCommandStore(coordinatorPaneLayoutStore).getState(),
-    )!.root;
-    expect(root.kind === "leaf" && root.conversationIds.length).toBe(64);
-  });
-
-  test("retains the latest projects in the browser copy and uses the latest duplicate", async () => {
-    const layout = single();
-    await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("seed");
-    for (let index = 0; index < 55; index += 1)
-      appCommandStore(coordinatorPaneLayoutStore).getState().setLayout(`p-${index}`, layout);
-    const saved = JSON.parse(localStorage.getItem(key)!).state.layouts as Array<{
-      projectId: string;
-    }>;
-    expect(saved).toHaveLength(MAX_REMEMBERED_COORDINATOR_LAYOUTS);
-    expect(saved[0]!.projectId).toBe("p-5");
-
-    const second = focusCoordinatorPane(layout, layout.activePaneId, "side-2");
-    seedBrowserCopy([
-      { projectId: "dup", layout },
-      { projectId: "dup", layout: second },
-    ]);
-    await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("dup");
-    expect(
-      selectCoordinatorPaneLayout("dup")(appCommandStore(coordinatorPaneLayoutStore).getState()),
-    ).toEqual(second);
   });
 });

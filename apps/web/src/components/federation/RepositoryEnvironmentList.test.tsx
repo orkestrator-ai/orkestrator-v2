@@ -55,6 +55,8 @@ function environment(node: string, projectId: string, id: string, order: number)
     activity: "idle",
     hasUnreadWork: false,
     deleting: false,
+    deleteFailure: null,
+    deletingSince: null,
     isProjectHome: false,
   } satisfies FederatedEnvironment;
 }

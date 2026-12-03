@@ -145,7 +145,6 @@ import { buildInitialPromptWithAttachmentReferences } from "@/lib/initial-prompt
 import { extractMarkedAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { beginTabInitialPromptFallback, tabInitialPromptRequestId } from "@/lib/tab-initial-prompt";
 import { STARTUP_AGENT_TAB_ID } from "@/lib/startup-agent-handoff";
-import { prependAgentHandoffHistory } from "@/lib/agent-handoff";
 import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 import { attachAddressFindingsPromptEvidence } from "@/lib/chat/address-findings-prompt-evidence";
 import { findMultiReviewAddressFindingsReport } from "@/lib/multi-review-address-findings-tab";
@@ -744,7 +743,6 @@ export function SharedNativeAgentController({
     inputRef.current?.focusAtEnd(text);
   }, [sessionKey, composeDrafts]);
   const clearTabInitialPrompt = usePaneLayoutStore((state) => state.clearTabInitialPrompt);
-  const consumeTabAgentHandoff = usePaneLayoutStore((state) => state.consumeTabAgentHandoff);
   const clearTabAgentHandoff = usePaneLayoutStore((state) => state.clearTabAgentHandoff);
   // The session's own capabilities once its projection arrives: the
   // projection is the platform table narrowed by what this session offers.
@@ -2491,11 +2489,8 @@ export function SharedNativeAgentController({
         return false;
       }
       // The backend carries a pending handoff with whatever reaches this tab
-      // first. Only one that predates that needs the history prepended here.
-      const prompt =
-        rawCommand || handoff.backendDelivers
-          ? userPrompt
-          : prependAgentHandoffHistory(handoff.pendingHistory, userPrompt);
+      // first, and marks it consumed.
+      const prompt = userPrompt;
       // `sendLocked` covers this too, but silently swallowing the keystroke would
       // leave the user pressing Enter at a composer that never responds.
       if (recoverableDispatch) {
@@ -2736,8 +2731,6 @@ export function SharedNativeAgentController({
           clearDraft(sessionKey);
           consumeBrowserAnnotations(data.environmentId, submittedBrowserAnnotationIds);
           discardProvisionalDraft();
-          if (agentHandoffId && !rawCommand && !handoff.backendDelivers)
-            consumeTabAgentHandoff(tabId, data.environmentId);
           if (
             commandSubmission.kind === "command" &&
             commandSubmission.command?.inputPolicy?.busy === "idle"
@@ -2783,8 +2776,6 @@ export function SharedNativeAgentController({
           } else if (launchRequestId !== undefined) {
             removeSentLaunchAttachments(submittedAttachments);
           }
-          if (agentHandoffId && !rawCommand && !handoff.backendDelivers)
-            consumeTabAgentHandoff(tabId, data.environmentId);
           return true;
         }
         if (outcome.outcome === "rejected") removeSubmittedRow();
@@ -2862,8 +2853,6 @@ export function SharedNativeAgentController({
       composer?.promptSuggestionsEnabled,
       canQueue,
       classifyCommand,
-      agentHandoffId,
-      consumeTabAgentHandoff,
       consumeBrowserAnnotations,
       data.environmentId,
       data.sessionId,
@@ -2876,7 +2865,6 @@ export function SharedNativeAgentController({
       draft.requestId,
       draft.text,
       enqueue,
-      handoff.backendDelivers,
       handoff.pendingHistory,
       initialPromptAttachments,
       isDispatching,

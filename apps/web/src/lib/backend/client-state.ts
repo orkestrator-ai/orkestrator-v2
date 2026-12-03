@@ -1,4 +1,3 @@
-import type { ClientStateCapabilities } from "@orkestrator/protocol/client-state";
 import { config as configDomain } from "@/lib/node-scope/domains/config";
 import {
   parseCoordinatorPaneLayoutRecord,
@@ -33,10 +32,6 @@ export function createClientStateApi(client: BackendClient) {
   // The `config` domain (plan item 7005). Its answers are still read with the
   // protocol's parsers: an unnegotiated call's are as the node sent them.
   const state = configDomain(client);
-
-  /** Folded into the `config` domain: answered without asking the node. */
-  const getClientStateCapabilities = async (): Promise<ClientStateCapabilities> =>
-    state().clientStateCapabilities();
 
   const getCoordinatorPaneLayout = async (
     projectId: string,
@@ -76,7 +71,6 @@ export function createClientStateApi(client: BackendClient) {
     );
 
   return {
-    getClientStateCapabilities,
     getCoordinatorPaneLayout,
     saveCoordinatorPaneLayout,
     checkCoordinatorUpstreamMerge,
@@ -90,7 +84,6 @@ export type ClientStateApi = ReturnType<typeof createClientStateApi>;
 
 /** The window's command-scope binding (the counted shim, plan item 3002). */
 export const {
-  getClientStateCapabilities,
   getCoordinatorPaneLayout,
   saveCoordinatorPaneLayout,
   checkCoordinatorUpstreamMerge,

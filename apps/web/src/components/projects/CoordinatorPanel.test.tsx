@@ -35,7 +35,6 @@ import {
   coordinatorPaneLayoutStore,
   selectCoordinatorPaneLayout,
 } from "@/stores/coordinatorPaneLayoutStore";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import {
   LEGACY_UPSTREAM_DECLINE_KEY,
   resetUpstreamCheckForTests,
@@ -459,7 +458,6 @@ describe("CoordinatorPanel", () => {
     appCommandStore(coordinatorPaneLayoutStore).getState().reset();
     clearLegacyPersistedState(LEGACY_UPSTREAM_DECLINE_KEY);
     resetUpstreamCheckForTests();
-    resetClientStateCapabilitiesForTests();
     checkUpstream.mockReset();
     // The backend's decision over its own fetch (`check_coordinator_upstream_merge`).
     checkUpstream.mockImplementation(async () =>
@@ -925,16 +923,6 @@ describe("CoordinatorPanel", () => {
   });
 
   describe("against a backend that decides the merge", () => {
-    beforeEach(() => {
-      resetClientStateCapabilitiesForTests({
-        coordinatorPaneLayouts: false,
-        coordinatorUpstreamMerge: true,
-        coordinatorUpstreamAutoMerge: false,
-        noticeDismissals: false,
-        environmentAttention: false,
-      });
-    });
-
     test("an automatic offer merges without asking, then starts", async () => {
       prepareUnassignedLaunch();
       const status = behindGit({ behind: 2 });

@@ -128,3 +128,27 @@ Not changed. The recorded failures are value mismatches in real scroll/layout me
   answered `open`.
 
 Status stays open; the cause is still unconfirmed and nothing was changed.
+
+## Recurrences (2026-11-26 and 2026-11-30, CI)
+
+Both in the `inspector-transcript-webkit` logged run of the "Mobile shell
+(webkit)" job (`e2e/InspectorTranscriptHide.spec.ts --workers=1`,
+`ORKESTRATOR_E2E_BROWSER=webkit`), each 13 passed and 1 failed at line 222,
+the first visible frame after returning from the Ticket:
+
+- **Run 45899342576** (push to `main` at `85fc7a166`, job 140181093906):
+  `[mobile-chromium] Build Pipeline keeps a reader's place across another node`,
+  expected 12069, received 11546.
+- **Run 46497014328** (branch `fix-ci-tests-d9a6890cbf9e-r1`, head
+  `329b7d6f8`, base `4f45befbe`, job 142124498020):
+  `[desktop-chromium] Build Pipeline keeps a reader's place across another node`,
+  expected 11056, received 10486 — the same fixed received value as the
+  desktop row in the table above.
+- **Recurrence check:** `mise run flaky:recurrence -- 9981 --base 85fc7a166 --registry-ref origin/main`
+  answered `open`.
+- **Isolated rerun:** not run. Recorded during the 2026-12-03 flake sweep
+  (branch `fix-flaky-tests-bff3e5a6cf93-r1`): WebKit 2388 is in this Arch
+  host's Playwright cache but `browserType.launch` fails here, and no
+  Playwright Docker image was pulled for the spec.
+
+Status stays open; the cause is still unconfirmed and nothing was changed.

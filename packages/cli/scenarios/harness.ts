@@ -9,6 +9,7 @@ import {
   type BackendInstanceDescriptor,
 } from "@orkestrator/protocol/backend-instance";
 import { isPublicActionResponse, type PublicEnvelope } from "@orkestrator/protocol/public-api";
+import { runtimeTimeoutTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import { OBSERVING_RECORD_TYPE } from "../src/client/output.js";
 
 /**
@@ -30,6 +31,8 @@ const TOOLCHAIN_INSTALL_TIMEOUT_MS = 5 * 60_000;
 const COMMAND_TIMEOUT_MS = 10 * 60_000;
 /** How long a killed command's pipes and exit may take to settle. */
 const UNSETTLED_GRACE_MS = 5_000;
+/** How long a stopped backend gets before SIGKILL. */
+const BACKEND_STOP_ESCALATION_MS = 20_000;
 const HELPER_TIMEOUT_MS = 60_000;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 
@@ -119,20 +122,39 @@ export interface IsolatedBackend {
 
 export { isolateProviderHomes } from "./provider-homes.js";
 
+function spawnBackend(
+  argv: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv; logFile: string },
+) {
+  return Bun.spawn(argv, {
+    cwd: options.cwd,
+    stdout: "pipe",
+    stderr: Bun.file(options.logFile),
+    env: options.env,
+  });
+}
+
 /** Start an isolated backend through the packaged launcher (`serve`). */
-export async function startIsolatedBackend(options: {
-  root: string;
-  /** Packaged distribution under test; defaults to this worktree. */
-  packageRoot?: string;
-  hostEnv?: NodeJS.ProcessEnv;
-  hostHome?: string;
-  env?: Record<string, string>;
-  extraArgs?: string[];
-  /** The explicitly authorized live provider (see `isolateProviderHomes`). */
-  credentialSource?: string;
-  /** A provider whose pinned binaries are installed without its credentials. */
-  toolchainProvider?: string;
-}): Promise<IsolatedBackend> {
+export async function startIsolatedBackend(
+  options: {
+    root: string;
+    /** Packaged distribution under test; defaults to this worktree. */
+    packageRoot?: string;
+    hostEnv?: NodeJS.ProcessEnv;
+    hostHome?: string;
+    env?: Record<string, string>;
+    extraArgs?: string[];
+    /** The explicitly authorized live provider (see `isolateProviderHomes`). */
+    credentialSource?: string;
+    /** A provider whose pinned binaries are installed without its credentials. */
+    toolchainProvider?: string;
+  },
+  {
+    spawn = spawnBackend,
+    timers = runtimeTimeoutTimers,
+    now = Date.now,
+  }: { spawn?: typeof spawnBackend; timers?: TimeoutTimers; now?: () => number } = {},
+): Promise<IsolatedBackend> {
   if (
     options.extraArgs?.some(
       (arg) => arg === "--credential-source" || arg.startsWith("--credential-source="),
@@ -176,7 +198,7 @@ export async function startIsolatedBackend(options: {
       );
   }
   const logFile = path.join(options.root, "backend.log");
-  const child = Bun.spawn(
+  const child = spawn(
     [
       process.execPath,
       launcher,
@@ -196,30 +218,43 @@ export async function startIsolatedBackend(options: {
       ...(options.extraArgs ?? []),
       ...(options.credentialSource ? ["--credential-source", options.credentialSource] : []),
     ],
-    {
-      cwd: options.root,
-      stdout: "pipe",
-      stderr: Bun.file(logFile),
-      env,
-    },
+    { cwd: options.root, env, logFile },
   );
-  const expiry = setTimeout(() => child.kill("SIGTERM"), READY_TIMEOUT_MS);
+  const expiry = timers.setTimeout(() => child.kill("SIGTERM"), READY_TIMEOUT_MS);
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
   let pending = "";
   let ready = false;
+  const readyDeadline = now() + READY_TIMEOUT_MS + UNSETTLED_GRACE_MS;
   try {
     while (!ready) {
-      const { done, value } = await reader.read();
+      // Bounded on its own: a SIGTERM cannot close a pipe Bun never saw
+      // close, and that hang would otherwise surface only as the caller's
+      // test timeout, naming no step (flaky case 10092).
+      const { done, value } = await settleWithin(
+        reader.read(),
+        readyDeadline - now(),
+        () =>
+          `Isolated backend pid ${child.pid} neither became ready nor closed stdout (exitCode ${child.exitCode}, signal ${child.signalCode})`,
+        timers,
+      );
       if (done) break;
       pending += decoder.decode(value, { stream: true });
       const lines = pending.split("\n");
       pending = lines.pop() ?? "";
       ready = lines.some((line) => line.includes('"orkestrator-backend-ready"'));
     }
+  } catch (error) {
+    // Never leak the process this harness started.
+    child.kill("SIGKILL");
+    throw error;
   } finally {
-    clearTimeout(expiry);
-    reader.releaseLock();
+    timers.clearTimeout(expiry);
+    try {
+      reader.releaseLock();
+    } catch {
+      // A read the deadline abandoned may still hold the lock.
+    }
   }
   // Keep draining stdout so the backend never blocks on a full pipe.
   const drain = child.stdout.getReader();
@@ -255,14 +290,42 @@ export async function startIsolatedBackend(options: {
     async stop() {
       if (child.exitCode !== null || child.signalCode !== null) return child.exitCode;
       child.kill("SIGTERM");
-      const escalation = setTimeout(() => child.kill("SIGKILL"), 20_000);
+      const escalation = timers.setTimeout(() => child.kill("SIGKILL"), BACKEND_STOP_ESCALATION_MS);
       try {
-        return await child.exited;
+        // A process Bun never saw exit leaves `exited` unsettled even after
+        // SIGKILL; name it instead of running into the test's timeout.
+        return await settleWithin(
+          child.exited,
+          BACKEND_STOP_ESCALATION_MS + UNSETTLED_GRACE_MS,
+          () =>
+            `Isolated backend pid ${child.pid} did not report an exit after SIGTERM and SIGKILL (exitCode ${child.exitCode}, signal ${child.signalCode})`,
+          timers,
+        );
       } finally {
-        clearTimeout(escalation);
+        timers.clearTimeout(escalation);
       }
     },
   };
+}
+
+/** `promise`, or a {@link ScenarioFailure} with `message()` once `ms` has passed. */
+async function settleWithin<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: () => string,
+  timers: TimeoutTimers,
+): Promise<T> {
+  let timer: unknown;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = timers.setTimeout(() => reject(new ScenarioFailure(message())), Math.max(0, ms));
+      }),
+    ]);
+  } finally {
+    timers.clearTimeout(timer);
+  }
 }
 
 /**

@@ -165,17 +165,62 @@ class IsolatedPage {
   async start(): Promise<string> {
     this.captureCount += 1;
     const captureId = `capture-${this.captureCount}`;
+    // Register before the capture's window listener, which swallows clicks.
+    await this.run(`(() => {
+      window.__orkTestClick = false;
+      if (!window.__orkTestClickArmed) {
+        window.__orkTestClickArmed = true;
+        addEventListener("click", (event) => {
+          if (event.isTrusted) window.__orkTestClick = true;
+        }, { capture: true });
+      }
+    })()`);
     await this.run(
       browserPreviewCaptureStartScript({ captureId, nonce: "nonce-1", mode: "element" }),
     );
     return captureId;
   }
 
-  /** Click the centre of a rectangle with real pointer input. */
+  /**
+   * Click the centre of a rectangle with real pointer input, once the top
+   * document receives pointer input there, as a user clicks once the hover
+   * highlight shows.
+   *
+   * Under system Chrome (CI's fallback) the sandboxed fixture frame runs in
+   * its own renderer process; same-site frames, the "cross-origin" one
+   * included, do not. Only the sandboxed case has failed in CI, staying
+   * `selecting` (flake 10073). The unconfirmed suspicion is that input sent
+   * straight after the capture's overlay appears can be routed into that
+   * frame's process, where the top document never sees it. Waiting for a
+   * `pointermove` at this point confirms hover delivery. The separate click
+   * probe helps diagnose a subsequent selection timeout.
+   */
   async clickAt(rect: Rect): Promise<void> {
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
+    await this.run(`(() => {
+      window.__orkTestPointer = null;
+      if (!window.__orkTestPointerArmed) {
+        window.__orkTestPointerArmed = true;
+        addEventListener("pointermove", (event) => {
+          window.__orkTestPointer = { x: event.clientX, y: event.clientY };
+        }, { capture: true });
+      }
+      return true;
+    })()`);
     await this.page.mouse.move(x, y, { steps: 3 });
+    const reachedTop = async () => {
+      const seen = (await this.run("window.__orkTestPointer")) as { x: number; y: number } | null;
+      return seen !== null && Math.abs(seen.x - x) <= 1 && Math.abs(seen.y - y) <= 1;
+    };
+    const deadline = Date.now() + 10_000;
+    while (!(await reachedTop())) {
+      if (Date.now() >= deadline) {
+        throw new Error(`no pointermove observed in the top document at (${x}, ${y})`);
+      }
+      await this.page.mouse.move(x + 1, y);
+      await this.page.mouse.move(x, y);
+    }
     await this.page.mouse.click(x, y);
   }
 
@@ -184,7 +229,7 @@ class IsolatedPage {
    * click's handler runs after `mouse.click` resolves, so the status is read
    * until the capture leaves `selecting` rather than after a fixed delay.
    */
-  async selected(captureId: string, cancel = true): Promise<Json> {
+  async selected(captureId: string, cancel = true, timeoutMs?: number): Promise<Json> {
     const read = async () => {
       const encoded = await this.run(BROWSER_PREVIEW_CAPTURE_STATUS_SCRIPT);
       const parsed = parseCaptureRuntimeStatus(encoded, {
@@ -194,8 +239,17 @@ class IsolatedPage {
       });
       return { encoded, parsed };
     };
-    const { encoded, parsed } = await until(read, ({ parsed }) => parsed.kind === "selected");
-    if (parsed.kind !== "selected") throw new Error(`not selected: ${encoded}`);
+    const { encoded, parsed } = await until(
+      read,
+      ({ parsed }) => parsed.kind === "selected",
+      timeoutMs,
+    );
+    if (parsed.kind !== "selected") {
+      const click = (await this.run("window.__orkTestClick"))
+        ? "trusted click observed in the top window"
+        : "no trusted click observed in the top window";
+      throw new Error(`not selected (${click}): ${encoded}`);
+    }
     if (cancel) await this.run(BROWSER_PREVIEW_CAPTURE_CANCEL_SCRIPT);
     return parsed.selection as Json;
   }
@@ -328,6 +382,25 @@ describe.skipIf(!CHROMIUM)("element targets inside iframes, in Chromium", () => 
       sandboxed: null,
       frameDepth: WEB_ANNOTATION_MAX_FRAME_DEPTH,
     });
+  });
+
+  test("selection diagnostics distinguish a suppressed click from missing hover delivery", async () => {
+    await isolated.load();
+    // Suppress the trusted click before both the probe and capture see it.
+    await isolated.run(`addEventListener("click", (event) => {
+      window.__orkTestSuppressedClick = event.isTrusted;
+      event.stopImmediatePropagation();
+    }, { capture: true, once: true })`);
+    const captureId = await isolated.start();
+    try {
+      await isolated.clickAt(await topRect(isolated.page, [], "sandboxed"));
+      expect(await isolated.run("window.__orkTestSuppressedClick")).toBe(true);
+      await expect(isolated.selected(captureId, false, 0)).rejects.toThrow(
+        "not selected (no trusted click observed in the top window)",
+      );
+    } finally {
+      await isolated.run(BROWSER_PREVIEW_CAPTURE_CANCEL_SCRIPT);
+    }
   });
 
   test("a click inside a same-origin frame selects the element there, with the frame path", async () => {

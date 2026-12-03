@@ -314,9 +314,14 @@ describe("useToolOutputTail", () => {
 
   test("a completed call stops subscribing", async () => {
     const h = setup("done\n", <Probe />, true);
-    await waitFor(() => expect(h.tail().dataset.complete).toBe("yes"));
-    // Completion disarms the poll and leaves nothing to subscribe.
-    expect(h.clock.pendingCount()).toBe(0);
+    // Completion disarms the poll and leaves nothing to subscribe. The poll
+    // is cleared by a passive effect, which React may run after the commit
+    // that shows completion, so wait for both rather than reading the clock
+    // the moment the DOM changes (flake case 10088).
+    await waitFor(() => {
+      expect(h.tail().dataset.complete).toBe("yes");
+      expect(h.clock.pendingCount()).toBe(0);
+    });
     await h.connect();
     expect(h.lastKeys()).toEqual([]);
     await h.advance(60_000);

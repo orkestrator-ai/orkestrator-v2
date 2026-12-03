@@ -69,3 +69,49 @@ Reproduce under contention (`bun scripts/test-under-contention.ts` with the
 file and `--rerun-each`), and on failure record the capture status timeline
 and whether the frame received the `mousedown`. Raise the poll only if the
 page work is shown to be genuinely slow, and say so beside the budget.
+
+## Investigation (2026-12-03, flake sweep)
+
+Branch `fix-flaky-tests-bff3e5a6cf93-r1`, base `7bf5f8aee`, on a Linux
+desktop host (16 cores).
+
+- **Which browser CI runs.** The file launches the first Chromium it finds,
+  starting with Playwright's `chromium.executablePath()`. CI's test job
+  installs no Playwright browsers, so there it falls back to the runner's
+  system Chrome. Locally, the Playwright build (`chromium-1255`) is found
+  first.
+- **Process layout.** Counting renderer processes with
+  `SystemInfo.getProcessInfo` for one page each: under system Chrome
+  (`/usr/bin/google-chrome-stable`, and `/usr/bin/chromium`) a sandboxed
+  `srcdoc` frame and a cross-site frame each add a renderer process. A
+  same-site frame (the fixture's `other.fixture.test` beside
+  `frames.fixture.test`) does not. Under the Playwright build no frame
+  added one. So in CI the sandboxed fixture frame is the only out-of-process
+  frame in the file, and it is the only case that has failed.
+- **Reproduction attempts, all passed (Reproduced: no):**
+  - the file under `bun scripts/test-under-contention.ts --burners 10` with
+    `--rerun-each=10` (Playwright build): 130 pass;
+  - the frame cases with `--rerun-each=20` under system Chrome: 40 pass;
+  - the file under `--burners 8` with `--rerun-each=8`, system Chrome:
+    104 pass;
+  - system Chrome, with the top page's main thread blocked for 1.5 s in the
+    same task that showed the capture's overlay, and the click sent 200 ms
+    into the block: 6 pass.
+- **Change.** Unconfirmed suspicion: a click sent straight after the overlay
+  appears can be routed into the out-of-process frame, where the top
+  document never sees it. `clickAt` now waits, up to 10 s, until the top
+  document has received a `pointermove` at the click point before clicking.
+  It nudges the pointer while waiting. A user, likewise, clicks once the hover
+  highlight shows. After the initial pointer probe change: 13 of 13
+  with the Playwright build, and 65 of 65 (`--rerun-each=5`) under system
+  Chrome.
+
+Status stays open pending a reproduction of the CI failure. A
+`no pointermove observed in the top document` error identifies missing hover
+evidence at the click point. After hover is observed, a separate capture-phase
+listener records whether it saw a trusted click in the top window before
+the capture handler can consume it. A `not selected` error includes that
+observation. A missing click leaves click delivery open as a cause, while
+an observed click confirms delivery to the probe and leaves the handler's
+outcome open. The integration test exercises the diagnostic by suppressing
+the click before both the probe and the capture handler.

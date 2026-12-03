@@ -475,6 +475,105 @@ describe("shell settlement and Stop interleavings", () => {
     expect(server.sessions.get(id)?.running).toBe(false);
   });
 
+  test("a parent interrupt that outlasts the settle window still stops the children and shells", async () => {
+    // A loaded host: the parent's interrupt alone takes longer than the
+    // settle window. The window starts after it, so the stop still sweeps the
+    // child and its shell, and then the parent run the child's cancelled
+    // report wakes, instead of reporting pending without trying any of them.
+    const { server, provider, client } = setupWork();
+    const parent = await provider.createSession("build", "slow parent");
+    await provider.send(parent, "go", { requestId: "r-slow" });
+    const child = server.addChildSession(parent);
+    server.finishRun(parent, "succeeded", "launched it");
+    const shell = server.addBackgroundShell(child);
+    const timers = new ManualClock();
+    const work = new OpenCode2BackgroundWork(client, {
+      stopSettleMs: SETTLE_MS,
+      running: () => client.activeSessions(),
+      now: () => clock,
+      monotonicNow: () => timers.now(),
+      timers,
+      sleep: async (ms) => {
+        timers.advance(ms);
+      },
+    });
+
+    const quiet = await work.stop(parent, async () => {
+      timers.advance(SETTLE_MS + 1);
+    });
+    expect(quiet).toBe(true);
+    expect(server.shellRemovals).toEqual([shell]);
+    expect(server.interrupts).toContain(child);
+    expect(server.sessions.get(child)!.running).toBe(false);
+    expect(timers.pendingCount()).toBe(0);
+  });
+
+  test.each([900, 1_100])(
+    "a %i ms parent interrupt leaves time for a delayed final reconciliation",
+    async (parentMs) => {
+      const { provider, client } = setupWork();
+      const parent = await provider.createSession("build", "slow parent");
+      const timers = new ManualClock();
+      const inboxReads: number[] = [];
+      const listInbox = client.listInbox.bind(client);
+      client.listInbox = (...args) => {
+        inboxReads.push(timers.now());
+        timers.advance(150);
+        return listInbox(...args);
+      };
+      const work = new OpenCode2BackgroundWork(client, {
+        stopSettleMs: SETTLE_MS,
+        running: () => client.activeSessions(),
+        now: () => clock,
+        monotonicNow: () => timers.now(),
+        timers,
+        sleep: async (ms) => {
+          timers.advance(ms);
+        },
+      });
+
+      expect(
+        await work.stop(parent, async () => {
+          timers.advance(parentMs);
+        }),
+      ).toBe(true);
+      expect(inboxReads).toEqual([parentMs + SETTLE_MS]);
+      expect(timers.now()).toBe(parentMs + SETTLE_MS + 150);
+      expect(timers.pendingCount()).toBe(0);
+    },
+  );
+
+  test("a hung parent interrupt is bounded before descendant cleanup starts", async () => {
+    const { provider, client } = setupWork();
+    const parent = await provider.createSession("build", "hung parent");
+    const timers = new ManualClock();
+    const interruptStarted = Promise.withResolvers<void>();
+    const work = new OpenCode2BackgroundWork(client, {
+      stopSettleMs: SETTLE_MS,
+      running: () => client.activeSessions(),
+      now: () => clock,
+      monotonicNow: () => timers.now(),
+      timers,
+    });
+    const pending = work.stop(parent, (signal) => {
+      signal.throwIfAborted();
+      return new Promise<void>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        interruptStarted.resolve();
+      });
+    });
+    try {
+      await Promise.race([pending, interruptStarted.promise]);
+      expect(timers.pendingDelays()).toEqual([CLEANUP_DEADLINE_MS]);
+      timers.advance(CLEANUP_DEADLINE_MS);
+      expect(await pending).toBe(false);
+      expect(timers.pendingCount()).toBe(0);
+    } finally {
+      work.dispose();
+      await pending;
+    }
+  });
+
   test.each([
     ["run cleared", true],
     ["run still active", false],

@@ -198,8 +198,14 @@ export async function runOne(
       }
     }
     if (context) {
-      const code = await context.backend.stop();
-      if (code !== 0) cleanupErrors.push(`backend exited ${code}`);
+      try {
+        const code = await context.backend.stop();
+        if (code !== 0) cleanupErrors.push(`backend exited ${code}`);
+      } catch (caught) {
+        cleanupErrors.push(
+          `backend stop: ${caught instanceof Error ? caught.message : String(caught)}`,
+        );
+      }
       if (options.environmentType === "local") {
         const leftovers = await readdir(context.backend.worktreeDir).catch(() => []);
         if (leftovers.length > 0)

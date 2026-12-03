@@ -102,7 +102,13 @@ describe("public_action contract", () => {
       child.exited,
     ]);
 
-    expect(stderr).toBe("");
+    // Nothing but the storage layer's slow-operation warnings, which a loaded
+    // host legitimately prints (flake case 10101); any error or other
+    // diagnostic still fails here with its text in the diff.
+    const unexpected = stderr
+      .split("\n")
+      .filter((line) => line !== "" && !line.startsWith("[storage] operation.slow "));
+    expect(unexpected).toEqual([]);
     expect(exitCode).toBe(0);
     const versions = JSON.parse(stdout) as {
       appVersion: string;

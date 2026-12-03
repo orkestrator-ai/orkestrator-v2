@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { RunManifest } from "../scenarios/harness.js";
+import { RunManifest, ScenarioFailure } from "../scenarios/harness.js";
 import { runOne, runScenarios } from "../scripts/run-scenarios.js";
 import { scenarioOptions, scenarioRuntime } from "./support/scenario-runner.js";
 
@@ -112,3 +112,67 @@ test("keep-on-failure preserves the root when only cleanup failed", async () => 
   expect(runtime.removed).toEqual([]);
   expect(runtime.stopped).toEqual(runtime.roots);
 });
+
+test.each([[false], [true]] as const)(
+  "records a backend stop timeout and runs the next scenario with keepOnFailure=%s",
+  async (keepOnFailure) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ork-stop-timeout-manifest-"));
+    directories.push(root);
+    const manifest = new RunManifest(path.join(root, "manifest.json"));
+    const runtime = scenarioRuntime();
+    const start = runtime.dependencies.startIsolatedBackend;
+    const diagnostic = "Isolated backend did not report an exit after SIGTERM and SIGKILL";
+    runtime.dependencies.startIsolatedBackend = async (options) => {
+      const backend = await start(options);
+      directories.push(backend.root);
+      if (runtime.roots.length === 1) {
+        backend.stop = async () => {
+          throw new ScenarioFailure(diagnostic);
+        };
+      }
+      return backend;
+    };
+    const steps: string[] = [];
+    const exit = await runScenarios(
+      [
+        {
+          name: "stop-timeout",
+          description: "fixture",
+          async prepare() {
+            return async () => {
+              steps.push("undo prepare");
+            };
+          },
+          async run() {
+            steps.push("first scenario");
+          },
+        },
+        {
+          name: "next",
+          description: "fixture",
+          async run() {
+            steps.push("next scenario");
+          },
+        },
+      ],
+      { ...scenarioOptions, keepOnFailure },
+      manifest,
+      "stop-timeout-run",
+      runtime.dependencies,
+    );
+    expect(exit).toBe(1);
+    expect(steps).toEqual(["first scenario", "undo prepare", "next scenario"]);
+    const [first, second] = runtime.roots as [string, string];
+    expect(runtime.removed).toEqual(keepOnFailure ? [second] : [first, second]);
+    if (keepOnFailure) expect((await stat(first)).isDirectory()).toBe(true);
+    else await expect(stat(first)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(second)).rejects.toMatchObject({ code: "ENOENT" });
+    const output = JSON.parse(await readFile(manifest.file!, "utf8"));
+    const cleanupError = `backend stop: ${diagnostic}`;
+    expect(output.cleanupErrors).toEqual([`stop-timeout: ${cleanupError}`]);
+    expect(output.results).toMatchObject([
+      { name: "stop-timeout", passed: false, cleanupErrors: [cleanupError] },
+      { name: "next", passed: true, cleanupErrors: [] },
+    ]);
+  },
+);

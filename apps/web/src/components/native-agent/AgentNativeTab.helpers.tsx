@@ -54,10 +54,8 @@ import {
   MODEL_CATALOG_REFRESHED_EVENT,
   modelCatalogRefreshTargetsScope,
 } from "@/components/settings/agent/refresh-model-catalog";
-import { buildInitialPromptWithAttachmentReferences } from "@/lib/initial-prompt-attachments";
 import type { NativeMessage, NativeMessagePart } from "@/lib/chat/native-message-types";
 import {
-  buildNativeComposerPrompt,
   DESIGN_OPENING_COMMAND_REFUSAL,
   hasDesignOpeningContext,
   hasStandaloneAnnotations,
@@ -87,6 +85,7 @@ import { toast } from "sonner";
 import { findNativeAgentAdapter, nativeAgentAdapters } from "./adapter";
 import { SentFirstPrompt } from "./FirstPromptPending";
 import { composerContent } from "./sent-prompt-composer";
+import { firstPromptFromDraft } from "./launch-prompt-draft";
 
 const log = createLogger("web.native-agent");
 
@@ -945,14 +944,8 @@ export function UnassignedNativeAgentComposer({
       setCommandRefused(DESIGN_OPENING_COMMAND_REFUSAL);
       return;
     }
-    const prompt = buildNativeComposerPrompt(
-      buildInitialPromptWithAttachmentReferences(
-        serializeForLLM(draft.text, draft.mentions),
-        draft.attachments.map(({ name, path }) => ({ name, path })),
-      ),
-      tabId,
-      draft.annotations,
-    );
+    // The launch's draft ownership check rebuilds this exact prompt.
+    const prompt = firstPromptFromDraft(draft, tabId, serializeForLLM);
     if (!prompt.trim()) return;
     onSend(platform, prompt, {
       modelId: selectedModel?.id,

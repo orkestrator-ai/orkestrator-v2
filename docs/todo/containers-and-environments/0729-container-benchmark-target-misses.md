@@ -1,8 +1,9 @@
 # Container benchmarks in CI miss three regression targets, and nobody has recorded why
 
 Checked against `main` at `863b5782` (2026-10-27). Attribution, call cuts,
-re-baseline and CI record done 2026-10-28 on `main` at `79f3bc97`; the
-reference-host run remains.
+re-baseline and CI record done 2026-10-28 on `main` at `79f3bc97`. The
+reference-host run and the CI confirmation of the calls target done
+2026-12-03 on `main` at `7bf5f8ae`; the fresh-to-ready miss remains (task 3).
 
 The container benchmark (C28) in the "Container live qualification" workflow
 reports 26 to 28 Docker CLI calls per fresh environment against a target of at
@@ -17,15 +18,16 @@ to-do 0022's task analysis (retired 2026-11-11).
 
 ## Task analysis
 
-Analysed 2026-10-27 against `main` at `863b5782`.
+Analysed 2026-10-27 against `main` at `863b5782`; task 3 narrowed and task 5
+done 2026-12-03 against `main` at `7bf5f8ae`.
 
 ### Tasks
 
 1. **Attribute the extra Docker calls**: find which calls took a fresh environment from 15 to 26, and from 26 to 28. Status: done 2026-10-28 (the report now attributes every call by phase, container and verb).
 2. **Explain the start-time rise with 0109**: find what added 300 to 600 ms to warm start and fresh boot. Status: done 2026-10-28 on Docker Desktop: readiness-poll quantisation, not the relay copy. Confirmation on the reference host is task 5.
-3. **Fix or record each miss**: apply the merge-gate rule to the three misses, re-baselining only with a stated reason. Status: done 2026-10-28. Calls were cut by 1 + k per fresh start and the target re-baselined to ≤ 27 with the gateway's share stated. The start-time misses are recorded with their reason, and their fix is [0870](0870-container-start-poll-quantisation.md). The first CI run of this change still has to confirm the calls figure.
+3. **Fix or record each miss**: apply the merge-gate rule to the three misses, re-baselining only with a stated reason. Status: open, for fresh to ready only. Done 2026-10-28 for the other two: calls were cut by 1 + k per fresh start and the target re-baselined to ≤ 27 with the gateway's share stated, and the start-time misses were recorded as poll quantisation, fixed by [0870](0870-container-start-poll-quantisation.md). On 2026-12-03 calls (17) and warm start (1.44 to 1.52 s) met their targets on CI and the reference host. Fresh to ready still misses (4.17 to 4.27 s on the reference host, 3.15 s and 3.70 s on CI) with one readiness exec, so quantisation no longer explains it; the likely cause is the gateway's serial boot, and the target decision is below.
 4. **Record the CI numbers, arm64 included**: copy them into `container-qualification.md` before the artefacts expire. Status: done 2026-10-28 (runs 40409285999 and 40746551838, both architectures).
-5. **Reference-host run at HEAD**: run the harness on the host the targets were set on. Status: open (unblocked 2026-11-26: the probe-network sweep freed omarchy-hp's address pools, and a container fixture got a default-pool network; see [container qualification](../../development/container-qualification.md#probe-network-sweep-on-omarchy-hps-pre-fix-backlog-2026-11-26)). Attempted 2026-10-30 on omarchy-hp at `cd7bbe3e`: the first fresh start failed with `resource-exhausted`, because 29 leaked probe networks (to-do 0241, retired 2026-11-10; see [disk usage](../../development/disk-usage.md#what-you-clean-yourself)) hold every default range.
+5. **Reference-host run at HEAD**: run the harness on the host the targets were set on. Status: done 2026-12-03 on omarchy-hp at `7bf5f8ae`, three runs; calls, warm start and every other target met, fresh to ready missed (task 3). Figures in [container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03). The 2026-10-30 attempt at `cd7bbe3e` had failed with `resource-exhausted`, because 29 leaked probe networks (to-do 0241, retired 2026-11-10; see [disk usage](../../development/disk-usage.md#what-you-clean-yourself)) held every default range until the 2026-11-26 [sweep](../../development/container-qualification.md#probe-network-sweep-on-omarchy-hps-pre-fix-backlog-2026-11-26).
 
 ### 1. Attribute the extra Docker calls
 
@@ -193,6 +195,45 @@ reachable (task 5). The cause was found on Docker Desktop instead.
   readiness-fault suites must re-qualify, so it is
   [0870](0870-container-start-poll-quantisation.md).
 
+**Result (2026-12-03): fresh to ready still misses, for another reason.**
+Measured on omarchy-hp at `7bf5f8ae` (task 5) and in the weekly CI run
+46449525781 (`main` `53a82bbb`), both after 0870:
+
+| Fresh to ready (≤ 3 s), median | storage | create | gateway | runtime start | ready |
+| --- | --- | --- | --- | --- | --- |
+| omarchy-hp, 4.17 to 4.27 s (three runs) | 0.58 to 0.60 s | 0.45 to 0.49 s | 1.20 to 1.25 s | 0.14 s | 1.66 to 1.71 s |
+| CI x64, 3.15 s | 0.21 s | 0.13 s | 1.00 s | 0.09 s | 1.66 s |
+| CI arm64, 3.70 s | 0.25 s | 0.15 s | 1.12 s | 0.10 s | 1.88 s |
+
+- Readiness is one exec and the gateway's firewall wait one read, so
+  quantisation is no longer in the figure.
+- The gateway boots in series before the runtime starts: about 1.2 s here,
+  plus its create (about 0.17 s, a `docker create` of the image timed
+  outside the harness on this daemon). Without that, the runtime's own path
+  here is about 2.8 to 2.9 s, inside the target. The target was set before
+  the gateway existed.
+- The reference host is slower than CI at storage and create (1.05 to
+  1.08 s against 0.34 s on x64): a `docker create` takes about 170 ms and a
+  `docker run --rm` about 450 ms on its daemon. Not attributed further
+  (containerd snapshotter on btrfs, or Engine 29.9.1 against the 29.7.2 the
+  targets were set on).
+- Certainty: the step times are measured; the gateway's share of the create
+  step is estimated from the separate timing, because the fresh report has
+  no per-call durations.
+
+**Decisions (2026-12-03).**
+
+- **What to do about the fresh-to-ready target?**
+  - **Report the gateway's share of a fresh start in the harness, then re-baseline the target as ≤ 3 s for the runtime's own path plus that share, stated as for the calls target (recommended).**
+    - Pros: the same rule the calls target already follows; the gateway is a second container by design, and its serial boot is what the old target never had to pay; a stated share keeps a later rise in either part visible.
+    - Cons: a harness change (per-call or per-container durations in `freshRestricted`, content-free like `stopEnvironment.dockerCallMs`) before the number is set; the total target loosens to about 4.5 s.
+  - **Overlap the gateway's boot with the runtime's storage and create.**
+    - Pros: a real latency gain for users, up to the storage step plus the runtime's create (about 0.8 s on this host).
+    - Cons: changes the durable start operation's ordering and its failure cleanup, so the live lifecycle and readiness suites must re-qualify it; the reference host would still be about 3.5 s, over 3 s.
+  - **Keep ≤ 3 s and treat every run as a miss.**
+    - Pros: the strictest reading.
+    - Cons: every host misses, including CI x64 at 3.15 s, so the target stops informing decisions.
+
 ### 4. Record the CI numbers, arm64 included
 
 **Problem.** 0022 says Linux arm64 has never been measured, but four CI runs measured it.
@@ -246,37 +287,75 @@ figures.
     - Pros: no interference with production.
     - Cons: a new baseline host, so its figures are not directly comparable.
 
+**Result (2026-12-03).** Ran on omarchy-hp (12 CPUs, rootful Engine 29.9.1,
+host uid 1000) at `main` `7bf5f8ae`, image
+`orkestrator-v2:qual-0729-7bf5f8ae`
+(`sha256:dcb897c4a7b25730cbda8a078605cbe162bee61a2ef05ac5c6e7d175e24152c3`),
+three times: twice under the built-in default and once unrestricted, the
+condition the targets were set under. The budget made no material
+difference.
+
+| Measure (target) | Runs 1 / 2 / 3 | Met? |
+| --- | --- | --- |
+| Fresh to ready (≤ 3 s) | 4.27 / 4.24 / 4.17 s | **missed** (task 3) |
+| Incomplete fresh boots (none) | none | met |
+| Docker calls per fresh environment, median (max) (≤ 27) | 17 (24) each | met |
+| Three concurrent, slowdown (≤ 1.5×) | 1.19 / 1.23 / 1.27× | met |
+| Warm stop (≤ 1 s) | 0.18 s each | met |
+| `stop_environment`, login shell open (≤ 1.5 s) | 0.82 / 0.79 / 0.82 s | met |
+| Warm start (≤ 2 s) | 1.51 / 1.52 / 1.52 s | met |
+| 5,000-file copy (≤ 20 s) | 14.2 / 14.1 / 14.2 s | met |
+| Calls per minute, view open (≤ 36) | 24 | met |
+| Followers after grace (0) | 0 | met |
+
+- Calls by phase, every steady fresh start: storage 5, create 5, gateway 5,
+  runtime start 1, readiness 1; by container: gateway 5, runtime 4, neither
+  8. The first start of a process adds 7 one-off probes (the 24). Warm
+  starts cost 5.
+- The same harness, run by the weekly CI on 2026-11-30, gave the same 17
+  (24) on both architectures, which confirms the ≤ 27 target that task 3
+  left to the first CI run.
+- Cleanup: the daemon had the same 3 networks (`bridge`, `host`, `none`), 0
+  probe networks, 0 containers and 0 volumes before and after; the image tag
+  was removed afterwards and nothing was pruned.
+- The run's figures and the CI ones side by side are in
+  [container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03).
+
 ## Current state
 
 - The benchmark asserts only that rebuilds succeed and no follower survives;
   the targets are still compared by hand. Every report now attributes its
   Docker calls (by phase, container and verb) and splits the boot into its
   gateway, `docker start` and readiness steps.
-- Calls per fresh environment: 24 or 25 on Docker Desktop after this
-  change, and 28 on CI before it. The target is ≤ 27 (21 for the runtime, 6
-  for its gateway).
-- Start time: the x64 fresh-to-ready and warm-start misses, and arm64's in
-  run 40746551838, are recorded with their reason, readiness-poll
-  quantisation on top of runner variance. The targets are unchanged.
-- The CI figures for both architectures are in `container-qualification.md`.
+- Calls per fresh environment: 17 on the reference host and on CI (both
+  architectures) since 0870, against the ≤ 27 target (21 for the runtime, 6
+  for its gateway). Met.
+- Warm start: 1.51 to 1.52 s on the reference host, 1.44 and 1.49 s on CI.
+  Met.
+- Fresh to ready: 4.17 to 4.27 s on the reference host, 3.15 s (x64) and
+  3.70 s (arm64) on CI. Missed; the likely cause is the gateway's serial
+  boot (task 3).
+- The CI figures for both architectures and the reference-host runs are in
+  `container-qualification.md`.
 
 ## Outstanding work
 
 ### Code
 
-None here. The poll-quantisation fix is
-[0870](0870-container-start-poll-quantisation.md).
+The harness field task 3's recommended option needs (the gateway's share
+of a fresh start). The poll-quantisation fix,
+[0870](0870-container-start-poll-quantisation.md), is merged.
 
 ### Qualification
 
-- The first CI run of this change: confirm calls ≤ 27 on both
-  architectures, and read `startToReady.*` and `warmStopStart.startSteps` to
-  see how many readiness polls CI's boot takes.
-- Task 5: the harness on omarchy-hp at HEAD and with an image at
-  `1aabf049`'s parent, results in `container-qualification.md`. The 29
-  leaked probe networks that blocked it were removed on 2026-11-26
-  ([container qualification](../../development/container-qualification.md#probe-network-sweep-on-omarchy-hps-pre-fix-backlog-2026-11-26)); with 0870 merged,
-  run it once at the commit before 0870 and once after.
+None left. The first CI run's calls figure and task 5 were done on
+2026-12-03.
+
+### Target decision
+
+- Task 3: the fresh-to-ready target. Take the recommended option: report
+  the gateway's share of a fresh start in the harness, then re-baseline the
+  target with that share stated.
 
 ## Assumptions and decisions
 
@@ -381,6 +460,37 @@ Took the recommended host, during todo
   Those are probe timings on `--network none` containers, not harness
   figures.
 
+### Task 5: three runs at HEAD only (2026-12-03)
+
+Took the recommended host.
+
+- Ran twice under the built-in default and once unrestricted, because the
+  targets were set without a budget and CI runs with one; the runs agree
+  within 0.1 s, so the budget does not explain the miss.
+- Did not run an image at `1aabf049`'s parent or at the commit before 0870,
+  which the Outstanding work had suggested. The ticket asked for HEAD; the
+  2026-10 Desktop A/B already settled task 2, and CI's runs before (28 calls,
+  2026-10-28) and after 0870 (17, 2026-11-30) on the same runners show
+  0870's effect.
+- The harness's own labels, fixtures and default-pool networks; no
+  pass-through `docker` shim was needed now that the pools are free.
+
+### Task 3: narrowed to fresh to ready, not closed (2026-12-03)
+
+Not offered as an option.
+
+- The 2026-10 record gave poll quantisation as the reason for all three
+  start-time misses. After 0870 the reference host and CI take one
+  readiness exec, warm start meets its target, and fresh to ready still
+  misses, so that reason no longer holds for it. Leaving task 3 done would
+  leave a miss with a wrong reason, against the merge-gate rule.
+- Recorded the measured value and the likely cause (the gateway's serial
+  boot) and a new decision, instead of changing the target here: the
+  recommended re-baseline needs a harness field first, and this task only
+  ran the harness.
+- The CI "readiness polls" item under Needs verification is answered (one
+  exec on both architectures) and was removed.
+
 ## Constraints and rationale
 
 - The report must stay content-free: no commands, paths or arguments, only
@@ -398,8 +508,11 @@ Took the recommended host, during todo
 - Whether the relay copies the staged Claude home on every CI boot. It no
   longer explains the rise (about 15 ms per boot), but a boot log line or
   the relay directory's presence in a benchmark runtime would show it.
-- How many readiness polls a CI boot takes: the next report's
-  `dockerCallBreakdown` (`boot.ready runtime exec`) shows it.
+- Whether the reference host's slower `docker create` and `docker run`
+  (about 170 ms and 450 ms; the whole create step, two container creates
+  and three other calls, takes 0.13 s on CI x64) come from the containerd snapshotter on btrfs or the Engine
+  version. It matters only if the re-baselined target is set from this
+  host's create step.
 
 ## Related
 

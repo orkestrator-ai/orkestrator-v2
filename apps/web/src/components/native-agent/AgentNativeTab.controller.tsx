@@ -263,6 +263,7 @@ import {
 } from "./AgentNativeTab.helpers";
 import { LaunchingAgentStatus } from "./FirstPromptPending";
 import { composerContent } from "./sent-prompt-composer";
+import { launchPromptOwnsDraft } from "./launch-prompt-draft";
 import { NativeInteractionAnchor } from "./NativeInteractionAnchor";
 import { NativeAgentInteractionCard } from "./NativeAgentInteractionCard";
 import { CredentialRequestCard, pendingCredentialRequests } from "./CredentialRequestCard";
@@ -2477,7 +2478,23 @@ export function SharedNativeAgentController({
       const openingPrompt = submitOptions?.openingPrompt;
       const preflighted = submitOptions?.preflight === true && beforeSend !== undefined;
       const shownAsSent = beforeSend !== undefined && !canQueue;
-      const hidesDraft = shownAsSent && !failureRetry;
+      /*
+       * A launch prompt is sent from its own text, so the draft is only its
+       * own when it is that text (or holds nothing typed). A different
+       * message typed while the launch waited is not claimed, hidden or
+       * cleared by it.
+       */
+      const launchRequestId = preparedPrompt && !failureRetry ? requestId : undefined;
+      const draftIsPrompt =
+        launchRequestId === undefined ||
+        launchPromptOwnsDraft(
+          nativeComposeDraft(composeDrafts.getState(), sessionKey),
+          { text, requestId: launchRequestId },
+          tabId,
+          serializeForLLM,
+        );
+      const ownsDraft = !failureRetry && draftIsPrompt;
+      const hidesDraft = shownAsSent && ownsDraft;
       const showInTranscript = (shown: boolean) => {
         const shownSession = shown ? sessionKey : null;
         setPromptInTranscript(shownSession);
@@ -2577,8 +2594,7 @@ export function SharedNativeAgentController({
       const dispatchRequestId = canQueue
         ? undefined
         : (requestId ?? draft.requestId ?? crypto.randomUUID());
-      if (dispatchRequestId && !failureRetry)
-        updateDraft(sessionKey, { requestId: dispatchRequestId });
+      if (dispatchRequestId && ownsDraft) updateDraft(sessionKey, { requestId: dispatchRequestId });
       reportSendError(null);
       transcriptConfirmedRequestIdRef.current = null;
       if (shownAsSent) showInTranscript(true);
@@ -2618,7 +2634,7 @@ export function SharedNativeAgentController({
             }
           : undefined;
       if (transcriptConfirmation) {
-        if (!failureRetry) {
+        if (ownsDraft) {
           updateDraft(sessionKey, {
             requestId: dispatchRequestId,
             pendingTranscriptConfirmation: transcriptConfirmation,
@@ -2708,10 +2724,19 @@ export function SharedNativeAgentController({
           // The transcript echo may already have cleared this prompt, and a
           // dispatch can take long enough for the next one to be typed since.
           const ownedDraft = composeDrafts.getState().drafts.get(sessionKey);
-          if (!failureRetry && ownedDraft?.requestId === dispatchRequestId) {
+          if (ownsDraft && ownedDraft?.requestId === dispatchRequestId) {
             clearDraft(sessionKey);
             consumeBrowserAnnotations(data.environmentId, submittedBrowserAnnotationIds);
             discardProvisionalDraft();
+          } else if (!failureRetry && !draftIsPrompt && ownedDraft) {
+            // The user's own message stays; only the attachments the launch
+            // carried with it were sent, so they leave the composer.
+            const sent = new Set(submittedAttachments.map((attachment) => attachment.id));
+            const remaining = ownedDraft.attachments.filter(
+              (attachment) => !sent.has(attachment.id),
+            );
+            if (remaining.length !== ownedDraft.attachments.length)
+              updateDraft(sessionKey, { attachments: remaining });
           }
           if (agentHandoffId && !rawCommand && !handoff.backendDelivers)
             consumeTabAgentHandoff(tabId, data.environmentId);

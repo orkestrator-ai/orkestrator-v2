@@ -1165,7 +1165,7 @@ const ROOT_TEST_PATHS = [
 /**
  * What an affected run (`mise run test:changed`) compares against: Bun's
  * import-graph selection and Turbo's affected packages both measure changes
- * from `base`, and `changedTestFiles` run first by explicit path.
+ * from `base`, and `changedTestFiles` run by explicit path.
  */
 export interface AffectedRun {
   base: string;

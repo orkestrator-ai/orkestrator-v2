@@ -27,6 +27,13 @@
   and undici 7 calls `setTypeOfService` without a try/catch. Here it would be
   the worker's own `fetch` polling a server that was not yet listening or
   reset the connection. Which request it was was not observed.
+- **Runtime note (2026-12-03):** on macOS, a default `fetch` under Node
+  24.21.0 (undici 7.29.1) still calls the setter and crashes on the reset
+  race, while Node 24.22.3 in Electron 45.4.1 (undici 7.30.2) does not call it
+  for a default request and swallows a setter error when a request sets a
+  type of service. The undici in this case's Node 24.22.1 worker was not
+  checked. `apps/desktop/tests/socket-tos-guard.integration.test.ts` reports
+  which behaviour the installed Electron has.
 - **Related change:** to-do 7062 (retired) touched only the Electron config's
   spec list and added `startup-recovery-electron.spec.ts`; nothing on this
   spec's Vite start path.

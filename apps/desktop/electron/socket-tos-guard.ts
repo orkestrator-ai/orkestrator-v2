@@ -13,13 +13,17 @@ type GuardedSetter = ((this: net.Socket, tos: number) => net.Socket) & {
 /**
  * Makes `net.Socket#setTypeOfService` best-effort in the main process.
  *
- * The undici bundled with Electron 45's Node (7.29.x) calls `setTypeOfService`
- * on every HTTP/1.1 request without a try/catch. On macOS `setsockopt` returns
- * EINVAL once the peer has reset the connection, so a `fetch` racing a dropped
- * connection throws synchronously from a socket event handler and Electron
- * reports it as an uncaught main-process exception. Undici 8 already treats the
- * call as best-effort; this mirrors that. The request itself still fails through
- * the socket's normal ECONNRESET error path, which `fetch` callers handle.
+ * Undici 7.29.x (Node 24.21, as bundled by earlier Electron 45 builds) calls
+ * `setTypeOfService` on every HTTP/1.1 request without a try/catch. On macOS
+ * `setsockopt` returns EINVAL once the peer has reset the connection, so a
+ * `fetch` racing a dropped connection throws synchronously from a socket event
+ * handler and Electron reports it as an uncaught main-process exception. Undici
+ * 8, and the 7.30.2 in Electron 45.4.1, call it only for a request that sets a
+ * type of service, and treat it as best-effort; this mirrors that for runtimes
+ * that do not. The request itself still fails through the socket's normal
+ * ECONNRESET error path, which `fetch` callers handle.
+ * `tests/socket-tos-guard.integration.test.ts` reports which case the
+ * installed Electron is in.
  */
 export function installSocketTypeOfServiceGuard(
   socketPrototype: TypeOfServiceSocket = net.Socket.prototype as TypeOfServiceSocket,

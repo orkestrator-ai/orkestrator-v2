@@ -24,9 +24,11 @@ credential-free live spec B (task 7). The living doc is
 2026-11-28 at `a8e5ea708`: the billed real-Claude rerun of baseline A ran on
 beelink with the user's approval and passed (task 7). The one-viewer runs
 measured 2.2 requests a second with polling and 0.12 with push. One observer
-served both push viewers. The node controller check across two live profiles
-remains open as [task 8](#8-qualify-the-node-subscription-controller-across-two-live-profiles).
-See [Assumptions and decisions](#assumptions-and-decisions).
+served both push viewers. Updated 2026-12-03 at `7bf5f8aee`: the node
+subscription controller was qualified across two live profiles, credential-free
+([task 8](#8-qualify-the-node-subscription-controller-across-two-live-profiles)).
+Every task is now done; see [Assumptions and decisions](#task-8-the-file-stays-until-its-decision-record-moves-2026-12-03)
+for why the file is not retired in the same change.
 
 ### Tasks
 
@@ -37,7 +39,7 @@ See [Assumptions and decisions](#assumptions-and-decisions).
 5. **Promote the design to a living doc**: [push-events.md](../../architecture/push-events.md), linked from `event-snapshot-recovery.md` and `recurring-work.md`. Status: done (2026-11-19); this file keeps the design and the decision record.
 6. **Node subscription controller (D10)**: let a window subscribe to a node it reaches through a command node, through a controller on the command node that unions and reference-counts downstream sets. Status: done (2026-11-19).
 7. **Measure the result against the baseline**: repeat baselines A and B on the new commit, one and two viewers, and the reconnect and inactive-view cases. Status: done (2026-11-19 on the deterministic fixture and live spec B; 2026-11-28 the billed real-Claude rerun of baseline A on beelink).
-8. **Qualify the node subscription controller across two live profiles**: exercise shared leaf subscriptions and recovery through the command node. Status: open.
+8. **Qualify the node subscription controller across two live profiles**: exercise shared leaf subscriptions and recovery through the command node. Status: done (2026-12-03, a new case in `federation-two-profile.spec.ts`).
 
 ### 1. Design and baseline
 
@@ -323,8 +325,8 @@ stream or the relay's resync hint re-sends the union and sends each affected
 window a `node-reset` resync for that node. A workspace grant is refused a
 `nodeId` set. Leaf scopes in the web client ride the command node's stream.
 Tested with unit tests, the real `NodeEventRelay` over `TestNodeNetwork`,
-and a gateway test with two windows on one fake leaf. Not run live across
-two profiles.
+and a gateway test with two windows on one fake leaf. Qualified live across
+two profiles on 2026-12-03 ([task 8](#8-qualify-the-node-subscription-controller-across-two-live-profiles)).
 
 **Decisions.**
 
@@ -459,6 +461,44 @@ restores the union and resyncs both clients. Then change one client's
 subscription and close that client. Verify the other keeps receiving frames
 after each step. Record the frame delivery and recovery alongside task 6's
 existing evidence.
+
+Done 2026-12-03 on macOS (arm64), commit `7bf5f8aee` plus this change. The
+case is "relayed push subscriptions survive a replaced leaf stream and a
+departing client (8102 task 8)" in
+`e2e/agent-testing/federation-two-profile.spec.ts`, run by
+`mise run test:agent:federation:two-profile`
+([agent-testing.md](../../development/agent-testing.md#federation-between-two-profiles-remote-activity-relayed-events)).
+It uses two `dev:test --fixture --headless --no-agent-credentials
+--no-host-seed --agent-platforms pi` profiles with
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The leaf's Pi turns go to the
+loopback fake model, so nothing is billed. Two command-node windows (A and
+B, separate browser contexts) each view their own Pi session on the leaf.
+The spec reads their push frames off their main streams and their
+`push_set_subscriptions` calls for the leaf off the network. Each step's
+change is one short turn on a leaf session; "delivery" is from the dispatch
+to the first `push.changed` naming that session in the window.
+
+Runs: six, all passed. Three ran the case alone (`--grep "8102 task 8"`)
+against two profiles started by hand. Three ran the whole spec: once on those
+profiles and twice through `mise run test:agent:federation:two-profile` on
+fresh profiles. The first mise run stopped at the existing "past sessions"
+case, which fails on this base without the new case too (see
+[Assumptions and decisions](#task-8-the-past-sessions-case-closes-its-fixture-tab-2026-12-03));
+after its fix the full spec passed 7 of 7 twice.
+
+| Step | Result (six runs) |
+| --- | --- |
+| Both subscribe | Each window's set holds its own session only, answered `ok`. Controller: 1 node, 2 downstream sets, 4 keys (each view holds a `native-session` and a `workflow` key); the leaf observes 2 `native-session` keys. A's set was answered 0.76–1.06 s after the click (9.3–9.5 s when it was the leaf scope's first open after the profiles started), B's 0.75–0.90 s. |
+| 1. Both receive push | A's turn reached A in 145–230 ms, B's turn reached B in 176–209 ms, one change frame each; the other window received 0 changes for it. |
+| 2. Relay replaces its leaf stream | A `watch_node_events` lease for a new prefix. Both windows got a `node-reset` resync 2–25 ms after the call (one or two per window) and had their sets answered again with their key `ok` 10–53 ms after it. Controller across the step: +1 resync, +1 set call to the leaf (the new stream's union), both windows' re-sent sets answered from held stamps (+2), no set failure, no leaf `seq` gap. The next turns reached A in 140–200 ms and B in 140–150 ms, again only the viewing window. |
+| 3. B changes its set to A's session | B's set without its own key was answered 78–182 ms after the click; controller keys 4 → 2, still 2 downstream sets. A turn on A's session reached both windows in 138–145 ms; a turn on B's session reached neither (0 changes in either window). |
+| 4. B closes | The controller dropped B's set (`downstreamSets` 2 → 1) 38–50 ms after the context closed. The leaf then observed only A's session (1 `native-session` key). A turn on A's session reached A in 140–145 ms. |
+| Whole case, window A | 10–12 push frames (9–10 change, 1–2 resync), 0 `seq` gaps, 3 set calls for the leaf. |
+
+Not covered: both backends share one host and loopback, so a slow or lossy
+link between machines is not exercised, and the leaf's `seq` gap path (a
+frame the command node lost) is still covered only by the unit and relay
+tests, since nothing on loopback drops a frame.
 
 **Decisions.**
 
@@ -1169,8 +1209,9 @@ the review:
   viewers. The push rerun of baseline A on beelink (task 7, 2026-11-28)
   measured 0.12 requests a second for one viewer. The host effect remains
   unmeasured because the old commit was only run on arktech-mini.
-- [Task 8](#8-qualify-the-node-subscription-controller-across-two-live-profiles)
-  tracks the outstanding two-profile verification.
+- The node subscription controller ran only on two profiles on one host
+  ([task 8](#8-qualify-the-node-subscription-controller-across-two-live-profiles));
+  a link between two machines is not measured.
 
 ## Related
 
@@ -1199,6 +1240,62 @@ Nothing; new work from 1202 (retired) task 4 and 6680 (retired) task 2.
 Task 6's controller implementation and automated checks are complete. The
 existing two-profile check is a numbered backlog task so an agent can pick
 it up and record the result against the D12 cases.
+
+### Task 8: the clients are real app windows (2026-12-03)
+
+The two clients are command-node browser windows running the app, each
+viewing a leaf session in its remote workspace region, not protocol clients
+opened by the spec. Windows exercise the real `PushSubscriptionClient`
+routing through the command scope (`pushRouteFor`), its set revisions and
+its reaction to a `node-reset`, which is what task 6 changed in the client.
+Protocol clients would be quicker and fully deterministic but would test a
+client written for the spec. The cost is a second leaf environment and a
+few seconds of UI per step.
+
+### Task 8: a watch for an unused prefix forces the stream replacement (2026-12-03)
+
+`NodeEventRelay.sync()` replaces a node's stream when a watched prefix is
+not covered by the prefixes it already holds. So the spec leases
+`watch_node_events` for `qualify-push-replace.`, a prefix no event has, and
+releases it afterwards; removing a prefix filters locally and does not
+reconnect. This is the relay's own replacement path, with no test hook in
+the backend. The alternatives, restarting the
+leaf or disabling the node, also end the leaf's session observers or the
+node link and so test more than the controller's replacement path.
+
+### Task 8: B moves to A's session rather than to nothing (2026-12-03)
+
+"Change one client's subscription" is B leaving its own session for A's.
+That drops B's key from the union while A's key becomes shared, so closing B
+afterwards tests the reference count that must keep A's key, the case a
+wrong count would break. A turn on B's old session must then reach neither
+window, which shows the key left the union. Switching B to its own
+environment (an empty leaf set) would test only the removal.
+
+### Task 8: the "past sessions" case closes its fixture tab (2026-12-03)
+
+The spec's existing case "past sessions refuse a disconnected owner and
+resume durably after reconnect" failed on this base, alone as well as after
+the new case: since #2600 a resume is refused while another logical session
+of the environment holds the conversation, pane or not
+(`providerSessionTabHolder`), and the case's `past-palette-fixture` session
+still held it. The toast read "That conversation is already open in another
+tab". The case now closes that tab with `teardown_tab` (kind `pi-native`,
+which retains the conversation) before resuming, which is what makes a
+conversation "past" for a user. It then passed alone and in both full runs.
+Relaxing the refusal for pane-less sessions was not considered here: it
+would change #2600's product rule to suit a fixture.
+
+### Task 8: the file stays until its decision record moves (2026-12-03)
+
+Task 8 was the last open task. The folder rules
+([docs/README.md](../../README.md#maintaining-the-folders)) retire a file
+once its last task is done, moving durable content into `architecture/`.
+This change records task 8's evidence here, as its ticket asked, and does
+not retire the file. Retiring needs this file's design record (D1 to D13,
+the baseline and the open questions) moved into
+[push-events.md](../../architecture/push-events.md), and every link to the file repointed. That is a docs-only change of its
+own, left as the next step for any agent; the index row says so.
 
 ### Build push as a general event layer (user decision, 2026-11-14)
 

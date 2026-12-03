@@ -575,6 +575,14 @@ window:
   `NodePortal.stop`) releases every hold and answers every waiting set
   (invariant 15).
 
+Two running backends exercise it in `mise run test:agent:federation:two-profile`
+([agent-testing.md](../development/agent-testing.md#federation-between-two-profiles-remote-activity-relayed-events)):
+two command-node windows viewing different sessions on the leaf, the relay
+replacing its leaf stream while both are subscribed, then one window changing
+its set and closing. The measured delivery and recovery are in to-do
+[8102](../todo/transcripts-and-observation/8102-push-event-layer.md#8-qualify-the-node-subscription-controller-across-two-live-profiles)
+task 8.
+
 ## Client
 
 `PushSubscriptionClient` holds one node's set and turns frames into change

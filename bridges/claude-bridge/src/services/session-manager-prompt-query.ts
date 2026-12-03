@@ -58,6 +58,7 @@ import {
   withUnattendedOverloadRetry,
   buffersToolInput,
   withBufferedToolInput,
+  withStartupFailureResults,
 } from "./runtime-env.js";
 import { withReadOnlyConnectionEnv } from "./read-only-connection-env.js";
 import {
@@ -324,13 +325,17 @@ export async function resolveQueryPlan(
   // A pipeline session's workflow-result turn gets a CLI whose tool input the
   // API validates before streaming (`claudeLaunchProfile` records the same
   // decision, so a result turn never joins a CLI launched without it).
-  const queryEnvironment = withBufferedToolInput(
-    buffersToolInput(session.executionPolicy, options?.workflowResultTurn),
-    withReadOnlyGitConfig(
-      policy,
-      withUnattendedOverloadRetry(
-        session.executionPolicy,
-        await withReadOnlyConnectionEnv(policy, await runtimeEnvironmentForSessionQuery(policy)),
+  // Every turn's CLI also ends a startup failure it can name with a result
+  // frame, so the user gets its specific guidance (`withStartupFailureResults`).
+  const queryEnvironment = withStartupFailureResults(
+    withBufferedToolInput(
+      buffersToolInput(session.executionPolicy, options?.workflowResultTurn),
+      withReadOnlyGitConfig(
+        policy,
+        withUnattendedOverloadRetry(
+          session.executionPolicy,
+          await withReadOnlyConnectionEnv(policy, await runtimeEnvironmentForSessionQuery(policy)),
+        ),
       ),
     ),
   );
@@ -629,6 +634,9 @@ export function claudeQueryOptions(
       SubagentStop: [{ hooks: [backgroundTaskHook] }],
       PreCompact: [{ hooks: [latestTurnHook((target) => target.recordPreCompact)] }],
       PostCompact: [{ hooks: [latestTurnHook((target) => target.recordPostCompact)] }],
+      // Who stopped a turn and why (Claude Code 2.1.335+); a CLI that
+      // predates the event never fires it, and the row keeps its default.
+      Interrupt: [{ hooks: [latestTurnHook((target) => target.recordInterrupt)] }],
     },
     // Hook failures are observable provider-health data. Without these
     // events a failed lifecycle hook would silently leave task or

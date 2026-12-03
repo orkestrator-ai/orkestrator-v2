@@ -27,6 +27,8 @@ import {
   type JsonObject,
   type SessionState,
 } from "./state.js";
+import { publicRateLimits, publicTurnFailure } from "./provider-failure.js";
+import { listRuntimeNotices } from "./runtime-notices.js";
 
 /**
  * Present while a permanent close has begun and its removal is not yet
@@ -60,6 +62,7 @@ export function publicSession(state: SessionState): JsonObject {
     provider: PROVIDER,
     status: state.status,
     error: state.error,
+    ...publicTurnFailure(state),
     messages: state.messages,
     // Absolute index of `messages[0]`. Clients anchor incremental reads to it
     // so evictions from the front cannot silently shift the window they append
@@ -70,9 +73,18 @@ export function publicSession(state: SessionState): JsonObject {
     composer: publishedComposer(state.composer),
     ...policyField(state),
     ...(contextUsage ? { contextUsage } : {}),
+    ...rateLimitsField(state),
     runtime: publicRuntime(state),
     ...closingMarker(state),
   };
+}
+
+/** Cursor's request quota from its last 429, while it still applies. */
+function rateLimitsField(state: SessionState): {
+  rateLimits?: NonNullable<ReturnType<typeof publicRateLimits>>;
+} {
+  const rateLimits = publicRateLimits(state);
+  return rateLimits ? { rateLimits } : {};
 }
 
 /** Mutation acknowledgement; transcript hydration has its own bounded route. */
@@ -86,12 +98,16 @@ export function publicStatus(state: SessionState, readiness?: NativeAgentReadine
     status: state.status,
     ...(state.activeRun ? { turnId: state.activeRun.id } : {}),
     error: state.error,
+    // Beside the failure only: the reason the SDK's error class gave, and the
+    // reset time of the quota it ran out of.
+    ...publicTurnFailure(state),
     revision: state.revision,
     ...(state.agentId ? { resumableSessionId: state.agentId } : {}),
     composer: publishedComposer(state.composer),
     ...policyField(state),
     ...(readiness ? { readiness } : {}),
     ...(contextUsage ? { contextUsage } : {}),
+    ...rateLimitsField(state),
     runtime: publicRuntime(state),
     ...closingMarker(state),
   };
@@ -282,6 +298,7 @@ export function publicContextUsage(state: SessionState): NativeAgentContextUsage
     ...(usage?.durationMs !== undefined ? { durationMs: usage.durationMs } : {}),
     ...(usage?.turns ? { turns: usage.turns } : {}),
     ...(account ? { account } : {}),
+    ...rateLimitsField(state),
     ...(liveEstimate !== undefined ? { estimated: true } : {}),
     source: "cursor",
     updatedAt: state.currentRunUsageUpdatedAt ?? usage!.updatedAt,
@@ -290,7 +307,7 @@ export function publicContextUsage(state: SessionState): NativeAgentContextUsage
 
 export function publicRuntime(state: SessionState): NativeAgentRuntimeSummary {
   const drift = state.health.drift();
-  const notices = state.health.listNotices();
+  const notices = listRuntimeNotices(state);
   return {
     ...(state.todos.length > 0 ? { todos: state.todos.length } : {}),
     // What the run reported it was given, not what the composer asked for.

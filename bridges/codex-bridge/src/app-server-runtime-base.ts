@@ -20,10 +20,12 @@ import type {
   EngineAccountUsageWindow,
   EngineRateLimitWindow,
   EngineRateLimitWindowUpdate,
+  EngineSpendControl,
   EngineTurnConfig,
   EngineTurnUsage,
 } from "./engine/types.js";
 import { TurnAccumulator } from "./sessions/turn-accumulator.js";
+import { mergeSpendControl } from "./app-server/spend-control.js";
 import { type TurnRenderState } from "./messages/render-turn.js";
 import { UpdateCoalescer } from "./messages/coalescer.js";
 
@@ -470,6 +472,38 @@ export function mergeRateLimitWindows(
   return [...bySlot.values()].sort((left, right) =>
     left.slot === right.slot ? 0 : left.slot === "primary" ? -1 : 1,
   );
+}
+
+/** The account limit state a runtime retains beside its rate-limit windows. */
+interface AccountLimitState {
+  accountSpendControl: EngineSpendControl | undefined;
+  accountRateLimitReachedType: string | undefined;
+}
+
+/**
+ * Keeps an `account/rateLimits/updated` event's spend control and reached
+ * type beside the windows. Both are sparse like the windows: absent leaves
+ * the retained value standing.
+ */
+export function retainAccountLimitState(
+  ctx: AccountLimitState,
+  event: { spendControl?: EngineSpendControl; rateLimitReachedType?: string },
+): void {
+  ctx.accountSpendControl = mergeSpendControl(ctx.accountSpendControl, event.spendControl);
+  ctx.accountRateLimitReachedType = event.rateLimitReachedType ?? ctx.accountRateLimitReachedType;
+}
+
+/** The retained spend control and reached type, as usage snapshot fields. */
+export function accountLimitStateFields(ctx: AccountLimitState): {
+  spendControl?: EngineSpendControl;
+  rateLimitReachedType?: string;
+} {
+  return {
+    ...(ctx.accountSpendControl ? { spendControl: ctx.accountSpendControl } : {}),
+    ...(ctx.accountRateLimitReachedType
+      ? { rateLimitReachedType: ctx.accountRateLimitReachedType }
+      : {}),
+  };
 }
 
 /** Replace repeated snapshots for one turn and retain only the newest twenty. */

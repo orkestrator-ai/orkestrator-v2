@@ -282,7 +282,7 @@ describe("background shells (2.3.1)", () => {
       now: () => clock,
     });
     expect(await work.live(session)).toBe(true);
-    await expect(work.shellOwners()).rejects.toThrow("offline");
+    await expect(work.jobOwners()).rejects.toThrow("offline");
     // The provider's activity read degrades to the session's own run.
     server.backgroundShells.length = 0;
     expect((await provider.activityBatch([session])).get(session)).toBe("idle");

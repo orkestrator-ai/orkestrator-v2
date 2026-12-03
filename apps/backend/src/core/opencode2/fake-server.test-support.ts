@@ -95,6 +95,28 @@ export interface FakeOpenCode2ShellJob {
   time: { started: number; completed?: number };
 }
 
+/** A non-shell background job (`Job.Info`, 2.4.4) the fake lists and reports. */
+export type FakeOpenCode2Job = {
+  id: string;
+  sessionID: string;
+  status: "running" | "completed" | "error" | "cancelled";
+  title?: string;
+  time: { started: number; completed?: number };
+} & (
+  | { kind: "subagent"; childSessionID: string; agent: string; description: string }
+  | { kind: "image"; path: string; model: string }
+  | { kind: "video"; path: string }
+  | { kind: "codemode" }
+);
+
+/** The `metadata.source` 2.4.4 writes on each kind's report. */
+const JOB_REPORT_SOURCE: Record<FakeOpenCode2Job["kind"], string> = {
+  subagent: "subagent",
+  image: "generate_image",
+  video: "generate_video",
+  codemode: "codemode",
+};
+
 export class FakeOpenCode2Server {
   readonly sessions = new Map<string, FakeOpenCode2Session>();
   readonly calls: Array<{ method: string; path: string; body?: unknown }> = [];
@@ -128,6 +150,16 @@ export class FakeOpenCode2Server {
   readonly backgroundShells: FakeOpenCode2ShellJob[] = [];
   /** Shell ids `DELETE /api/shell/:id` reached, in order. */
   readonly shellRemovals: string[] = [];
+  /**
+   * Background jobs of every other kind (sub-agents started with
+   * `addChildSession(…, { job: true })`, images, videos, Code Mode scripts),
+   * listed beside {@link backgroundShells}.
+   */
+  readonly backgroundJobs: FakeOpenCode2Job[] = [];
+  /** Job ids `POST /api/experimental/job/:id/cancel` reached, in order. */
+  readonly jobCancels: string[] = [];
+  /** Publish `experimental.job.updated` as 2.4.4 does (tests of the polling path turn it off). */
+  emitJobEvents = true;
   /** Session ids `DELETE /api/session/:id` reached, in order. */
   readonly deletions: string[] = [];
   /** Inbox items `DELETE /api/session/:id/inbox/:inputId` removed, in order. */
@@ -282,8 +314,23 @@ export class FakeOpenCode2Server {
    * A child session a `subagent` call created under `parentId`. On 2.3.0 it
    * runs in the background while its parent's run settles.
    */
-  addChildSession(parentId: string, options: { running?: boolean } = {}): string {
+  addChildSession(parentId: string, options: { running?: boolean; job?: boolean } = {}): string {
     const id = this.id("ses");
+    if (options.job) {
+      const job: FakeOpenCode2Job = {
+        id,
+        kind: "subagent",
+        sessionID: parentId,
+        status: "running",
+        title: "child",
+        time: { started: Date.now() },
+        childSessionID: id,
+        agent: "general",
+        description: "child",
+      };
+      this.backgroundJobs.push(job);
+      this.emitJob(job);
+    }
     this.sessions.set(id, {
       id,
       parentID: parentId,
@@ -317,6 +364,15 @@ export class FakeOpenCode2Server {
     const child = this.sessions.get(childId)!;
     child.running = false;
     child.busy = { ...child.busy, idle: Date.now() };
+    const job = this.backgroundJobs.findIndex((entry) => entry.id === childId);
+    if (job >= 0) {
+      const [settled] = this.backgroundJobs.splice(job, 1);
+      this.emitJob({
+        ...settled!,
+        status: state,
+        time: { ...settled!.time, completed: Date.now() },
+      });
+    }
     const parent = this.sessions.get(child.parentID!)!;
     parent.rows.push({
       id: this.id("msg"),
@@ -337,7 +393,7 @@ export class FakeOpenCode2Server {
    */
   addBackgroundShell(sessionId: string, command = "bun test"): string {
     const shellID = this.id("shl");
-    this.backgroundShells.push({
+    const job: FakeOpenCode2ShellJob = {
       id: shellID,
       kind: "shell",
       sessionID: sessionId,
@@ -345,7 +401,9 @@ export class FakeOpenCode2Server {
       command,
       status: "running",
       time: { started: Date.now() },
-    });
+    };
+    this.backgroundShells.push(job);
+    this.emitJob(job);
     this.pushRow(sessionId, {
       type: "assistant",
       content: [
@@ -375,6 +433,7 @@ export class FakeOpenCode2Server {
     const index = this.backgroundShells.findIndex((job) => job.shellID === shellId);
     const job = this.backgroundShells[index]!;
     this.backgroundShells.splice(index, 1);
+    this.emitJob({ ...job, status: state, time: { ...job.time, completed: Date.now() } });
     const session = this.sessions.get(job.sessionID)!;
     session.rows.push({
       id: this.id("msg"),
@@ -393,6 +452,81 @@ export class FakeOpenCode2Server {
     });
     if (wake) session.running = true;
     this.emit(session.id, "session.synthetic");
+  }
+
+  /**
+   * A job of another kind moves to the background in `sessionId`, as
+   * `generate_video`, `generate_image` or a backgrounded Code Mode script
+   * does (2.4.x); its job is listed and announced while it runs. Returns its id.
+   */
+  addBackgroundJob(
+    sessionId: string,
+    kind: "image" | "video" | "codemode",
+    path = kind === "image" ? "out.png" : "out.mp4",
+  ): string {
+    const id = this.id(kind === "codemode" ? "cm" : kind === "video" ? "vid" : "img");
+    const base = {
+      id,
+      sessionID: sessionId,
+      status: "running" as const,
+      time: { started: Date.now() },
+    };
+    const job: FakeOpenCode2Job =
+      kind === "image"
+        ? { ...base, kind, path, model: "fixture/painter" }
+        : kind === "video"
+          ? { ...base, kind, path }
+          : { ...base, kind, title: "Code Mode script" };
+    this.backgroundJobs.push(job);
+    this.emitJob(job);
+    return id;
+  }
+
+  /**
+   * The job settles and reports to its session as 2.4.4 does: a `synthetic`
+   * `<background-result kind="…">` row (`metadata: { source, jobID, state,
+   * path }`) that wakes the session (`wake`), after which it is not listed.
+   */
+  finishBackgroundJob(
+    jobId: string,
+    state: "completed" | "error" | "cancelled" = "completed",
+    body = "Saved out.mp4",
+    wake = true,
+  ): void {
+    const index = this.backgroundJobs.findIndex((job) => job.id === jobId);
+    const job = this.backgroundJobs[index]!;
+    if (job.kind === "subagent") return this.reportChild(job.childSessionID, state, body, wake);
+    this.backgroundJobs.splice(index, 1);
+    this.emitJob({ ...job, status: state, time: { ...job.time, completed: Date.now() } });
+    const session = this.sessions.get(job.sessionID)!;
+    session.rows.push({
+      id: this.id("msg"),
+      type: "synthetic",
+      description:
+        job.kind === "video"
+          ? "Video generation"
+          : job.kind === "image"
+            ? "Image generation"
+            : "Script",
+      metadata: {
+        source: JOB_REPORT_SOURCE[job.kind],
+        jobID: jobId,
+        state,
+        ...("path" in job ? { path: job.path } : {}),
+      },
+      text: `<background-result kind="${job.kind}" id="${jobId}" state="${state}">\n${body}\n</background-result>`,
+      time: { created: 1 },
+    });
+    if (wake) session.running = true;
+    this.emit(session.id, "session.synthetic");
+  }
+
+  /** Publish `experimental.job.updated` (ephemeral) for `job`, unless {@link emitJobEvents} is off. */
+  emitJob(job: FakeOpenCode2ShellJob | FakeOpenCode2Job): void {
+    if (!this.emitJobEvents) return;
+    this.broadcast(
+      `data: ${JSON.stringify({ id: this.id("evt"), created: Date.now(), type: "experimental.job.updated", data: { info: job } })}\n\n`,
+    );
   }
 
   /** Append a history row as the server would (a tool-call response, a shell row, …). */
@@ -754,10 +888,36 @@ export class FakeOpenCode2Server {
         const parent = descendants ? this.sessions.get(id)?.parentID : undefined;
         return parent ? owns(parent) : false;
       };
-      const jobs = this.backgroundShells.filter(
+      const jobs = [...this.backgroundShells, ...this.backgroundJobs].filter(
         (job) => (!kind || job.kind === kind) && (!sessionID || owns(job.sessionID)),
       );
       return ok(jobs);
+    }
+    const jobCancel = /^\/api\/experimental\/job\/([^/]+)\/cancel$/.exec(path);
+    if (jobCancel && request.method === "POST") {
+      const jobId = decodeURIComponent(jobCancel[1]!);
+      this.jobCancels.push(jobId);
+      const shellJob = this.backgroundShells.find(
+        (job) => job.id === jobId && job.status === "running",
+      );
+      if (shellJob) this.finishBackgroundShell(shellJob.shellID, "cancelled", "Cancelled");
+      const job = this.backgroundJobs.find(
+        (entry) => entry.id === jobId && entry.status === "running",
+      );
+      if (job?.kind === "subagent") {
+        // The job's cancel step interrupts the child, whose cancelled report wakes the parent.
+        const child = this.sessions.get(job.childSessionID);
+        if (child?.running) this.finishRun(child.id, "interrupted");
+        this.reportChild(job.childSessionID, "cancelled", "Subagent cancelled");
+      } else if (job) {
+        this.finishBackgroundJob(
+          jobId,
+          "cancelled",
+          `Request for ${"path" in job ? job.path : "the script"} was cancelled.`,
+        );
+      }
+      // A finished or unknown job answers 204 too.
+      return new Response(null, { status: 204 });
     }
     const shell = /^\/api\/shell\/([^/]+)$/.exec(path);
     if (shell && request.method === "DELETE") {

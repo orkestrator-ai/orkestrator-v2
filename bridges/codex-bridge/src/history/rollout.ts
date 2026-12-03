@@ -95,6 +95,8 @@ import {
 } from "../sessions/capacity-retry.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { readSessionIndex } from "./session-index-cache.js";
+import { mapWithConcurrency } from "./map-with-concurrency.js";
+import { moderatedTextPart, RolloutModerations } from "./rollout-moderation.js";
 
 const log = createLogger("bridge.codex");
 
@@ -563,23 +565,6 @@ export interface PersistedSubagentHydrationDependencies {
   createTranscriptMetaLoader: typeof createSharedTranscriptMetaLoader;
   /** A child rollout folded over its whole history (incrementally cached). */
   readChildSummary: (path: string) => Promise<ChildTranscriptSummary>;
-}
-
-async function mapWithConcurrency<T>(
-  values: readonly T[],
-  concurrency: number,
-  visit: (value: T) => Promise<void>,
-): Promise<void> {
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
-      while (nextIndex < values.length) {
-        const value = values[nextIndex]!;
-        nextIndex += 1;
-        await visit(value);
-      }
-    }),
-  );
 }
 
 /**
@@ -1424,6 +1409,7 @@ async function replayPersistedRollout(
     Array<{ message: NormalizedMessage; partIndex: number }>
   >();
   const messages: NormalizedMessage[] = [];
+  const moderations = new RolloutModerations();
   const toolPartsByCallId = new Map<
     string,
     { message: NormalizedMessage; partIndexes: number[] }
@@ -1651,6 +1637,8 @@ async function replayPersistedRollout(
       visitCommandRecord(fields);
       return;
     }
+    moderations.enterTurn(currentTurnId);
+    moderations.noteCompletedItem(fields, messages);
     if (fields.type !== ROLLOUT_MCP_TOOL_CALL_ITEM_TYPE) {
       if (typeof fields.type === "string" && !NON_TOOL_TURN_ITEM_TYPES.has(fields.type)) {
         for (const cell of openCells.values()) cell.keepExecRow = true;
@@ -1946,10 +1934,13 @@ async function replayPersistedRollout(
       ) {
         return;
       }
-      const displayText = commentary ? visibleCommentaryText(text) : text;
+      moderations.enterTurn(currentTurnId);
+      const moderation = moderations.take(text);
+      const part = moderation ? moderatedTextPart(moderation) : undefined;
+      const displayText = part?.content ?? (commentary ? visibleCommentaryText(text) : text);
       const assistantMessage = ensureAssistantMessage(timestamp);
       assistantMessage.content = displayText;
-      assistantMessage.parts.push({ type: "text", content: displayText });
+      assistantMessage.parts.push(part ?? { type: "text", content: displayText });
       return;
     }
 

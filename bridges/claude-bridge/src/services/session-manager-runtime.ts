@@ -71,6 +71,7 @@ export interface ClaudeRuntimeTurn {
   recordBackgroundTaskHook: HookCallback;
   recordPreCompact: HookCallback;
   recordPostCompact: HookCallback;
+  recordInterrupt: HookCallback;
   /** The workflow-result attempt this turn declared, if any. */
   workflowResultTurn(): WorkflowResultTurn | undefined;
   applyCommandChanges(toolUseId: string, change: MeasuredWorkspaceChange): void;

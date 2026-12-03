@@ -42,15 +42,30 @@
  *   output (`transcript.ts`). Both are history rows, so a tab that was not
  *   mounted when the work finished reads them on return or reload.
  *
- * Only stable routes are read, plus one experimental route held to the exact
+ * - **Every job kind** (2.4.x): sub-agent, image, video and Code Mode jobs
+ *   count as background work beside shells. Activity and workflow reads take
+ *   the jobs from `experimental.job.updated` events (`jobs.ts`) while the
+ *   stream keeps them current; a stop reads them fresh and cancels each
+ *   running one (shells by `DELETE /api/shell/{id}`, the rest by
+ *   `POST /api/experimental/job/{id}/cancel`).
+ *
+ * Only stable routes are read, plus experimental ones held to the exact
  * pin: the running sessions, each session's parent (immutable, so
- * remembered), a parent's children, its inbox, and the background job list
- * (`GET /api/experimental/job`).
+ * remembered), a parent's children, its inbox, the background job list
+ * (`GET /api/experimental/job`) and its events, and the job cancel route.
  */
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { runtimeTimeoutTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import { asRecord } from "../agent-provider-runtime.js";
 import { OpenCode2RequestError, type OpenCode2Client } from "./client.js";
+import {
+  OPENCODE2_JOB_REPORT_GRACE_MS,
+  OpenCode2JobTracker,
+  type OpenCode2BackgroundTask,
+  openCode2BackgroundTask,
+  openCode2JobCancelledByRoute,
+  openCode2JobPending,
+} from "./jobs.js";
 import { openCode2BackgroundReport, openCode2ShellReportMetadata } from "./transcript.js";
 import type { OpenCode2BackgroundJob, OpenCode2Session } from "./types.js";
 
@@ -64,8 +79,8 @@ const MAX_PARENT_LOOKUPS = 32;
 const MAX_DEPTH = 8;
 /** Descendants a stop interrupts. */
 const MAX_STOPPED_DESCENDANTS = 64;
-/** Background shells a stop terminates. */
-const MAX_STOPPED_SHELLS = 64;
+/** Background jobs (shells included) a stop terminates or cancels. */
+const MAX_STOPPED_JOBS = 64;
 /**
  * A child created this recently that has not started yet is about to: it is
  * admitted before it drains (2.3.0 `subagent.ts`).
@@ -76,13 +91,8 @@ export const OPENCODE2_CHILD_START_GRACE_MS = 15_000;
  * parent's inbox: it is admitted right after the child releases.
  */
 export const OPENCODE2_CHILD_REPORT_GRACE_MS = 3_000;
-/**
- * A background shell job that settled this recently may have its report on
- * its way: the job is listed until its report is admitted, right after the
- * command exits (2.3.1 `tool/plugin/shell.ts` `notify`). A settled job still
- * listed after this is not waited on.
- */
-export const OPENCODE2_SHELL_REPORT_GRACE_MS = 3_000;
+/** A settled background job's report grace (`OPENCODE2_JOB_REPORT_GRACE_MS`, `jobs.ts`). */
+export const OPENCODE2_SHELL_REPORT_GRACE_MS = OPENCODE2_JOB_REPORT_GRACE_MS;
 /** How long a stop keeps interrupting runs that its children's reports wake. */
 export const OPENCODE2_STOP_SETTLE_MS = 3_000;
 const STOP_POLL_MS = 100;
@@ -103,6 +113,11 @@ export interface OpenCode2BackgroundWorkDependencies {
    * each stop does not wait out three real seconds.
    */
   stopSettleMs?: number;
+  /**
+   * The server's background jobs as the event stream keeps them
+   * (`jobs.ts`). Without one every read lists the jobs from the server.
+   */
+  jobs?: OpenCode2JobTracker;
 }
 
 export class OpenCode2BackgroundWork {
@@ -116,10 +131,15 @@ export class OpenCode2BackgroundWork {
     this.parents.clear();
   }
 
+  private readonly jobs: OpenCode2JobTracker;
+
   constructor(
     private readonly client: OpenCode2Client,
     private readonly deps: OpenCode2BackgroundWorkDependencies,
-  ) {}
+  ) {
+    this.jobs =
+      deps.jobs ?? new OpenCode2JobTracker(client, { live: () => false, now: () => deps.now() });
+  }
 
   /**
    * Which of `sessionIds` own a running session other than themselves (a
@@ -149,15 +169,31 @@ export class OpenCode2BackgroundWork {
   }
 
   /**
-   * The sessions that own a background shell whose report is still owed (one
-   * read of the server's background shell jobs). A session listed here is
-   * still working even though its own run settled; with {@link owners}, so is
-   * every ancestor of one. Rejects when the jobs cannot be read.
+   * The sessions that own a background job (a shell, a sub-agent, an image
+   * or video, a Code Mode script) whose report is still owed: from the job
+   * events while the stream keeps them current, otherwise one read of the
+   * server's jobs. A session listed here is still working even though its own
+   * run settled; with {@link owners}, so is every ancestor of one. Rejects
+   * when the jobs cannot be read.
    */
-  async shellOwners(): Promise<Set<string>> {
-    const jobs = await this.client.listBackgroundJobs({ kind: "shell" });
+  async jobOwners(): Promise<Set<string>> {
+    const jobs = await this.jobs.list();
     const now = this.deps.now();
-    return new Set(jobs.filter((job) => pendingShell(job, now)).map((job) => job.sessionID));
+    return new Set(jobs.filter((job) => openCode2JobPending(job, now)).map((job) => job.sessionID));
+  }
+
+  /**
+   * The background jobs of `sessionId` and its descendants as task
+   * summaries (`OpenCode2BackgroundTask`), from the job events while they are
+   * current. Rejects when the jobs cannot be read.
+   */
+  async tasks(sessionId: string): Promise<OpenCode2BackgroundTask[]> {
+    const jobs = await this.jobs.all();
+    const tasks: OpenCode2BackgroundTask[] = [];
+    for (const job of jobs) {
+      if (await this.ownedBy(job.sessionID, sessionId)) tasks.push(openCode2BackgroundTask(job));
+    }
+    return tasks;
   }
 
   /**
@@ -173,19 +209,19 @@ export class OpenCode2BackgroundWork {
   ): Promise<boolean> {
     try {
       const shellIds = scope?.shellIds;
-      // A shell leaves the job list only after admission to the inbox. Read
-      // in delivery order so a report cannot pass between parallel snapshots.
-      const shells = await this.client.listBackgroundJobs({
-        sessionId,
-        kind: "shell",
-        descendants: true,
-      });
+      // A job leaves the list only after admission to the inbox. Read in
+      // delivery order so a report cannot pass between parallel snapshots.
+      const jobs = await this.subtreeJobs(sessionId);
       const now = this.deps.now();
       if (
-        shells.some(
+        jobs.some(
           (job) =>
-            pendingShell(job, now) &&
-            (!shellIds || job.sessionID !== sessionId || shellIds.has(job.shellID!)),
+            openCode2JobPending(job, now) &&
+            // A shell of this session counts for the run that launched it only.
+            (job.kind !== "shell" ||
+              !shellIds ||
+              job.sessionID !== sessionId ||
+              shellIds.has(job.shellID)),
         )
       )
         return true;
@@ -269,7 +305,7 @@ export class OpenCode2BackgroundWork {
         }
         if (jobs) {
           const owned = new Set(sessions);
-          await this.stopShells(
+          await this.stopBackgroundJobs(
             jobs.filter((job) => owned.has(job.sessionID)),
             attempted,
             ownsStop,
@@ -290,7 +326,7 @@ export class OpenCode2BackgroundWork {
       const descendants = await this.descendants(sessionId, signal);
       const sessions = [sessionId, ...descendants];
       const jobs = await this.stopJobs(sessionId, signal);
-      if (!jobs || jobs.some((job) => pendingShell(job, this.deps.now()))) return false;
+      if (!jobs || jobs.some((job) => openCode2JobPending(job, this.deps.now()))) return false;
       for (const id of sessions) {
         const inbox = await this.client.listInbox(id, signal);
         if (inbox.some((item) => openCode2BackgroundReport({ ...item.payload, type: item.type })))
@@ -307,12 +343,13 @@ export class OpenCode2BackgroundWork {
     }
   }
 
+  /**
+   * A stop confirms quiescence, so it reads the session's jobs from the
+   * server every poll rather than trusting the ephemeral job events.
+   */
   private async stopJobs(sessionId: string, signal: AbortSignal) {
     try {
-      return await this.client.listBackgroundJobs(
-        { sessionId, kind: "shell", descendants: true },
-        signal,
-      );
+      return await this.client.listBackgroundJobs({ sessionId, descendants: true }, signal);
     } catch (error) {
       if (!signal.aborted) {
         log.warn("background.unreadable", {
@@ -323,25 +360,39 @@ export class OpenCode2BackgroundWork {
     }
   }
 
-  private async stopShells(
+  /**
+   * Stop each running job once: a shell through `DELETE /api/shell/{id}`,
+   * anything else (a sub-agent, an image, a video, a Code Mode script)
+   * through `POST /api/experimental/job/{id}/cancel`.
+   *
+   * Shells keep `DELETE`: it is what 2.3.1 qualified, it stops the command
+   * whether or not its job is listed yet, and the job cancel route ends in
+   * the same `shell.stop(id, "killed")`. The difference is only the report
+   * (`error` with `Shell.NotFoundError` against `cancelled`) and that `DELETE`
+   * also drops the retained output, which a stopped command no longer needs.
+   */
+  private async stopBackgroundJobs(
     jobs: OpenCode2BackgroundJob[],
     attempted: Set<string>,
     ownsStop: () => Promise<boolean>,
     signal: AbortSignal,
   ): Promise<void> {
+    const key = (job: OpenCode2BackgroundJob) =>
+      job.kind === "shell" ? `shell:${job.shellID}` : `job:${job.id}`;
     const running = jobs
-      .filter((job) => job.status === "running" && job.shellID && !attempted.has(job.shellID))
-      .slice(0, MAX_STOPPED_SHELLS - attempted.size);
+      .filter((job) => job.status === "running" && !attempted.has(key(job)))
+      .slice(0, Math.max(0, MAX_STOPPED_JOBS - attempted.size));
     for (let index = 0; index < running.length; index += STOP_DELETE_CONCURRENCY) {
       if (!(await ownsStop())) return;
       await Promise.all(
         running.slice(index, index + STOP_DELETE_CONCURRENCY).map(async (job) => {
           signal.throwIfAborted();
-          const id = job.shellID!;
+          const id = key(job);
           if (attempted.has(id)) return;
           attempted.add(id);
           try {
-            await this.client.removeShell(id, signal);
+            if (job.kind === "shell") await this.client.removeShell(job.shellID, signal);
+            else if (openCode2JobCancelledByRoute(job)) await this.client.cancelJob(job.id, signal);
           } catch (error) {
             if (!signal.aborted) {
               log.warn("background.stop-failed", {
@@ -352,6 +403,34 @@ export class OpenCode2BackgroundWork {
         }),
       );
     }
+  }
+
+  /**
+   * The jobs of `sessionId` and its descendants: filtered from the tracker
+   * while the job events keep it current, otherwise the server's own
+   * `descendants` read.
+   */
+  private async subtreeJobs(sessionId: string): Promise<OpenCode2BackgroundJob[]> {
+    if (!this.jobs.current) {
+      return this.client.listBackgroundJobs({ sessionId, descendants: true });
+    }
+    const owned: OpenCode2BackgroundJob[] = [];
+    for (const job of await this.jobs.list()) {
+      if (await this.ownedBy(job.sessionID, sessionId)) owned.push(job);
+    }
+    return owned;
+  }
+
+  /** Whether `sessionId` is `ancestorId` or one of its descendants (parents are remembered). */
+  private async ownedBy(sessionId: string, ancestorId: string): Promise<boolean> {
+    let current: string | null | undefined = sessionId;
+    for (let depth = 0; current && depth <= MAX_DEPTH; depth += 1) {
+      if (current === ancestorId) return true;
+      let parent = this.parents.get(current);
+      if (parent === undefined) parent = await this.parentOf(current);
+      current = parent;
+    }
+    return false;
   }
 
   /** The session's descendants, breadth first and bounded. */
@@ -396,13 +475,6 @@ export class OpenCode2BackgroundWork {
       this.parents.delete(this.parents.keys().next().value!);
     }
   }
-}
-
-/** A background shell still running, or one whose report may not have reached its session yet. */
-function pendingShell(job: OpenCode2BackgroundJob, now: number): boolean {
-  if (job.status === "running") return true;
-  const completed = job.time.completed;
-  return completed !== undefined && now - completed < OPENCODE2_SHELL_REPORT_GRACE_MS;
 }
 
 /** A child about to start, or one whose report may not have reached its parent yet. */

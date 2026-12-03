@@ -109,6 +109,43 @@ export function readTurnResponses(state: SessionState, entries: SessionEntry[] |
   return { turnId, responses };
 }
 
+/** The `usage` entry kind Pi's own cache warmer writes; every other kind is an extension's record. */
+const PI_CACHE_WARM_KIND = "cache_warm";
+
+export interface SubagentUsage {
+  costUsd: number;
+  input: number;
+  output: number;
+}
+
+/**
+ * What extensions recorded with `pi.appendUsage()` (Pi 1.8.0) during this
+ * turn: `usage` entries of any kind but Pi's own `cache_warm`, such as a
+ * sub-agent's run. They already count in the turn's cost (it is a delta of
+ * Pi's session sum, which includes them); this names that share as sub-agent
+ * spend. Input counts every prompt token class (input, cache read and write).
+ */
+export function readSubagentUsage(
+  entries: SessionEntry[] | undefined,
+  start: number | undefined,
+): SubagentUsage | undefined {
+  if (!entries || start === undefined) return undefined;
+  let found: SubagentUsage | undefined;
+  for (let index = start; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    if (entry.type !== "usage" || entry.kind === PI_CACHE_WARM_KIND || !isObject(entry.usage)) {
+      continue;
+    }
+    const usage = entry.usage as unknown as Record<string, unknown>;
+    found ??= { costUsd: 0, input: 0, output: 0 };
+    found.costUsd += numberOrZero(isObject(usage.cost) ? usage.cost.total : undefined);
+    found.input +=
+      numberOrZero(usage.input) + numberOrZero(usage.cacheRead) + numberOrZero(usage.cacheWrite);
+    found.output += numberOrZero(usage.output);
+  }
+  return found;
+}
+
 /** The latest answer on the active branch, including after a resume. */
 export function latestStoredModel(state: SessionState): string | undefined {
   try {

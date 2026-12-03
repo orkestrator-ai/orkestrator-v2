@@ -32,6 +32,9 @@ export function idleDetachDue(state: SessionState, now: number): boolean {
   // `sessionIsWorking` includes a running background child: a sub-agent still
   // writing files is work even after its launching turn has ended.
   if (sessionIsWorking(state) || state.dispatching) return false;
+  // The SDK is retrying this session's transport (`connection-state.ts`):
+  // releasing the agent now would dispose the executor that is reconnecting.
+  if (state.connection) return false;
   return now - state.lastAccessed >= IDLE_DETACH_MS;
 }
 

@@ -19,7 +19,9 @@ import {
   type FollowableRun,
 } from "./prompt.js";
 import { newSessionState } from "./agent-session.js";
-import { publicActivity, publicContextUsage } from "./public.js";
+import { publicActivity, publicContextUsage, publicRuntime } from "./public.js";
+import { IDLE_DETACH_MS, idleDetachDue } from "./idle-detach.js";
+import { CURSOR_RECONNECTING_NOTICE_ID } from "./runtime-notices.js";
 import { sessionIsWorking, type SessionState } from "./state.js";
 import {
   ABANDONED_COMPACTION_NOTE,
@@ -713,9 +715,137 @@ test("dispatch repeats hosted workflow tools on the SDK run", async () => {
     cwd: "/workspace",
     sandboxOptions: { enabled: true },
     customTools: { submit_consolidated_review: submit },
+    onConnectionStateChange: expect.any(Function),
   });
   controlled.finish({ status: "completed" });
   await handle.completion;
+});
+
+/**
+ * SDK 1.5.3's `onConnectionStateChange`: the run goes quiet while the SDK
+ * retries its transport. The session shows why, and is not released as idle
+ * while the retry is in flight.
+ */
+test("a run whose connection drops and recovers shows a notice and is not idle-detached", async () => {
+  const state = runningSession();
+  const controlled = controlledRun();
+  const run = Object.assign(controlled, {
+    id: "run-reconnect",
+    status: "running" as const,
+    onDidChangeStatus: () => () => undefined,
+  });
+  let sendOptions: Parameters<SDKAgent["send"]>[1];
+  const agent = {
+    send: async (_message: unknown, options: Parameters<SDKAgent["send"]>[1]) => {
+      sendOptions = options;
+      return run;
+    },
+  } as unknown as SDKAgent;
+  state.agent = agent;
+  const handle = await dispatchPrompt(state, agent, { prompt: "Work", images: [] });
+  const report = sendOptions?.local?.onConnectionStateChange;
+  expect(report).toBeFunction();
+
+  // Long untouched, and the run's own status already reads idle: only the
+  // retry stands between this session and an idle detach.
+  state.lastAccessed = Date.now() - 2 * IDLE_DETACH_MS;
+  state.status = "idle";
+  report!({
+    state: "reconnecting",
+    attempt: 2,
+    trigger: { errorClass: "RetriableError", stallAborted: true },
+  });
+  expect(state.connection).toMatchObject({ attempt: 2 });
+  expect(publicRuntime(state).notices).toContainEqual(
+    expect.objectContaining({
+      id: CURSOR_RECONNECTING_NOTICE_ID,
+      code: "reconnecting",
+      severity: "warning",
+      source: "provider",
+      message: "Reconnecting to Cursor (attempt 2)",
+    }),
+  );
+  expect(idleDetachDue(state, Date.now())).toBe(false);
+
+  report!({ state: "connected" });
+  expect(state.connection).toBeUndefined();
+  expect(publicRuntime(state).notices ?? []).not.toContainEqual(
+    expect.objectContaining({ id: CURSOR_RECONNECTING_NOTICE_ID }),
+  );
+  // The idle clock restarts from the recovery, not from before the outage.
+  expect(idleDetachDue(state, Date.now())).toBe(false);
+  expect(idleDetachDue(state, Date.now() + IDLE_DETACH_MS)).toBe(true);
+
+  // A retry still open when the run ends goes with it.
+  state.status = "running";
+  report!({ state: "reconnecting", attempt: 1 });
+  controlled.finish({ status: "finished" });
+  await handle.completion;
+  expect(state.connection).toBeUndefined();
+  expect(publicRuntime(state).notices ?? []).toEqual([]);
+});
+
+describe("usage of a run that did not finish", () => {
+  test("a turn cancelled after some model calls records those calls as a lower bound", async () => {
+    const state = runningSession();
+    applyInteractionUpdate(state, {
+      type: "model-call-completed",
+      modelCallId: "m1",
+      usage: { inputTokens: 100, outputTokens: 20 },
+    });
+    applyInteractionUpdate(state, {
+      type: "model-call-completed",
+      modelCallId: "m2",
+      usage: { inputTokens: 150, outputTokens: 30 },
+    });
+    const run = controlledRun();
+    const completion = followRun(state, run, state.promptSequence, { prompt: "x", images: [] });
+    // An older report, or one that missed a call: the run's figure is the
+    // smaller in output tokens, the calls watched complete the smaller in input.
+    run.finish({
+      status: "cancelled",
+      usage: { inputTokens: 200, outputTokens: 40, cacheReadTokens: 5 },
+    } as FakeRunResult);
+    await completion;
+    expect(state.usage?.turn).toEqual({
+      inputTokens: 250,
+      outputTokens: 50,
+      cacheReadTokens: 5,
+    });
+    expect(state.usage?.turns?.at(-1)).toMatchObject({ inputTokens: 250, outputTokens: 50 });
+  });
+
+  test("a failed run with no usage report still records the calls that completed", async () => {
+    const state = runningSession();
+    applyInteractionUpdate(state, {
+      type: "model-call-completed",
+      modelCallId: "m1",
+      usage: { inputTokens: 80, outputTokens: 8 },
+    });
+    const run = controlledRun();
+    const completion = followRun(state, run, state.promptSequence, { prompt: "x", images: [] });
+    run.finish({ status: "error", error: { message: "boom" } } as FakeRunResult);
+    await completion;
+    expect(state.status).toBe("error");
+    expect(state.usage?.turn).toMatchObject({ inputTokens: 80, outputTokens: 8 });
+  });
+
+  test("a finished run's own report stays authoritative", async () => {
+    const state = runningSession();
+    applyInteractionUpdate(state, {
+      type: "model-call-completed",
+      modelCallId: "m1",
+      usage: { inputTokens: 500, outputTokens: 50 },
+    });
+    const run = controlledRun();
+    const completion = followRun(state, run, state.promptSequence, { prompt: "x", images: [] });
+    run.finish({
+      status: "finished",
+      usage: { inputTokens: 400, outputTokens: 40 },
+    } as FakeRunResult);
+    await completion;
+    expect(state.usage?.turn).toEqual({ inputTokens: 400, outputTokens: 40 });
+  });
 });
 
 describe("terminal run usage", () => {

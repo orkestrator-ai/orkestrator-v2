@@ -92,8 +92,20 @@ import {
   type SessionState,
 } from "./state.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { clearConnectionState, connectionStateListener } from "./connection-state.js";
+import { blockedInlineMcpNames, noteInlineMcpServersBlocked } from "./inline-mcp-policy.js";
+import { noteOrphanedRunClosed, onOrphanedRunClosed } from "./orphaned-runs.js";
 
 const log = createLogger("bridge.cursor");
+
+// The SDK closes a run whose owning process exited on resume and on the next
+// send; the store write is the only place that shows. Count it on the session
+// that holds the agent (`orphaned-runs.ts`).
+onOrphanedRunClosed((agentId, runId) => {
+  for (const state of sessions.values()) {
+    if (state.agentId === agentId) noteOrphanedRunClosed(state, runId);
+  }
+});
 
 export class CredentialError extends Error {
   constructor(message: string) {
@@ -339,6 +351,11 @@ export function setCursorSkillsProjectForTests(directory?: string): void {
 
 /** Fingerprints of the MCP files each attached agent was created from. */
 const attachedConfigKeys = new WeakMap<SessionState, string>();
+
+/** The MCP configuration fingerprint the attached agent was built from. */
+export function attachedMcpConfigKey(state: SessionState): string | undefined {
+  return attachedConfigKeys.get(state);
+}
 /** The per-file digests behind each attached agent's fingerprint, and when they were read. */
 const attachedConfigRevisions = new WeakMap<
   SessionState,
@@ -552,6 +569,10 @@ async function attach(state: SessionState): Promise<SDKAgent> {
       settingSources,
       sandboxOptions: { enabled: policy.sandbox === "provider" },
       autoReview: policy.sandbox === "provider" && policy.approvals === "auto-approve",
+      // The SDK's transport retry, reported so a reconnect pauses idle
+      // detaching and shows a notice. Not persisted by the SDK, so it is set
+      // here for create and resume alike, and repeated on each send.
+      onConnectionStateChange: connectionStateListener(state),
       ...(customTools ? { customTools } : {}),
       ...(readBoundary
         ? { resourceProviderOptions: cursorReadBoundaryExecutors(readBoundary, workingDirectory) }
@@ -585,7 +606,23 @@ async function attach(state: SessionState): Promise<SDKAgent> {
         }
       : {}),
   };
-  const releaseWarmWorkspace = await prewarmCursorWorkspace(options, policy.sandbox);
+  // Servers the team's policy refused under this same configuration: leaving
+  // them out is what lets the session start at all (`inline-mcp-policy.ts`).
+  withoutInlineMcpServers(state, options, blockedInlineMcpNames(state, configKey));
+  let releaseWarmWorkspace: Awaited<ReturnType<typeof prewarmCursorWorkspace>>;
+  try {
+    releaseWarmWorkspace = await prewarmCursorWorkspace(options, policy.sandbox);
+  } catch (error) {
+    if (!noteInlineMcpServersBlocked(state, error, configKey)) {
+      await closeHosted?.();
+      throw error;
+    }
+    withoutInlineMcpServers(state, options, blockedInlineMcpNames(state, configKey));
+    // Still only a warm-up: a second refusal surfaces on the send instead.
+    releaseWarmWorkspace = await prewarmCursorWorkspace(options, policy.sandbox).catch(
+      () => undefined,
+    );
+  }
   state.workspaceWarmRelease = releaseWarmWorkspace;
   state.agentLocalOptions = options.local;
 
@@ -667,6 +704,25 @@ async function attach(state: SessionState): Promise<SDKAgent> {
   }
 }
 
+/** Drop refused inline MCP servers from an attach's options and its reported names. */
+function withoutInlineMcpServers(
+  state: SessionState,
+  options: AgentOptions,
+  names: readonly string[],
+): void {
+  if (names.length === 0) return;
+  if (options.mcpServers) {
+    const kept = Object.fromEntries(
+      Object.entries(options.mcpServers).filter(([name]) => !names.includes(name)),
+    );
+    if (Object.keys(kept).length > 0) options.mcpServers = kept;
+    else delete options.mcpServers;
+  }
+  if (state.mcpServerNames) {
+    state.mcpServerNames = state.mcpServerNames.filter((name) => !names.includes(name));
+  }
+}
+
 /**
  * Dispose an agent that finished attaching after its session was closed.
  *
@@ -725,6 +781,7 @@ export async function detachAgent(state: SessionState): Promise<void> {
   state.hostedMcpClose = undefined;
   state.hostedMcpTools = undefined;
   state.agentLocalOptions = undefined;
+  clearConnectionState(state);
   await Promise.allSettled([
     ...(agent ? [agent[Symbol.asyncDispose]()] : []),
     ...(releaseWarmWorkspace ? [releaseWarmWorkspace()] : []),

@@ -516,6 +516,28 @@ describe("describeInteraction: MCP elicitation", () => {
     expect(described?.elicitationId).toBeUndefined();
   });
 
+  test("the registration's environmentId (0.173.0) is kept when it is a bounded id", () => {
+    const base = { threadId: "thread-1", mode: "url", serverName: "linear", url: "https://x" };
+    expect(describeWith(ELICITATION, { ...base, environmentId: "env-remote" })).toMatchObject({
+      serverName: "linear",
+      environmentId: "env-remote",
+    });
+    for (const environmentId of [null, "", "x".repeat(129), "a\nb", 7]) {
+      expect(describeWith(ELICITATION, { ...base, environmentId })).not.toHaveProperty(
+        "environmentId",
+      );
+    }
+    expect(
+      describeWith(ELICITATION, {
+        threadId: "thread-1",
+        mode: "form",
+        message: "ok?",
+        requestedSchema: {},
+        environmentId: "env-1",
+      }),
+    ).toMatchObject({ kind: "mcp-form", environmentId: "env-1" });
+  });
+
   test("serverName and message are omitted when they are not non-empty strings", () => {
     const described = describeWith(ELICITATION, {
       threadId: "thread-1",

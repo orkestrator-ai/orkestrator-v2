@@ -46,6 +46,10 @@ const platformOptions: Array<Record<string, unknown>> = [];
 const prewarmOptions: Array<Record<string, unknown>> = [];
 const sandboxBootstrapOptions: Array<Record<string, unknown>> = [];
 let prewarmFails = false;
+/** Errors the next workspace warm-ups throw, in order (SDK 1.5.3 MCP policy refusals). */
+let prewarmRefusals: Error[] = [];
+/** The inline MCP server names each warm-up saw, read when it ran. */
+const prewarmMcpNames: string[][] = [];
 let warmWorkspaceReleases = 0;
 
 function fakeSdkAgent(agentId: string) {
@@ -97,6 +101,9 @@ const createTestPlatform = async (options: Record<string, unknown>) => {
         return async () => {};
       }
       prewarmOptions.push(options);
+      prewarmMcpNames.push(Object.keys((options.mcpServers as object | undefined) ?? {}));
+      const refusal = prewarmRefusals.shift();
+      if (refusal) throw refusal;
       if (prewarmFails) throw new Error("workspace scan unavailable");
       return async () => {
         warmWorkspaceReleases += 1;
@@ -219,6 +226,8 @@ beforeEach(async () => {
   prewarmOptions.length = 0;
   sandboxBootstrapOptions.length = 0;
   prewarmFails = false;
+  prewarmRefusals = [];
+  prewarmMcpNames.length = 0;
   warmWorkspaceReleases = 0;
   delete process.env.ORKESTRATOR_BRIDGE_EXECUTION_POLICY;
   delete process.env.ORKESTRATOR_AGENT_MCP_URL;
@@ -473,6 +482,58 @@ describe("ensureAgent", () => {
 
     await Promise.all([detachAgent(providerState), detachAgent(unsandboxedState)]);
     expect(warmWorkspaceReleases).toBe(2);
+  });
+
+  test("passes the connection-state listener on create and on resume", async () => {
+    const fresh = newSessionState();
+    await ensureAgent(fresh);
+    expect((created[0]?.local as Record<string, unknown>)?.onConnectionStateChange).toBeFunction();
+
+    const returning = newSessionState();
+    returning.agentId = "agent-1";
+    await ensureAgent(returning);
+    expect(
+      (resumedOptions[0]?.local as Record<string, unknown>)?.onConnectionStateChange,
+    ).toBeFunction();
+  });
+
+  /**
+   * SDK 1.5.3 fails the workspace start when the team's MCP policy refuses an
+   * inline server. The session names what was refused and why, and starts
+   * without it, rather than failing every send.
+   */
+  test("starts without inline MCP servers the team's policy refused, and says so", async () => {
+    const state = newSessionState();
+    state.agentMcp = { url: "http://127.0.0.1:4567/mcp", token: "tab-token" };
+    const refusal = Object.assign(new Error("Inline mcpServers were rejected"), {
+      name: "InlineMcpServersBlockedError",
+      servers: [{ name: "orkestrator", reason: "teamNetworkAllowlist", message: "not allowed" }],
+    });
+    // The SDK rethrows it wrapped, with the refusal as the cause.
+    prewarmRefusals = [Object.assign(new Error("workspace failed"), { cause: refusal })];
+
+    await expect(ensureAgent(state)).resolves.toMatchObject({ agentId: "created-agent" });
+
+    // Warmed once with the server, once without; created without it.
+    expect(prewarmMcpNames).toEqual([["orkestrator"], []]);
+    expect(created[0]?.mcpServers).toBeUndefined();
+    expect(state.mcpServerNames).toEqual([]);
+    const { publicRuntime } = await import("./public.js");
+    expect(publicRuntime(state).notices).toContainEqual(
+      expect.objectContaining({
+        id: "cursor-inline-mcp-blocked",
+        code: "config-not-applied",
+        severity: "error",
+        source: "provider",
+        subject: "orkestrator",
+        message: expect.stringContaining("orkestrator (not on the team network allowlist)"),
+      }),
+    );
+
+    // A later attach under the same configuration leaves it out up front.
+    await detachAgent(state);
+    await ensureAgent(state);
+    expect(prewarmMcpNames).toEqual([["orkestrator"], [], []]);
   });
 
   test("continues attaching when the optional workspace warm-up fails", async () => {

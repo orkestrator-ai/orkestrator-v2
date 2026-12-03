@@ -42,6 +42,7 @@ import {
   setSessionReadOnly,
 } from "./acp-session.js";
 import { acpTranscriptRevision, observationHub, stateRevisions } from "./acp-state-revision.js";
+import { parkStandardElicitation } from "./acp-elicitation.js";
 import { nativeFetch, NativeAbortController, waitFor } from "./acp-test-harness.js";
 import { failTranscriptLimit } from "./acp-transcript.js";
 import { normalizeAcpSessionConfig } from "./session-config.js";
@@ -356,6 +357,55 @@ describe("state revision harness", () => {
         mode: "url",
         url: "ftp://example.com/",
       }),
+    );
+    await step(state, "standard elicitation parked", "state", () =>
+      parkStandardElicitation(state, child, 12, {
+        sessionId: VENDOR_SESSION,
+        message: "Name?",
+        mode: "form",
+        requestedSchema: { type: "object", properties: { name: { type: "string" } } },
+      }),
+    );
+    await step(state, "standard url elicitation parked", "state", () =>
+      parkStandardElicitation(state, child, 13, {
+        sessionId: VENDOR_SESSION,
+        message: "Sign in",
+        mode: "url",
+        elicitationId: "e-1",
+        url: "https://example.com/auth",
+      }),
+    );
+    await step(state, "standard url elicitation completed", "state", () =>
+      applyVendorUpdate(state, "elicitation/complete", { elicitationId: "e-1" }),
+    );
+    await step(state, "sub-agent announced", "transcript", () =>
+      send({ sessionUpdate: "subagent_update", sessionId: "child", state: { state: "running" } }),
+    );
+    await step(state, "child tool call", "transcript", () =>
+      applySessionUpdate(state, {
+        sessionId: "child",
+        update: { sessionUpdate: "tool_call", toolCallId: "c1", title: "Read" },
+      }),
+    );
+    await step(state, "session message", "transcript", () =>
+      send({
+        sessionUpdate: "session_message",
+        messageId: "m1",
+        senderSessionId: "child",
+        content: [{ type: "text", text: "done" }],
+      }),
+    );
+    await step(state, "plan by id", "transcript", () =>
+      send({
+        sessionUpdate: "plan_update",
+        plan: { type: "markdown", planId: "p1", content: "# Plan" },
+      }),
+    );
+    await step(state, "plan removed", "transcript", () =>
+      send({ sessionUpdate: "plan_removed", planId: "p1" }),
+    );
+    await step(state, "compaction", "transcript", () =>
+      send({ sessionUpdate: "compaction_update", compactionId: "c1", status: "in_progress" }),
     );
     await step(state, "cancel denies parked requests", "state", async () => {
       expect((await post(`/session/${state.id}/cancel`)).status).toBe(202);

@@ -507,6 +507,41 @@ describe("Pi adapter", () => {
     expect(entry(after, "pi:user", "work").preservedFields).toEqual([]);
   });
 
+  test("Pi: an entry's MCP protocol revision (Pi 1.8) survives an edit; an unknown one is invalid", async () => {
+    fixture.write(
+      "home/.pi/agent/mcp.json",
+      JSON.stringify({
+        $schema: "https://pi.dev/schemas/mcp.schema.json",
+        mcpServers: {
+          stateless: { url: "https://s.example/mcp", protocol: "2026-07-28" },
+          stale: { command: "x", protocol: "2025-06-18" },
+        },
+      }),
+    );
+    const targetId = await targetIdFor(fixture, "pi", "backend");
+    let snapshot = await fixture.service.snapshot({ targetId });
+    const stateless = entry(snapshot, "pi:user", "stateless");
+    expect(stateless.status).toBe("effective");
+    expect(stateless.preservedFields).toEqual(["protocol"]);
+    expect(entry(snapshot, "pi:user", "stale").statusReason).toContain('"auto" or "2026-07-28"');
+    await fixture.service.mutate(
+      mutation(targetId, {
+        kind: "update",
+        entryId: stateless.entryId,
+        expectedRevision: revision(snapshot, "pi:user")!,
+        patch: { url: { kind: "set", value: "https://s2.example/mcp" } },
+      }),
+    );
+    const saved = JSON.parse(fixture.read("home/.pi/agent/mcp.json"));
+    expect(saved.$schema).toBe("https://pi.dev/schemas/mcp.schema.json");
+    expect(saved.mcpServers.stateless).toEqual({
+      url: "https://s2.example/mcp",
+      protocol: "2026-07-28",
+    });
+    snapshot = await fixture.service.snapshot({ targetId });
+    expect(entry(snapshot, "pi:user", "stateless").status).toBe("effective");
+  });
+
   test("Pi: a file saved with a UTF-8 BOM is read and edited, and saved the way Pi saves it", async () => {
     // Pi 1.4 strips one leading BOM when it reads `mcp.json`; its own editor
     // writes the file back without one, and so does this one.

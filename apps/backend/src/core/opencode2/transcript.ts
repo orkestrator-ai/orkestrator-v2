@@ -117,7 +117,7 @@ export async function openCode2HeadContext(
  */
 export function openCode2BackgroundReportBody(
   text: string,
-  kind: "subagent" | "shell",
+  kind: "subagent" | "shell" | "image" | "video" | "codemode",
   knownTail?: string,
 ): string | undefined {
   const tag = new RegExp(`^\\s*<background-result\\s+kind="${kind}"`).test(text)
@@ -246,13 +246,69 @@ export function openCode2ShellReportMetadata(
     : undefined;
 }
 
+/** The `metadata.source` of a generated image's, a video's and a Code Mode script's report (2.4.x). */
+const JOB_REPORT_KINDS = {
+  generate_image: "image",
+  generate_video: "video",
+  codemode: "codemode",
+} as const;
+
+/**
+ * A background image, video or Code Mode script's report to its session
+ * (2.4.x `tool/plugin/image-generate.ts`, `video-generate.ts`,
+ * `codemode/job.ts`): a `synthetic` row with `metadata: { source, jobID,
+ * state, path? }`, admitted to the inbox and waking the session.
+ */
+export function openCode2JobReport(
+  message: unknown,
+): { kind: "image" | "video" | "codemode"; meta: Record<string, unknown> } | undefined {
+  const row = asRecord(message);
+  const meta = asRecord(row?.metadata);
+  if (row?.type !== "synthetic" || !meta || !nonEmptyString(meta.jobID)) return undefined;
+  const source = meta.source;
+  if (typeof source !== "string") return undefined;
+  const kind = Object.hasOwn(JOB_REPORT_KINDS, source)
+    ? JOB_REPORT_KINDS[source as keyof typeof JOB_REPORT_KINDS]
+    : undefined;
+  return kind ? { kind, meta } : undefined;
+}
+
 /**
  * Whether a row reports background work to the session it wakes: a
- * sub-agent's report (2.3.0) or a background shell's (2.3.1). The run such a
- * report wakes continues the request whose run launched the work.
+ * sub-agent's report (2.3.0), a background shell's (2.3.1), or a generated
+ * image's, video's or Code Mode script's (2.4.x). The run such a report wakes
+ * continues the request whose run launched the work.
  */
 export function openCode2BackgroundReport(message: unknown): boolean {
-  return openCode2SubagentReport(message) !== undefined || openCode2BackgroundShellReport(message);
+  return (
+    openCode2SubagentReport(message) !== undefined ||
+    openCode2BackgroundShellReport(message) ||
+    openCode2JobReport(message) !== undefined
+  );
+}
+
+/**
+ * A finished image, video or Code Mode script, as a status row: its heading
+ * (the row's description, its state and its file) over the report's body.
+ */
+function backgroundJobNotice(message: unknown): string | null {
+  const report = openCode2JobReport(message);
+  if (!report) return null;
+  const row = asRecord(message);
+  const text = typeof row?.text === "string" ? row.text : "";
+  const body = (openCode2BackgroundReportBody(text, report.kind) ?? "").trim();
+  const label =
+    nonEmptyString(row?.description) ??
+    (report.kind === "codemode"
+      ? "Script"
+      : report.kind === "video"
+        ? "Video generation"
+        : "Image generation");
+  const state = nonEmptyString(report.meta.state) ?? "completed";
+  const verb = state === "cancelled" ? "stopped" : state === "error" ? "failed" : state;
+  const path = nonEmptyString(report.meta.path);
+  const heading = `${label} ${verb}${path ? `: ${path}` : ""}`;
+  return body ? `${heading}\n${body}` : heading;
 }
 
 /** The whole report body of a background command that was removed while it ran (2.3.1). */
@@ -542,6 +598,16 @@ export function normalizeOpenCode2Group(
       const text = typeof row.text === "string" ? row.text : "";
       const shell = backgroundShellNotice(row.metadata, description, text);
       if (shell) return [statusRow(id, createdAt, shell)];
+      const job = backgroundJobNotice(row);
+      if (job)
+        return [
+          statusRow(
+            id,
+            createdAt,
+            job,
+            row.metadata && asRecord(row.metadata)?.state === "error" ? "error" : "info",
+          ),
+        ];
       return [statusRow(id, createdAt, description ?? (text || "OpenCode added a note"))];
     }
     case "system":

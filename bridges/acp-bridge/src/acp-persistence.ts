@@ -589,6 +589,29 @@ export function normalizeBridgePart(
     };
   }
 
+  if (value.type === "compaction") {
+    const compactionId = boundedString(value.compactionId, MAX_TOOL_ID_BYTES)?.trim();
+    if (!compactionId || typeof value.content !== "string") return null;
+    // One still running when the process stopped never finishes: nothing will
+    // report it again, so it is shown as ended rather than as live work.
+    const settled = value.toolState === "success" || value.toolState === "failure";
+    const toolError = settled ? boundedString(value.toolError, MAX_TOOL_TITLE_BYTES) : undefined;
+    return {
+      type: "compaction",
+      content: truncateUtf8(value.content, MAX_MESSAGE_TEXT_BYTES),
+      toolState: settled ? (value.toolState as "success" | "failure") : "failure",
+      ...(settled
+        ? toolError
+          ? { toolError }
+          : {}
+        : { toolError: "Compaction interrupted by a restart" }),
+      compactionId,
+      sourcePartId,
+      sourceMessageId,
+      ...(createdAt ? { createdAt } : {}),
+    };
+  }
+
   if (value.type === "file") {
     const content = boundedString(value.content, MAX_TOOL_PATH_BYTES);
     if (!content) return null;

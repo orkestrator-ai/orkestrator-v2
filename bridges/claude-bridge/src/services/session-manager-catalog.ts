@@ -391,11 +391,24 @@ export async function performSessionMcpAction(
   }
 }
 
+/**
+ * Write `text` into the running turn as a mid-turn message.
+ *
+ * `relayed` marks text the user did not write: agent mail a backend relays
+ * into the turn. Since Claude Code 2.1.332 a mid-turn message counts as the
+ * user's own where feature flags are not fetched, and the CLI asks hosts to
+ * mark relayed text `isSynthetic: true`. The CLI then stores it as a meta
+ * message, which the 0.3.335 SDK's session reader appears to drop
+ * (`keepMeta: false`), so a reload may show no bubble for it. Off unless the
+ * caller says so: the `/steer` route carries no other sign of where the text
+ * came from.
+ */
 export async function steerClaudeSession(
   sessionId: string,
   text: string,
   requestId: string,
   expectedRunId: string,
+  options: { relayed?: boolean } = {},
 ): Promise<"applied" | "idle" | "mismatch" | "unknown" | NativeAgentSteerRejectedOutcome> {
   const capacityRefusal: NativeAgentSteerRejectedOutcome = {
     outcome: "rejected",
@@ -451,6 +464,7 @@ export async function steerClaudeSession(
     priority: "now",
     uuid: requestId as SDKUserMessage["uuid"],
     session_id: session.sdkSessionId,
+    ...(options.relayed === true ? { isSynthetic: true } : {}),
   };
   await steerTestHooks?.beforePushInput?.();
   const pushed = session.queryControl.pushInput(message);

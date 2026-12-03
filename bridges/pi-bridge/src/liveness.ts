@@ -66,7 +66,12 @@ export function touchesLiveness(request: SessionRouteRequest): boolean {
   // The backend names a session after its first turn; not a person's action.
   if (request.action === "title") return false;
   // A pause on a parked approval; the parked approval already blocks detach.
-  if (request.action === "approvals" && request.detail !== undefined) return false;
+  if (
+    (request.action === "approvals" || request.action === "interactions") &&
+    request.detail !== undefined
+  ) {
+    return false;
+  }
   return true;
 }
 

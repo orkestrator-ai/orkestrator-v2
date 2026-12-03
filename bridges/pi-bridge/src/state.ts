@@ -21,6 +21,7 @@ import type {
   NativeAgentTurnUsage,
 } from "@orkestrator/protocol/native-agent";
 import { RuntimeHealthRecorder } from "@orkestrator/protocol/runtime-health";
+import type { PiRateLimitWindow } from "./provider-limits.js";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import { bridgeGeneration, MAX_STEER_JOURNAL } from "./config.js";
 import { stateChanged } from "./observation.js";
@@ -100,6 +101,13 @@ export interface BridgeToolPart {
   toolError?: string;
   toolDiff?: BridgeToolDiff;
   /**
+   * A bounded line about the result its text may not carry: a truncated
+   * `bash` whose full output could not be saved (`fullOutputError`), or a
+   * `read` image the model cannot see (`imageUnsupportedByModel`). See
+   * `tool-rendering.ts`. Bridge-side until a shared tool part names it.
+   */
+  toolNotice?: string;
+  /**
    * The tool call that made this one, when Pi ran it on that call's behalf
    * (`ctx.executeTool()`, which is how a `codemode` script calls its tools).
    * Named as every other bridge names the same link, so the renderer's
@@ -163,6 +171,12 @@ export interface BridgeStatusPart {
   sourceMessageId: string;
   createdAt?: string;
   severity?: "info" | "warning" | "error";
+  /**
+   * On a turn-failure line: the wait the provider's last failed response
+   * asked for (`provider-limits.ts`), bounded to a day. Bridge-side until the
+   * shared failure record carries `retryAfterMs` (shapes.md §5).
+   */
+  retryAfterMs?: number;
 }
 
 /** An image the agent produced or read. Bytes stay behind `fileUrl`. */
@@ -256,10 +270,20 @@ export interface TurnUsage {
   reasoningTokens?: number;
 }
 
+/**
+ * A turn row with the sub-agent share of its spend (shapes.md §6): what
+ * extensions recorded with `pi.appendUsage()` during the turn, already inside
+ * `costUsd`. Declared here until the shared row carries the fields everywhere.
+ */
+export type PiTurnUsage = NativeAgentTurnUsage & {
+  subagentCostUsd?: number;
+  subagentTokens?: { input?: number; output?: number };
+};
+
 export interface PersistedUsage {
   turn: TurnUsage;
   /** Provider-native per-turn rows, newest last and bounded to twenty. */
-  turns?: NativeAgentTurnUsage[];
+  turns?: PiTurnUsage[];
   /** Cumulative counters used to derive the next turn's exact deltas. */
   sessionTokens?: number;
   sessionToolCalls?: number;
@@ -315,6 +339,32 @@ export interface PendingApproval {
   deadline: InteractionDeadline;
   /** Answers the parked tool call exactly once. Never persisted. */
   settle: (decision: "allow" | "deny", reason?: string) => void;
+  /**
+   * Set when this is an extension's `ctx.ui.confirm()` marked `permission`
+   * (Pi 1.6.1 `blockedKind`) rather than a tool call: the card shows the
+   * dialog's own words, and approving answers `true`.
+   */
+  dialog?: { title: string; message?: string };
+}
+
+/** Pi 1.6.1's `ExtensionUIDialogOptions.blockedKind` (`pi-tui` `ProgramStatus["kind"]`). */
+export type PiDialogBlockedKind = "permission" | "question" | "auth";
+
+/** One extension dialog published as a question card. */
+export interface PendingDialog {
+  id: string;
+  method: "select" | "confirm" | "input";
+  blockedKind: PiDialogBlockedKind;
+  title: string;
+  message?: string;
+  /** The choices offered; absent for free text. */
+  options?: string[];
+  /** Free text that should not be echoed, such as a key asked for sign-in. */
+  secret?: boolean;
+  createdAt: number;
+  deadline: InteractionDeadline;
+  /** Answers the dialog exactly once; `undefined` is "no answer". */
+  settle: (answer: string | undefined) => void;
 }
 
 export interface SessionState {
@@ -416,6 +466,12 @@ export interface SessionState {
   pendingSteerDeliveries: Array<{ requestId: string; text: string; expectedRunId: string }>;
   /** Tool calls parked on a human decision, newest last. */
   approvals: Map<string, PendingApproval>;
+  /**
+   * Extension dialogs (`ctx.ui.select`/`confirm`/`input`) published as
+   * questions (`extension-dialogs.ts`). A `confirm` whose `blockedKind` is
+   * `permission` parks in `approvals` instead. Runtime-only.
+   */
+  dialogs?: Map<string, PendingDialog>;
   /** Merge source for the next todo update; restored from the newest part. */
   todos: TodoItem[];
   composer: NativeAgentComposerState;
@@ -576,6 +632,25 @@ export interface SessionState {
    * Runtime-only, reset when a turn is dispatched.
    */
   turnError?: string;
+  /**
+   * The wait the current turn's latest failed provider response asked for
+   * (`retry-after`), from Pi's `after_provider_response` hook. Never persisted.
+   */
+  turnRetryAfterMs?: number;
+  /**
+   * Who asked the current run to stop, in the shared interruption vocabulary
+   * (shapes.md §1): `user` for the bridge's cancel routes, `system` for the
+   * bridge's own timeout or turn-end abort, `session` for an extension's
+   * `ctx.abort()` (bound `abortHandler`). Unset when Pi reported an aborted
+   * run nobody here asked for, which `finishTurn` reads as `provider`.
+   */
+  turnAbortSource?: "user" | "session" | "system";
+  /** The interruption of the last turn that ended cancelled; bridge-side for Phase 4. */
+  lastInterruption?: { source: "user" | "session" | "system" | "provider" };
+  /** `turnRetryAfterMs` of the turn that set `error`; published beside it. */
+  errorRetryAfterMs?: number;
+  /** Provider rate-limit windows from response headers, newest last (`provider-limits.ts`). */
+  rateLimits?: PiRateLimitWindow[];
   turnStartedAt?: number;
   /**
    * When the in-flight turn's `PROMPT_TIMEOUT_MS` budget runs out, which denies
@@ -918,5 +993,5 @@ export function sessionIsWorking(state: SessionState): boolean {
  * nobody needs to look at.
  */
 export function sessionIsBlocked(state: SessionState): boolean {
-  return state.approvals.size > 0;
+  return state.approvals.size > 0 || (state.dialogs?.size ?? 0) > 0;
 }

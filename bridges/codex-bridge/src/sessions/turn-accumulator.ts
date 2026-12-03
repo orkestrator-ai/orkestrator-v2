@@ -179,6 +179,8 @@ export class TurnAccumulator {
    * at it, and recovery must still know an interruption was requested.
    */
   cancelRequested = false;
+  /** Who asked for the stop `cancelRequested` records; the first ask wins. */
+  private cancelSource: "user" | "session" | undefined;
   /**
    * The bridge interrupted this turn because the backend that owned it died
    * (`CodexRuntimeTail.interruptForParentExit`). Nobody asked for the stop, so
@@ -403,16 +405,36 @@ export class TurnAccumulator {
     if (this.phase === "starting") this.phase = "running";
   }
 
-  markCancelling(): void {
+  /**
+   * `source` is who asked: the user's Stop (`user`) or a tab closing the
+   * session that owned the turn (`session`). See {@link interruptionSource}.
+   */
+  markCancelling(source: "user" | "session" = "user"): void {
     // Only a live turn can enter cancelling; a terminal turn stays terminal.
     if (this.isTerminal()) return;
     this.phase = "cancelling";
     this.cancelRequested = true;
+    this.cancelSource ??= source;
   }
 
-  onItemStarted(item: EngineItem, startedAtMs?: number): void {
-    if (item.type === "agent_message") this.interruptOpenAgentMessages(item.id);
-    const accumulator = this.ensureItem(item.id);
+  /**
+   * Who stopped an interrupted turn, for its interruption row (the
+   * provider-neutral `NativeAgentInterruption.source`). app-server's
+   * `turn/completed` names no cause, so the bridge's own record decides: a
+   * stop it sent (`markCancelling`), a stop because the owning backend died
+   * (`stoppedByShutdown`, `system`), or neither (`provider`). Undefined unless
+   * the turn ended interrupted.
+   */
+  get interruptionSource(): "user" | "session" | "system" | "provider" | undefined {
+    if (this.phase !== "interrupted") return undefined;
+    if (this.stoppedByShutdown) return "system";
+    return this.cancelRequested ? (this.cancelSource ?? "user") : "provider";
+  }
+
+  onItemStarted(started: EngineItem, startedAtMs?: number): void {
+    if (started.type === "agent_message") this.interruptOpenAgentMessages(started.id);
+    const accumulator = this.ensureItem(started.id);
+    const item = keepModeration(accumulator, started);
     // A repeated `item/started` must not reset text already streamed, and must
     // not clobber a final item that somehow arrived first.
     const replacesRawFallback = accumulator.rawFallback && item.type === "file_change";
@@ -432,8 +454,9 @@ export class TurnAccumulator {
   }
 
   onItemUpdated(update: EngineItem): void {
-    const item = this.rowScopedPlan(update);
-    const accumulator = this.ensureItem(item.id);
+    const scoped = this.rowScopedPlan(update);
+    const accumulator = this.ensureItem(scoped.id);
+    const item = keepModeration(accumulator, scoped);
     const replacesRawFallback = accumulator.rawFallback && item.type === "file_change";
     if (!accumulator.completed || replacesRawFallback) accumulator.item = item;
     if (replacesRawFallback) accumulator.completed = false;
@@ -458,8 +481,9 @@ export class TurnAccumulator {
   }
 
   /** `item/completed` is authoritative: it replaces everything the deltas built. */
-  onItemCompleted(item: EngineItem, completedAtMs?: number): void {
-    const accumulator = this.ensureItem(item.id);
+  onItemCompleted(completed: EngineItem, completedAtMs?: number): void {
+    const accumulator = this.ensureItem(completed.id);
+    const item = keepModeration(accumulator, completed);
     accumulator.item = item;
     accumulator.completed = true;
     // Authoritative even for a message the bridge had given up on.
@@ -504,6 +528,8 @@ export class TurnAccumulator {
     if (accumulator.completed) return;
     // A cut-off response does not resume: its text is settled as streamed.
     if (accumulator.interrupted) return;
+    // A hidden or blocked reply keeps none of its text.
+    if (accumulator.item?.type === "agent_message" && accumulator.item.moderation) return;
     // A delta can precede its `item/started`, and only agent messages stream
     // text deltas, so this is also where a message opens.
     if (!this.openAgentMessageIds.has(itemId)) {
@@ -954,6 +980,21 @@ export class TurnAccumulator {
       content: indexedToArray(accumulator.contentDeltas),
     };
   }
+}
+
+/**
+ * A reply the provider hid or blocked stays so (`messages/moderation.ts`): its
+ * streamed text is dropped as soon as the moderation arrives, and no later
+ * event for the item without one brings the text back.
+ */
+function keepModeration(accumulator: ItemAccumulator, item: EngineItem): EngineItem {
+  if (item.type !== "agent_message") return item;
+  if (item.moderation) {
+    accumulator.textDelta = "";
+    return item;
+  }
+  const previous = accumulator.item;
+  return previous?.type === "agent_message" && previous.moderation ? previous : item;
 }
 
 function indexedToArray(source: Map<number, string>): string[] {

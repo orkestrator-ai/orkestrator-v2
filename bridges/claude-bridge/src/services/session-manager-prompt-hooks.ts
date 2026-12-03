@@ -23,7 +23,8 @@ import {
   stopRequestedEdge,
 } from "./session-manager-background-tasks.js";
 import { sessions } from "./session-manager-core.js";
-import { refreshSettledToolRows } from "./session-manager-messages.js";
+import { recordInterruptCause, refreshSettledToolRows } from "./session-manager-messages.js";
+import { interruptionFromHookInput } from "./claude-interruption.js";
 import { appendTranscriptNotice } from "./session-manager-prompt-handlers/transcript-notice.js";
 import {
   finishTurnInputIfSettled,
@@ -83,6 +84,23 @@ export async function recordPostCompact(
       trigger: hookInput.trigger,
     },
   });
+  return {};
+}
+
+/**
+ * `Interrupt` (Claude Code 2.1.335+): who stopped the turn and why, kept on
+ * the interruption row (`recordInterruptCause`). Not gated on the turn
+ * generation: the hook names the turn it ended, which the row follows
+ * whichever turn holds the foreground now. Its output is ignored.
+ */
+export async function recordInterruptHook(
+  turn: TurnState,
+  hookInput: HookInput,
+): Promise<HookJSONOutput> {
+  const { session, sessionId } = turn;
+  const cause = interruptionFromHookInput(hookInput);
+  if (!cause || sessions.get(sessionId) !== session || session.deleting) return {};
+  recordInterruptCause(session, sessionId, cause);
   return {};
 }
 

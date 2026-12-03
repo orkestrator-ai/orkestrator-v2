@@ -90,6 +90,9 @@ import {
   isBridgeTranscriptSubRead,
 } from "@orkestrator/protocol/node/bridge-transcript-routes";
 import { cursorTranscriptSource } from "./transcript-source.js";
+import { runtimeHealthSnapshot } from "./runtime-notices.js";
+import { recordTurnFailure } from "./provider-failure.js";
+import { noteInlineMcpServersBlocked } from "./inline-mcp-policy.js";
 import {
   CHANGE_EVIDENCE_ACK_ROUTE,
   CHANGE_EVIDENCE_BODY_ROUTE,
@@ -121,6 +124,7 @@ import {
   applyComposerPatch,
   createSession,
   CredentialError,
+  attachedMcpConfigKey,
   SessionConflictError,
   detachAgent,
   liveExecutionPolicy,
@@ -614,7 +618,7 @@ async function routeSession(
     return json(response, 200, {
       // Steer-journal occupancy is counts and limits only.
       summary: { ...publicRuntime(state), steer: steerJournalSummary(state) },
-      ...state.health.snapshot(),
+      ...runtimeHealthSnapshot(state),
       // On every body, so the backend can tell this bridge from one too old
       // to report which MCP configuration it loaded.
       mcpConfigReporting: MCP_CONFIG_REPORTING_VERSION,
@@ -1333,6 +1337,10 @@ async function dispatchClaimedPrompt(
     });
     state.status = "error";
     state.error = errorText(error);
+    recordTurnFailure(state, error, state.error, requestId ?? `turn-${state.promptSequence}`);
+    // Team MCP policy refused an inline server: name it, and leave it out of
+    // the next attach so the session can still start (`inline-mcp-policy.ts`).
+    noteInlineMcpServersBlocked(state, error, attachedMcpConfigKey(state));
     state.dispatching = false;
     state.currentRunUsage = undefined;
     state.currentTurnOutputTokenEstimate = undefined;

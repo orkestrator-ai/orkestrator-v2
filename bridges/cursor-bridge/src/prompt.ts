@@ -47,7 +47,10 @@ import {
   endStepBeforeAnswer,
   settleAbandonedToolParts,
   settleBackgroundChildren,
+  usageLowerBound,
 } from "./translate.js";
+import { clearConnectionState, connectionStateListener } from "./connection-state.js";
+import { clearRateLimitAfterSuccess, recordTurnFailure } from "./provider-failure.js";
 import { boundTranscript, rowChanged, turnStartIndex } from "./transcript.js";
 import {
   mergeAccountWindows,
@@ -215,14 +218,14 @@ export async function dispatchPrompt(
         // the attached map here so a resumed/recovered reviewer cannot retain
         // the tool descriptor while losing the callback and reporting
         // `Unknown custom tool` when it submits its workflow result.
-        ...(state.hostedMcpTools
-          ? {
-              local: {
-                ...state.agentLocalOptions,
-                customTools: state.hostedMcpTools,
-              },
-            }
-          : {}),
+        local: {
+          ...(state.hostedMcpTools
+            ? { ...state.agentLocalOptions, customTools: state.hostedMcpTools }
+            : {}),
+          // Not persisted by the SDK, and a send's `local` replaces the
+          // agent's, so it is repeated on every send (`connection-state.ts`).
+          onConnectionStateChange: connectionStateListener(state),
+        },
         ...(input.requestId ? { idempotencyKey: input.requestId } : {}),
       },
     );
@@ -348,6 +351,8 @@ async function followStartedRun(
       diagnostics?.close();
       onSettled();
       unsubscribeStatus();
+      // A retry the run never reported recovering from ends with the run.
+      clearConnectionState(state);
       if (state.activeRun === run) {
         state.activeRun = undefined;
         stateChanged(state);
@@ -577,6 +582,7 @@ function finishTurn(
   // transcript is the honest record of what ran.
   state.status = "idle";
   state.error = undefined;
+  if (result.status === "finished") clearRateLimitAfterSuccess(state);
   if (!input.compaction) backfillTerminalAssistantText(state, result.result);
   recordUsage(state, result, streamed, input);
   recordStructuredOutput(state, result.result, input);
@@ -612,6 +618,14 @@ function failTurn(
   state.pendingCancelPromptSequence = undefined;
   state.status = "error";
   state.error = errorText(error);
+  // The SDK's error class says more than its text: a 429's quota window and,
+  // on any error, how long to wait before retrying (`provider-failure.ts`).
+  recordTurnFailure(
+    state,
+    error,
+    state.error,
+    result?.id ?? input.requestId ?? `turn-${state.promptSequence}`,
+  );
   recordUsage(state, result, streamed, input);
   recordStructuredOutput(state, undefined, input);
   journal(state, input.requestId, "failed");
@@ -653,8 +667,17 @@ function recordUsage(
   // (1.3.1 and 1.4.1 alike) declares `RunResult.usage` optional ("absent when none did"), and a
   // turn failed without a terminal result (`failTurn` after a timeout or a
   // rejected wait) has no `RunResult` at all, only what streamed.
+  //
+  // A run that did not finish is the exception. Since 1.5.3 its
+  // `RunResult.usage` also counts the model calls that completed in the turn
+  // it cut short, but an older or partial report can still hold less than the
+  // calls this bridge watched complete. What a cancelled or failed run spent
+  // is therefore the larger reading in each category: a lower bound, never an
+  // estimate.
+  const finished = result?.status === "finished";
+  const terminal = terminalTurnUsage(result?.usage);
   const turn =
-    terminalTurnUsage(result?.usage) ??
+    (finished ? terminal : usageLowerBound(terminal, streamed.total, state.currentRunUsage)) ??
     streamed.total ??
     state.currentRunUsage ??
     state.currentTurnUsage;

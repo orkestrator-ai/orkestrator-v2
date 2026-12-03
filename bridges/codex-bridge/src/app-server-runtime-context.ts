@@ -12,7 +12,11 @@
 import type { ApprovalRequest } from "./app-server/approvals.js";
 import type { InteractionRequest } from "./app-server/interactions.js";
 import { CodexCommandCatalogue } from "./commands/codex-command-catalogue.js";
-import type { EngineRateLimitWindow, EngineUsageSnapshot } from "./engine/types.js";
+import type {
+  EngineRateLimitWindow,
+  EngineSpendControl,
+  EngineUsageSnapshot,
+} from "./engine/types.js";
 import { ThreadRegistry } from "./sessions/thread-registry.js";
 import { DispatchJournal } from "./sessions/dispatch-journal.js";
 import { BridgeSessionStore } from "./sessions/persistence.js";
@@ -227,6 +231,9 @@ export class CodexRuntimeContext {
   /** Invalidation only; refreshing exclusions runs outside the stdout loop. */
   projectSkillsRevision = 0;
   accountRateLimits: EngineRateLimitWindow[] = [];
+  /** Retained beside `accountRateLimits` (`app-server/spend-control.ts`). */
+  accountSpendControl: EngineSpendControl | undefined;
+  accountRateLimitReachedType: string | undefined;
 
   /** Close admission fence shared with lazy thread reattachment. */
   readonly closingSessionIds = new Set<string>();

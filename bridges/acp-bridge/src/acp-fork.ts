@@ -6,6 +6,7 @@ import {
   isObject,
   provider,
   workingDirectory,
+  type AcpProcess,
   type BridgeMessage,
   type SessionState,
 } from "./acp-context.js";
@@ -106,13 +107,32 @@ function parseForkPromptPoints(result: unknown): ForkPromptPoint[] {
  * tab that adopts it sends its own with its first prompt. A read-only session is
  * refused rather than forked into one the review boundary does not cover.
  */
+/**
+ * Standard `session/fork` copies the whole conversation: session cursors, which
+ * would name an earlier point, are not used. A fork at a message is therefore
+ * taken only while that message is in the latest turn, where the whole
+ * conversation is the same fork (a message mid-turn forks with the rest of its
+ * turn, as with Grok).
+ */
+export function assertForkAtLatestTurn(
+  messages: readonly BridgeMessage[],
+  messageId: string,
+): void {
+  const target = messages.findIndex((message) => message.id === messageId);
+  if (target < 0) throw new HttpError(422, "That message is not in this session's transcript");
+  if (messages.slice(target + 1).some((message) => message.role === "user")) {
+    throw new HttpError(422, `${provider} can fork this session only at its latest turn`);
+  }
+}
+
 export async function forkAcpSession(
   state: SessionState,
   upToMessageId: string | undefined,
   signal: AbortSignal,
 ): Promise<SessionState> {
+  // Grok's extension, or standard `session/fork` where the child advertises
+  // `sessionCapabilities.fork` (checked once a child is attached, below).
   const methods = sessionForkMethods(provider);
-  if (!methods) throw new HttpError(422, `${provider} does not support session forks`);
   if (state.readOnly) throw new HttpError(409, "A read-only session cannot be forked");
   if (state.status === "running" || state.dispatching) {
     throw new HttpError(409, "Session is already running");
@@ -128,30 +148,27 @@ export async function forkAcpSession(
   let newSessionId: unknown;
   try {
     const child = await ensureSessionProcess(state, signal);
-    let targetPromptIndex: number | undefined;
-    if (upToMessageId !== undefined) {
-      const points = parseForkPromptPoints(
-        await child.request(
-          methods.promptPoints,
-          { sessionId: state.acpSessionId },
-          RPC_TIMEOUT_MS,
-          signal,
-        ),
+    if (!methods) {
+      if (!child.sessionForkSupported) {
+        throw new HttpError(422, `${provider} does not support session forks`);
+      }
+      if (upToMessageId !== undefined) assertForkAtLatestTurn(state.messages, upToMessageId);
+      // The fork takes the source's policy but not its per-tab MCP credential.
+      const forked = await child.request(
+        "session/fork",
+        {
+          sessionId: state.acpSessionId,
+          cwd: workingDirectory,
+          additionalDirectories: [],
+          mcpServers: child.configuredMcpServers(undefined),
+        },
+        RPC_TIMEOUT_MS,
+        signal,
       );
-      targetPromptIndex = forkPromptIndex(state.messages, upToMessageId, points);
+      newSessionId = isObject(forked) ? forked.sessionId : undefined;
+    } else {
+      newSessionId = await forkWithVendorMethods(state, child, methods, upToMessageId, signal);
     }
-    const forked = await child.request(
-      methods.fork,
-      {
-        sourceSessionId: state.acpSessionId,
-        sourceCwd: workingDirectory,
-        newCwd: workingDirectory,
-        ...(targetPromptIndex === undefined ? {} : { targetPromptIndex }),
-      },
-      RPC_TIMEOUT_MS,
-      signal,
-    );
-    newSessionId = isObject(forked) ? forked.newSessionId : undefined;
   } catch (error) {
     if (error instanceof HttpError) throw error;
     // Fixed text: the agent's own error can name paths on this machine.
@@ -168,4 +185,38 @@ export async function forkAcpSession(
     if (error instanceof HttpError) throw error;
     throw new HttpError(502, `${provider} could not load the forked session`);
   }
+}
+
+/** Grok's `_x.ai/session/fork`, at the prompt its rewind points name. */
+async function forkWithVendorMethods(
+  state: SessionState,
+  child: AcpProcess,
+  methods: { fork: string; promptPoints: string },
+  upToMessageId: string | undefined,
+  signal: AbortSignal,
+): Promise<unknown> {
+  let targetPromptIndex: number | undefined;
+  if (upToMessageId !== undefined) {
+    const points = parseForkPromptPoints(
+      await child.request(
+        methods.promptPoints,
+        { sessionId: state.acpSessionId },
+        RPC_TIMEOUT_MS,
+        signal,
+      ),
+    );
+    targetPromptIndex = forkPromptIndex(state.messages, upToMessageId, points);
+  }
+  const forked = await child.request(
+    methods.fork,
+    {
+      sourceSessionId: state.acpSessionId,
+      sourceCwd: workingDirectory,
+      newCwd: workingDirectory,
+      ...(targetPromptIndex === undefined ? {} : { targetPromptIndex }),
+    },
+    RPC_TIMEOUT_MS,
+    signal,
+  );
+  return isObject(forked) ? forked.newSessionId : undefined;
 }

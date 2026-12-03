@@ -12,6 +12,7 @@
  */
 import { adaptAppServerItem, planUpdateToTodoList } from "./item-adapter.js";
 import { codexErrorInfoHttpStatus, codexErrorInfoToCode } from "./errors.js";
+import { rateLimitReachedType, spendControlFromSnapshot } from "./spend-control.js";
 import type { InboundNotification } from "./envelope-validation.js";
 import type {
   EngineError,
@@ -375,11 +376,15 @@ export function reduceNotification(
           ...(windowMinutes !== undefined ? { windowMinutes } : {}),
         });
       }
+      const spendControl = spendControlFromSnapshot(snapshot);
+      const reachedType = rateLimitReachedType(snapshot);
       return {
         events: [
           {
             kind: "account.rateLimits.updated",
             rateLimits: windows,
+            ...(spendControl ? { spendControl } : {}),
+            ...(reachedType ? { rateLimitReachedType: reachedType } : {}),
             ...base,
           },
         ],

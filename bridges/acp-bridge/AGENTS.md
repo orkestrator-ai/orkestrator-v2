@@ -112,6 +112,17 @@ the record would be dropped).
 - **A `speed` config option is the fast-mode toggle.** ACP's `speed` category
   wins over the older `model_config` guess; a `speed` select runs slowest to
   fastest, so off is its first value and on its last.
+- **Stable ACP since SDK 2.9 is offered per capability.** `plan`,
+  `subagents`, `session.compaction` and `elicitation` go to every provider
+  but Grok (`stableClientCapabilities`), and only because the bridge handles
+  each: sub-agent cards with their child's calls, permission requests and
+  messages (`acp-stable-updates.ts`), plans by `planId`, compaction rows, and
+  `elicitation/create` on the shared `mcp-form`/`mcp-url` card
+  (`acp-elicitation.ts`), which only a person's answer accepts. Never offer one
+  the bridge does not handle: the agent then sends it instead of its fallback.
+- **`-32002` is an unknown session** on `session/load`, `session/resume` and
+  `session/prompt`: a 404 with fixed text, like a session id the bridge cannot
+  resolve itself.
 - **The `compact` action runs the agent's own `/compact`.** ACP has no
   compaction request. `POST /session/:id/compact` becomes a selected
   `/compact` on the prompt route, so it is journaled (optional `requestId`),
@@ -135,7 +146,9 @@ the real binary (see the Grok section of `docs/development/upgrade-agents.md`).
   http(s) are declined on the spot with a notice. An answer that breaks the
   schema gets 400 and the card stays up. `interaction_resolved` for a request
   still parked withdraws it: the server gave up, and nothing is waiting.
-- **A fork is `_x.ai/session/fork` plus `session/load`** (`acp-fork.ts`). Grok's
+- **A fork is `_x.ai/session/fork` plus `session/load`** (`acp-fork.ts`); any
+  other agent that advertises `sessionCapabilities.fork` gets standard
+  `session/fork`, whole-conversation only, so it forks only at the latest turn. Grok's
   index keeps whole turns and clamps silently, so `forkPromptIndex` never counts
   rows: it aligns the transcript's prompts with `_x.ai/rewind/points` from the
   newest backwards and refuses anything that does not line up, and any point

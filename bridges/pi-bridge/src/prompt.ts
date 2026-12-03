@@ -35,6 +35,7 @@ import {
   readEntryCount,
   readPiCost,
   readSessionEntries,
+  readSubagentUsage,
   readTurnResponses,
 } from "./turn-usage.js";
 import { TimeoutError, withTimeout } from "./timeout.js";
@@ -241,6 +242,8 @@ export async function dispatchPrompt(
   state.turnAborted = undefined;
   state.turnCancelRequested = undefined;
   state.turnError = undefined;
+  state.turnRetryAfterMs = undefined;
+  state.turnAbortSource = undefined;
   clearTurnUsage(state);
   state.turnEntryOffset = readEntryCount(session);
   let run: Promise<void>;
@@ -356,6 +359,7 @@ export async function dispatchPrompt(
   const cancelTurn = (reason: CancellationReason = "user"): Promise<void> => {
     if (cancelling) return cancelling;
     if (reason === "user") state.turnCancelRequested = true;
+    state.turnAbortSource ??= reason === "user" ? "user" : "system";
     const operation = (async () => {
       if (commandRun) {
         commandRun.cancelled = true;
@@ -488,6 +492,7 @@ function abandonStartup(
         clearTurnUsage(state);
         state.turnAborted = undefined;
         state.turnError = undefined;
+        state.turnRetryAfterMs = undefined;
         state.turnStartedAt = undefined;
       }
       if (input.requestId) {
@@ -600,11 +605,15 @@ function finishTurn(state: SessionState, session: AgentSession, input: DispatchI
   // A run that resolved on a failed response did not answer; it failed, and
   // the transcript says why.
   if (!cancelled && state.turnError !== undefined) {
-    appendTurnFailure(state, state.turnError);
+    appendTurnFailure(state, state.turnError, state.turnRetryAfterMs);
     failTurn(state, session, new Error(state.turnError), input);
     return;
   }
-  if (cancelled) settleInterruptedTools(state);
+  if (cancelled) {
+    settleInterruptedTools(state);
+    // Who stopped it, for the shared interruption row (shapes.md §1).
+    state.lastInterruption = { source: state.turnAbortSource ?? "provider" };
+  }
   settleTurn(state, session);
   recordTurnEnded(state, piRunId(state), cancelled ? "cancelled" : "succeeded");
   // A cancelled turn is not an error: someone asked for it, and the partial
@@ -684,6 +693,9 @@ function failTurn(
   recordTurnEnded(state, piRunId(state), "failed");
   state.status = "error";
   state.error = errorText(error);
+  // The wait the provider asked for, if its last failed response said
+  // (`provider-limits.ts`); published beside `error`.
+  state.errorRetryAfterMs = state.turnRetryAfterMs;
   recordUsage(state, input);
   recordStructuredOutput(state, session, input, false);
   journal(state, input.requestId, "failed");
@@ -767,8 +779,11 @@ function recordUsage(state: SessionState, input: DispatchInput): void {
   );
   const turnCost =
     sessionCost === undefined ? responses?.costUsd : Math.max(0, sessionCost - previousCost);
+  // Extension-recorded usage (`pi.appendUsage`, Pi 1.8): already in the
+  // session sum, so in `turnCost`; named here as the sub-agent share.
+  const subagent = readSubagentUsage(entries, state.turnEntryOffset);
 
-  if (responses?.parts || responses?.latestModelId || (turnCost ?? 0) > 0) {
+  if (responses?.parts || responses?.latestModelId || (turnCost ?? 0) > 0 || subagent) {
     const turnId = storedTurnId ?? input.requestId ?? `turn-${state.promptSequence}`;
     const latestModelId =
       responses?.latestModelId ??
@@ -817,6 +832,12 @@ function recordUsage(state: SessionState, input: DispatchInput): void {
       ...(toolCalls === undefined ? {} : { toolCalls }),
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(turnModelId ? { modelId: turnModelId } : {}),
+      ...(subagent
+        ? {
+            subagentCostUsd: subagent.costUsd,
+            subagentTokens: { input: subagent.input, output: subagent.output },
+          }
+        : {}),
     };
     const sessionCostSource =
       sessionCost !== undefined && costParts ? piSessionCostSource(costParts) : undefined;
@@ -848,6 +869,7 @@ function recordUsage(state: SessionState, input: DispatchInput): void {
   clearTurnUsage(state);
   state.turnAborted = undefined;
   state.turnError = undefined;
+  state.turnRetryAfterMs = undefined;
   state.turnStartedAt = undefined;
 }
 

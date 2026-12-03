@@ -21,6 +21,7 @@ import { DEFAULT_MAX_COMMAND_OUTPUT_CHARS } from "../sessions/turn-accumulator.j
 import { applyDiffBudget, pruneDiffCache } from "./diff-budget.js";
 import { rawApplyPatchParts } from "./apply-patch.js";
 import { agentMessageDisplayText } from "./agent-message.js";
+import { moderationNoticeText } from "./moderation.js";
 import { legacyUnifiedDiff, resolvedChangePath, suppliedFileChange } from "./file-change-diff.js";
 import type { FileChangeDiffContext, NormalizedPart, ToolDiffMetadata } from "./types.js";
 
@@ -224,6 +225,7 @@ export function mcpToolCallParts(item: McpToolCallItem): NormalizedPart[] {
       toolOutput: stringifyUnknown(item.result),
       toolError: item.error?.message,
       ...finishedDuration(item),
+      ...(item.environment_id ? { environmentId: item.environment_id } : {}),
     },
   ];
 }
@@ -285,6 +287,15 @@ export async function itemToParts(
                 options: question.options ?? [],
               })),
             },
+          },
+        ];
+      }
+      if (item.moderation) {
+        return [
+          {
+            type: "text",
+            content: moderationNoticeText(item.moderation),
+            moderation: item.moderation,
           },
         ];
       }

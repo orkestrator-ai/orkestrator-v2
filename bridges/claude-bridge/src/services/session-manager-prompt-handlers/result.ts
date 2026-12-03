@@ -94,9 +94,8 @@ export function claudeStartupFailureMessage(reason: SDKStartupFailureReason): st
       return "Claude Code did not receive the managed settings Orkestrator sends at start-up, so it refused to start. Something between Orkestrator and Claude Code (such as a wrapper script for the claude executable) changed its input or arguments; remove the wrapper or restart the agent.";
     // Added in Agent SDK 0.3.335 / Claude Code 2.1.335. The CLI writes these
     // five as a result only when the host sets
-    // CLAUDE_CODE_STARTUP_FAILURE_RESULTS, which the bridge does not, so today
-    // such a start ends with stderr alone; mapped so a later change still
-    // gets specific guidance.
+    // CLAUDE_CODE_STARTUP_FAILURE_RESULTS, which every turn's CLI gets
+    // (`withStartupFailureResults` in `runtime-env.ts`).
     //
     // `--initialize-fields` comes from the SDK's `settingsDelivery` /
     // `disallowedToolsDelivery`, which the bridge leaves at `argv`.

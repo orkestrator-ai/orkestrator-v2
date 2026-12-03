@@ -502,6 +502,7 @@ function applyToolExecution(
   if (rendered.toolOutput !== undefined) part.toolOutput = rendered.toolOutput;
   if (rendered.toolError !== undefined) part.toolError = rendered.toolError;
   if (rendered.toolDiff) part.toolDiff = rendered.toolDiff;
+  if (rendered.toolNotice !== undefined) part.toolNotice = rendered.toolNotice;
   const pendingChanges = state.pendingCommandChanges?.get(toolCallId);
   if (pendingChanges) {
     part.commandChanges = pendingChanges;
@@ -750,7 +751,11 @@ function rememberPromptMessage(state: SessionState, message: unknown): void {
  * turn replaces. It lands on the turn's last row, opening one if the turn
  * produced none.
  */
-export function appendTurnFailure(state: SessionState, reason: string): void {
+export function appendTurnFailure(
+  state: SessionState,
+  reason: string,
+  retryAfterMs?: number,
+): void {
   const message = currentAssistantMessage(state);
   closeTextParts(state);
   const part: BridgeStatusPart = {
@@ -760,6 +765,7 @@ export function appendTurnFailure(state: SessionState, reason: string): void {
       MAX_TOOL_TITLE_BYTES,
     ),
     severity: "error",
+    ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     sourcePartId: `turn-error:${nextPartOrdinal(message)}`,
     sourceMessageId: message.id,
     createdAt: new Date().toISOString(),

@@ -145,6 +145,8 @@ export function handleSessionMessage(message: JsonObject): boolean {
             ...(provider === "antigravity" ? { resume: {} } : {}),
             ...(process.env.FAKE_ACP_NO_LIST_SESSION === "1" ? {} : { list: {} }),
             ...(process.env.FAKE_ACP_SYSTEM_PROMPT_CAPABILITY === "1" ? { systemPrompt: {} } : {}),
+            // ACP's (unstable) `session/fork`, which Antigravity 1.5.23 advertises.
+            ...(process.env.FAKE_ACP_FORK_CAPABILITY === "1" ? { fork: {} } : {}),
           },
           promptCapabilities: {
             image: process.env.FAKE_ACP_IMAGE_CAPABILITY !== "false",
@@ -189,6 +191,17 @@ export function handleSessionMessage(message: JsonObject): boolean {
           ? {}
           : { newSessionId: "forked-session", chatMessagesCopied: 2 },
     });
+    return true;
+  }
+  // Standard `session/fork`: the whole conversation under a new id.
+  if (message.method === "session/fork" && typeof message.id === "number") {
+    if (process.env.FAKE_ACP_FORK_REQUEST_FILE) {
+      appendFileSync(
+        process.env.FAKE_ACP_FORK_REQUEST_FILE,
+        `${JSON.stringify({ method: message.method, ...(message.params as JsonObject) })}\n`,
+      );
+    }
+    write({ jsonrpc: "2.0", id: message.id, result: { sessionId: "forked-session" } });
     return true;
   }
   if (message.method === "authenticate" && typeof message.id === "number") {
@@ -357,6 +370,15 @@ export function handleSessionMessage(message: JsonObject): boolean {
     if (rejectInvalidMcpServers(message)) return true;
     if (process.env.FAKE_ACP_LIFECYCLE_FILE) {
       appendFileSync(process.env.FAKE_ACP_LIFECYCLE_FILE, `load:${process.pid}\n`);
+    }
+    // ACP's `RequestError.sessionNotFound`.
+    if (process.env.FAKE_ACP_LOAD_NOT_FOUND === "1") {
+      write({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32002, message: "Resource not found", data: { sessionId: "gone" } },
+      });
+      return true;
     }
     if (process.env.FAKE_ACP_FAIL_LOAD_SESSION === "1") {
       const fail = (): void =>

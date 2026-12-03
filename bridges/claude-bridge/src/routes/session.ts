@@ -710,7 +710,11 @@ session.post("/:id/steer", async (c) => {
   if (!text || !requestId || !expectedRunId) {
     return c.json({ error: "input, requestId, and expectedRunId are required" }, 400);
   }
-  const outcome = await steerClaudeSession(c.req.param("id"), text, requestId, expectedRunId);
+  // `relayed: true` marks text the user did not write (agent mail); see
+  // `steerClaudeSession`. Only a literal `true` counts.
+  const outcome = await steerClaudeSession(c.req.param("id"), text, requestId, expectedRunId, {
+    relayed: body.relayed === true,
+  });
   if (typeof outcome === "object") return c.json(outcome, NATIVE_AGENT_STEER_REJECTION_HTTP_STATUS);
   return c.json({ outcome }, outcome === "unknown" ? 503 : 200);
 });

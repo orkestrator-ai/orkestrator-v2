@@ -165,7 +165,20 @@ function handleStreamEvent(turn: TurnState, message: SDKMessage): void {
   turn.stream.applyPartialAssistantMessage(message);
 }
 
-/** `tool_progress`: how long a running call has been going. */
+/** Longest `tool_progress.description` a progress line keeps. */
+export const MAX_TOOL_PROGRESS_DESCRIPTION_LENGTH = 200;
+
+/** The CLI's progress description as one bounded line, or undefined. */
+export function toolProgressDescription(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const line = value.replace(/\s+/g, " ").trim();
+  if (!line) return undefined;
+  return line.length > MAX_TOOL_PROGRESS_DESCRIPTION_LENGTH
+    ? `${line.slice(0, MAX_TOOL_PROGRESS_DESCRIPTION_LENGTH - 1)}…`
+    : line;
+}
+
+/** `tool_progress`: how long a running call has been going, and what it is doing. */
 function handleToolProgress(turn: TurnState, message: SDKMessage): void {
   const { session } = turn;
   // A live sub-line on the tool row it names, not a row of its own. It is
@@ -188,11 +201,15 @@ function handleToolProgress(turn: TurnState, message: SDKMessage): void {
     );
     parts.push({
       type: "progress",
-      // The subagent type is the only thing the SDK says about *what* is
-      // taking the time; without it the line is just a clock.
-      content: progress.subagent_type
-        ? `${progress.subagent_type} running`
-        : `${progress.tool_name ?? "Tool"} running`,
+      // The CLI's own one-line account of what the call is doing (Agent SDK
+      // 0.3.335 `description`) says the most. Before it, the subagent type was
+      // the only thing the SDK said about *what* is taking the time; without
+      // either the line is just a clock.
+      content:
+        toolProgressDescription(progress.description) ??
+        (progress.subagent_type
+          ? `${progress.subagent_type} running`
+          : `${progress.tool_name ?? "Tool"} running`),
       toolUseId: progress.tool_use_id,
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       createdAt: new Date().toISOString(),

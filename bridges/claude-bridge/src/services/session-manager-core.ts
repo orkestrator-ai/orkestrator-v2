@@ -615,11 +615,23 @@ export function structuredRateLimitWindow(
     window.utilization <= 100
       ? window.utilization
       : undefined;
+  // Display only (Agent SDK 0.3.335): `usedPercent` stays the whole-number
+  // `utilization`, which account switching decides on, because a blocked
+  // account can read just under 100 here.
+  const usedPercentPrecise =
+    usedPercent !== undefined &&
+    typeof window.utilization_precise === "number" &&
+    Number.isFinite(window.utilization_precise) &&
+    window.utilization_precise >= 0 &&
+    window.utilization_precise <= 100
+      ? window.utilization_precise
+      : undefined;
   const resetsAt = structuredRateLimitReset(window.resets_at);
   if (usedPercent === undefined && resetsAt === undefined) return undefined;
   return {
     label,
     ...(usedPercent !== undefined ? { usedPercent } : {}),
+    ...(usedPercentPrecise !== undefined ? { usedPercentPrecise } : {}),
     ...(resetsAt !== undefined ? { resetsAt } : {}),
   };
 }

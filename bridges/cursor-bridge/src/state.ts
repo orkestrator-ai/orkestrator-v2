@@ -12,13 +12,66 @@ import type {
   NativeAgentAccountUsageWindow,
   NativeAgentComposerState,
   NativeAgentCostSource,
+  NativeAgentRuntimeNotice,
   NativeAgentTurnUsage,
 } from "@orkestrator/protocol/native-agent";
+import type { ProviderFailureReason } from "@orkestrator/protocol/provider-failures";
 import { RuntimeHealthRecorder } from "@orkestrator/protocol/runtime-health";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 
 export type JsonObject = Record<string, unknown>;
 export type SessionStatus = "idle" | "running" | "error";
+
+/**
+ * Projection notice codes this bridge sets. The names are the shared ones the
+ * protocol is due to define (`NativeAgentNoticeCode`); until it does, they
+ * travel only on this bridge's own notices.
+ */
+export type CursorNoticeCode = "reconnecting" | "config-not-applied";
+
+/** A runtime notice with the shared projection code it maps to. */
+export type CursorRuntimeNotice = NativeAgentRuntimeNotice & { code?: CursorNoticeCode };
+
+/** `SDKConnectionState`'s `reconnecting` arm, as this bridge holds it. */
+export interface CursorReconnecting {
+  /** 1-based count of the attempt about to start. */
+  attempt: number;
+  /** When the first `reconnecting` of this outage arrived. */
+  since: number;
+  trigger?: { errorClass?: string; stallAborted?: boolean };
+}
+
+/**
+ * The structured half of a failed turn. Field names follow the shared
+ * `ProviderFailureDescriptor` (`reason`, `resetsAt`, `retryAfterMs`); only
+ * `reason` and `resetsAt` cross the wire today, as `failureReason` and
+ * `failedTurn.resetsAt`.
+ */
+export interface CursorTurnFailure {
+  /** The `state.error` text this describes. */
+  forError: string;
+  /** Turn id for `failedTurn`. */
+  turnId: string;
+  occurredAt: string;
+  reason?: ProviderFailureReason;
+  resetsAt?: string;
+  /** The SDK's `retryAfterMs`, bounded to a day. Input to to-do 1010's backoff. */
+  retryAfterMs?: number;
+}
+
+/**
+ * A `NativeAgentRateLimitWindow` plus the fields the shared window is due to
+ * gain (`limit`, `remaining`, `retryAfterMs`), from `RateLimitError.rateLimit`.
+ */
+export interface CursorRateLimitWindow {
+  label: string;
+  usedPercent?: number;
+  resetsAt?: string;
+  limit?: number;
+  remaining?: number;
+  retryAfterMs?: number;
+  observedAt: number;
+}
 
 /**
  * Every Cursor dollar figure is a bill. The only cost this bridge reads is
@@ -519,6 +572,36 @@ export interface SessionState {
    * from a turn that produced nothing. Runtime-only — a restart re-observes.
    */
   health: RuntimeHealthRecorder;
+  /**
+   * Notices for a condition that is either in effect or not (reconnecting,
+   * MCP servers refused), keyed by their stable `id`. Unlike the recorder's
+   * deduplicated log, setting one replaces it and clearing one removes it.
+   * Runtime-only. See `runtime-notices.ts`.
+   */
+  conditionNotices?: Map<string, CursorRuntimeNotice>;
+  /**
+   * The SDK's local transport retry is reconnecting this session's run
+   * (`onConnectionStateChange`, SDK 1.5.3). While set, idle detaching is
+   * paused. Runtime-only; cleared on `connected` and when the turn ends.
+   */
+  connection?: CursorReconnecting;
+  /**
+   * What the SDK said about the failure behind `error`, when it said anything
+   * structured. Published only while `error` is still `forError`, so a later,
+   * unclassified failure can never inherit an earlier reason. Runtime-only.
+   */
+  turnFailure?: CursorTurnFailure;
+  /**
+   * The latest request quota Cursor reported on a 429 (`RateLimitError`),
+   * published as a `rateLimits` window. Runtime-only.
+   */
+  rateLimit?: CursorRateLimitWindow;
+  /**
+   * Inline MCP servers the team's policy refused at the last attach, and the
+   * MCP configuration that attach read. Later attaches under the same
+   * configuration leave them out so the session still starts. Runtime-only.
+   */
+  blockedInlineMcp?: { configKey: string; names: string[] };
   /**
    * Permanent close was requested. Set synchronously, before the close awaits
    * anything, and never cleared: from here no prompt, attach, config, steer or

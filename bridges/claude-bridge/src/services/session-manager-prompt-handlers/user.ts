@@ -45,6 +45,7 @@ export function handleUserMessage(turn: TurnState, message: SDKMessage): void {
     attachedTaskToolUseIds,
     interrupted,
     subagentInterrupted,
+    externalEvent,
   } = parseMessageContent(
     message,
     toolTracker,
@@ -54,6 +55,14 @@ export function handleUserMessage(turn: TurnState, message: SDKMessage): void {
     receivedAt,
     recordUnknownContentBlock,
   );
+
+  if (externalEvent) {
+    // The server's notice of an event outside the session (2.1.335+): a
+    // provider row, never the user's words or a task report.
+    appendTranscriptNotice(session, sessionId, (event) => eventEmitter.emit(event), externalEvent);
+    finishTurnInputIfSettled(turn);
+    return;
+  }
 
   const sdkUserMessage = message as SDKUserMessage;
   for (const toolUseId of toolResultIds(sdkUserMessage)) {

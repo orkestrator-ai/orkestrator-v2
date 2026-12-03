@@ -725,6 +725,33 @@ describe("background reports as <background-result> (OpenCode 2.4.0)", () => {
     }
   });
 
+  test("a generated image's, a video's and a Code Mode script's report is a background report with its body", () => {
+    const report = (id: string, source: string, kind: string, state: string, extra = {}) => ({
+      id,
+      type: "synthetic",
+      description:
+        kind === "video" ? "Video generation" : kind === "image" ? "Image generation" : "Script",
+      text: `<background-result kind="${kind}" id="${id}" state="${state}">\nbody ${id}\n</background-result>`,
+      metadata: { source, jobID: id, state, ...extra },
+      time: { created: 1 },
+    });
+    const rowsOf = [
+      report("vid_1", "generate_video", "video", "completed", { path: "clip.mp4" }),
+      report("img_1", "generate_image", "image", "error", { path: "a.png" }),
+      report("cm_1", "codemode", "codemode", "cancelled"),
+    ];
+    expect(rows(rowsOf).map((row) => row.content)).toEqual([
+      "Video generation completed: clip.mp4\nbody vid_1",
+      "Image generation failed: a.png\nbody img_1",
+      "Script stopped\nbody cm_1",
+    ]);
+    for (const row of rowsOf) expect(openCode2BackgroundReport(row)).toBe(true);
+    // Without a job id it is a note, not a report that wakes anything.
+    expect(
+      openCode2BackgroundReport({ ...rowsOf[0], metadata: { source: "generate_video" } }),
+    ).toBe(false);
+  });
+
   test("both shapes are background reports", () => {
     expect(
       openCode2BackgroundReport({

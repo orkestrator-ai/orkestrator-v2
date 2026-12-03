@@ -1147,6 +1147,24 @@ The job route is experimental upstream (no compatibility promise) and is held
 to the exact pin; an unreadable job list keeps a workflow waiting, as an
 unreadable inbox does, and leaves activity to the session's own run.
 
+**Background jobs from events (2.4.x).** Every job kind is background work:
+shells, sub-agents, generated images and videos (`generate_image`,
+`generate_video`) and backgrounded Code Mode scripts. The provider follows
+them from the ephemeral `experimental.job.updated` event
+(`opencode2/jobs.ts`) rather than reading the job list for every activity
+read. It reconciles with one `GET /api/experimental/job` read when the
+stream connects, reconnects or reports a desync, and in the background after
+a durable sequence gap. 2.4.4 skips durable sequence numbers at every step,
+so those reads are rate-limited. An end event for a job never seen running
+is a foreground command's and is ignored. A stop reads the jobs fresh. It
+removes shells with `DELETE /api/shell/{id}`, the 2.3.1-qualified path whose
+effect on the command is the same as a job cancel. Every other kind is
+cancelled with `POST /api/experimental/job/{id}/cancel`, and its `cancelled`
+report wakes the session as before. Image, video and Code Mode reports
+(`metadata.source` `generate_image`, `generate_video`, `codemode`) are
+background reports that wake a run of the same request, and the transcript
+shows them as status rows.
+
 **Background compaction (2.3.1).** `compaction.background` is a configuration
 key, on by default; the launcher leaves it there and writes no setting, so the
 user's own global OpenCode configuration can turn it off. Near the

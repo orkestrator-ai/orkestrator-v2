@@ -39,6 +39,8 @@ import {
   type RouterHarness,
 } from "./testing/router-harness.js";
 import { applyInteractionUpdate } from "./translate.js";
+import { applyConnectionState } from "./connection-state.js";
+import { noteOrphanedRunClosed } from "./orphaned-runs.js";
 
 let harness: RouterHarness;
 
@@ -138,6 +140,22 @@ describe("the state revision moves with every state change", () => {
         gate.resolve();
         await waitFor(() => state.status === "idle" && state.activeRun === undefined);
       }),
+    ).toMatchObject({ changed: true });
+  });
+
+  test("a reconnect, its recovery and an orphaned-run closure (SDK 1.5.3)", async () => {
+    const state = await harness.createSession();
+    attachFake(state);
+    expect(
+      await moves("reconnecting", state, () =>
+        applyConnectionState(state, { state: "reconnecting", attempt: 1 }),
+      ),
+    ).toMatchObject({ changed: true });
+    expect(
+      await moves("connected", state, () => applyConnectionState(state, { state: "connected" })),
+    ).toMatchObject({ changed: true });
+    expect(
+      await moves("orphaned run closed", state, () => noteOrphanedRunClosed(state, "run-1")),
     ).toMatchObject({ changed: true });
   });
 

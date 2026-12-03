@@ -519,6 +519,7 @@ function restoreUsage(value: unknown): SessionState["usage"] {
               "durationMs",
               "apiDurationMs",
               "toolCalls",
+              "subagentCostUsd",
             ] as const) {
               const number = candidate[key];
               if (typeof number === "number" && Number.isFinite(number) && number >= 0) {
@@ -527,6 +528,16 @@ function restoreUsage(value: unknown): SessionState["usage"] {
             }
             if (entry.costUsd !== undefined && isNativeAgentCostSource(candidate.costSource)) {
               entry.costSource = candidate.costSource;
+            }
+            if (isObject(candidate.subagentTokens)) {
+              const tokens: { input?: number; output?: number } = {};
+              for (const key of ["input", "output"] as const) {
+                const number = candidate.subagentTokens[key];
+                if (typeof number === "number" && Number.isFinite(number) && number >= 0) {
+                  tokens[key] = number;
+                }
+              }
+              entry.subagentTokens = tokens;
             }
             if (nonBlank(candidate.requestId)) entry.requestId = candidate.requestId;
             if (nonBlank(candidate.modelId)) entry.modelId = candidate.modelId;

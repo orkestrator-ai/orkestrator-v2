@@ -12,6 +12,7 @@ import type {
 import type { NormalizedPart, SdkSystemMessage, SessionState } from "../../types/index.js";
 import { sessionHealth, systemSubtypeDisposition } from "../../types/index.js";
 import { recordClaudeToolDenied } from "../change-evidence.js";
+import { recordClaudeTaggedNotice } from "../claude-tagged-notices.js";
 import { discardCommandChangeWindow } from "../command-changes.js";
 import { eventEmitter } from "../event-emitter.js";
 import { debugLog } from "../logger.js";
@@ -215,6 +216,9 @@ function handleInformational(turn: TurnState, message: SDKMessage): void {
   const sysMsg = message as SdkSystemMessage;
   const info = message as SDKInformationalMessage;
   const content = boundedNoticeText(info.content);
+  // A configuration condition the CLI tags (2.1.335+) is also one runtime
+  // notice with a stable id, for the health panel.
+  recordClaudeTaggedNotice(session, info.tag, content);
   // `info` renders only in the CLI's verbose transcript mode and
   // `notice` in inactive gray: inventory, not something to interrupt
   // the tab with. A stopped continuation is always shown, because the

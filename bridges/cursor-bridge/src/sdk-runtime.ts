@@ -11,6 +11,9 @@ import {
 import { cursorSdkStateDirectoryPath, workingDirectory } from "./config.js";
 import { cursorSetupDebug } from "./run-diagnostics.js";
 import { createCursorSandboxBootstrap } from "./sandbox-bootstrap.js";
+import { INLINE_MCP_SERVERS_BLOCKED_ERROR } from "./inline-mcp-policy.js";
+import { findNamedError } from "./provider-failure.js";
+import { observeOrphanedRunClosures } from "./orphaned-runs.js";
 
 export const cursorLocalAgentStoreRoot =
   cursorSdkStateDirectoryPath() ?? getDefaultSdkStateRoot(workingDirectory);
@@ -32,8 +35,8 @@ let runtimeDependencies = {
  * variable — an earlier suite in the same process may already have evaluated
  * this file, and its store would be the one every later import received.
  */
-export let cursorLocalAgentStore: LocalAgentStore = new JsonlLocalAgentStore(
-  cursorLocalAgentStoreRoot,
+export let cursorLocalAgentStore: LocalAgentStore = observeOrphanedRunClosures(
+  new JsonlLocalAgentStore(cursorLocalAgentStoreRoot),
 );
 
 runtimeDependencies.configureStore(cursorLocalAgentStore);
@@ -62,6 +65,8 @@ export function useCursorSdkRuntimeForTests(dependencies: {
  */
 export function useCursorLocalAgentStoreForTests(store: LocalAgentStore): LocalAgentStore {
   const previous = cursorLocalAgentStore;
+  // Installed as given: a suite asserts on the very store it passed. The
+  // orphan observer wraps only the production store above.
   cursorLocalAgentStore = store;
   runtimeDependencies.configureStore(store);
   platform = undefined;
@@ -140,6 +145,9 @@ export async function prewarmCursorWorkspace(
     await initializeSandbox(runtime, options, sandboxBoundary);
     return await runtime.prewarmLocalWorkspace(options);
   } catch (error) {
+    // The one failure the caller can act on before the send: team MCP policy
+    // refused an inline server (SDK 1.5.3), and the attach can leave it out.
+    if (findNamedError(error, INLINE_MCP_SERVERS_BLOCKED_ERROR)) throw error;
     // Prewarming is only an optimization. Agent.send() can rebuild the same
     // executor and remains the authoritative place to report a real failure.
     cursorSetupDebug("workspace-prewarm", error);

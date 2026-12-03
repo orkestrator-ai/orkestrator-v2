@@ -471,9 +471,12 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
         ? "command-approval"
         : providerKind === "file-change"
           ? "file-approval"
-          : providerKind === "permissions"
+          : providerKind === "permissions" || providerKind === "permission"
             ? "permission"
             : null;
+    // `permission` (singular) is a Pi extension's own confirmation dialog
+    // (pi-bridge `extension-dialogs.ts`): it names no operation, only its words.
+    const dialog = providerKind === "permission";
     if (!kind) throw new ProviderUnavailableError("Codex returned an unknown approval kind");
     const command = nonEmptyString(request.command);
     const cwd = nonEmptyString(request.cwd);
@@ -508,7 +511,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
           command !== null || networkHost !== null
         : kind === "file-approval"
           ? rawChanges.length > 0
-          : requestedPermissions.length > 0;
+          : requestedPermissions.length > 0 || (dialog && reason !== null);
     const actionable = inferredActionable && request.actionable !== false;
     // A person must answer it (Codex `humanCommand`): one-time answers only,
     // so no session-wide approval either, whatever the bridge advertised.
@@ -540,7 +543,9 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
               : "Approve command"
             : kind === "file-approval"
               ? "Approve file changes"
-              : "Approve permissions",
+              : dialog && nonEmptyString(request.title)
+                ? boundedText(request.title, "Approve permissions")
+                : "Approve permissions",
         body: body === undefined ? undefined : boundedText(body, "Approval requested"),
         questions: [],
         confirmLabel: "Approve",
@@ -816,7 +821,11 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       presentation: {
         title:
           kind === "question"
-            ? "Codex needs input"
+            ? this.agent === "pi"
+              ? request.blockedKind === "auth"
+                ? "Pi needs you to sign in"
+                : "Pi needs input"
+              : "Codex needs input"
             : kind === "mcp-form"
               ? "MCP server needs input"
               : "MCP authorization",

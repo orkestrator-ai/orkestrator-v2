@@ -76,6 +76,7 @@ import {
 } from "../agent-provider-contract.js";
 import { OpenCode2Client, OpenCode2RequestError } from "./client.js";
 import { OpenCode2BackgroundWork } from "./background-subagents.js";
+import { OpenCode2JobTracker, type OpenCode2BackgroundTask } from "./jobs.js";
 import { readOpenCode2ModelCatalogue } from "./models.js";
 import { attachOpenCode2Instructions } from "./instructions.js";
 import { noteOpenCode2LocationsReloaded } from "./reload-gate.js";
@@ -124,6 +125,8 @@ const log = createLogger("native-agent.opencode2");
 export const OPENCODE2_EVIDENCE_SCAN_LIMIT = 200;
 /** Remembered definitive refusals, so `dispatchStatus` can answer `absent`. */
 const MAX_REFUSED_REQUESTS = 512;
+/** The fewest milliseconds between two job reconciles a durable sequence gap triggers. */
+const JOB_GAP_RECONCILE_MS = 2_000;
 /** How long an activity read may be served from cache when no event arrived. */
 const ACTIVITY_CACHE_MS = 2_000;
 const MAX_TEXT_BYTES = 1024 * 1024;
@@ -192,6 +195,8 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   readonly coordinator: OpenCode2CoordinatorSessions | undefined;
   /** Background sub-agents and shells: activity, workflow waits and stop (`background-subagents.ts`). */
   private readonly background: OpenCode2BackgroundWork;
+  /** Background jobs from `experimental.job.updated` events, reconciled on (re)connect and gaps (`jobs.ts`). */
+  readonly jobs: OpenCode2JobTracker;
   /**
    * When this provider, and so this server generation's view, began. A run
    * busy since before it that the server no longer lists as active was cut
@@ -209,9 +214,14 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
       () => this.streamConnected,
       () => this.runningSessions([]),
     );
+    this.jobs = new OpenCode2JobTracker(client, {
+      live: () => this.streamConnected,
+      now: () => this.now(),
+    });
     this.background = new OpenCode2BackgroundWork(client, {
       running: (fresh) => this.runningSessions([], fresh),
       now: () => this.now(),
+      jobs: this.jobs,
       ...(dependencies.stopSettleMs !== undefined
         ? { stopSettleMs: dependencies.stopSettleMs }
         : {}),
@@ -466,21 +476,22 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   }
 
   /**
-   * One `/api/session/active` read for every session, plus one read of the
-   * background shell jobs when any of them is not running; never touches
-   * histories. A session that is not running but owns a running descendant
-   * (a background sub-agent, 2.3.0) or a background shell, its own or a
-   * descendant's (2.3.1: a command whose timeout expired keeps running),
-   * reads `working`: that is still work in the environment, as a Claude
-   * session's live background task is. Its composer stays free (`status` is
-   * its own run's).
+   * One `/api/session/active` read for every session, plus the background
+   * jobs when any of them is not running (from the job events while the
+   * stream keeps them current, otherwise one read); never touches histories.
+   * A session that is not running but owns a running descendant (a
+   * background sub-agent, 2.3.0) or a background job, its own or a
+   * descendant's (a shell whose timeout expired, 2.3.1; a sub-agent, an
+   * image or video, a Code Mode script, 2.4.0), reads `working`: that is
+   * still work in the environment, as a Claude session's live background
+   * task is. Its composer stays free (`status` is its own run's).
    */
   async activityBatch(sessionIds: readonly string[]): Promise<Map<string, ProviderActivityState>> {
     const running = await this.runningSessions(sessionIds);
     const settled = sessionIds.filter((id) => !running.has(id));
     const shells =
       settled.length > 0
-        ? await this.background.shellOwners().catch(() => new Set<string>())
+        ? await this.background.jobOwners().catch(() => new Set<string>())
         : new Set<string>();
     const owners = await this.background
       .owners(settled, shells.size > 0 ? new Set([...running, ...shells]) : running)
@@ -495,6 +506,15 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
       result.set(sessionId, waiting ? "waiting" : "working");
     }
     return result;
+  }
+
+  /**
+   * The background jobs of the session and its descendants, as task
+   * summaries (`jobs.ts`). Internal until the protocol carries the summary's
+   * `media` kind, `durationMs` and `cancellable`.
+   */
+  backgroundTasks(sessionId: string): Promise<OpenCode2BackgroundTask[]> {
+    return this.background.tasks(sessionId);
   }
 
   /** The newest rows, oldest first, without what a staged Undo covers (`revert.ts`). */
@@ -1011,19 +1031,34 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
         const body = await this.client.openEvents(connection.signal);
         // Whatever changed while the stream was down was never hinted.
         this.reads.transcript.invalidateAll(true);
+        this.jobs.invalidate();
         this.streamConnected = true;
+        // Job events are ephemeral: re-read the list once the stream is open.
+        this.reconcileJobs();
         await readOpenCode2Events(
           body,
           (signal) => {
             if (signal.kind === "desync") {
               this.reads.transcript.invalidateAll(true);
+              this.jobs.invalidate();
+              this.reconcileJobs();
               return this.markAllDirty();
+            }
+            // A job of any session, a child's included, can keep a registered one working.
+            if (this.jobs.observe(signal.event)) {
+              this.activityCache = undefined;
+              return;
             }
             const sessionId = openCode2EventSessionId(signal.event);
             if (!sessionId || !this.sessions.has(sessionId)) return;
             const durable = signal.event.durable;
             if (durable && this.tracker.note(sessionId, durable.seq) === "gap") {
               this.reads.transcript.invalidate(sessionId);
+              // A job update may have gone with it. 2.4.4 skips durable
+              // sequence numbers on a healthy stream (seen at every step), so
+              // the jobs keep being served from events and are re-read in
+              // the background, at most once per JOB_GAP_RECONCILE_MS.
+              this.reconcileJobsAfterGap();
             }
             this.reads.observe(sessionId, signal.event);
             if (durable) this.markDirty(sessionId);
@@ -1038,6 +1073,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
         watchdog.stop();
         this.monitor.signal.removeEventListener("abort", abortConnection);
         this.streamConnected = false;
+        this.jobs.invalidate();
       }
       this.reads.transcript.invalidateAll(true);
       this.markAllDirty();
@@ -1054,6 +1090,24 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
         );
       });
     }
+  }
+
+  private lastGapReconcile: number | undefined;
+
+  private reconcileJobsAfterGap(): void {
+    const now = this.now();
+    if (this.lastGapReconcile !== undefined && now - this.lastGapReconcile < JOB_GAP_RECONCILE_MS)
+      return;
+    this.lastGapReconcile = now;
+    this.reconcileJobs();
+  }
+
+  /** A reconciling job read in the background; a failure leaves the next read to retry. */
+  private reconcileJobs(): void {
+    if (this.disposed) return;
+    this.jobs.reconcile(this.monitor.signal).catch((error: unknown) => {
+      log.debug("background.unreadable", { error: formatLogError(error, { message: false }) });
+    });
   }
 
   private markAllDirty(): void {

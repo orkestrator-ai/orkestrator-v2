@@ -8,6 +8,7 @@
  *   - recovery and deduplication have somewhere to live.
  */
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
+import type { CodexModeration } from "./moderation.js";
 
 export type ToolState = "success" | "failure" | "pending";
 export type MessageRole = "user" | "assistant" | "system";
@@ -98,6 +99,16 @@ export interface NormalizedPart {
   toolUseId?: string;
   /** How long that call has been running. */
   elapsedMs?: number;
+  /**
+   * On a `text` part: the provider hid or blocked this reply. `content` is then
+   * the notice (`moderationNoticeText`), never the reply's text.
+   */
+  moderation?: CodexModeration;
+  /**
+   * On an MCP `tool-invocation` part: the environment whose registration of
+   * the server handled the call (Codex 0.173.0). Absent for a thread-wide one.
+   */
+  environmentId?: string;
 }
 
 export interface NormalizedMessage {

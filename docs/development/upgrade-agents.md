@@ -1147,8 +1147,9 @@ passed (flake [1125](../tests/flaky-tests/agent-bridges/1125-claude-offline-cli-
 The 2.1.319 binary writes an `initialize_not_first` result only when the host
 sets `CLAUDE_CODE_STARTUP_FAILURE_RESULTS` (only `org_config_required_unavailable`,
 `org_config_refused` and `config_file_invalid` are written without it), and
-the bridge never sets it, so at this pin the bridge's mapping for that reason
-is not reached; the CLI ends such a start with stderr alone. The Linux sandbox probe passed at 2.1.319 on
+at that pin the bridge did not set it, so its mapping for that reason was
+not reached; the CLI ended such a start with stderr alone. Since 0.3.335 every
+turn's CLI gets it (`withStartupFailureResults` in `runtime-env.ts`). The Linux sandbox probe passed at 2.1.319 on
 2026-11-13 on an Arch Linux host with bubblewrap 0.13.1
 (`conformance-coordinator-sandbox-live.test.ts` 19 of 19,
 `verify:claude:sandbox-live`'s file and the read-boundary live test), and the
@@ -1265,8 +1266,11 @@ What changed between 0.3.326 and 0.3.335, and where it went:
   each mapped in `claudeStartupFailureMessage`. 2.1.335 still writes a
   startup-failure result without `CLAUDE_CODE_STARTUP_FAILURE_RESULTS` only
   for `org_config_required_unavailable`, `org_config_refused` and
-  `config_file_invalid`, and the bridge does not set it, so the five new
-  mappings are not reached at this pin. `--initialize-fields` comes from the
+  `config_file_invalid`, so the bridge now sets it to `1` for every turn's
+  CLI (`withStartupFailureResults` in `runtime-env.ts`; a user's own value
+  wins). In 2.1.335 the variable is read only where a startup failure is
+  written, so it changes nothing for a session that starts. On a bump, look
+  in the binary for any new reader of it. `--initialize-fields` comes from the
   SDK's undeclared `settingsDelivery` / `disallowedToolsDelivery`, which the
   bridge leaves at `argv`.
 - `mcpServersDelivery` now defaults to `initialize` (see step 6); the bridge
@@ -1275,11 +1279,17 @@ What changed between 0.3.326 and 0.3.335, and where it went:
   context-category ids are unchanged, so `HANDLED_SDK_MESSAGE_TYPES` and
   `SYSTEM_SUBTYPE_DISPOSITIONS` needed no entry. New `system/informational`
   tags in 2.1.335, `settings_not_in_effect` and `managed_hooks_not_loaded`,
-  are `warning` level and already reach the transcript as `status` rows.
+  are `warning` level and reach the transcript as `status` rows; each is
+  also one runtime notice with a stable `id`
+  (`claude/informational/<tag>`, `claude-tagged-notices.ts`), served beside
+  the recorder's notices by `/session/:id/runtime-health`.
   Stream-json's new `keep_alive` lines are consumed inside the SDK and never
   reach the bridge.
-- New hook events `Interrupt` and `PreSkillShellCommand`; the bridge
-  registers neither. Decision: the coordinator keeps
+- New hook events `Interrupt` and `PreSkillShellCommand`. The bridge
+  registers `Interrupt` and keeps its `source`, `reason` and `via` on the
+  interruption `status` row as `interruption` (`claude-interruption.ts`); the
+  rollout keeps only the CLI's marker, so a reload shows the default
+  `{ source: "user" }`. Decision: the coordinator keeps
   `disableSkillShellExecution: true` for skill shell commands
   (`claude-query-config.ts`, `session-manager-prompt-query.ts`) and does not
   adopt `PreSkillShellCommand`, whose `allow` adds nothing and whose
@@ -1290,7 +1300,15 @@ What changed between 0.3.326 and 0.3.335, and where it went:
   `autoCompactWindow`.
 - Since 2.1.333 an SDK session ends background commands, monitors and
   wakeups once the host is gone and no subagent runs
-  (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` opts out). Not yet acted on.
+  (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0` opts out). In 2.1.335 both the
+  host probe and the older background ceiling (600,000 ms after the last
+  turn) start only once the CLI's input is closed, and the bridge closes the
+  input of a CLI only when it owns no live task (the idle window, its zero
+  setting and the idle cap all check `claudeRuntimeOwnsLiveWork`), so a warm
+  CLI's background work is not cut short. The bridge leaves the variable
+  unset: if the bridge dies, the CLI's own cleanup is what ends its work.
+  On a bump, re-check that both still wait for input to close
+  (`print_host_gone`, `backgroundWaitFirstIdle` in the binary).
 - `SlashCommand` has no terminal-only marker (step 6), and the MCP task
   report is unchanged.
 
@@ -2877,24 +2895,49 @@ trusting a green result.
      row split already keys off `step-started`, so nothing changed here.
    - `RunResult.usage` / `Run.usage` now also count the completed model calls
      of a turn that did not end, so a cancelled or failed run reports usage.
+     `recordUsage` in `src/prompt.ts` records such a run as a lower bound:
+     the larger reading in each category of that report and the calls the
+     bridge watched complete. A finished run's own report stays authoritative.
    - The `case"...ToolCall"` labels in the bundle are unchanged (75 either
      side), and so are `tool-call-types.d.ts`, `messages.d.ts` and
      `SteerAckOutcome` in `run.d.ts`.
-   - New local options the bridge does not use yet:
-     `onConnectionStateChange` (`SDKConnectionState`, also per send),
+   - `onConnectionStateChange` (`SDKConnectionState`) is passed on create,
+     resume and every send, because the SDK does not persist it
+     (`src/connection-state.ts`). `reconnecting` sets the
+     `cursor-reconnecting` notice (code `reconnecting`) and pauses idle
+     detaching; `connected`, or the end of the run, clears both and restarts
+     the idle clock.
+   - `RateLimitError` gained `rateLimit` (`X-RateLimit-*`) and every SDK error
+     `retryAfterMs`. `src/provider-failure.ts` reads them, through the SDK's
+     `cause` wrapping, into `failureReason: "rate-limit"`, `failedTurn.resetsAt`
+     and a `rateLimits` window (`limit`, `remaining`, `usedPercent`,
+     `resetsAt`, `retryAfterMs`) on `/status` and `/usage`. `retryAfterMs` is
+     also kept on `SessionState.turnFailure` for to-do 1010's backoff.
+   - Not used: `onMcpAuthRequest` (`@internal`), and
+     `configureCursorSdk({ local: { diagnosticLogs } })`, which gates the
+     SDK's own stderr lines and is off by default.
      `sandboxOptions.binaryPath` (else `CURSOR_SDK_SANDBOX_BINARY`, else
-     discovery) and `onMcpAuthRequest` (`@internal`). `RateLimitError` gained
-     `rateLimit` (`X-RateLimit-*`) and every SDK error `retryAfterMs`.
-     `configureCursorSdk({ local: { diagnosticLogs } })` gates the SDK's own
-     stderr lines, off by default.
+     discovery) is deliberately not adopted: discovery already finds the
+     helper in the vendored `@cursor/sdk-<platform>` package beside the
+     entry, and a pinned path is process-wide (the first agent's wins, a
+     different one fails the run) while buying no trust that discovery lacks.
    - A local run left `running` by a dead host process (owner pid and start
      time in run metadata) is closed on `resume` and on the next `send`
      (`FollowUpRunRecord.closedOrphanRunId`); `local.force` is still how to
-     preempt a live owner.
+     preempt a live owner. `send` strips the field and `resume` never returns
+     it, so `src/orphaned-runs.ts` watches the store write instead (status
+     `cancelled`, error `orphaned_process`) and counts each closure on the
+     owning session's `cursor-orphaned-run-closed` notice (to-do 0005
+     task 4's evidence).
    - Inline `mcpServers` refused by team MCP policy now fail agent start with
      `InlineMcpServersBlockedError` (not exported; match on `name`) instead of
      being skipped. Its sign-in state for inline servers is
      `mcp-inline-auth.json` under the Cursor data directory's `projects/`.
+     `src/inline-mcp-policy.ts` names the refused servers and reasons
+     (`teamPolicy`, `teamNetworkAllowlist`) on the `cursor-inline-mcp-blocked`
+     notice (code `config-not-applied`). An attach whose warm-up is refused
+     drops them and starts without them, and later attaches under the same
+     MCP configuration leave them out.
    - A local run whose own Cursor goal is still ACTIVE when the turn ends
      continues it (`goalContinuationAction`), behind the server's
      `agent_goal_continuation` gate. `ToolName` still names no goal tool; see
@@ -3106,13 +3149,27 @@ it. The unstable MCP-over-ACP `mcp/message` gained optional `sessionId` and
 `toolCallId`. Typecheck, the suite and the provider-replay corpus pass
 unchanged.
 
-The bridge advertises only `fs`, `terminal`, `session.configOptions.boolean`
-and `session.notices` (`initialize` in `acp-context.ts`), so a conforming agent
-sends none of the updates above. One sent anyway changes no transcript row:
-`plan_update` with `items` renders like `plan`, a markdown plan is ignored,
-and the others are counted by name only as unknown updates
-(`state.health.recordUnknown` in `applySessionUpdate`). An `elicitation/create`
-request is answered `-32601`. Grok 1.0.100's binary names none of
+The bridge handles all of them (`acp-stable-updates.ts`, `acp-elicitation.ts`)
+and offers `plan`, `subagents`, `session.compaction` and `elicitation`
+(`form`, `url`) at `initialize` to every provider but Grok
+(`stableClientCapabilities` in `acp-provider-config.ts`):
+
+- `subagent_update` is a sub-agent card (`acp-subagent:<child session id>`,
+  tool name `Agent`) with the title, description and state; the child's
+  `tool_call`s and permission requests under its own session id nest under
+  the card (`<child>/<toolCallId>`), and `session_message(_chunk)` becomes
+  text on the card. `capabilities.cancel` is recorded, not yet offered.
+- `plan_update` with `items` is the turn's checklist stamped with `planId`;
+  Markdown is a plan card (`acp-plan:<planId>`, tool name `create_plan`);
+  `plan_removed` empties the card and marks it `cleared`.
+- `compaction_*` is a `compaction` row (`toolState` pending, success or
+  failure; summary in `content`; `toolError`).
+- `elicitation/create` parks the shared `mcp-form` / `mcp-url` card and
+  answers `{ action }`; only a person's answer accepts, and expiry, Stop and
+  close answer `cancel`.
+
+Grok is offered none of them, so it keeps the 2.7 surface it was qualified
+on, and `elicitation/create` from it is answered `-32601`. Grok 1.0.100's binary names none of
 `subagent_update`, `session_message`, `session_message_chunk`, `plan_update`,
 `plan_removed`, `compaction_update` or `compaction_summary_chunk`; its
 `session/fork` strings are source paths and its `elicitation/create` strings
@@ -3463,9 +3520,10 @@ against ACP SDK `2.12.1`, plus `strings` and the changelog the binary embeds
   names `AGY_CLI_DISABLE_AUTO_UPDATE`.
 - It sends ACP's stable `elicitation/create` for a question
   (`buildQuestionElicitation`) and asks in chat instead when the client
-  rejects it. The bridge advertises no `elicitation` capability and answers
-  `-32601`, so questions should still reach it as `interaction_*` permission
-  requests; confirm signed in.
+  rejects it. The bridge now offers `elicitation` (form and url), so a question
+  may arrive as a form card rather than an `interaction_*` permission request;
+  a form the shared card cannot collect is declined and agy asks in chat.
+  Which form agy uses needs a signed-in check.
 - The binary names none of `subagent_update`, `session_message_chunk`,
   `plan_update`, `plan_removed`, `compaction_update` or
   `compaction_summary_chunk`. Its `session_message` strings are its own
@@ -3473,13 +3531,18 @@ against ACP SDK `2.12.1`, plus `strings` and the changelog the binary embeds
 - Changelog: an unknown session id now fails `-32002` rather than `-32603`
   (1.5.15), `session/load` and `session/resume` refuse another app's
   conversation with `-32002` (1.5.20), and an `edit_file` with several edits
-  asks permission with one diff per hunk (1.5.22). The bridge treats `-32002`
-  like any other failure and builds the approval card from the request's
-  kind, locations and input, not its `toolCall.content` diffs.
+  asks permission with one diff per hunk (1.5.22). The bridge answers `-32002`
+on `session/load`, `session/resume` and `session/prompt` as an unknown
+session (404, "ACP session was not found"), and puts each `diff` item of a
+permission request's `toolCall.content` on the approval as its own entry
+(`diffs`, bounded, `diffsOmitted`), which the backend does not read yet.
 
-The bridge does not use `session/fork` for Antigravity
-(`sessionForkMethods` names only Grok, and `native-agent.ts` turns `fork` on
-for Grok only), so the fork action stays off.
+The bridge forks through standard `session/fork` when the child advertises
+`sessionCapabilities.fork` (`acp-fork.ts`): the whole conversation, so a fork
+at a message is taken only while it is in the latest turn, and the fork is
+adopted with `session/load`. The fork action stays off in the shared
+capability row (`native-agent.ts` turns `fork` on for Grok only) until it is
+qualified signed in.
 
 ### How to upgrade Antigravity
 

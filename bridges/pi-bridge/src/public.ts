@@ -6,6 +6,7 @@
  * here is a field the renderer stops seeing. Nothing Pi-specific escapes past
  * this boundary.
  */
+import { withPiNoticeId } from "./pi-diagnostics.js";
 import {
   appendNativeAgentPolicyNote,
   withoutProviderSandbox,
@@ -112,6 +113,13 @@ export function publicStatus(state: SessionState, readiness?: NativeAgentReadine
     status: publicTurnStatus(state),
     ...(state.status === "running" ? { turnId: piRunId(state) } : {}),
     error: publicTurnError(state),
+    // Bridge-side until the shared failure record carries it (shapes.md §5).
+    ...(publicTurnError(state) !== undefined && state.errorRetryAfterMs !== undefined
+      ? { retryAfterMs: state.errorRetryAfterMs }
+      : {}),
+    // Provider windows from response headers (`provider-limits.ts`), the
+    // shared top-level `rateLimits` the backend already reads.
+    ...(state.rateLimits?.length ? { rateLimits: state.rateLimits } : {}),
     revision: state.revision,
     ...publicCommandRevision(state),
     ...(state.sessionFile ? { resumableSessionId: state.sessionFile } : {}),
@@ -353,12 +361,20 @@ export function publicContextUsage(state: SessionState): NativeAgentContextUsage
  * loading.
  */
 export function publicInteractionKinds(state?: SessionState): string[] {
-  return state?.policy?.approvals === "ask" ? ["command-approval", "file-approval"] : [];
+  const kinds = state?.policy?.approvals === "ask" ? ["command-approval", "file-approval"] : [];
+  // An extension dialog (`extension-dialogs.ts`) can be raised under any
+  // policy but `deny`, by whatever extension runs; reported while one is up.
+  if ([...(state?.approvals.values() ?? [])].some((pending) => pending.dialog)) {
+    kinds.push("permission");
+  }
+  if ((state?.dialogs?.size ?? 0) > 0) kinds.push("question");
+  return kinds;
 }
 
 export function publicRuntime(state: SessionState): NativeAgentRuntimeSummary {
   const drift = state.health.drift();
-  const notices = state.health.listNotices();
+  // Pi's runtime diagnostics carry a stable id (`pi-diagnostics.ts`).
+  const notices = state.health.listNotices().map(withPiNoticeId);
   const mcp = publicPiMcpServers(state);
   return {
     ...(state.todos.length > 0 ? { todos: state.todos.length } : {}),

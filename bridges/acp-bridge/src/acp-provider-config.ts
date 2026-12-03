@@ -111,6 +111,31 @@ export function undeclaredPromptCapabilities(providerId: string): { image?: true
     : {};
 }
 
+/** Stable ACP client capabilities the bridge offers at `initialize`. */
+export interface StableClientCapabilityGrant {
+  /** `plan`: `plan_update` (with `planId`) and `plan_removed`. */
+  plan: boolean;
+  /** `subagents`: `subagent_update`, `session_message(_chunk)` and child traffic. */
+  subagents: boolean;
+  /** `session.compaction`: `compaction_update` and `compaction_summary_chunk`. */
+  compaction: boolean;
+  /** `elicitation` (form and url): `elicitation/create` and `elicitation/complete`. */
+  elicitation: boolean;
+}
+
+/**
+ * Grok is offered none of them. Grok 1.0.100 names none of these updates and
+ * has its own MCP elicitation (`_x.ai/mcp/elicit`); what advertising them would
+ * change in it is unverified, so it keeps the 2.7 surface it was qualified on.
+ * Keyed by provider id for the same reason as above.
+ */
+const WITHHELD_STABLE_CLIENT_CAPABILITIES: Readonly<Record<string, true>> = { grok: true };
+
+export function stableClientCapabilities(providerId: string): StableClientCapabilityGrant {
+  const offered = !Object.hasOwn(WITHHELD_STABLE_CLIENT_CAPABILITIES, providerId);
+  return { plan: offered, subagents: offered, compaction: offered, elicitation: offered };
+}
+
 /**
  * How a provider forks a session, when it can. ACP's own `session/fork` is still
  * unstable and Grok does not advertise it; Grok has an extension instead, and

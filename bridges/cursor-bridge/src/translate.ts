@@ -1074,7 +1074,7 @@ function sumUsage(current: TurnUsage | undefined, next: TurnUsage): TurnUsage {
   return summed;
 }
 
-function usageLowerBound(...sources: Array<TurnUsage | undefined>): TurnUsage | undefined {
+export function usageLowerBound(...sources: Array<TurnUsage | undefined>): TurnUsage | undefined {
   const present = sources.filter((source): source is TurnUsage => source !== undefined);
   if (present.length === 0) return undefined;
   const lowerBound: TurnUsage = {};

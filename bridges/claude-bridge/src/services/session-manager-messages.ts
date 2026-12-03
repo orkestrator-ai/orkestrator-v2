@@ -9,7 +9,13 @@ import type {
   ToolDiffMetadata,
   TaskListSnapshot,
   BackgroundTaskSnapshot,
+  ClaudeInterruption,
 } from "../types/index.js";
+import {
+  DEFAULT_CLAUDE_INTERRUPTION,
+  INTERRUPT_CAUSE_PAIRING_MS,
+  interruptionNoticeText,
+} from "./claude-interruption.js";
 import { settleWorkflowAgents } from "./background-task-workflow.js";
 import { TaskRegistry, isTaskListTool } from "@orkestrator/protocol/task-list";
 import { isRootAssistantRecord, normalizeBackendModelId } from "@orkestrator/protocol/model-id";
@@ -342,9 +348,123 @@ export function isInterruptMarker(text: unknown): boolean {
 /** Content of the transcript row that stands for an interrupted turn. */
 export const INTERRUPTED_NOTICE_TEXT = "Interrupted by user";
 
-/** The status row for an interruption, shared by the live and replay paths. */
-export function interruptedNoticePart(createdAt: string): NormalizedPart {
-  return { type: "status", content: INTERRUPTED_NOTICE_TEXT, severity: "info", createdAt };
+/**
+ * The status row for an interruption, shared by the live and replay paths.
+ * `interruption` is the `Interrupt` hook's cause; without one the row says
+ * the user stopped it, which is what the CLI's marker says.
+ */
+export function interruptedNoticePart(
+  createdAt: string,
+  interruption: ClaudeInterruption = DEFAULT_CLAUDE_INTERRUPTION,
+): NormalizedPart {
+  return {
+    type: "status",
+    content: interruptionNoticeText(interruption),
+    severity: "info",
+    createdAt,
+    interruption: { ...interruption },
+  };
+}
+
+/** Whether `message` is an interruption row, including one written before `interruption` existed. */
+function isInterruptionRow(message: NormalizedMessage | undefined): message is NormalizedMessage {
+  const part = message?.parts[0];
+  return (
+    message?.role === "system" &&
+    message.parts.length === 1 &&
+    part?.type === "status" &&
+    (part.interruption !== undefined || part.content === INTERRUPTED_NOTICE_TEXT)
+  );
+}
+
+/** Live interruption rows still on the default cause, by when they were written. */
+const defaultedInterruptionRows = new WeakMap<NormalizedMessage, number>();
+
+function applyInterruptionCause(message: NormalizedMessage, cause: ClaudeInterruption): void {
+  const part = message.parts[0]!;
+  part.interruption = { ...cause };
+  part.content = interruptionNoticeText(cause);
+  message.content = part.content;
+}
+
+function takePendingInterruptCause(session: SessionState): ClaudeInterruption | undefined {
+  const pending = session.pendingInterruptCause;
+  session.pendingInterruptCause = undefined;
+  return pending && Date.now() - pending.at <= INTERRUPT_CAUSE_PAIRING_MS
+    ? pending.cause
+    : undefined;
+}
+
+/**
+ * Record what the CLI's `Interrupt` hook said about the latest interruption.
+ *
+ * The hook and the interruption row arrive in either order. A row already at
+ * the transcript tail on its default cause takes this one now; otherwise the
+ * cause waits for the row `appendInterruptedNotice` writes next, for at most
+ * `INTERRUPT_CAUSE_PAIRING_MS`.
+ */
+export function recordInterruptCause(
+  session: SessionState,
+  sessionId: string,
+  cause: ClaudeInterruption,
+): void {
+  const last = session.messages.at(-1);
+  const writtenAt = last ? defaultedInterruptionRows.get(last) : undefined;
+  if (
+    isInterruptionRow(last) &&
+    writtenAt !== undefined &&
+    Date.now() - writtenAt <= INTERRUPT_CAUSE_PAIRING_MS
+  ) {
+    defaultedInterruptionRows.delete(last);
+    applyInterruptionCause(last, cause);
+    markTranscriptChanged(session);
+    eventEmitter.emit({ type: "message.updated", sessionId, data: { message: last } });
+    return;
+  }
+  session.pendingInterruptCause = { cause, at: Date.now() };
+}
+
+/**
+ * Whether a user turn is the server's notice of an event outside the session
+ * (`origin: { kind: "task-notification", subkind: "external-event" }`, Agent
+ * SDK 0.3.335). It is stamped only from server-asserted provenance, so it
+ * reaches a hosted session, not a local one; handled wherever it appears.
+ */
+export function isExternalEventDelivery(origin: unknown): boolean {
+  if (!origin || typeof origin !== "object") return false;
+  const { kind, subkind } = origin as { kind?: unknown; subkind?: unknown };
+  return kind === "task-notification" && subkind === "external-event";
+}
+
+/** Longest stretch of an external event's text a status row shows. */
+export const MAX_EXTERNAL_EVENT_NOTICE_CHARS = 500;
+
+/**
+ * The status row for an `external-event` delivery: a provider notice, never a
+ * user bubble. The text can quote a third party, so it is shown as a bounded
+ * quotation after a fixed label and read for nothing else.
+ */
+export function externalEventNoticePart(content: unknown, createdAt: string): NormalizedPart {
+  const text =
+    typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content
+            .filter((block) => block?.type === "text" && typeof block.text === "string")
+            .map((block) => block.text as string)
+            .join("\n")
+        : "";
+  const flat = text.replace(/\s+/g, " ").trim();
+  const quoted =
+    flat.length > MAX_EXTERNAL_EVENT_NOTICE_CHARS
+      ? `${flat.slice(0, MAX_EXTERNAL_EVENT_NOTICE_CHARS - 1)}…`
+      : flat;
+  return {
+    type: "status",
+    severity: "info",
+    content: quoted ? `External event: ${quoted}` : "External event",
+    createdAt,
+  };
 }
 
 /** Bound provider text copied into a transcript status row. */
@@ -442,12 +562,17 @@ function settleInterruptedTools(
 
 export function appendInterruptedNotice(session: SessionState, sessionId: string): void {
   const last = session.messages.at(-1);
-  if (
-    last?.role === "system" &&
-    last.parts.length === 1 &&
-    last.parts[0]?.type === "status" &&
-    last.parts[0].content === INTERRUPTED_NOTICE_TEXT
-  ) {
+  if (isInterruptionRow(last)) {
+    // One interruption, one row: a cause that arrived first completes it.
+    const cause = defaultedInterruptionRows.has(last)
+      ? takePendingInterruptCause(session)
+      : undefined;
+    if (cause) {
+      defaultedInterruptionRows.delete(last);
+      applyInterruptionCause(last, cause);
+      markTranscriptChanged(session);
+      eventEmitter.emit({ type: "message.updated", sessionId, data: { message: last } });
+    }
     return;
   }
   settleInterruptedTools(session.messages, (message) => {
@@ -455,7 +580,8 @@ export function appendInterruptedNotice(session: SessionState, sessionId: string
     eventEmitter.emit({ type: "message.updated", sessionId, data: { message } });
   });
   const createdAt = new Date().toISOString();
-  const part = interruptedNoticePart(createdAt);
+  const cause = takePendingInterruptCause(session);
+  const part = interruptedNoticePart(createdAt, cause);
   const message: NormalizedMessage = {
     id: generateMessageId(),
     role: "system",
@@ -463,6 +589,7 @@ export function appendInterruptedNotice(session: SessionState, sessionId: string
     parts: [part],
     createdAt,
   };
+  if (!cause) defaultedInterruptionRows.set(message, Date.now());
   session.messages.push(message);
   markTranscriptChanged(session);
   eventEmitter.emit({ type: "message.updated", sessionId, data: { message } });
@@ -747,6 +874,13 @@ export function parseMessageContent(
    * instance — and that says nothing about the main conversation.
    */
   subagentInterrupted: boolean;
+  /**
+   * The status row a server-stamped `external-event` delivery stands for
+   * (`externalEventNoticePart`). Such a turn is the server's notice of an
+   * event outside the session and can quote a third party, so none of its
+   * text is user input, a task report or an interruption marker.
+   */
+  externalEvent?: NormalizedPart;
 } {
   const thinkingParts: NormalizedPart[] = [];
   const orderedParts: OrderedPartEntry[] = [];
@@ -787,6 +921,24 @@ export function parseMessageContent(
 
   const isUserRecord = message.type === "user";
   const rawContent = message.message?.content;
+  if (isUserRecord && isExternalEventDelivery(message.origin)) {
+    return {
+      content: "",
+      thinkingParts,
+      orderedParts,
+      newTaskIds,
+      completedTaskIds,
+      contentBlockCount: Array.isArray(rawContent) ? rawContent.length : 0,
+      unattachedTaskNotifications,
+      attachedTaskToolUseIds,
+      interrupted,
+      subagentInterrupted,
+      externalEvent: externalEventNoticePart(
+        rawContent,
+        recordTimestamp ?? new Date().toISOString(),
+      ),
+    };
+  }
   // A synthetic user turn (a task report) carries a bare string. Only that
   // shape is read from a string: the other string-content user records are
   // CLI metadata, which the transcript has never shown. Iterating the string
@@ -1614,6 +1766,7 @@ export function normalizePersistedSessionMessages(
     // The same rows the live turn appends, so a reload shows what the user saw
     // rather than the CLI's own bookkeeping as if the user had typed it.
     const notices: NormalizedPart[] = [
+      ...(result.externalEvent ? [result.externalEvent] : []),
       ...(result.interrupted ? [interruptedNoticePart(timestamp)] : []),
       ...(emitSubagentNotice
         ? [
@@ -1649,7 +1802,7 @@ export function normalizePersistedSessionMessages(
   const messages: NormalizedMessage[] = [];
   for (const entry of parsed) {
     entry.notices.forEach((part, index) => {
-      if (part.content === INTERRUPTED_NOTICE_TEXT) settleInterruptedTools(messages);
+      if (part.interruption) settleInterruptedTools(messages);
       const message: NormalizedMessage = {
         // Stable across rehydrations so a client holding the row keeps it.
         // Never an `sdkUuid`: a notice is not a record a fork can address.
@@ -1665,6 +1818,8 @@ export function normalizePersistedSessionMessages(
       messages.push(message);
     });
     if (entry.raw.type === "system") continue;
+    // Its row is the notice above; nothing of it is the user's bubble.
+    if (entry.raw.type === "user" && isExternalEventDelivery(entry.raw.origin)) continue;
     const images = persistedUserImageParts(entry.raw);
     const parts = [...buildMessageParts(entry.orderedParts, toolTracker), ...images];
     if (entry.raw.type === "user" && !entry.content.trim() && images.length === 0) continue;

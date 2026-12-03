@@ -11,6 +11,7 @@
  * renderer, the sub-agent reconciler and their tests independent of protocol
  * churn — app-server is still marked experimental.
  */
+import type { CodexModeration } from "./messages/moderation.js";
 
 /** Reasoning effort accepted by the CLI. Open-ended: the CLI adds tiers. */
 export type ModelReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
@@ -102,6 +103,12 @@ export interface McpToolCallItem {
   status: McpToolCallStatus;
   /** How long the call ran, as app-server measured it; set once it ends. */
   duration_ms?: number;
+  /**
+   * The environment whose registration of `server` handled the call (Codex
+   * 0.173.0 `environmentId`; a registration scope, not necessarily where the
+   * server runs). Absent for a thread-wide server.
+   */
+  environment_id?: string;
 }
 
 export interface DynamicToolCallItem {
@@ -134,6 +141,11 @@ export interface AgentMessageItem {
    * turn's final output, and app-server's own history omits it.
    */
   interrupted?: true;
+  /**
+   * The provider hid or blocked this reply (Codex 0.173.0
+   * `agentMessage.moderation`). `text` then holds the notice, never the reply.
+   */
+  moderation?: CodexModeration;
   /** Non-blocking user input request embedded in the transcript by Codex. */
   delivery?: "async";
   questions?: AsyncUserInputQuestion[];

@@ -15,6 +15,8 @@ import {
   DEFAULT_SESSION_RETENTION_MS,
   DEFAULT_SWEEP_INTERVAL_MS,
   mergeRateLimitWindows,
+  retainAccountLimitState,
+  accountLimitStateFields,
   mergeTurnUsage,
   mergeAccountUsage,
   accountUsageFromLimits,
@@ -871,6 +873,7 @@ export class CodexRuntimeLifecycle {
         this.ctx.accountRateLimits,
         event.rateLimits,
       );
+      retainAccountLimitState(this.ctx, event);
       for (const [threadId, usage] of this.ctx.usageByThread) {
         const sessionIds = this.ctx.sessionIdsForThread(threadId);
         // A thread nobody can address any more still has an entry here only until
@@ -880,6 +883,7 @@ export class CodexRuntimeLifecycle {
         const merged = {
           ...usage,
           rateLimits: this.ctx.accountRateLimits,
+          ...accountLimitStateFields(this.ctx),
           account: mergeAccountUsage(
             usage.account,
             accountUsageFromLimits(this.ctx.accountRateLimits),
@@ -1053,6 +1057,7 @@ export class CodexRuntimeLifecycle {
           ...(this.ctx.accountRateLimits.length > 0
             ? { rateLimits: this.ctx.accountRateLimits }
             : {}),
+          ...accountLimitStateFields(this.ctx),
           account: mergeAccountUsage(
             previous?.account,
             accountUsageFromLimits(this.ctx.accountRateLimits),

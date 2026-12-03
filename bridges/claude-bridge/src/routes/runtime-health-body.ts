@@ -7,6 +7,7 @@
  */
 import { MCP_CONFIG_REPORTING_VERSION } from "@orkestrator/protocol/mcp-management";
 import { emptyRuntimeHealth } from "@orkestrator/protocol/runtime-health";
+import { claudeTaggedNotices } from "../services/claude-tagged-notices.js";
 import { openClaudeRuntime } from "../services/session-manager-runtime.js";
 import type { SessionState } from "../types/index.js";
 
@@ -37,7 +38,16 @@ export function sessionRuntimeHealthBody(
   // nothing about the host.
   const generation = session.claudeRuntimeGeneration;
   const base = { state, ...(generation ? { runtimeGeneration: generation } : {}) };
-  if (!session.health) return { ...emptyRuntimeHealth(), summary: base, ...mcpConfig };
+  // Tagged provider conditions carry a stable `id`, which the recorder's
+  // message-keyed notices cannot (`claude-tagged-notices.ts`).
+  const tagged = claudeTaggedNotices(session);
+  if (!session.health) {
+    return { ...emptyRuntimeHealth(), summary: base, notices: tagged, ...mcpConfig };
+  }
   const { drift, notices } = session.health.snapshot();
-  return { summary: { ...base, ...(drift ? { drift } : {}) }, notices, ...mcpConfig };
+  return {
+    summary: { ...base, ...(drift ? { drift } : {}) },
+    notices: [...notices, ...tagged],
+    ...mcpConfig,
+  };
 }

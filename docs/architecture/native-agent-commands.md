@@ -412,15 +412,20 @@ catalogue read cannot let `/clear` reach the CLI.
   still has no guard of its own: `reload()` fires `session_shutdown`,
   invalidates the runner and resets the API providers, and Pi's terminal still
   refuses `/reload` while streaming. Extension commands wait for idle and take
-  no attachments. Run headless they see `ctx.hasUI === false`, and every
-  dialog answers at once with no answer (`confirm` is `false`; `select`,
-  `input`, `editor` and `custom` are `undefined`) rather than blocking. That
-  was checked live on 1.2.0 and is pinned against the real SDK runner
-  (`extension-headless-ui.test.ts`, 1.4.0). Pi gives a registered command no
+  no attachments. Pi's own headless context answers every dialog at once with
+  no answer (`confirm` is `false`; `select`, `input`, `editor` and `custom`
+  are `undefined`), pinned against the real SDK runner
+  (`extension-headless-ui.test.ts`). Since the Pi 1.8.0 bump the bridge binds
+  that context with `select`, `confirm` and `input` routed to interaction
+  cards by Pi 1.6.1's `blockedKind` (`extension-dialogs.ts`): a `confirm`
+  marked `permission` (its default) is a `permission` approval, everything
+  else a `question` (an `auth` input is secret), so `ctx.hasUI` is `true`.
+  `editor`, `custom` and the terminal surfaces keep the headless answer. A
+  timeout, a decline, the turn ending and a session whose policy denies
+  approvals all give the extension no answer. Pi gives a registered command no
   way to say it needs a UI, so none is listed unavailable in advance; instead
   the turn always ends with an outcome row, and one that produced nothing says
-  a command needing a dialog could not show one (`settleCommandRun`). The
-  bridge never binds a UI context, so `hasUI` is never faked.
+  a command needing a dialog could not show one (`settleCommandRun`).
 - **Grok**: push-only inventory. Grok may push its list before the session is
   attached on the bridge, so the bridge buffers the latest list and applies it
   on attach. A list restored from disk is `stale` and not executable until

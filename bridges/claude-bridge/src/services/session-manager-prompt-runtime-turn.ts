@@ -5,6 +5,7 @@ import { turnCanUseTool } from "./session-manager-prompt-can-use-tool.js";
 import {
   applyCommandChanges,
   recordBackgroundTaskHook,
+  recordInterruptHook,
   recordPostCompact,
   recordPreCompact,
   turnHook,
@@ -51,6 +52,7 @@ export function createClaudeRuntimeTurn(turn: TurnState): ClaudeRuntimeTurn {
     recordBackgroundTaskHook: turnHook(turn, recordBackgroundTaskHook),
     recordPreCompact: turnHook(turn, recordPreCompact),
     recordPostCompact: turnHook(turn, recordPostCompact),
+    recordInterrupt: turnHook(turn, recordInterruptHook),
     workflowResultTurn: () => turn.options?.workflowResultTurn,
     applyCommandChanges: (toolUseId, change) => applyCommandChanges(turn, toolUseId, change),
     supersede: () => {

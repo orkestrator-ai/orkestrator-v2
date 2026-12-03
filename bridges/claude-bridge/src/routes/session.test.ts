@@ -2405,6 +2405,36 @@ describe("session routes", () => {
         "Focus on the failing test",
         "steer-1",
         "run-1",
+        { relayed: false },
+      );
+    });
+
+    test("passes a literal relayed flag through for agent mail", async () => {
+      await jsonRequest("POST", "/session/s-1/steer", {
+        input: "Mail from the reviewer",
+        requestId: "steer-mail",
+        expectedRunId: "run-1",
+        relayed: true,
+      });
+      expect(mockSteerClaudeSession).toHaveBeenLastCalledWith(
+        "s-1",
+        "Mail from the reviewer",
+        "steer-mail",
+        "run-1",
+        { relayed: true },
+      );
+      await jsonRequest("POST", "/session/s-1/steer", {
+        input: "Not a boolean",
+        requestId: "steer-string",
+        expectedRunId: "run-1",
+        relayed: "true",
+      });
+      expect(mockSteerClaudeSession).toHaveBeenLastCalledWith(
+        "s-1",
+        "Not a boolean",
+        "steer-string",
+        "run-1",
+        { relayed: false },
       );
     });
 

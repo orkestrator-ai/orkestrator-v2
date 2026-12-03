@@ -624,6 +624,31 @@ describe("turn lifecycle", () => {
     expect(turn.isTerminal()).toBe(false);
   });
 
+  test("an interrupted turn says who stopped it", () => {
+    const stopped = (cancel?: "user" | "session", shutdown = false) => {
+      const turn = accumulator();
+      turn.markRunning();
+      if (cancel) turn.markCancelling(cancel);
+      turn.stoppedByShutdown = shutdown;
+      turn.complete("interrupted");
+      return turn.interruptionSource;
+    };
+    expect(stopped("user")).toBe("user");
+    expect(stopped("session")).toBe("session");
+    expect(stopped(undefined, true)).toBe("system");
+    // app-server ended it interrupted although nobody here asked.
+    expect(stopped()).toBe("provider");
+    const first = accumulator();
+    first.markRunning();
+    first.markCancelling("session");
+    first.markCancelling("user");
+    first.complete("interrupted");
+    expect(first.interruptionSource).toBe("session");
+    const completed = accumulator();
+    completed.complete("completed");
+    expect(completed.interruptionSource).toBeUndefined();
+  });
+
   test("cancelling cannot resurrect a finished turn", () => {
     const turn = accumulator();
     turn.complete("completed");

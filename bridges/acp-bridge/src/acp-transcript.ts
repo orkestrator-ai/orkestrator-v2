@@ -50,6 +50,13 @@ export const TRANSCRIPT_UPDATE_KINDS = new Set([
   "plan_update",
   "subagent_spawned",
   "subagent_finished",
+  // Stable ACP since SDK 2.9 (`acp-stable-updates.ts`).
+  "subagent_update",
+  "session_message",
+  "session_message_chunk",
+  "plan_removed",
+  "compaction_update",
+  "compaction_summary_chunk",
 ]);
 
 export function isTranscriptUpdateKind(kind: string): boolean {
@@ -238,6 +245,49 @@ export function toolCallContentDiffs(value: unknown): BridgeToolDiff[] {
     const normalized = normalizeAcpContentDiff(item);
     return normalized ? [normalized] : [];
   });
+}
+
+/** Diffs a permission card shows, and the bytes they may take between them. */
+export const MAX_APPROVAL_DIFFS = 20;
+export const MAX_APPROVAL_DIFF_BYTES = 64 * 1024;
+export const MAX_APPROVAL_DIFFS_BYTES = 256 * 1024;
+
+/**
+ * The `diff` items of a permission request's `toolCall.content`, one per item
+ * (an agent that edits several hunks sends one each, as Antigravity 1.5.22
+ * does), as rendered unified diffs without the whole-file states. `paths` names
+ * every item's file, including those past the bound, so the card can still list
+ * everything the call would change; `omitted` counts the diffs left out.
+ */
+export function approvalContentDiffs(value: unknown): {
+  diffs: BridgeToolDiff[];
+  omitted: number;
+  paths: string[];
+} {
+  const diffs: BridgeToolDiff[] = [];
+  const paths: string[] = [];
+  let omitted = 0;
+  let bytes = 0;
+  for (const item of toolCallContentDiffs(value)) {
+    if (item.filePath) paths.push(item.filePath);
+    const diff =
+      item.diff === undefined
+        ? undefined
+        : truncateDisplayText(item.diff, MAX_APPROVAL_DIFF_BYTES, "\n… hunk truncated");
+    const size = Buffer.byteLength(diff ?? "") + Buffer.byteLength(item.filePath ?? "");
+    if (diffs.length >= MAX_APPROVAL_DIFFS || bytes + size > MAX_APPROVAL_DIFFS_BYTES) {
+      omitted += 1;
+      continue;
+    }
+    bytes += size;
+    diffs.push({
+      ...(item.filePath ? { filePath: item.filePath } : {}),
+      ...(item.additions !== undefined ? { additions: item.additions } : {}),
+      ...(item.deletions !== undefined ? { deletions: item.deletions } : {}),
+      ...(diff !== undefined ? { diff } : {}),
+    });
+  }
+  return { diffs, omitted, paths };
 }
 
 export function normalizeAcpContentDiff(value: JsonObject): BridgeToolDiff | undefined {

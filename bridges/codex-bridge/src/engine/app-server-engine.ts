@@ -89,6 +89,7 @@ import {
   isUnmaterializedThreadError,
   toEngineError,
 } from "../app-server/errors.js";
+import { allowlistSpendControl } from "../app-server/spend-control.js";
 import {
   reconcileFromThreadTurns,
   type ReconciliationOutcome,
@@ -365,7 +366,7 @@ function allowlistRateLimitSnapshot(value: unknown): Record<string, unknown> {
     }
     if (Object.keys(allowed).length > 0) rateLimits[key] = allowed;
   }
-  return rateLimits;
+  return { ...rateLimits, ...allowlistSpendControl(raw) };
 }
 
 function allowlistRateLimits(value: unknown): Record<string, unknown> | { error: string } {
@@ -2683,6 +2684,7 @@ export class AppServerEngine implements CodexEngine {
       limit: options.limit ?? 100,
       ...(options.cursor ? { cursor: options.cursor } : {}),
       ...(options.onlyArchived === undefined ? {} : { archived: options.onlyArchived }),
+      ...(options.includedThreadIds ? { includedThreadIds: [...options.includedThreadIds] } : {}),
     });
 
     const threads = (response.data ?? [])

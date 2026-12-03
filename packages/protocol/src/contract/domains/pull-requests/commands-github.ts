@@ -57,7 +57,7 @@ function oneOf<const L extends readonly [string, ...string[]]>(name: string, lit
 
 const issueTarget = { projectId: Schema.String, issueNumber: Schema.Finite };
 
-/** Posts (once) the build pipeline's completion comment on its GitHub issue. */
+/** Posts (once per ending) the build pipeline's completion comment on its GitHub issue. */
 export const postGitHubCompletionCommentCommand = defineCommand({
   domain: pullRequestsDomain,
   name: "post_github_completion_comment",
@@ -71,6 +71,8 @@ export const postGitHubCompletionCommentCommand = defineCommand({
     repositoryName: Schema.String,
     issueNumber: Schema.Finite,
     body: Schema.String,
+    /** Which ending the comment reports; each has its own marker. Absent: any posted comment counts. */
+    outcome: Schema.optionalKey(oneOf("outcome", ["complete", "failed"])),
   }),
   result: GitHubCompletionCommentResultSchema,
   critical: [],

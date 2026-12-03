@@ -166,6 +166,20 @@ export type BuildPipelineServiceOptions = {
     comment: { outcome: "complete" | "failed"; body: string },
   ) => Promise<void>;
   /**
+   * Queues a GitHub-issue build's ending, then posts it
+   * (`github-completion-comments.ts`). Absent: `post_github_completion_comment`
+   * posts it once, without a queue.
+   */
+  writeGitHubComment?: (
+    pipeline: BuildPipeline,
+    comment: { outcome: "complete" | "failed"; body: string },
+  ) => Promise<{ commentId?: string; postedAt?: string }>;
+  /** Queues a retained GitHub ending whose comment failed, during initialization. */
+  restoreGitHubComment?: (
+    pipeline: BuildPipeline,
+    comment: { outcome: "complete" | "failed"; body: string },
+  ) => Promise<void>;
+  /**
    * Downloads a Linear-sourced build's ticket files into its workspace before
    * the Build prompt (`linear-files/service.ts`). Bounded in time and never
    * throws. Absent: the prompt only names the links.

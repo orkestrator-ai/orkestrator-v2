@@ -23,6 +23,7 @@ import { FeatureBuildTasks } from "./features/index.js";
 import { GitHubCliSelection } from "./git/index.js";
 import { PrMonitorRuntime, type PrMonitorRuntimeOptions } from "./git/pr-monitor-runtime.js";
 import { IntegrationLocks } from "./integration-locks.js";
+import { GitHubCompletionComments } from "./github-completion-comments.js";
 import { LinearCompletionComments } from "./linear-completion-comments.js";
 import type { LinearDrainClock } from "./linear-write-drain.js";
 import { LinearMergedLabels, type LinearMergedLabelsOptions } from "./linear-merged-label.js";
@@ -58,6 +59,8 @@ export type BackendRuntimeOptions = {
   linearMergedLabels?: LinearMergedLabelsOptions;
   /** Test seam: the retry clock of the completion-comment queue. */
   linearCompletionComments?: LinearDrainClock;
+  /** Test seam: the retry clock of the GitHub completion-comment queue. */
+  githubCompletionComments?: LinearDrainClock;
 };
 
 /**
@@ -103,6 +106,8 @@ export class BackendRuntime {
   readonly linearMergedLabels: LinearMergedLabels;
   /** Completion comments of Linear-sourced builds still to be posted, and their retries. */
   readonly linearCompletionComments: LinearCompletionComments;
+  /** Completion comments of GitHub-issue builds still to be posted, and their retries. */
+  readonly githubCompletionComments: GitHubCompletionComments;
   /** Feature-build ticket resolutions and title refinements in flight. */
   readonly featureBuilds = new FeatureBuildTasks();
   /** Public API operation reconciliations in flight. */
@@ -138,6 +143,10 @@ export class BackendRuntime {
     this.linearCompletionComments = new LinearCompletionComments(
       this.integrationLocks,
       options.linearCompletionComments,
+    );
+    this.githubCompletionComments = new GitHubCompletionComments(
+      this.integrationLocks,
+      options.githubCompletionComments,
     );
     this.prMonitor = new PrMonitorRuntime({
       ...options.prMonitor,
@@ -189,6 +198,7 @@ export class BackendRuntime {
     this.prMonitor.shutdown();
     this.linearMergedLabels.shutdown();
     this.linearCompletionComments.shutdown();
+    this.githubCompletionComments.shutdown();
     this.tmux.shutdown();
     this.containerOom.stop();
     this.containerLogs.shutdown();

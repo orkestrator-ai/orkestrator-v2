@@ -118,6 +118,11 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
     owner: ownerField("projectId"),
   },
   "github-completion-comments": { kind: "array", key: "pipelineId" },
+  "github-pending-comments": {
+    kind: "array",
+    key: "pipelineId",
+    owner: ownerField("projectId"),
+  },
   "preview-services": { kind: "envelope", collections: ["definitions"] },
   "preview-settings": { kind: "document" },
   "backend-identity": { kind: "document" },

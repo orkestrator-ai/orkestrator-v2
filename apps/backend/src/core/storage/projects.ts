@@ -615,6 +615,7 @@ export class ProjectsRepository {
         ),
       );
       await this.repos.linear.deleteLinearPendingCommentsForProject(projectId);
+      await this.repos.githubComments.deleteGitHubPendingCommentsForProject(projectId);
       this.repos.linear.deletePendingLinearMergedLabelsForProject(projectId);
       await this.enqueueProjectMutation(async () => {
         this.context.updateStoreRow(this.files.projectsFile(), projectId, (current) => {

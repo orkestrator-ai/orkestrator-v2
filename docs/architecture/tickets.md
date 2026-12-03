@@ -460,6 +460,45 @@ request closing), or one no build ever moved keeps its place. A build that
 ends after its pull request closed sends the ticket to the backlog rather than
 Review: there is nothing left to review.
 
+### Completion comments on GitHub issues
+
+A build started from a GitHub issue comments on it as it ends: `✅` when it
+completes (with what was delivered) or `❌` when it fails or is cancelled
+(`postCompletionComment` in `build-pipeline/service-recovery.ts`, then
+`github-completion-comments.ts`). It is posted with this machine's GitHub
+credential.
+
+- **Once per ending.** Each comment carries a hidden marker naming the
+  pipeline (`<!-- orkestrator-github-run:<pipeline> -->`), and a completion
+  has its own (`…:<pipeline>:complete -->`), so a build that failed,
+  commented, was retried and then completed gets both comments, and repeating
+  either ending adds nothing. Every attempt reads the issue's comments for the
+  marker first, so an answer lost after GitHub accepted the comment is never a
+  second comment. A completion posted before comments were kept per ending
+  (plain marker, `✅` text) is adopted rather than posted again. Attempts for
+  one pipeline are serialized in the process and across processes sharing the
+  data directory.
+- **The ending is queued before posting.** There is one
+  `github-pending-comments` entry per pipeline, holding the latest ending, its
+  repository, issue number and text (up to 20,000 characters). The queue holds
+  up to 500 entries, survives restart and environment removal, and the entry
+  is removed only once the comment is on the issue and the pipeline has been
+  told. A later completion replaces a queued failure; a failure never replaces
+  a queued completion. A failed attempt (GitHub unreachable, no credential, a
+  refusal) is retried after a minute, doubling to an hour; the pipeline shows
+  the reason with "The comment is queued and will be retried", and turns to
+  posted when the queue delivers it. A pipeline already deleted with its
+  environment is not needed: the comment still lands, found by its marker if
+  an earlier attempt got through. Startup queues again the ending of a retained
+  terminal build whose comment status is failed. Project removal deletes its
+  entries, and an entry whose project is gone is dropped unposted.
+- **Retry** on the build posts at once through the same queue.
+
+*What was wrong before (found 2026-12-03):* the comment was tried once and
+again only on Retry, so it was lost when the environment was deleted, and
+comments were deduplicated by pipeline alone, so a build that failed,
+commented, was retried and then completed never got its completion comment.
+
 ## Views
 
 **The ticket view** (`KanbanTaskDialog`, parts in
@@ -1169,8 +1208,8 @@ completes (with what was delivered) or `❌` when it fails or is cancelled
 - **A merge ends conflict resolution.** GitHub reports a merged pull request's
   mergeability as unknown for good, so a build still resolving conflicts when
   its pull request merges completes then, and comments.
-- GitHub-issue builds do not have this queue: their comment is tried once and
-  by Retry.
+- GitHub-issue builds have the same guarantees through their own queue
+  ([Completion comments on GitHub issues](#completion-comments-on-github-issues)).
 
 ### Builds on a machine without Linear
 

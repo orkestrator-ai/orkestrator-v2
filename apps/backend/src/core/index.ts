@@ -60,6 +60,7 @@ import {
 import {
   type CommandContext,
   type CommandInvocation,
+  requireGitHubProject,
   schedulingEnabled,
 } from "./commands/index.js";
 import { createSelfImprovementService } from "./commands/registry-self-improvement.js";
@@ -1695,6 +1696,8 @@ export class OrkestratorBackend {
         setLinearFileToolHost?: AgentToolsServer["setLinearFileToolHost"];
       }
     ).setLinearFileToolHost?.(linearFiles);
+    // A GitHub-issue build's comment is posted with this machine's credential.
+    const gitHubCommentTarget = (projectId: string) => requireGitHubProject(context, projectId);
     this.buildPipelines = new BuildPipelineService(
       storage,
       async <T>(
@@ -1753,11 +1756,28 @@ export class OrkestratorBackend {
           context.runtime.linearCompletionComments.submit(storage, pipeline, comment),
         restoreLinearComment: (pipeline, comment) =>
           context.runtime.linearCompletionComments.restore(storage, pipeline, comment),
+        writeGitHubComment: (pipeline, comment) =>
+          context.runtime.githubCompletionComments.submit(
+            storage,
+            gitHubCommentTarget,
+            pipeline,
+            comment,
+          ),
+        restoreGitHubComment: (pipeline, comment) =>
+          context.runtime.githubCompletionComments.restore(
+            storage,
+            gitHubCommentTarget,
+            pipeline,
+            comment,
+          ),
       },
     );
     context.buildPipelines = this.buildPipelines;
     context.runtime.linearCompletionComments.onPosted((comment) =>
-      this.buildPipelines.noteLinearCommentPosted(comment),
+      this.buildPipelines.noteCompletionCommentPosted(comment),
+    );
+    context.runtime.githubCompletionComments.onPosted((comment) =>
+      this.buildPipelines.noteCompletionCommentPosted(comment),
     );
     // Fired inside the Kanban write, which must not wait on a pipeline's lock.
     storage.kanban.onDeliveryPolicyChange((taskId, projectId, policy) => {
@@ -2762,6 +2782,9 @@ export class OrkestratorBackend {
       log.warn("startup.step-failed", { step: "build-pipelines", error: formatLogError(error) });
     });
     this.context.runtime.linearCompletionComments.start(this.context.storage);
+    this.context.runtime.githubCompletionComments.start(this.context.storage, (projectId) =>
+      requireGitHubProject(this.context, projectId),
+    );
     await this.multiReviews.init().catch((error) => {
       log.warn("startup.step-failed", { step: "multi-reviews", error: formatLogError(error) });
     });

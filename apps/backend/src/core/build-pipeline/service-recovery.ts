@@ -619,20 +619,23 @@ export class BuildPipelineRecovery {
     pipeline.completionCommentStatus = "posting";
     await this.ctx.save(pipeline, pipeline.backendRevision);
     const body = completionCommentBody(pipeline);
+    const outcome = pipeline.phase === "complete" ? "complete" : "failed";
     const result =
       source.type === "linear"
         ? await this.postLinearComment(pipeline, source.issueId, body)
-        : await this.ctx.invoke<{ commentId?: string; postedAt?: string }>(
-            "post_github_completion_comment",
-            {
-              pipelineId: pipeline.id,
-              projectId: pipeline.projectId,
-              repositoryOwner: source.repositoryOwner,
-              repositoryName: source.repositoryName,
-              issueNumber: source.issueNumber,
-              body,
-            },
-          );
+        : await (this.ctx.options.writeGitHubComment?.(pipeline, { outcome, body }) ??
+            this.ctx.invoke<{ commentId?: string; postedAt?: string }>(
+              "post_github_completion_comment",
+              {
+                pipelineId: pipeline.id,
+                projectId: pipeline.projectId,
+                repositoryOwner: source.repositoryOwner,
+                repositoryName: source.repositoryName,
+                issueNumber: source.issueNumber,
+                body,
+                outcome,
+              },
+            ));
     pipeline.completionCommentStatus = "posted";
     pipeline.completionCommentId = result.commentId;
     pipeline.completionCommentPostedAt = result.postedAt ?? new Date().toISOString();
@@ -657,21 +660,27 @@ export class BuildPipelineRecovery {
     );
   }
 
-  async restoreLinearComment(pipeline: BuildPipeline): Promise<void> {
+  /** Queues again the ending of a retained build whose Linear or GitHub comment failed. */
+  async restoreQueuedComment(pipeline: BuildPipeline): Promise<void> {
+    const type = pipeline.source?.type;
     if (
-      pipeline.source?.type !== "linear" ||
+      (type !== "linear" && type !== "github") ||
       pipeline.completionCommentStatus !== "failed" ||
       (pipeline.phase !== "complete" && pipeline.phase !== "failed")
     )
       return;
-    await this.ctx.options.restoreLinearComment?.(pipeline, {
+    const restore =
+      type === "linear"
+        ? this.ctx.options.restoreLinearComment
+        : this.ctx.options.restoreGitHubComment;
+    await restore?.(pipeline, {
       outcome: pipeline.phase,
       body: completionCommentBody(pipeline),
     });
   }
 
-  /** A queued completion comment is now in Linear. */
-  async noteLinearCommentPosted(comment: {
+  /** A queued completion comment is now on its Linear or GitHub issue. */
+  async noteCompletionCommentPosted(comment: {
     pipelineId: string;
     outcome: "complete" | "failed";
     commentId: string;

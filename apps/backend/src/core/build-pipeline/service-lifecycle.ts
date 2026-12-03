@@ -1,4 +1,4 @@
-import { MAX_LINEAR_PENDING_COMMENTS } from "../storage/index.js";
+import { MAX_GITHUB_PENDING_COMMENTS, MAX_LINEAR_PENDING_COMMENTS } from "../storage/index.js";
 import { unsignedLinearFileMarkdown } from "@orkestrator/protocol/linear-files";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
@@ -184,6 +184,7 @@ export class BuildPipelineLifecycle {
     this.ctx.stopped = false;
     const terminalReconciliations: Promise<void>[] = [];
     let restoredLinearComments = 0;
+    let restoredGitHubComments = 0;
     for (const record of await this.ctx.storage.listAllBuildPipelines()) {
       if (!record.snapshot || typeof record.snapshot !== "object") continue;
       const normalized = {
@@ -223,16 +224,27 @@ export class BuildPipelineLifecycle {
           continue;
         }
       }
-      if (
-        this.ctx.options.restoreLinearComment &&
-        restoredLinearComments < MAX_LINEAR_PENDING_COMMENTS &&
-        pipeline.source?.type === "linear" &&
+      // A failed comment of a retained terminal build is queued again, so it
+      // lands without a manual retry (a pre-upgrade failure, or a queue entry
+      // that was lost).
+      const restorable =
         pipeline.completionCommentStatus === "failed" &&
-        (pipeline.phase === "complete" || pipeline.phase === "failed")
-      ) {
-        restoredLinearComments += 1;
+        (pipeline.phase === "complete" || pipeline.phase === "failed");
+      const restoreLinear =
+        restorable &&
+        this.ctx.options.restoreLinearComment !== undefined &&
+        restoredLinearComments < MAX_LINEAR_PENDING_COMMENTS &&
+        pipeline.source?.type === "linear";
+      const restoreGitHub =
+        restorable &&
+        this.ctx.options.restoreGitHubComment !== undefined &&
+        restoredGitHubComments < MAX_GITHUB_PENDING_COMMENTS &&
+        pipeline.source?.type === "github";
+      if (restoreLinear || restoreGitHub) {
+        if (restoreLinear) restoredLinearComments += 1;
+        else restoredGitHubComments += 1;
         try {
-          await this.recovery.restoreLinearComment(pipeline);
+          await this.recovery.restoreQueuedComment(pipeline);
         } catch (error) {
           log.warn("restore.skipped", { pipelineId: pipeline.id, error: formatLogError(error) });
         }

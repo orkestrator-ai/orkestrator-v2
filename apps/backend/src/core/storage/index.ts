@@ -76,6 +76,12 @@ export { parseKanbanLabelInput } from "./kanban-labels.js";
 export { NoStoredProjectsError } from "./kanban-removed-projects.js";
 export type { TicketSyncStorage } from "./kanban-sync-repository.js";
 export type { KanbanStorage, KanbanTaskContentInput } from "./kanban.js";
+export {
+  type GitHubCommentOutcome,
+  type GitHubCommentsStorage,
+  type GitHubPendingComment,
+  MAX_GITHUB_PENDING_COMMENTS,
+} from "./github-comments.js";
 export { leaseWaitMetrics } from "./lease-metrics.js";
 export {
   isSyncableLinearLinkKey,

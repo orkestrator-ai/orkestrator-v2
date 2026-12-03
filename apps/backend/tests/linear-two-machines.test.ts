@@ -803,7 +803,7 @@ describe("a build on a machine that is not connected to Linear", () => {
         pipeline,
       );
       const worker = leaf.context.runtime.linearCompletionComments;
-      worker.onPosted((comment) => life.recovery.noteLinearCommentPosted(comment));
+      worker.onPosted((comment) => life.recovery.noteCompletionCommentPosted(comment));
       const fault =
         failure === "receipt"
           ? spyOn(leaf.real.linear, "recordLinearPendingCommentReceipt").mockImplementationOnce(
@@ -826,7 +826,7 @@ describe("a build on a machine that is not connected to Linear", () => {
         now: () => later.getTime(),
       });
       stopQueues.push(() => next.shutdown());
-      next.onPosted((comment) => life.recovery.noteLinearCommentPosted(comment));
+      next.onPosted((comment) => life.recovery.noteCompletionCommentPosted(comment));
       const [record] = await leaf.real.linear.listLinearPendingComments();
       if (failure === "receipt") {
         expect(record?.receipt).toBeUndefined();

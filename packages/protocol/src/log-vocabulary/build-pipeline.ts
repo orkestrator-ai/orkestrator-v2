@@ -4,6 +4,12 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
   "build-pipeline": {
     description: "Build pipelines: their supervision, stages, transcripts and sidebar state.",
     events: {
+      "github-comment.failed":
+        "Posting a GitHub-issue build's queued completion comment failed; the reason is logged and it is retried later.",
+      "github-comment.queue-failed":
+        "The queue of GitHub completion comments could not be read or drained; it is retried later.",
+      "github-comment.status-failed":
+        "A queued GitHub completion comment was posted but its build pipeline could not be updated to say so; it is retried later.",
       "sidebar.reconcile-failed": "Sidebar activity for pipelines could not be reconciled.",
       "sidebar.update-failed": "The sidebar could not be updated for one pipeline.",
       "result.consume-deferred":

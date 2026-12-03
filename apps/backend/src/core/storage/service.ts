@@ -60,6 +60,7 @@ import type { KanbanStorage } from "./kanban.js";
 import type { RemovedProjectSweepResult } from "./kanban-removed-projects.js";
 import type { TicketSyncStorage } from "./kanban-sync-repository.js";
 import type { LinearStorage } from "./linear.js";
+import type { GitHubCommentsStorage } from "./github-comments.js";
 import type { NodesRepository, NodesStorage } from "./nodes.js";
 import type { CoordinatorNoticesStorage } from "./coordinator-notices.js";
 import type { PreviewServicesStorage } from "./preview-services.js";
@@ -178,6 +179,8 @@ export class StorageService {
   readonly ticketSync: TicketSyncStorage;
   /** Linear board links and disconnects (docs/architecture/tickets.md, "Linear"). */
   readonly linear: LinearStorage;
+  /** Completion comments owed to GitHub issues (docs/architecture/tickets.md, "Completion comments on GitHub issues"). */
+  readonly githubComments: GitHubCommentsStorage;
   readonly coordinators: CoordinatorsStorage;
   readonly publicOperations: PublicOperationsStorage;
   readonly nodes: NodesStorage;
@@ -209,6 +212,7 @@ export class StorageService {
     this.kanban = this.repos.kanban;
     this.ticketSync = this.repos.ticketSync;
     this.linear = this.repos.linear;
+    this.githubComments = this.repos.githubComments;
     this.coordinators = this.repos.coordinators;
     this.publicOperations = this.repos.publicOperations;
     this.nodes = this.repos.nodes;

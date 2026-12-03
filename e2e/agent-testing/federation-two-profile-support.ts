@@ -272,6 +272,26 @@ export interface PushSetCallFacts {
   okKeys: string[];
 }
 
+export type TimedPushSetCall = PushSetCallFacts & { requestedAt: number; answeredAt: number };
+
+/** The newest applied set initiated after the trigger, even if replies complete out of order. */
+export function latestAppliedSetAfter(
+  calls: readonly TimedPushSetCall[],
+  since: number,
+): TimedPushSetCall | undefined {
+  let latest: TimedPushSetCall | undefined;
+  for (const call of calls) {
+    if (
+      call.status === "applied" &&
+      call.requestedAt > since &&
+      (!latest || call.requestedAt > latest.requestedAt)
+    ) {
+      latest = call;
+    }
+  }
+  return latest;
+}
+
 /**
  * Reads one invoke request and its answer as a node set call; null when the
  * request is not `push_set_subscriptions` for `nodeId`.

@@ -474,26 +474,37 @@ It uses two `dev:test --fixture --headless --no-agent-credentials
 loopback fake model, so nothing is billed. Two command-node windows (A and
 B, separate browser contexts) each view their own Pi session on the leaf.
 The spec reads their push frames off their main streams and their
-`push_set_subscriptions` calls for the leaf off the network. Each step's
-change is one short turn on a leaf session; "delivery" is from the dispatch
-to the first `push.changed` naming that session in the window.
+`push_set_subscriptions` calls for the leaf off the network. It also reads the
+relay's upstream offer over a loopback forwarding link. Recovery requires a
+distinct offer on the new prefix, a set request that starts after each
+window's reset and fresh reads of that window's transcript and session state.
+The leaf's observed native-session keys must rise by two from baseline, fall
+by one on B's switch and stay there after B closes. Each step's change is one
+short turn on a leaf session. Delivery starts at dispatch and ends at the
+first `push.changed` naming that session in the window.
 
-Runs: six, all passed. Three ran the case alone (`--grep "8102 task 8"`)
-against two profiles started by hand. Three ran the whole spec: once on those
-profiles and twice through `mise run test:agent:federation:two-profile` on
-fresh profiles. The first mise run stopped at the existing "past sessions"
+Original measurements came from six passing runs of the case. Three ran it
+alone (`--grep "8102 task 8"`) against two profiles started by hand. Three ran
+the whole spec, once on those profiles and twice through
+`mise run test:agent:federation:two-profile` on fresh profiles. The first
+invocation stopped at the existing "past sessions"
 case, which fails on this base without the new case too (see
 [Assumptions and decisions](#task-8-the-past-sessions-case-closes-its-fixture-tab-2026-12-03));
 after its fix the full spec passed 7 of 7 twice.
 
-| Step | Result (six runs) |
+| Step | Result (six original runs) |
 | --- | --- |
-| Both subscribe | Each window's set holds its own session only, answered `ok`. Controller: 1 node, 2 downstream sets, 4 keys (each view holds a `native-session` and a `workflow` key); the leaf observes 2 `native-session` keys. A's set was answered 0.76–1.06 s after the click (9.3–9.5 s when it was the leaf scope's first open after the profiles started), B's 0.75–0.90 s. |
+| Both subscribe | Each window's set holds its own session only, answered `ok`. Controller: 1 node, 2 downstream sets, 4 keys (each view holds a `native-session` and a `workflow` key); the leaf observes 2 `native-session` keys. From the start of sidebar navigation, A's set was answered in 0.76–1.06 s (9.3–9.5 s for the leaf scope's first open after startup) and B's in 0.75–0.90 s. |
 | 1. Both receive push | A's turn reached A in 145–230 ms, B's turn reached B in 176–209 ms, one change frame each; the other window received 0 changes for it. |
 | 2. Relay replaces its leaf stream | A `watch_node_events` lease for a new prefix. Both windows got a `node-reset` resync 2–25 ms after the call (one or two per window) and had their sets answered again with their key `ok` 10–53 ms after it. Controller across the step: +1 resync, +1 set call to the leaf (the new stream's union), both windows' re-sent sets answered from held stamps (+2), no set failure, no leaf `seq` gap. The next turns reached A in 140–200 ms and B in 140–150 ms, again only the viewing window. |
-| 3. B changes its set to A's session | B's set without its own key was answered 78–182 ms after the click; controller keys 4 → 2, still 2 downstream sets. A turn on A's session reached both windows in 138–145 ms; a turn on B's session reached neither (0 changes in either window). |
-| 4. B closes | The controller dropped B's set (`downstreamSets` 2 → 1) 38–50 ms after the context closed. The leaf then observed only A's session (1 `native-session` key). A turn on A's session reached A in 140–145 ms. |
+| 3. B changes its set to A's session | B's set without its own key was answered 78–182 ms from the start of sidebar navigation. Controller keys fell from 4 to 2, with 2 downstream sets. A turn on A's session reached both windows in 138–145 ms. A turn on B's session reached neither window. |
+| 4. B closes | The first metrics sample showing that the controller had dropped B's set (`downstreamSets` 2 → 1) arrived 38–50 ms after the test initiated context close. The leaf then observed only A's session (1 `native-session` key). A turn on A's session reached A in 140–145 ms. |
 | Whole case, window A | 10–12 push frames (9–10 change, 1–2 resync), 0 `seq` gaps, 3 set calls for the leaf. |
+
+The strengthened assertions passed in a fresh macOS run of all seven cases.
+The new watch received a distinct offer. Both windows reread their session
+state and transcript after reset, and the leaf observed 0 native-session keys
+at baseline, 2 after subscription, 1 after B switched and 1 after B closed.
 
 Not covered: both backends share one host and loopback, so a slow or lossy
 link between machines is not exercised, and the leaf's `seq` gap path (a
@@ -1268,9 +1279,20 @@ node link and so test more than the controller's replacement path.
 "Change one client's subscription" is B leaving its own session for A's.
 That drops B's key from the union while A's key becomes shared, so closing B
 afterwards tests the reference count that must keep A's key, the case a
-wrong count would break. A turn on B's old session must then reach neither
-window, which shows the key left the union. Switching B to its own
-environment (an empty leaf set) would test only the removal.
+wrong count would break. The leaf's observed-key count must drop by one when
+B switches and remain at that level after B closes. A turn on B's old
+session must also reach neither window. Switching B to its own environment
+(an empty leaf set) would test only the removal.
+
+### Task 8: observe the relay's new offer and the windows' recovery
+
+The test forwards the command-to-leaf link through a loopback proxy and
+reads the offer on the stream opened for the new watch. The controller's
+resync counter can also move during recovery on the existing stream. The
+wire offer identifies the replacement without adding a backend test hook
+or writing stream IDs to the summary. Browser request start times show that
+each window issued a fresh subscription and reread its own transcript and
+state before another turn could cause a read.
 
 ### Task 8: the "past sessions" case closes its fixture tab (2026-12-03)
 

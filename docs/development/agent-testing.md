@@ -3825,17 +3825,19 @@ moves the leaf's activity between working and idle on cue.
   in one union on the relay's shared leaf stream. The spec reads each
   window's push frames from its main stream (`pushFrameFacts`) and its
   `push_set_subscriptions` calls for the leaf from the network
-  (`pushSetCallFacts`); keys are compared in memory and only counts and
-  timings are written. The suite's own command window is hidden meanwhile,
+  (`pushSetCallFacts`). Keys and upstream stream IDs are compared in memory.
+  The summary records the assertion result, counts and timings. The suite's
+  own command window is hidden meanwhile,
   so it holds no leaf set. A short (unheld) turn on each session must reach
   only the window viewing it. A `watch_node_events` lease for a prefix no
-  event has then makes the relay replace its leaf stream: both windows must
-  get a `node-reset` resync, have their sets answered again with their key
-  `ok`, and receive their session's next turn. B then opens A's session (its
-  set must drop B's key, and a turn on B's session must reach neither
-  window) and its context closes (the controller's `downstreamSets` must
-  fall); A must receive a turn after each step, and its stream must show no
-  `seq` gap.
+  event has then makes the relay replace its leaf stream. The new prefix must
+  get a distinct upstream push offer. Both windows must get a `node-reset`
+  resync, send a fresh set with their key answered `ok`, reread their session
+  state and transcript, and receive their session's next turn. B then opens
+  A's session. The leaf must observe one fewer native-session key, and a turn
+  on B's session must reach neither window. When B's context closes, the
+  controller must drop its set and the leaf must retain the shared key.
+  A must receive a turn after each step, and its stream must show no `seq` gap.
 
 The older-peer case (main stream without `relayedEvents=per-node`) was
 removed when the old shared relayed name was retired with legacy support on

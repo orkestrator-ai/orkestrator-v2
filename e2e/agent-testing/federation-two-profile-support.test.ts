@@ -6,12 +6,14 @@ import {
   frameFacts,
   isRelayedFrame,
   lagSummary,
+  latestAppliedSetAfter,
   nodeResets,
   pushFrameFacts,
   pushSetCallFacts,
   seqGaps,
   shouldHold,
   type TimedPushFrame,
+  type TimedPushSetCall,
 } from "./federation-two-profile-support";
 
 const ORIGIN = "http://127.0.0.1:4000";
@@ -230,5 +232,19 @@ describe("push frames (to-do 8102 task 8)", () => {
     expect(pushSetCallFacts(body({ ...args, nodeId: undefined }), answer, "leaf")).toBeNull();
     expect(pushSetCallFacts(body(args, "get_environment"), answer, "leaf")).toBeNull();
     expect(pushSetCallFacts("{", answer, "leaf")).toBeNull();
+  });
+
+  test("a delayed reply for a pre-reset set cannot qualify as recovery", () => {
+    const delayed: TimedPushSetCall = {
+      setRevision: 1,
+      requestedAt: 90,
+      answeredAt: 140,
+      keys: [{ topic: "native-session", key: "e/pi/a" }],
+      okKeys: ["e/pi/a"],
+      status: "applied",
+    };
+    const fresh = { ...delayed, setRevision: 2, requestedAt: 110, answeredAt: 120 };
+    expect(latestAppliedSetAfter([delayed], 100)).toBeUndefined();
+    expect(latestAppliedSetAfter([fresh, delayed], 100)).toBe(fresh);
   });
 });

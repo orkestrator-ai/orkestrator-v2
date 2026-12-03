@@ -336,6 +336,7 @@ describe.skipIf(process.platform !== "linux")("rebuilding the 2.x configuration 
     const merged = await readFile(path.join(config, "opencode.jsonc"), "utf8");
     const document = Bun.JSONC.parse(merged) as Record<string, unknown>;
     expect(document.model).toBe("c/d");
+    expect(document.automations).toBe(false);
     expect(document.plugin).toBeUndefined();
     expect(document.instructions).toEqual(["one.md", "two.md"]);
     // A relative reference resolves inside the final directory.
@@ -349,10 +350,13 @@ describe.skipIf(process.platform !== "linux")("rebuilding the 2.x configuration 
     await expect(lstat(path.join(config, "node_modules"))).rejects.toThrow();
   });
 
-  test("with no host configuration, only our plugins", async () => {
+  test("with no host configuration, only our plugins and our own settings", async () => {
     const { root, exitCode } = await rebuild(async () => undefined);
     expect(exitCode).toBe(0);
-    expect(await readdir(path.join(root, "opencode"))).toEqual(["plugins"]);
+    expect(await readdir(path.join(root, "opencode"))).toEqual(["opencode.jsonc", "plugins"]);
+    // Automations (2.4.0) stay off whatever the user has (`OPENCODE2_FORCED_CONFIG`).
+    const merged = await readFile(path.join(root, "opencode", "opencode.jsonc"), "utf8");
+    expect(Bun.JSONC.parse(merged)).toEqual({ automations: false });
   });
 
   test("an unreadable merge leaves no user document behind, never the raw file", async () => {

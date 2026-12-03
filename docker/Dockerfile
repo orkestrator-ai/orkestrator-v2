@@ -214,12 +214,12 @@ ENV VISUAL=nano
 #   ANTIGRAVITY_CLI_VERSION ↔ PINNED_TOOLCHAIN_VERSIONS.antigravity
 # Claude CLI has its own release train, distinct from
 # @anthropic-ai/claude-agent-sdk.
-ARG CLAUDE_CLI_VERSION=2.1.326
-ARG CODEX_CLI_VERSION=0.169.0
-ARG OPENCODE2_CLI_VERSION=2.3.1
-ARG GROK_BUILD_VERSION=1.0.88
-ARG PI_CLI_VERSION=1.5.2
-ARG ANTIGRAVITY_CLI_VERSION=1.5.12
+ARG CLAUDE_CLI_VERSION=2.1.335
+ARG CODEX_CLI_VERSION=0.173.0
+ARG OPENCODE2_CLI_VERSION=2.4.4
+ARG GROK_BUILD_VERSION=1.0.100
+ARG PI_CLI_VERSION=1.8.0
+ARG ANTIGRAVITY_CLI_VERSION=1.5.23
 
 # Install Claude Code from the pinned npm package. The package pulls in the
 # platform-native binary via optional dependencies. Every global npm install
@@ -245,8 +245,8 @@ ENV DISABLE_AUTOUPDATER=1 FORCE_AUTOUPDATE_PLUGINS=1
 USER root
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) OPENCODE2_TARGET=linux-x64; OPENCODE2_SHA=020e4bdadf62962f806f75393657ed26d462debec8e34ee7d3b6e0cb3b45c783 ;; \
-    arm64) OPENCODE2_TARGET=linux-arm64; OPENCODE2_SHA=97c127e0f17afd4a0110490aee5728e9047bba201bb132b2ebbcc724831a0aeb ;; \
+    amd64) OPENCODE2_TARGET=linux-x64; OPENCODE2_SHA=199f7fedf5d86784d2143a1d2315a38dd1f1f98431acac2caf96e01391fed251 ;; \
+    arm64) OPENCODE2_TARGET=linux-arm64; OPENCODE2_SHA=442f7da51e81ce8e56a3006452e5a1dd6d9cfdf0057e094023bbc0c978c04d45 ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   install -d -o root -g root -m 0755 /opt/opencode /opt/opencode/bin && \
@@ -279,8 +279,8 @@ ENV PATH="/usr/local/share/npm-global/bin:/home/node/.opencode/bin:$PATH"
 USER root
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) GROK_ARCH=x86_64; GROK_SHA=a33013fe73ea63d2f18df636f90f84060a88712f9932b77cda0447dd83b4bfe5 ;; \
-    arm64) GROK_ARCH=aarch64; GROK_SHA=55f285af4b68fe53cc2f45b00a4392c8c4871509671e0185e0237804194ccf29 ;; \
+    amd64) GROK_ARCH=x86_64; GROK_SHA=0d124621fd4e6fa9267fb9983779c037d9df0a4b47b0acc23724c9cae5924cba ;; \
+    arm64) GROK_ARCH=aarch64; GROK_SHA=a23eaf7042b7858cecd01435e08e8bf5ffcfffc2e05325e68e2c9bfa10a111bd ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL "https://storage.googleapis.com/grok-build-public-artifacts/cli/grok-${GROK_BUILD_VERSION}-linux-${GROK_ARCH}" -o /usr/local/bin/grok && \
@@ -294,8 +294,8 @@ RUN ARCH="$(dpkg --print-architecture)" && \
 # packages/toolchain/src/manifest.ts for the same version.
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) PI_ARCH=x64; PI_SHA=811c6f2c9e7aaee252b5404252e556fb713aa209c1f7f924226aa77d4ef70cb5 ;; \
-    arm64) PI_ARCH=arm64; PI_SHA=42805cd5615952fcbbfc9c56b04f8feb84395134952e169a6cdc8d7676975666 ;; \
+    amd64) PI_ARCH=x64; PI_SHA=acb943e33e71fe6f4db786f869724d3f43fa20dccac5d6b6b7e0d7461831a2f0 ;; \
+    arm64) PI_ARCH=arm64; PI_SHA=028f26cc2d025091b994193660d5dc08ad50a71b4ec14928661ae3c9ab6e2f9e ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL "https://github.com/earendil-works/pi/releases/download/v${PI_CLI_VERSION}/pi-linux-${PI_ARCH}.tar.gz" -o /tmp/pi.tar.gz && \
@@ -312,8 +312,8 @@ RUN ARCH="$(dpkg --print-architecture)" && \
 # container keeps running the manifest's version.
 RUN ARCH="$(dpkg --print-architecture)" && \
   case "$ARCH" in \
-    amd64) ANTIGRAVITY_ARCH=x64; ANTIGRAVITY_SHA=0f0cb851cdc9fbedd50432570aa6ae9c4c398b9ea3f1e23e7776f707643c5b3e ;; \
-    arm64) ANTIGRAVITY_ARCH=arm64; ANTIGRAVITY_SHA=594046de1b91561f7fe16476365e3843038ecca56f5f59af45cf9d3091e43bd4 ;; \
+    amd64) ANTIGRAVITY_ARCH=x64; ANTIGRAVITY_SHA=c393f8dbcfc97c1b240b7475500ae18779e84036169b388fabd13f19e29f955c ;; \
+    arm64) ANTIGRAVITY_ARCH=arm64; ANTIGRAVITY_SHA=ddfafac9ff4370d5d47b62ce941c54489c2baa3d9dfce941807abe98102e9bd9 ;; \
     *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;; \
   esac && \
   curl -fsSL --retry 5 --retry-max-time 300 --connect-timeout 30 --max-time 300 \

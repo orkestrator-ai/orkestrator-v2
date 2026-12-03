@@ -5,13 +5,15 @@
  *
  * Since 2.3.0 every `subagent` call returns at once with the child's session
  * id, the parent's run settles while the child works, and each time the child
- * goes idle a `<subagent>` report (a `synthetic` row, `metadata.source:
+ * goes idle a `<subagent>` report (`<background-result kind="subagent">`
+ * since 2.4.0; a `synthetic` row, `metadata.source:
  * "subagent"`) is admitted to the parent's inbox and the parent is woken into
  * a run of its own, with no prompt from Orkestrator (probed on 2.3.0). Since
  * 2.3.1 a shell command still running when its timeout expires (120 s unless
  * the call names another) moves to the background instead of being killed,
  * in every build: the call returns `metadata.status: "running"`, the run
- * settles, and when the command ends a `<shell>` report (`metadata.source:
+ * settles, and when the command ends a `<shell>` report (`<background-result
+ * kind="shell">` since 2.4.0; `metadata.source:
  * "shell"`, with its `jobID`) wakes the session the same way. A command run
  * with `background: true` (2.3.0 too) behaves the same. That is the shape of a
  * Claude turn that released to background work, so it is reported the same

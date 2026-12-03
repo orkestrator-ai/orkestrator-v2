@@ -13,6 +13,8 @@ import {
   JSON_RPC_METHOD_NOT_FOUND,
   classifyDispatchFailure,
   codexErrorInfoToCode,
+  codexFailureReason,
+  isCodexUsageLimitCode,
   isMissingRolloutError,
   isPaginatedHistoryUnsupportedError,
   isSafeToRetryImmediately,
@@ -235,5 +237,21 @@ describe("app-server error taxonomy", () => {
     expect(codexErrorInfoToCode({ contextWindowExceeded: {} })).toBe("contextWindowExceeded");
     expect(codexErrorInfoToCode({ a: 1, b: 2 })).toBeUndefined();
     expect(codexErrorInfoToCode(null)).toBeUndefined();
+  });
+
+  test("a plan usage limit and every 0.173.0 spend limit are the usage-limit kind", () => {
+    for (const code of [
+      "usageLimitExceeded",
+      "apiKeySpendLimitExceeded",
+      "projectSpendLimitExceeded",
+      "organizationSpendLimitExceeded",
+    ]) {
+      expect(isCodexUsageLimitCode(code)).toBe(true);
+      expect(codexFailureReason(code)).toBe("usage-limit");
+    }
+    for (const code of ["rateLimitExceeded", "sessionBudgetExceeded", "badRequest", undefined]) {
+      expect(isCodexUsageLimitCode(code)).toBe(false);
+      expect(codexFailureReason(code)).not.toBe("usage-limit");
+    }
   });
 });

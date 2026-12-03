@@ -53,6 +53,9 @@ describe("isModelCapacityError", () => {
 
   test.each([
     "usageLimitExceeded",
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
     "rateLimitExceeded",
     "sessionBudgetExceeded",
     "flexUnavailable",

@@ -43,11 +43,11 @@ describe("openCode2HostLaunch", () => {
       OPENCODE_FLAGS: OPENCODE2_FLAGS,
       OPENCODE_DISABLE_FILEWATCHER: "1",
     });
-    expect(OPENCODE2_FLAGS.split(",")).toContain("-automations");
+    expect(OPENCODE2_FLAGS.split(",")).toContain("-console_watches");
   });
 
-  test("OPENCODE_FLAGS names every 2.3.1 flag, and none 2.3.1 removed", () => {
-    // `packages/schema/src/config/flag.ts` at v2.3.1: its registry keys. A
+  test("OPENCODE_FLAGS names every 2.4.4 flag, and none a release removed", () => {
+    // `packages/schema/src/config/flag.ts` at v2.4.4: its registry keys. A
     // name OpenCode does not know is ignored, so a removed flag left here
     // would only look like a setting.
     const named = OPENCODE2_FLAGS.split(",").map((entry) => entry.replace(/^-/, ""));
@@ -55,17 +55,37 @@ describe("openCode2HostLaunch", () => {
       [
         "todo",
         "media_blob",
-        "automations",
         "artifacts",
-        "video_generate",
         "console_watches",
-        "mcp_events",
+        "model_speeds",
         "full_codemode",
+        "codemode_agents",
+        "machines",
+        "home_memory",
+        "project_overlay",
+        "opencode_api",
+        "mcp_resilience",
+        "mcp_skills",
+        "compaction_jobs",
+        "sqlite_fts",
+        "google_ai_plan",
+        "browser_stream_tunnel",
       ].sort(),
     );
     // Only the todo tool is on; everything that wakes sessions on its own is off.
     expect(OPENCODE2_FLAGS.split(",").filter((entry) => !entry.startsWith("-"))).toEqual(["todo"]);
-    for (const removed of ["shell_timeout_background", "background_compaction", "schedules"]) {
+    // 2.3.1 removed the first two and renamed `schedules`; 2.4.0 shipped
+    // automations (now the configuration key `automations`, see
+    // `OPENCODE2_FORCED_CONFIG`), video generation and MCP events.
+    for (const removed of [
+      "shell_timeout_background",
+      "background_compaction",
+      "schedules",
+      "automations",
+      "video_generate",
+      "mcp_events",
+      "recommended_api",
+    ]) {
       expect(named).not.toContain(removed);
     }
   });
@@ -83,7 +103,9 @@ describe("openCode2HostLaunch", () => {
       baseEnv: {},
     });
     expect(launch.env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
-    expect(JSON.stringify(launch.env)).not.toContain("compaction");
+    // (`-compaction_jobs` in OPENCODE_FLAGS is a 2.4.4 flag, not this setting.)
+    const { OPENCODE_FLAGS: _flags, ...rest } = launch.env;
+    expect(JSON.stringify(rest)).not.toContain("compaction");
   });
 
   test("the backend's OPENCODE_CONFIG reaches 2.x only as its mirror", () => {

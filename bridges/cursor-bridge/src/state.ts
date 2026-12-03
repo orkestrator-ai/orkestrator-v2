@@ -645,8 +645,13 @@ export interface ToolSourceState {
    * the whole part per streaming frame would re-bill a 1MiB diff every frame.
    */
   chargedBytes?: number;
-  /** Shell output accumulated from `shell-output-delta` before the result. */
+  /**
+   * Shell output accumulated from `shell-output-delta` or
+   * `shell-tool-call-delta` before the result.
+   */
   streamedOutput?: string;
+  /** Which of those two the card's output came from; the other is ignored. */
+  streamChannel?: "event" | "call";
 }
 
 export const toolSourceStates = new WeakMap<BridgeToolPart, ToolSourceState>();

@@ -95,6 +95,10 @@ const HANDLED_UPDATE_TYPES: Record<InteractionUpdate["type"] | NestedTaskUpdate[
     "tool-call-completed": true,
     "tool-call-delta": true,
     "shell-output-delta": true,
+    // SDK 1.5.3: a running shell call's stdout/stderr, addressed by its call
+    // id. Same buffer and progress line as `shell-output-delta`, which in
+    // 1.5.3 carries only a user shell-command action's output.
+    "shell-tool-call-delta": true,
     summary: true,
     "turn-ended": true,
     // A message the SDK appended to the conversation itself — which is where a
@@ -208,6 +212,9 @@ function applyUpdate(state: SessionState, update: unknown, context: UpdateContex
       break;
     case "shell-output-delta":
       applyShellOutputDelta(state, update, context);
+      break;
+    case "shell-tool-call-delta":
+      applyShellToolCallDelta(state, update);
       break;
     case "summary":
       applySummary(state, readText(update.summary), context);
@@ -579,8 +586,40 @@ function applyShellOutputDelta(
   // unrelated card happens to be last.
   const found = trailingPendingToolPart(state, "shell", context.parentTaskUseId);
   if (!found) return;
+  appendShellOutput(state, found, text, "event");
+}
+
+/**
+ * A running shell call's output as the SDK (1.5.3+) relays it: one stdout or
+ * stderr chunk, addressed by the call's own id, so it needs no guess about
+ * which card is newest. A chunk for a call that has settled, or that a trim
+ * evicted, is dropped: the result supersedes anything streamed.
+ */
+function applyShellToolCallDelta(state: SessionState, update: JsonObject): void {
+  const text = readText(update.content);
+  if (!text || !nonBlank(update.callId)) return;
+  const found = findToolPart(state, update.callId);
+  if (!found || found.part.toolState !== "pending") return;
+  appendShellOutput(state, found, text, "call");
+}
+
+/**
+ * Append streamed output to a pending shell card and its progress line.
+ *
+ * A card takes output from one channel only. Should the SDK ever send the same
+ * output both as `shell-output-delta` and `shell-tool-call-delta`, the second
+ * channel to arrive is ignored for that card rather than doubling its output.
+ */
+function appendShellOutput(
+  state: SessionState,
+  found: { message: BridgeMessage; part: BridgeToolPart },
+  text: string,
+  channel: "event" | "call",
+): void {
   const { message, part } = found;
   const source = toolSourceStates.get(part) ?? {};
+  if (source.streamChannel && source.streamChannel !== channel) return;
+  source.streamChannel = channel;
   const before = source.streamedOutput ?? "";
   // Continuing the buffer the card already shows is the per-frame case: charge
   // just the appended text instead of re-encoding a card whose output can be

@@ -23,8 +23,9 @@
  *   A `synthetic` row that reports a finished background shell (a
  *   `background: true` command, or since 2.3.1 one whose timeout expired)
  *   shows the command and the output it emitted (`backgroundShellNotice`).
- * - A `synthetic` row that reports a background sub-agent (`<subagent …>`,
- *   `metadata.source: "subagent"`) is folded onto the `subagent` call that
+ * - A `synthetic` row that reports a background sub-agent
+ *   (`<background-result kind="subagent" …>` since 2.4.0, `<subagent …>`
+ *   before; `metadata.source: "subagent"`) is folded onto the `subagent` call that
  *   launched it, as the Claude bridge folds a `<task-notification>` onto its
  *   launch: the report's body becomes the card's output and its state the
  *   card's `agentState`, and the row itself shows nothing. A report whose
@@ -59,7 +60,10 @@ const MAX_SUBAGENT_NOTICE_CHARS = 4_000;
  * is admitted before it starts draining (2.3.0 `subagent.ts`).
  */
 export const OPENCODE2_SUBAGENT_START_GRACE_MS = 15_000;
-/** What OpenCode appends to a report whose child still has background work (2.3.0). */
+/**
+ * What OpenCode appends to a report whose child still has background work
+ * (2.3.0; 2.4.0 writes it after a single newline). Matched trimmed.
+ */
 const SUBAGENT_STILL_RUNNING = "\n\nBackground work still running:\n";
 
 /**
@@ -101,6 +105,43 @@ export async function openCode2HeadContext(
   return { liveSessions: await liveSessions().catch(() => "unknown" as const) };
 }
 
+/**
+ * The body of a background report's text, or undefined when the text is not
+ * one of `kind`. 2.4.0 wraps every report in `<background-result kind="…"
+ * …>` (`session/background-result.ts`: the attributes, a newline, the body,
+ * a newline, the closing tag); 2.3.x wrote `<subagent …>` and `<shell …>`,
+ * which rows from those servers still hold. OpenCode writes attribute values
+ * unescaped, so a value with a quote or a newline (a long command, a
+ * sub-agent's description) is found by its known text first (`knownTail`,
+ * the tag's last attribute and its `>`), before the tag is parsed.
+ */
+export function openCode2BackgroundReportBody(
+  text: string,
+  kind: "subagent" | "shell",
+  knownTail?: string,
+): string | undefined {
+  const tag = new RegExp(`^\\s*<background-result\\s+kind="${kind}"`).test(text)
+    ? "background-result"
+    : new RegExp(`^\\s*<${kind}\\b`).test(text)
+      ? kind
+      : undefined;
+  if (!tag) return undefined;
+  const close = new RegExp(`</${tag}>\\s*$`).exec(text);
+  if (!close) return undefined;
+  let start: number | undefined;
+  if (knownTail) {
+    const at = text.indexOf(knownTail);
+    if (at >= 0 && at + knownTail.length <= close.index) start = at + knownTail.length;
+  }
+  if (start === undefined) {
+    // Attributes are quoted, and a quoted value may itself contain `>`.
+    const open = new RegExp(`^\\s*<${tag}\\b(?:[^>"]|"[^"]*")*>`).exec(text);
+    if (!open || open[0].length > close.index) return undefined;
+    start = open[0].length;
+  }
+  return text.slice(start, close.index).replace(/^\r?\n/, "");
+}
+
 /** A sub-agent's report to its parent (2.3.0 `subagent-completion.ts`). */
 interface OpenCode2SubagentReport {
   childId: string;
@@ -118,15 +159,17 @@ export function openCode2SubagentReport(message: unknown): OpenCode2SubagentRepo
   const childId = nonEmptyString(meta?.childID);
   if (meta?.source !== "subagent" || !childId) return undefined;
   const text = typeof row.text === "string" ? row.text : "";
-  // Attributes are quoted; the body sits between the tag's lines.
-  const wrapped = /^\s*<subagent\b(?:[^>"]|"[^"]*")*>\r?\n?([\s\S]*?)\r?\n?<\/subagent>\s*$/.exec(
-    text,
-  );
   const description = nonEmptyString(row.description);
+  // The description is the tag's last attribute (2.3.0 and 2.4.x alike).
+  const body = openCode2BackgroundReportBody(
+    text,
+    "subagent",
+    description ? ` description="${description}">` : undefined,
+  );
   return {
     childId,
     state: nonEmptyString(meta.state) ?? "completed",
-    body: (wrapped ? (wrapped[1] ?? "") : text).trim(),
+    body: (body ?? text).trim(),
     ...(description ? { description } : {}),
   };
 }
@@ -216,34 +259,26 @@ export function openCode2BackgroundReport(message: unknown): boolean {
 const OPENCODE2_REMOVED_SHELL_ERROR = "Shell.NotFoundError";
 
 /**
- * The output inside a `<shell …>` report. OpenCode writes the command into
- * the tag without escaping it (2.3.1 `shell/result.ts`), so a command with an
- * unbalanced quote or a newline, common in a long test run that timed out, is
- * found by its known text (the row's description) before the tag is parsed.
+ * The output inside a shell report (`<background-result kind="shell" …>`
+ * since 2.4.0, `<shell …>` before). OpenCode writes the command into the tag
+ * without escaping it (`shell/result.ts`), so a command with an unbalanced
+ * quote or a newline, common in a long test run that timed out, is found by
+ * its known text (the row's description) before the tag is parsed.
  */
 function shellReportBody(text: string, command: string | undefined): string | undefined {
-  const close = /<\/shell>\s*$/.exec(text);
-  if (!/^\s*<shell\b/.test(text) || !close) return undefined;
-  let start: number | undefined;
-  if (command) {
-    const marker = ` command="${command}">`;
-    const at = text.indexOf(marker);
-    if (at >= 0 && at + marker.length <= close.index) start = at + marker.length;
-  }
-  if (start === undefined) {
-    // Attributes are quoted, and a quoted command may itself contain `>`.
-    const tag = /^\s*<shell\b(?:[^>"]|"[^"]*")*>/.exec(text);
-    if (!tag || tag[0].length > close.index) return undefined;
-    start = tag[0].length;
-  }
-  return text.slice(start, close.index).replace(/^\r?\n/, "");
+  return openCode2BackgroundReportBody(
+    text,
+    "shell",
+    command ? ` command="${command}">` : undefined,
+  );
 }
 
 /**
  * A finished background shell, as 2.x reports it: a `synthetic` row whose
  * metadata names `source: "shell"`, whose description is the command line
- * and whose text wraps the command's output in a `<shell …>` element (2.2.6,
- * unchanged in 2.3.1). The output is what the command emitted, so the row
+ * and whose text wraps the command's output in a report element
+ * (`<shell …>` from 2.2.6 to 2.3.x, `<background-result kind="shell" …>`
+ * since 2.4.0). The output is what the command emitted, so the row
  * shows it under the command rather than the command alone; null when the
  * row is not one.
  */

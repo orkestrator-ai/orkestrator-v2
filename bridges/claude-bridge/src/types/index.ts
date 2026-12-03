@@ -437,7 +437,17 @@ export interface ClaudeQueryControl {
   pushInput?: (
     message: import("@anthropic-ai/claude-agent-sdk").SDKUserMessage,
   ) => boolean | "capacity-exceeded";
-  setPermissionMode?: (mode: PermissionMode) => Promise<void>;
+  /**
+   * Since Agent SDK 0.3.335 this resolves with the mode now in effect, which
+   * can differ from the one asked for, or `undefined` when the CLI's answer
+   * names none. Read it through `setClaudePermissionMode`
+   * (`session-manager-core.ts`), which records the effective mode.
+   */
+  setPermissionMode?: (
+    mode: PermissionMode,
+  ) => Promise<
+    import("@anthropic-ai/claude-agent-sdk").SDKControlSetPermissionModeResponse | undefined | void
+  >;
   setModel?: (model?: string) => Promise<void>;
   setMaxThinkingTokens?: (
     tokens: number | null,

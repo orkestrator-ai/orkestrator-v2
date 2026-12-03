@@ -91,6 +91,24 @@ describe("HTTP controls on a warm Claude runtime", () => {
     call.finish();
   });
 
+  test("records the permission mode the CLI says is in effect", async () => {
+    // Agent SDK 0.3.335 answers set_permission_mode with the effective mode.
+    let effective: string | undefined = "default";
+    queryControlOverrides.setPermissionMode = mock(async () =>
+      effective === undefined ? undefined : { mode: effective },
+    );
+    const { session, call } = await warmSession();
+    expect((await post(session.id, "config", { mode: "plan" })).status).toBe(200);
+    expect(session.planMode).toBe(false);
+    effective = undefined;
+    expect((await post(session.id, "config", { mode: "plan" })).status).toBe(200);
+    expect(session.planMode).toBe(true);
+    effective = "plan";
+    expect((await post(session.id, "config", { mode: "build" })).status).toBe(200);
+    expect(session.planMode).toBe(true);
+    call.finish();
+  });
+
   test("failed warm control writes return a conflict", async () => {
     queryControlOverrides.setModel = async () => {
       throw new Error("Query closed before response received");

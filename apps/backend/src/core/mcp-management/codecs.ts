@@ -823,6 +823,8 @@ export function piEntryShape(raw: NativeEntry, project: boolean): PiEntryShape {
     return rejected("Pi skips this entry: description must be text.");
   if (raw.timeout !== undefined && (typeof raw.timeout !== "number" || !(raw.timeout > 0)))
     return rejected("Pi skips this entry: timeout must be a positive number of seconds.");
+  if (raw.protocol !== undefined && raw.protocol !== "auto" && raw.protocol !== "2026-07-28")
+    return rejected('Pi skips this entry: protocol must be "auto" or "2026-07-28".');
   const declared = typeof raw.transport === "string" ? raw.transport : raw.type;
   const remote = declared === "http" || declared === "streamable-http" || declared === "sse";
   if (typeof raw.url === "string" && (declared === undefined || remote)) {

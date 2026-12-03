@@ -222,6 +222,7 @@ describe("withholding the GitHub credential (item 209)", () => {
       GH_ENTERPRISE_TOKEN: "x",
       GITHUB_ENTERPRISE_TOKEN: "y",
       GITHUB_PERSONAL_ACCESS_TOKEN: "z",
+      COPILOT_GITHUB_TOKEN: "copilot_secret",
       ORKESTRATOR_GITHUB_CREDENTIAL_FILE: "/tmp/orkestrator-ai/github-token",
       GH_CONFIG_DIR: "/home/me/.config/gh",
       GIT_CONFIG_COUNT: "1",

@@ -24,6 +24,7 @@ import {
   planApprovalResolvers,
   publishSessionPlanMode,
   questionResolvers,
+  setClaudePermissionMode,
 } from "./session-manager-core.js";
 import { canAdmitInteraction } from "./session-manager-interaction-budget.js";
 import {
@@ -331,12 +332,16 @@ async function requestPlanApproval(
         !signal?.aborted && ownsControl() && session.queryControl === control;
       let persistedExit = false;
       try {
-        await control.setPermissionMode(
+        // The CLI answers with the mode now in effect (Agent SDK 0.3.335);
+        // one still in plan mode has not left it, whatever was asked.
+        const effectiveMode = await setClaudePermissionMode(
+          control,
           claudePermissionMode(
             claudeTurnPolicy(session.executionPolicy, turn.options?.readOnly),
             turn.options?.approvalMode,
           ),
         );
+        if (effectiveMode === "plan") throw new Error("Claude stayed in plan mode");
         if (!approvalStillActive()) throw new Error(withdrawn);
         await persistSessionMetadata(session, false);
         persistedExit = true;

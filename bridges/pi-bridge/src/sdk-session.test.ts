@@ -505,6 +505,127 @@ describe("exact branch selection", () => {
       );
     });
   }
+
+  // Pi 1.8 moves a user or custom message selected at the leaf to its parent,
+  // where 1.5 treated it as a no-op; the "at" re-branch must undo that.
+  test("switching to the reply-less prompt the session is already on keeps it", async () => {
+    await withSdkSession({ clientSessionKey: "branch-leaf-same" }, async ({ state }) => {
+      const session = state.session!;
+      const manager = session.sessionManager;
+      manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+      const leaf = manager.appendMessage({ role: "user", content: "pending prompt", timestamp: 0 });
+      session.refreshContext();
+      const switched = await call(`/session/${state.id}/branches/${leaf}`, { method: "POST" });
+      expect(switched.status).toBe(200);
+      expect(manager.getLeafId()).toBe(leaf);
+      expect(state.historyLeaf?.entryId).toBe(leaf);
+      expect(
+        session.messages.some((message) => JSON.stringify(message).includes("pending prompt")),
+      ).toBe(true);
+    });
+  });
+
+  test("a rewind of the reply-less prompt at the leaf cuts it", async () => {
+    await withSdkSession({ clientSessionKey: "rewind-leaf-prompt" }, async ({ state }) => {
+      const session = state.session!;
+      const manager = session.sessionManager;
+      const root = manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+      const leaf = manager.appendMessage({ role: "user", content: "pending prompt", timestamp: 0 });
+      session.refreshContext();
+      const rewound = await call(`/session/${state.id}/rewind-messages`, {
+        method: "POST",
+        body: JSON.stringify({ messageId: leaf }),
+      });
+      expect(rewound.status).toBe(200);
+      expect(manager.getLeafId()).toBe(root);
+      expect(state.historyLeaf?.entryId).toBe(root);
+      expect(
+        session.messages.some((message) => JSON.stringify(message).includes("pending prompt")),
+      ).toBe(false);
+    });
+  });
+
+  for (const leafKind of ["answer", "reply-less prompt"] as const) {
+    test(`a summarized switch stopped during the summary leaves the ${leafKind} leaf in place`, async () => {
+      await withSdkSession(
+        { clientSessionKey: `branch-summary-stop-${leafKind.replaceAll(" ", "-")}` },
+        async ({ state }) => {
+          const session = state.session!;
+          const manager = session.sessionManager;
+          const model = session.model!;
+          const reply = (
+            text: string,
+            stopReason: "stop" | "aborted" = "stop",
+          ): AssistantMessage => ({
+            role: "assistant",
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            timestamp: 0,
+            stopReason,
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+            },
+            content: text ? [{ type: "text", text }] : [],
+          });
+          const root = manager.appendMessage({ role: "user", content: "root", timestamp: 0 });
+          const target = manager.appendMessage(reply("kept answer"));
+          manager.branch(root);
+          const prompt = manager.appendMessage({
+            role: "user",
+            content: "left prompt",
+            timestamp: 0,
+          });
+          const leaf = leafKind === "answer" ? manager.appendMessage(reply("left answer")) : prompt;
+          session.refreshContext();
+          const entriesBefore = manager.getEntryCount();
+
+          // The summary request is held until the bridge aborts it, then ends
+          // the way a provider stream does when its signal fires.
+          const summaryRequested = Promise.withResolvers<void>();
+          session.agent.streamFunction = (_model, _context, options) => {
+            summaryRequested.resolve();
+            const stream = createAssistantMessageEventStream();
+            const finish = () => {
+              const message = reply("", "aborted");
+              stream.push({ type: "error", reason: "aborted", error: message });
+              stream.end(message);
+            };
+            if (options?.signal?.aborted) finish();
+            else options?.signal?.addEventListener("abort", finish, { once: true });
+            return stream;
+          };
+
+          const switching = call(`/session/${state.id}/branches/${target}`, {
+            method: "POST",
+            body: JSON.stringify({ summarize: true }),
+          });
+          await summaryRequested.promise;
+          const cancelled = await call(`/session/${state.id}/cancel`, { method: "POST" });
+          expect(cancelled.status).toBe(200);
+          expect(await cancelled.json()).toEqual({ cancelled: true });
+
+          const answer = await switching;
+          expect(answer.status).toBe(409);
+          expect(await answer.json()).toMatchObject({ cancelled: true, reason: "cancelled" });
+          expect(manager.getLeafId()).toBe(leaf);
+          expect(manager.getEntryCount()).toBe(entriesBefore);
+          expect(manager.getEntries().some((entry) => entry.type === "branch_summary")).toBe(false);
+          expect(state.historyLeaf).toBeUndefined();
+          expect(
+            session.messages.some((message) => JSON.stringify(message).includes("left prompt")),
+          ).toBe(true);
+          expect(state.branchSummary).toBeUndefined();
+          expect(state.dispatching).toBe(false);
+        },
+      );
+    });
+  }
 });
 
 describe("forking", () => {

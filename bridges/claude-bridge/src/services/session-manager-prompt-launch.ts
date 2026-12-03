@@ -244,7 +244,9 @@ async function prepareJoin(turn: TurnState, plan: QueryPlan, running: ClaudeRunt
   session.queryControl = running.control;
   turn.queryIteratorControl = running.control;
   try {
-    await applyClaudeLiveSettings(running, liveSettings);
+    // Record the mode the CLI says is in effect, not the one asked for.
+    const effectiveMode = await applyClaudeLiveSettings(running, liveSettings);
+    if (effectiveMode !== undefined) turn.permissionMode = effectiveMode;
     await syncClaudeRuntimeMcp(running, {
       servers: mcpServers,
       key: mcpServersKey,

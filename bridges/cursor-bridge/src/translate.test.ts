@@ -357,6 +357,83 @@ describe("shell output deltas", () => {
     applyInteractionUpdate(state, { type: "shell-output-delta", event: { text: "stray" } });
     expect(toolParts(state)[0]!.toolOutput).toBeUndefined();
   });
+
+  // SDK 1.5.3 relays a running shell call's output as `shell-tool-call-delta`,
+  // addressed by call id.
+  test("a call-addressed delta streams into its own card, not the newest one", () => {
+    const state = running();
+    for (const callId of ["c1", "c2"]) {
+      applyInteractionUpdate(state, {
+        type: "tool-call-started",
+        callId,
+        modelCallId: "m1",
+        toolCall: { type: "shell", args: { command: `run ${callId}` } },
+      });
+    }
+    const delta = (callId: string, stream: "stdout" | "stderr", content: string) =>
+      InteractionUpdateSchema.parse({
+        type: "shell-tool-call-delta",
+        callId,
+        modelCallId: "m1",
+        stream,
+        content,
+      });
+    applyInteractionUpdate(state, delta("c1", "stdout", "line 1\n"));
+    applyInteractionUpdate(state, delta("c1", "stderr", "warn\n"));
+
+    const [first, second] = toolParts(state);
+    expect(first!.toolOutput).toBe("line 1\nwarn\n");
+    expect(second!.toolOutput).toBeUndefined();
+    const progress = state.messages
+      .flatMap((message) => message.parts)
+      .find((part) => part.type === "progress");
+    expect(progress).toMatchObject({ toolUseId: "c1", content: "warn" });
+    expect(state.health.drift()).toBeUndefined();
+  });
+
+  test("a call-addressed delta after the result is dropped", () => {
+    const state = running();
+    applyInteractionUpdate(state, {
+      type: "tool-call-completed",
+      callId: "c1",
+      modelCallId: "m1",
+      toolCall: {
+        type: "shell",
+        args: { command: "echo hi" },
+        result: {
+          status: "success",
+          value: { exitCode: 0, signal: "", stdout: "hi\n", stderr: "", executionTime: 1 },
+        },
+      },
+    });
+    applyInteractionUpdate(state, {
+      type: "shell-tool-call-delta",
+      callId: "c1",
+      modelCallId: "m1",
+      stream: "stdout",
+      content: "late",
+    });
+    expect(toolParts(state)[0]!.toolOutput).toBe("hi\n");
+  });
+
+  test("one card never takes the same output from both shell channels", () => {
+    const state = running();
+    applyInteractionUpdate(state, {
+      type: "tool-call-started",
+      callId: "c1",
+      modelCallId: "m1",
+      toolCall: { type: "shell", args: { command: "echo hi" } },
+    });
+    applyInteractionUpdate(state, {
+      type: "shell-tool-call-delta",
+      callId: "c1",
+      modelCallId: "m1",
+      stream: "stdout",
+      content: "hi\n",
+    });
+    applyInteractionUpdate(state, { type: "shell-output-delta", event: { data: "hi\n" } });
+    expect(toolParts(state)[0]!.toolOutput).toBe("hi\n");
+  });
 });
 
 describe("nested sub-agent updates", () => {

@@ -21,9 +21,10 @@
  *   the backend's `OPENCODE_CONFIG` is passed as its mirror.
  * - **Pinned behaviour.** `OPENCODE_DISABLE_AUTOUPDATE` keeps the pinned
  *   binary, and `OPENCODE_FLAGS` names every feature flag of the pin
- *   explicitly. Automations (2.3.1's scheduled tasks) and Console watches
- *   stay off, because they wake sessions with prompts Orkestrator never
- *   sent. A flag added by a later pin is off in releases unless named here.
+ *   explicitly. Console watches stay off, and so do automations (a
+ *   configuration key since 2.4.0, set off in the mirrored configuration),
+ *   because they wake sessions with prompts Orkestrator never sent. A flag
+ *   added by a later pin is off in releases unless named here.
  *   Background compaction is a configuration key since 2.3.1 and keeps
  *   OpenCode's default, on ({@link OPENCODE2_FLAGS} has its cost).
  * - **No file watchers.** `OPENCODE_DISABLE_FILEWATCHER` turns off the
@@ -50,17 +51,27 @@ const log = createLogger("native-agent.opencode2");
 
 export const OPENCODE2_CREDENTIAL_PLUGIN_ID = "orkestrator-credential";
 /**
- * Every 2.3.1 feature flag, on or off by name (`packages/schema/src/config/flag.ts`).
+ * Every 2.4.4 feature flag, on or off by name (`packages/schema/src/config/flag.ts`).
  * An unknown name is ignored, so a flag a release removed must be dropped
- * here rather than left behind.
+ * here rather than left behind. A flag named here beats the same key under
+ * `experimental` in any configuration file, the user's included.
  *
- * - `todo` on; `automations` off (2.3.1's name for `schedules`, which it
- *   still reads as an alias: it wakes sessions with prompts Orkestrator never
- *   sent), as are `artifacts`, `media_blob`, `console_watches` (Console
- *   watches that wake sessions) and `mcp_events` (a draft MCP extension
- *   Orkestrator does not read).
- * - 2.3.1 added `video_generate` (an experimental video API) and
- *   `full_codemode` (opt-in only, off in every build anyway), both off.
+ * - `todo` on; `artifacts`, `media_blob`, `console_watches` (Console watches
+ *   that wake sessions) and `full_codemode` off.
+ * - 2.4.0 shipped automations, video generation and MCP events and removed
+ *   their flags (`automations`, `video_generate`, `mcp_events`). Automations
+ *   are the top-level configuration key `automations`, on by default, which
+ *   the configuration mirror sets to `false` (`OPENCODE2_FORCED_CONFIG`,
+ *   `user-config.ts`): they wake sessions with prompts Orkestrator never
+ *   sent. Video generation is offered whenever a connected provider has a
+ *   video model; a read-only turn denies it (`permissions.ts`).
+ * - 2.4.1 to 2.4.4 added `model_speeds` (kept off until it graduates),
+ *   `codemode_agents`, `machines`, `home_memory` (a shared memory workspace
+ *   tidied by a daily session that wakes on its own), `project_overlay` (a
+ *   per-project directory under the user's `~/.config/opencode`),
+ *   `mcp_resilience`, `mcp_skills`, `compaction_jobs`, `sqlite_fts`,
+ *   `browser_stream_tunnel`, and the local-build-only `opencode_api` and
+ *   `google_ai_plan`: all off.
  * - 2.3.1 removed `shell_timeout_background`: a foreground shell still
  *   running when its timeout expires now always moves to the background and
  *   reports to its session when it ends, waking it. The provider treats it as
@@ -100,8 +111,25 @@ export const OPENCODE2_CREDENTIAL_PLUGIN_ID = "orkestrator-credential";
  * in the middle of its work, which the user waits through, and the cost is
  * bounded to at most one summary per cycle that a session nearly completes.
  */
-export const OPENCODE2_FLAGS =
-  "todo,-automations,-artifacts,-media_blob,-video_generate,-console_watches,-mcp_events,-full_codemode";
+export const OPENCODE2_FLAGS = [
+  "todo",
+  "-media_blob",
+  "-artifacts",
+  "-console_watches",
+  "-model_speeds",
+  "-full_codemode",
+  "-codemode_agents",
+  "-machines",
+  "-home_memory",
+  "-project_overlay",
+  "-opencode_api",
+  "-mcp_resilience",
+  "-mcp_skills",
+  "-compaction_jobs",
+  "-sqlite_fts",
+  "-google_ai_plan",
+  "-browser_stream_tunnel",
+].join(",");
 /**
  * Set on every 2.x process Orkestrator starts (servers and terminal TUIs).
  * Measured on 2.2.6 in a worktree on macOS: location boot 6,183 ms with the

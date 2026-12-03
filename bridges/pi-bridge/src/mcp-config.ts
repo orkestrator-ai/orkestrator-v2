@@ -257,6 +257,9 @@ function acceptedTransport(value: Record<string, unknown>): McpTransport | undef
   if (value.timeout !== undefined && (typeof value.timeout !== "number" || !(value.timeout > 0))) {
     return undefined;
   }
+  // Since Pi 1.8. The bridge's client always starts with `initialize`, as
+  // `auto` does; a server that only speaks the stateless revision fails there.
+  if (value.protocol !== undefined && !PI_MCP_PROTOCOLS.has(value.protocol)) return undefined;
   const declared = typeof value.transport === "string" ? value.transport : value.type;
   if (
     typeof value.url === "string" &&
@@ -287,6 +290,9 @@ function acceptedTransport(value: Record<string, unknown>): McpTransport | undef
   }
   return undefined;
 }
+
+/** The `protocol` values Pi's validator accepts (pi-mcp's `validateBaseFields`). */
+const PI_MCP_PROTOCOLS: ReadonlySet<unknown> = new Set(["auto", "2026-07-28"]);
 
 /** Hosts Pi lets `auth` reach over plain HTTP; URL.hostname retains IPv6 brackets. */
 const PI_LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);

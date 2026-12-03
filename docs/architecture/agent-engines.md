@@ -1064,7 +1064,8 @@ OpenCode bump, re-check:
 **Background sub-agents (2.3.0).** Every `subagent` call returns at once with
 its child's session id (`metadata.status: "running"`), the parent's run
 settles while the child works, and each time the child goes idle a
-`<subagent>` report (a `synthetic` row, `metadata: { source: "subagent",
+`<subagent>` report (`<background-result kind="subagent">` since 2.4.0; a
+`synthetic` row, `metadata: { source: "subagent",
 childID, state }`, `state` one of `completed`, `error`, `cancelled`) reaches
 the parent and wakes it into a run Orkestrator never prompted. That is a
 Claude turn released to background agents, and is reported the same way
@@ -1107,7 +1108,8 @@ expires (120 s unless the call names another; a foreground `timeout: 0` means
 the default too) moves to the background instead of being killed, in every
 build: 2.3.1 removed the `shell_timeout_background` flag that 2.3.0 kept off.
 The call returns `metadata.status: "running"` with its shell id, the run
-settles, and when the command ends a `<shell>` report (a `synthetic` row,
+settles, and when the command ends a `<shell>` report (`<background-result
+kind="shell">` since 2.4.0; a `synthetic` row,
 `metadata: { source: "shell", shellID, jobID, state }`, `state` one of
 `completed`, `error`, `cancelled`) is admitted to the session and wakes it into
 a run Orkestrator never prompted. A command run with `background: true`

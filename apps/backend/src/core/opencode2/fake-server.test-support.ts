@@ -304,8 +304,9 @@ export class FakeOpenCode2Server {
   }
 
   /**
-   * The child goes idle and reports to its parent as 2.3.0 does: a
-   * `synthetic` `<subagent>` row in the parent, which then runs (`wake`).
+   * The child goes idle and reports to its parent as 2.4.4 does: a
+   * `synthetic` `<background-result kind="subagent">` row in the parent,
+   * which then runs (`wake`).
    */
   reportChild(
     childId: string,
@@ -322,7 +323,7 @@ export class FakeOpenCode2Server {
       type: "synthetic",
       description: "child",
       metadata: { source: "subagent", childID: childId, agent: "General", state },
-      text: `<subagent sessionID="${childId}" state="${state}" description="child">\n${body}\n</subagent>`,
+      text: `<background-result kind="subagent" sessionID="${childId}" state="${state}" description="child">\n${body}\n</background-result>`,
       time: { created: 1 },
     });
     if (wake) parent.running = true;
@@ -360,8 +361,9 @@ export class FakeOpenCode2Server {
   }
 
   /**
-   * The background command ends and reports to its session as 2.3.1 does: a
-   * `synthetic` `<shell>` row (`metadata.source: "shell"`, with its `jobID`)
+   * The background command ends and reports to its session as 2.4.4 does: a
+   * `synthetic` `<background-result kind="shell">` row (`metadata.source:
+   * "shell"`, with its `jobID`)
    * that wakes the session (`wake`), after which the job is no longer listed.
    */
   finishBackgroundShell(
@@ -378,8 +380,15 @@ export class FakeOpenCode2Server {
       id: this.id("msg"),
       type: "synthetic",
       description: job.command,
-      metadata: { source: "shell", shellID: shellId, jobID: shellId, state, exit: 0 },
-      text: `<shell id="${shellId}" state="${state}" command="${job.command}">\n${output}\n</shell>`,
+      metadata: {
+        source: "shell",
+        shellID: shellId,
+        jobID: shellId,
+        state,
+        truncated: false,
+        exit: 0,
+      },
+      text: `<background-result kind="shell" id="${shellId}" state="${state}" command="${job.command}">\n${output}\n</background-result>`,
       time: { created: 1 },
     });
     if (wake) session.running = true;

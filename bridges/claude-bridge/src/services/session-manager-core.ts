@@ -13,6 +13,8 @@ import type {
   SessionUsageSnapshot,
   ClaudeCumulativeUsage,
   SessionRateLimitWindow,
+  ClaudeQueryControl,
+  PermissionMode,
 } from "../types/index.js";
 import { CLAUDE_COST_SOURCE } from "../types/index.js";
 import { AGENT_INTERACTION_DEFAULT_TIMEOUT_MS } from "@orkestrator/protocol/agent-interactions";
@@ -157,22 +159,41 @@ export function touchSession(session: SessionState): void {
 /**
  * The CLI every SDK call runs, and how its MCP servers reach it.
  *
- * `mcpServersDelivery` is stated, not left to the SDK's default. Agent SDK
- * 0.3.326 deprecates the default (`argv`, one `--mcp-config` flag) for a host
- * that names its own CLI, warns once per process while it is unset, and plans
- * to switch the default to `initialize` (stdin), which a CLI older than the
- * SDK's bundled one cannot read: the session would end at start. The managed
- * pin matches the bundled CLI, but `resolveClaudeBinary` can fall back to a
- * `claude` on PATH of any version, so the bridge keeps `argv` until it can tell
- * the two apart. `argv` puts each server's `env` and `headers` (the
+ * `mcpServersDelivery` is stated, not left to the SDK's default. Since Agent
+ * SDK 0.3.335 that default is `initialize` (the servers go over stdin), which
+ * needs Claude Code 2.1.326 or newer: an older CLI named through
+ * `pathToClaudeCodeExecutable` fails at startup. The managed pin is new
+ * enough, but `resolveClaudeBinary` can fall back to a `claude` on PATH of any
+ * version, so the bridge keeps `argv` (one `--mcp-config` flag) until it can
+ * tell the two apart. `argv` puts each server's `env` and `headers` (the
  * Orkestrator servers' bearer tokens) on the CLI's command line, where another
- * user of the machine can read them; see "How to upgrade Claude" in
- * docs/development/upgrade-agents.md.
+ * user of the machine can read them. Without `CLAUDE_CLI_PATH` the SDK runs its
+ * own bundled CLI, which reads `initialize`, so its default is left alone
+ * there. See "How to upgrade Claude" in docs/development/upgrade-agents.md.
  */
 export function claudeExecutableOptions():
   { pathToClaudeCodeExecutable: string; mcpServersDelivery: "argv" } | Record<string, never> {
   const executable = process.env.CLAUDE_CLI_PATH?.trim();
   return executable ? { pathToClaudeCodeExecutable: executable, mcpServersDelivery: "argv" } : {};
+}
+
+/**
+ * Ask the running CLI for a permission mode and return the mode it says is now
+ * in effect. Since Agent SDK 0.3.335 `setPermissionMode` answers with that
+ * mode, which the SDK says is not always the one asked for, so callers record
+ * this value rather than the argument. Where the answer names no mode (an
+ * older CLI, or a mode outside `PermissionMode`) the argument is the best
+ * guess the SDK offers. `undefined` when the control has no
+ * `setPermissionMode`. A refused mode rejects, as before.
+ */
+export async function setClaudePermissionMode(
+  control: ClaudeQueryControl,
+  mode: PermissionMode,
+): Promise<PermissionMode | undefined> {
+  if (!control.setPermissionMode) return undefined;
+  const answer = await control.setPermissionMode(mode);
+  const effective = answer && typeof answer === "object" ? answer.mode : undefined;
+  return typeof effective === "string" ? effective : mode;
 }
 
 // Pending questions waiting for answers

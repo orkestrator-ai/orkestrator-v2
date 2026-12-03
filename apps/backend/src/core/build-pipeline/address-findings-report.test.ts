@@ -255,6 +255,7 @@ describe("pre-existing failure repair setting", () => {
   /** Runs a build whose review is clean but whose recorded validation failed. */
   async function cleanReviewWithFailedValidation(
     setting: boolean | undefined,
+    panel = false,
   ): Promise<BuildPipeline> {
     let reached: BuildPipeline | undefined;
     await withPipeline(async ({ service, provider, read, storage }) => {
@@ -271,7 +272,16 @@ describe("pre-existing failure repair setting", () => {
         if (!result?.ok || !sessionId.includes("review")) return result;
         return { ...result, value: { ...(result.value as object), issues: [] } as T };
       };
-      const started = await service.start(startInput());
+      const started = await service.start(
+        startInput(
+          panel
+            ? [
+                { agent: "claude", model: "opus" },
+                { agent: "claude", model: "sonnet" },
+              ]
+            : undefined,
+        ),
+      );
       await advanceUntil(service, read, started.id, "reviewing");
       await rewritePipeline(storage, started.id, (pipeline) => {
         const reference = pipeline.reviewPackage as ReviewPackageReference;
@@ -308,6 +318,18 @@ describe("pre-existing failure repair setting", () => {
       expect(pipeline.phase).toBe("addressing-findings");
       expect(current(pipeline).addressFindingsPreExistingFailures).toBe("repair");
     }
+  });
+
+  test("a clean reviewer panel routes to Address Findings and retires the panel", async () => {
+    const pipeline = await cleanReviewWithFailedValidation(undefined, true);
+    expect(pipeline.phase).toBe("addressing-findings");
+    expect(current(pipeline).addressFindingsPreExistingFailures).toBe("repair");
+    expect(pipeline.structuredReview).toMatchObject({
+      reviewSummary: "Merged review.",
+      issues: [],
+      testCoverageGaps: [],
+    });
+    expect(pipeline.reviewFanout).toBeUndefined();
   });
 
   test("with the setting off, a clean review with failed validation goes straight to Verify", async () => {

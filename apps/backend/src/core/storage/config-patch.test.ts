@@ -126,6 +126,42 @@ describe("patching the global config", () => {
     });
   });
 
+  test("legacy unset opts out and Reset to default removes that override", async () => {
+    await withStorage(async (storage) => {
+      const registry = createCommandRegistry();
+      const runtime = new BackendRuntime({ emit: () => undefined });
+      const context = { storage, runtime } as CommandContext;
+      const key = "addressFindingsRepairsPreExisting";
+      try {
+        await registry.get("patch_global_config")!({ patch: {}, unset: [key] }, context);
+        expect(await registry.get("get_config")!({}, context)).toMatchObject({
+          global: { [key]: false },
+        });
+        expect(addressFindingsPreExistingFailurePolicy((await storage.loadConfig()).global)).toBe(
+          "excuse",
+        );
+        expect((await storage.globalSettingSources()).storedKeys).toContain(key);
+
+        expect(
+          await registry.get("reset_global_settings")!(
+            {
+              keys: [key],
+              expect: [{ key, present: true, value: false }],
+            },
+            context,
+          ),
+        ).toMatchObject({ status: "reset", config: { global: { [key]: true } } });
+        expect((await storage.loadOwnConfig()).global[key]).toBeUndefined();
+        expect((await storage.globalSettingSources()).storedKeys).not.toContain(key);
+        expect(addressFindingsPreExistingFailurePolicy((await storage.loadConfig()).global)).toBe(
+          "repair",
+        );
+      } finally {
+        runtime.shutdown();
+      }
+    });
+  });
+
   test("get_config decodes with malformed stored or inherited review values", async () => {
     await withStorage(async (storage) => {
       const config = defaultConfig();

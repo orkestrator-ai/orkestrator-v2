@@ -53,7 +53,7 @@ const builders: Array<{
 }> = [
   {
     name: "pipeline Address instruction",
-    digest: "fc345c6cae1cb95a811dc798b4a44425de90881673c2292f4704489549c3aab3",
+    digest: "67cc4bff824e0db26fe9cd9b02d97c3483f76c329fa43dba62310136581380aa",
     build: (...policy) => addressFindingsValidationInstruction(reviewPackage, "release", ...policy),
   },
   {
@@ -63,12 +63,12 @@ const builders: Array<{
   },
   {
     name: "graph Address node guidance",
-    digest: "742a84c935f0b64a5ce2147f8dd3228a8585a7688f4732f31bc349bfc379bc07",
+    digest: "08ae6de231c29e47751cc2cd2580e288f3d74836bf9584777f8b17f2e461819f",
     build: (...policy) => addressFindingsValidationGuidance(reviewPackage, "release", ...policy),
   },
   {
     name: "Multi Review instruction with the rerun rule",
-    digest: "97b0ac2ae15d0cedfb254ad095964819f7591907e92f0a74fe792776ab76ee5d",
+    digest: "82b5a2c554269335fdc1ff58459ad2f062690f057d1176eb8e7346990836c3f8",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,
@@ -80,7 +80,7 @@ const builders: Array<{
   },
   {
     name: "Multi Review instruction with verified checks",
-    digest: "12a7a228cbb548f1b31bf7884590b07e9812323edac8ebdcc5489523eb3fffa7",
+    digest: "b53c0be99e49187bf1df36aef2321ff8aa0eb71691b04dac6622ccbd77732e1b",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,

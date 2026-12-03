@@ -1087,8 +1087,15 @@ export function registerProjectCommands(
   register(patchGlobalConfigCommand, async (args, context) => {
     const patch = stripRendererCredentials(asRecord(args.patch, "patch"));
     const unset = parseConfigUnsetKeys(args.unset);
+    // Older settings forms sent unset to turn repairs off. Reset uses the
+    // separate reset_global_settings command, which removes the override.
+    const repairKey = "addressFindingsRepairsPreExisting";
+    if (unset.includes(repairKey)) patch[repairKey] = false;
     const updated = await context.runtime.prMonitor.viewerPermissions.rotateScope("local-gh", () =>
-      context.storage.patchGlobalConfig(patch, { unset, preserveCredentials: true }),
+      context.storage.patchGlobalConfig(patch, {
+        unset: unset.filter((key) => key !== repairKey),
+        preserveCredentials: true,
+      }),
     );
     return afterGlobalConfigSaved(updated, context);
   });

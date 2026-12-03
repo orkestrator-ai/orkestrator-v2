@@ -137,9 +137,9 @@ recorded validation to triage.
 
 ## Repairing pre-existing failures
 
-A failure the merge base already has never fails the change: Verify does not
-block on it, and the validation report's `outcome` reads
-`passed-except-pre-existing` ([below](#the-validation-report)). The step that
+Verify excuses a failure confirmed on the merge base. The validation report
+reads `passed-except-pre-existing` when the other execution evidence supports
+that outcome ([below](#the-validation-report)). The step that
 fixes issues still tries to repair it. Settings → Review has a switch,
 **Address Findings also fixes pre-existing test failures on the base branch**
 (global `addressFindingsRepairsPreExisting`,
@@ -209,9 +209,10 @@ field. `get_config` reports the effective value (`redactGlobalConfig`,
 `commands/validation.ts`), so a client shows what its backend does without
 knowing that backend's default: an older backend still reads absent as off.
 The settings form stores `true` or `false` once the user changes it, never
-an unset, for the same reason. An older client turning the switch off on a
-current backend unsets the field, which reads as on again; the switch shows
-that on its next load.
+an unset, for the same reason. An older client's `patch_global_config` unset
+for this setting writes an explicit `false` on current backends. The
+`reset_global_settings` command removes the override and restores the backend's
+default.
 
 **The trade-off.** Repairing pre-existing failures makes pull requests larger
 and mixes unrelated fixes into a change, even in their own commits; and builds
@@ -504,15 +505,16 @@ Package generation also writes `validationReport`
 `validation`, `validationPlan` and `failureTriage` and never from a new run. It
 is what every reader starts with:
 
-- `outcome`: the round judged for this change. `passed` when no check failed
-  or stopped short; `passed-except-pre-existing` when checks failed but every
-  failing check is accounted for by listed tests, the `changedTests` did not
-  fail, every failure's triage verdict is `unrelated` and each is labelled
+- `outcome`: the round judged for this change. `passed` when at least one check ran,
+  every check that ran passed, and any planned changed-scope checks have
+  passing evidence; `passed-except-pre-existing` when checks failed but every
+  failing execution is accounted for by its own listed tests, all planned
+  changed-scope checks passed or were covered by a passing changed-scope check, every failure's triage verdict is `unrelated` and each is labelled
   `pre-existing` (or `flaky` beside one), so validation passed for this change
   and the failures are the merge base's; `failed` otherwise, including a
   failure no listed test explains or failures counted but not listed. Prompts
   tell readers not to report a `passed-except-pre-existing` change as failing
-  validation or unverified. Absent on reports sealed before it existed.
+  validation or unverified. Absent when no checks ran and on older reports.
 - `changedTests`: the result of each `changed`-scope command, apart from every
   other suite, so a failing unrelated suite cannot hide whether the change's
   own tests passed. When it is empty, `changedTestsNote` says why (no plan, no

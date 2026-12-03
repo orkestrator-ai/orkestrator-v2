@@ -56,14 +56,14 @@ export type ValidationReportFailureLabel = (typeof VALIDATION_REPORT_FAILURE_LAB
 /**
  * The round's validation, judged for this change.
  *
- * - `passed`: no check failed or stopped short.
- * - `passed-except-pre-existing`: checks failed, but every failing test is
- *   accounted for, none is the change's own (`changedTests` did not fail and
- *   no failure's triage verdict is `related` or `undetermined`), and each is
- *   `pre-existing` (or `flaky` alongside one). Validation passed for this
- *   change; the failures are the merge base's.
- * - `failed`: anything else, including a failure no listed test explains.
- *   Read `failures` and `unexplainedCommands` to see which.
+ * - `passed`: at least one check ran, all checks that ran passed, and the
+ *   planned changed-scope checks have passing evidence.
+ * - `passed-except-pre-existing`: each failed execution is accounted for,
+ *   the planned changed-scope checks have passing evidence, and every failing
+ *   test is `unrelated` and labelled `pre-existing` (or `flaky` alongside one).
+ * - `failed`: the evidence does not support either passing outcome.
+ *
+ * A round with no executed checks can omit the outcome.
  */
 export const VALIDATION_REPORT_OUTCOMES = [
   "passed",
@@ -101,9 +101,9 @@ export interface ValidationReportFailure {
 export interface ValidationReport {
   version: typeof VALIDATION_REPORT_VERSION;
   /**
-   * The round's validation judged for this change; see
-   * {@link VALIDATION_REPORT_OUTCOMES}. Absent on reports sealed before it
-   * existed.
+   * The round's validation judged for this change. See
+   * {@link VALIDATION_REPORT_OUTCOMES}. Absent on older reports and when
+   * no checks ran.
    */
   outcome?: ValidationReportOutcome;
   /**
@@ -161,6 +161,7 @@ interface ReportValidationEntry {
   command: string;
   status: ValidationReportCommandStatus;
   exitCode: number | null;
+  limitation?: string;
 }
 
 /**
@@ -176,13 +177,32 @@ export function buildValidationReport(input: {
   const { validation, validationPlan, failureTriage } = input;
   const changedTests: ValidationReportCommand[] = [];
   let changedTestsNote: string | undefined;
+  let hasUnverifiedChangedTests = false;
   if (!validationPlan) changedTestsNote = CHANGED_TESTS_NOTE_NO_PLAN;
   else if (validationPlan.commands.length !== validation.length)
     changedTestsNote = CHANGED_TESTS_NOTE_UNMATCHED;
   else {
+    const passingChangedIds = new Set(
+      validationPlan.commands
+        .filter(
+          (planned, index) => planned.scope === "changed" && validation[index]?.status === "passed",
+        )
+        .map((planned) => planned.id),
+    );
     validationPlan.commands.forEach((planned, index) => {
       if (planned.scope !== "changed") return;
       const entry = validation[index]!;
+      // This marker is written by the worker only for a skipped command whose
+      // covering command passed. Require that result in this report as well.
+      const coveringId =
+        entry.status === "skipped"
+          ? /^Covered by ([A-Za-z0-9_-]+) \((?:identical command|repository-declared coverage)\)$/.exec(
+              entry.limitation ?? "",
+            )?.[1]
+          : undefined;
+      if (entry.status !== "passed" && !(coveringId && passingChangedIds.has(coveringId))) {
+        hasUnverifiedChangedTests = true;
+      }
       changedTests.push({
         id: planned.id,
         command: entry.command,
@@ -218,13 +238,18 @@ export function buildValidationReport(input: {
     ]),
   ) as Record<ValidationReportFailureLabel, number>;
 
-  const triaged = new Map((failureTriage?.commands ?? []).map((entry) => [entry.command, entry]));
-  const unexplainedCommands = validation
-    .filter((entry) => entry.status === "failed" || entry.status === "incomplete")
-    .filter((entry) => {
-      const triage = triaged.get(entry.command);
-      if (!triage) return true;
-      return triage.unattributed || triage.failures.length === 0;
+  const failedEntries = validation.filter((entry) => FAILING_STATUSES.includes(entry.status));
+  // The classifier retains failed executions in input order, up to its cap.
+  // Command text is a consistency check because separate executions can share it.
+  const unexplainedCommands = failedEntries
+    .filter((entry, index) => {
+      const triage = failureTriage?.commands[index];
+      return (
+        entry.status === "incomplete" ||
+        triage?.command !== entry.command ||
+        triage.unattributed ||
+        triage.failures.length === 0
+      );
     })
     .map((entry) => entry.command)
     .slice(0, MAX_VALIDATION_REPORT_COMMANDS);
@@ -233,15 +258,17 @@ export function buildValidationReport(input: {
     0,
   );
 
+  const outcome = validationReportOutcome({
+    validation,
+    hasUnverifiedChangedTests,
+    changedTestsNote,
+    failureTriage,
+    unexplainedCommands,
+    omittedFailures,
+  });
   return {
     version: VALIDATION_REPORT_VERSION,
-    outcome: validationReportOutcome({
-      validation,
-      changedTests,
-      failureTriage,
-      unexplainedCommands,
-      omittedFailures,
-    }),
+    ...(outcome ? { outcome } : {}),
     changedTests,
     ...(changedTestsNote ? { changedTestsNote } : {}),
     mergeBase: failureTriage?.mergeBase ?? null,
@@ -256,18 +283,20 @@ const FAILING_STATUSES: readonly string[] = ["failed", "incomplete"];
 
 function validationReportOutcome(input: {
   validation: readonly ReportValidationEntry[];
-  changedTests: readonly ValidationReportCommand[];
+  hasUnverifiedChangedTests: boolean;
+  changedTestsNote?: string;
   failureTriage?: ValidationFailureTriage;
   unexplainedCommands: readonly string[];
   omittedFailures: number;
-}): ValidationReportOutcome {
+}): ValidationReportOutcome | undefined {
+  if (input.validation.every((entry) => entry.status === "skipped")) return undefined;
+
+  if (input.hasUnverifiedChangedTests) return "failed";
   if (!input.validation.some((entry) => FAILING_STATUSES.includes(entry.status))) return "passed";
-  // Every failing check must be accounted for by listed tests, and the
-  // change's own tests must not be among the failures.
   if (
     input.unexplainedCommands.length > 0 ||
     input.omittedFailures > 0 ||
-    input.changedTests.some((entry) => FAILING_STATUSES.includes(entry.status))
+    input.changedTestsNote === CHANGED_TESTS_NOTE_UNMATCHED
   )
     return "failed";
   const failures = (input.failureTriage?.commands ?? []).flatMap((command) => command.failures);
@@ -364,10 +393,11 @@ export function validationReportLabelText(label: ValidationReportFailureLabel): 
 }
 
 const OUTCOME_TEXT: Record<ValidationReportOutcome, string> = {
-  passed: "Passed: every check passed.",
+  passed: "Passed: all checks that ran passed.",
   "passed-except-pre-existing":
-    "Passed for this change: every failing test also fails on the merge base (pre-existing), and the change's own tests did not fail.",
-  failed: "Not passed: at least one failure is not shown to be pre-existing; judge each below.",
+    "Passed for this change: failures are accounted for by merge-base or successful retry evidence, and any planned changed-scope checks passed or were covered by passing changed-scope checks.",
+  failed:
+    "Not passed: a changed-scope check lacks passing evidence, a check was incomplete, or failures remain unaccounted for. See the results below.",
 };
 
 /** Plain-text summary of an outcome, e.g. in a prompt or a summary line. */

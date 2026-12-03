@@ -1281,8 +1281,10 @@ What changed between 0.3.326 and 0.3.335, and where it went:
   tags in 2.1.335, `settings_not_in_effect` and `managed_hooks_not_loaded`,
   are `warning` level and reach the transcript as `status` rows; each is
   also one runtime notice with a stable `id`
-  (`claude/informational/<tag>`, `claude-tagged-notices.ts`), served beside
-  the recorder's notices by `/session/:id/runtime-health`.
+  (`claude/informational/<tag>`, `claude-tagged-notices.ts`) with the shared
+  code `config-not-applied`, served beside the recorder's notices by
+  `/session/:id/runtime-health` (which also codes the Ultracode-not-applied
+  notice `config-not-applied`; Claude reports no MCP-starting notice).
   Stream-json's new `keep_alive` lines are consumed inside the SDK and never
   reach the bridge.
 - New hook events `Interrupt` and `PreSkillShellCommand`. The bridge
@@ -1311,6 +1313,20 @@ What changed between 0.3.326 and 0.3.335, and where it went:
   (`print_host_gone`, `backgroundWaitFirstIdle` in the binary).
 - `SlashCommand` has no terminal-only marker (step 6), and the MCP task
   report is unchanged.
+- Since 2.1.332 a mid-turn message counts as the user's own where feature
+  flags are not fetched, and the CLI asks hosts to mark relayed text
+  `isSynthetic: true`. Decision: agent-mail steers stay unmarked.
+  `claude-synthetic-steer.live-probe.ts` (real CLI, temporary home, loopback
+  model, no credentials) showed at 2.1.335 that a synthetic steer reaches the
+  model but is written `isMeta: true` and left out of `getSessionMessages`,
+  so a reload loses it; the `/steer` route's `relayed` flag stays opt-in and
+  the backend does not send it. Re-run the probe on a bump.
+- Claude reports no Retry-After for a failed turn: the CLI honours the
+  header inside its own `api_retry` loop (`retry_delay_ms`), and a usage
+  limit's reset is already `failedTurn.resetsAt`. The bridge sets no
+  `failedTurn.retryAfterMs`. A settled task's summary carries `durationMs`
+  (the CLI's `duration_ms`, else end minus start) and every task
+  `cancellable` (true while it runs), in `http-bridge/claude-runtime.ts`.
 
 Preserved state was re-traced at 2.1.326 against the "Application data"
 table and the binary: resume, continue and rewind still need only
@@ -3158,7 +3174,10 @@ and offers `plan`, `subagents`, `session.compaction` and `elicitation`
   tool name `Agent`) with the title, description and state; the child's
   `tool_call`s and permission requests under its own session id nest under
   the card (`<child>/<toolCallId>`), and `session_message(_chunk)` becomes
-  text on the card. `capabilities.cancel` is recorded, not yet offered.
+  text on the card. Each child is also a background task on `/status`
+  (`taskType: "local_agent"`), stoppable through
+  `POST /session/:id/tasks/:taskId/stop` (a `session/cancel` for the child's
+  session) only while it runs and its agent granted `capabilities.cancel`.
 - `plan_update` with `items` is the turn's checklist stamped with `planId`;
   Markdown is a plan card (`acp-plan:<planId>`, tool name `create_plan`);
   `plan_removed` empties the card and marks it `cleared`.
@@ -3535,7 +3554,8 @@ against ACP SDK `2.12.1`, plus `strings` and the changelog the binary embeds
 on `session/load`, `session/resume` and `session/prompt` as an unknown
 session (404, "ACP session was not found"), and puts each `diff` item of a
 permission request's `toolCall.content` on the approval as its own entry
-(`diffs`, bounded, `diffsOmitted`), which the backend does not read yet.
+(`diffs`, bounded, `diffsOmitted`), which the backend maps onto the approval
+card's `presentation.fileChanges` (one compact diff per hunk).
 
 The bridge forks through standard `session/fork` when the child advertises
 `sessionCapabilities.fork` (`acp-fork.ts`): the whole conversation, so a fork

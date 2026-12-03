@@ -1317,10 +1317,12 @@ describe("HTTP bridge provider", () => {
         status: "running",
         description: "Run validation",
         toolUseId: "tool-launch-1",
+        cancellable: true,
       },
       {
         id: "oversized",
         status: "paused",
+        cancellable: true,
       },
     ]);
   });
@@ -1358,9 +1360,10 @@ describe("HTTP bridge provider", () => {
         id: "finished",
         status: "completed",
         settledAt: "2026-08-17T10:30:00.000Z",
+        cancellable: false,
       },
-      { id: "revived", status: "running" },
-      { id: "unstamped", status: "failed" },
+      { id: "revived", status: "running", cancellable: true },
+      { id: "unstamped", status: "failed", cancellable: false },
     ]);
   });
 
@@ -1391,9 +1394,9 @@ describe("HTTP bridge provider", () => {
     const snapshot = await provider.interactiveSnapshot!("session-1");
 
     expect(snapshot.backgroundTasks).toEqual([
-      { id: "out-of-range", status: "completed" },
-      { id: "not-a-number", status: "completed" },
-      { id: "wrong-type", status: "failed" },
+      { id: "out-of-range", status: "completed", cancellable: false },
+      { id: "not-a-number", status: "completed", cancellable: false },
+      { id: "wrong-type", status: "failed", cancellable: false },
     ]);
   });
 
@@ -1422,12 +1425,20 @@ describe("HTTP bridge provider", () => {
     const snapshot = await provider.interactiveSnapshot!("session-1");
 
     expect(snapshot.backgroundTasks).toEqual([
-      { id: "live", status: "running", startedAt: "2026-08-17T10:00:00.000Z" },
+      {
+        id: "live",
+        status: "running",
+        startedAt: "2026-08-17T10:00:00.000Z",
+        cancellable: true,
+      },
       {
         id: "done",
         status: "completed",
         startedAt: "2026-08-17T10:00:00.000Z",
         settledAt: "2026-08-17T10:30:00.000Z",
+        // No duration from the CLI: the distance between start and end.
+        durationMs: 30 * 60 * 1000,
+        cancellable: false,
       },
     ]);
   });
@@ -1471,8 +1482,9 @@ describe("HTTP bridge provider", () => {
         summary: 'Background command "Check" failed with exit code 1',
         outputFile: "/tmp/claude/tasks/failed.output",
         usage: { totalTokens: 0, toolUses: 0, durationMs: 1_500 },
+        cancellable: false,
       },
-      { id: "malformed", status: "completed" },
+      { id: "malformed", status: "completed", cancellable: false },
     ]);
   });
 

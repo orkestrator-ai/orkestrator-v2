@@ -74,18 +74,32 @@ describe("spend control", () => {
     });
   });
 
-  test("the runtime retains both for every usage snapshot, sparsely", () => {
-    const ctx = { accountSpendControl: undefined, accountRateLimitReachedType: undefined };
+  test("the runtime shows the spend control as a shared rate-limit window, sparsely", () => {
+    const ctx: Parameters<typeof retainAccountLimitState>[0] = {
+      accountRateLimits: [{ slot: "primary", label: "Plus", usedPercent: 10 }],
+      accountSpendControl: undefined,
+      accountRateLimitReachedType: undefined,
+    };
     expect(accountLimitStateFields(ctx)).toEqual({});
     retainAccountLimitState(ctx, {
       spendControl: spendControlFromSnapshot(SNAPSHOT),
       rateLimitReachedType: "rate_limit_reached",
     });
+    // A later update carrying only part of it keeps the rest.
+    retainAccountLimitState(ctx, { spendControl: { used: 40 } });
     retainAccountLimitState(ctx, {});
-    expect(accountLimitStateFields(ctx)).toMatchObject({
-      spendControl: { limit: 50, used: 12.5 },
-      rateLimitReachedType: "rate_limit_reached",
-    });
+    expect(accountLimitStateFields(ctx)).toEqual({ rateLimitReachedType: "rate_limit_reached" });
+    expect(ctx.accountRateLimits).toEqual([
+      { slot: "primary", label: "Plus", usedPercent: 10 },
+      {
+        slot: "spend",
+        label: "Spend limit",
+        usedPercent: 25,
+        resetsAt: new Date(1_790_000_000_000).toISOString(),
+        limit: 50,
+        remaining: 10,
+      },
+    ]);
   });
 
   test("the read allowlist keeps app-server's own names", () => {

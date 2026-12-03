@@ -13,65 +13,30 @@
  * rollout, so the cause is live-only: a reload rebuilds the row with the
  * default `{ source: "user" }`.
  *
- * The wording matches the shared `interruptionNoticeText` that Phase 3 adds to
- * `packages/protocol` (output/upgrade/shapes.md section 1), so an older
- * renderer that shows `content` reads the same words.
+ * The shape and wording are the shared `NativeAgentInterruption` and
+ * `interruptionNoticeText` ("Provider-neutral turn shapes" in
+ * docs/architecture/agent-engines.md).
  */
-import type { ClaudeInterruption, ClaudeInterruptionSource } from "../types/index.js";
+import {
+  type NativeAgentInterruption,
+  interruptionNoticeText,
+  parseNativeAgentInterruption,
+} from "@orkestrator/protocol/native-agent";
+
+export { interruptionNoticeText };
 
 /** The cause a row carries when no `Interrupt` hook said otherwise. */
-export const DEFAULT_CLAUDE_INTERRUPTION: ClaudeInterruption = Object.freeze({ source: "user" });
+export const DEFAULT_CLAUDE_INTERRUPTION: NativeAgentInterruption = Object.freeze({
+  source: "user",
+});
 
 /** How long a hook's cause waits for its row, or a row for its hook. */
 export const INTERRUPT_CAUSE_PAIRING_MS = 60_000;
 
-const SOURCES: ReadonlySet<string> = new Set<ClaudeInterruptionSource>([
-  "user",
-  "session",
-  "system",
-  "provider",
-]);
-const MAX_INTERRUPTION_FIELD_LENGTH = 64;
-
-function boundedToken(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const token = value.trim();
-  if (!token || token.length > MAX_INTERRUPTION_FIELD_LENGTH || /[^\w.-]/.test(token)) {
-    return undefined;
-  }
-  return token;
-}
-
 /** The cause an `Interrupt` hook input names, or undefined when it is not one. */
-export function interruptionFromHookInput(input: unknown): ClaudeInterruption | undefined {
+export function interruptionFromHookInput(input: unknown): NativeAgentInterruption | undefined {
   if (!input || typeof input !== "object") return undefined;
   const hook = input as Record<string, unknown>;
   if (hook.hook_event_name !== "Interrupt") return undefined;
-  if (typeof hook.source !== "string" || !SOURCES.has(hook.source)) return undefined;
-  const reason = boundedToken(hook.reason);
-  const via = boundedToken(hook.via);
-  return {
-    source: hook.source as ClaudeInterruptionSource,
-    ...(reason ? { reason } : {}),
-    ...(via ? { via } : {}),
-  };
-}
-
-const SOURCE_TEXT: Record<ClaudeInterruptionSource, string> = {
-  user: "Interrupted by user",
-  session: "Stopped by the session",
-  system: "Stopped by the system",
-  provider: "Stopped by the provider",
-};
-
-const REASON_SUFFIX: Record<string, string> = {
-  permission_denied: " (permission denied)",
-  rewind: " (rewind)",
-};
-
-/** The interruption row's text, in the shared wording. */
-export function interruptionNoticeText(interruption?: ClaudeInterruption): string {
-  if (!interruption) return "Interrupted";
-  const suffix = interruption.reason ? (REASON_SUFFIX[interruption.reason] ?? "") : "";
-  return `${SOURCE_TEXT[interruption.source]}${suffix}`;
+  return parseNativeAgentInterruption({ source: hook.source, reason: hook.reason, via: hook.via });
 }

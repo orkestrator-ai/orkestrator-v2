@@ -20,6 +20,7 @@ import {
   persistedBackgroundTaskMessage,
 } from "./session-manager-messages.js";
 import { interruptionFromHookInput, interruptionNoticeText } from "./claude-interruption.js";
+import { todoListSnapshotFromToolCall } from "@orkestrator/protocol/task-list";
 import { toolProgressDescription } from "./session-manager-prompt-handlers/leaf.js";
 import { claudeTaggedNoticeId } from "./claude-tagged-notices.js";
 import { claudeStartupFailureMessage } from "./session-manager-prompt-handlers/result.js";
@@ -486,5 +487,75 @@ describe("the idle window against the CLI's background ceiling", () => {
     expect(session.claudeRuntime?.state).toBe("open");
     call.finish();
     await firstPrompt;
+  });
+});
+
+describe("todo rows for the backend's neutral snapshot", () => {
+  // The backend projection stamps `todoSnapshot` from a tool row's name,
+  // arguments and output (`todoListSnapshotFromToolCall`); Claude's `Task*`
+  // rows keep the bridge's own `taskSnapshot` instead.
+  test("a TodoWrite row reads as a todo list and a TaskCreate row keeps taskSnapshot", () => {
+    const { messages } = normalizePersistedSessionMessages([
+      {
+        type: "assistant",
+        uuid: "a-1",
+        session_id: "s",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "todo-1",
+              name: "TodoWrite",
+              input: {
+                todos: [
+                  { content: "Write tests", status: "in_progress", activeForm: "Writing tests" },
+                  { content: "Ship", status: "pending", activeForm: "Shipping" },
+                ],
+              },
+            },
+            {
+              type: "tool_use",
+              id: "task-1",
+              name: "TaskCreate",
+              input: { subject: "Cache threadId", description: "Cache it" },
+            },
+          ],
+        },
+        parent_tool_use_id: null,
+      } as never,
+      {
+        type: "user",
+        uuid: "u-1",
+        session_id: "s",
+        message: {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "todo-1", content: "Todos have been modified" },
+            {
+              type: "tool_result",
+              tool_use_id: "task-1",
+              content: "Task #1 created successfully: Cache threadId",
+            },
+          ],
+        },
+        parent_tool_use_id: null,
+      } as never,
+    ]);
+    const parts = messages.flatMap((message) => message.parts);
+    const todo = parts.find((part) => part.toolUseId === "todo-1")!;
+    const task = parts.find((part) => part.toolUseId === "task-1")!;
+    expect(todoListSnapshotFromToolCall(todo.toolName, todo.toolArgs, todo.toolOutput)).toEqual({
+      items: [
+        { content: "Write tests", status: "in_progress" },
+        { content: "Ship", status: "pending" },
+      ],
+    });
+    expect(task.taskSnapshot?.items).toEqual([
+      { id: "1", subject: "Cache threadId", status: "pending" },
+    ]);
+    expect(todoListSnapshotFromToolCall(task.toolName, task.toolArgs, task.toolOutput)).toBe(
+      undefined,
+    );
   });
 });

@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { InteractionUpdateSchema } from "@cursor/sdk";
+import { todoListSnapshotFromToolCall } from "@orkestrator/protocol/task-list";
 import { newSessionState } from "./agent-session.js";
 import { MAX_TOOL_ARGUMENT_BYTES, MAX_TOOL_TITLE_BYTES, workingDirectory } from "./config.js";
 import { publicContextUsage } from "./public.js";
@@ -1658,6 +1659,54 @@ describe("provider-reported tool metadata", () => {
       subagentModelId: "m-1",
       toolDurationMs: 777,
       agentState: "finished",
+    });
+  });
+});
+
+/**
+ * The backend projection stamps `todoSnapshot` on a todo card with
+ * `todoListSnapshotFromToolCall(part.toolName, part.toolArgs, part.toolOutput)`
+ * ("Provider-neutral turn shapes" in docs/architecture/agent-engines.md). The
+ * SDK writes statuses as `inProgress`; the card carries them normalised, so
+ * the shared parser reads every item.
+ */
+describe("updateTodos card shape", () => {
+  test("names the tool and carries normalised items the shared parser reads", () => {
+    const state = running();
+    const todos = [
+      { content: "Read the code", status: "completed" },
+      { content: "Write the fix", status: "inProgress" },
+      { content: "Ship it", status: "pending" },
+      { content: "Old idea", status: "cancelled" },
+    ];
+    applyInteractionUpdate(state, {
+      type: "tool-call-completed",
+      callId: "todos-1",
+      modelCallId: "m1",
+      toolCall: {
+        type: "updateTodos",
+        args: { todos },
+        result: { status: "success", value: { todos, totalCount: 4 } },
+      },
+    });
+
+    const part = toolParts(state)[0]!;
+    expect(part).toMatchObject({ toolName: "updateTodos", toolTitle: "Todos" });
+    expect(part.toolArgs).toEqual({
+      todos: [
+        { content: "Read the code", status: "completed" },
+        { content: "Write the fix", status: "in_progress" },
+        { content: "Ship it", status: "pending" },
+        { content: "Old idea", status: "cancelled" },
+      ],
+    });
+    expect(todoListSnapshotFromToolCall(part.toolName, part.toolArgs, part.toolOutput)).toEqual({
+      items: [
+        { content: "Read the code", status: "completed" },
+        { content: "Write the fix", status: "in_progress" },
+        { content: "Ship it", status: "pending" },
+        { content: "Old idea", status: "cancelled" },
+      ],
     });
   });
 });

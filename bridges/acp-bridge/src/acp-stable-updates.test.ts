@@ -5,8 +5,10 @@
  * standard `session/fork` and ACP's `-32002`.
  */
 import { describe, expect, test } from "bun:test";
+import { todoListSnapshotFromToolCall } from "@orkestrator/protocol/task-list";
 import { promises as fs } from "node:fs";
 import { resolve } from "node:path";
+import { normalizeBridgePart } from "./acp-persistence.js";
 import {
   nativeFetch,
   sharedBridge,
@@ -218,6 +220,16 @@ describe("stable ACP updates (generic agent)", () => {
     let parts = bridge().parts(value);
     const checklist = parts.find((part) => (part.toolArgs as { planId?: string })?.planId === "p1");
     expect(checklist?.toolArgs).toMatchObject({ planId: "p1", todos: [{}, {}] });
+    // The shared normaliser reads the card as the backend projection will.
+    expect(
+      todoListSnapshotFromToolCall(checklist?.toolName as string, checklist?.toolArgs),
+    ).toEqual({
+      planId: "p1",
+      items: [
+        expect.objectContaining({ content: "Write tests", status: "in_progress" }),
+        expect.objectContaining({ content: "Ship", status: "pending" }),
+      ],
+    });
     expect(parts.find((part) => part.toolUseId === "acp-plan:p2")).toMatchObject({
       toolName: "create_plan",
       toolOutput: "# Plan\n\n- one",
@@ -233,10 +245,12 @@ describe("stable ACP updates (generic agent)", () => {
       ),
     );
     parts = bridge().parts(value);
-    expect(
-      parts.find((part) => (part.toolArgs as { planId?: string })?.planId === "p1"),
-    ).toMatchObject({
-      toolArgs: { todos: [], cleared: true, planId: "p1" },
+    const cleared = parts.find((part) => (part.toolArgs as { planId?: string })?.planId === "p1");
+    expect(cleared).toMatchObject({ toolArgs: { todos: [], cleared: true, planId: "p1" } });
+    expect(todoListSnapshotFromToolCall(cleared?.toolName as string, cleared?.toolArgs)).toEqual({
+      items: [],
+      planId: "p1",
+      cleared: true,
     });
     const removed = parts.find((part) => part.toolUseId === "acp-plan:p2");
     expect(removed).toMatchObject({ toolArgs: { cleared: true } });
@@ -402,6 +416,101 @@ describe("stable ACP updates (generic agent)", () => {
     ).toMatchObject({
       parentTaskUseId: "acp-subagent:child-9",
     });
+  });
+
+  test("a sub-agent is a background task, stoppable only with its cancel grant", async () => {
+    const id = await bridge().open();
+    await bridge().run(
+      id,
+      updates(
+        {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-c",
+          title: "Cancellable",
+          state: { state: "running" },
+          capabilities: { cancel: {} },
+        },
+        {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-k",
+          title: "Kept",
+          state: { state: "running" },
+        },
+        {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-d",
+          title: "Done",
+          state: { state: "running" },
+        },
+        {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-d",
+          state: { state: "idle", stopReason: "end_turn" },
+        },
+      ),
+    );
+    const { base, headers } = shared;
+    const status = (await nativeFetch(`${base}/session/${id}/status`, { headers }).then(
+      (response) => response.json(),
+    )) as { backgroundTasks: Record<string, Record<string, unknown>> };
+    const tasks = status.backgroundTasks;
+    expect(tasks["acp-subagent:child-c"]).toMatchObject({
+      status: "running",
+      taskType: "local_agent",
+      description: "Cancellable",
+      cancellable: true,
+    });
+    expect(tasks["acp-subagent:child-k"]).toMatchObject({ status: "running", cancellable: false });
+    expect(tasks["acp-subagent:child-d"]).toMatchObject({
+      status: "completed",
+      cancellable: false,
+    });
+    expect(typeof tasks["acp-subagent:child-d"]!.durationMs).toBe("number");
+    expect(typeof tasks["acp-subagent:child-d"]!.endedAt).toBe("number");
+    const stop = (task: string) =>
+      nativeFetch(`${base}/session/${id}/tasks/${encodeURIComponent(task)}/stop`, {
+        method: "POST",
+        headers,
+      });
+    expect((await stop("acp-subagent:child-k")).status).toBe(409);
+    expect((await stop("acp-subagent:child-d")).status).toBe(409);
+    expect((await stop("acp-subagent:child-c")).status).toBe(202);
+  });
+
+  test("Stop writes one interruption row, and it survives a restore", async () => {
+    const id = await bridge().open();
+    const { base, headers } = shared;
+    await bridge().prompt(id, "needs permission");
+    await waitFor(
+      () =>
+        nativeFetch(`${base}/session/${id}/approvals`, { headers }).then((response) =>
+          response.json(),
+        ) as Promise<{ approvals: unknown[] }>,
+      (value) => value.approvals.length === 1,
+    );
+    await nativeFetch(`${base}/session/${id}/cancel`, { method: "POST", headers });
+    await nativeFetch(`${base}/session/${id}/cancel`, { method: "POST", headers });
+    const value = await bridge().settled(id);
+    const rows = bridge()
+      .parts(value)
+      .filter((part) => part.type === "status" && part.interruption !== undefined);
+    expect(rows).toEqual([
+      expect.objectContaining({ content: "Interrupted by user", interruption: { source: "user" } }),
+    ]);
+    expect(normalizeBridgePart(rows[0], 0, "m")).toMatchObject({
+      type: "status",
+      content: "Interrupted by user",
+      interruption: { source: "user" },
+    });
+  });
+
+  test("/status reports whether the session can fork", async () => {
+    const id = await bridge().open();
+    await bridge().run(id, "DIRECT:one");
+    const status = (await nativeFetch(`${shared.base}/session/${id}/status`, {
+      headers: shared.headers,
+    }).then((response) => response.json())) as { capabilities?: { fork?: boolean } };
+    expect(status.capabilities).toEqual({ fork: false });
   });
 
   test("-32002 on a prompt is an unknown session, with fixed text", async () => {

@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import {
   isNativeAgentCostSource,
   isNativeAgentExecutionPolicy,
+  isNativeAgentInterruptionSource,
 } from "@orkestrator/protocol/native-agent";
 import { MAX_STATE_FILE_BYTES, stateFilePath } from "./config.js";
 import { captureHistoryEntries, MAX_HISTORY_TARGETS } from "./history-target.js";
@@ -269,6 +270,9 @@ function toPersisted(state: SessionState): PersistedSession {
     ...(state.lostWriteNoticed ? { lostWriteNoticed: true as const } : {}),
     ...(state.piSessionId ? { piSessionId: state.piSessionId } : {}),
     ...(state.historyLeaf ? { historyLeaf: state.historyLeaf } : {}),
+    ...(state.interruptedEntries?.size
+      ? { interruptedEntries: Array.from(state.interruptedEntries) }
+      : {}),
     // A session that was mid-turn when the process died is not running now.
     // Recording it as `running` would have the next start report a turn that
     // nothing is executing.
@@ -381,6 +385,13 @@ function restoreSession(entry: unknown): SessionState | undefined {
     leaf.entries >= 0
   ) {
     state.historyLeaf = { entryId: leaf.entryId, entries: leaf.entries };
+  }
+  if (Array.isArray(entry.interruptedEntries)) {
+    for (const pair of entry.interruptedEntries.slice(-64)) {
+      if (Array.isArray(pair) && nonBlank(pair[0]) && isNativeAgentInterruptionSource(pair[1])) {
+        (state.interruptedEntries ??= new Map()).set(pair[0], pair[1]);
+      }
+    }
   }
   state.status = entry.status === "error" ? "error" : "idle";
   if (nonBlank(entry.error)) state.error = entry.error;
@@ -537,7 +548,7 @@ function restoreUsage(value: unknown): SessionState["usage"] {
                   tokens[key] = number;
                 }
               }
-              entry.subagentTokens = tokens;
+              if (Object.keys(tokens).length > 0) entry.subagentTokens = tokens;
             }
             if (nonBlank(candidate.requestId)) entry.requestId = candidate.requestId;
             if (nonBlank(candidate.modelId)) entry.modelId = candidate.modelId;

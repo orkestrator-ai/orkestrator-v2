@@ -27,7 +27,12 @@ import {
   resolveTranscriptToolOutputState,
   stringifyTranscriptToolOutput,
 } from "../subagent-transcript.js";
-import { turnFailureItemId, turnFailureText } from "../messages/turn-failure.js";
+import {
+  turnFailureItemId,
+  turnFailureText,
+  turnInterruptionItemId,
+} from "../messages/turn-failure.js";
+import { interruptionNoticeText } from "@orkestrator/protocol/native-agent";
 
 export type TurnPhase =
   "starting" | "running" | "cancelling" | "completed" | "interrupted" | "failed";
@@ -697,6 +702,24 @@ export class TurnAccumulator {
       type: "status",
       text: turnFailureText(error.message),
       severity: "error",
+    });
+  }
+
+  /**
+   * The row an interrupted turn ends with, naming who stopped it
+   * ({@link interruptionSource}); the reload writes the same row from the
+   * rollout's `turn_aborted` (`history/rollout.ts`). One per turn: the id is
+   * the turn's, so a second call rewrites the same row.
+   */
+  recordInterruption(): void {
+    const source = this.interruptionSource;
+    if (!source) return;
+    this.onItemCompleted({
+      id: turnInterruptionItemId(this.turnId),
+      type: "status",
+      text: interruptionNoticeText({ source }),
+      severity: "info",
+      interruption: { source },
     });
   }
 

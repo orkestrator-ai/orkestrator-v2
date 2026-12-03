@@ -14,7 +14,7 @@ import { newSessionState } from "./agent-session.js";
 import { publicCursorMcpServers } from "./mcp.js";
 import { drainPersistence, loadPersistedState, reopenPersistenceForTests } from "./persistence.js";
 import { clientSessionKeys, sessionIsWorking, sessions, type BridgeToolPart } from "./state.js";
-import { ABANDONED_COMPACTION_NOTE } from "./translate.js";
+import { ABANDONED_COMPACTION_NOTE, appendInterruptionNotice } from "./translate.js";
 
 let stateRoot: string;
 let stateFile: string;
@@ -96,6 +96,21 @@ describe("round trip", () => {
     // Nothing about the dead process survives.
     expect(restored.agent).toBeNull();
     expect(restored.dispatching).toBe(false);
+  });
+
+  test("restores an interruption row exactly once, with who stopped the turn", async () => {
+    const state = newSessionState();
+    appendInterruptionNotice(state, { source: "user" });
+    sessions.set(state.id, state);
+    await persist();
+    sessions.clear();
+    clientSessionKeys.clear();
+    await loadPersistedState();
+
+    const parts = sessions.get(state.id)!.messages.flatMap((message) => message.parts);
+    expect(parts).toMatchObject([
+      { type: "status", content: "Interrupted by user", interruption: { source: "user" } },
+    ]);
   });
 
   test("keeps a pending configuration resume, and writes nothing when there is none", async () => {

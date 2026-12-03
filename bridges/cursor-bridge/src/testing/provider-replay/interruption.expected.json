@@ -75,10 +75,21 @@
             "error": true
           }
         ]
+      },
+      {
+        "role": "assistant",
+        "text": "Interrupted by user",
+        "textLength": 19,
+        "parts": [
+          {
+            "type": "status",
+            "text": "Interrupted by user"
+          }
+        ]
       }
     ],
     "liveTail": {
-      "startIndex": 0,
+      "startIndex": 1,
       "revisedOutsideTail": []
     }
   }

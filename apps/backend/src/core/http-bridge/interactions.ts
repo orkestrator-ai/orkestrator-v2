@@ -2,6 +2,7 @@ import {
   AGENT_INTERACTION_CONTRACT_VERSION,
   AGENT_INTERACTION_DEFAULT_TIMEOUT_MS,
   AGENT_INTERACTION_LIMITS,
+  agentInteractionFileChanges,
   isAgentInteractionHold,
   isAgentInteractionResolution,
   mcpServerInteractionSource,
@@ -606,6 +607,13 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
       .slice(0, MAX_RENDERED_FILE_CHANGES)
       .map((path) => truncatedText(path, "File", MAX_RENDERED_FILE_CHANGE_TEXT_LENGTH));
     const kind = command ? "command-approval" : paths.length > 0 ? "file-approval" : "permission";
+    // One compact diff per change the bridge sent (Antigravity 1.5.22+ sends
+    // one per hunk), bounded again here. Display only: whether the request may
+    // be approved still rests on `paths`. A bridge without `diffs` adds nothing.
+    const fileChanges =
+      kind === "file-approval"
+        ? agentInteractionFileChanges(request.diffs, request.diffsOmitted)
+        : {};
     const incomplete =
       request.commandTruncated === true ||
       (Number.isSafeInteger(request.pathsOmitted) && (request.pathsOmitted as number) > 0);
@@ -661,6 +669,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
         confirmLabel: "Continue",
         confirmDisabled: incomplete,
         declineLabel: "Deny",
+        ...fileChanges,
       },
       createdAt,
       updatedAt: createdAt,

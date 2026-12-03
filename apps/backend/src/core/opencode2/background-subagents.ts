@@ -197,6 +197,23 @@ export class OpenCode2BackgroundWork {
   }
 
   /**
+   * Stop one background task of `sessionId` or a descendant (the
+   * `stop_native_agent_background_task` command): a shell through
+   * `DELETE /api/shell/{id}`, any other job through the job cancel route. The
+   * job is looked up fresh, so a task the server no longer lists is refused,
+   * and a settled one is left alone. Its settling, and the report that wakes
+   * the session, reach activity through the job events.
+   */
+  async stopTask(sessionId: string, taskId: string): Promise<void> {
+    const jobs = await this.client.listBackgroundJobs({ sessionId, descendants: true });
+    const job = jobs.find((entry) => entry.id === taskId);
+    if (!job) throw new Error("OpenCode has no such background task in this session");
+    if (job.status !== "running") return;
+    if (job.kind === "shell") await this.client.removeShell(job.shellID);
+    else await this.client.cancelJob(job.id);
+  }
+
+  /**
    * Whether `sessionId` has background work that will report to it: a
    * running descendant, a background shell of its own or of a descendant, a
    * report waiting in its inbox, a child admitted but not yet started, or a

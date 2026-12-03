@@ -469,12 +469,14 @@ export function isTodoListTool(toolName: string | undefined): boolean {
 /**
  * The status a provider's spelling denotes, or `undefined` for anything else.
  * Accepts every alias the providers use: `done`/`complete`, `running`/`active`,
- * `todo`/`open`, `canceled`/`deleted`, and `in progress`/`in-progress`.
+ * `todo`/`open`, `canceled`/`deleted`, `in progress`/`in-progress`, and the
+ * camel-case `inProgress` the Cursor SDK's `TodoItem` uses.
  */
 export function parseTodoSnapshotStatus(status: unknown): TodoSnapshotStatus | undefined {
   if (typeof status !== "string") return undefined;
   const normalized = status
     .trim()
+    .replace(/([a-z])([A-Z])/g, "$1_$2")
     .toLowerCase()
     .replace(/[-\s]+/g, "_");
   if (normalized === "complete" || normalized === "done") return "completed";

@@ -1,4 +1,8 @@
-import type { NativeAgentMcpServer } from "@orkestrator/protocol/native-agent";
+import type {
+  NativeAgentInterruption,
+  NativeAgentMcpServer,
+  NativeAgentNoticeCode,
+} from "@orkestrator/protocol/native-agent";
 // Type definitions for Claude Bridge Server
 import type { RecentlyRevisedRows } from "@orkestrator/protocol/node/revised-rows";
 import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/structured-output";
@@ -312,33 +316,25 @@ export interface ToolDiffMetadata {
   diff?: string;
 }
 
-/** Who stopped a turn; the shared vocabulary of `NativeAgentInterruptionSource`. */
-export type ClaudeInterruptionSource = "user" | "session" | "system" | "provider";
-
 /**
- * Why a turn was interrupted, as the CLI's `Interrupt` hook reports it
- * (`InterruptHookInput` in the Agent SDK's `sdk.d.ts`). `reason` is the
- * hook's `stop` | `permission_denied` | `rewind` | `other`; `via` its
- * `terminal` | `client`. Field names follow the shared
- * `NativeAgentInterruption` (output/upgrade/shapes.md section 1).
+ * Why a turn was interrupted: the shared `NativeAgentInterruption`, filled
+ * from the CLI's `Interrupt` hook (`InterruptHookInput` in the Agent SDK's
+ * `sdk.d.ts`): `reason` is the hook's `stop` | `permission_denied` | `rewind`
+ * | `other`, `via` its `terminal` | `client`. See "Provider-neutral turn
+ * shapes" in docs/architecture/agent-engines.md.
  */
-export interface ClaudeInterruption {
-  source: ClaudeInterruptionSource;
-  reason?: string;
-  via?: string;
-}
+export type ClaudeInterruption = NativeAgentInterruption;
 
 /**
  * A runtime notice with a stable identity, in the shape of the shared
- * `NativeAgentRuntimeNotice`. `code` is the shared notice code Phase 3 adds
- * (`config-not-applied`); the backend ignores it until then.
+ * `NativeAgentRuntimeNotice`, with the shared notice `code`.
  */
 export interface ClaudeTaggedRuntimeNotice {
   id: string;
   message: string;
   method: string;
   subject?: string;
-  code?: "config-not-applied";
+  code?: NativeAgentNoticeCode;
   count: number;
   severity: "info" | "warning" | "error";
   source: "provider" | "bridge";
@@ -426,8 +422,8 @@ export interface NormalizedPart {
    * On the interruption `status` row: who stopped the turn and why, from the
    * CLI's `Interrupt` hook (Claude Code 2.1.335+). Defaults to `{ source:
    * "user" }` for the CLI's "[Request interrupted by user]" marker when no
-   * hook said otherwise. Bridge-local for now; maps 1:1 onto the shared
-   * `NativeAgentInterruption` (output/upgrade/shapes.md section 1).
+   * hook said otherwise. The shared `NativeAgentInterruption`; the row's
+   * `content` is its `interruptionNoticeText`.
    */
   interruption?: ClaudeInterruption;
   /** Readable summary of a token count, shown beside a compaction boundary. */
@@ -1120,8 +1116,9 @@ export interface BackgroundTaskSnapshot {
   /**
    * How long a shell task's command ran, in ms, from the terminal
    * `task_notification`'s top-level `duration_ms` (Claude Code 2.1.335+).
-   * Distinct from `usage.durationMs`, an agent's own run time. Maps 1:1 onto
-   * the shared summary's `durationMs` (output/upgrade/shapes.md section 3).
+   * Distinct from `usage.durationMs`, an agent's own run time. Served as the
+   * shared summary's `durationMs` ("Provider-neutral turn shapes" in
+   * docs/architecture/agent-engines.md).
    */
   durationMs?: number;
   /** Latest usage the SDK reported for the task (progress or terminal edge). */

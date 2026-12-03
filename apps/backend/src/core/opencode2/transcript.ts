@@ -37,7 +37,11 @@
  * through `onUnknown`, never guessed at, so a newer row degrades instead of
  * throwing. Rows are grouped per 2.x row because history pages by whole rows.
  */
-import { providerInlineErrorMessageId } from "@orkestrator/protocol/native-agent";
+import {
+  interruptionNoticeText,
+  providerInlineErrorMessageId,
+  type NativeAgentInterruption,
+} from "@orkestrator/protocol/native-agent";
 import { asRecord, nonEmptyString } from "../agent-provider-runtime.js";
 import {
   OPENCODE2_TOOL_VALUE_LIMIT,
@@ -50,8 +54,15 @@ const UNKNOWN_CREATED_AT = "1970-01-01T00:00:00.000Z";
 const MAX_PARTS = 2_048;
 /** Longest status text (a synthetic notice, a compaction summary) kept inline. */
 const MAX_NOTICE_CHARS = 16_384;
-/** Text shown for a stopped run, as the Claude bridge shows it. */
-export const OPENCODE2_INTERRUPTED_TEXT = "Interrupted by user";
+/**
+ * Who stopped a run 2.x records as `interrupted`: the user, through Stop
+ * (docs/architecture/agent-engines.md, "Provider-neutral turn shapes").
+ * 2.x writes such an `idle` row only for a run it interrupted itself; a run
+ * a server stop cut short has no row at all (`restart-cut.ts`).
+ */
+export const OPENCODE2_INTERRUPTION: NativeAgentInterruption = Object.freeze({ source: "user" });
+/** Text shown for a stopped run: the shared wording, as every bridge shows it. */
+export const OPENCODE2_INTERRUPTED_TEXT = interruptionNoticeText(OPENCODE2_INTERRUPTION);
 /** Bound on a sub-agent report shown as a row of its own, as the Claude bridge bounds one. */
 const MAX_SUBAGENT_NOTICE_CHARS = 4_000;
 /**
@@ -376,13 +387,22 @@ function statusRow(
   createdAt: string,
   content: string,
   severity: "info" | "warning" | "error" = "info",
+  interruption?: NativeAgentInterruption,
 ): Record<string, unknown> {
   const text = clip(content);
   return {
     id,
     role: "system",
     content: text,
-    parts: [{ type: "status", content: text, severity, createdAt }],
+    parts: [
+      {
+        type: "status",
+        content: text,
+        severity,
+        createdAt,
+        ...(interruption ? { interruption } : {}),
+      },
+    ],
     createdAt,
   };
 }
@@ -588,7 +608,11 @@ export function normalizeOpenCode2Group(
         ];
       }
       if (row.outcome === "interrupted") {
-        return [statusRow(id, createdAt, OPENCODE2_INTERRUPTED_TEXT)];
+        return [
+          statusRow(id, createdAt, OPENCODE2_INTERRUPTED_TEXT, "info", {
+            ...OPENCODE2_INTERRUPTION,
+          }),
+        ];
       }
       return [];
     case "synthetic": {

@@ -24,6 +24,10 @@
  * The route and the event are experimental upstream (no compatibility
  * promise) and are held to the exact pin.
  */
+import type {
+  NativeAgentBackgroundTaskKind,
+  NativeAgentBackgroundTaskSummary,
+} from "@orkestrator/protocol/native-agent";
 import { asRecord } from "../agent-provider-runtime.js";
 import type { OpenCode2Client } from "./client.js";
 import type { OpenCode2Event } from "./events.js";
@@ -43,8 +47,11 @@ export const OPENCODE2_JOB_UPDATED_EVENT = "experimental.job.updated";
  * job still listed after this is not waited on.
  */
 export const OPENCODE2_JOB_REPORT_GRACE_MS = 3_000;
-/** A settled job the tracker has not seen again for this long is forgotten. */
-const SETTLED_JOB_RETENTION_MS = 60_000;
+/**
+ * A settled job the tracker has not seen again for this long is forgotten, so
+ * its task card stays in the snapshot for a user who comes back a while later.
+ */
+const SETTLED_JOB_RETENTION_MS = 10 * 60_000;
 /** Jobs the tracker holds; the oldest settled ones go first. */
 const MAX_TRACKED_JOBS = 512;
 const SHELL_ID = /^[a-zA-Z0-9_-]+$/;
@@ -149,28 +156,17 @@ export function openCode2JobCancelledByRoute(job: OpenCode2BackgroundJob): boole
 // ── summaries ────────────────────────────────────────────────────────────────
 
 /**
- * One background job as a task card would show it, with the field names of
- * the provider-neutral background task summary (`NativeAgentBackgroundTaskSummary`
- * plus the Phase 3 `kind: "media"`, `durationMs` and `cancellable`). Internal
- * until the protocol carries those fields.
+ * One background job as the session's background task snapshot carries it
+ * (`NativeAgentBackgroundTaskSummary`; docs/architecture/agent-engines.md,
+ * "Provider-neutral turn shapes"): images and videos are `media`, a settled
+ * task's wall time is `durationMs` (`time.completed - time.started`), and
+ * `cancellable` is true while it runs, since Orkestrator stops every running
+ * kind (`OpenCode2BackgroundWork.stopTask`). No `toolUseId`: OpenCode's
+ * transcript already folds a sub-agent's or a job's report into its own rows.
  */
-export interface OpenCode2BackgroundTask {
-  id: string;
-  kind: "shell" | "agent" | "media" | "other";
-  status: "running" | "completed" | "failed" | "killed";
-  description?: string;
-  /** ISO timestamps. */
-  startedAt: string;
-  settledAt?: string;
-  /** Wall time once settled: `time.completed - time.started`. */
-  durationMs?: number;
-  /** True while Orkestrator can stop this job (a shell by its id, anything else by the job cancel route). */
-  cancellable: boolean;
-  /** The child session of a sub-agent job. */
-  childSessionId?: string;
-}
+export type OpenCode2BackgroundTask = NativeAgentBackgroundTaskSummary;
 
-const TASK_KINDS: Record<OpenCode2BackgroundJobKind, OpenCode2BackgroundTask["kind"]> = {
+const TASK_KINDS: Record<OpenCode2BackgroundJobKind, NativeAgentBackgroundTaskKind> = {
   shell: "shell",
   subagent: "agent",
   image: "media",
@@ -178,7 +174,10 @@ const TASK_KINDS: Record<OpenCode2BackgroundJobKind, OpenCode2BackgroundTask["ki
   codemode: "other",
 };
 
-const TASK_STATUS: Record<OpenCode2BackgroundJob["status"], OpenCode2BackgroundTask["status"]> = {
+const TASK_STATUS: Record<
+  OpenCode2BackgroundJob["status"],
+  NativeAgentBackgroundTaskSummary["status"]
+> = {
   running: "running",
   completed: "completed",
   error: "failed",
@@ -209,19 +208,19 @@ export function openCode2BackgroundTask(job: OpenCode2BackgroundJob): OpenCode2B
   const completed = job.time.completed;
   const settledAt =
     job.status !== "running" && completed !== undefined ? iso(completed) : undefined;
+  const startedAt = iso(job.time.started);
   const description = jobDescription(job);
   return {
     id: job.id,
     kind: TASK_KINDS[job.kind],
     status: TASK_STATUS[job.status],
     ...(description ? { description } : {}),
-    startedAt: iso(job.time.started) ?? new Date(0).toISOString(),
+    ...(startedAt ? { startedAt } : {}),
     ...(settledAt ? { settledAt } : {}),
     ...(settledAt && completed !== undefined && completed >= job.time.started
       ? { durationMs: Math.round(completed - job.time.started) }
       : {}),
     cancellable: job.status === "running",
-    ...(job.kind === "subagent" ? { childSessionId: job.childSessionID } : {}),
   };
 }
 

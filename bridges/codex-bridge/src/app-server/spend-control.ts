@@ -5,12 +5,14 @@
  * `resetsAt`), whether it was reached (`spendControlReached`), and which limit
  * stopped the account (`rateLimitReachedType`).
  *
- * The bridge keeps them as {@link EngineSpendControl} and
- * `rateLimitReachedType` on the usage snapshot, apart from `rateLimits`, so no
- * reader shows a new window before the provider-neutral rate-limit window
- * gains `limit` and `remaining` (`output/upgrade/shapes.md`, section 5).
+ * The runtime retains the spend control as {@link EngineSpendControl} (a
+ * rolling update is sparse) and shows it as the `spend` rate-limit window
+ * ({@link spendControlWindow}), with the shared window's `limit` and
+ * `remaining` ("Provider-neutral turn shapes" in
+ * `docs/architecture/agent-engines.md`). `rateLimitReachedType` has no shared
+ * home and rides on the usage snapshot as it is.
  */
-import type { EngineSpendControl } from "../engine/types.js";
+import type { EngineRateLimitWindow, EngineSpendControl } from "../engine/types.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -71,6 +73,29 @@ export function rateLimitReachedType(snapshot: unknown): string | undefined {
   return value && value.length <= MAX_REACHED_TYPE_LENGTH && /^[A-Za-z0-9_.-]+$/.test(value)
     ? value
     : undefined;
+}
+
+/** The spend window's label in the usage panel. */
+export const SPEND_LIMIT_WINDOW_LABEL = "Spend limit";
+
+/**
+ * The spend control as a rate-limit window (the shared
+ * `NativeAgentRateLimitWindow`'s `limit`, `remaining`, `usedPercent` and
+ * `resetsAt`), or undefined when it names none of them.
+ */
+export function spendControlWindow(
+  control: EngineSpendControl | undefined,
+): EngineRateLimitWindow | undefined {
+  if (!control) return undefined;
+  const window: EngineRateLimitWindow = {
+    slot: "spend",
+    label: SPEND_LIMIT_WINDOW_LABEL,
+    ...(control.usedPercent !== undefined ? { usedPercent: control.usedPercent } : {}),
+    ...(control.resetsAt !== undefined ? { resetsAt: control.resetsAt } : {}),
+    ...(control.limit !== undefined ? { limit: control.limit } : {}),
+    ...(control.remaining !== undefined ? { remaining: control.remaining } : {}),
+  };
+  return Object.keys(window).length > 2 ? window : undefined;
 }
 
 /**

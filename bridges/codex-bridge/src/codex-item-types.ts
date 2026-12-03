@@ -11,7 +11,10 @@
  * renderer, the sub-agent reconciler and their tests independent of protocol
  * churn — app-server is still marked experimental.
  */
-import type { CodexModeration } from "./messages/moderation.js";
+import type {
+  NativeAgentInterruption,
+  NativeAgentModeration,
+} from "@orkestrator/protocol/native-agent";
 
 /** Reasoning effort accepted by the CLI. Open-ended: the CLI adds tiers. */
 export type ModelReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh";
@@ -145,7 +148,7 @@ export interface AgentMessageItem {
    * The provider hid or blocked this reply (Codex 0.173.0
    * `agentMessage.moderation`). `text` then holds the notice, never the reply.
    */
-  moderation?: CodexModeration;
+  moderation?: NativeAgentModeration;
   /** Non-blocking user input request embedded in the transcript by Codex. */
   delivery?: "async";
   questions?: AsyncUserInputQuestion[];
@@ -177,6 +180,8 @@ export interface ErrorItem {
 export interface TodoItem {
   text: string;
   completed: boolean;
+  /** The step Codex is working on (`turn/plan/updated` status `inProgress`). */
+  inProgress?: true;
 }
 
 export interface TodoListItem {
@@ -223,6 +228,8 @@ export interface StatusItem {
   type: "status";
   text: string;
   severity?: "info" | "warning" | "error";
+  /** Set on the row an interrupted turn ends with (`TurnAccumulator.recordInterruption`). */
+  interruption?: NativeAgentInterruption;
 }
 
 /**

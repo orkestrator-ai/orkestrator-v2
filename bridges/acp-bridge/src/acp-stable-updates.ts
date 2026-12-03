@@ -42,7 +42,7 @@ import {
   syncActiveSubagentTool,
 } from "./acp-tools.js";
 import { currentAssistantMessage, findToolPart, notePartMutation } from "./acp-rows.js";
-import { markTranscriptChanged } from "./acp-state-revision.js";
+import { markStateChanged, markTranscriptChanged } from "./acp-state-revision.js";
 import { scheduleStreamingPersist } from "./acp-persist-writer.js";
 import { formatAcpProviderError } from "./acp-errors.js";
 
@@ -157,7 +157,81 @@ export function applyAcpSubagentUpdate(state: SessionState, update: JsonObject):
     stampSubagentRuntimeDuration(part);
   }
   syncActiveSubagentTool(state, part);
+  recordChildLifecycle(known, part, source.lifecycleError);
   commitToolPartMutation(state, part, source);
+  // The child is also a background task on `/status`.
+  markStateChanged(state);
+}
+
+/** The child's background-task record follows its card (`publicAcpBackgroundTasks`). */
+function recordChildLifecycle(
+  known: AcpSubagentSession,
+  part: BridgeToolPart,
+  lifecycleError: string | undefined,
+): void {
+  const now = Date.now();
+  known.description = part.toolTitle ?? (part.toolArgs?.description as string | undefined);
+  if (part.agentState === "active") {
+    if (known.status !== "running") {
+      known.startedAt = now;
+      known.endedAt = undefined;
+    }
+    known.status = "running";
+    return;
+  }
+  if (part.agentState !== "finished" && part.agentState !== "failed") return;
+  if (known.status === "running" || known.status === undefined) known.endedAt = now;
+  known.startedAt ??= now;
+  known.status =
+    part.agentState === "finished"
+      ? "completed"
+      : lifecycleError === "Sub-agent cancelled"
+        ? "killed"
+        : "failed";
+}
+
+/**
+ * The announced children as background tasks, in the shape the backend's
+ * snapshot reader takes (keyed by task id, epoch-ms clocks, `taskType`). A
+ * child is `cancellable` only while it runs and its agent granted
+ * `capabilities.cancel` for it, which the bridge honours with a
+ * `session/cancel` for the child's session (`stopAcpBackgroundTask`).
+ */
+export function publicAcpBackgroundTasks(state: SessionState): JsonObject | undefined {
+  const sessions = state.acpSubagentSessions;
+  if (!sessions || sessions.size === 0) return undefined;
+  const tasks: JsonObject = {};
+  for (const known of sessions.values()) {
+    if (!known.status) continue;
+    tasks[known.toolUseId] = {
+      status: known.status,
+      toolUseId: known.toolUseId,
+      taskType: "local_agent",
+      ...(known.description ? { description: known.description } : {}),
+      ...(known.startedAt !== undefined ? { startedAt: known.startedAt } : {}),
+      ...(known.endedAt !== undefined ? { endedAt: known.endedAt } : {}),
+      ...(known.startedAt !== undefined && known.endedAt !== undefined
+        ? { durationMs: Math.max(0, known.endedAt - known.startedAt) }
+        : {}),
+      cancellable: known.status === "running" && known.cancel,
+    };
+  }
+  return Object.keys(tasks).length > 0 ? tasks : undefined;
+}
+
+/**
+ * Stop one child: `session/cancel` for its session, as ACP grants with
+ * `capabilities.cancel`. Refused (false) for an unknown, settled or
+ * uncancellable child, or with no live agent.
+ */
+export function stopAcpBackgroundTask(state: SessionState, taskId: string): boolean {
+  for (const [childSessionId, known] of state.acpSubagentSessions ?? []) {
+    if (known.toolUseId !== taskId) continue;
+    if (known.status !== "running" || !known.cancel || !state.child) return false;
+    state.child.notify("session/cancel", { sessionId: childSessionId });
+    return true;
+  }
+  return false;
 }
 
 /**

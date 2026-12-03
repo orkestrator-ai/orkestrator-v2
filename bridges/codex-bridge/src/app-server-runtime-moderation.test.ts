@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
+import { MODERATION_HELPLINE_TEXT } from "@orkestrator/protocol/native-agent";
 import { harness, type Harness } from "./app-server-runtime-test-harness.js";
 import type { NormalizedMessage } from "./messages/types.js";
 
@@ -67,11 +68,12 @@ describe("moderated replies", () => {
 
     const row = await assistant(h, sessionId);
     expect(JSON.stringify(row)).not.toContain(SECRET);
-    expect(row.content).toBe("This reply was hidden by the provider.");
+    const notice = `This reply was hidden by the provider. ${MODERATION_HELPLINE_TEXT}`;
+    expect(row.content).toBe(notice);
     expect(row.parts).toEqual([
       {
         type: "text",
-        content: "This reply was hidden by the provider.",
+        content: notice,
         moderation: { mode: "hide", replacement: "wellbeingPromptHelpline" },
       },
     ]);
@@ -95,7 +97,7 @@ describe("moderated replies", () => {
     expect(JSON.stringify(row)).not.toContain(SECRET);
     expect(row.parts[0]).toEqual({
       type: "text",
-      content: "This reply was blocked by the provider.",
+      content: "This reply was blocked by the provider. (protection:pii)",
       moderation: { mode: "block", reason: "protection:pii" },
     });
   });

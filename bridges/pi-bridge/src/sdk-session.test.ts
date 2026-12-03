@@ -553,7 +553,12 @@ describe("provider response headers (Pi 1.6.1 after_provider_response)", () => {
             await prompt("Second.");
             await waitFor(() => state.status === "error" && !state.dispatching);
             const status = await (await call(`/session/${state.id}/status`)).json();
-            expect(status.retryAfterMs).toBe(30_000);
+            // The shape the backend's `bridgeSessionErrorFields` reads.
+            expect(status.failedTurn).toEqual({
+              id: expect.stringMatching(/^pi:/),
+              occurredAt: expect.any(String),
+              retryAfterMs: 30_000,
+            });
             expect(status.rateLimits).toContainEqual({
               label: "audit-loopback requests",
               limit: 50,
@@ -790,6 +795,16 @@ describe("sub-agent spend (Pi 1.8.0 pi.appendUsage)", () => {
 });
 
 describe("interruption source", () => {
+  function interruptionRows(state: SessionState) {
+    return state.messages.flatMap((message) =>
+      message.parts.flatMap((part) =>
+        part.type === "status" && part.interruption
+          ? [{ content: part.content, interruption: part.interruption }]
+          : [],
+      ),
+    );
+  }
+
   /** A model call that waits for its abort signal and then ends aborted. */
   function holdUntilAborted(state: SessionState, onCall: () => void): void {
     const session = state.session!;
@@ -832,6 +847,9 @@ describe("interruption source", () => {
         await prompt("Run.");
         await waitFor(() => state.status === "idle" && !state.dispatching);
         expect(state.lastInterruption).toEqual({ source: "session" });
+        expect(interruptionRows(state)).toEqual([
+          { content: "Stopped by the session", interruption: { source: "session" } },
+        ]);
       },
     );
   });
@@ -848,6 +866,16 @@ describe("interruption source", () => {
       expect(cancelled.status).toBe(200);
       await waitFor(() => state.status === "idle" && !state.dispatching);
       expect(state.lastInterruption).toEqual({ source: "user" });
+      const row = [{ content: "Interrupted by user", interruption: { source: "user" } }];
+      expect(interruptionRows(state)).toEqual(row);
+
+      // A re-render from Pi's own file (here a switch onto the current leaf)
+      // writes the same single row after the turn it ended.
+      const leaf = state.session!.sessionManager.getLeafId();
+      const switched = await call(`/session/${state.id}/branches/${leaf}`, { method: "POST" });
+      expect(switched.status).toBe(200);
+      expect(interruptionRows(state)).toEqual(row);
+      expect(state.messages.at(-1)?.parts[0]).toMatchObject({ interruption: { source: "user" } });
     });
   });
 });
@@ -859,12 +887,15 @@ describe("runtime diagnostics (Pi 1.6.0 takeUnreportedDiagnostics)", () => {
       async ({ state, reattach }) => {
         const read = async () => {
           const health = await (await call(`/session/${state.id}/runtime-health`)).json();
-          return (health.summary.notices ?? []).filter(
-            (notice: { method?: string }) => notice.method === "models/config",
-          );
+          const coded = (notices: Array<{ method?: string }> = []) =>
+            notices.filter((notice) => notice.method === "models/config");
+          // The top-level notices the backend reads carry the same code and id.
+          expect(coded(health.notices)).toEqual(coded(health.summary.notices));
+          return coded(health.summary.notices);
         };
         const [notice] = await read();
         expect(notice).toMatchObject({
+          code: "config-not-applied",
           id: "pi:config-not-applied",
           severity: "warning",
           source: "provider",

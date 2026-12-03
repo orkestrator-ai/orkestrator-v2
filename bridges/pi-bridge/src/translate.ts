@@ -20,6 +20,11 @@ import {
   jsonStringContentBytes,
 } from "@orkestrator/protocol/node/transcript-budget";
 import { NATIVE_AGENT_LOST_WRITE_ADVISORY } from "@orkestrator/protocol/native-agent-lost-writes";
+import {
+  interruptionNoticeText,
+  type NativeAgentInterruption,
+  type NativeAgentInterruptionSource,
+} from "@orkestrator/protocol/native-agent";
 import { nextPartOrdinal, toolResultImagePartId } from "@orkestrator/protocol/transcript-part-ids";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import { rememberHistoryMessage } from "./history-target.js";
@@ -773,6 +778,73 @@ export function appendTurnFailure(
   message.parts.push(part);
   chargeNewEntry(state, part);
   rowChanged(state, message);
+}
+
+/**
+ * The interruption status part: the shared wording in `content` and the
+ * cause in `interruption` ("Provider-neutral turn shapes" in
+ * docs/architecture/agent-engines.md). The live and re-render paths both use it.
+ */
+export function interruptionPart(
+  interruption: NativeAgentInterruption,
+  messageId: string,
+  createdAt: string,
+): BridgeStatusPart {
+  return {
+    type: "status",
+    content: interruptionNoticeText(interruption),
+    severity: "info",
+    interruption: { ...interruption },
+    sourcePartId: `${messageId}:0`,
+    sourceMessageId: messageId,
+    createdAt,
+  };
+}
+
+/**
+ * Write the row that says a turn was stopped, and by whom: its own row after
+ * the turn's last, never a part of a response, so it reads as an event in the
+ * conversation rather than something the agent said.
+ */
+export function appendTurnInterruption(
+  state: SessionState,
+  interruption: NativeAgentInterruption,
+): void {
+  closeTextParts(state);
+  const id = randomBytes(12).toString("hex");
+  const createdAt = new Date().toISOString();
+  const part = interruptionPart(interruption, id, createdAt);
+  const message: BridgeMessage = {
+    id,
+    role: "assistant",
+    content: part.content,
+    parts: [part],
+    createdAt,
+  };
+  state.messages.push(message);
+  state.currentAssistantMessageId = undefined;
+  chargeNewEntry(state, message);
+  rowChanged(state, message);
+}
+
+/** Interrupted turns remembered per session for re-rendering. */
+const MAX_INTERRUPTED_ENTRIES = 64;
+
+/** Key an interruption on the turn's last Pi entry, so `hydrateHistory` repeats its row. */
+export function rememberInterruptedEntry(
+  state: SessionState,
+  entryId: string | null | undefined,
+  source: NativeAgentInterruptionSource,
+): void {
+  if (!entryId) return;
+  const entries = (state.interruptedEntries ??= new Map());
+  entries.delete(entryId);
+  entries.set(entryId, source);
+  while (entries.size > MAX_INTERRUPTED_ENTRIES) {
+    const oldest = entries.keys().next().value;
+    if (oldest === undefined) break;
+    entries.delete(oldest);
+  }
 }
 
 /** The transcript's note that a resume fell back. Fixed text, never Pi's error. */

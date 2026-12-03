@@ -6,7 +6,7 @@
  * here is a field the renderer stops seeing. Nothing Pi-specific escapes past
  * this boundary.
  */
-import { withPiNoticeId } from "./pi-diagnostics.js";
+import { withPiNoticeFields } from "./pi-diagnostics.js";
 import {
   appendNativeAgentPolicyNote,
   withoutProviderSandbox,
@@ -113,10 +113,7 @@ export function publicStatus(state: SessionState, readiness?: NativeAgentReadine
     status: publicTurnStatus(state),
     ...(state.status === "running" ? { turnId: piRunId(state) } : {}),
     error: publicTurnError(state),
-    // Bridge-side until the shared failure record carries it (shapes.md §5).
-    ...(publicTurnError(state) !== undefined && state.errorRetryAfterMs !== undefined
-      ? { retryAfterMs: state.errorRetryAfterMs }
-      : {}),
+    ...publicFailedTurn(state),
     // Provider windows from response headers (`provider-limits.ts`), the
     // shared top-level `rateLimits` the backend already reads.
     ...(state.rateLimits?.length ? { rateLimits: state.rateLimits } : {}),
@@ -185,6 +182,24 @@ export function messageWindow(
  * turn as running, an error from an earlier turn — or the startup deadline's,
  * before Pi has settled the abandoned prompt — would contradict it.
  */
+/**
+ * The failed turn's identity and provider timing, the shape the backend's
+ * `bridgeSessionErrorFields` reads, while `error` is the text it was
+ * recorded with.
+ */
+function publicFailedTurn(state: SessionState): JsonObject {
+  const failed = state.failedTurn;
+  const error = publicTurnError(state);
+  if (!failed || error === undefined || failed.error !== error) return {};
+  return {
+    failedTurn: {
+      id: failed.id,
+      occurredAt: failed.occurredAt,
+      ...(failed.retryAfterMs === undefined ? {} : { retryAfterMs: failed.retryAfterMs }),
+    },
+  };
+}
+
 function publicTurnError(state: SessionState): string | undefined {
   return state.promptClaim !== undefined || state.compacting || state.branchSummary
     ? undefined
@@ -373,8 +388,8 @@ export function publicInteractionKinds(state?: SessionState): string[] {
 
 export function publicRuntime(state: SessionState): NativeAgentRuntimeSummary {
   const drift = state.health.drift();
-  // Pi's runtime diagnostics carry a stable id (`pi-diagnostics.ts`).
-  const notices = state.health.listNotices().map(withPiNoticeId);
+  // Pi's runtime diagnostics carry their shared code and a stable id.
+  const notices = state.health.listNotices().map(withPiNoticeFields);
   const mcp = publicPiMcpServers(state);
   return {
     ...(state.todos.length > 0 ? { todos: state.todos.length } : {}),

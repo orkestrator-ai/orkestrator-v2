@@ -10,11 +10,16 @@
  * working without that file's models. Without this, both vanish.
  *
  * Each becomes a provider notice with Pi's severity. The method names the
- * condition, which maps 1:1 to the shared notice code Phase 3 adds
- * (`PI_NOTICE_CODES`), and `piNoticeId` gives it a stable id. Absolute paths
- * are cut to their last segment: they can name a user's home directory.
+ * condition; `withPiNoticeFields` adds the shared notice `code`
+ * (`config-not-applied`, `extension-diagnostic`; "Provider-neutral turn
+ * shapes" in docs/architecture/agent-engines.md) and a stable `id` when the
+ * notice is published. Absolute paths are cut to their last segment: they can
+ * name a user's home directory.
  */
-import type { NativeAgentRuntimeNotice } from "@orkestrator/protocol/native-agent";
+import type {
+  NativeAgentNoticeCode,
+  NativeAgentRuntimeNotice,
+} from "@orkestrator/protocol/native-agent";
 import type { SessionState } from "./state.js";
 
 /** The method of a `models.json` that Pi could not apply. */
@@ -22,10 +27,8 @@ export const PI_MODELS_CONFIG_METHOD = "models/config";
 /** The method of any other diagnostic Pi's runtime reported. */
 export const PI_RUNTIME_DIAGNOSTIC_METHOD = "session/diagnostics";
 
-/** Bridge-side twin of the shared `NativeAgentNoticeCode` (shapes.md §4), by notice method. */
-export const PI_NOTICE_CODES: Readonly<
-  Record<string, "extension-diagnostic" | "config-not-applied">
-> = {
+/** The shared notice code of each Pi diagnostic method. */
+const NOTICE_CODE_BY_METHOD: Readonly<Record<string, NativeAgentNoticeCode>> = {
   [PI_RUNTIME_DIAGNOSTIC_METHOD]: "extension-diagnostic",
   [PI_MODELS_CONFIG_METHOD]: "config-not-applied",
 };
@@ -88,17 +91,20 @@ function digest(text: string): string {
 }
 
 /**
- * A notice with its stable id: `pi:<code>` for the one models.json condition,
- * `pi:<code>:<digest>` per distinct runtime diagnostic. Other notices pass through.
+ * A Pi diagnostic notice with its shared `code` and a stable id: `pi:<code>`
+ * for the one models.json condition, `pi:<code>:<digest>` per distinct runtime
+ * diagnostic. Other notices pass through.
  */
-export function withPiNoticeId(notice: NativeAgentRuntimeNotice): NativeAgentRuntimeNotice {
-  const code = notice.method ? PI_NOTICE_CODES[notice.method] : undefined;
-  if (!code || notice.id) return notice;
+export function withPiNoticeFields(notice: NativeAgentRuntimeNotice): NativeAgentRuntimeNotice {
+  const code = notice.method ? NOTICE_CODE_BY_METHOD[notice.method] : undefined;
+  if (!code) return notice;
   return {
     ...notice,
+    code,
     id:
-      notice.method === PI_MODELS_CONFIG_METHOD
+      notice.id ??
+      (notice.method === PI_MODELS_CONFIG_METHOD
         ? `pi:${code}`
-        : `pi:${code}:${digest(notice.message)}`,
+        : `pi:${code}:${digest(notice.message)}`),
   };
 }

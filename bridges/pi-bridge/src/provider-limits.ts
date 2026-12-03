@@ -16,25 +16,21 @@
  *   generic unsuffixed form) and `anthropic-ratelimit-*`, published as the
  *   shared `rateLimits` on `/status`;
  * - on a 4xx/5xx, the wait the provider asked for (`retry-after-ms`,
- *   `retry-after` in seconds or as an HTTP date), as `retryAfterMs` on the
- *   turn's failure record, bounded to a day.
+ *   `retry-after` in seconds or as an HTTP date), bounded to a day by the
+ *   shared `boundedRetryAfterMs`, as `failedTurn.retryAfterMs` on `/status`
+ *   and on the turn-failure row. See "Provider-neutral turn shapes" in
+ *   docs/architecture/agent-engines.md.
  */
 import type { NativeAgentRateLimitWindow } from "@orkestrator/protocol/native-agent";
+import {
+  boundedRetryAfterMs,
+  MAX_PROVIDER_RETRY_AFTER_MS,
+} from "@orkestrator/protocol/provider-failures";
 import { stateChanged } from "./observation.js";
 import type { SessionState } from "./state.js";
 
-/**
- * The shared window with the fields shapes.md §5 adds, held bridge-side until
- * the shared type carries them.
- */
-export type PiRateLimitWindow = NativeAgentRateLimitWindow & {
-  limit?: number;
-  remaining?: number;
-  retryAfterMs?: number;
-};
-
-/** A day: a longer wait is a usage limit, not a retry. */
-export const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1_000;
+/** A day: a longer wait is a usage limit, not a retry (`MAX_PROVIDER_RETRY_AFTER_MS`). */
+export const MAX_RETRY_AFTER_MS = MAX_PROVIDER_RETRY_AFTER_MS;
 /** Windows kept per session, newest last. */
 const MAX_WINDOWS = 8;
 
@@ -53,11 +49,6 @@ function count(value: string | undefined): number | undefined {
   if (value === undefined || !/^\d+(?:\.\d+)?$/.test(value)) return undefined;
   const number = Number(value);
   return Number.isFinite(number) && number >= 0 ? number : undefined;
-}
-
-function bounded(ms: number | undefined): number | undefined {
-  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return undefined;
-  return Math.min(MAX_RETRY_AFTER_MS, Math.round(ms));
 }
 
 /** `6m0s`, `1.5s`, `20ms`, `1h2m` (OpenAI's reset form) to milliseconds. */
@@ -100,15 +91,15 @@ function resetTime(value: string | undefined, now: number): number | undefined {
 export function retryAfterMsFromHeaders(headers: unknown, now = Date.now()): number | undefined {
   const lower = lowerHeaders(headers);
   const ms = count(lower["retry-after-ms"]);
-  if (ms !== undefined) return bounded(ms);
+  if (ms !== undefined) return boundedRetryAfterMs(ms);
   const value = lower["retry-after"];
   if (value === undefined) return undefined;
   const seconds = count(value);
-  if (seconds !== undefined) return bounded(seconds * 1_000);
+  if (seconds !== undefined) return boundedRetryAfterMs(seconds * 1_000);
   const date = /^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(value)
     ? Date.parse(value)
     : Number.NaN;
-  return Number.isFinite(date) ? bounded(Math.max(0, date - now)) : undefined;
+  return Number.isFinite(date) ? boundedRetryAfterMs(Math.max(0, date - now)) : undefined;
 }
 
 /** The header families read, and the fixed label part each window gets. */
@@ -149,9 +140,9 @@ export function rateLimitWindowsFromHeaders(
   provider: string | undefined,
   now = Date.now(),
   retryAfterMs?: number,
-): PiRateLimitWindow[] {
+): NativeAgentRateLimitWindow[] {
   const lower = lowerHeaders(headers);
-  const windows = new Map<string, PiRateLimitWindow>();
+  const windows = new Map<string, NativeAgentRateLimitWindow>();
   for (const family of FAMILIES) {
     const limit = count(lower[family.limit]);
     const remaining = count(lower[family.remaining]);

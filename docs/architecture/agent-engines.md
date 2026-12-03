@@ -404,19 +404,19 @@ write the shared wording into `content`). The words live in
 `@orkestrator/protocol/native-agent`. The backend projection
 (`native-agent/projection-neutral-shapes.ts`, called from `projectionPart`)
 re-validates them for every provider on the live, progressive and
-history-page paths. The provider mapping below is the intended one; the
-bridges adopt it in phase 4 of the 2026-12-03 SDK upgrade.
+history-page paths. The providers column is what feeds each shape since the
+2026-12-03 SDK upgrade; a provider not listed never sets the field.
 
-| Shape | Where it rides | Shared wording | Intended providers |
+| Shape | Where it rides | Shared wording | Providers that feed it |
 | --- | --- | --- | --- |
-| `NativeAgentInterruption { source: user \| session \| system \| provider, reason?, via? }` | `interruption` on the interruption `status` part | `interruptionNoticeText`: "Interrupted by user", "Stopped by the session", "Stopped by the system", "Stopped by the provider", plus "(permission denied)" or "(rewind)" | Claude (`stop`, `permission_denied`, `rewind`, via `terminal`/`client`); every bridge's Stop row |
-| `NativeAgentModeration { mode: hide \| block, reason?, replacement? }` | `moderation` on a `text` part | `moderationNoticeText`; a `wellbeingPromptHelpline` replacement adds Orkestrator's own helpline text | Codex `AgentMessageDisplay` hide/block (not `show`), Claude refusals where reported |
-| `NativeAgentNoticeCode` (`reconnecting`, `config-not-applied`, `mcp-starting`, `extension-diagnostic`) | `code` on `NativeAgentRuntimeNotice` and the `advisory` `NativeAgentNotice` | `noticeCodeTitle`, shown above the provider's message | Cursor reconnects and blocked inline MCP servers; Claude `settings_not_in_effect`/`managed_hooks_not_loaded`; Pi diagnostics and `models.json` warnings; ACP MCP startup |
-| `ProviderFailureDescriptor.retryAfterMs` | `failure` on the session error's row (`failedTurn.retryAfterMs` from the bridge) | "<Agent> asked to wait 45 s before retrying." | Any provider that reports a `Retry-After` |
-| `NativeAgentRateLimitWindow.limit`, `remaining`, `retryAfterMs` | `rateLimits` in usage | Usage panel rows: Quota, Remaining, Retry after; counts without a percentage fill the bar | Providers whose limits arrive as counts (headers) |
-| `NativeAgentTurnUsage.subagentCostUsd`, `subagentTokens` | `turns[]` in usage | Usage panel "Sub-agents" metric for the newest turn that reports it | Pi `appendUsage`; Claude and Cursor task usage where known |
-| `NativeAgentBackgroundTaskSummary.kind: "media"`, `durationMs`, `cancellable` | background task snapshot | Card kind label "Media"; settled duration from `durationMs` | OpenCode image/video jobs; ACP where real |
-| `TodoListSnapshot { items, planId?, cleared?, truncated? }` | `todoSnapshot` on a tool part | One todo card | Claude `TodoWrite`, OpenCode `todowrite`/`todoread`, Cursor `updateTodos`, Codex plan items and `update_plan`, ACP/Grok plan entries (with `planId`, and `cleared` for `plan_removed`), Pi todo tools |
+| `NativeAgentInterruption { source: user \| session \| system \| provider, reason?, via? }` | `interruption` on the interruption `status` part | `interruptionNoticeText`: "Interrupted by user", "Stopped by the session", "Stopped by the system", "Stopped by the provider", plus "(permission denied)" or "(rewind)" | Claude, full detail from its `Interrupt` hook (`stop`, `permission_denied`, `rewind`, via `terminal`/`client`; live only, a reload shows `user`); Codex (`user`, `session`, `system`, `provider`, and on reload the rollout's `turn_aborted` reason); Cursor, Pi and the ACP bridge (source; Grok's refused-permission cancel adds `permission_denied`); OpenCode (`user`). OpenCode's server-restart cut has no row of its own |
+| `NativeAgentModeration { mode: hide \| block, reason?, replacement? }` | `moderation` on a `text` part | `moderationNoticeText`; a `wellbeingPromptHelpline` replacement adds Orkestrator's own helpline text | Codex `AgentMessageDisplay` hide/block (not `show`), live, on rollout reload and in sub-agent cards. Grok 1.0.100 names `x.ai/withheld` only as a bare identifier, so it is not mapped |
+| `NativeAgentNoticeCode` (`reconnecting`, `config-not-applied`, `mcp-starting`, `extension-diagnostic`) | `code` on `NativeAgentRuntimeNotice` and the `advisory` `NativeAgentNotice` | `noticeCodeTitle`, shown above the provider's message | Cursor (`reconnecting`; `config-not-applied` for blocked inline MCP servers); Claude (`config-not-applied` for `settings_not_in_effect`, `managed_hooks_not_loaded` and an Ultracode setting not applied); Pi (`extension-diagnostic`, and `config-not-applied` for `models.json`). The ACP bridge reports no configuration or MCP-startup notice, and no provider raises `mcp-starting` yet |
+| `ProviderFailureDescriptor.retryAfterMs` | `failure` on the session error's row (`failedTurn.retryAfterMs` from the bridge) | "<Agent> asked to wait 45 s before retrying." | Cursor (`retryAfterMs` on any SDK error) and Pi (`retry-after-ms`/`retry-after` on a 4xx/5xx). Codex exposes none; Claude applies the header inside its own retries and reports a usage limit's reset as `resetsAt` instead |
+| `NativeAgentRateLimitWindow.limit`, `remaining`, `retryAfterMs` | `rateLimits` in usage | Usage panel rows: Quota, Remaining, Retry after; counts without a percentage fill the bar | Cursor (`RateLimitError.rateLimit`), Pi (`x-ratelimit-*` and `anthropic-ratelimit-*` response headers), Codex (its spend control, as a "Spend limit" window) |
+| `NativeAgentTurnUsage.subagentCostUsd`, `subagentTokens` | `turns[]` in usage | Usage panel "Sub-agents" metric for the newest turn that reports it | Pi (`appendUsage` usage entries recorded during the turn) |
+| `NativeAgentBackgroundTaskSummary.kind: "media"`, `durationMs`, `cancellable` | background task snapshot | Card kind label "Media"; settled duration from `durationMs` | Claude (the CLI's `duration_ms`, else end minus start; cancellable while running); OpenCode (every 2.4 job: shell, sub-agent, image and video as `media`, Code Mode; cancellable while running); ACP sub-agents (cancellable while running when the agent granted cancel); Cursor sub-agents (settled when the parent run ends; never cancellable) |
+| `TodoListSnapshot { items, planId?, cleared?, truncated? }` | `todoSnapshot` on a tool part | One todo card | Claude `TodoWrite`, OpenCode `todowrite`/`todoread`, Cursor `updateTodos`, Codex plan items and `update_plan`, ACP/Grok plan entries (with `planId`, and `cleared` for `plan_removed`). Pi ships no todo tool; its example `todo` extension keeps the list in `details`, which the parser does not read |
 
 Rules the renderer and backend keep:
 
@@ -1821,7 +1821,7 @@ store untouched, so `/session/list` + `session/load` reopen the conversation.
 
 **Bridge:** `bridges/acp-bridge/` (shared with Grok, a separate process) ·
 **Transport:** ACP JSON-RPC over stdio · **Runtime:** Google's `agy` CLI,
-pinned at 1.5.12
+pinned at 1.5.23
 
 Antigravity is Google's agent CLI. It ships an official ACP server
 (`agy acp`), so Orkestrator runs it on the ACP bridge Grok already uses
@@ -1907,6 +1907,26 @@ and Orkestrator's own permission rules; agy's `allow_always` is never sent.
 Native modes that are approval policies (`auto`, `accept-edits`) are left out
 of the composer's Build/Plan modes (`session-config.ts`).
 
+Since 1.5.23 agy also asks through standard ACP `elicitation/create`, which
+the bridge offers (form and url) and shows as the shared MCP form and link
+cards; a timeout, disconnect or closing session declines, and a form the card
+cannot collect is declined so agy asks in chat. An `edit_file` with several
+edits asks permission with one diff per hunk, and each diff is its own entry
+on the approval card.
+
+### Fork and sub-agents
+
+agy 1.5.23 advertises `sessionCapabilities.fork`, so the bridge forks through
+standard `session/fork` (Grok keeps `_x.ai/session/fork`). Standard fork
+copies the whole conversation, so a fork at any message before the latest
+turn is refused (422). `/status` reports the child's advertised fork
+capability; when it is `false` the backend narrows the tab with
+`capabilityLimits.withoutFork`, so an agent that does not advertise it is not
+offered Fork. Stable ACP `subagent_update`s become sub-agent cards and
+background tasks (kind `agent`), stoppable while they run when agy granted
+cancel; 1.5.23's binary names none of the stable sub-agent, plan-removal or
+compaction updates, so these wait on a release that sends them.
+
 ### What is not offered yet
 
 These are explicit gates, not omissions; each needs live qualification first:
@@ -1921,9 +1941,10 @@ These are explicit gates, not omissions; each needs live qualification first:
   coordinator table marks it `unavailable`; enforcement tiers are `advisory`;
   goals, suborks and native mail are off; public-CLI completion is
   `unqualified`.
-- **Steer, fork, elicitation.** A follow-up waits in the queue; agy steers with
-  a second `session/prompt`, which is not qualified. ACP fork is not
-  advertised. Standard `elicitation/create` is not implemented.
+- **Steer.** A follow-up waits in the queue; agy steers with a second
+  `session/prompt`, which is not qualified. Fork and standard elicitation are
+  offered since 1.5.23 (above) but are proved only against a fake agent; the
+  signed-in check is [8320](../todo/agent-engines/8320-antigravity-live-qualification.md).
 - **Native configuration.** Skills, rules, plugins and agy's own MCP file are
   neither discovered nor edited; Orkestrator's tools reach it over the
   injected per-tab MCP connection.

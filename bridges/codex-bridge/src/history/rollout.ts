@@ -88,7 +88,7 @@ import {
   requestedSpawnPath,
   validAgentPath,
 } from "../subagent-spawn.js";
-import { turnFailureText } from "../messages/turn-failure.js";
+import { interruptionStatusPart, turnFailureText } from "../messages/turn-failure.js";
 import {
   capacityRetryStartedText,
   parseCapacityRetryContinuation,
@@ -1803,8 +1803,10 @@ async function replayPersistedRollout(
       return;
     }
 
-    if (record.type === "event_msg" && record.payload?.type === "turn_aborted")
+    if (record.type === "event_msg" && record.payload?.type === "turn_aborted") {
       commandSettlement.settle();
+      ensureAssistantMessage(timestamp).parts.push(interruptionStatusPart(record.payload.reason));
+    }
     // A turn that failed keeps its error on `task_complete`; show it where the
     // live turn did (`messages/turn-failure.ts`).
     if (record.type === "event_msg" && record.payload?.type === "task_complete") {

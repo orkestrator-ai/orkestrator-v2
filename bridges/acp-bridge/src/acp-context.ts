@@ -248,6 +248,8 @@ export interface BridgeStatusPart {
   sourceMessageId: string;
   createdAt?: string;
   severity?: "info" | "warning" | "error";
+  /** Why a turn stopped, on the interruption row (`acp-turn-notices.ts`). */
+  interruption?: import("@orkestrator/protocol/native-agent").NativeAgentInterruption;
 }
 
 /** The bridge's own wait before continuing a turn a transient provider error ended. */
@@ -311,6 +313,13 @@ export interface AcpSubagentSession {
   toolUseId: string;
   /** `capabilities.cancel` as last reported: the client may cancel the child's work. */
   cancel: boolean;
+  /** The child's lifecycle as its background task reports it. */
+  status?: "running" | "completed" | "failed" | "killed";
+  /** Epoch ms of the latest start, and of the settle that followed it. */
+  startedAt?: number;
+  endedAt?: number;
+  /** The card's title or description, for the task list. */
+  description?: string;
 }
 
 /** One inter-session message (`session_message` / `session_message_chunk`). */
@@ -346,6 +355,8 @@ export interface SessionState {
    * new agent process announces its children again.
    */
   acpSubagentSessions?: Map<string, AcpSubagentSession>;
+  /** Whether the last initialized child offered a fork (`publicForkSupport`). */
+  lastForkSupported?: boolean;
   /**
    * Stable ACP `session_message` views not yet tied to a known child: chunks
    * that arrived before the upsert naming their participants.
@@ -1095,6 +1106,8 @@ export class AcpProcess {
    * `sessionCapabilities.fork`, so a fork may use standard `session/fork`.
    */
   sessionForkSupported = false;
+  /** Set once `initialize` has answered, so `sessionForkSupported` is known. */
+  forkCapabilityKnown = false;
   /** The stable client capabilities this child was offered at `initialize`. */
   readonly clientCapabilityGrant = stableClientCapabilities(provider);
 
@@ -1236,6 +1249,7 @@ export class AcpProcess {
     this.sessionCloseSupported = supportsSessionCapability(initialized, "close");
     this.systemPromptSupported = supportsSessionCapability(initialized, "systemPrompt");
     this.sessionForkSupported = supportsSessionCapability(initialized, "fork");
+    this.forkCapabilityKnown = true;
     this.antigravitySystemPromptAppend =
       provider === ANTIGRAVITY_PROVIDER_ID && antigravityAppendsSystemPrompt(initialized);
     await this.authenticateIfRequired(initialized, signal);

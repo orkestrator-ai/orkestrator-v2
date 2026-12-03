@@ -1,9 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  codexModeration,
-  MAX_MODERATION_LABEL_LENGTH,
-  moderationNoticeText,
-} from "./moderation.js";
+import { codexModeration } from "./moderation.js";
 
 describe("codexModeration", () => {
   test("hide keeps the replacement kind and block the reason", () => {
@@ -45,18 +41,14 @@ describe("codexModeration", () => {
     }
   });
 
-  test("labels are bounded and single-line", () => {
-    const moderation = codexModeration({
-      display: { mode: "block", reason: { kind: `a\nb${"c".repeat(500)}` } },
-    });
-    expect(moderation?.reason?.length).toBe(MAX_MODERATION_LABEL_LENGTH);
-    expect(moderation?.reason).not.toContain("\n");
-  });
-
-  test("the notice names what the provider did", () => {
-    expect(moderationNoticeText({ mode: "hide" })).toBe("This reply was hidden by the provider.");
-    expect(moderationNoticeText({ mode: "block", reason: "cyber" })).toBe(
-      "This reply was blocked by the provider.",
-    );
+  test("a label the shared shape cannot carry is dropped, never the mode", () => {
+    expect(
+      codexModeration({ display: { mode: "block", reason: { kind: `a\nb${"c".repeat(500)}` } } }),
+    ).toEqual({ mode: "block" });
+    expect(
+      codexModeration({
+        display: { mode: "block", reason: { kind: "protection", protectionType: "two words" } },
+      }),
+    ).toEqual({ mode: "block" });
   });
 });

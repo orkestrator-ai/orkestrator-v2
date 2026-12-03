@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { newSessionState } from "./agent-session.js";
-import { redactPaths, reportRuntimeDiagnostics, withPiNoticeId } from "./pi-diagnostics.js";
+import { redactPaths, reportRuntimeDiagnostics, withPiNoticeFields } from "./pi-diagnostics.js";
 
 describe("Pi runtime diagnostics", () => {
   test("each becomes one provider notice with Pi's severity, paths cut, a stable id", () => {
@@ -21,7 +21,7 @@ describe("Pi runtime diagnostics", () => {
     reportRuntimeDiagnostics(state);
     pending = [];
 
-    const notices = state.health.listNotices().map(withPiNoticeId);
+    const notices = state.health.listNotices().map(withPiNoticeFields);
     expect(notices).toHaveLength(3);
     const [extension, info, models] = notices;
     expect(extension).toMatchObject({
@@ -31,10 +31,12 @@ describe("Pi runtime diagnostics", () => {
       source: "provider",
     });
     expect(extension!.id).toMatch(/^pi:extension-diagnostic:[0-9a-f]{8}$/);
-    expect(withPiNoticeId(extension!).id).toBe(extension!.id);
+    expect(extension!.code).toBe("extension-diagnostic");
+    expect(withPiNoticeFields(extension!).id).toBe(extension!.id);
     expect(info).toMatchObject({ severity: "info", method: "session/diagnostics" });
     expect(info!.id).not.toBe(extension!.id);
     expect(models).toMatchObject({
+      code: "config-not-applied",
       id: "pi:config-not-applied",
       method: "models/config",
       severity: "warning",
@@ -51,7 +53,10 @@ describe("Pi runtime diagnostics", () => {
     } as unknown as NonNullable<typeof state.runtime>;
     reportRuntimeDiagnostics(state);
     expect(state.health.listNotices()).toEqual([]);
-    expect(withPiNoticeId({ message: "x", method: "extension/load" }).id).toBeUndefined();
+    expect(withPiNoticeFields({ message: "x", method: "extension/load" })).toEqual({
+      message: "x",
+      method: "extension/load",
+    });
   });
 
   test("absolute paths keep only their last segment", () => {

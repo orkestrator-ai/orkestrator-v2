@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { CursorSdkError, NetworkError, RateLimitError } from "@cursor/sdk";
+import { MAX_PROVIDER_RETRY_AFTER_MS } from "@orkestrator/protocol/provider-failures";
 import { newSessionState } from "./agent-session.js";
 import { followRun, type FollowableRun } from "./prompt.js";
 import { publicContextUsage, publicStatus } from "./public.js";
@@ -60,7 +61,7 @@ describe("a rate-limited turn", () => {
     expect(state.status).toBe("error");
     expect(publicStatus(state)).toMatchObject({
       failureReason: "rate-limit",
-      failedTurn: { id: "req-1", resetsAt },
+      failedTurn: { id: "req-1", resetsAt, retryAfterMs: 30_000 },
       rateLimits: [
         {
           label: CURSOR_RATE_LIMIT_LABEL,
@@ -121,7 +122,7 @@ describe("other failures", () => {
     expect(state.turnFailure).toMatchObject({ retryAfterMs: 5_000 });
     expect(state.turnFailure).not.toHaveProperty("reason");
     expect(publicStatus(state)).not.toHaveProperty("failureReason");
-    expect(publicStatus(state)).toHaveProperty("failedTurn");
+    expect(publicStatus(state)).toMatchObject({ failedTurn: { retryAfterMs: 5_000 } });
   });
 
   test("an unclassified failure never inherits an earlier reason", async () => {
@@ -147,7 +148,7 @@ describe("other failures", () => {
     expect(publicStatus(state)).not.toHaveProperty("failureReason");
   });
 
-  test("an implausible retry hint or reset is dropped", () => {
+  test("a retry hint is held to the shared day bound and an implausible reset is dropped", () => {
     expect(
       cursorErrorFacts(
         new RateLimitError("x", {
@@ -155,7 +156,12 @@ describe("other failures", () => {
           rateLimit: { reset: 12 },
         }),
       ),
-    ).toEqual({ reason: "rate-limit", rateLimit: { reset: 12 } });
+    ).toEqual({
+      reason: "rate-limit",
+      retryAfterMs: MAX_PROVIDER_RETRY_AFTER_MS,
+      rateLimit: { reset: 12 },
+    });
+    expect(cursorErrorFacts(new NetworkError("x", { retryAfterMs: -5 }))).toEqual({});
     const state = newSessionState();
     recordTurnFailure(state, new RateLimitError("x", { rateLimit: { reset: 12 } }), "x", "t");
     expect(state.turnFailure?.resetsAt).toBeUndefined();

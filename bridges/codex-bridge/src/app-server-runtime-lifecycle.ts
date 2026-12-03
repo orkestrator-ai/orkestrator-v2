@@ -2054,6 +2054,7 @@ export class CodexRuntimeLifecycle {
 
   async finalizeTurn(context: ThreadContext, turn: TurnAccumulator): Promise<void> {
     this.capacityRetry.discard(turn);
+    turn.recordInterruption();
     const state = this.stateFor(context.threadId);
     const structuredResult = turn.expectsStructuredOutput
       ? parseCodexStructuredOutput(turn)

@@ -14,6 +14,7 @@ import { readRepositoryInstructions } from "@orkestrator/protocol/node/repositor
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { tryParseStructuredOutputText } from "@orkestrator/protocol/structured-output";
 import type {
+  NativeAgentInterruptionSource,
   NativeAgentPricingTier,
   NativeAgentTurnUsage,
 } from "@orkestrator/protocol/native-agent";
@@ -48,6 +49,7 @@ import {
   settleAbandonedToolParts,
   settleBackgroundChildren,
   usageLowerBound,
+  appendInterruptionNotice,
 } from "./translate.js";
 import { clearConnectionState, connectionStateListener } from "./connection-state.js";
 import { clearRateLimitAfterSuccess, recordTurnFailure } from "./provider-failure.js";
@@ -477,6 +479,8 @@ export async function followRun(
     // terminal result, the turn is failed explicitly rather than held running
     // forever.
     if (error instanceof TurnTimeoutError) {
+      // The bridge's own budget stopped this turn: the system, not the user.
+      streamed.timedOut = true;
       void (diagnostics ? diagnostics.cancel(run, "timeout") : run.cancel().catch(() => undefined));
       // A permanent close waits on this completion to know the run has
       // stopped, so for a closed session it must not settle before the SDK's
@@ -586,6 +590,10 @@ function finishTurn(
   if (!input.compaction) backfillTerminalAssistantText(state, result.result);
   recordUsage(state, result, streamed, input);
   recordStructuredOutput(state, result.result, input);
+  // A cancelled run nobody here asked to stop was stopped by Cursor.
+  if (result.status === "cancelled") {
+    appendInterruptionNotice(state, { source: interruptionSource(state, streamed) ?? "provider" });
+  }
   journal(state, input.requestId, "completed");
   sessionChanged(state);
   boundTranscript(state);
@@ -628,10 +636,29 @@ function failTurn(
   );
   recordUsage(state, result, streamed, input);
   recordStructuredOutput(state, undefined, input);
+  // Stopping a run can make it fail rather than cancel; it was still stopped.
+  const stoppedBy = interruptionSource(state, streamed);
+  if (stoppedBy) appendInterruptionNotice(state, { source: stoppedBy });
   journal(state, input.requestId, "failed");
   sessionChanged(state);
   boundTranscript(state);
   schedulePersist();
+}
+
+/**
+ * Who asked this turn to stop, when someone here did: the bridge's own budget
+ * (`system`), a permanent close (`session`) or the Stop route (`user`).
+ * Undefined when nothing here asked, which a cancelled result then reads as
+ * the provider stopping the run.
+ */
+function interruptionSource(
+  state: SessionState,
+  streamed: StreamedUsage,
+): NativeAgentInterruptionSource | undefined {
+  if (streamed.timedOut) return "system";
+  if (state.closed) return "session";
+  if (state.turnCancelRequested === true) return "user";
+  return undefined;
 }
 
 /**
@@ -646,6 +673,8 @@ interface StreamedUsage {
   last?: TurnUsage;
   /** The run ended normally but its `summary` message reported `error`. */
   summaryFailed?: boolean;
+  /** The bridge's turn budget ran out and it cancelled the run. */
+  timedOut?: boolean;
 }
 
 /** Status of the summarization, not the run: the run can still finish. */

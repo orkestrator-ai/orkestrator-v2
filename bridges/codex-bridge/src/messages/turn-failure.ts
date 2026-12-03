@@ -1,3 +1,10 @@
+import {
+  interruptionNoticeText,
+  parseNativeAgentInterruption,
+  type NativeAgentInterruption,
+} from "@orkestrator/protocol/native-agent";
+import type { NormalizedPart } from "./types.js";
+
 /**
  * How a failed Codex turn explains itself in the transcript.
  *
@@ -15,6 +22,39 @@ export const MAX_TURN_FAILURE_CHARS = 2_000;
 /** Same id live and on replay, so a turn holds one failure line. */
 export function turnFailureItemId(turnId: string): string {
   return `turn-error:${turnId}`;
+}
+
+/** Same id live and on replay, so an interrupted turn holds one interruption row. */
+export function turnInterruptionItemId(turnId: string): string {
+  return `turn-interrupted:${turnId}`;
+}
+
+/**
+ * Who stopped a turn, from the rollout's `turn_aborted` reason: Codex writes
+ * `interrupted` for a `turn/interrupt` (the Stop button, or a tab closing its
+ * turn: the rollout cannot tell them apart) and `replaced` when a new turn
+ * took over. Anything else is the provider's own doing. A reason other than
+ * `interrupted` is kept as the row's bounded `reason` label.
+ */
+export function rolloutInterruption(reason: unknown): NativeAgentInterruption {
+  // `interrupted` is the Stop itself and adds nothing; the live row has no reason either.
+  const label =
+    reason === "interrupted"
+      ? undefined
+      : parseNativeAgentInterruption({ source: "user", reason })?.reason;
+  const source = reason === "interrupted" ? "user" : reason === "replaced" ? "session" : "provider";
+  return { source, ...(label ? { reason: label } : {}) };
+}
+
+/** The reload's interruption row for a `turn_aborted` record, as the live turn writes it. */
+export function interruptionStatusPart(reason: unknown): NormalizedPart {
+  const interruption = rolloutInterruption(reason);
+  return {
+    type: "status",
+    content: interruptionNoticeText(interruption),
+    severity: "info",
+    interruption,
+  };
 }
 
 /**

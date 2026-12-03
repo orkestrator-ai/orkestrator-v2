@@ -17,10 +17,10 @@
  */
 import type { NormalizedMessage, NormalizedPart } from "../messages/types.js";
 import {
-  codexModeration,
   moderationNoticeText,
-  type CodexModeration,
-} from "../messages/moderation.js";
+  type NativeAgentModeration,
+} from "@orkestrator/protocol/native-agent";
+import { codexModeration } from "../messages/moderation.js";
 
 /** The rollout's spelling of an assistant reply turn item (`TurnItem::AgentMessage`). */
 export const ROLLOUT_AGENT_MESSAGE_ITEM_TYPE = "AgentMessage";
@@ -43,13 +43,13 @@ function agentMessageText(item: Record<string, unknown>): string | undefined {
 }
 
 /** The part a moderated reply replays as. */
-export function moderatedTextPart(moderation: CodexModeration): NormalizedPart {
+export function moderatedTextPart(moderation: NativeAgentModeration): NormalizedPart {
   return { type: "text", content: moderationNoticeText(moderation), moderation };
 }
 
 export class RolloutModerations {
   private turnId: string | undefined;
-  private readonly pending = new Map<string, CodexModeration>();
+  private readonly pending = new Map<string, NativeAgentModeration>();
 
   /** Pairing never crosses a turn. */
   enterTurn(turnId: string | undefined): void {
@@ -85,7 +85,7 @@ export class RolloutModerations {
   }
 
   /** The moderation recorded for a reply about to replay, consumed once. */
-  take(text: string): CodexModeration | undefined {
+  take(text: string): NativeAgentModeration | undefined {
     const moderation = this.pending.get(text);
     if (moderation) this.pending.delete(text);
     return moderation;

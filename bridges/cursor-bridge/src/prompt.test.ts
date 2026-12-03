@@ -2465,3 +2465,72 @@ test("turn-ended followed by missing terminal prose gives a reasoning-only step 
   ]);
   expect(state.messages[1]?.content).toBe("final answer");
 });
+
+/**
+ * One interruption row per stopped turn, saying who stopped it ("Provider-
+ * neutral turn shapes" in docs/architecture/agent-engines.md).
+ */
+describe("interruption rows", () => {
+  function interruptionRows(state: SessionState) {
+    return state.messages
+      .flatMap((message) => message.parts)
+      .filter((part) => part.type === "status" && "interruption" in part && part.interruption);
+  }
+
+  test("Stop is the user", async () => {
+    const state = runningSession();
+    const run = controlledRun();
+    const completion = followRun(state, run, state.promptSequence, { prompt: "x", images: [] });
+    state.turnCancelRequested = true;
+    run.finish({ status: "cancelled" });
+    await completion;
+    expect(interruptionRows(state)).toMatchObject([
+      {
+        type: "status",
+        content: "Interrupted by user",
+        severity: "info",
+        interruption: { source: "user" },
+      },
+    ]);
+  });
+
+  test("the bridge's turn budget is the system, once, even when the run then fails", async () => {
+    const state = runningSession();
+    const run = controlledRun();
+    await followRun(state, run, state.promptSequence, { prompt: "x", images: [] }, 5, 5);
+    expect(state.status).toBe("error");
+    expect(interruptionRows(state)).toMatchObject([
+      { content: "Stopped by the system", interruption: { source: "system" } },
+    ]);
+  });
+
+  test("a run that ends cancelled with nobody here asking was stopped by the provider", async () => {
+    const state = runningSession();
+    const run = controlledRun();
+    const completion = followRun(state, run, state.promptSequence, { prompt: "x", images: [] });
+    run.finish({ status: "cancelled" });
+    await completion;
+    expect(interruptionRows(state)).toMatchObject([
+      { content: "Stopped by the provider", interruption: { source: "provider" } },
+    ]);
+  });
+
+  test("a finished or failed turn nobody stopped writes none", async () => {
+    const finished = runningSession();
+    const done = controlledRun();
+    const completion = followRun(finished, done, finished.promptSequence, {
+      prompt: "x",
+      images: [],
+    });
+    done.finish({ status: "finished", result: "ok" });
+    await completion;
+    expect(interruptionRows(finished)).toEqual([]);
+
+    const failed = runningSession();
+    const broken = controlledRun();
+    const failing = followRun(failed, broken, failed.promptSequence, { prompt: "x", images: [] });
+    broken.finish({ status: "error" });
+    await failing;
+    expect(interruptionRows(failed)).toEqual([]);
+  });
+});

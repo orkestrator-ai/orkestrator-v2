@@ -119,7 +119,6 @@ describe("openCode2BackgroundTask", () => {
     expect(openCode2BackgroundTask(child)).toMatchObject({
       kind: "agent",
       description: "look around",
-      childSessionId: "ses_c",
       cancellable: true,
     });
   });

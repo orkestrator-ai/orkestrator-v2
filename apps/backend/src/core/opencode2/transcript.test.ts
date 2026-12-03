@@ -752,6 +752,18 @@ describe("background reports as <background-result> (OpenCode 2.4.0)", () => {
     ).toBe(false);
   });
 
+  test("a stopped run's row says who stopped it, in the shared wording", () => {
+    const [row] = rows([{ id: "i1", type: "idle", outcome: "interrupted", time: { created: 1 } }]);
+    expect(row).toMatchObject({ role: "system", content: "Interrupted by user" });
+    expect(partsOf(row)).toEqual([
+      expect.objectContaining({
+        type: "status",
+        content: "Interrupted by user",
+        interruption: { source: "user" },
+      }),
+    ]);
+  });
+
   test("both shapes are background reports", () => {
     expect(
       openCode2BackgroundReport({

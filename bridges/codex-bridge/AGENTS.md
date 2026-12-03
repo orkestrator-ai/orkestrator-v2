@@ -29,6 +29,12 @@ titles beside Codex's own index.
 | `src/sessions/refused-cell-tail.ts`     | Refused code-mode cells, read from the rollout     |
 | `src/sessions/typed-prompts.ts`         | What was typed for a rewritten prompt, per thread  |
 | `src/history/code-mode-mcp-calls.ts`    | A reload's code-mode MCP calls, rendered as live   |
+| `src/history/rollout-moderation.ts`     | A reload's hidden or blocked replies, as notices   |
+| `src/history/map-with-concurrency.ts`   | Bounded-concurrency visit for child rollout reads  |
+| `src/messages/moderation.ts`            | `agentMessage.moderation` → `NativeAgentModeration` |
+| `src/messages/turn-failure.ts`          | A turn's failure and interruption rows             |
+| `src/app-server/spend-control.ts`       | Spend control and reached type on rate limits      |
+| `src/sessions/archived-thread-ids.ts`   | Archived lookup with `includedThreadIds`, fallback |
 | `src/messages/normalization.ts`         | Item → normalized part rendering                   |
 | `src/messages/diff-budget.ts`           | Caps the diff state, the largest memory consumer   |
 | `src/messages/file-change-diff.ts`      | Decodes app-server's per-file `fileChange` payload |
@@ -110,6 +116,20 @@ failed for its login (`unauthorized`, or a 401 `toTurnError` keeps as
 locks the tab's composer. The notice names the login `account/read` last
 reported (`getAccountLoginKind`); a kind that arrives after the refusal
 rewords it in place through `account.loginKind`, keeping its occurrence.
+
+A turn that ends interrupted ends with one `status` row carrying
+`interruption: { source }` (`TurnAccumulator.recordInterruption`, from
+`finalizeTurn`; `user` for Stop, `session` for a closing tab, `provider` when
+nobody here asked). The reload writes it from the rollout's `turn_aborted`
+(`interrupted` → `user`, `replaced` → `session`, else `provider`, keeping the
+reason). Both use `interruptionNoticeText`, and the live row's id is the
+turn's, so a turn never shows two. A reply Codex hides or blocks
+(`agentMessage.moderation.display`, 0.173.0) never keeps its text: the item
+adapter, the accumulator (which drops streamed deltas once moderation is
+known), the reload (`history/rollout-moderation.ts`) and sub-agent cards put
+`moderationNoticeText` in `content` and the shared `moderation` on the part.
+See "Provider-neutral turn shapes" in
+[`agent-engines.md`](../../docs/architecture/agent-engines.md).
 
 A turn the model refused for capacity (`codexErrorInfo: "serverOverloaded"`,
 "Selected model is at capacity", or `"policyCapacityUnavailable"`, its 503 for

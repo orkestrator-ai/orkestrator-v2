@@ -24,6 +24,10 @@ import {
 } from "./config.js";
 import type { InteractionUpdate, NestedTaskUpdate } from "@cursor/sdk";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
+import {
+  interruptionNoticeText,
+  type NativeAgentInterruption,
+} from "@orkestrator/protocol/native-agent";
 import { recordObservedMcpTool } from "./mcp.js";
 import {
   EncodedObjectSizes,
@@ -32,6 +36,13 @@ import {
 } from "@orkestrator/protocol/node/transcript-budget";
 import { nextPartOrdinal } from "@orkestrator/protocol/transcript-part-ids";
 import { renderToolCall, type RenderedToolCall } from "./tool-rendering.js";
+import {
+  DETACHED_SUBAGENT_NOTE,
+  forgetSubagentLaunch,
+  noteBackgroundSubagentRunning,
+  noteSubagentLaunch,
+  settleBackgroundTask,
+} from "./background-tasks.js";
 import { sessionChanged, stateChanged, transcriptChanged } from "./state-revision.js";
 import {
   appendBounded,
@@ -452,6 +463,7 @@ function applySubagentLifecycle(
       agentId: subagent.agentId,
       toolState: "pending",
     });
+    noteSubagentLaunch(state, part.toolUseId, subagent);
     part.agentState = "active";
     return;
   }
@@ -465,8 +477,12 @@ function applySubagentLifecycle(
     const descriptor = state.activeSubagentDescriptors.get(part.toolUseId);
     if (descriptor) descriptor.toolState = "success";
     part.agentState = "active";
+    if (!state.backgroundTasks?.has(part.toolUseId)) {
+      noteBackgroundSubagentRunning(state, part.toolUseId, subagent);
+    }
     return;
   }
+  forgetSubagentLaunch(state, part.toolUseId);
   state.activeSubagentDescriptors.delete(part.toolUseId);
   part.agentState = failed ? "failed" : "finished";
 }
@@ -485,6 +501,8 @@ export function settleBackgroundChildren(state: SessionState): void {
   if (state.activeSubagentDescriptors.size === 0) return;
   const active = new Set(state.activeSubagentDescriptors.keys());
   state.activeSubagentDescriptors.clear();
+  // The task summaries settle even when a trim took the card out of view.
+  for (const callId of active) settleBackgroundTask(state, callId);
   for (const message of state.messages) {
     for (const part of message.parts) {
       if (part.type !== "tool-invocation" || !active.has(part.toolUseId)) continue;
@@ -496,8 +514,7 @@ export function settleBackgroundChildren(state: SessionState): void {
 }
 
 /** What a card says once nothing can observe its child any more. */
-export const DETACHED_SUBAGENT_NOTE =
-  "The turn ended while this sub-agent was still running in the background.";
+export { DETACHED_SUBAGENT_NOTE };
 
 /**
  * Close one sub-agent card, saying it was detached rather than that it finished.
@@ -1157,22 +1174,50 @@ export const RESUME_FELL_BACK_NOTICE =
  * the replacement agent's id, so a reload or a restart still shows it.
  */
 export function appendResumeFallbackNotice(state: SessionState): void {
+  appendStatusRow(state, RESUME_FELL_BACK_NOTICE, "warning");
+}
+
+/**
+ * The row that stands for an interrupted turn, written once when the turn
+ * ends: `interruption` says who stopped it (Stop = `user`, the bridge's turn
+ * budget = `system`, a close = `session`, the run ending on its own as
+ * cancelled = `provider`), and `content` is the shared wording for it, which
+ * older renderers show as is. It rides in the persisted transcript, so a
+ * restart restores it with the rest.
+ */
+export function appendInterruptionNotice(
+  state: SessionState,
+  interruption: NativeAgentInterruption,
+): void {
+  appendStatusRow(state, interruptionNoticeText(interruption), "info", {
+    interruption: { ...interruption },
+  });
+}
+
+/** A status line on a row of its own, between turns. */
+function appendStatusRow(
+  state: SessionState,
+  content: string,
+  severity: NonNullable<BridgeStatusPart["severity"]>,
+  extra: Pick<BridgeStatusPart, "interruption"> = {},
+): void {
   closeTextParts(state, undefined);
   state.currentAssistantMessageId = undefined;
   const messageId = randomBytes(12).toString("hex");
   const createdAt = new Date().toISOString();
   const part: BridgeStatusPart = {
     type: "status",
-    content: RESUME_FELL_BACK_NOTICE,
-    severity: "warning",
+    content,
+    severity,
     sourcePartId: `${messageId}:0`,
     sourceMessageId: messageId,
     createdAt,
+    ...extra,
   };
   const message: BridgeMessage = {
     id: messageId,
     role: "assistant",
-    content: RESUME_FELL_BACK_NOTICE,
+    content,
     parts: [part],
     createdAt,
   };

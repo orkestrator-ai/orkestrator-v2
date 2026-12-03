@@ -1166,9 +1166,14 @@ function platformCapabilities(agent: AgentPlatform): NativeAgentCapabilities {
       // `embeddedContext` (observed on the pinned binary), so the ACP bridge
       // sends images inline and text files as `resource` blocks.
       attachments: { files: true, images: true },
-      // ACP's `session/fork` is unstable and agy does not advertise it; a
-      // similarly named slash command is not a fork.
-      fork: false,
+      // agy advertises `sessionCapabilities.fork` since 1.5.23 and the ACP
+      // bridge drives standard `session/fork`. A session whose agent does not
+      // advertise it reports `capabilities.fork: false`, which the backend
+      // turns into `capabilityLimits.withoutFork`, so Fork is not offered there.
+      fork: true,
+      // Sub-agents arrive as stable ACP `subagent_update`s; each is a
+      // background task, stoppable while it runs when agy granted cancel.
+      backgroundTasks: true,
       slashCommands: true,
       // Modes and the model are session config options (`session/set_config_option`).
       composer: { ...capabilities.composer, modeScope: "session" },
@@ -1178,9 +1183,18 @@ function platformCapabilities(agent: AgentPlatform): NativeAgentCapabilities {
       // which the bridge has not qualified, so a follow-up waits in the queue.
       actions: { compact: true },
       // Questions arrive as `interaction_*` permission requests; approvals as
-      // ordinary `session/request_permission`. No elicitation is implemented.
+      // ordinary `session/request_permission`. Standard ACP
+      // `elicitation/create` (agy 1.5.23 asks through it) is shown as the same
+      // MCP form and link cards Grok's `_x.ai/mcp/elicit` uses.
       interactions: {
-        kinds: ["question", "command-approval", "file-approval", "permission"],
+        kinds: [
+          "question",
+          "command-approval",
+          "file-approval",
+          "permission",
+          "mcp-form",
+          "mcp-url",
+        ],
       },
     };
   }
@@ -1270,6 +1284,11 @@ function platformCapabilities(agent: AgentPlatform): NativeAgentCapabilities {
   if (agent === "opencode") {
     return {
       ...capabilities,
+      // OpenCode 2.4 reports every background job (shell, sub-agent, image,
+      // video, Code Mode) through `experimental.job.updated`, and each one
+      // stops through `stop_native_agent_background_task` (the job cancel
+      // route, or `DELETE /api/shell/{id}` for a shell).
+      backgroundTasks: true,
       composer: {
         ...capabilities.composer,
         // No fast surface anywhere in the SDK; both OpenCode catalogues report

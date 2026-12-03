@@ -120,6 +120,14 @@ the record would be dropped).
   `elicitation/create` on the shared `mcp-form`/`mcp-url` card
   (`acp-elicitation.ts`), which only a person's answer accepts. Never offer one
   the bridge does not handle: the agent then sends it instead of its fallback.
+- **A stopped turn gets one interruption row**: a `status` part with
+  `interruption` (`source: "user"` for the user's Stop, `session` for a
+  closing tab, `provider` otherwise) and `interruptionNoticeText` as its
+  content (`acp-turn-notices.ts`), restored from the state file like any row.
+- **`/status` carries `capabilities.fork`** (Grok always true; another agent
+  as its last initialized child advertised `sessionCapabilities.fork`;
+  omitted while unknown) and the announced sub-agents as `backgroundTasks`,
+  `cancellable` only where the agent granted `capabilities.cancel`.
 - **`-32002` is an unknown session** on `session/load`, `session/resume` and
   `session/prompt`: a 404 with fixed text, like a session id the bridge cannot
   resolve itself.

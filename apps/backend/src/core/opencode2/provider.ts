@@ -213,6 +213,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
       client,
       () => this.streamConnected,
       () => this.runningSessions([]),
+      (sessionId) => this.background.tasks(sessionId),
     );
     this.jobs = new OpenCode2JobTracker(client, {
       live: () => this.streamConnected,
@@ -509,12 +510,24 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   }
 
   /**
-   * The background jobs of the session and its descendants, as task
-   * summaries (`jobs.ts`). Internal until the protocol carries the summary's
-   * `media` kind, `durationMs` and `cancellable`.
+   * The background jobs of the session and its descendants, as the state
+   * snapshot's background task summaries (`jobs.ts`).
    */
   backgroundTasks(sessionId: string): Promise<OpenCode2BackgroundTask[]> {
     return this.background.tasks(sessionId);
+  }
+
+  /**
+   * Stop one background task (`stop_native_agent_background_task`): a shell
+   * by its id, any other job through the job cancel route. Activity keeps
+   * reading `working` until the job settles and its report is handled.
+   */
+  async stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {
+    try {
+      await this.background.stopTask(sessionId, taskId);
+    } finally {
+      this.markDirty(sessionId);
+    }
   }
 
   /** The newest rows, oldest first, without what a staged Undo covers (`revert.ts`). */

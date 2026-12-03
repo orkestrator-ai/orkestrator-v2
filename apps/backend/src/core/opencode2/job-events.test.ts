@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { applyNeutralPartShapes } from "../native-agent/projection-neutral-shapes.js";
+import { OpenCodeEnvironmentProvider } from "./environment-provider.js";
 import { FakeOpenCode2Server } from "./fake-server.test-support.js";
 import { OpenCode2Provider } from "./provider.js";
+import { normalizeOpenCode2Transcript } from "./transcript.js";
+import type { OpenCode2Message } from "./types.js";
 
 /**
  * Background jobs from `experimental.job.updated` (2.4.0, `jobs.ts`): the
@@ -10,8 +14,11 @@ import { OpenCode2Provider } from "./provider.js";
  */
 let server: FakeOpenCode2Server | undefined;
 let provider: OpenCode2Provider | undefined;
+let router: OpenCodeEnvironmentProvider | undefined;
 let clock = Date.now();
 afterEach(async () => {
+  await router?.dispose();
+  router = undefined;
   await provider?.dispose();
   server?.stop();
   provider = undefined;
@@ -148,5 +155,142 @@ describe("background jobs from job events", () => {
     seq.set(session, (seq.get(session) ?? 0) + 5);
     server.emitEvent(session, "session.text.delta", { delta: "c" });
     await until(() => jobReads() > reads && provider.jobs.current);
+  });
+});
+
+/**
+ * The environment provider the backend's projections read (the session state
+ * snapshot, the interactive snapshot, `stop_native_agent_background_task`),
+ * over a provider that follows the job events, with no tab reading.
+ */
+async function environment() {
+  server = new FakeOpenCode2Server();
+  clock = Date.now();
+  const fake = server;
+  let inner: OpenCode2Provider | undefined;
+  router = new OpenCodeEnvironmentProvider({
+    connection: async () => ({
+      baseUrl: "http://127.0.0.1:1",
+      password: "pw",
+      directory: "/work",
+      generation: "g1",
+    }),
+    createProvider: () => {
+      inner = new OpenCode2Provider(fake.client(), {
+        monitorRetryMs: 5,
+        stopSettleMs: 250,
+        now: () => clock,
+      });
+      return inner;
+    },
+  });
+  const session = await router.createSession("build", "p");
+  await router.send(session, "make a video", { requestId: "r-1" });
+  fake.finishRun(session, "succeeded", "it is rendering");
+  await until(() => inner?.jobs.current === true);
+  return { server: fake, router, session };
+}
+
+describe("background tasks in the backend's snapshots", () => {
+  test("a job that settles with no tab open is in the next snapshot, settled", async () => {
+    const { server, router, session } = await environment();
+    const video = server.addBackgroundJob(session, "video", "clip.mp4");
+    await until(async () => (await router.activity(session)) === "working");
+    expect((await router.sessionStateSnapshot(session)).backgroundTasks).toEqual([
+      expect.objectContaining({ id: video, kind: "media", status: "running", cancellable: true }),
+    ]);
+
+    server.finishBackgroundJob(video, "completed", "Saved clip.mp4", false);
+    clock += 10_000;
+    await until(async () => (await router.activity(session)) === "idle");
+    const state = await router.sessionStateSnapshot(session);
+    const [task] = state.backgroundTasks ?? [];
+    expect(task).toMatchObject({
+      id: video,
+      kind: "media",
+      status: "completed",
+      description: "clip.mp4",
+      cancellable: false,
+    });
+    expect(task?.settledAt).toBeDefined();
+    expect(task?.durationMs).toBe(Date.parse(task!.settledAt!) - Date.parse(task!.startedAt!));
+    const interactive = await router.interactiveSnapshot(session);
+    expect(interactive.backgroundTasks).toEqual(state.backgroundTasks);
+    expect(JSON.stringify(interactive.messages)).toContain("Video generation completed: clip.mp4");
+  });
+
+  test("stopping one task cancels that job only, and activity reads working until it settles", async () => {
+    const { server, router, session } = await environment();
+    const video = server.addBackgroundJob(session, "video");
+    const shell = server.addBackgroundShell(session, "sleep 60");
+    await until(
+      async () => (await router.sessionStateSnapshot(session)).backgroundTasks?.length === 2,
+    );
+    await router.stopBackgroundTask(session, video);
+    expect(server.jobCancels).toEqual([video]);
+    expect(server.shellRemovals).toEqual([]);
+    // The shell still runs.
+    expect(await router.activity(session)).toBe("working");
+    await router.stopBackgroundTask(session, shell);
+    expect(server.shellRemovals).toEqual([shell]);
+    await until(async () =>
+      ((await router.sessionStateSnapshot(session)).backgroundTasks ?? []).every(
+        (task) => task.status !== "running",
+      ),
+    );
+    server.finishRun(session, "interrupted");
+    clock += 10_000;
+    await until(async () => (await router.activity(session)) === "idle");
+    await expect(router.stopBackgroundTask(session, "vid_unknown")).rejects.toThrow(
+      "no such background task",
+    );
+  });
+});
+
+describe("todo lists from OpenCode rows", () => {
+  test("a todowrite call carries a normalised todo snapshot through the projection", () => {
+    const [row] = normalizeOpenCode2Transcript([
+      {
+        id: "a1",
+        type: "assistant",
+        content: [
+          {
+            type: "tool",
+            id: "call_t",
+            name: "todowrite",
+            state: {
+              status: "completed",
+              input: {
+                todos: [
+                  {
+                    id: "1",
+                    content: "Read the job events",
+                    status: "completed",
+                    priority: "high",
+                  },
+                  {
+                    id: "2",
+                    content: "Wire the snapshot",
+                    status: "in_progress",
+                    priority: "medium",
+                  },
+                ],
+              },
+              content: [{ type: "text", text: "2 todos" }],
+            },
+          },
+        ],
+        time: { created: 1, completed: 2 },
+      },
+    ] as unknown as OpenCode2Message[]);
+    const part = (row!.parts as Array<Record<string, unknown>>)[0]!;
+    const projected = { ...part };
+    applyNeutralPartShapes(part, projected);
+    expect(projected.todoSnapshot).toEqual({
+      items: [
+        { id: "1", content: "Read the job events", status: "completed" },
+        { id: "2", content: "Wire the snapshot", status: "in_progress" },
+      ],
+    });
   });
 });

@@ -100,6 +100,7 @@ import {
   appendLostWriteNotice,
   appendResumeFallbackNotice,
   applySessionEvent,
+  interruptionPart,
   providerDuration,
   replayNestedToolCalls,
 } from "./translate.js";
@@ -1926,6 +1927,14 @@ function hydrateHistory(state: SessionState): void {
       selectedModelId = boundedModelId(entry.provider, entry.modelId) ?? selectedModelId;
     }
     appendHistoricEntry(state, entry, selectedModelId);
+    // The turn that ended on this entry was interrupted: the same row the
+    // live turn wrote (`appendTurnInterruption`).
+    const interrupted = state.interruptedEntries?.get(entry.id);
+    if (interrupted) {
+      const messageId = randomBytes(12).toString("hex");
+      const part = interruptionPart({ source: interrupted }, messageId, entryCreatedAt(entry));
+      pushMessage(state, "assistant", part.content, [part], part.createdAt!, messageId);
+    }
   }
   boundTranscript(state);
   revisionChanged(state);

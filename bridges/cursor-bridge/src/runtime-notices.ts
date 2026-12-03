@@ -13,9 +13,12 @@ import {
   MAX_RUNTIME_NOTICE_DETAIL_LENGTH,
   MAX_RUNTIME_NOTICE_MESSAGE_LENGTH,
 } from "@orkestrator/protocol/runtime-health";
-import type { NativeAgentRuntimeNotice } from "@orkestrator/protocol/native-agent";
+import type {
+  NativeAgentNoticeCode,
+  NativeAgentRuntimeNotice,
+} from "@orkestrator/protocol/native-agent";
 import { stateChanged } from "./state-revision.js";
-import type { CursorRuntimeNotice, SessionState } from "./state.js";
+import type { SessionState } from "./state.js";
 
 /** Notice ids this bridge sets. Stable: the backend keys a notice on them. */
 export const CURSOR_RECONNECTING_NOTICE_ID = "cursor-reconnecting";
@@ -28,11 +31,12 @@ const MAX_CONDITION_NOTICES = 8;
 export interface ConditionNoticeInput {
   id: string;
   message: string;
-  code?: CursorRuntimeNotice["code"];
+  /** The shared projection code (`noticeCodeTitle` labels it). */
+  code?: NativeAgentNoticeCode;
   subject?: string;
   method?: string;
-  severity: NonNullable<CursorRuntimeNotice["severity"]>;
-  source: NonNullable<CursorRuntimeNotice["source"]>;
+  severity: NonNullable<NativeAgentRuntimeNotice["severity"]>;
+  source: NonNullable<NativeAgentRuntimeNotice["source"]>;
   /** Short redacted diagnostic. Never a payload, prompt or file body. */
   detail?: string;
   /** Count the occurrence rather than restating the condition. */
@@ -75,7 +79,10 @@ export function clearConditionNotice(state: SessionState, id: string): void {
   stateChanged(state);
 }
 
-export function conditionNotice(state: SessionState, id: string): CursorRuntimeNotice | undefined {
+export function conditionNotice(
+  state: SessionState,
+  id: string,
+): NativeAgentRuntimeNotice | undefined {
   return state.conditionNotices?.get(id);
 }
 

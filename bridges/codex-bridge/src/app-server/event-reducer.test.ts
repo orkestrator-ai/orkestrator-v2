@@ -1307,7 +1307,7 @@ describe("plan synthesis", () => {
       type: "todo_list",
       items: [
         { text: "First", completed: true },
-        { text: "Second", completed: false },
+        { text: "Second", completed: false, inProgress: true },
       ],
     });
   });

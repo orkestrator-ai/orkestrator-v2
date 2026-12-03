@@ -29,7 +29,12 @@ import { denyAllApprovals } from "./interactions.js";
 import { piSessionCostSource, piTurnCostSource, type PiCostParts } from "./cost-source.js";
 import { schedulePersist } from "./persistence.js";
 import { boundTranscript } from "./transcript.js";
-import { appendTurnFailure, settleInterruptedTools } from "./translate.js";
+import {
+  appendTurnFailure,
+  appendTurnInterruption,
+  rememberInterruptedEntry,
+  settleInterruptedTools,
+} from "./translate.js";
 import {
   latestStoredModel,
   readEntryCount,
@@ -611,8 +616,20 @@ function finishTurn(state: SessionState, session: AgentSession, input: DispatchI
   }
   if (cancelled) {
     settleInterruptedTools(state);
-    // Who stopped it, for the shared interruption row (shapes.md §1).
-    state.lastInterruption = { source: state.turnAbortSource ?? "provider" };
+    // Who stopped it: the shared interruption row, written once per turn.
+    const interruption = { source: state.turnAbortSource ?? ("provider" as const) };
+    state.lastInterruption = interruption;
+    appendTurnInterruption(state, interruption);
+    // Keyed on the turn's last Pi entry, so a re-render from Pi's file writes
+    // the same row there. A run Pi stopped before writing anything has none.
+    const entries = readEntryCount(session);
+    if (
+      entries !== undefined &&
+      state.turnEntryOffset !== undefined &&
+      entries > state.turnEntryOffset
+    ) {
+      rememberInterruptedEntry(state, session.sessionManager.getLeafId(), interruption.source);
+    }
   }
   settleTurn(state, session);
   recordTurnEnded(state, piRunId(state), cancelled ? "cancelled" : "succeeded");
@@ -650,6 +667,10 @@ export function settleCancelledBeforeSend(
   state.status = "idle";
   state.error = undefined;
   state.dispatching = false;
+  // The user's prompt row is already up; say it was stopped. Nothing reached
+  // Pi, so there is no entry to key a re-render on.
+  state.lastInterruption = { source: "user" };
+  appendTurnInterruption(state, state.lastInterruption);
   recordInterruptedOutput(state, input, "The turn was cancelled before it was sent to Pi");
   journal(state, input.requestId, "completed");
   releasePromptClaim(state, claim);
@@ -693,9 +714,14 @@ function failTurn(
   recordTurnEnded(state, piRunId(state), "failed");
   state.status = "error";
   state.error = errorText(error);
-  // The wait the provider asked for, if its last failed response said
-  // (`provider-limits.ts`); published beside `error`.
-  state.errorRetryAfterMs = state.turnRetryAfterMs;
+  // Published as the snapshot's `failedTurn`, with the wait the provider's
+  // last failed response asked for (`provider-limits.ts`), if it said.
+  state.failedTurn = {
+    id: piRunId(state),
+    occurredAt: new Date().toISOString(),
+    ...(state.turnRetryAfterMs === undefined ? {} : { retryAfterMs: state.turnRetryAfterMs }),
+    error: state.error,
+  };
   recordUsage(state, input);
   recordStructuredOutput(state, session, input, false);
   journal(state, input.requestId, "failed");

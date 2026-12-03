@@ -80,6 +80,12 @@ export interface EngineError {
    * `responseStreamDisconnected`, …), when it had one.
    */
   httpStatusCode?: number;
+  /**
+   * How long the provider asked to wait before retrying. Codex 0.173.0 reports
+   * none (`TurnError` has no such field), so nothing sets it yet; the capacity
+   * backoff honours it when something does (`capacityRetryWaitMs`).
+   */
+  retryAfterMs?: number;
 }
 
 export type EngineTurnStatus = "completed" | "interrupted" | "failed";
@@ -179,11 +185,14 @@ export interface EngineRateLimitWindow {
    * be merged per window rather than replaced. The label cannot be that key: for
    * the primary window it is the account's plan name and changes independently.
    */
-  slot: "primary" | "secondary";
+  slot: "primary" | "secondary" | "spend";
   label: string;
   usedPercent?: number;
   resetsAt?: string;
   windowMinutes?: number;
+  /** The `spend` window's ceiling and what is left of it, in the account's currency. */
+  limit?: number;
+  remaining?: number;
 }
 
 /**
@@ -199,6 +208,8 @@ export interface EngineRateLimitWindowUpdate {
   usedPercent?: number;
   resetsAt?: string;
   windowMinutes?: number;
+  limit?: number;
+  remaining?: number;
 }
 
 export interface EngineTurnUsage {
@@ -258,8 +269,6 @@ export interface EngineUsageSnapshot {
   lastTurnTokens?: number;
   sessionTokens?: number;
   rateLimits?: EngineRateLimitWindow[];
-  /** Retained like `rateLimits`; see {@link EngineSpendControl}. */
-  spendControl?: EngineSpendControl;
   /** Which limit stopped the account (`RateLimitSnapshot.rateLimitReachedType`). */
   rateLimitReachedType?: string;
   turns?: EngineTurnUsage[];

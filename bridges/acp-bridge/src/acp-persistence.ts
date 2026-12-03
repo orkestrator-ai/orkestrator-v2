@@ -6,8 +6,10 @@ import {
 } from "@orkestrator/protocol/node/command-change-journal";
 import { effectiveExecutionPolicy } from "./acp-policy.js";
 import {
+  interruptionNoticeText,
   isNativeAgentCostSource,
   isNativeAgentExecutionPolicy,
+  parseNativeAgentInterruption,
   type NativeAgentComposerState,
   type NativeAgentExecutionPolicy,
 } from "@orkestrator/protocol/native-agent";
@@ -583,6 +585,27 @@ export function normalizeBridgePart(
         ? "Provider temporarily unavailable, automatic retry interrupted by restart"
         : content,
       toolState: interrupted ? "failure" : (value.toolState as "success" | "failure"),
+      sourcePartId,
+      sourceMessageId,
+      ...(createdAt ? { createdAt } : {}),
+    };
+  }
+
+  if (value.type === "status") {
+    const interruption = parseNativeAgentInterruption(value.interruption);
+    const content = interruption
+      ? interruptionNoticeText(interruption)
+      : boundedString(value.content, MAX_TOOL_TITLE_BYTES);
+    if (!content) return null;
+    const severity =
+      value.severity === "info" || value.severity === "warning" || value.severity === "error"
+        ? value.severity
+        : undefined;
+    return {
+      type: "status",
+      content,
+      ...(severity ? { severity } : {}),
+      ...(interruption ? { interruption } : {}),
       sourcePartId,
       sourceMessageId,
       ...(createdAt ? { createdAt } : {}),

@@ -36,6 +36,7 @@ import {
   resolveApproval,
 } from "./interactions.js";
 import { holdDialog, resolveDialog } from "./extension-dialogs.js";
+import { withPiNoticeFields } from "./pi-diagnostics.js";
 import { observeSessionRequest, publicLiveness } from "./liveness.js";
 import { listModels, markSessionDefault, refreshModels } from "./models.js";
 import { parseAgentMcpConnection } from "./mcp-config.js";
@@ -744,9 +745,12 @@ async function routeSession(
     // generation was built from (digests only), so the backend can report a
     // configuration change as applied on evidence rather than assumption.
     const mcpConfig = publicPiMcpConfig(state);
+    const health = state.health.snapshot();
     return json(response, 200, {
       summary: publicRuntime(state),
-      ...state.health.snapshot(),
+      ...health,
+      // The coded notices the backend keeps (`pi-diagnostics.ts`).
+      notices: health.notices.map(withPiNoticeFields),
       // On every body, so the backend can tell this bridge from one too old
       // to report which MCP configuration it loaded.
       mcpConfigReporting: MCP_CONFIG_REPORTING_VERSION,

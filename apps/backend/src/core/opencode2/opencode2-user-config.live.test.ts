@@ -86,12 +86,26 @@ async function snapshot(dir: string): Promise<Record<string, string>> {
   return out;
 }
 
+/**
+ * The output of the settled tool calls once one of them printed `end`. Only a
+ * settled call's output counts: a running call's input holds the command, and
+ * the command holds `end` too (flake 10110).
+ */
 async function toolOutput(client: OpenCode2Client, sessionId: string, end: string) {
   for (let attempt = 0; attempt < 200; attempt++) {
     const rows = (await client.listMessages(sessionId, { limit: 50, order: "asc" }))
-      .messages as Array<{ content?: Array<{ type: string; state?: { content?: unknown } }> }>;
+      .messages as Array<{
+      content?: Array<{ type: string; state?: { status?: string; content?: unknown } }>;
+    }>;
     const output = JSON.stringify(
-      rows.flatMap((row) => row.content ?? []).filter((part) => part.type === "tool"),
+      rows
+        .flatMap((row) => row.content ?? [])
+        .filter(
+          (part) =>
+            part.type === "tool" &&
+            (part.state?.status === "completed" || part.state?.status === "error"),
+        )
+        .map((part) => part.state?.content),
     );
     if (output.includes(end)) return output;
     await Bun.sleep(100);

@@ -397,11 +397,11 @@ export async function performSessionMcpAction(
  * `relayed` marks text the user did not write: agent mail a backend relays
  * into the turn. Since Claude Code 2.1.332 a mid-turn message counts as the
  * user's own where feature flags are not fetched, and the CLI asks hosts to
- * mark relayed text `isSynthetic: true`. The CLI then stores it as a meta
- * message, which the 0.3.335 SDK's session reader appears to drop
- * (`keepMeta: false`), so a reload may show no bubble for it. Off unless the
- * caller says so: the `/steer` route carries no other sign of where the text
- * came from.
+ * mark relayed text `isSynthetic: true`. At 2.1.335 such a message still
+ * reaches the model, but the CLI writes it with `isMeta: true` and the SDK's
+ * `getSessionMessages` leaves it out, so a reload loses the bubble
+ * (`claude-synthetic-steer.live-probe.ts`). The backend's mail steer therefore
+ * does not ask for it; the option stays for when a reload keeps such text.
  */
 export async function steerClaudeSession(
   sessionId: string,

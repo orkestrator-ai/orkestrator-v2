@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MODERATION_HELPLINE_TEXT } from "@orkestrator/protocol/native-agent";
 import type { NormalizedMessage } from "../messages/types.js";
 import { clearTranscriptCache } from "../transcript-cache.js";
 import {
@@ -102,11 +103,12 @@ describe("moderated replies on a reload", () => {
     const messages = await hydrate([assistantText(2, SECRET), agentMessageItem(3, SECRET, HIDE)]);
     const row = messages.find((message) => message.role === "assistant")!;
     expect(JSON.stringify(messages)).not.toContain(SECRET);
-    expect(row.content).toBe("This reply was hidden by the provider.");
+    const notice = `This reply was hidden by the provider. ${MODERATION_HELPLINE_TEXT}`;
+    expect(row.content).toBe(notice);
     expect(row.parts).toEqual([
       {
         type: "text",
-        content: "This reply was hidden by the provider.",
+        content: notice,
         moderation: { mode: "hide", replacement: "wellbeingPromptHelpline" },
       },
     ]);
@@ -118,7 +120,7 @@ describe("moderated replies on a reload", () => {
     expect(messages.find((message) => message.role === "assistant")!.parts).toEqual([
       {
         type: "text",
-        content: "This reply was blocked by the provider.",
+        content: "This reply was blocked by the provider. (cyber)",
         moderation: { mode: "block", reason: "cyber" },
       },
     ]);

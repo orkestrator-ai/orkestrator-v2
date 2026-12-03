@@ -29,6 +29,7 @@ import {
 } from "./state.js";
 import { publicRateLimits, publicTurnFailure } from "./provider-failure.js";
 import { listRuntimeNotices } from "./runtime-notices.js";
+import { publicBackgroundTasks } from "./background-tasks.js";
 
 /**
  * Present while a permanent close has begun and its removal is not yet
@@ -108,9 +109,16 @@ export function publicStatus(state: SessionState, readiness?: NativeAgentReadine
     ...(readiness ? { readiness } : {}),
     ...(contextUsage ? { contextUsage } : {}),
     ...rateLimitsField(state),
+    ...backgroundTasksField(state),
     runtime: publicRuntime(state),
     ...closingMarker(state),
   };
+}
+
+/** Background sub-agents, in the shape the backend's snapshot reader parses. */
+function backgroundTasksField(state: SessionState): { backgroundTasks?: object } {
+  const backgroundTasks = publicBackgroundTasks(state);
+  return backgroundTasks ? { backgroundTasks } : {};
 }
 
 export function messageWindow(

@@ -21,7 +21,7 @@ import { DEFAULT_MAX_COMMAND_OUTPUT_CHARS } from "../sessions/turn-accumulator.j
 import { applyDiffBudget, pruneDiffCache } from "./diff-budget.js";
 import { rawApplyPatchParts } from "./apply-patch.js";
 import { agentMessageDisplayText } from "./agent-message.js";
-import { moderationNoticeText } from "./moderation.js";
+import { moderationNoticeText } from "@orkestrator/protocol/native-agent";
 import { legacyUnifiedDiff, resolvedChangePath, suppliedFileChange } from "./file-change-diff.js";
 import type { FileChangeDiffContext, NormalizedPart, ToolDiffMetadata } from "./types.js";
 
@@ -448,6 +448,7 @@ export async function itemToParts(
           type: "status",
           content: item.text,
           ...(item.severity ? { severity: item.severity } : {}),
+          ...(item.interruption ? { interruption: { ...item.interruption } } : {}),
         },
       ];
     case "retry":

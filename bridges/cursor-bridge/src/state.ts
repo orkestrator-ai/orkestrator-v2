@@ -12,6 +12,8 @@ import type {
   NativeAgentAccountUsageWindow,
   NativeAgentComposerState,
   NativeAgentCostSource,
+  NativeAgentInterruption,
+  NativeAgentRateLimitWindow,
   NativeAgentRuntimeNotice,
   NativeAgentTurnUsage,
 } from "@orkestrator/protocol/native-agent";
@@ -21,16 +23,6 @@ import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 
 export type JsonObject = Record<string, unknown>;
 export type SessionStatus = "idle" | "running" | "error";
-
-/**
- * Projection notice codes this bridge sets. The names are the shared ones the
- * protocol is due to define (`NativeAgentNoticeCode`); until it does, they
- * travel only on this bridge's own notices.
- */
-export type CursorNoticeCode = "reconnecting" | "config-not-applied";
-
-/** A runtime notice with the shared projection code it maps to. */
-export type CursorRuntimeNotice = NativeAgentRuntimeNotice & { code?: CursorNoticeCode };
 
 /** `SDKConnectionState`'s `reconnecting` arm, as this bridge holds it. */
 export interface CursorReconnecting {
@@ -43,9 +35,9 @@ export interface CursorReconnecting {
 
 /**
  * The structured half of a failed turn. Field names follow the shared
- * `ProviderFailureDescriptor` (`reason`, `resetsAt`, `retryAfterMs`); only
- * `reason` and `resetsAt` cross the wire today, as `failureReason` and
- * `failedTurn.resetsAt`.
+ * `ProviderFailureDescriptor` (`reason`, `resetsAt`, `retryAfterMs`); they
+ * cross the wire as `failureReason` and `failedTurn.{resetsAt,retryAfterMs}`
+ * (see "Provider-neutral turn shapes" in docs/architecture/agent-engines.md).
  */
 export interface CursorTurnFailure {
   /** The `state.error` text this describes. */
@@ -60,16 +52,10 @@ export interface CursorTurnFailure {
 }
 
 /**
- * A `NativeAgentRateLimitWindow` plus the fields the shared window is due to
- * gain (`limit`, `remaining`, `retryAfterMs`), from `RateLimitError.rateLimit`.
+ * The shared `NativeAgentRateLimitWindow` read from `RateLimitError.rateLimit`,
+ * plus when it was observed (bridge-only, never published).
  */
-export interface CursorRateLimitWindow {
-  label: string;
-  usedPercent?: number;
-  resetsAt?: string;
-  limit?: number;
-  remaining?: number;
-  retryAfterMs?: number;
+export interface CursorRateLimitWindow extends NativeAgentRateLimitWindow {
   observedAt: number;
 }
 
@@ -202,6 +188,11 @@ export interface BridgeStatusPart {
   sourceMessageId: string;
   createdAt?: string;
   severity?: "info" | "warning" | "error";
+  /**
+   * Set on the row that stands for an interrupted turn: who stopped it. The
+   * row's `content` is `interruptionNoticeText` of it.
+   */
+  interruption?: NativeAgentInterruption;
 }
 
 /** An image the agent generated. Bytes stay behind `fileUrl`. */
@@ -393,6 +384,13 @@ export interface SessionState {
   activeRunCreatedAt?: number;
   /** Live background children, maintained incrementally for `/activity`. */
   activeSubagentDescriptors: Map<string, ActiveSubagentDescriptor>;
+  /**
+   * Background sub-agents as background-task summaries, by launch call id
+   * (`background-tasks.ts`). Runtime-only.
+   */
+  backgroundTasks?: Map<string, import("./background-tasks.js").CursorBackgroundTask>;
+  /** When each sub-agent launch still in flight was first seen. Runtime-only. */
+  subagentLaunchedAt?: Map<string, number>;
   /** Fatal latch: once the bound trips, later frames cannot reopen work. */
   subagentLimitExceeded: boolean;
   /** Merge source for the next todo update; restored from the newest part. */
@@ -578,7 +576,7 @@ export interface SessionState {
    * deduplicated log, setting one replaces it and clearing one removes it.
    * Runtime-only. See `runtime-notices.ts`.
    */
-  conditionNotices?: Map<string, CursorRuntimeNotice>;
+  conditionNotices?: Map<string, NativeAgentRuntimeNotice>;
   /**
    * The SDK's local transport retry is reconnecting this session's run
    * (`onConnectionStateChange`, SDK 1.5.3). While set, idle detaching is

@@ -1933,7 +1933,19 @@ describe("session lifecycle", () => {
         (message) => message.role === "assistant",
       );
       expect(assistant?.content).toBe("");
-      expect(assistant?.parts).toEqual([]);
+      // An interrupted turn still ends with its interruption row, never the draft.
+      expect(assistant?.parts).toEqual(
+        status === "interrupted"
+          ? [
+              {
+                type: "status",
+                content: "Stopped by the provider",
+                severity: "info",
+                interruption: { source: "provider" },
+              },
+            ]
+          : [],
+      );
       expect(h.runtime.getRegistry().getSession(sessionId)?.structuredOutputTurns).toEqual([
         { turnId: "turn-1", accepted: false },
       ]);

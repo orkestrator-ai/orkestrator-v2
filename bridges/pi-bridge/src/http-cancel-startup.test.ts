@@ -291,7 +291,15 @@ describe("cancel during cold attach", () => {
       expect(
         await (await call(`/session/${state.id}/dispatch?requestId=cold-cancel`)).json(),
       ).toEqual({ dispatch: "dispatched" });
-      expect(state.messages.map((message) => message.role)).toEqual(["user"]);
+      // The prompt, then the one row saying the user stopped it.
+      expect(state.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+      expect(state.messages[1]?.parts).toEqual([
+        expect.objectContaining({
+          type: "status",
+          content: "Interrupted by user",
+          interruption: { source: "user" },
+        }),
+      ]);
       // The attach itself completed and is kept for the next turn.
       expect(state.session).toBe(pi.session);
 

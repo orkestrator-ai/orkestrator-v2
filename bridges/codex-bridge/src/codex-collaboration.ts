@@ -254,6 +254,10 @@ function appendFinalCollabMessage(
 ): TranscriptActionPart[] {
   const content = typeof message === "string" ? message.trim() : "";
   if (!content) return actions;
+  // The collab state names no moderation. A child whose transcript holds a
+  // hidden or blocked reply may be reporting that reply here, so it is not
+  // added again in the clear.
+  if (actions.some((action) => action.moderation)) return actions;
   if (actions.some((action) => action.type === "text" && action.content === content)) {
     return actions;
   }

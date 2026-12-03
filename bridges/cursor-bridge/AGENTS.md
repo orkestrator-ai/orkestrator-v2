@@ -186,6 +186,14 @@ child registry is deliberately not persisted, so a card restored at `active`
 would spin forever with nothing left that could settle it, and `loadPersistedState`
 closes those out on the way in.
 
+The same children are published on `/status` as `backgroundTasks`
+(`src/background-tasks.ts`), in the record shape the backend's generic snapshot
+reader parses: running from the launch's return, `completed` with the detached
+note when the parent run ends, `durationMs` measured from the launch (a
+background `TaskSuccess.durationMs` times only the launch), and
+`cancellable: false` because the SDK has no per-child stop. The list is
+runtime-only.
+
 ## Goals
 
 Orkestrator's goal loop runs in the backend ([goals.md](../../docs/architecture/goals.md)). Cursor's model is

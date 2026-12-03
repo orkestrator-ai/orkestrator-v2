@@ -17,11 +17,13 @@ import type { AgentInteractionToolHints } from "@orkestrator/protocol/agent-inte
 import type {
   NativeAgentComposerState,
   NativeAgentCostSource,
+  NativeAgentInterruption,
+  NativeAgentInterruptionSource,
+  NativeAgentRateLimitWindow,
   NativeAgentSlashCommand,
   NativeAgentTurnUsage,
 } from "@orkestrator/protocol/native-agent";
 import { RuntimeHealthRecorder } from "@orkestrator/protocol/runtime-health";
-import type { PiRateLimitWindow } from "./provider-limits.js";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import { bridgeGeneration, MAX_STEER_JOURNAL } from "./config.js";
 import { stateChanged } from "./observation.js";
@@ -104,7 +106,7 @@ export interface BridgeToolPart {
    * A bounded line about the result its text may not carry: a truncated
    * `bash` whose full output could not be saved (`fullOutputError`), or a
    * `read` image the model cannot see (`imageUnsupportedByModel`). See
-   * `tool-rendering.ts`. Bridge-side until a shared tool part names it.
+   * `tool-rendering.ts`. Pi-only: no shared tool part field names it.
    */
   toolNotice?: string;
   /**
@@ -173,10 +175,16 @@ export interface BridgeStatusPart {
   severity?: "info" | "warning" | "error";
   /**
    * On a turn-failure line: the wait the provider's last failed response
-   * asked for (`provider-limits.ts`), bounded to a day. Bridge-side until the
-   * shared failure record carries `retryAfterMs` (shapes.md §5).
+   * asked for (`provider-limits.ts`), bounded to a day. The session snapshot
+   * carries the same value as `failedTurn.retryAfterMs`.
    */
   retryAfterMs?: number;
+  /**
+   * On the interruption row: who stopped the turn. `content` is the shared
+   * `interruptionNoticeText` of it ("Provider-neutral turn shapes" in
+   * docs/architecture/agent-engines.md).
+   */
+  interruption?: NativeAgentInterruption;
 }
 
 /** An image the agent produced or read. Bytes stay behind `fileUrl`. */
@@ -270,20 +278,10 @@ export interface TurnUsage {
   reasoningTokens?: number;
 }
 
-/**
- * A turn row with the sub-agent share of its spend (shapes.md §6): what
- * extensions recorded with `pi.appendUsage()` during the turn, already inside
- * `costUsd`. Declared here until the shared row carries the fields everywhere.
- */
-export type PiTurnUsage = NativeAgentTurnUsage & {
-  subagentCostUsd?: number;
-  subagentTokens?: { input?: number; output?: number };
-};
-
 export interface PersistedUsage {
   turn: TurnUsage;
   /** Provider-native per-turn rows, newest last and bounded to twenty. */
-  turns?: PiTurnUsage[];
+  turns?: NativeAgentTurnUsage[];
   /** Cumulative counters used to derive the next turn's exact deltas. */
   sessionTokens?: number;
   sessionToolCalls?: number;
@@ -639,18 +637,29 @@ export interface SessionState {
   turnRetryAfterMs?: number;
   /**
    * Who asked the current run to stop, in the shared interruption vocabulary
-   * (shapes.md §1): `user` for the bridge's cancel routes, `system` for the
+   * (`NativeAgentInterruptionSource`): `user` for the bridge's cancel routes, `system` for the
    * bridge's own timeout or turn-end abort, `session` for an extension's
    * `ctx.abort()` (bound `abortHandler`). Unset when Pi reported an aborted
    * run nobody here asked for, which `finishTurn` reads as `provider`.
    */
   turnAbortSource?: "user" | "session" | "system";
-  /** The interruption of the last turn that ended cancelled; bridge-side for Phase 4. */
-  lastInterruption?: { source: "user" | "session" | "system" | "provider" };
-  /** `turnRetryAfterMs` of the turn that set `error`; published beside it. */
-  errorRetryAfterMs?: number;
+  /** The interruption of the last turn that ended cancelled. */
+  lastInterruption?: NativeAgentInterruption;
+  /**
+   * Pi entry id (the turn's last entry) → who interrupted that turn, so a
+   * re-render from Pi's file (`hydrateHistory`) writes the same interruption
+   * row the live turn did. Persisted, newest last, bounded.
+   */
+  interruptedEntries?: Map<string, NativeAgentInterruptionSource>;
+  /**
+   * Identity and provider timing of the turn that set `error`, published as
+   * the session snapshot's `failedTurn` (`id`, `occurredAt`, and
+   * `retryAfterMs` when the provider asked for a wait) while `error` is still
+   * the text it was recorded with. Runtime-only.
+   */
+  failedTurn?: { id: string; occurredAt: string; retryAfterMs?: number; error: string };
   /** Provider rate-limit windows from response headers, newest last (`provider-limits.ts`). */
-  rateLimits?: PiRateLimitWindow[];
+  rateLimits?: NativeAgentRateLimitWindow[];
   turnStartedAt?: number;
   /**
    * When the in-flight turn's `PROMPT_TIMEOUT_MS` budget runs out, which denies

@@ -244,6 +244,7 @@ describe("per-call parser", () => {
   test("status aliases", () => {
     expect(parseTodoSnapshotStatus("In Progress")).toBe("in_progress");
     expect(parseTodoSnapshotStatus("canceled")).toBe("cancelled");
+    expect(parseTodoSnapshotStatus("inProgress")).toBe("in_progress");
     expect(parseTodoSnapshotStatus("active")).toBe("in_progress");
     expect(parseTodoSnapshotStatus("weird")).toBeUndefined();
   });

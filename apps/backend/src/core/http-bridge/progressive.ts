@@ -23,7 +23,8 @@ import {
 } from "../agent-provider-runtime.js";
 import type { HttpBridgeAgent } from "./catalog.js";
 import { contextUsageWithPlanUsage, type PlanUsageState } from "../plan-usage/cache.js";
-import { claudeTurnActivityFromPayload, normalizeClaudeBackgroundTasks } from "./claude-runtime.js";
+import { claudeTurnActivityFromPayload } from "./claude-runtime.js";
+import { acpCapabilityLimitsField, bridgeBackgroundTasks } from "./acp-session-state.js";
 import type { HttpBridgeRuntimeMetadata } from "./runtime-metadata.js";
 import {
   readHttpBridgeSummaryTranscript,
@@ -400,7 +401,7 @@ export function mapHttpBridgeSessionState(
   );
   const runtime = normalizeProviderRuntimeSummary(payload.runtime);
   const reportedKinds = asRecord(asRecord(payload.capabilities)?.interactions)?.kinds;
-  const backgroundTasks = normalizeClaudeBackgroundTasks(payload.backgroundTasks);
+  const backgroundTasks = bridgeBackgroundTasks(input.agent, payload.backgroundTasks);
   // Pi reports `activity: "compacting"` in the same shape while it compacts.
   const turnActivity =
     input.agent === "claude" || input.agent === "pi"
@@ -461,6 +462,7 @@ export function mapHttpBridgeSessionState(
         }
       : {}),
     ...(backgroundTasks ? { backgroundTasks } : {}),
+    ...acpCapabilityLimitsField(input.agent, payload),
     ...(typeof payload.promptSuggestion === "string"
       ? { suggestedPrompt: payload.promptSuggestion.slice(0, 4_000) }
       : {}),

@@ -17,7 +17,8 @@
  */
 import { isAbsolute } from "node:path";
 import type { EngineItem } from "../engine/types.js";
-import { codexModeration, moderationNoticeText } from "../messages/moderation.js";
+import { moderationNoticeText } from "@orkestrator/protocol/native-agent";
+import { codexModeration } from "../messages/moderation.js";
 import type { CodexCollabAgentStatus, CodexCollabToolCallItem } from "../codex-collaboration.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -539,6 +540,7 @@ export function planUpdateToTodoList(turnId: string, plan: unknown): EngineItem 
     .map((step) => ({
       text: str(step.step) ?? "",
       completed: step.status === "completed",
+      ...(step.status === "inProgress" ? { inProgress: true as const } : {}),
     }))
     .filter((step) => step.text.length > 0);
   if (items.length === 0) return null;

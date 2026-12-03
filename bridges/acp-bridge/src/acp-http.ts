@@ -7,6 +7,9 @@ import { BRIDGE_LOG_POLICY_ROUTE } from "@orkestrator/protocol/log-policy";
 import { applyBridgeLogPolicy } from "@orkestrator/protocol/node/bridge-log-policy";
 import { isValidMcpFormContent } from "@orkestrator/protocol/mcp-elicitation-form";
 import { forkAcpSession } from "./acp-fork.js";
+import { sessionForkMethods } from "./acp-provider-config.js";
+import { appendInterruptionRow, turnInterruption } from "./acp-turn-notices.js";
+import { publicAcpBackgroundTasks, stopAcpBackgroundTask } from "./acp-stable-updates.js";
 import { humanPromptObservation } from "@orkestrator/protocol/human-prompts";
 import { randomBytes } from "node:crypto";
 import { type IncomingMessage, type ServerResponse } from "node:http";
@@ -308,7 +311,7 @@ export async function route(
     return json(response, answer.status, answer.body);
   }
   const match =
-    /^\/session\/([^/]+)(?:\/(close|messages|usage|transcript(?:\/(?:detail|page))?|status|activity|human-prompts|prompt|compact|fork|attach|dispatch|cancel|abort|structured-output|interactions(?:\/[^/]+(?:\/hold)?)?|config|commands(?:\/refresh)?|mcp|approvals(?:\/[^/]+(?:\/hold)?)?|runtime-health))?$/.exec(
+    /^\/session\/([^/]+)(?:\/(close|messages|usage|transcript(?:\/(?:detail|page))?|status|activity|human-prompts|prompt|compact|fork|attach|dispatch|cancel|abort|structured-output|interactions(?:\/[^/]+(?:\/hold)?)?|config|commands(?:\/refresh)?|mcp|approvals(?:\/[^/]+(?:\/hold)?)?|tasks\/[^/]+\/stop|runtime-health))?$/.exec(
       url.pathname,
     );
   if (!match) return json(response, 404, { error: "Not found" });
@@ -404,11 +407,20 @@ export async function route(
     );
   }
   // Usage reconciliation may run while the session is idle and unmounted.
+  // A sub-agent the agent lets the client cancel (`stopAcpBackgroundTask`).
+  if (action?.startsWith("tasks/") && action.endsWith("/stop") && request.method === "POST") {
+    const taskId = decodeURIComponent(action.slice("tasks/".length, -"/stop".length));
+    if (!stopAcpBackgroundTask(state, taskId)) {
+      return json(response, 409, { error: "That background task cannot be stopped" });
+    }
+    return json(response, 202, { stopped: true });
+  }
   if (action === "usage" && request.method === "GET") {
     return json(response, 200, { contextUsage: publicContextUsage(state) });
   }
   if (action === "status" && request.method === "GET") {
     const contextUsage = publicContextUsage(state);
+    const backgroundTasks = publicAcpBackgroundTasks(state);
     const readiness = await acpReadiness(provider, providerConfig.authMethodEnv, {
       ...process.env,
       ...providerConfig.env,
@@ -428,6 +440,8 @@ export async function route(
       ...publicCommandRevision(state),
       runtime: publicRuntime(state),
       ...(readiness ? { readiness } : {}),
+      ...publicForkCapability(state),
+      ...(backgroundTasks ? { backgroundTasks } : {}),
     };
     // The state revision covers this body and the `/approvals` and
     // `/interactions` bodies the backend reads beside it (D7).
@@ -1034,6 +1048,15 @@ export async function route(
             }
           }
         }
+        // A turn the user stopped is interrupted whatever the agent answered
+        // (an agent may finish the step it was on and report `end_turn`).
+        if (stopReason === "cancelled" || state.retryCancelledPromptSequence === promptSequence) {
+          appendInterruptionRow(
+            state,
+            turnInterruption(state, result, promptSequence),
+            promptSequence,
+          );
+        }
         const terminalError = turnTerminalError(state, stopReason, promptSequence);
         if (requestId)
           setPromptJournal(state, {
@@ -1338,4 +1361,20 @@ export function json(response: ServerResponse, status: number, value: unknown): 
     }
     sendJson(response, status, encoded, true);
   });
+}
+
+/**
+ * Whether this session can fork, for the backend to narrow a platform that
+ * offers fork (`capabilityLimits.withoutFork`). Grok's extension always can;
+ * another agent can when its last initialized child advertised
+ * `sessionCapabilities.fork`. Unknown (no child initialized yet) is omitted,
+ * which narrows nothing.
+ */
+function publicForkCapability(state: SessionState): JsonObject {
+  if (sessionForkMethods(provider)) return { capabilities: { fork: true } };
+  const child = state.child;
+  if (child?.forkCapabilityKnown) state.lastForkSupported = child.sessionForkSupported;
+  return state.lastForkSupported === undefined
+    ? {}
+    : { capabilities: { fork: state.lastForkSupported } };
 }

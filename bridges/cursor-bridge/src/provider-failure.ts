@@ -12,12 +12,14 @@
  * Nothing here retries. A capacity refusal still has no shape to classify on
  * (to-do 1010 task 4); `retryAfterMs` is kept so that backoff can honour it.
  */
-import type { ProviderFailureReason } from "@orkestrator/protocol/provider-failures";
+import type { NativeAgentRateLimitWindow } from "@orkestrator/protocol/native-agent";
+import {
+  boundedRetryAfterMs,
+  type ProviderFailureReason,
+} from "@orkestrator/protocol/provider-failures";
 import { stateChanged } from "./state-revision.js";
-import type { CursorRateLimitWindow, CursorTurnFailure, SessionState } from "./state.js";
+import type { CursorTurnFailure, SessionState } from "./state.js";
 
-/** The longest `retryAfterMs` kept. Anything past a day is not a retry hint. */
-export const MAX_RETRY_AFTER_MS = 24 * 60 * 60 * 1000;
 export const CURSOR_RATE_LIMIT_LABEL = "Cursor API requests";
 
 const MAX_CAUSE_DEPTH = 5;
@@ -59,7 +61,9 @@ export function cursorErrorFacts(error: unknown): CursorErrorFacts {
   const rateLimited = chain.find((entry) => entry.name === "RateLimitError");
   let retryAfterMs: number | undefined;
   for (const entry of chain) {
-    retryAfterMs = boundedInteger(entry.retryAfterMs, MAX_RETRY_AFTER_MS);
+    // The shared bound (`boundedRetryAfterMs`, 0 to 24 h, clamped), so the
+    // value is the one the backend would accept from the wire anyway.
+    retryAfterMs = boundedRetryAfterMs(entry.retryAfterMs);
     if (retryAfterMs !== undefined) break;
   }
   const window =
@@ -148,24 +152,26 @@ export function publicTurnFailure(state: SessionState): Record<string, unknown> 
   if (state.status !== "error" || !failure || failure.forError !== state.error) return {};
   return {
     ...(failure.reason ? { failureReason: failure.reason } : {}),
+    // `bridgeSessionErrorFields` (backend `http-bridge/transport.ts`) reads
+    // `resetsAt` and `retryAfterMs` from here onto the error row's `failure`.
     failedTurn: {
       id: failure.turnId,
       occurredAt: failure.occurredAt,
       ...(failure.resetsAt ? { resetsAt: failure.resetsAt } : {}),
+      ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
     },
   };
 }
 
 /**
- * The quota window as a shared `rateLimits` entry, while it still says
- * something: until its reset passes, or for an hour when Cursor sent no reset.
- * `limit`, `remaining` and `retryAfterMs` ride along under the names the
- * shared window is due to gain; today's backend drops them.
+ * The quota window as a shared `NativeAgentRateLimitWindow`, while it still
+ * says something: until its reset passes, or for an hour when Cursor sent no
+ * reset.
  */
 export function publicRateLimits(
   state: SessionState,
   now: number = Date.now(),
-): Array<Omit<CursorRateLimitWindow, "observedAt">> | undefined {
+): NativeAgentRateLimitWindow[] | undefined {
   const window = state.rateLimit;
   if (!window) return undefined;
   const expiresAt = window.resetsAt ? Date.parse(window.resetsAt) : window.observedAt + 3_600_000;

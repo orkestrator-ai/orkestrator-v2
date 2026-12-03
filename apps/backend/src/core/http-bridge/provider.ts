@@ -114,6 +114,7 @@ import { readBridgeSessionBranches, switchBridgeSessionBranch } from "./session-
 import { readBridgeHumanPrompts } from "./human-prompts.js";
 import { HttpBridgeSteerQualification } from "./steer-qualification.js";
 import { isAcpBridgeAgent, servesSharedBridgeSurface } from "./bridge-agents.js";
+import { acpCapabilityLimitsField, bridgeBackgroundTasks } from "./acp-session-state.js";
 
 export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   readonly agent: HttpBridgeAgent;
@@ -726,6 +727,9 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
         ...(runtime ? { runtime } : {}),
       };
       const statusNotices = snapshotNotices(noticeOptions);
+      const acpBackgroundTasks = isAcpBridgeAgent(this.agent)
+        ? bridgeBackgroundTasks(this.agent, payload?.backgroundTasks)
+        : undefined;
       return {
         status,
         messages,
@@ -753,6 +757,8 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
         // platform table. Pi reports it; the others do not, and absent leaves
         // the table standing.
         ...(interactionKinds ? { interactionKinds } : {}),
+        ...acpCapabilityLimitsField(this.agent, payload ?? undefined),
+        ...(acpBackgroundTasks ? { backgroundTasks: acpBackgroundTasks } : {}),
         ...(statusNotices.length > 0 ? { notices: statusNotices } : {}),
         ...(typeof providerError === "string" ? { error: providerError } : {}),
       };
@@ -1165,7 +1171,8 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   }
 
   async stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {
-    if (this.agent !== "claude") {
+    // An ACP bridge stops a sub-agent whose agent granted `capabilities.cancel`.
+    if (this.agent !== "claude" && !isAcpBridgeAgent(this.agent)) {
       throw new PromptRejectedError(`${this.agent} does not support background tasks`);
     }
     const response = await bridgeFetch(
@@ -1174,7 +1181,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       { method: "POST" },
       this.fetchImpl,
     );
-    await assertOkWithErrorDetail(response, "Claude background task stop");
+    await assertOkWithErrorDetail(response, `${this.agent} background task stop`);
   }
 
   async dismissSuggestedPrompt(sessionId: string): Promise<void> {

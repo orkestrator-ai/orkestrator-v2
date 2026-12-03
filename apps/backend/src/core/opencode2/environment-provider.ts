@@ -540,6 +540,12 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
     if (provider) await provider.abort(sessionId);
   }
 
+  /** Stop one background job; no server running means no job to stop. */
+  async stopBackgroundTask(sessionId: string, taskId: string): Promise<void> {
+    const provider = await this.observed();
+    if (provider) await provider.stopBackgroundTask(sessionId, taskId);
+  }
+
   async closeSession(sessionId: string): Promise<void> {
     const provider = await this.observed();
     if (provider) await provider.closeSession(sessionId);

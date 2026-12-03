@@ -25,7 +25,7 @@ import type {
   EngineTurnUsage,
 } from "./engine/types.js";
 import { TurnAccumulator } from "./sessions/turn-accumulator.js";
-import { mergeSpendControl } from "./app-server/spend-control.js";
+import { mergeSpendControl, spendControlWindow } from "./app-server/spend-control.js";
 import { type TurnRenderState } from "./messages/render-turn.js";
 import { UpdateCoalescer } from "./messages/coalescer.js";
 
@@ -469,21 +469,29 @@ export function mergeRateLimitWindows(
     });
   }
   // Stable presentation order regardless of which window the update carried.
-  return [...bySlot.values()].sort((left, right) =>
-    left.slot === right.slot ? 0 : left.slot === "primary" ? -1 : 1,
+  return [...bySlot.values()].sort(
+    (left, right) => RATE_LIMIT_SLOT_ORDER[left.slot] - RATE_LIMIT_SLOT_ORDER[right.slot],
   );
 }
 
+const RATE_LIMIT_SLOT_ORDER: Record<EngineRateLimitWindow["slot"], number> = {
+  primary: 0,
+  secondary: 1,
+  spend: 2,
+};
+
 /** The account limit state a runtime retains beside its rate-limit windows. */
 interface AccountLimitState {
+  accountRateLimits: EngineRateLimitWindow[];
   accountSpendControl: EngineSpendControl | undefined;
   accountRateLimitReachedType: string | undefined;
 }
 
 /**
  * Keeps an `account/rateLimits/updated` event's spend control and reached
- * type beside the windows. Both are sparse like the windows: absent leaves
- * the retained value standing.
+ * type beside the windows, and shows the spend control as the `spend` window
+ * (`spendControlWindow`). Both are sparse like the windows: absent leaves the
+ * retained value standing.
  */
 export function retainAccountLimitState(
   ctx: AccountLimitState,
@@ -491,19 +499,17 @@ export function retainAccountLimitState(
 ): void {
   ctx.accountSpendControl = mergeSpendControl(ctx.accountSpendControl, event.spendControl);
   ctx.accountRateLimitReachedType = event.rateLimitReachedType ?? ctx.accountRateLimitReachedType;
+  const spend = event.spendControl ? spendControlWindow(ctx.accountSpendControl) : undefined;
+  if (spend) ctx.accountRateLimits = mergeRateLimitWindows(ctx.accountRateLimits, [spend]);
 }
 
-/** The retained spend control and reached type, as usage snapshot fields. */
+/** The retained reached type, as a usage snapshot field. */
 export function accountLimitStateFields(ctx: AccountLimitState): {
-  spendControl?: EngineSpendControl;
   rateLimitReachedType?: string;
 } {
-  return {
-    ...(ctx.accountSpendControl ? { spendControl: ctx.accountSpendControl } : {}),
-    ...(ctx.accountRateLimitReachedType
-      ? { rateLimitReachedType: ctx.accountRateLimitReachedType }
-      : {}),
-  };
+  return ctx.accountRateLimitReachedType
+    ? { rateLimitReachedType: ctx.accountRateLimitReachedType }
+    : {};
 }
 
 /** Replace repeated snapshots for one turn and retain only the newest twenty. */

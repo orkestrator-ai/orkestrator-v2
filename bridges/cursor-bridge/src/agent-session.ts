@@ -76,7 +76,12 @@ import {
   rewindTranscriptTo,
   startTranscriptEpoch,
 } from "./transcript.js";
-import { appendResumeFallbackNotice, applyInteractionUpdate, savedFilePart } from "./translate.js";
+import {
+  appendInterruptionNotice,
+  appendResumeFallbackNotice,
+  applyInteractionUpdate,
+  savedFilePart,
+} from "./translate.js";
 import { trackTurnEvidence, type TurnEvidence } from "./change-evidence.js";
 import {
   assertSessionOpen,
@@ -1300,6 +1305,17 @@ async function recoverActiveRun(state: SessionState): Promise<void> {
       beginAssistantTurn(state);
       startTranscriptEpoch(state);
       await hydrateHistory(state);
+      // The SDK's history has no row for a stop, so the rebuilt transcript
+      // gets the same interruption row a live turn writes.
+      if (result?.status === "cancelled") {
+        appendInterruptionNotice(state, {
+          source: state.closed
+            ? "session"
+            : state.turnCancelRequested === true
+              ? "user"
+              : "provider",
+        });
+      }
       state.status = active.status === "error" ? "error" : "idle";
       state.error = active.error?.message;
       if (active.status === "error" && state.turnCancelRequested !== true) {

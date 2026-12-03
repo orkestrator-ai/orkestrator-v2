@@ -78,6 +78,10 @@
             "toolName": "execute",
             "toolState": "failure",
             "error": true
+          },
+          {
+            "type": "status",
+            "text": "Interrupted by user"
           }
         ]
       }

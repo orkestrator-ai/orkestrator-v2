@@ -6,10 +6,30 @@
  * whatever `peekSession` found, which may be nothing.
  */
 import { MCP_CONFIG_REPORTING_VERSION } from "@orkestrator/protocol/mcp-management";
+import type {
+  NativeAgentNoticeCode,
+  NativeAgentRuntimeNotice,
+} from "@orkestrator/protocol/native-agent";
 import { emptyRuntimeHealth } from "@orkestrator/protocol/runtime-health";
 import { claudeTaggedNotices } from "../services/claude-tagged-notices.js";
 import { openClaudeRuntime } from "../services/session-manager-runtime.js";
 import type { SessionState } from "../types/index.js";
+
+/**
+ * The shared notice code for a recorder notice, by the method it was recorded
+ * under: `RuntimeHealthRecorder` keeps no code of its own. Only a condition
+ * the shared vocabulary names gets one ("Provider-neutral turn shapes" in
+ * docs/architecture/agent-engines.md); Claude reports no MCP-starting notice.
+ */
+const NOTICE_CODES_BY_METHOD: Readonly<Record<string, NativeAgentNoticeCode>> = {
+  // Ultracode was asked for and the CLI did not apply it.
+  "settings/ultracode": "config-not-applied",
+};
+
+function withNoticeCode(notice: NativeAgentRuntimeNotice): NativeAgentRuntimeNotice {
+  const code = notice.method ? NOTICE_CODES_BY_METHOD[notice.method] : undefined;
+  return code ? { ...notice, code } : notice;
+}
 
 export function sessionRuntimeHealthBody(
   session: SessionState | undefined,
@@ -47,7 +67,7 @@ export function sessionRuntimeHealthBody(
   const { drift, notices } = session.health.snapshot();
   return {
     summary: { ...base, ...(drift ? { drift } : {}) },
-    notices: [...notices, ...tagged],
+    notices: [...notices.map(withNoticeCode), ...tagged],
     ...mcpConfig,
   };
 }

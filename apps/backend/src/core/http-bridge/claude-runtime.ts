@@ -104,11 +104,57 @@ const CLAUDE_TASK_KINDS: Record<string, NativeAgentBackgroundTaskKind> = {
   in_process_teammate: "teammate",
 };
 
-function kindField(taskType: unknown): { kind?: NativeAgentBackgroundTaskKind } {
+const NEUTRAL_TASK_KINDS: ReadonlySet<string> = new Set<NativeAgentBackgroundTaskKind>([
+  "shell",
+  "agent",
+  "workflow",
+  "remote-agent",
+  "mcp",
+  "teammate",
+  "media",
+  "other",
+]);
+
+/**
+ * The task's kind: a bridge that already speaks the provider-neutral
+ * vocabulary sends `kind` (Cursor, ACP), which wins; Claude sends its own
+ * `taskType`, mapped here.
+ */
+function kindField(taskType: unknown, kind?: unknown): { kind?: NativeAgentBackgroundTaskKind } {
+  if (typeof kind === "string" && NEUTRAL_TASK_KINDS.has(kind)) {
+    return { kind: kind as NativeAgentBackgroundTaskKind };
+  }
   if (typeof taskType !== "string" || taskType.length === 0) return {};
   return {
     kind: Object.hasOwn(CLAUDE_TASK_KINDS, taskType) ? CLAUDE_TASK_KINDS[taskType] : "other",
   };
+}
+
+/**
+ * A settled task's wall time: the CLI's own `duration_ms` (the bridge's
+ * `durationMs`, a shell command's run time since Claude Code 2.1.335), else
+ * the distance between its start and end. Absent while the task runs.
+ */
+function durationMsField(
+  task: Record<string, unknown>,
+): Pick<NativeAgentBackgroundTaskSummary, "durationMs"> {
+  if (isLiveTaskStatus(task.status)) return {};
+  const reported = task.durationMs;
+  if (typeof reported === "number" && Number.isFinite(reported) && reported >= 0) {
+    return { durationMs: reported };
+  }
+  const { startedAt, endedAt } = task;
+  // Only clocks the snapshot can also express as dates (`isoFromEpoch`).
+  if (
+    typeof startedAt === "number" &&
+    typeof endedAt === "number" &&
+    isoFromEpoch(startedAt) !== undefined &&
+    isoFromEpoch(endedAt) !== undefined &&
+    endedAt >= startedAt
+  ) {
+    return { durationMs: endedAt - startedAt };
+  }
+  return {};
 }
 
 /** The bridge's end reasons, in the protocol's spelling. */
@@ -283,7 +329,7 @@ export function normalizeClaudeBackgroundTasks(
           ...outputFileField(task.outputFile),
           ...usageField(task.usage),
           ...agentRoleField(task.subagentType),
-          ...kindField(task.taskType),
+          ...kindField(task.taskType, task.kind),
           ...nameField("parentTaskId", task.parentTaskId),
           ...textField("prompt", task.prompt),
           ...textField("command", task.command),
@@ -293,6 +339,13 @@ export function normalizeClaudeBackgroundTasks(
           ...nameField("lastToolName", task.lastToolName),
           ...textField("progressSummary", task.progressSummary),
           ...pausedMsField(task.pausedMs),
+          ...durationMsField(task),
+          // The bridge's stop path (`POST /session/:id/tasks/:taskId/stop`)
+          // asks the CLI that owns the task, whatever its kind, while it
+          // runs; a settled task has nothing left to stop. A bridge that knows
+          // a running task cannot be stopped (a Cursor sub-agent: the SDK has
+          // no per-child stop) says so with `cancellable: false`, which wins.
+          cancellable: task.cancellable !== false && isLiveTaskStatus(task.status),
           ...endReasonField(task.endReason),
           ...workflowAgentsField(task.workflowAgents, task.workflowAgentsOmitted),
           ...workflowAgentCountsField(task.workflowAgentCounts),

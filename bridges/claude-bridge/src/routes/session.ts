@@ -111,7 +111,6 @@ import { registerSessionCloseRoute } from "./session-close.js";
 import { readSessionActivityObservation } from "./session-activity.js";
 import { registerSessionTranscriptRoutes } from "./session-transcript.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { classifyUsageLimitError } from "@orkestrator/protocol/agent-usage-limits";
 import { parseCapabilityPlugins } from "../services/capability-session-plugins.js";
 
 const log = createLogger("bridge.claude");
@@ -192,17 +191,12 @@ function sessionErrorStatus(error: unknown): 400 | 404 | 409 | 500 | 503 {
 }
 
 /**
- * Whether a turn's rejection is a usage-limit refusal. The turn marks its own
- * rejection with a plain `usageLimited` property when it classified the
- * refusal, including from a rejected `rate_limit_event` whose result wording no
- * classifier recognises (`markUsageLimitError` in the turn lifecycle). A plain
- * property for the same reason `sessionErrorStatus` reads `code`. The text
- * classifier remains the fallback for a rejection the turn did not settle.
+ * Whether the turn classified this rejection as a usage-limit refusal,
+ * including from a rejected `rate_limit_event` with generic result wording.
  */
 function isUsageLimitedRejection(error: unknown): boolean {
   try {
-    if ((error as { usageLimited?: unknown } | null)?.usageLimited === true) return true;
-    return classifyUsageLimitError(error instanceof Error ? error.message : error) !== null;
+    return (error as { usageLimited?: unknown } | null)?.usageLimited === true;
   } catch {
     return false;
   }
@@ -236,16 +230,15 @@ function isReportedTurnFailure(error: unknown): boolean {
 }
 
 /**
- * Log a prompt turn that failed after the route accepted it. A turn the
- * provider refused on a used-up plan allowance was already recorded by the
- * turn as `prompt.usage-limited` and is reported to the session; it is an
- * account state, not a processing fault, so it is not logged again as one.
- * Nor is one refused on another provider state (`prompt.provider-refused`).
- * Any other failure the turn already logged as `prompt.failed` is kept at
- * debug, with its message, so one failed turn is one error in the
- * diagnostics. Only a rejection the turn never reported is an error here.
+ * Log a rejection after the route committed to accepting the prompt. An
+ * unreported rejection needs an error here because the caller received 202
+ * and cannot see the refusal in its response.
  */
 export function logPromptProcessingFailure(error: unknown): void {
+  if (!isReportedTurnFailure(error)) {
+    log.error("prompt.processing-failed", { error: formatLogError(error) });
+    return;
+  }
   if (isUsageLimitedRejection(error)) {
     log.debug("prompt.processing-usage-limited");
     return;
@@ -254,11 +247,7 @@ export function logPromptProcessingFailure(error: unknown): void {
     log.debug("prompt.processing-provider-refused");
     return;
   }
-  if (isReportedTurnFailure(error)) {
-    log.debug("prompt.processing-reported", { error: formatLogError(error) });
-    return;
-  }
-  log.error("prompt.processing-failed", { error: formatLogError(error) });
+  log.debug("prompt.processing-reported", { error: formatLogError(error) });
 }
 
 /**
@@ -1040,6 +1029,7 @@ session.post("/:id/prompt", async (c) => {
     if (requestId) {
       const dispatchState = await claimPromptDispatch(id, requestId, () => {
         let resolveStarted: (() => void) | undefined;
+        let queryStarted = false;
         let rejectStarted: ((error: unknown) => void) | undefined;
         const started = new Promise<void>((resolve, reject) => {
           resolveStarted = resolve;
@@ -1053,7 +1043,10 @@ session.post("/:id/prompt", async (c) => {
             requestId,
           },
           {
-            onQueryStarted: () => resolveStarted?.(),
+            onQueryStarted: () => {
+              queryStarted = true;
+              resolveStarted?.();
+            },
           },
         );
         void completion.then(
@@ -1064,7 +1057,10 @@ session.post("/:id/prompt", async (c) => {
           },
           (error) => {
             rejectStarted?.(error);
-            logPromptProcessingFailure(error);
+            // A rejection before the SDK handoff fails the claim, and the
+            // route answers and logs it below; logging it here as well made
+            // one refused prompt two errors.
+            if (queryStarted) logPromptProcessingFailure(error);
           },
         );
         return { started, completion };
@@ -1129,8 +1125,16 @@ session.post("/:id/prompt", async (c) => {
     // A conflict is the session answering as designed (a CLI still running
     // background work, a claim another request holds), and its caller
     // retries it: an ERROR per attempt filled a day's log with 11,843 of them.
-    if (status === 409) log.warn("prompt.refused", { status, error: formatLogError(error) });
-    else log.error("prompt.send-failed", { error: formatLogError(error) });
+    // A 503 is the same kind of refusal: it provably did nothing and the
+    // backend retries it. A rejection the turn already recorded (a usage
+    // limit, a provider refusal, a reported failure) is not reported again.
+    if (status === 409 || status === 503) {
+      log.warn("prompt.refused", { status, error: formatLogError(error, { stack: false }) });
+    } else if (isReportedTurnFailure(error)) {
+      log.debug("prompt.send-reported", { status, error: formatLogError(error) });
+    } else {
+      log.error("prompt.send-failed", { status, error: formatLogError(error) });
+    }
     return c.json({ error: errorMessage(error, "Failed to send prompt") }, status);
   }
 });

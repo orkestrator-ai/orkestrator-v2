@@ -169,6 +169,24 @@ describe("what is kept", () => {
     });
   });
 
+  test("a Claude prompt send error keeps the response status and error identity", () => {
+    const error = Object.assign(new Error(SECRET), { code: "ENOENT", syscall: "open" });
+    const fields = { status: 500, error: formatLogError(error) };
+
+    expect(
+      projectEssentialRecord(record("bridge.claude", "prompt.send-failed", "error", fields), TS)
+        ?.fields,
+    ).toEqual({
+      status: 500,
+      "error.name": "Error",
+      "error.code": "ENOENT",
+      "error.syscall": "open",
+    });
+    expect(
+      projectEssentialRecord(record("bridge.claude", "prompt.send-failed", "warn", fields), TS),
+    ).toBeNull();
+  });
+
   test("an undeclared error keeps numbers, booleans and fixed labels, and no other string", () => {
     const projected = projectEssentialRecord(
       record("desktop", "startup.failed", "error", {

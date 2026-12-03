@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
-import { configureLogger } from "@orkestrator/protocol/logger";
+import { projectEssentialRecord } from "@orkestrator/protocol/log-essential";
+import { configureLogger, type LogRecord } from "@orkestrator/protocol/logger";
 import {
   createSession,
+  mockGetPluginsForSdk,
   nextQueryCall,
+  releaseWithBackgroundWork,
   track,
   waitFor,
   withTemporaryClaudeHome,
 } from "../services/session-manager-test-harness.js";
 import { markTurnFailureReported } from "../services/session-manager-prompt-turn-lifecycle.js";
+import { sessionOperationError } from "../services/session-manager-core.js";
+import { assertClaudeRuntimeAccepts } from "../services/session-manager-runtime.js";
 import sessionRoutes, { logPromptProcessingFailure } from "./session.js";
 
 /**
@@ -44,16 +49,24 @@ let debugs: ReturnType<typeof spyOn<Console, "debug">>;
 const lines = (spy: { mock: { calls: unknown[][] } }) =>
   spy.mock.calls.map((call) => String(call[0]));
 const bridgeErrorLines = () => lines(errors).filter((line) => line.includes("[bridge.claude]"));
+const essentialRecords: LogRecord[] = [];
 
 beforeEach(() => {
   errors = spyOn(console, "error").mockImplementation(() => {});
   warnings = spyOn(console, "warn").mockImplementation(() => {});
   debugs = spyOn(console, "debug").mockImplementation(() => {});
-  configureLogger({ areaLevels: { "bridge.claude": "debug" } });
+  essentialRecords.length = 0;
+  configureLogger({
+    areaLevels: { "bridge.claude": "debug" },
+    essentialSink: (record) => {
+      const projected = projectEssentialRecord(record, record.ts);
+      if (projected) essentialRecords.push(projected);
+    },
+  });
 });
 
 afterEach(() => {
-  configureLogger({ areaLevels: {} });
+  configureLogger({ areaLevels: {}, essentialSink: null });
   errors.mockRestore();
   warnings.mockRestore();
   debugs.mockRestore();
@@ -234,4 +247,94 @@ describe("logPromptProcessingFailure", () => {
     expect(reported).toHaveLength(1);
     expect(reported[0]).toContain("Claude ended the turn on an API error.");
   });
+});
+
+/**
+ * The shape behind every `prompt.send-failed` error this host's service log
+ * kept up to 2.39.8-beta (digest 20261202T234921Z-f411777f): a CLI still
+ * running background work refused a prompt whose launch profile changed after
+ * the route's own pre-check, so the refusal surfaced inside the dispatch. The
+ * route answered 409, but the claim's completion handler had already logged
+ * the same rejection as an error-level `prompt.processing-failed`, and the
+ * route's catch logged it again as `prompt.send-failed`. A refusal is a
+ * designed answer the caller retries when it receives 409. A refusal after
+ * 202 has no HTTP error response, so essential diagnostics must record it.
+ */
+for (const withRequestId of [true, false]) {
+  test(`a background-work refusal logs ${withRequestId ? "one warning with a request id" : "one essential error after 202"}`, async () => {
+    await withTemporaryClaudeHome("claude-dispatch-refusal-route-", async () => {
+      const { session, call, firstPrompt } = await releaseWithBackgroundWork(
+        `dispatch-refusal-${withRequestId}`,
+      );
+      // Count how many plugin reads the route's pre-check makes, then let a
+      // plugin appear only after it: the change lands between the check and
+      // the dispatch, as a repository edit can.
+      let reads = 0;
+      mockGetPluginsForSdk.mockImplementation(async () => {
+        reads += 1;
+        return [];
+      });
+      await assertClaudeRuntimeAccepts(session, undefined);
+      const preCheckReads = reads;
+      reads = 0;
+      mockGetPluginsForSdk.mockImplementation(async () => {
+        reads += 1;
+        return reads <= preCheckReads ? [] : [{ type: "local", path: "/test/new-plugin" }];
+      });
+
+      const response = await app.request(`/session/${session.id}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "after the edit",
+          ...(withRequestId ? { requestId: "dispatch-refusal" } : {}),
+        }),
+      });
+
+      const refusedLine = "[bridge.claude] prompt.refused";
+      if (withRequestId) {
+        expect(response.status).toBe(409);
+        expect(((await response.json()) as { error: string }).error).toContain(
+          "still running background work",
+        );
+        expect(lines(warnings).filter((line) => line.startsWith(refusedLine))).toHaveLength(1);
+        expect(bridgeErrorLines()).toEqual([]);
+        expect(essentialRecords).toEqual([]);
+      } else {
+        expect(response.status).toBe(202);
+        await waitFor(() =>
+          essentialRecords.some((record) => record.event === "prompt.processing-failed"),
+        );
+        expect(essentialRecords).toEqual([
+          expect.objectContaining({
+            area: "bridge.claude",
+            event: "prompt.processing-failed",
+            level: "error",
+          }),
+        ]);
+        expect(lines(warnings).filter((line) => line.startsWith(refusedLine))).toEqual([]);
+      }
+      expect(session.status).toBe("idle");
+
+      call.finish();
+      await firstPrompt;
+    });
+  });
+}
+
+test.each(["conflict", "unavailable", "invalid"] as const)(
+  "an unreported %s rejection after acceptance is a processing failure",
+  (code) => {
+    logPromptProcessingFailure(sessionOperationError(code, "refused"));
+
+    expect(bridgeErrorLines()).toHaveLength(1);
+    expect(bridgeErrorLines()[0]).toStartWith(PROCESSING_FAILED);
+  },
+);
+
+test("an unmarked usage-limit text match after acceptance is a processing failure", () => {
+  logPromptProcessingFailure(new Error("Cannot read /test/usage-limit/preferences.json"));
+
+  expect(bridgeErrorLines()).toHaveLength(1);
+  expect(bridgeErrorLines()[0]).toStartWith(PROCESSING_FAILED);
 });

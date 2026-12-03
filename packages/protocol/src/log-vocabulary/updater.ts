@@ -12,7 +12,7 @@ export const UPDATER_LOG_AREAS = defineLogAreas({
       "release.not-ready":
         "The newest release has no update files for this platform yet, so the check uses the one before it.",
       "library.message":
-        "One line from electron-updater at its own level. Its debug output, which includes the differential download plan, is off by default.",
+        "One line from electron-updater at its own level, except that its error lines are warnings: each is a recoverable fallback or a failure also logged as update.failed, check.failed or download.failed. Its debug output, which includes the differential download plan, is off by default.",
       "remote.check-failed": "A check a remote client requested failed.",
       "remote.installing": "Installing an update for a remote client.",
       "remote.read-failed": "Update requests could not be read from the Local backend.",

@@ -31,6 +31,13 @@ function libraryFields(message: unknown) {
  *
  * `debug` reads as absent while the level is off because the library checks for
  * the method before it serializes the plan, so an unused plan is never built.
+ *
+ * The library's `error` lines are written as warnings. Its constructor logs
+ * every `error` event it emits, so each failed background check (offline, a
+ * GitHub outage) arrived at error level while the controller reported the same
+ * failure as an `update.failed` warning. Its other error lines are a
+ * recoverable fallback to a full download, or precede an error that is thrown
+ * or emitted and so reaches the controller too.
  */
 export function createUpdaterLibraryLogger(
   log: UpdaterLog = createLogger("updater"),
@@ -39,7 +46,7 @@ export function createUpdaterLibraryLogger(
   return {
     info: (message) => log.info("library.message", libraryFields(message)),
     warn: (message) => log.warn("library.message", libraryFields(message)),
-    error: (message) => log.error("library.message", libraryFields(message)),
+    error: (message) => log.warn("library.message", libraryFields(message)),
     get debug() {
       return log.isEnabled("debug") ? debug : undefined;
     },

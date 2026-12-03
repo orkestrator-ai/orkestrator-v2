@@ -1554,6 +1554,13 @@ library's default `console` logger. Its lines become `updater` `library.message`
 entries at the library's own level, with credential shapes redacted, so a signed
 download URL loses its signature.
 
+The library's `error` lines are written at Warn. Its constructor logs every `error`
+event it emits through `logger.error`, so each failed background check (offline, a
+GitHub outage) produced an error line that duplicated the controller's own
+`update.failed` warning. Its other error lines are a recoverable fallback to a full
+download, or precede an error the controller also reports (`update.failed`,
+`check.failed` or `download.failed`).
+
 The differential download plan is the library's `debug` output. It made up most of
 the lines in a sampled log. It is now off by default, and neither built nor written.
 To see it, set `updater` to Debug in **Log detail**, or

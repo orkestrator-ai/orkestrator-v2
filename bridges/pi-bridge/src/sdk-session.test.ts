@@ -944,6 +944,8 @@ describe("extension dialogs (Pi 1.6.1 blockedKind)", () => {
         expect.objectContaining({ kind: "question", blockedKind: "question", isBlocking: true }),
       ]);
       const id = asked.interactions[0].interactionId;
+      const option = asked.interactions[0].questions[0].options[0];
+      expect(option).toEqual({ label: "staging", value: "0" });
       const held = await call(`/session/${state.id}/interactions/${id}/hold`, {
         method: "POST",
         body: JSON.stringify({ held: true }),
@@ -951,13 +953,13 @@ describe("extension dialogs (Pi 1.6.1 blockedKind)", () => {
       expect(held.status).toBe(200);
       const answered = await call(`/session/${state.id}/interactions/${id}`, {
         method: "POST",
-        body: JSON.stringify({ action: "accept", answers: { answer: ["staging"] } }),
+        body: JSON.stringify({ action: "accept", answers: { answer: [option.value] } }),
       });
       expect(answered.status).toBe(200);
       expect(await chosen).toBe("staging");
       const gone = await call(`/session/${state.id}/interactions/${id}`, {
         method: "POST",
-        body: JSON.stringify({ action: "accept", answers: { answer: ["staging"] } }),
+        body: JSON.stringify({ action: "accept", answers: { answer: [option.value] } }),
       });
       expect(gone.status).toBe(404);
     });

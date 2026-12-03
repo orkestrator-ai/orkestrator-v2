@@ -53,18 +53,21 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       },
       "main-thread.host-suspended": {
         description:
-          "A main-thread timer fired late because the machine slept (its CPU time counters stopped), not because the thread was held, so it is not a stall. `suspendedMs` is the sleep, `lagMs` the whole lateness and `suppressed` the suspensions not written since the last line.",
+          "A main-thread timer fired late because the machine slept (its CPU time counters stopped, or the OS announced the sleep through Electron's `powerMonitor`), not because the thread was held, so it is not a stall. `suspendedMs` is the sleep, `lagMs` the whole lateness, `announcedMs` the part the OS announced (absent when only the counters found it) and `suppressed` the suspensions not written since the last line.",
         essential: true,
         fields: {
           suspendedMs: "number",
           lagMs: "number",
           intervalMs: "number",
           suppressed: "number",
+          announcedMs: "number",
         },
       },
       "menu.open-external-failed":
         "A menu item could not open its page in the default browser (Help → Release Notes).",
       "node-listen.failed": "A node listener notification could not be applied.",
+      "power-events.unavailable":
+        "Electron's `powerMonitor` could not be subscribed to, so the main-thread stall monitor tells a sleep from a stall by the host CPU counters alone.",
       "process-memory":
         "Development only: working set per Electron process type, sampled on an interval.",
       "process-memory.failed": "Development only: one process memory sample could not be read.",

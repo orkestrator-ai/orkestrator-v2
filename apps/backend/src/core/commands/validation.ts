@@ -1,4 +1,5 @@
 import { isValidTimeZone } from "@orkestrator/protocol/schedule-time";
+import { addressFindingsRepairsPreExistingEnabled } from "@orkestrator/protocol/address-findings-pre-existing";
 import { parseNativeAgentCommandIntent } from "@orkestrator/protocol/agent-command-catalogue";
 import { createHash } from "node:crypto";
 import {
@@ -228,6 +229,10 @@ export function redactGlobalConfig(global: AppConfig["global"]): RendererGlobalC
   return {
     ...safeGlobal,
     addressFindingsPreExistingRepairSupported: true,
+    // The effective value, not the stored one: a config that never changed the
+    // switch has no field, and a client must not have to know this backend's
+    // default (it changed to on, and an older backend still reads absent as off).
+    addressFindingsRepairsPreExisting: addressFindingsRepairsPreExistingEnabled(global),
     githubTokenConfigured: Boolean(githubToken?.trim()),
     anthropicApiKeyConfigured: Boolean(anthropicApiKey?.trim()),
     anthropicApiKeySource,

@@ -10,7 +10,8 @@ export const ADDRESS_FINDINGS_PRE_EXISTING_LABEL =
 /**
  * Whether Address Findings (build pipeline, Multi Review, a graph's Address
  * node) also repairs recorded validation failures that already fail on the
- * base branch, instead of only excusing them with evidence. Off by default
+ * base branch, instead of only excusing them with evidence. On by default
+ * since 2026-12-03; the backend reports its effective value
  * (`address-findings-pre-existing.ts` in the protocol package).
  */
 export function AddressFindingsPreExistingSetting({

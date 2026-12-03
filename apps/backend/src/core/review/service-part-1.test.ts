@@ -439,7 +439,8 @@ test.each([
           await service.advanceNow(started.id);
           return (await snapshot(started.id))?.phase === "ready";
         });
-        if (enabled) await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: true });
+        // The switch is on by default, so off is set explicitly.
+        await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: enabled });
 
         const addressed = await service.address(started.id);
         expect((await storage.getMultiReviewWorkflow(started.id))?.addressFindingsRepair).toEqual(

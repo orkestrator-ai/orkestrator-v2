@@ -108,6 +108,7 @@ describe("Electron backend command registry", () => {
           global: {
             ...requiredGlobal,
             addressFindingsPreExistingRepairSupported: true,
+            addressFindingsRepairsPreExisting: true,
             githubTokenConfigured: true,
             anthropicApiKeyConfigured: false,
             anthropicApiKeySource: "none",

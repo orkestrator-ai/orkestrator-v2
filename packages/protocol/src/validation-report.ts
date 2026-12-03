@@ -12,7 +12,10 @@
  * apart from every other command. `failures` lists every failing test the
  * failure triage named, each with one plain label; `pre-existing` marks a test
  * that also failed on the merge base (rerun on a checkout of it, the target
- * branch's CI there, or another pipeline validated on the same merge base). It is derived from the package's
+ * branch's CI there, or another pipeline validated on the same merge base).
+ * `outcome` sums it up for the change: `passed-except-pre-existing` when the
+ * only failures are ones the merge base already has, so a failure the branch
+ * inherited does not fail the branch's validation. It is derived from the package's
  * own `validation`, `validationPlan` and `failureTriage` when the package is
  * sealed, and never runs anything. Browser-safe.
  */
@@ -50,6 +53,25 @@ export const VALIDATION_REPORT_FAILURE_LABELS = [
 ] as const;
 export type ValidationReportFailureLabel = (typeof VALIDATION_REPORT_FAILURE_LABELS)[number];
 
+/**
+ * The round's validation, judged for this change.
+ *
+ * - `passed`: no check failed or stopped short.
+ * - `passed-except-pre-existing`: checks failed, but every failing test is
+ *   accounted for, none is the change's own (`changedTests` did not fail and
+ *   no failure's triage verdict is `related` or `undetermined`), and each is
+ *   `pre-existing` (or `flaky` alongside one). Validation passed for this
+ *   change; the failures are the merge base's.
+ * - `failed`: anything else, including a failure no listed test explains.
+ *   Read `failures` and `unexplainedCommands` to see which.
+ */
+export const VALIDATION_REPORT_OUTCOMES = [
+  "passed",
+  "passed-except-pre-existing",
+  "failed",
+] as const;
+export type ValidationReportOutcome = (typeof VALIDATION_REPORT_OUTCOMES)[number];
+
 export type ValidationReportCommandStatus = "passed" | "failed" | "skipped" | "incomplete";
 
 export interface ValidationReportCommand {
@@ -78,6 +100,12 @@ export interface ValidationReportFailure {
 
 export interface ValidationReport {
   version: typeof VALIDATION_REPORT_VERSION;
+  /**
+   * The round's validation judged for this change; see
+   * {@link VALIDATION_REPORT_OUTCOMES}. Absent on reports sealed before it
+   * existed.
+   */
+  outcome?: ValidationReportOutcome;
   /**
    * The plan's `scope: "changed"` commands and their results, in plan order.
    * Empty when the plan named none; {@link changedTestsNote} then says why.
@@ -200,20 +228,61 @@ export function buildValidationReport(input: {
     })
     .map((entry) => entry.command)
     .slice(0, MAX_VALIDATION_REPORT_COMMANDS);
+  const omittedFailures = (failureTriage?.commands ?? []).reduce(
+    (total, command) => total + command.omittedFailures,
+    0,
+  );
 
   return {
     version: VALIDATION_REPORT_VERSION,
+    outcome: validationReportOutcome({
+      validation,
+      changedTests,
+      failureTriage,
+      unexplainedCommands,
+      omittedFailures,
+    }),
     changedTests,
     ...(changedTestsNote ? { changedTestsNote } : {}),
     mergeBase: failureTriage?.mergeBase ?? null,
     failures,
-    omittedFailures: (failureTriage?.commands ?? []).reduce(
-      (total, command) => total + command.omittedFailures,
-      0,
-    ),
+    omittedFailures,
     unexplainedCommands,
     counts,
   };
+}
+
+const FAILING_STATUSES: readonly string[] = ["failed", "incomplete"];
+
+function validationReportOutcome(input: {
+  validation: readonly ReportValidationEntry[];
+  changedTests: readonly ValidationReportCommand[];
+  failureTriage?: ValidationFailureTriage;
+  unexplainedCommands: readonly string[];
+  omittedFailures: number;
+}): ValidationReportOutcome {
+  if (!input.validation.some((entry) => FAILING_STATUSES.includes(entry.status))) return "passed";
+  // Every failing check must be accounted for by listed tests, and the
+  // change's own tests must not be among the failures.
+  if (
+    input.unexplainedCommands.length > 0 ||
+    input.omittedFailures > 0 ||
+    input.changedTests.some((entry) => FAILING_STATUSES.includes(entry.status))
+  )
+    return "failed";
+  const failures = (input.failureTriage?.commands ?? []).flatMap((command) => command.failures);
+  if (failures.length === 0) return "failed";
+  // Only a failure the triage judged `unrelated` can be inherited; anything
+  // `related` or `undetermined` stays the branch's to judge.
+  const inherited = failures.every((failure) => {
+    if (failure.verdict !== "unrelated") return false;
+    const label = validationReportFailureLabel(failure);
+    return label === "pre-existing" || label === "flaky";
+  });
+  return inherited &&
+    failures.some((failure) => validationReportFailureLabel(failure) === "pre-existing")
+    ? "passed-except-pre-existing"
+    : "failed";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -239,6 +308,8 @@ export function isValidationReport(value: unknown): value is ValidationReport {
   if (
     !isRecord(value) ||
     value.version !== VALIDATION_REPORT_VERSION ||
+    (value.outcome !== undefined &&
+      !VALIDATION_REPORT_OUTCOMES.includes(value.outcome as ValidationReportOutcome)) ||
     !Array.isArray(value.changedTests) ||
     value.changedTests.length > MAX_VALIDATION_REPORT_COMMANDS ||
     !value.changedTests.every(
@@ -292,12 +363,25 @@ export function validationReportLabelText(label: ValidationReportFailureLabel): 
   return LABEL_TEXT[label];
 }
 
+const OUTCOME_TEXT: Record<ValidationReportOutcome, string> = {
+  passed: "Passed: every check passed.",
+  "passed-except-pre-existing":
+    "Passed for this change: every failing test also fails on the merge base (pre-existing), and the change's own tests did not fail.",
+  failed: "Not passed: at least one failure is not shown to be pre-existing; judge each below.",
+};
+
+/** Plain-text summary of an outcome, e.g. in a prompt or a summary line. */
+export function validationReportOutcomeText(outcome: ValidationReportOutcome): string {
+  return OUTCOME_TEXT[outcome];
+}
+
 /**
- * The report as short Markdown: the changed tests first, then each failing
- * test with its label. Bounded by the report's own caps.
+ * The report as short Markdown: the outcome, the changed tests, then each
+ * failing test with its label. Bounded by the report's own caps.
  */
 export function renderValidationReportMarkdown(report: ValidationReport): string {
-  const lines = ["### Changed tests"];
+  const lines = report.outcome ? ["### Outcome", `- ${OUTCOME_TEXT[report.outcome]}`, ""] : [];
+  lines.push("### Changed tests");
   if (report.changedTests.length === 0) {
     lines.push(`- ${report.changedTestsNote ?? CHANGED_TESTS_NOTE_NONE_PLANNED}`);
   } else {

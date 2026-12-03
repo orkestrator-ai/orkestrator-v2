@@ -71,7 +71,12 @@ export interface CoreFieldsSnapshot {
   reviewLensPresets: ReviewLensPreset[];
   /** Which runtime runs new Multi Reviews (item 301); absent is bespoke. */
   multiReviewEngine: MultiReviewEngine;
-  /** Address Findings also repairs pre-existing base-branch failures; absent is off. */
+  /**
+   * Address Findings also repairs pre-existing base-branch failures. Stored
+   * as `true` or `false` once changed: the backend reports its effective value
+   * (absent is on since 2026-12-03, off on older backends), so storing the
+   * form's value is the only way both kinds of backend get what the user chose.
+   */
   addressFindingsRepairsPreExisting: boolean;
 }
 
@@ -108,6 +113,7 @@ const STORED_AS_IS = [
   "logDetailKeepRaised",
   "webClientEnabled",
   "multiReviewEngine",
+  "addressFindingsRepairsPreExisting",
 ] as const satisfies readonly (keyof CoreFieldsSnapshot & keyof GlobalConfig)[];
 
 /**
@@ -119,7 +125,6 @@ const ABSENT_WHEN: {
 } = {
   sshAgentSocketPath: (value) => value === "",
   autoSteer: (value) => value === false,
-  addressFindingsRepairsPreExisting: (value) => value === false,
   defaultProjectsDirectory: (value) => value === "",
   claudeBackgroundCommandLimitHours: (value) =>
     value === DEFAULT_CLAUDE_BACKGROUND_COMMAND_LIMIT_HOURS,

@@ -62,7 +62,9 @@ import {
   elapsedSince,
   elapsedSinceLatest,
   stageAfterReview,
+  recordedValidationFailed,
 } from "./service-helpers.js";
+import { addressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import {
   reviewValidationDiscoveryPrompt,
   REVIEW_VALIDATION_PLAN_SCHEMA,
@@ -1609,8 +1611,11 @@ export class BuildPipelineSupervisor {
     const report = pipeline.structuredReview ?? pipeline.reviewFanout?.report;
     if (!report) throw new Error("The consolidated review report is missing");
     // The consolidated report routes exactly as a single reviewer's does:
-    // Address when it has findings, otherwise straight to Verify.
-    const next = stageAfterReview(report);
+    // Address when it has findings (or failed validation to repair),
+    // otherwise straight to Verify.
+    const next = stageAfterReview(report, {
+      addressRecordedValidation: await this.addressesRecordedValidation(pipeline),
+    });
     // The next stage opens first, and only then is the record dropped.
     // Doing it the other way round leaves a window in which the phase is still
     // `reviewing` with nothing to drive it, which the branch above would have
@@ -1622,6 +1627,21 @@ export class BuildPipelineSupervisor {
     // iteration start a fresh one rather than resume this one.
     delete pipeline.reviewFanout;
     await this.ctx.save(pipeline, pipeline.backendRevision);
+  }
+
+  /**
+   * Whether a clean review still goes to Address Findings: when the setting
+   * that has Address Findings repair pre-existing failures is on (the
+   * default) and the round's recorded validation failed. Without it a clean
+   * review went straight to Verify, which passes a pre-existing failure
+   * without anything ever trying to fix it. Failures the branch caused are
+   * repaired there too rather than by a later Rework round. With the setting
+   * off, a clean review routes as it always has.
+   */
+  private async addressesRecordedValidation(pipeline: BuildPipeline): Promise<boolean> {
+    if (!recordedValidationFailed(pipeline)) return false;
+    const config = await this.ctx.storage.loadConfig();
+    return addressFindingsPreExistingFailurePolicy(config.global) === "repair";
   }
 
   /**
@@ -2295,7 +2315,9 @@ export class BuildPipelineSupervisor {
     retainRoundReviewReport(pipeline, session, report);
     recordReviewIssuesInKeyInformation(pipeline, session, report);
     this.ctx.stageWorkflowResultConsumption(pipeline, session, requestId);
-    const next = stageAfterReview(report);
+    const next = stageAfterReview(report, {
+      addressRecordedValidation: await this.addressesRecordedValidation(pipeline),
+    });
     await this.startStage(pipeline, next.sessionPhase, next.phase);
     await this.ctx.consumeWorkflowResult(pipeline, session, requestId);
   }

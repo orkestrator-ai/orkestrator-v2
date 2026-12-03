@@ -169,17 +169,48 @@ export function discardSessionReviewReports(pipeline: BuildPipeline): void {
 /**
  * The stage an accepted review hands over to. A report with issues or test
  * coverage gaps goes to Address; a clean one has nothing to address and goes
- * straight to Verify. The single reviewer's report and a reviewer panel's
- * consolidated report follow this one rule.
+ * straight to Verify, unless `addressRecordedValidation` says Address Findings
+ * has recorded validation failures to work on (see
+ * {@link recordedValidationFailed}). The single reviewer's report and a
+ * reviewer panel's consolidated report follow this one rule.
  */
 export function stageAfterReview(
   report: StructuredReviewFindings,
+  options: { addressRecordedValidation?: boolean } = {},
 ):
   | { sessionPhase: "address-findings"; phase: "addressing-findings" }
   | { sessionPhase: "verify"; phase: "verifying" } {
-  return report.issues.length > 0 || report.testCoverageGaps.length > 0
+  return report.issues.length > 0 ||
+    report.testCoverageGaps.length > 0 ||
+    options.addressRecordedValidation === true
     ? { sessionPhase: "address-findings", phase: "addressing-findings" }
     : { sessionPhase: "verify", phase: "verifying" };
+}
+
+/**
+ * Whether the round's recorded validation has a failed or incomplete check.
+ *
+ * A file-backed package is the sealed copy of the pipeline's own validation
+ * run (the package id is the run id), so the run's results answer without
+ * reading the package; a package whose run is gone falls back to the compact
+ * failure summary its reference carries. An inline (legacy) package holds its
+ * results itself.
+ */
+export function recordedValidationFailed(
+  pipeline: Pick<BuildPipeline, "reviewPackage" | "validationRun">,
+): boolean {
+  const reviewPackage = pipeline.reviewPackage;
+  if (!reviewPackage) return false;
+  const failed = (status: string) => status === "failed" || status === "incomplete";
+  if ("kind" in reviewPackage) {
+    const run = pipeline.validationRun;
+    if (run && run.id === reviewPackage.id) {
+      return run.results.some((result) => failed(result.status));
+    }
+    const summary = reviewPackage.failureSummary;
+    return summary !== undefined && (summary.ids.length > 0 || summary.unattributedCommands > 0);
+  }
+  return reviewPackage.validation.some((entry) => failed(entry.status));
 }
 
 /**

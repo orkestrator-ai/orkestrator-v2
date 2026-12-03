@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import { ADDRESS_FINDINGS_RESULT_FRAME_OPEN } from "@orkestrator/protocol/review-evidence-frames";
+import type { ReviewPackageReference } from "@orkestrator/protocol/review-workflow";
 import {
   advanceUntil,
   rewritePipeline,
@@ -251,6 +252,81 @@ describe("Address sessions from before the typed report", () => {
 });
 
 describe("pre-existing failure repair setting", () => {
+  /** Runs a build whose review is clean but whose recorded validation failed. */
+  async function cleanReviewWithFailedValidation(
+    setting: boolean | undefined,
+  ): Promise<BuildPipeline> {
+    let reached: BuildPipeline | undefined;
+    await withPipeline(async ({ service, provider, read, storage }) => {
+      if (setting !== undefined) {
+        await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: setting });
+      }
+      provider.consolidationFindings = "clean";
+      const structured = provider.structured.bind(provider);
+      provider.structured = async <T>(
+        sessionId: string,
+        requestId: string,
+      ): Promise<StructuredOutputResult<T> | null> => {
+        const result = await structured<T>(sessionId, requestId);
+        if (!result?.ok || !sessionId.includes("review")) return result;
+        return { ...result, value: { ...(result.value as object), issues: [] } as T };
+      };
+      const started = await service.start(startInput());
+      await advanceUntil(service, read, started.id, "reviewing");
+      await rewritePipeline(storage, started.id, (pipeline) => {
+        const reference = pipeline.reviewPackage as ReviewPackageReference;
+        reference.failureSummary = {
+          mergeBase: "0".repeat(40),
+          ids: ["0123456789abcdef"],
+          relatedIds: [],
+          baseIds: ["0123456789abcdef"],
+          related: 0,
+          unrelated: 1,
+          undetermined: 0,
+          unattributedCommands: 0,
+        };
+        if (pipeline.validationRun?.id === reference.id) {
+          pipeline.validationRun.results = pipeline.validationRun.results.map((result) => ({
+            ...result,
+            status: "failed",
+          }));
+        }
+      });
+      reached = await read(started.id);
+      for (let attempt = 0; attempt < 25; attempt += 1) {
+        if (reached.phase === "addressing-findings" || reached.phase === "verifying") break;
+        await service.advanceNow(started.id);
+        reached = await read(started.id);
+      }
+    });
+    return reached!;
+  }
+
+  test("a clean review with failed validation goes to Address Findings to repair it", async () => {
+    for (const setting of [undefined, true]) {
+      const pipeline = await cleanReviewWithFailedValidation(setting);
+      expect(pipeline.phase).toBe("addressing-findings");
+      expect(current(pipeline).addressFindingsPreExistingFailures).toBe("repair");
+    }
+  });
+
+  test("with the setting off, a clean review with failed validation goes straight to Verify", async () => {
+    const pipeline = await cleanReviewWithFailedValidation(false);
+    expect(pipeline.phase).toBe("verifying");
+    expect(pipeline.sessions.some((session) => session.phase === "address-findings")).toBe(false);
+  });
+
+  test("a config that never changed the setting repairs", async () => {
+    await withPipeline(
+      async ({ service, read }) => {
+        const started = await service.start(startInput());
+        const addressing = await advanceUntil(service, read, started.id, "addressing-findings");
+        expect(current(addressing).addressFindingsPreExistingFailures).toBe("repair");
+      },
+      { toolMode: true, toolKinds: ["address-findings-result"] },
+    );
+  });
+
   test("Address records the setting in force when it opens, and Verify of that round reads it", async () => {
     await withPipeline(
       async ({ service, provider, read, storage, workflowResults }) => {
@@ -279,7 +355,8 @@ describe("pre-existing failure repair setting", () => {
 
   test("with the setting off, Address records excuse and Address and Verify get today's prompts", async () => {
     await withPipeline(
-      async ({ service, provider, read, workflowResults }) => {
+      async ({ service, provider, read, storage, workflowResults }) => {
+        await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: false });
         const started = await service.start(startInput());
         const addressing = await advanceUntil(service, read, started.id, "addressing-findings");
         const address = current(addressing);

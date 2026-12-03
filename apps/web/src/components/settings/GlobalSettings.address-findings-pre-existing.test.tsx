@@ -39,7 +39,8 @@ function mount() {
   );
 }
 
-test("Settings → Review shows the pre-existing failure switch, off by default, with its trade-off", async () => {
+test("Settings → Review shows the pre-existing failure switch with its trade-off; a config without the field is off", async () => {
+  // Only an older backend reports no value, and it reads absent as off.
   mount();
   const toggle = await screen.findByRole("switch", { name: ADDRESS_FINDINGS_PRE_EXISTING_LABEL });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -50,7 +51,19 @@ test("Settings → Review shows the pre-existing failure switch, off by default,
   expect(description?.textContent).toContain("race to fix the same test");
 });
 
-test("turning the switch on saves it, and turning it off removes the stored value", async () => {
+test("the backend's effective value shows: a current backend reports on for an untouched config", async () => {
+  const reported = {
+    ...initial,
+    global: { ...initial.global, addressFindingsRepairsPreExisting: true },
+  };
+  selected = reported;
+  appCommandStore(configStore).getState().setConfig(reported);
+  mount();
+  const toggle = await screen.findByRole("switch", { name: ADDRESS_FINDINGS_PRE_EXISTING_LABEL });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+});
+
+test("turning the switch on saves it, and turning it off stores off", async () => {
   const save = spyOn(backend, "patchGlobalConfig").mockImplementation(async (patch, options) => {
     const global = { ...selected.global, ...patch };
     for (const key of options?.unset ?? []) delete (global as Record<string, unknown>)[key];
@@ -70,8 +83,8 @@ test("turning the switch on saves it, and turning it off removes the stored valu
   fireEvent.click(toggle);
   await waitFor(() =>
     expect(save).toHaveBeenLastCalledWith(
-      {},
-      { unset: ["addressFindingsRepairsPreExisting"], machine: null },
+      { addressFindingsRepairsPreExisting: false },
+      { unset: [], machine: null },
     ),
   );
 });

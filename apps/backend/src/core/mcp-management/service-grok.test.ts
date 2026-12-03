@@ -211,6 +211,11 @@ describe("Grok adapter", () => {
 
   test("Grok: compatibility sources follow Grok's documented priority", async () => {
     fixture.write(".mcp-placeholder", "");
+    // A trusted folder, so the project `.mcp.json` takes part in precedence.
+    fixture.write(
+      "home/.grok/trusted_folders.toml",
+      `[folders."${realpathSync(fixture.worktree)}"]\ntrusted = true\n`,
+    );
     fixture.write(
       "worktree/.mcp.json",
       JSON.stringify({ mcpServers: { s: { command: "mcp-json" } } }),
@@ -308,6 +313,71 @@ describe("Grok adapter", () => {
     expect(entry(snapshot, "grok:compat-claude-local", "l").status).toBe("effective");
     expect(snapshot.effective.p).toBe(entry(snapshot, "grok:requirements-user", "p").entryId);
     expect(entry(snapshot, "grok:project", "p").status).toBe("shadowed");
+  });
+
+  // docs/todo/mcp/0039, task 18: with project resources off, a Grok session
+  // does not start an undecided folder's project servers, so the snapshot
+  // must not report them as the definitions in use.
+  test.each([
+    ["no decision", undefined, "policy-excluded", "until you trust the repository"],
+    ["a declined folder", false, "policy-excluded", "declined to trust"],
+    ["a trusted folder", true, "effective", undefined],
+  ] as const)(
+    "Grok: project and in-project compatibility rows in %s",
+    async (_, trusted, status, reason) => {
+      if (trusted !== undefined) {
+        fixture.write(
+          "home/.grok/trusted_folders.toml",
+          `[folders."${realpathSync(fixture.worktree)}"]\ntrusted = ${trusted}\n`,
+        );
+      }
+      fixture.write("worktree/.grok/config.toml", `[mcp_servers.p]\ncommand = "project"\n`);
+      fixture.write("worktree/.mcp.json", JSON.stringify({ mcpServers: { j: { command: "x" } } }));
+      fixture.write(
+        "worktree/.cursor/mcp.json",
+        JSON.stringify({ mcpServers: { c: { command: "x" } } }),
+      );
+      fixture.write(
+        "home/.claude.json",
+        JSON.stringify({
+          projects: { [fixture.worktree]: { mcpServers: { l: { command: "x" } } } },
+        }),
+      );
+      const snapshot = await grokSnapshot();
+      for (const [sourceId, name] of [
+        ["grok:project", "p"],
+        ["grok:compat-project-mcp-json", "j"],
+        ["grok:compat-cursor-project", "c"],
+        ["grok:compat-claude-local", "l"],
+      ] as const) {
+        const row = entry(snapshot, sourceId, name);
+        expect({ sourceId, status: row.status }).toEqual({ sourceId, status });
+        if (reason) expect(row.statusReason).toContain(reason);
+        expect(snapshot.effective[name] === row.entryId).toBe(status === "effective");
+      }
+      // The source keeps its own trust verdict beside the row status.
+      expect(source(snapshot, "grok:project").trust).toBe(
+        trusted === undefined ? "unknown" : trusted ? "allowed" : "excluded",
+      );
+    },
+  );
+
+  test("Grok: an undecided folder's project row lets the same-name user row win", async () => {
+    fixture.write("home/.grok/config.toml", `[mcp_servers.shared]\ncommand = "user"\n`);
+    fixture.write("worktree/.grok/config.toml", `[mcp_servers.shared]\ncommand = "project"\n`);
+    let snapshot = await grokSnapshot();
+    expect(entry(snapshot, "grok:project", "shared").status).toBe("policy-excluded");
+    expect(entry(snapshot, "grok:project", "shared").statusReason).toContain(
+      "turn project resources on",
+    );
+    expect(snapshot.effective.shared).toBe(entry(snapshot, "grok:user", "shared").entryId);
+    expect(entry(snapshot, "grok:user", "shared").status).toBe("effective");
+
+    // Turning project resources on runs Grok with the gate off: the project wins.
+    fixture.environment.agentSettings = { executionPolicy: { projectResources: true } };
+    snapshot = await grokSnapshot();
+    expect(snapshot.effective.shared).toBe(entry(snapshot, "grok:project", "shared").entryId);
+    expect(entry(snapshot, "grok:user", "shared").status).toBe("shadowed");
   });
 
   test("Grok: a linked worktree takes its main checkout's trust", async () => {

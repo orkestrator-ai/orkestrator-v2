@@ -46,6 +46,24 @@ export function probeResult(label: string, tag: string, nonce: string): string {
 export const PROBE_UNAVAILABLE = "MCPQ-UNAVAILABLE";
 
 /**
+ * Whether a settled reply reports the probe tool unavailable: the marker is
+ * the reply's last word. Real models often narrate first ("I searched my
+ * tools and found no such server. MCPQ-UNAVAILABLE"), on the same line or the
+ * one before, and some providers flatten the reply to one line, so neither an
+ * exact match nor a final-line match is enough (docs/todo/mcp/0039, task 16).
+ * Only closing punctuation and Markdown emphasis may follow the marker; a
+ * marker followed by other text is not a terminal answer, and the marker must
+ * stand as its own word.
+ */
+export function replyEndsUnavailable(reply: string): boolean {
+  return UNAVAILABLE_AT_END.test(reply.trim());
+}
+
+const UNAVAILABLE_AT_END = new RegExp(
+  `(?:^|[^A-Za-z0-9_-])${PROBE_UNAVAILABLE}[\\s.!*_\`"')\\]]*$`,
+);
+
+/**
  * The same prompt asks for an available and for a removed server, so a model
  * is never told which answer is expected. Whether the call happened is read
  * from the server's log, not from this reply.
@@ -127,7 +145,7 @@ export function judgeProbe(input: {
   const call = input.events.find((event) => event.event === "call" && event.nonce === input.nonce);
   const reached = call !== undefined;
   const answeredBy = call ? { label: call.label, tag: call.tag, pid: call.pid } : undefined;
-  const replyUnavailable = input.reply.trim() === PROBE_UNAVAILABLE;
+  const replyUnavailable = replyEndsUnavailable(input.reply);
   const replyHasResult =
     call !== undefined && input.reply.includes(probeResult(call.label, call.tag, input.nonce));
   const named = probeServersInToolRows(input.toolRows ?? []);
@@ -241,6 +259,15 @@ export function diagnoseProbe(input: {
     : { diagnosis: "offered-not-called" };
 }
 
+/**
+ * Shell tool names as the transcript projects them. Grok's shell tool is
+ * `run_terminal_command` (`run_terminal_cmd` in some builds), which the ACP
+ * bridge projects into `toolName`; `execute` is the ACP kind it falls back
+ * to for an unnamed call (docs/todo/mcp/0039, task 17).
+ */
+const SHELL_TOOL_NAME =
+  /^(bash|shell|exec_command|run_shell_command|run_terminal_command|run_terminal_cmd|execute|terminal)$/i;
+
 /** A pending foreground sleep with this run's unique marker, never an earlier tool row. */
 export function hasRunningSleep(messages: readonly { parts?: unknown }[], marker: string): boolean {
   return messages.some(
@@ -251,7 +278,7 @@ export function hasRunningSleep(messages: readonly { parts?: unknown }[], marker
         const state = part.toolState ?? part.state ?? part.status;
         const args = JSON.stringify(part.toolArgs ?? part.input ?? part.args ?? {});
         return (
-          /^(bash|shell|exec_command|run_shell_command|execute|terminal)$/i.test(name) &&
+          SHELL_TOOL_NAME.test(name) &&
           ["pending", "running", "in-progress"].includes(String(state)) &&
           args.includes(marker) &&
           /sleep 45/.test(args) &&

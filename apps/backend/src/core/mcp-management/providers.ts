@@ -474,6 +474,27 @@ export function opencodeManagedDir(
   }
 }
 
+/**
+ * Why a Grok project file in a folder with no trust decision is excluded.
+ * Grok's sessions here run with the folder-trust gate on (project resources
+ * are off), and a non-interactive Grok does not start an undecided folder's
+ * project servers (`grok mcp doctor`: "folder untrusted"; the 2026-11-26 live
+ * run, docs/todo/mcp/0039 task 18). An interactive Grok terminal may still
+ * ask, so the reason says how the file becomes eligible.
+ */
+const GROK_UNDECIDED_FOLDER_EXCLUDED =
+  "Excluded: Grok skips this folder's project servers until you trust the repository in Grok (--trust or /hooks-trust; for a worktree, trust its main checkout) or turn project resources on in this environment's execution policy.";
+
+/** Trust fields of Grok's project file: an undecided folder is excluded too. */
+function grokProjectTrustFields(
+  verdict: TrustVerdict,
+): Pick<SourceSpec, "trust" | "trustReason" | "excludedReason"> {
+  const fields = trustFields(verdict);
+  return verdict.trust === "unknown"
+    ? { ...fields, excludedReason: GROK_UNDECIDED_FOLDER_EXCLUDED }
+    : fields;
+}
+
 async function grokSources(
   input: SourceContext,
   worktree: string | undefined,
@@ -564,7 +585,7 @@ async function grokSources(
         subtree: ["mcp_servers"],
         precedence: 20,
         ...(projectTrust
-          ? trustFields(projectTrust)
+          ? grokProjectTrustFields(projectTrust)
           : {
               trust: "unknown",
               trustReason:
@@ -589,7 +610,9 @@ async function grokSources(
         ? `Excluded: turned off by ${enabled.source ?? "a Grok compatibility setting"}.`
         : inProject && projectTrust?.trust === "excluded"
           ? `Excluded: ${projectTrust.reason}`
-          : undefined;
+          : inProject && projectTrust?.trust === "unknown"
+            ? GROK_UNDECIDED_FOLDER_EXCLUDED
+            : undefined;
     return {
       ...spec,
       scope: "compatibility",

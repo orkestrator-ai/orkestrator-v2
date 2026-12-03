@@ -13,7 +13,7 @@ import { basename, dirname, join } from "node:path";
 import { isNativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import { MAX_CLOSING_TOMBSTONES, MAX_STATE_FILE_BYTES, stateFilePath } from "./config.js";
 import { emptyComposer } from "./models.js";
-import { seedObservedMcpTools } from "./mcp.js";
+import { seedRetiredMcpTools } from "./mcp.js";
 import {
   PersistenceError,
   serializeWithinBudget,
@@ -672,7 +672,7 @@ function restoreSession(entry: unknown, fileBytes: number): SessionState | undef
   if (entry.promptJournalComplete === true && journalWhole) state.promptJournalComplete = true;
   restoreSteerJournal(state, entry.steerJournal, entry.steerFence);
   state.todos = restoreTodos(state);
-  seedObservedMcpTools(state);
+  seedRetiredMcpTools(state);
   settleRestoredSubagents(state);
   // A mid-turn persist records the session as idle. Pending tool cards from
   // that write would otherwise render as still running after a restart.

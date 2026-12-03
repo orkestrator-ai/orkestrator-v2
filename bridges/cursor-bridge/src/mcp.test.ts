@@ -27,7 +27,7 @@ import {
   parseAgentMcpConnection,
   publicCursorMcpServers,
   retireMcpObservations,
-  seedObservedMcpTools,
+  seedRetiredMcpTools,
   setCursorMcpTimeoutsForTests,
   setCursorMcpTransportForTests,
   WORKFLOW_RESULT_CALL_REFUSAL,
@@ -266,19 +266,78 @@ describe("Cursor MCP inventory", () => {
     ]);
   });
 
-  test("a restore re-observes the calls its recovered transcript still holds", () => {
+  // docs/todo/mcp/0039, task 15: a call the previous process made says
+  // nothing about what the restarted agent loaded.
+  test("a restore keeps the calls its recovered transcript holds as history, not as connected", () => {
     const source = newSessionState();
     callMcpTool(source, { providerIdentifier: "paper", toolName: "list_files", args: {} }, "paper");
 
     // What `restoreSession` rebuilds: the transcript survives, the runtime
-    // accumulator does not.
+    // accumulators do not.
     const restored = newSessionState();
     restored.messages = source.messages;
     expect(publicCursorMcpServers(restored)).toEqual([]);
 
-    seedObservedMcpTools(restored);
+    seedRetiredMcpTools(restored);
+    expect(restored.observedMcpTools.size).toBe(0);
+    expect(publicCursorMcpServers(restored)).toEqual([
+      { id: "paper", name: "paper", status: "unknown", actions: [] },
+    ]);
+
+    // A fresh call under the restarted agent is evidence again.
+    callMcpTool(restored, { providerIdentifier: "paper", toolName: "list_files", args: {} }, "p2");
     expect(publicCursorMcpServers(restored)).toEqual([
       { id: "paper", name: "paper", status: "connected", actions: [] },
+    ]);
+  });
+
+  test.each([
+    ["a rename", ["mqu0_gamma"]],
+    ["a removal", []],
+  ])("a restart after %s shows no renamed-away or removed server as connected", (_, names) => {
+    const source = newSessionState();
+    callMcpTool(source, { providerIdentifier: "mqu0_alpha", toolName: "probe", args: {} }, "a1");
+    callMcpTool(source, { providerIdentifier: "mqu0_beta", toolName: "probe", args: {} }, "b1");
+
+    const restored = newSessionState();
+    restored.messages = source.messages;
+    restored.mcpServerNames = [...names];
+    seedRetiredMcpTools(restored);
+
+    const published = publicCursorMcpServers(restored);
+    expect(published.filter((server) => server.status === "connected")).toEqual([]);
+    expect(published.find((server) => server.id === "mqu0_alpha")).toEqual({
+      id: "mqu0_alpha",
+      name: "mqu0_alpha",
+      status: "unknown",
+      actions: [],
+    });
+    for (const name of names) {
+      expect(published.find((server) => server.id === name)).toMatchObject({ status: "unknown" });
+    }
+  });
+
+  test("an advertised tool after a restart connects the configured server, history stays unknown", () => {
+    const source = newSessionState();
+    callMcpTool(source, { providerIdentifier: "mqu0_alpha", toolName: "probe", args: {} }, "a1");
+
+    const restored = newSessionState();
+    restored.messages = source.messages;
+    restored.mcpServerNames = ["mqu0_gamma"];
+    seedRetiredMcpTools(restored);
+    restored.runTools = ["mcp__mqu0_gamma__probe"];
+
+    expect(publicCursorMcpServers(restored)).toEqual([
+      {
+        id: "mqu0_gamma",
+        name: "mqu0_gamma",
+        status: "connected",
+        scope: "project",
+        toolCount: 1,
+        tools: ["probe"],
+        actions: [],
+      },
+      { id: "mqu0_alpha", name: "mqu0_alpha", status: "unknown", actions: [] },
     ]);
   });
 

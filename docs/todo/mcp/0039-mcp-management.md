@@ -44,6 +44,12 @@ scope's edit cells unproven by a harness gap (see
 Task 10 decided by the user on 2026-11-28 against `main` at `a8e5ea708`:
 MCP apply stays on for every provider. Tasks 17 and 18 added the same day
 from the Grok live run's follow-up findings (#2571).
+Tasks 15 to 18 worked on 2026-12-03 against `main` at `7bf5f8aee` (branch
+`mcp-management-followups-a5ceb867cfcd-r1`), with unit, service and harness
+tests only: no login, no model and no live provider run. Task 17's optional
+billed Grok rerun was not run; it stays on the 7568 Grok item for the user's
+approval (see
+[Assumptions and decisions](#2026-12-03-tasks-15-to-18-built)).
 
 ### Tasks
 
@@ -60,10 +66,10 @@ from the Grok live run's follow-up findings (#2571).
 12. **Agent-account homes**: when a running Claude account session sees an editor write, a UI note that account-home servers are overwritten, and stale-server reporting for account-only servers. Status: done (2026-10-31; a live account session with a real login is unrun: it is a 7568 item, 0039 task 12).
 13. **Claude MCP reconnect on a running CLI**: with a real Claude login, a reconnect on a warm CLI and on a probe after the CLI exits gives the right list and layers, and survives a reload. Moved from to-do 1163 (deleted 2026-11-06). Status: done (2026-11-06, fake model instead of a real login: the list, layers and reload are right on both paths; the panel's live refresh after the reconnect is 7221's; the real-login run is a 7568 item, 0039 task 13).
 14. **Claude MCP rows read `unknown` after a refused CLI exits**: on a real browser, rows left `connecting` by a CLI that exited show `unknown` and still offer reconnect. Moved from to-do 1240 (deleted 2026-11-06). Status: done (2026-11-06; credential-free case in `mcp-ui-matrix.spec.ts`).
-15. **Cursor MCP inventory after a bridge restart.** Restore transcript calls as historical observations and require fresh evidence for `connected`. Status: open.
-16. **Unavailable-marker judgement in the MCP apply harness.** Recognize `MCPQ-UNAVAILABLE` at the end of a settled reply with narration. Status: open.
-17. **Grok's shell tool in the MCP apply harness busy check.** Make `hasRunningSleep` recognise the projected `toolName` values `run_terminal_command` and `run_terminal_cmd`, then optionally rerun Grok's user-scope edit, rename and restore cells (billed, needs the user's approval). Status: open.
-18. **Untrusted Grok project rows shown as `effective`.** The management snapshot lists servers from a project file Grok will not load (no folder-trust decision, project resources off) as `effective`. Status: open.
+15. **Cursor MCP inventory after a bridge restart.** Restore transcript calls as historical observations and require fresh evidence for `connected`. Status: done (2026-12-03; restored calls seed `retiredMcpTools` through `seedRetiredMcpTools`, so a restart lists their servers as `unknown` until a fresh call or advertised tool; `mcp.test.ts`, `persistence.test.ts`).
+16. **Unavailable-marker judgement in the MCP apply harness.** Recognize `MCPQ-UNAVAILABLE` at the end of a settled reply with narration. Status: done (2026-12-03; `replyEndsUnavailable` accepts the marker as the reply's last word; `mcp-apply-live-support.test.ts`).
+17. **Grok's shell tool in the MCP apply harness busy check.** Make `hasRunningSleep` recognise the projected `toolName` values `run_terminal_command` and `run_terminal_cmd`, then optionally rerun Grok's user-scope edit, rename and restore cells (billed, needs the user's approval). Status: done (2026-12-03; the busy check matches both names and the `execute` fallback; `mcp-apply-live-support.test.ts`). The billed rerun was not run: it is the open 7568 Grok item, which waits on the user's approval.
+18. **Untrusted Grok project rows shown as `effective`.** The management snapshot lists servers from a project file Grok will not load (no folder-trust decision, project resources off) as `effective`. Status: done (2026-12-03; an undecided folder's project file and in-project compatibility sources are `policy-excluded` with a reason naming how they become eligible; `service-grok.test.ts`).
 
 ### 1. Replaced Claude server processes linger (code item 8)
 
@@ -846,7 +852,7 @@ appear `connected` in the Cursor MCP panel.
 shows `mqu0_alpha` as `connected` after restart and removal, with neither
 probe server configured.
 
-**Investigation.** `seedObservedMcpTools` in `bridges/cursor-bridge/src/mcp.ts`
+**Investigation.** `seedObservedMcpTools` (now `seedRetiredMcpTools`) in `bridges/cursor-bridge/src/mcp.ts`
 adds restored tool calls to `observedMcpTools`. `publicCursorMcpServers`
 counts those calls as current connection evidence. The live reattach path
 already uses `retiredMcpTools` to keep historical names visible as `unknown`.
@@ -1249,8 +1255,9 @@ Use temporary homes and harmless fixture servers; never the operator's files.
   ([record](#live-apply-record-cursor-and-pi-on-real-logins-2026-11-26)).
   Grok ran on 2026-11-26: `restart-required` → `applied` in both scopes, the
   user scope's edit cells unproven by a harness gap
-  ([record](#live-apply-record-grok-2026-11-26); the busy-check fix is
-  task 17). Claude, Codex and OpenCode have
+  ([record](#live-apply-record-grok-2026-11-26); the busy-check fix,
+  task 17, landed 2026-12-03 and the billed rerun is the open 7568 Grok
+  item). Claude, Codex and OpenCode have
   historical observations, with the corrected-check gaps below.
 - **Corrected live probes and completion matrix.** Rerun the busy-turn and
   negative tool-call checks, including Claude's warm SSE stale-server hook,
@@ -1662,6 +1669,8 @@ it. This evidence is as the worker reported it; it is not part of
 ### Follow-up findings
 
 Each finding is a task in this to-do (tasks 17 and 18 added 2026-11-28).
+All four were fixed on 2026-12-03 (tasks 15 to 18); the user-scope cells
+gap 1 left unproven still need the billed rerun on the 7568 Grok item.
 
 1. **Grok's shell tool in the busy check (gap 1).** `hasRunningSleep` does
    not know `run_terminal_command`, so Grok's busy edit never runs. Until it
@@ -1673,7 +1682,7 @@ Each finding is a task in this to-do (tasks 17 and 18 added 2026-11-28).
    Grok adds six instances, all a one-line preamble before the marker.
 3. **Cursor's restored observations shown as live.**
    [Task 15](#15-cursor-mcp-inventory-after-a-bridge-restart)
-   (`seedObservedMcpTools`).
+   (`seedObservedMcpTools`, now `seedRetiredMcpTools`).
 4. **Untrusted Grok project rows shown as `effective`.** The management
    snapshot reports a project server in an untrusted folder as `effective`
    although Grok does not start it. See
@@ -1761,8 +1770,8 @@ No save on either provider reported `restart-required`, `excluded` or
 - **Cursor inventory reports a renamed-away server as connected after a
   bridge restart.** In that same probe the session's live inventory listed
   `mqu0_alpha` (the name before the rename) as `connected`, though neither
-  name was configured. `seedObservedMcpTools`
-  (`bridges/cursor-bridge/src/mcp.ts:736`) re-reads every MCP call in the
+  name was configured. `seedObservedMcpTools` (renamed `seedRetiredMcpTools`
+  on 2026-12-03, task 15) (`bridges/cursor-bridge/src/mcp.ts:736`) re-reads every MCP call in the
   recovered transcript as fresh evidence after a restart, and tab B's
   transcript held `mcp__mqu0_alpha__probe` calls from before the rename;
   the live reattach path moves evidence to history (`retireMcpObservations`).
@@ -2137,6 +2146,59 @@ directory and were deleted with it.
   session on a real signed-in account is still unrun (7568, 0039 task 12).
 
 ## Assumptions and decisions
+
+### 2026-12-03: tasks 15 to 18 built
+
+Built against `main` at `7bf5f8aee` with fake fixtures only: no login, no
+model call and no live provider run. Each task took its recommended option.
+
+#### Task 15: restored calls are history
+
+`seedObservedMcpTools` became `seedRetiredMcpTools`: a restart reads the
+recovered transcript's MCP calls into `retiredMcpTools` (bounded like the
+reattach path) instead of `observedMcpTools`. A restored server is listed
+as `unknown`, which keeps servers visible when the SDK advertises only the
+generic `mcp` tool; a fresh call or an advertised tool makes it `connected`
+again. Dropping restored calls was not chosen because it would hide such a
+server until it is next used.
+
+#### Task 16: the marker as the reply's last word
+
+`replyEndsUnavailable` accepts `MCPQ-UNAVAILABLE` when it is the last word
+of the trimmed reply, standing as its own word, with only closing
+punctuation, quotes or Markdown emphasis after it. A marker followed by
+other text, a marker glued to other letters, a logged nonce-matched call
+and a failed turn are still rejected. The saved Cursor and Grok replies
+stayed on mbp3, so the test fixtures reproduce their shape (narration on
+the same line; a one-line preamble then the marker), not their bytes. The
+earlier case that rejected `I could not call it: MCPQ-UNAVAILABLE` now
+passes: it is exactly the shape this task accepts.
+
+#### Task 17: the harness keeps its own name list
+
+The busy check's pattern gained `run_terminal_command` and
+`run_terminal_cmd` beside the existing `execute` fallback, rather than
+importing the ACP bridge's `SHELL_TOOL_NAMES`, which would tie the e2e
+helper to a bridge's source layout and still not cover the other
+providers. The test drives parts in the ACP bridge's projected shape and
+keeps the negative cases (settled, failed, another marker, no `sleep 45`,
+backgrounded). The billed user-scope rerun was not run: the ticket ruled
+out paid calls, and the 7568 Grok item is where the user approves it.
+
+#### Task 18: undecided is excluded for the session's policy
+
+With project resources off and no decision in `trusted_folders.toml`,
+Grok's project file and its in-project compatibility sources (`.mcp.json`,
+project `.cursor/mcp.json`, Claude's private entry) now carry an exclusion,
+so their rows are `policy-excluded` and a same-name user server wins
+precedence. The source's own trust stays `unknown`. The reason says how the
+file becomes eligible (trust the repository in Grok, or turn project
+resources on), since an interactive Grok terminal may still ask. Keeping
+`effective` with a note would let the skipped project row shadow an
+eligible user row; a new `trust-pending` status would need a protocol and
+renderer change. Container targets (no trust verdict) are unchanged. The
+Grok parity test (`verify:grok:mcp-live`) gained the matching assertion; it
+needs the pinned Grok binary and was not run here.
 
 ### 2026-11-28: task 10 decided, tasks 17 and 18 added
 

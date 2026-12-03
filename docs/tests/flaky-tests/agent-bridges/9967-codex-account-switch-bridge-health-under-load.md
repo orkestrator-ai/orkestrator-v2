@@ -210,3 +210,38 @@ changed.
   replacement and checkpointer files (83 pass).
 - **Stays open** until the CI backend shard has run with it. A recurrence
   without the check running would point back at the 15 s budget.
+
+## Recurrence: CI on `main` (2026-11-30), a different symptom
+
+The "Tests (backend)" job 142101943109 of run 46490581041 (a push to `main`
+at `d7ecb7b91`) failed `two reviewers on one bridge each continue once, still
+read-only` after 134,053.26 ms (24,202 passed, 1 failed). The runner's rerun
+of the file alone passed (42.8 s).
+
+This time no bridge start failed. The retained output (the last 4,000
+characters) has no `did not become healthy` line. It ends in the host's own
+wait:
+
+```
+Timed out waiting for both reviewers' resends:
+[{"account":"soonest","refused":true,"resendTurn":false,...},
+ {"account":"soonest","refused":true,"resendTurn":false,...},
+ {"account":"later","refused":false,"resendTurn":true,...},
+ {"account":"later","refused":false,"resendTurn":false,...},
+ {"account":"later","refused":false,"resendTurn":false,...}]
+```
+
+Both reviewers were refused on the first account and the bridge was replaced
+for the second (`replacing bridge: the active agent account changed`). Only
+one resend turn reached the fake provider on `later`. The two other `later`
+requests were not resends. The coordinator's mail inject was answered
+`outcome=retry reason=rejected` repeatedly in the same window. The truncated
+output does not show why the second reviewer's resend did not run.
+
+- **Recurrence check:** `mise run flaky:recurrence -- 9967 --base d7ecb7b91 --registry-ref origin/main`
+  answered `open`.
+- **Recorded from:** the 2026-12-03 flake sweep, branch
+  `fix-flaky-tests-bff3e5a6cf93-r1`, base `7bf5f8aee`. Not reproduced or
+  changed there. The next step is to keep more of the scenario's output (or
+  each reviewer's resend decision) on failure, so a recurrence shows why a
+  refused turn was not resent.

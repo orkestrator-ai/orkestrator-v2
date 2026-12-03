@@ -227,7 +227,6 @@ export class OpenCode2BackgroundWork {
     const signal = controller.signal;
     const monotonicNow = this.deps.monotonicNow ?? (() => performance.now());
     const settleMs = this.deps.stopSettleMs ?? OPENCODE2_STOP_SETTLE_MS;
-    const settleUntil = monotonicNow() + settleMs;
     const timers = this.deps.timers ?? runtimeTimeoutTimers;
     const timeout = timers.setTimeout(
       () => controller.abort(),
@@ -246,6 +245,13 @@ export class OpenCode2BackgroundWork {
       const ownsStop = async () =>
         !signal.aborted && (await inputHead()) === initialInput && !signal.aborted;
       await interruptParent?.(signal);
+      // The settle window starts once the parent is interrupted: it is the
+      // time given to children and shells, and to the runs their reports
+      // wake. Starting it before the parent's interrupt let a slow one (a
+      // loaded host) use it up, so the stop broke before its first sweep and
+      // reported pending without having tried a child. The cleanup timer
+      // above still bounds the whole stop.
+      const settleUntil = monotonicNow() + settleMs;
       const attempted = new Set<string>();
       const lastPoll = Math.ceil(settleMs / STOP_POLL_MS);
       let pollCost = 0;

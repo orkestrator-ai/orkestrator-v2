@@ -331,35 +331,51 @@ describe("Electron StorageService", () => {
       repositoryOwner: "acme",
       repositoryName: "widget",
       issueNumber: 42,
-      status: "posted",
-      commentId: "9001",
-      postedAt: "2026-07-24T12:00:00.000Z",
+      status: "failed",
+      error: "GitHub API unavailable",
     });
-
     await expect(
       storage.kanban.getGitHubCompletionComment("pipeline-github"),
     ).resolves.toMatchObject({
-      repositoryOwner: "acme",
-      repositoryName: "widget",
-      issueNumber: 42,
-      status: "posted",
-      commentId: "9001",
+      status: "failed",
+      error: "GitHub API unavailable",
     });
 
+    // A retried delivery that succeeds replaces the failure.
     await storage.kanban.saveGitHubCompletionComment({
       pipelineId: "pipeline-github",
       repositoryOwner: "acme",
       repositoryName: "widget",
       issueNumber: 42,
-      status: "failed",
-      error: "GitHub API unavailable",
+      status: "posted",
+      commentId: "9001",
+      postedAt: "2026-07-24T12:00:00.000Z",
     });
     await expect(
       storage.kanban.getGitHubCompletionComment("pipeline-github"),
     ).resolves.toMatchObject({
-      status: "failed",
-      error: "GitHub API unavailable",
+      repositoryOwner: "acme",
+      repositoryName: "widget",
+      issueNumber: 42,
+      status: "posted",
+      commentId: "9001",
     });
+
+    // A later failure never overwrites a posted receipt: the comment exists,
+    // and forgetting it would post a duplicate on the next retry.
+    await expect(
+      storage.kanban.saveGitHubCompletionComment({
+        pipelineId: "pipeline-github",
+        repositoryOwner: "acme",
+        repositoryName: "widget",
+        issueNumber: 42,
+        status: "failed",
+        error: "GitHub API unavailable",
+      }),
+    ).resolves.toMatchObject({ status: "posted", commentId: "9001" });
+    await expect(
+      storage.kanban.getGitHubCompletionComment("pipeline-github"),
+    ).resolves.toMatchObject({ status: "posted", commentId: "9001" });
     expect(hasStore(dataDir, "github-completion-comments.json")).toBe(true);
   });
 

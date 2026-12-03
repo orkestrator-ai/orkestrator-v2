@@ -475,6 +475,39 @@ describe("shell settlement and Stop interleavings", () => {
     expect(server.sessions.get(id)?.running).toBe(false);
   });
 
+  test("a parent interrupt that outlasts the settle window still stops the children and shells", async () => {
+    // A loaded host: the parent's interrupt alone takes longer than the
+    // settle window. The window starts after it, so the stop still sweeps the
+    // child and its shell, and then the parent run the child's cancelled
+    // report wakes, instead of reporting pending without trying any of them.
+    const { server, provider, client } = setupWork();
+    const parent = await provider.createSession("build", "slow parent");
+    await provider.send(parent, "go", { requestId: "r-slow" });
+    const child = server.addChildSession(parent);
+    server.finishRun(parent, "succeeded", "launched it");
+    const shell = server.addBackgroundShell(child);
+    const timers = new ManualClock();
+    const work = new OpenCode2BackgroundWork(client, {
+      stopSettleMs: SETTLE_MS,
+      running: () => client.activeSessions(),
+      now: () => clock,
+      monotonicNow: () => timers.now(),
+      timers,
+      sleep: async (ms) => {
+        timers.advance(ms);
+      },
+    });
+
+    const quiet = await work.stop(parent, async () => {
+      timers.advance(SETTLE_MS + 1);
+    });
+    expect(quiet).toBe(true);
+    expect(server.shellRemovals).toEqual([shell]);
+    expect(server.interrupts).toContain(child);
+    expect(server.sessions.get(child)!.running).toBe(false);
+    expect(timers.pendingCount()).toBe(0);
+  });
+
   test.each([
     ["run cleared", true],
     ["run still active", false],

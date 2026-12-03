@@ -171,11 +171,47 @@ class IsolatedPage {
     return captureId;
   }
 
-  /** Click the centre of a rectangle with real pointer input. */
+  /**
+   * Click the centre of a rectangle with real pointer input, once the top
+   * document receives pointer input there, as a user clicks once the hover
+   * highlight shows.
+   *
+   * Under system Chrome (CI's fallback) the sandboxed fixture frame runs in
+   * its own renderer process; same-site frames, the "cross-origin" one
+   * included, do not. Only the sandboxed case has failed in CI, staying
+   * `selecting` (flake 10073). The unconfirmed suspicion is that input sent
+   * straight after the capture's overlay appears can be routed into that
+   * frame's process, where the top document never sees it. Waiting for a
+   * `pointermove` at this point in the top document proves the overlay gets
+   * the click; if it never arrives, the error names this step rather than
+   * the selection poll.
+   */
   async clickAt(rect: Rect): Promise<void> {
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
+    await this.run(`(() => {
+      window.__orkTestPointer = null;
+      if (!window.__orkTestPointerArmed) {
+        window.__orkTestPointerArmed = true;
+        addEventListener("pointermove", (event) => {
+          window.__orkTestPointer = { x: event.clientX, y: event.clientY };
+        }, { capture: true });
+      }
+      return true;
+    })()`);
     await this.page.mouse.move(x, y, { steps: 3 });
+    const reachedTop = async () => {
+      const seen = (await this.run("window.__orkTestPointer")) as { x: number; y: number } | null;
+      return seen !== null && Math.abs(seen.x - x) <= 1 && Math.abs(seen.y - y) <= 1;
+    };
+    const deadline = Date.now() + 10_000;
+    while (!(await reachedTop())) {
+      if (Date.now() >= deadline) {
+        throw new Error(`the top document never received pointer input at (${x}, ${y})`);
+      }
+      await this.page.mouse.move(x + 1, y);
+      await this.page.mouse.move(x, y);
+    }
     await this.page.mouse.click(x, y);
   }
 

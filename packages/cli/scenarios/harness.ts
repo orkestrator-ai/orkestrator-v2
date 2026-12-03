@@ -30,6 +30,8 @@ const TOOLCHAIN_INSTALL_TIMEOUT_MS = 5 * 60_000;
 const COMMAND_TIMEOUT_MS = 10 * 60_000;
 /** How long a killed command's pipes and exit may take to settle. */
 const UNSETTLED_GRACE_MS = 5_000;
+/** How long a stopped backend gets before SIGKILL. */
+const BACKEND_STOP_ESCALATION_MS = 20_000;
 const HELPER_TIMEOUT_MS = 60_000;
 const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 
@@ -208,18 +210,35 @@ export async function startIsolatedBackend(options: {
   const decoder = new TextDecoder();
   let pending = "";
   let ready = false;
+  const readyDeadline = Date.now() + READY_TIMEOUT_MS + UNSETTLED_GRACE_MS;
   try {
     while (!ready) {
-      const { done, value } = await reader.read();
+      // Bounded on its own: a SIGTERM cannot close a pipe Bun never saw
+      // close, and that hang would otherwise surface only as the caller's
+      // test timeout, naming no step (flaky case 10092).
+      const { done, value } = await settleWithin(
+        reader.read(),
+        readyDeadline - Date.now(),
+        () =>
+          `Isolated backend pid ${child.pid} neither became ready nor closed stdout (exitCode ${child.exitCode}, signal ${child.signalCode})`,
+      );
       if (done) break;
       pending += decoder.decode(value, { stream: true });
       const lines = pending.split("\n");
       pending = lines.pop() ?? "";
       ready = lines.some((line) => line.includes('"orkestrator-backend-ready"'));
     }
+  } catch (error) {
+    // Never leak the process this harness started.
+    child.kill("SIGKILL");
+    throw error;
   } finally {
     clearTimeout(expiry);
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      // A read the deadline abandoned may still hold the lock.
+    }
   }
   // Keep draining stdout so the backend never blocks on a full pipe.
   const drain = child.stdout.getReader();
@@ -255,14 +274,36 @@ export async function startIsolatedBackend(options: {
     async stop() {
       if (child.exitCode !== null || child.signalCode !== null) return child.exitCode;
       child.kill("SIGTERM");
-      const escalation = setTimeout(() => child.kill("SIGKILL"), 20_000);
+      const escalation = setTimeout(() => child.kill("SIGKILL"), BACKEND_STOP_ESCALATION_MS);
       try {
-        return await child.exited;
+        // A process Bun never saw exit leaves `exited` unsettled even after
+        // SIGKILL; name it instead of running into the test's timeout.
+        return await settleWithin(
+          child.exited,
+          BACKEND_STOP_ESCALATION_MS + UNSETTLED_GRACE_MS,
+          () =>
+            `Isolated backend pid ${child.pid} did not report an exit after SIGTERM and SIGKILL (exitCode ${child.exitCode}, signal ${child.signalCode})`,
+        );
       } finally {
         clearTimeout(escalation);
       }
     },
   };
+}
+
+/** `promise`, or a {@link ScenarioFailure} with `message()` once `ms` has passed. */
+async function settleWithin<T>(promise: Promise<T>, ms: number, message: () => string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ScenarioFailure(message())), Math.max(0, ms));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

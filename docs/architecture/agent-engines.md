@@ -1208,8 +1208,11 @@ them from the ephemeral `experimental.job.updated` event
 (`opencode2/jobs.ts`) rather than reading the job list for every activity
 read. It reconciles with one `GET /api/experimental/job` read when the
 stream connects, reconnects or reports a desync, and in the background after
-a durable sequence gap. 2.4.4 skips durable sequence numbers at every step,
-so those reads are rate-limited. An end event for a job never seen running
+a durable sequence gap. A list read started before invalidation is discarded.
+If a previously running job has left the list, the tracker checks a bounded
+page of synthetic history for its settlement report. An exact job ID and a
+terminal report preserve the task summary after reconnect. 2.4.4 skips durable
+sequence numbers at every step, so gap-triggered reads are rate-limited. An end event for a job never seen running
 is a foreground command's and is ignored. A stop reads the jobs fresh. It
 removes shells with `DELETE /api/shell/{id}`, the 2.3.1-qualified path whose
 effect on the command is the same as a job cancel. Every other kind is

@@ -479,7 +479,8 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   /**
    * One `/api/session/active` read for every session, plus the background
    * jobs when any of them is not running (from the job events while the
-   * stream keeps them current, otherwise one read); never touches histories.
+   * stream keeps them current. Reconciliation checks recent synthetic reports
+   * when a previously running job has left the list.
    * A session that is not running but owns a running descendant (a
    * background sub-agent, 2.3.0) or a background job, its own or a
    * descendant's (a shell whose timeout expired, 2.3.1; a sub-agent, an

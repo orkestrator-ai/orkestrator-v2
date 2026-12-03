@@ -8,10 +8,10 @@ import {
   type OpenCode2Fixture,
 } from "../../../../../scripts/opencode2-steer-probe.js";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
-import { OpenCode2Client } from "./client.js";
+import { OpenCode2Client, OPENCODE2_USERNAME } from "./client.js";
 import { openCode2ConfiguredUserMcpServers } from "./mcp.js";
 import { openCode2CreateRules, openCode2PolicyRules } from "./permissions.js";
-import { OPENCODE2_FLAGS, writeOpenCode2HostConfig } from "./server.js";
+import { OPENCODE2_FLAGS, openCode2HostLaunch, writeOpenCode2HostConfig } from "./server.js";
 import { mintOpenCode2InputId } from "./steer.js";
 
 /**
@@ -23,6 +23,41 @@ import { mintOpenCode2InputId } from "./steer.js";
  */
 const binary = process.env.OPENCODE2_CLI_PATH?.trim();
 const liveTest = process.env.RUN_LIVE_OPENCODE2 === "1" && binary ? test : test.skip;
+
+liveTest(
+  "managed inline configuration disables project automations",
+  async () => {
+    root = await mkdtemp(path.join(tmpdir(), "opencode-automations-"));
+    const launch = openCode2HostLaunch({
+      cliPath: binary!,
+      dataDir: root,
+      configDir: path.join(root, "config"),
+      baseEnv: {},
+      port: 0,
+      password: "fixture",
+    });
+    fixture = await startOpenCode2Fixture(binary!, {
+      env: { OPENCODE_CONFIG_CONTENT: launch.env.OPENCODE_CONFIG_CONTENT! },
+    });
+    const projectFile = path.join(fixture.directory, "opencode.json");
+    const project = await Bun.file(projectFile).json();
+    await Bun.write(projectFile, JSON.stringify({ ...project, automations: true }));
+    const hidden = path.join(fixture.directory, ".opencode");
+    await mkdir(hidden);
+    await Bun.write(path.join(hidden, "opencode.json"), '{"automations":true}');
+    await fixture.restart();
+    const headers = {
+      authorization: `Basic ${btoa(`${OPENCODE2_USERNAME}:${fixture.password}`)}`,
+      "x-opencode-directory": fixture.directory,
+    };
+    const automationUrl = new URL("/api/experimental/automation", fixture.baseUrl);
+    automationUrl.searchParams.set("directory", fixture.directory);
+    const response = await fetch(automationUrl, { headers });
+    expect(response.status).toBe(403);
+    expect(await response.text()).toContain("Automations are disabled");
+  },
+  30_000,
+);
 
 /** A newline-delimited JSON-RPC MCP server on stdio with one tool. */
 const STDIO_MCP_SERVER = `

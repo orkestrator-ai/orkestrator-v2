@@ -669,6 +669,7 @@ export function activateSubagent(
     state.status = "error";
     state.error = `${provider} exceeded the active sub-agent limit`;
     markStateChanged(state);
+    state.systemCancelledPromptSequence = state.promptSequence;
     state.child?.notify("session/cancel", { sessionId: state.acpSessionId });
     return false;
   }

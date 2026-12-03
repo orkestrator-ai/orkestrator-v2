@@ -71,7 +71,7 @@ test("a rate limit without the new counts reads as before", () => {
   expect(account.queryByText("Retry after") === null).toBe(true);
 });
 
-test("sub-agent spend is attributed from the newest turn that reports it", () => {
+test("sub-agent spend is shown when the actual last turn reports it", () => {
   render(
     <UsagePanel
       usage={{
@@ -80,7 +80,6 @@ test("sub-agent spend is attributed from the newest turn that reports it", () =>
         turns: [
           { turnId: "t1", subagentCostUsd: 0.1 },
           { turnId: "t2", subagentCostUsd: 0.42, subagentTokens: { input: 12_300, output: 4_100 } },
-          { turnId: "t3", costUsd: 0.2 },
         ],
       }}
       modelId="model"
@@ -91,9 +90,18 @@ test("sub-agent spend is attributed from the newest turn that reports it", () =>
   expect(screen.getByText("last turn · 12k in / 4.1k out")).toBeTruthy();
 });
 
-test("no sub-agent metric when no turn attributes any", () => {
+test("no last-turn sub-agent metric when only an older turn attributes spend", () => {
   render(
-    <UsagePanel usage={{ usedTokens: 1, turns: [{ turnId: "t1", costUsd: 1 }] }} modelId="m" />,
+    <UsagePanel
+      usage={{
+        usedTokens: 1,
+        turns: [
+          { turnId: "t0", subagentCostUsd: 0.42 },
+          { turnId: "t1", costUsd: 1 },
+        ],
+      }}
+      modelId="m"
+    />,
   );
   expect(screen.queryByText("Sub-agents") === null).toBe(true);
 });

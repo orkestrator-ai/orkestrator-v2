@@ -67,12 +67,36 @@ export const OPENCODE2_USER_CONFIG_MIRROR_FILE = "opencode.jsonc";
  *   top-level key that defaults to on and replaced the `automations` flag.
  *   They wake sessions with prompts Orkestrator never sent, so they stay
  *   off (owner decision, 2026-12-03). With it off OpenCode offers no
- *   automation tools and refuses the automation routes. A project's own
- *   `opencode.json` ranks above this global layer and can still turn them on.
+ *   automation tools and refuses the automation routes. Launchers also enforce
+ *   this in inline configuration or in the filtered project layer.
  */
 export const OPENCODE2_FORCED_CONFIG: Readonly<Record<string, unknown>> = Object.freeze({
   automations: false,
 });
+
+/** Merge the final inline layer while keeping the caller's other settings. */
+export function openCode2InlineConfig(inline?: string, model?: string): string {
+  const config = Bun.JSONC.parse(inline?.trim() || "{}");
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    throw new Error("OpenCode inline configuration must be a JSONC object.");
+  }
+  return JSON.stringify({ ...config, ...OPENCODE2_FORCED_CONFIG, ...(model ? { model } : {}) });
+}
+
+/** The same merge, evaluated by Bun in the terminal's own login environment. */
+export function openCode2TerminalInlineConfigScript(model?: string): string {
+  const overlay = { ...OPENCODE2_FORCED_CONFIG, ...(model ? { model } : {}) };
+  return [
+    "try {",
+    'const config = Bun.JSONC.parse(process.env.OPENCODE_CONFIG_CONTENT?.trim() || "{}");',
+    'if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error();',
+    `process.stdout.write(JSON.stringify({ ...config, ...${JSON.stringify(overlay)} }));`,
+    "} catch {",
+    'process.stderr.write("OpenCode inline configuration must be a JSONC object.\\n");',
+    "process.exitCode = 1;",
+    "}",
+  ].join(" ");
+}
 
 /**
  * Global-directory entries 2.2.6 reads (`config/plugin/agent.ts`,

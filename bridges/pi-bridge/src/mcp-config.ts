@@ -70,6 +70,7 @@ export interface ResolvedMcpServer {
   id: string;
   scope: McpScope;
   transport: McpTransport;
+  protocol?: "2026-07-28";
   url?: string;
   headers?: Record<string, string>;
   command?: string;
@@ -257,8 +258,6 @@ function acceptedTransport(value: Record<string, unknown>): McpTransport | undef
   if (value.timeout !== undefined && (typeof value.timeout !== "number" || !(value.timeout > 0))) {
     return undefined;
   }
-  // Since Pi 1.8. The bridge's client always starts with `initialize`, as
-  // `auto` does; a server that only speaks the stateless revision fails there.
   if (value.protocol !== undefined && !PI_MCP_PROTOCOLS.has(value.protocol)) return undefined;
   const declared = typeof value.transport === "string" ? value.transport : value.type;
   if (
@@ -467,6 +466,7 @@ function normalizeMcpServer(
       scope,
       transport: "http",
       url: url.toString(),
+      ...pinnedMcpProtocol(value),
       ...(headers ? { headers } : {}),
     };
   }
@@ -482,12 +482,17 @@ function normalizeMcpServer(
     scope,
     transport: "stdio",
     command: expandHome(value.command),
+    ...pinnedMcpProtocol(value),
     ...(Array.isArray(value.args) && value.args.every((entry) => typeof entry === "string")
       ? { args: value.args.slice(0, MAX_ARG_ENTRIES).map(expandHome) }
       : {}),
     ...(serverEnv ? { env: serverEnv } : {}),
     ...(nonBlank(value.cwd) && typeof value.cwd === "string" ? { cwd: expandHome(value.cwd) } : {}),
   };
+}
+
+function pinnedMcpProtocol(value: Record<string, unknown>): Pick<ResolvedMcpServer, "protocol"> {
+  return value.protocol === "2026-07-28" ? { protocol: value.protocol } : {};
 }
 
 /** `~` and `~/…` name the home directory, as Pi's MCP client reads them. */

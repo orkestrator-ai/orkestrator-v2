@@ -1446,7 +1446,7 @@ export function UsagePanel({
 }
 
 /**
- * What the newest turn that attributes sub-agent spend says sub-agents cost:
+ * The last turn's sub-agent spend, when reported:
  * a dollar figure when the provider reports one, else their tokens. Only one
  * turn is described, since the retained turns are a bounded tail and a sum
  * over them would read as a session total it is not.
@@ -1454,10 +1454,7 @@ export function UsagePanel({
 function latestSubagentSpend(
   turns: AgentInfoUsageSnapshot["turns"],
 ): { value: string; detail: string } | undefined {
-  const turn = turns
-    ?.slice()
-    .reverse()
-    .find((candidate) => candidate.subagentCostUsd !== undefined || candidate.subagentTokens);
+  const turn = turns?.at(-1);
   if (!turn) return undefined;
   const input = turn.subagentTokens?.input;
   const output = turn.subagentTokens?.output;

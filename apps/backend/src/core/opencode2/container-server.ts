@@ -46,7 +46,10 @@ import {
   OPENCODE2_FLAGS,
   buildOpenCode2CredentialPluginSource,
 } from "./server.js";
-import { buildOpenCode2ContainerUserConfigScript } from "./user-config.js";
+import {
+  buildOpenCode2ContainerUserConfigScript,
+  openCode2TerminalInlineConfigScript,
+} from "./user-config.js";
 
 /** The image's 2.x binary (`OPENCODE2_CLI_PATH` in `docker/Dockerfile`). */
 export const OPENCODE2_CONTAINER_CLI_PATH = "/home/node/.opencode/bin/opencode2";
@@ -127,8 +130,16 @@ const USER_CONFIG_SCRIPT = buildOpenCode2ContainerUserConfigScript(
  * Changes whenever a plugin source or the configuration mirror does, so a
  * server started with older ones is replaced.
  */
+const INLINE_CONFIG_SCRIPT = openCode2TerminalInlineConfigScript();
+
 export const OPENCODE2_CONTAINER_PLUGINS_FINGERPRINT = createHash("sha256")
-  .update(JSON.stringify({ plugins: openCode2ContainerPlugins(), userConfig: USER_CONFIG_SCRIPT }))
+  .update(
+    JSON.stringify({
+      plugins: openCode2ContainerPlugins(),
+      userConfig: USER_CONFIG_SCRIPT,
+      inlineConfig: INLINE_CONFIG_SCRIPT,
+    }),
+  )
   .digest("hex");
 
 /**
@@ -160,6 +171,8 @@ ${plugins
     orkestrator_source_runtime_env 2>/dev/null || true
     unset GITHUB_TOKEN GH_TOKEN GITHUB_PERSONAL_ACCESS_TOKEN OPENCODE_SERVER_PASSWORD OPENCODE_SERVER_USERNAME
     export OPENCODE_CONFIG_DIR=${OPENCODE2_CONTAINER_CONFIG_DIR}
+    OPENCODE_CONFIG_CONTENT="$(cd / && /usr/local/bin/bun --config=/dev/null --no-env-file --eval ${quoteShell(INLINE_CONFIG_SCRIPT)})"
+    export OPENCODE_CONFIG_CONTENT
     export OPENCODE_DISABLE_AUTOUPDATE=1
     export OPENCODE_FLAGS=${quoteShell(OPENCODE2_FLAGS)}
     export OPENCODE_DISABLE_FILEWATCHER=1

@@ -947,11 +947,12 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
           if (!option || !label) {
             throw new ProviderUnavailableError("Codex returned a malformed question option");
           }
+          const value = this.agent === "pi" ? (nonEmptyString(option.value) ?? label) : label;
           return {
             id: opaqueOptionId(questionIndex, optionIndex),
             label: boundedText(label, label),
             providerValue: boundedText(
-              label,
+              value,
               label,
               AGENT_INTERACTION_LIMITS.maxProviderValueLength,
             ),

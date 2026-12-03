@@ -17,14 +17,13 @@ import {
   INTERACTIVE_RUNTIME_METADATA_RETRY_MS,
   INTERACTIVE_RUNTIME_METADATA_TTL_MS,
   MAX_TRACKED_INTERACTION_SESSIONS,
-  normalizeProviderRateLimits,
   normalizeProviderRuntimeSummary,
   setBoundedMapEntry,
 } from "../agent-provider-runtime.js";
 import type { HttpBridgeAgent } from "./catalog.js";
 import { contextUsageWithPlanUsage, type PlanUsageState } from "../plan-usage/cache.js";
 import { claudeTurnActivityFromPayload } from "./claude-runtime.js";
-import { acpCapabilityLimitsField, bridgeBackgroundTasks } from "./acp-session-state.js";
+import { bridgeStatusFields } from "./snapshot-status.js";
 import type { HttpBridgeRuntimeMetadata } from "./runtime-metadata.js";
 import {
   readHttpBridgeSummaryTranscript,
@@ -37,7 +36,6 @@ import {
   sessionSnapshotBudget,
   bridgeFetch,
   bridgeSnapshotTurnRunId,
-  bridgeSessionErrorFields,
   normalizeProviderAuthNotice,
   normalizeProviderReadiness,
 } from "./transport.js";
@@ -400,14 +398,11 @@ export function mapHttpBridgeSessionState(
     input.connection.accountId ?? "unknown",
   );
   const runtime = normalizeProviderRuntimeSummary(payload.runtime);
-  const reportedKinds = asRecord(asRecord(payload.capabilities)?.interactions)?.kinds;
-  const backgroundTasks = bridgeBackgroundTasks(input.agent, payload.backgroundTasks);
   // Pi reports `activity: "compacting"` in the same shape while it compacts.
   const turnActivity =
     input.agent === "claude" || input.agent === "pi"
       ? claudeTurnActivityFromPayload(payload)
       : undefined;
-  const rateLimits = normalizeProviderRateLimits(payload.rateLimits);
   const turnRunId = status === "running" ? bridgeSnapshotTurnRunId(payload) : undefined;
   return {
     status,
@@ -454,23 +449,13 @@ export function mapHttpBridgeSessionState(
     ...(Array.isArray(bridgeQueue?.items)
       ? { providerQueue: { items: bridgeQueue.items.slice(0, 512) } }
       : {}),
-    ...(Array.isArray(reportedKinds)
-      ? {
-          interactionKinds: reportedKinds.filter(
-            (kind): kind is string => typeof kind === "string",
-          ),
-        }
-      : {}),
-    ...(backgroundTasks ? { backgroundTasks } : {}),
-    ...acpCapabilityLimitsField(input.agent, payload),
     ...(typeof payload.promptSuggestion === "string"
       ? { suggestedPrompt: payload.promptSuggestion.slice(0, 4_000) }
       : {}),
     ...(typeof payload.completionBlockedByBackgroundTasks === "boolean"
       ? { completionBlockedByBackgroundTasks: payload.completionBlockedByBackgroundTasks }
       : {}),
-    ...(rateLimits.length > 0 ? { rateLimits } : {}),
-    ...bridgeSessionErrorFields(payload),
+    ...bridgeStatusFields(input.agent, payload),
   };
 }
 

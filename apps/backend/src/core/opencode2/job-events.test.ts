@@ -143,6 +143,16 @@ describe("background jobs from job events", () => {
     server.endEvents();
     await until(() => jobReads() > reads && provider!.jobs.current);
     expect(await provider.activity(session)).toBe("idle");
+    expect(await provider.backgroundTasks(session)).toEqual([
+      expect.objectContaining({
+        id: video,
+        status: "completed",
+        kind: "media",
+        cancellable: false,
+        settledAt: expect.any(String),
+        durationMs: expect.any(Number),
+      }),
+    ]);
   });
 
   test("a durable sequence gap reconciles the job list", async () => {

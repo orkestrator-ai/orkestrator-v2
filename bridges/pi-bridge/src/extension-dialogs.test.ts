@@ -86,11 +86,18 @@ describe("extension dialogs by blockedKind", () => {
     const [card] = interactions(state);
     expect(card).toMatchObject({
       kind: "question",
-      questions: [{ options: [{ label: "staging" }, { label: "production" }] }],
+      questions: [
+        {
+          options: [
+            { label: "staging", value: "0" },
+            { label: "production", value: "1" },
+          ],
+        },
+      ],
     });
     resolveDialog(state, String(card!.interactionId), {
       action: "accept",
-      answers: { answer: ["production"] },
+      answers: { answer: ["1"] },
     });
     expect(await picked).toBe("production");
 
@@ -101,6 +108,28 @@ describe("extension dialogs by blockedKind", () => {
       answers: { answer: ["rm -rf"] },
     });
     expect(await forged).toBeUndefined();
+  });
+
+  test("select resolves duplicate bounded labels by the offered value", async () => {
+    const { state, ui } = session();
+    const prefix = "x".repeat(255);
+    const picked = ui.select("Which target?", [prefix + " first", prefix + " second"]);
+    const [card] = interactions(state);
+    expect(card).toMatchObject({
+      questions: [
+        {
+          options: [
+            { label: prefix + "…", value: "0" },
+            { label: prefix + "…", value: "1" },
+          ],
+        },
+      ],
+    });
+    resolveDialog(state, String(card!.interactionId), {
+      action: "accept",
+      answers: { answer: ["1"] },
+    });
+    expect(await picked).toBe(prefix + " second");
   });
 
   test("an input marked auth is a secret free-text sign-in question", async () => {

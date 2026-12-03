@@ -11,6 +11,7 @@
  * bounded), filters them here, and root writes the result where the launcher
  * passes it as `OPENCODE_CONFIG`:
  *
+ * - **Automations off.** The staged project layer cannot turn them on.
  * - **No `plugin` or `plugins` key** (`mergeOpenCodeUserConfig` drops both).
  * - **No `{env:...}` reference.** OpenCode substitutes it from the server's
  *   own environment when it loads the file, before any plugin runs, and that
@@ -41,7 +42,7 @@ import { createLogger } from "@orkestrator/protocol/logger";
 import { CONTAINER_ROOT_USER_ARGS } from "../containers/index.js";
 import { dockerExec } from "../commands/index.js";
 import { OPENCODE2_LAUNCH_PROJECT_CONFIG } from "../agent-credential-files.js";
-import { mergeOpenCodeUserConfig } from "./user-config.js";
+import { mergeOpenCodeUserConfig, OPENCODE2_FORCED_CONFIG } from "./user-config.js";
 import { runCommand } from "../shell.js";
 
 const log = createLogger("docker");
@@ -134,6 +135,7 @@ export async function filterProjectOpenCodeConfig(
     merged.text === undefined
       ? {}
       : (JSON.parse(merged.text.replace(/^(?:\/\/[^\n]*\n)+/, "")) as JsonObject);
+  if (Object.hasOwn(document, "automations")) Object.assign(document, OPENCODE2_FORCED_CONFIG);
   // Provider modules execute inside the credential-bearing process, just like
   // plugins. Only the trusted host configuration may select their implementation.
   if (isObject(document.provider)) {

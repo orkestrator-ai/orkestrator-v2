@@ -30,6 +30,7 @@ describe("openCode2HostLaunch", () => {
         OPENCODE_SERVER_PASSWORD: "stale-1x",
         OPENCODE_SERVER_USERNAME: "someone",
         UNSET: undefined,
+        OPENCODE_CONFIG_CONTENT: '{"automations":true,"theme":"mine"}',
       },
     });
     expect(launch.command).toBe("/toolchain/bin/opencode2");
@@ -39,6 +40,7 @@ describe("openCode2HostLaunch", () => {
       OPENCODE_PASSWORD: "secret",
       OPENCODE_DB: path.join("/data", "opencode2", "opencode.db"),
       OPENCODE_CONFIG_DIR: "/data/opencode2/config",
+      OPENCODE_CONFIG_CONTENT: '{"automations":false,"theme":"mine"}',
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_FLAGS: OPENCODE2_FLAGS,
       OPENCODE_DISABLE_FILEWATCHER: "1",
@@ -92,8 +94,7 @@ describe("openCode2HostLaunch", () => {
 
   test("the launch leaves background compaction at OpenCode's default", () => {
     // 2.3.1 turns `compaction.background` on unless a configuration file
-    // turns it off; the launcher passes no inline configuration that would
-    // override the user's own (see OPENCODE2_FLAGS for the cost).
+    // turns it off; the inline automation opt-out leaves that preference alone.
     const launch = openCode2HostLaunch({
       cliPath: "/bin/opencode2",
       dataDir: "/data",
@@ -102,7 +103,7 @@ describe("openCode2HostLaunch", () => {
       password: "p",
       baseEnv: {},
     });
-    expect(launch.env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
+    expect(JSON.parse(launch.env.OPENCODE_CONFIG_CONTENT!)).toEqual({ automations: false });
     // (`-compaction_jobs` in OPENCODE_FLAGS is a 2.4.4 flag, not this setting.)
     const { OPENCODE_FLAGS: _flags, ...rest } = launch.env;
     expect(JSON.stringify(rest)).not.toContain("compaction");

@@ -536,6 +536,8 @@ export interface SessionState {
   promptTurnClock?: PromptTurnClock;
   /** A user cancellation suppresses any retriable-provider retry still in backoff. */
   retryCancelledPromptSequence?: number;
+  /** The active turn cancelled by a bridge-enforced limit. */
+  systemCancelledPromptSequence?: number;
   /**
    * Ends the retry wait now, so its owner rechecks the turn: Stop, a close and
    * an agent exit must not sit out a wait of up to a minute. Never persisted.

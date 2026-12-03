@@ -356,7 +356,7 @@ export interface PendingDialog {
   title: string;
   message?: string;
   /** The choices offered; absent for free text. */
-  options?: string[];
+  options?: Array<{ label: string; value?: string }>;
   /** Free text that should not be echoed, such as a key asked for sign-in. */
   secret?: boolean;
   createdAt: number;

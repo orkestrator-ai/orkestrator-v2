@@ -3,7 +3,24 @@ import "./testing/unit-test-env.js";
 import { describe, expect, test } from "bun:test";
 import { normalizeBridgePart } from "./acp-persistence.js";
 import { permissionDetail } from "./acp-session.js";
+import { turnInterruption } from "./acp-turn-notices.js";
 import { MAX_APPROVAL_DIFFS } from "./acp-transcript.js";
+
+test("interruption identifies the closing tab, bridge cancellation, or user Stop", () => {
+  expect(turnInterruption({ closing: "fenced", retryCancelledPromptSequence: 1 }, {}, 1)).toEqual({
+    source: "session",
+  });
+  expect(turnInterruption({ systemCancelledPromptSequence: 1 }, {}, 1)).toEqual({
+    source: "system",
+  });
+  expect(turnInterruption({ expiredRequestPromptSequence: 1 }, {}, 1)).toEqual({
+    source: "system",
+  });
+  expect(turnInterruption({ retryCancelledPromptSequence: 1 }, {}, 1)).toEqual({ source: "user" });
+  expect(turnInterruption({ systemCancelledPromptSequence: 1 }, {}, 2)).toEqual({
+    source: "provider",
+  });
+});
 
 describe("permission card diffs", () => {
   const diff = (oldText: string, newText: string) => ({

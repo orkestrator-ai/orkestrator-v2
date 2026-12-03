@@ -10,7 +10,7 @@
  * are; snake-case is accepted too). The two records name no common id, so
  * they pair by the reply's text within a turn, whichever comes first:
  * {@link RolloutModerations.noteCompletedItem} rewrites a part already
- * replayed, and {@link RolloutModerations.take} moderates one replayed after.
+ * replayed, and {@link RolloutModerations.lookup} moderates copies replayed after.
  *
  * Not yet checked against a rollout holding a real moderated reply: no
  * scripted or loopback path makes Codex moderate one.
@@ -60,14 +60,14 @@ export class RolloutModerations {
 
   /**
    * An `item_completed` record's item. When it is a moderated `AgentMessage`,
-   * rewrites the newest matching text part of the turn's assistant rows, or,
-   * when none has replayed yet, keeps the moderation for {@link take}.
+   * rewrites matching text throughout the turn and remembers the moderation
+   * for any copies that replay later.
    */
   noteCompletedItem(item: unknown, messages: NormalizedMessage[]): void {
     if (!isRecord(item) || item.type !== ROLLOUT_AGENT_MESSAGE_ITEM_TYPE) return;
     const moderation = codexModeration(item.moderation);
     if (!moderation) return;
-    const text = agentMessageText(item);
+    const text = agentMessageText(item)?.trim();
     if (text === undefined) return;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!;
@@ -75,19 +75,16 @@ export class RolloutModerations {
       if (this.turnId !== undefined && message.turnId !== this.turnId) break;
       for (let partIndex = message.parts.length - 1; partIndex >= 0; partIndex -= 1) {
         const part = message.parts[partIndex]!;
-        if (part.type !== "text" || part.moderation || part.content !== text) continue;
+        if (part.type !== "text" || part.moderation || part.content.trim() !== text) continue;
         message.parts[partIndex] = moderatedTextPart(moderation);
-        if (message.content === text) message.content = moderationNoticeText(moderation);
-        return;
+        if (message.content.trim() === text) message.content = moderationNoticeText(moderation);
       }
     }
     if (this.pending.size < MAX_PENDING_PER_TURN) this.pending.set(text, moderation);
   }
 
-  /** The moderation recorded for a reply about to replay, consumed once. */
-  take(text: string): NativeAgentModeration | undefined {
-    const moderation = this.pending.get(text);
-    if (moderation) this.pending.delete(text);
-    return moderation;
+  /** The moderation recorded for any matching reply in the current turn. */
+  lookup(text: string): NativeAgentModeration | undefined {
+    return this.pending.get(text.trim());
   }
 }

@@ -1937,7 +1937,7 @@ async function replayPersistedRollout(
         return;
       }
       moderations.enterTurn(currentTurnId);
-      const moderation = moderations.take(text);
+      const moderation = moderations.lookup(text);
       const part = moderation ? moderatedTextPart(moderation) : undefined;
       const displayText = part?.content ?? (commentary ? visibleCommentaryText(text) : text);
       const assistantMessage = ensureAssistantMessage(timestamp);

@@ -171,6 +171,69 @@ test("native ask_agents is registered and auto-allowed; result-only credentials 
 });
 
 describe("Pi MCP client", () => {
+  test("discovers and calls a tool on a stateless-only HTTP server", async () => {
+    const root = await tempRoot("pi-mcp-stateless-");
+    const methods: string[] = [];
+    const versions: Array<string | null> = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (request.method !== "POST") return new Response(null, { status: 405 });
+        const body = (await request.json()) as { id: number; method: string };
+        methods.push(body.method);
+        versions.push(request.headers.get("mcp-protocol-version"));
+        const reply = (result: object) => Response.json({ jsonrpc: "2.0", id: body.id, result });
+        if (body.method === "server/discover") {
+          return reply({
+            resultType: "complete",
+            supportedVersions: ["2026-07-28"],
+            capabilities: { tools: {} },
+            _meta: { "io.modelcontextprotocol/serverInfo": { name: "fixture", version: "1" } },
+          });
+        }
+        if (versions.at(-1) !== "2026-07-28") return new Response(null, { status: 400 });
+        if (body.method === "tools/list") {
+          return reply({
+            resultType: "complete",
+            ttlMs: 0,
+            cacheScope: "private",
+            tools: [{ name: "echo", inputSchema: { type: "object" } }],
+          });
+        }
+        if (body.method === "tools/call") {
+          return reply({
+            resultType: "complete",
+            content: [{ type: "text", text: "stateless result" }],
+          });
+        }
+        return new Response(null, { status: 400 });
+      },
+    });
+    const state = newSessionState();
+    try {
+      await writeFile(
+        join(root, "mcp.json"),
+        JSON.stringify({
+          mcpServers: { fixture: { url: new URL("/mcp", server.url), protocol: "2026-07-28" } },
+        }),
+      );
+      await preparePiMcp(state, { agentDir: root, cwd: root, env: {} });
+      expect(publicPiMcpServers(state)).toEqual([
+        expect.objectContaining({ id: "fixture", status: "connected" }),
+      ]);
+      const tool = registeredTools(state).find((entry) => entry.name === "mcp_fixture_echo");
+      expect(tool).toBeDefined();
+      expect(await tool!.execute("call", {})).toMatchObject({
+        content: [{ text: "stateless result" }],
+      });
+      expect(methods).toEqual(["server/discover", "tools/list", "tools/call"]);
+    } finally {
+      await closePiMcp(state);
+      await server.stop(true);
+    }
+  });
+
   test("registers Orkestrator tools under their real names and prefixes the rest", async () => {
     const root = await tempRoot("pi-mcp-");
     const agentDir = join(root, "agent");

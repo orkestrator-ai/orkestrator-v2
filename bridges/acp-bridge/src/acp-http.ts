@@ -409,7 +409,12 @@ export async function route(
   // Usage reconciliation may run while the session is idle and unmounted.
   // A sub-agent the agent lets the client cancel (`stopAcpBackgroundTask`).
   if (action?.startsWith("tasks/") && action.endsWith("/stop") && request.method === "POST") {
-    const taskId = decodeURIComponent(action.slice("tasks/".length, -"/stop".length));
+    let taskId: string;
+    try {
+      taskId = decodeURIComponent(action.slice("tasks/".length, -"/stop".length));
+    } catch {
+      return json(response, 400, { error: "Malformed background task ID" });
+    }
     if (!stopAcpBackgroundTask(state, taskId)) {
       return json(response, 409, { error: "That background task cannot be stopped" });
     }

@@ -448,7 +448,7 @@ export class FakeOpenCode2Server {
         exit: 0,
       },
       text: `<background-result kind="shell" id="${shellId}" state="${state}" command="${job.command}">\n${output}\n</background-result>`,
-      time: { created: 1 },
+      time: { created: Date.now() },
     });
     if (wake) session.running = true;
     this.emit(session.id, "session.synthetic");
@@ -515,7 +515,7 @@ export class FakeOpenCode2Server {
         ...("path" in job ? { path: job.path } : {}),
       },
       text: `<background-result kind="${job.kind}" id="${jobId}" state="${state}">\n${body}\n</background-result>`,
-      time: { created: 1 },
+      time: { created: Date.now() },
     });
     if (wake) session.running = true;
     this.emit(session.id, "session.synthetic");

@@ -563,13 +563,7 @@ function finishTurn(
   state.pendingCancelPromptSequence = undefined;
 
   if (result.status === "error") {
-    failTurn(
-      state,
-      new Error(result.error?.message ?? "The Cursor turn failed"),
-      input,
-      result,
-      streamed,
-    );
+    failTurn(state, result.error ?? new Error("The Cursor turn failed"), input, result, streamed);
     return;
   }
 
@@ -625,7 +619,7 @@ function failTurn(
   state.activeRun = undefined;
   state.pendingCancelPromptSequence = undefined;
   state.status = "error";
-  state.error = errorText(error);
+  state.error = errorText(result?.error?.message ?? error);
   // The SDK's error class says more than its text: a 429's quota window and,
   // on any error, how long to wait before retrying (`provider-failure.ts`).
   recordTurnFailure(

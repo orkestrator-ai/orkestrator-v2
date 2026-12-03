@@ -114,7 +114,7 @@ import { readBridgeSessionBranches, switchBridgeSessionBranch } from "./session-
 import { readBridgeHumanPrompts } from "./human-prompts.js";
 import { HttpBridgeSteerQualification } from "./steer-qualification.js";
 import { isAcpBridgeAgent, servesSharedBridgeSurface } from "./bridge-agents.js";
-import { acpCapabilityLimitsField, bridgeBackgroundTasks } from "./acp-session-state.js";
+import { bridgeStatusFields, bridgeTranscriptNotices } from "./snapshot-status.js";
 
 export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   readonly agent: HttpBridgeAgent;
@@ -718,18 +718,6 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       }
       const readiness = normalizeProviderReadiness(payload?.readiness);
       const policy = isNativeAgentExecutionPolicy(payload?.policy) ? payload.policy : undefined;
-      const reportedKinds = asRecord(asRecord(payload?.capabilities)?.interactions)?.kinds;
-      const interactionKinds = Array.isArray(reportedKinds)
-        ? reportedKinds.filter((kind): kind is string => typeof kind === "string")
-        : undefined;
-      const noticeOptions: Parameters<typeof snapshotNotices>[0] = {
-        transcriptTruncated: transcript.omittedByTransport,
-        ...(runtime ? { runtime } : {}),
-      };
-      const statusNotices = snapshotNotices(noticeOptions);
-      const acpBackgroundTasks = isAcpBridgeAgent(this.agent)
-        ? bridgeBackgroundTasks(this.agent, payload?.backgroundTasks)
-        : undefined;
       return {
         status,
         messages,
@@ -753,14 +741,11 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
         ...(Array.isArray(bridgeQueue?.items)
           ? { providerQueue: { items: bridgeQueue.items.slice(0, 512) } }
           : {}),
-        // The bridge's own answer for this session, which overrides the
-        // platform table. Pi reports it; the others do not, and absent leaves
-        // the table standing.
-        ...(interactionKinds ? { interactionKinds } : {}),
-        ...acpCapabilityLimitsField(this.agent, payload ?? undefined),
-        ...(acpBackgroundTasks ? { backgroundTasks: acpBackgroundTasks } : {}),
-        ...(statusNotices.length > 0 ? { notices: statusNotices } : {}),
-        ...(typeof providerError === "string" ? { error: providerError } : {}),
+        ...bridgeStatusFields(this.agent, payload ?? {}, {
+          sameTurn: !hasTranscriptSnapshot || providerRevision === payload?.revision,
+          error: providerError,
+        }),
+        ...bridgeTranscriptNotices(transcript, runtime),
       };
     }
 

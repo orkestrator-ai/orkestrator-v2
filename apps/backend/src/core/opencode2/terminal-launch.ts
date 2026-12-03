@@ -23,6 +23,7 @@
  *   are unset, and a user `OPENCODE_CONFIG` reaches OpenCode only as its
  *   mirror.
  */
+import { openCode2TerminalInlineConfigScript } from "./user-config.js";
 import { quoteShell } from "../commands/agent-support.js";
 import { OPENCODE2_DISABLE_FILEWATCHER, OPENCODE2_FLAGS, openCode2HostPaths } from "./server.js";
 
@@ -66,18 +67,8 @@ export function buildOpenCode2TerminalCommand(input: OpenCode2TerminalLaunchInpu
   ];
   if (input.initialPrompt) args.push("--prompt", quoteShell(input.initialPrompt));
   const command = args.join(" ");
-  if (!model) return command;
-  // Merge at shell execution time: a login shell can export different inline
-  // config than the backend inherited. A subshell confines the override to this
-  // launch; && prevents starting the agent with lost settings on malformed input.
-  const merge = `try {
-    const config = Bun.JSONC.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}");
-    if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error();
-    process.stdout.write(JSON.stringify({ ...config, model: ${JSON.stringify(model)} }));
-  } catch {
-    process.stderr.write("OpenCode inline configuration must be a JSONC object.\\n");
-    process.exitCode = 1;
-  }`;
+  // A login shell can export different inline config than the backend inherited.
+  const merge = openCode2TerminalInlineConfigScript(model);
   // Do not load this worktree's bunfig preloads or .env while merging config.
   const merged = `$(cd / && ${quoteShell(input.bunPath)} --no-env-file --eval ${quoteShell(merge)})`;
   return `( OPENCODE_CONFIG_CONTENT="${merged}" && export OPENCODE_CONFIG_CONTENT && ${command} )`;

@@ -126,6 +126,18 @@ describe("moderated replies on a reload", () => {
     ]);
   });
 
+  test("redacts all copies before and after the item, including whitespace variants", async () => {
+    const messages = await hydrate([
+      assistantText(2, SECRET),
+      assistantText(3, SECRET + "  "),
+      agentMessageItem(4, SECRET, HIDE),
+      assistantText(5, "  " + SECRET),
+      assistantText(6, SECRET),
+    ]);
+    expect(JSON.stringify(messages)).not.toContain(SECRET);
+    expect(messages.flatMap((row) => row.parts).filter((part) => part.moderation)).toHaveLength(4);
+  });
+
   test("a shown reply, or one with no moderation, replays as it was", async () => {
     const messages = await hydrate([
       assistantText(2, "kept"),

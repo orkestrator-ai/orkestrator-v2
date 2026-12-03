@@ -45,7 +45,7 @@ import { ProviderUnavailableError } from "../agent-provider-contract.js";
 import { OPENCODE_LAUNCH_ENVIRONMENT_SOURCE } from "../agent-credential-files.js";
 import type { OpenCode2Client } from "./client.js";
 import type { OpenCode2Info } from "./types.js";
-import { mirrorOpenCodeUserConfig } from "./user-config.js";
+import { mirrorOpenCodeUserConfig, openCode2InlineConfig } from "./user-config.js";
 
 const log = createLogger("native-agent.opencode2");
 
@@ -61,7 +61,7 @@ export const OPENCODE2_CREDENTIAL_PLUGIN_ID = "orkestrator-credential";
  * - 2.4.0 shipped automations, video generation and MCP events and removed
  *   their flags (`automations`, `video_generate`, `mcp_events`). Automations
  *   are the top-level configuration key `automations`, on by default, which
- *   the configuration mirror sets to `false` (`OPENCODE2_FORCED_CONFIG`,
+ *   managed launches set to `false` (`OPENCODE2_FORCED_CONFIG`,
  *   `user-config.ts`): they wake sessions with prompts Orkestrator never
  *   sent. Video generation is offered whenever a connected provider has a
  *   video model; a read-only turn denies it (`permissions.ts`).
@@ -329,6 +329,7 @@ export function openCode2HostLaunch(input: {
     OPENCODE_PASSWORD: input.password,
     OPENCODE_DB: openCode2HostPaths(input.dataDir).database,
     OPENCODE_CONFIG_DIR: input.configDir,
+    OPENCODE_CONFIG_CONTENT: openCode2InlineConfig(env.OPENCODE_CONFIG_CONTENT),
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_FLAGS: OPENCODE2_FLAGS,
     ...OPENCODE2_DISABLE_FILEWATCHER,

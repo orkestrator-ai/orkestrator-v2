@@ -174,9 +174,7 @@ export function dialogUIContext(state: SessionState, base: ExtensionUIContext): 
     Object.getOwnPropertyDescriptors(base),
   ) as ExtensionUIContext;
   context.select = async (title, options, opts) => {
-    const choices = options
-      .filter((option): option is string => typeof option === "string" && option.length > 0)
-      .slice(0, MAX_DIALOG_OPTIONS);
+    const choices = options.filter(nonBlank).slice(0, MAX_DIALOG_OPTIONS);
     if (choices.length === 0) return undefined;
     const answer = await askQuestion(
       state,
@@ -184,13 +182,14 @@ export function dialogUIContext(state: SessionState, base: ExtensionUIContext): 
         method: "select",
         blockedKind: blockedKind(opts, "question"),
         title: bounded(title) ?? "Choose an option",
-        options: choices.map((choice) => bounded(choice, 256)!),
+        options: choices.map((choice, index) => ({
+          label: bounded(choice, 256)!,
+          value: String(index),
+        })),
       },
       opts,
     );
-    // Only a choice that was offered; the bounded label maps back to its original.
-    const index = choices.findIndex((choice) => bounded(choice, 256) === answer);
-    return index === -1 ? undefined : choices[index];
+    return answer === undefined ? undefined : choices[Number(answer)];
   };
   context.confirm = async (title, message, opts) => {
     const kind = blockedKind(opts, "permission");
@@ -203,7 +202,7 @@ export function dialogUIContext(state: SessionState, base: ExtensionUIContext): 
         blockedKind: kind,
         title: bounded(title) ?? "Confirm",
         ...(bounded(message) ? { message: bounded(message) } : {}),
-        options: [YES, NO],
+        options: [YES, NO].map((label) => ({ label })),
       },
       opts,
     );
@@ -245,7 +244,9 @@ export function resolveDialog(state: SessionState, id: string, body: JsonObject)
   if (value === undefined) {
     dialog.settle(undefined);
   } else if (dialog.options) {
-    dialog.settle(dialog.options.includes(value) ? value : undefined);
+    dialog.settle(
+      dialog.options.some((option) => (option.value ?? option.label) === value) ? value : undefined,
+    );
   } else {
     dialog.settle(value.length > MAX_ANSWER_TEXT ? undefined : value);
   }
@@ -280,7 +281,7 @@ export function publicDialogs(state: SessionState): JsonObject[] {
           id: DIALOG_QUESTION_ID,
           question: dialog.title,
           ...(header ? { header } : {}),
-          options: (dialog.options ?? []).map((label) => ({ label })),
+          options: dialog.options ?? [],
           isOther: false,
           isSecret: dialog.secret === true,
         },

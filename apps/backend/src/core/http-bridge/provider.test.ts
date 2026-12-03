@@ -1488,6 +1488,66 @@ describe("HTTP bridge provider", () => {
     ]);
   });
 
+  test.each([cursorConnection, piConnection])(
+    "keeps quota, failure and task fields aligned across status reads ($agent)",
+    async (connection) => {
+      const fields = {
+        error: "Quota exhausted",
+        failureReason: "rate-limit",
+        failedTurn: { id: "turn", occurredAt: "2026-12-01T00:00:00.000Z", retryAfterMs: 30000 },
+        rateLimits: [{ label: "Requests", limit: 30, remaining: 0 }],
+      };
+      const { provider } = httpProvider(
+        (url) =>
+          Response.json(
+            url.endsWith("/messages")
+              ? { messages: [] }
+              : {
+                  status: "error",
+                  revision: 1,
+                  composer: {
+                    models: [],
+                    modes: [],
+                    fastModeEnabled: null,
+                    fastModeAvailable: false,
+                  },
+                  ...fields,
+                  ...(connection.agent === "cursor"
+                    ? {
+                        backgroundTasks: {
+                          active: { status: "running", kind: "agent", cancellable: false },
+                          done: {
+                            status: "completed",
+                            kind: "agent",
+                            durationMs: 2000,
+                            cancellable: false,
+                          },
+                        },
+                      }
+                    : {}),
+                },
+          ),
+        connection,
+      );
+      const full = await provider.interactiveSnapshot!("s");
+      const progressive = await provider.sessionStateSnapshot!("s");
+      expect(full).toMatchObject(fields);
+      expect(progressive).toMatchObject(fields);
+      expect(full.backgroundTasks).toEqual(progressive.backgroundTasks);
+      if (connection.agent === "cursor") {
+        expect(full.backgroundTasks).toEqual([
+          expect.objectContaining({ id: "active", status: "running", cancellable: false }),
+          expect.objectContaining({
+            id: "done",
+            status: "completed",
+            durationMs: 2000,
+            cancellable: false,
+          }),
+        ]);
+      }
+    },
+  );
+
   test("reads the ACP snapshot as a small status plus a bounded transcript", async () => {
     /*
      * The whole-session route returned composer, runtime and the entire

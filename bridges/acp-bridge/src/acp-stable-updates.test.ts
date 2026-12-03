@@ -425,7 +425,7 @@ describe("stable ACP updates (generic agent)", () => {
       updates(
         {
           sessionUpdate: "subagent_update",
-          sessionId: "child-c",
+          sessionId: "child-c/%",
           title: "Cancellable",
           state: { state: "running" },
           capabilities: { cancel: {} },
@@ -454,7 +454,7 @@ describe("stable ACP updates (generic agent)", () => {
       (response) => response.json(),
     )) as { backgroundTasks: Record<string, Record<string, unknown>> };
     const tasks = status.backgroundTasks;
-    expect(tasks["acp-subagent:child-c"]).toMatchObject({
+    expect(tasks["acp-subagent:child-c/%"]).toMatchObject({
       status: "running",
       taskType: "local_agent",
       description: "Cancellable",
@@ -472,9 +472,17 @@ describe("stable ACP updates (generic agent)", () => {
         method: "POST",
         headers,
       });
+    expect(
+      (
+        await nativeFetch(`${base}/session/${id}/tasks/%ZZ/stop`, {
+          method: "POST",
+          headers,
+        })
+      ).status,
+    ).toBe(400);
     expect((await stop("acp-subagent:child-k")).status).toBe(409);
     expect((await stop("acp-subagent:child-d")).status).toBe(409);
-    expect((await stop("acp-subagent:child-c")).status).toBe(202);
+    expect((await stop("acp-subagent:child-c/%")).status).toBe(202);
   });
 
   test("Stop writes one interruption row, and it survives a restore", async () => {

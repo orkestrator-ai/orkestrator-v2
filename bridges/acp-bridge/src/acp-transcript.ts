@@ -93,6 +93,7 @@ export function failTranscriptLimit(state: SessionState): void {
   state.outputTruncated = true;
   state.status = "error";
   state.error = `${provider} output exceeded the transcript limit`;
+  state.systemCancelledPromptSequence = state.promptSequence;
   state.child?.notify("session/cancel", { sessionId: state.acpSessionId });
   markSessionChanged(state);
   schedulePersist();

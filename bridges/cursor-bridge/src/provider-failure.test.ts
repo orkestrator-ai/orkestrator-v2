@@ -44,44 +44,51 @@ function finishedRun(): FollowableRun {
 const resetSeconds = Math.floor(Date.now() / 1000) + 600;
 
 describe("a rate-limited turn", () => {
-  test("is a rate-limit failure with the quota window and the retry hint", async () => {
-    const state = runningSession();
-    const error = new RateLimitError("Too many requests", {
-      rateLimit: { limit: 200, remaining: 0, reset: resetSeconds },
-      retryAfterMs: 30_000,
-    });
+  test.each(["reject", "terminal"] as const)(
+    "preserves quota and retry details on a %s failure",
+    async (kind) => {
+      const state = runningSession();
+      const error = new RateLimitError("Too many requests", {
+        rateLimit: { limit: 200, remaining: 0, reset: resetSeconds },
+        retryAfterMs: 30_000,
+      });
 
-    await followRun(state, rejectingRun(error), state.promptSequence, {
-      prompt: "x",
-      images: [],
-      requestId: "req-1",
-    });
+      const run =
+        kind === "terminal"
+          ? { ...finishedRun(), wait: async () => ({ status: "error", error }) }
+          : rejectingRun(error);
+      await followRun(state, run, state.promptSequence, {
+        prompt: "x",
+        images: [],
+        requestId: "req-1",
+      });
 
-    const resetsAt = new Date(resetSeconds * 1000).toISOString();
-    expect(state.status).toBe("error");
-    expect(publicStatus(state)).toMatchObject({
-      failureReason: "rate-limit",
-      failedTurn: { id: "req-1", resetsAt, retryAfterMs: 30_000 },
-      rateLimits: [
-        {
-          label: CURSOR_RATE_LIMIT_LABEL,
-          usedPercent: 100,
-          resetsAt,
-          limit: 200,
-          remaining: 0,
-          retryAfterMs: 30_000,
-        },
-      ],
-    });
-    // Kept beside the failure for the capacity backoff (to-do 1010).
-    expect(state.turnFailure).toMatchObject({ reason: "rate-limit", retryAfterMs: 30_000 });
+      const resetsAt = new Date(resetSeconds * 1000).toISOString();
+      expect(state.status).toBe("error");
+      expect(publicStatus(state)).toMatchObject({
+        failureReason: "rate-limit",
+        failedTurn: { id: "req-1", resetsAt, retryAfterMs: 30_000 },
+        rateLimits: [
+          {
+            label: CURSOR_RATE_LIMIT_LABEL,
+            usedPercent: 100,
+            resetsAt,
+            limit: 200,
+            remaining: 0,
+            retryAfterMs: 30_000,
+          },
+        ],
+      });
+      // Kept beside the failure for the capacity backoff (to-do 1010).
+      expect(state.turnFailure).toMatchObject({ reason: "rate-limit", retryAfterMs: 30_000 });
 
-    // The usage route carries the same window once usage exists.
-    state.usage = { turn: { inputTokens: 1 }, updatedAt: new Date().toISOString() };
-    expect(publicContextUsage(state)?.rateLimits).toEqual([
-      expect.objectContaining({ label: CURSOR_RATE_LIMIT_LABEL, limit: 200 }),
-    ]);
-  });
+      // The usage route carries the same window once usage exists.
+      state.usage = { turn: { inputTokens: 1 }, updatedAt: new Date().toISOString() };
+      expect(publicContextUsage(state)?.rateLimits).toEqual([
+        expect.objectContaining({ label: CURSOR_RATE_LIMIT_LABEL, limit: 200 }),
+      ]);
+    },
+  );
 
   test("is read through the SDK's wrapping", () => {
     const wrapped = new CursorSdkError("agent.send failed", {

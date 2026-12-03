@@ -906,7 +906,7 @@ export function foldChildTranscriptRecord(
 
 /** A child's reply as an action: its notice when the rollout recorded it moderated. */
 function childTextAction(fold: ChildTranscriptFoldState, content: string): TranscriptActionPart {
-  const moderation = fold.moderatedReplies.get(content);
+  const moderation = fold.moderatedReplies.get(content.trim());
   return moderation
     ? { type: "text", content: moderationNoticeText(moderation), moderation }
     : { type: "text", content };
@@ -933,15 +933,10 @@ function noteChildModeratedReply(fold: ChildTranscriptFoldState, item: unknown):
   if (!text) return;
   const trimmed = text.trim();
   if (fold.moderatedReplies.size < MAX_CHILD_MODERATED_REPLIES) {
-    fold.moderatedReplies.set(text, moderation);
     fold.moderatedReplies.set(trimmed, moderation);
   }
   fold.actions.forEach((action, index) => {
-    if (
-      action.type === "text" &&
-      !action.moderation &&
-      (action.content === text || action.content === trimmed)
-    ) {
+    if (action.type === "text" && !action.moderation && action.content.trim() === trimmed) {
       fold.actions[index] = { type: "text", content: moderationNoticeText(moderation), moderation };
     }
   });
@@ -950,7 +945,7 @@ function noteChildModeratedReply(fold: ChildTranscriptFoldState, item: unknown):
 function appendChildTextAction(fold: ChildTranscriptFoldState, value: unknown): void {
   const before = fold.actions.length;
   const content = asString(value);
-  const moderation = content === undefined ? undefined : fold.moderatedReplies.get(content);
+  const moderation = content === undefined ? undefined : fold.moderatedReplies.get(content.trim());
   appendTextAction(fold.actions, moderation ? moderationNoticeText(moderation) : value);
   if (moderation && fold.actions.length > before) {
     fold.actions[fold.actions.length - 1] = {

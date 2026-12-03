@@ -154,7 +154,10 @@ describe("Pi interaction adapter", () => {
           {
             id: "answer",
             question: "Which target?",
-            options: [{ label: "staging" }, { label: "production" }],
+            options: [
+              { label: "staging", value: "0" },
+              { label: "production", value: "1" },
+            ],
             isOther: false,
             isSecret: false,
           },
@@ -229,7 +232,7 @@ describe("Pi interaction adapter", () => {
       },
       {
         url: expect.stringContaining("/interactions/pi-dialog-question"),
-        body: { action: "accept", answers: { answer: ["staging"] } },
+        body: { action: "accept", answers: { answer: ["0"] } },
       },
       {
         url: expect.stringContaining("/interactions/pi-dialog-auth"),

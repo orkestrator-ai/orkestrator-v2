@@ -197,6 +197,20 @@ describe("OpenCode2JobTracker", () => {
     expect((await read).map((job) => job.status)).toEqual(["completed"]);
   });
 
+  test("an invalidation during a read forces both callers to wait for the current generation", async () => {
+    const { promise: stale, resolve } = Promise.withResolvers<ReturnType<typeof shell>[]>();
+    let calls = 0;
+    const t = tracker(async () => (++calls === 1 ? stale : [shell()]));
+    const before = t.jobs.list();
+    t.jobs.invalidate();
+    const after = t.jobs.all();
+    resolve([]);
+    const expected = [expect.objectContaining({ status: "running" })];
+    await expect(before).resolves.toEqual(expected);
+    await expect(after).resolves.toEqual(expected);
+    expect(t.reads()).toBe(2);
+  });
+
   test("ignores malformed and unrelated events, and rejects when the read fails", async () => {
     const t = tracker(async () => {
       throw new Error("offline");

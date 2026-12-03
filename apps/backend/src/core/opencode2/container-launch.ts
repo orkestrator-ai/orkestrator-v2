@@ -171,7 +171,7 @@ export function openCode2LaunchConfigScript(): string {
  * from node's login shell, or with older plugins, is replaced.
  */
 export const OPENCODE2_LAUNCH_FINGERPRINT = createHash("sha256")
-  .update("opencode2-launch-v1\0")
+  .update("opencode2-launch-v2\0")
   .update(JSON.stringify(openCode2LaunchPlugins()))
   .update("\0")
   .update(OPENCODE2_FLAGS)

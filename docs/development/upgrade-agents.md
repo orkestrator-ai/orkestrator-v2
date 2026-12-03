@@ -2344,8 +2344,9 @@ passed (55 tests in 21 files) after four changes the release forced.
 - **Automations off.** Automations are now the top-level key `automations`,
   on by default. Every configuration mirror Orkestrator writes (host, coordinator,
   container, terminals) sets `"automations": false`, even when the user has
-  no configuration (`OPENCODE2_FORCED_CONFIG`). A project's own
-  `opencode.json` ranks above that layer and can still turn them on.
+  no configuration (`OPENCODE2_FORCED_CONFIG`). Managed servers and terminals
+  enforce the opt-out in the inline layer. The credential-isolated container
+  launcher disables project config and applies the opt-out to its filtered copy.
 - **Reports.** Every background report is now
   `<background-result kind="subagent|shell|image|video|codemode" …>`
   (`session/background-result.ts`); the metadata is unchanged. The

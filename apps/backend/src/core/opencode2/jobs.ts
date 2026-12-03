@@ -36,6 +36,7 @@ import {
   type OpenCode2BackgroundJob,
   type OpenCode2BackgroundJobKind,
   type OpenCode2BackgroundJobStatus,
+  type OpenCode2Message,
 } from "./types.js";
 
 /** The ephemeral event 2.4.0 publishes when a job starts, moves to the background or ends. */
@@ -54,6 +55,15 @@ export const OPENCODE2_JOB_REPORT_GRACE_MS = 3_000;
 const SETTLED_JOB_RETENTION_MS = 10 * 60_000;
 /** Jobs the tracker holds; the oldest settled ones go first. */
 const MAX_TRACKED_JOBS = 512;
+const JOB_REPORT_READ_CONCURRENCY = 8;
+const JOB_REPORT_PAGE_SIZE = 100;
+const JOB_REPORT_SOURCES: Record<OpenCode2BackgroundJobKind, string> = {
+  shell: "shell",
+  subagent: "subagent",
+  image: "generate_image",
+  video: "generate_video",
+  codemode: "codemode",
+};
 const SHELL_ID = /^[a-zA-Z0-9_-]+$/;
 
 function text(value: unknown): value is string {
@@ -264,7 +274,8 @@ export class OpenCode2JobTracker {
   events = 0;
 
   constructor(
-    private readonly client: Pick<OpenCode2Client, "listBackgroundJobs">,
+    private readonly client: Pick<OpenCode2Client, "listBackgroundJobs"> &
+      Partial<Pick<OpenCode2Client, "listMessages">>,
     private readonly deps: OpenCode2JobTrackerDependencies,
   ) {}
 
@@ -286,6 +297,9 @@ export class OpenCode2JobTracker {
       if (this.reconciling) {
         this.epoch += 1;
         this.unmatchedEnds.set(job.id, { job, epoch: this.epoch, seen: this.deps.now() });
+        if (this.unmatchedEnds.size > MAX_TRACKED_JOBS) {
+          this.unmatchedEnds.delete(this.unmatchedEnds.keys().next().value!);
+        }
       }
       return job;
     }
@@ -316,7 +330,7 @@ export class OpenCode2JobTracker {
    */
   reconcile(signal?: AbortSignal): Promise<void> {
     if (this.reconciling) return this.reconciling;
-    const promise = this.read(signal).finally(() => {
+    const promise = this.readCurrentGeneration(signal).finally(() => {
       if (this.reconciling === promise) this.reconciling = undefined;
     });
     this.reconciling = promise;
@@ -346,11 +360,27 @@ export class OpenCode2JobTracker {
     this.invalidate();
   }
 
-  private async read(signal?: AbortSignal): Promise<void> {
+  private async readCurrentGeneration(signal?: AbortSignal): Promise<void> {
+    let generation: number;
+    do {
+      signal?.throwIfAborted();
+      generation = this.generation;
+      try {
+        await this.read(generation, signal);
+      } catch (error) {
+        if (generation === this.generation) throw error;
+      }
+    } while (generation !== this.generation);
+  }
+
+  private async read(generation: number, signal?: AbortSignal): Promise<void> {
     const startEpoch = this.epoch;
-    const generation = this.generation;
     this.reconciles += 1;
     const listed = await this.client.listBackgroundJobs({}, signal);
+    if (generation !== this.generation) return;
+    const listedIds = new Set(listed.map((job) => job.id));
+    const reports = await this.readMissingJobReports(listedIds, startEpoch, signal);
+    if (generation !== this.generation) return;
     const now = this.deps.now();
     const next = new Map<string, Tracked>();
     for (const job of listed) next.set(job.id, { job, epoch: 0, seen: now });
@@ -358,8 +388,19 @@ export class OpenCode2JobTracker {
       // An event newer than the read wins; a settled job the list no longer
       // has had its report admitted (kept for its summary, no longer pending).
       if (entry.epoch > startEpoch) next.set(id, entry);
-      else if (!next.has(id) && entry.job.status !== "running") {
-        next.set(id, { ...entry, consumed: true });
+      else if (!next.has(id)) {
+        const settled =
+          entry.job.status === "running"
+            ? jobSettledByReport(entry.job, reports.get(entry.job.sessionID))
+            : entry.job;
+        if (settled) {
+          next.set(id, {
+            ...entry,
+            job: settled,
+            consumed: true,
+            seen: settled === entry.job ? entry.seen : now,
+          });
+        }
       }
     }
     // The end of a job the read lists as running happened after the read.
@@ -372,6 +413,44 @@ export class OpenCode2JobTracker {
     this.prune();
     // Live events since the connection opened keep it current from here.
     if (generation === this.generation && this.deps.live()) this.synced = true;
+  }
+
+  private async readMissingJobReports(
+    listedIds: ReadonlySet<string>,
+    startEpoch: number,
+    signal?: AbortSignal,
+  ): Promise<Map<string, OpenCode2Message[]>> {
+    const reports = new Map<string, OpenCode2Message[]>();
+    if (!this.client.listMessages) return reports;
+    const sessions = new Set<string>();
+    for (const [id, entry] of this.jobs) {
+      if (entry.job.status === "running" && entry.epoch <= startEpoch && !listedIds.has(id)) {
+        sessions.add(entry.job.sessionID);
+      }
+    }
+    if (sessions.size === 0) return reports;
+    const timeout = AbortSignal.timeout(2_000);
+    const reportSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const sessionIds = Array.from(sessions);
+    for (
+      let offset = 0;
+      offset < sessionIds.length && !reportSignal.aborted;
+      offset += JOB_REPORT_READ_CONCURRENCY
+    ) {
+      await Promise.all(
+        sessionIds.slice(offset, offset + JOB_REPORT_READ_CONCURRENCY).map(async (sessionId) => {
+          const page = await this.client.listMessages!(sessionId, {
+            type: "synthetic",
+            order: "desc",
+            limit: JOB_REPORT_PAGE_SIZE,
+            signal: reportSignal,
+          }).catch(() => undefined);
+          if (page) reports.set(sessionId, page.messages);
+        }),
+      );
+    }
+    signal?.throwIfAborted();
+    return reports;
   }
 
   private prune(): void {
@@ -388,4 +467,22 @@ export class OpenCode2JobTracker {
     }
     while (this.jobs.size > MAX_TRACKED_JOBS) this.jobs.delete(this.jobs.keys().next().value!);
   }
+}
+
+/** A missing job is settled only when its own durable report says so. */
+function jobSettledByReport(
+  job: OpenCode2BackgroundJob,
+  rows: OpenCode2Message[] | undefined,
+): OpenCode2BackgroundJob | undefined {
+  for (const row of rows ?? []) {
+    if (row.type !== "synthetic" || row.metadata?.source !== JOB_REPORT_SOURCES[job.kind]) continue;
+    const id = row.metadata.jobID ?? (job.kind === "subagent" ? row.metadata.childID : undefined);
+    const state = row.metadata.state;
+    const completed = row.time.created;
+    if (id !== job.id || !finite(completed) || completed < job.time.started) continue;
+    if (state === "completed" || state === "error" || state === "cancelled") {
+      return { ...job, status: state, time: { ...job.time, completed } };
+    }
+  }
+  return undefined;
 }

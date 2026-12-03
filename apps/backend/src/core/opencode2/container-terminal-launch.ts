@@ -32,6 +32,7 @@
  * once OpenCode exits. A root terminal is never rewritten: root must not run
  * the binary through a path the agent's uid can write.
  */
+import { openCode2TerminalInlineConfigScript } from "./user-config.js";
 import { parseTerminalOpenCodeLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
 import { OPENCODE2_LAUNCH_CONFIG_DIR } from "../agent-credential-files.js";
 import { quoteShell } from "../commands/agent-support.js";
@@ -91,28 +92,11 @@ export function buildOpenCode2ContainerTerminalCommand(launch: {
     persistentStateExports("opencode2"),
     `for dir in ${OPENCODE2_CONTAINER_TERMINAL_CONFIG_DIRS.map(quoteShell).join(" ")}; do if [ -d "$dir" ]; then export OPENCODE_CONFIG_DIR="$dir"; break; fi; done`,
   ];
-  if (model) {
-    // Merge at shell execution time: the container's shell can export inline
-    // config of its own. `&&` keeps a malformed one from starting the agent
-    // without the chosen model.
-    // One line: it is typed into the tab's interactive shell.
-    const merge = [
-      "try {",
-      'const config = Bun.JSONC.parse(process.env.OPENCODE_CONFIG_CONTENT || "{}");',
-      'if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error();',
-      `process.stdout.write(JSON.stringify({ ...config, model: ${JSON.stringify(model)} }));`,
-      "} catch {",
-      'process.stderr.write("OpenCode inline configuration must be a JSONC object.\\n");',
-      "process.exitCode = 1;",
-      "}",
-    ].join(" ");
-    // Not from the checkout: its bunfig preloads and .env would run here.
-    steps.push(
-      `OPENCODE_CONFIG_CONTENT="$(cd / && ${CONTAINER_BUN} --no-env-file --eval ${quoteShell(merge)})" && export OPENCODE_CONFIG_CONTENT && ${args.join(" ")}`,
-    );
-  } else {
-    steps.push(args.join(" "));
-  }
+  // Read the login shell's inline settings without loading checkout Bun config.
+  const merge = openCode2TerminalInlineConfigScript(model);
+  steps.push(
+    `OPENCODE_CONFIG_CONTENT="$(cd / && ${CONTAINER_BUN} --no-env-file --eval ${quoteShell(merge)})" && export OPENCODE_CONFIG_CONTENT && ${args.join(" ")}`,
+  );
   const cli = quoteShell(OPENCODE2_CONTAINER_CLI_PATH);
   const unavailable = `printf '%s\\n' ${quoteShell(OPENCODE2_CONTAINER_TERMINAL_UNAVAILABLE)}`;
   return `( if [ -x ${cli} ]; then ${steps.join("; ")}; else ${unavailable}; fi )`;

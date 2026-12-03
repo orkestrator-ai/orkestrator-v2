@@ -2985,7 +2985,7 @@ describe("ActionBar workflow tabs", () => {
           environmentId: "env-1",
           agent: "cursor",
           title: "PR",
-          prompt: expect.stringContaining("gh pr create --base main --fill"),
+          prompt: expect.stringContaining("gh pr create --base main --title"),
         }),
       ),
     );
@@ -3026,7 +3026,7 @@ describe("ActionBar workflow tabs", () => {
           environmentId: "env-1",
           agent: "codex",
           title: "PR",
-          prompt: expect.stringContaining("gh pr create --base main --fill"),
+          prompt: expect.stringContaining("gh pr create --base main --title"),
         }),
       ),
     );
@@ -3054,7 +3054,7 @@ describe("ActionBar workflow tabs", () => {
       expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
         expect.objectContaining({
           agent: "claude",
-          prompt: expect.stringContaining("gh pr create --base main --fill"),
+          prompt: expect.stringContaining("gh pr create --base main --title"),
           conversationMode: "build",
           fastMode: false,
         }),
@@ -3963,7 +3963,7 @@ describe("ActionBar workflow tabs", () => {
       expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
         expect.objectContaining({
           title: "PR",
-          prompt: expect.stringContaining("gh pr create --base release/2.0 --fill"),
+          prompt: expect.stringContaining("gh pr create --base release/2.0 --title"),
         }),
       ),
     );
@@ -3987,7 +3987,7 @@ describe("ActionBar workflow tabs", () => {
       await waitFor(() => expect(setModeCreatePendingMock).toHaveBeenCalledTimes(1));
       expect(launchNativeAgentJobMock).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          prompt: expect.stringContaining("gh pr create --base release/2.0 --fill"),
+          prompt: expect.stringContaining("gh pr create --base release/2.0 --title"),
         }),
       );
       view.unmount();
@@ -4048,7 +4048,7 @@ describe("ActionBar workflow tabs", () => {
     await waitFor(() =>
       expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          prompt: expect.stringContaining("gh pr create --base manual/base --fill"),
+          prompt: expect.stringContaining("gh pr create --base manual/base --title"),
         }),
       ),
     );
@@ -4135,7 +4135,7 @@ describe("ActionBar workflow tabs", () => {
         expect(launchNativeAgentJobMock).toHaveBeenCalledWith(
           expect.objectContaining({
             environmentId: switchProject ? "env-2" : "env-1",
-            prompt: expect.stringContaining("gh pr create --base manual/base --fill"),
+            prompt: expect.stringContaining("gh pr create --base manual/base --title"),
           }),
         ),
       );
@@ -4275,7 +4275,13 @@ describe("ActionBar workflow tabs", () => {
 
     await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
     const input = launchNativeAgentJobMock.mock.calls[0]?.[0] as { prompt: string };
-    expect(input.prompt).toContain("gh pr create --base main --fill");
+    expect(input.prompt).toContain(
+      'gh pr create --base main --title "<title>" --body-file "<body-file>"',
+    );
+    expect(input.prompt).toContain("Check the drafted body against the evidence rule above");
+    expect(input.prompt.indexOf("Check the drafted body")).toBeLessThan(
+      input.prompt.indexOf("gh pr create"),
+    );
     expect(input.prompt).not.toContain("--base  ");
     expect(input.prompt).not.toContain("git diff origin/...HEAD");
   });
@@ -4306,7 +4312,7 @@ describe("ActionBar workflow tabs", () => {
       expect(getRepositoryConfigMock).toHaveBeenCalledWith("project-1");
       const expected = launch === "unavailable" ? "main" : launch === "edited" ? "release" : "dev";
       expect(launchNativeAgentJobMock.mock.calls[0]?.[0]).toMatchObject({
-        prompt: expect.stringContaining(`gh pr create --base ${expected} --fill`),
+        prompt: expect.stringContaining(`gh pr create --base ${expected} --title`),
       });
       if (launch === "unavailable") {
         expect(logs.records()).toContainEqual(
@@ -4342,7 +4348,7 @@ describe("ActionBar workflow tabs", () => {
 
     await waitFor(() => expect(launchNativeAgentJobMock).toHaveBeenCalledTimes(1));
     const input = launchNativeAgentJobMock.mock.calls[0]?.[0] as { prompt: string };
-    expect(input.prompt).toContain("gh pr create --base release --fill");
+    expect(input.prompt).toContain("gh pr create --base release --title");
     expect(input.prompt).not.toContain("develop");
   });
 

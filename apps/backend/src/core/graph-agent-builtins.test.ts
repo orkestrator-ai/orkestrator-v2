@@ -431,6 +431,24 @@ describe("equivalence with the bound builders", () => {
     );
   });
 
+  test("verify reports a description-only check in the rationale when the ticket has no criteria", () => {
+    const task: TaskSnapshot = {
+      ...snapshot(),
+      description: "Run bun test ./src/reports.test.ts for this change.",
+      acceptanceCriteria: "",
+      acceptanceCriteriaItems: [],
+    };
+    const text = graphBuiltInPromptText({
+      ...exampleContext("verify"),
+      inputs: { ticket: artifact("ticket", "ticket", graphTicketFromTaskSnapshot(task)) },
+    });
+    expect(text).toContain("Run bun test ./src/reports.test.ts for this change.");
+    expect(text).toContain("Return an empty `acceptanceCriteria` array");
+    expect(text).toContain(
+      "For every ticket-listed check without a criterion ID, record its status and evidence in the verdict rationale, including the reason if it was not run.",
+    );
+  });
+
   test("pipeline-address-findings is addressFindingsReportPrompt with the validation instruction minus its output contract", () => {
     const report = example<StructuredReviewReport>("review-report");
     const reviewPackage = example<ReviewPackageReference>("review-package");

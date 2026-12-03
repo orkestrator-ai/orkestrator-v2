@@ -651,7 +651,7 @@ export function recordedValidationSection(
     ? "Passing commands need no log reading. For a failed or incomplete command, read only enough of its diagnostics to tell whether it touches this branch's changes; search stdout/stderr artifacts when paths are provided and read bounded relevant ranges."
     : "Passing commands need no log reading. For a failed or incomplete command, inspect its available diagnostics before deciding how to repair or confirm it. Search stdout/stderr artifacts when paths are provided and read bounded relevant ranges. Do not repeat passing checks merely to read their output.";
   const insufficient = verifying
-    ? "If diagnostics are unavailable or insufficient, report that limitation in the rationale instead of rerunning the command."
+    ? "If diagnostics are unavailable or insufficient, report that limitation in the rationale instead of rerunning the command to obtain diagnostics. Follow the owning test rule below if test coverage is missing."
     : "If diagnostics are unavailable or insufficient, report that limitation and run only the relevant failed or incomplete command when needed; do not rerun the broad validation plan.";
   if ("kind" in reviewPackage) {
     return `${header} Each command's status, exit code, limitations and output artifact paths are in the review package at \`${reviewPackage.filePath}\` in the environment workspace; read its \`validation\` entries. ${artifactReading} ${insufficient}\n\n${VALIDATION_REPORT_GUIDE}\n\n${FAILURE_TRIAGE_GUIDE}`;
@@ -957,7 +957,7 @@ export type VerificationAddressFindingsReport = {
 };
 
 const NO_ADDRESS_FINDINGS_REPORT =
-  "**Address Findings report**: none. No readable Address Findings report is available for this round; judge from the diff and any recorded validation evidence. Read that evidence without rerunning checks; if it is unavailable or insufficient, report the limitation in the rationale.";
+  "**Address Findings report**: none. No readable Address Findings report is available for this round. Judge from the diff, recorded validation evidence and any narrow checks permitted by this prompt.";
 
 function addressFindingsReportSection(
   report: VerificationAddressFindingsReport | undefined,
@@ -975,15 +975,14 @@ ${ADDRESS_FINDINGS_RESULT_FRAME_CLOSE}`;
  * until it passed and called the original failure environmental.
  */
 export const VERIFICATION_TICKET_CHECKS_RULE =
-  "**Checks the ticket names**: a command, suite or test the ticket lists is in scope, wherever in the ticket it appears. Settle each one from recorded validation that shows that command's result, or by running it under the rules above, or mark the criterion it belongs to not-checked and name the check and why it was not run. Never call one out of scope, never count it passed on another agent's claim, and never swap its tool, interpreter or flags to get a pass: a failure is environmental only with a demonstrated cause, named in the rationale.";
+  "**Checks the ticket names**: a command, suite or test the ticket lists is in scope, wherever in the ticket it appears. Settle each one from recorded validation that shows that command's result or by running it under the Verify rules. If you cannot settle it, mark the criterion it belongs to not-checked and name the check and why it was not run. For every ticket-listed check without a criterion ID, record its status and evidence in the verdict rationale, including the reason if it was not run. Keep the acceptanceCriteria array limited to the ticket's criterion IDs. Never call one out of scope, never count it passed on another agent's claim, and never swap its tool, interpreter or flags to get a pass: a failure is environmental only with a demonstrated cause, named in the rationale.";
 
-/**
- * Verify with no recorded validation has only the diff and other agents'
- * claims. A verifier that ran nothing then passed criteria on reading alone,
- * so in that case it runs the tests that own the changed code itself.
- */
-export const VERIFICATION_NO_RECORDED_VALIDATION =
-  "**Recorded validation**: none is available for this round. Before passing a criterion that depends on tests, run the test files that own the changed code yourself (the narrowest run that covers them) and cite the result; if you cannot run them here, mark that criterion not-checked and say why.";
+const VERIFICATION_OWNING_TESTS_FALLBACK =
+  "Before passing a criterion that depends on tests, run the test files that own the changed code yourself (the narrowest run that covers them) and cite the result. If you cannot run them here, mark that criterion not-checked and say why.";
+
+export const VERIFICATION_NO_RECORDED_VALIDATION = `**Recorded validation**: none is available for this round. ${VERIFICATION_OWNING_TESTS_FALLBACK}`;
+
+const VERIFICATION_RECORDED_TEST_COVERAGE = `**Owning test evidence**: use recorded results for the tests they cover. When a completed recorded check covers the owning test files, skip the fallback. If the recorded validation contains no completed check covering the test files that own the changed code, use this fallback. An empty package or a check that never completed provides no test coverage. ${VERIFICATION_OWNING_TESTS_FALLBACK}`;
 
 /** The backend certifies verification against the Git-visible state it started from. */
 export const VERIFICATION_WORKTREE_INSTRUCTION =
@@ -1016,7 +1015,7 @@ export function verificationCriteriaSection(task: TaskSnapshot): string {
 ${promptCarrierJson(previews)}
 </acceptance-criteria-json>
 An entry too long for this list says so instead of quoting it; judge that criterion from its full text in the ticket above.
-- \`passed\`: only with evidence you established yourself: the command or test you ran and its result, or the diff lines that do it. Another agent's claim is not evidence.
+- \`passed\`: cite the command or test you ran and its result, the completed recorded check and its result, or the diff lines that establish the criterion. Follow the owning test evidence rule for criteria that depend on tests. Another agent's claim is not evidence.
 - \`failed\`: the committed change does not meet it, so a change to the code could. Any failed criterion means complete: false.
 - \`not-checked\`: you could not establish it either way here, for example it needs a live provider, another platform, credentials or a person. Say what is missing. Never mark such a criterion passed, and do not use this for anything reading the code or one narrow check would settle.
 A criterion written from a user's or other actor's point of view ("Given ..., when ..., then ...") is judged by the code, tests or docs in the change that produce that behaviour; it does not need a person to watch it happen, so mark it not-checked only when settling it truly needs something missing here.
@@ -1078,8 +1077,9 @@ export function verificationTaskPrompt(input: {
     "Verify the committed branch changes against this ticket:",
     ticketContext(task),
     notes ? `**Project Notes**:\n${notes}` : "",
-    `Compare against origin/${targetBranch}. This is a quick acceptance review of the diff, not another validation pass, and should take minutes. Read the change with git diff origin/${targetBranch}...HEAD, plus the files it touches where you need context, and decide whether the committed change does what the ticket asked: every acceptance criterion and the ticket's intent. You are judging the change, not how the work was carried out. Earlier stages already built, tested and reviewed this work. Do not run the test suite, typecheck, lint, build, browser or Electron tests, and do not check out, build or test origin/${targetBranch} or any other baseline. Run a command only when an acceptance criterion cannot be judged by reading the code and the evidence below, and then run the single narrowest check that settles it, such as one test file; that check may write generated artifacts and tool caches. Do not edit source files or create commits. If relevant work is uncommitted or the change does not meet an acceptance criterion, report failure. A criterion you could not establish here is not an unmet one.`,
-    recorded || VERIFICATION_NO_RECORDED_VALIDATION,
+    `Compare against origin/${targetBranch}. This is a quick acceptance review of the diff, not another validation pass, and should take minutes. Read the change with git diff origin/${targetBranch}...HEAD, plus the files it touches where you need context, and decide whether the committed change does what the ticket asked: every acceptance criterion and the ticket's intent. You are judging the change, not how the work was carried out. Do not run the test suite, typecheck, lint, build, browser or Electron tests in this turn, and do not check out, build or test origin/${targetBranch} or any other baseline. Follow the rules below for owning tests and ticket-listed checks. For other criteria, run a command only when the criterion cannot be judged by reading the code and the evidence below, and then run the single narrowest check that settles it, such as one test file. Narrow checks may write generated artifacts and tool caches. Do not edit source files or create commits. If relevant work is uncommitted or the change does not meet an acceptance criterion, report failure. A criterion you could not establish here is not an unmet one.`,
+    recorded,
+    recorded ? VERIFICATION_RECORDED_TEST_COVERAGE : VERIFICATION_NO_RECORDED_VALIDATION,
     addressFindingsReportSection(addressFindingsReport),
     verificationCriteriaSection(task),
     VERIFICATION_TICKET_CHECKS_RULE,

@@ -7,11 +7,11 @@
  *
  * Agents marked focused tests as passed in PR bodies before running them,
  * claimed the default behaviour was unchanged when it was not, and filled a
- * test plan with checks nobody ran. The rule ties each claim to a result the
- * agent actually has.
+ * test plan with checks nobody ran. The rule ties each pass to a result from
+ * the session writing the description.
  */
 export const PR_CHECK_CLAIMS_RULE =
-  "Report checks only as they ran. Mark a check passed only when you have its result: the output of a command you ran in this session, or a recorded result you read (such as a review or pipeline validation record), naming where it came from. A check that was planned, expected or only claimed in a message is not passed: list it as not run, with the reason. Do not drop a check the ticket or brief lists; list it as not run with the reason instead. Do not say behaviour is unchanged unless the diff or a check you ran shows it.";
+  "Report checks only as they ran. Mark a check passed in the PR test plan only when the output of a command you ran in this session shows it passed. Cite recorded results from earlier stages only under a separate evidence heading, naming the stage and tested commit. Do not drop a check the ticket or brief lists. If you did not run it in this session, list it as not run, with the reason. Do not say behaviour is unchanged unless the diff or a check you ran shows it.";
 
 /**
  * Generates the prompt for the PR creation workflow.
@@ -69,14 +69,13 @@ Push the current branch to the remote:
 Create a PR against the \`${targetBranch}\` branch:
 1. Run \`git diff origin/${targetBranch}...HEAD\` to see all changes that will be in the PR
 2. Run \`git log ${targetBranch}..HEAD --oneline\` to see all commits
-3. Create the PR using: \`gh pr create --base ${targetBranch} --fill\`
-   - If --fill doesn't provide enough context, use --title and --body with a detailed description
-   - If a PR already exists for this branch, do not create another; report the existing PR URL instead
-4. The PR description should:
+3. If a PR already exists for this branch, do not create another; report the existing PR URL instead
+4. Draft the full PR title and description before creating the PR. The description should:
    - Summarize the key changes and their purpose
    - List the main features or fixes included
    - Note any breaking changes or migration steps if applicable
    - Say how the change was validated. ${PR_CHECK_CLAIMS_RULE}
+5. Check the drafted body against the evidence rule above and save it to a temporary file outside the checkout. Create the PR with that checked body using \`gh pr create --base ${targetBranch} --title "<title>" --body-file "<body-file>"\`
 
 ## Output
 

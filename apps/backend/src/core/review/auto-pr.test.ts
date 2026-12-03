@@ -1,6 +1,7 @@
 import { multiReviewAddressFindingsIdentity } from "./address-findings-identity.js";
 import { describe, expect, test } from "bun:test";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
+import { createPRPrompt } from "@orkestrator/protocol/pr-prompt";
 import {
   launchPrAgent,
   launchResolveConflictsAgent,
@@ -132,6 +133,20 @@ describe("a launch reply with no acknowledgement", () => {
     loadConfig: async () => ({ global: { enabledAgentPlatforms: ["codex"] } }) as never,
   };
   const input = { environmentId: "env-1", targetBranch: "main", requestId: "request-1" };
+
+  test("auto-PR launches the shared evidence-checked creation workflow", async () => {
+    const outcome = await launchPrAgent(
+      async (command, args) => {
+        if (command === "pr_monitor_watch") return {};
+        expect(command).toBe("launch_native_agent_job");
+        expect(args).toMatchObject({ prompt: createPRPrompt(input.targetBranch) });
+        return { status: "accepted", tabId: "pr-tab" };
+      },
+      storage,
+      input,
+    );
+    expect(outcome).toMatchObject({ kind: "launched", tabId: "pr-tab" });
+  });
 
   // A reply that is not an object used to throw a TypeError out of the launch
   // (reading `.tabId` of null); it now reads as unacknowledged and is retried.

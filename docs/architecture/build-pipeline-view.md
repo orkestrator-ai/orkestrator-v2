@@ -1109,8 +1109,12 @@ copied word for word, kept even when the agent thinks it no longer applies
 believed was out of date. Every prompt that writes a pull request description
 (Ship, the description step, the Create PR button and Multi Review's auto-PR)
 carries `PR_CHECK_CLAIMS_RULE` (`packages/protocol/src/pr-prompt.ts`): a check
-is listed as passed only with a result the agent has, and one it did not run is
-listed as not run with the reason. Items go into
+is listed as passed only when command output from the writing session shows
+it passed. The test plan gives a reason for each listed check that session
+did not run. Earlier results may appear under a separate evidence heading
+with the stage and tested commit. The Create PR and Multi Review auto-PR
+workflow checks the drafted body before passing it explicitly to PR creation.
+Follow-up items go into
 the prompt whole or not at all, with test evidence first: at most 30 items,
 within 64 KiB of serialized JSON. Oversized items are skipped so shorter
 items can still fit. When entries overflow, Ship writes the complete list to

@@ -2028,7 +2028,8 @@ messages, key information, verification verdicts and to-do updates.
 - **Verifiers rerun the changed tests.** An agent asked to verify a branch
   reruns at least the tests that own the changed files itself. The build
   pipeline's Verify is the exception: it reads the recorded validation the
-  backend hands it, and runs the owning tests only when none is recorded.
+  backend hands it, and runs the owning tests when no completed recorded check
+  covers them.
 
 ## Documenting technical decisions
 

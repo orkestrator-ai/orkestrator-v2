@@ -255,9 +255,9 @@ export class CapabilityService {
       admitEpoch: (controllerId, epoch) => this.executor.admitEpoch(controllerId, epoch),
       controllerReachable: async () => (await this.deps.controllerReachable?.()) ?? false,
       ...(deps.requestLaunch ? { request: deps.requestLaunch } : {}),
-      scopedReport: async (target, relativeWorktree) => {
+      scopedReport: async (target, relativeWorktree, projectResources) => {
         const [report, account] = await Promise.all([
-          this.remoteScoped.leafReport(target, relativeWorktree),
+          this.remoteScoped.leafReport(target, relativeWorktree, projectResources),
           this.scoped.leafAccountReport(target),
         ]);
         return account ? { ...report, account } : report;
@@ -487,8 +487,12 @@ export class CapabilityService {
         item.componentId = applied.componentId;
         item.digest = applied.digest;
         item.drifted = status === "drifted";
-        if (mcpInstaller.effective)
-          item.enabled = await mcpInstaller.effective(mcp).catch(() => false);
+        if (mcpInstaller.verifyEffective) {
+          const result = await mcpInstaller
+            .verifyEffective({ provider: mcp.provider, ownership: mcp })
+            .catch(() => null);
+          item.enabled = result?.verified === true;
+        }
       }
     }
     return inventory;
@@ -737,7 +741,10 @@ export class CapabilityService {
     relativeWorktree?: string;
     provider: AgentPlatform;
     sessionKey: string;
-    policy?: Parameters<typeof nativeAgentDeniedCapabilities>[0] & { id?: string };
+    policy?: Parameters<typeof nativeAgentDeniedCapabilities>[0] & {
+      id?: string;
+      projectResources?: boolean;
+    };
   }): Promise<EffectiveAgentResources | null> {
     return this.preflight.preflightSession(input);
   }

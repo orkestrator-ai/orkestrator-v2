@@ -2196,9 +2196,22 @@ file becomes eligible (trust the repository in Grok, or turn project
 resources on), since an interactive Grok terminal may still ask. Keeping
 `effective` with a note would let the skipped project row shadow an
 eligible user row; a new `trust-pending` status would need a protocol and
-renderer change. Container targets (no trust verdict) are unchanged. The
-Grok parity test (`verify:grok:mcp-live`) gained the matching assertion; it
-needs the pinned Grok binary and was not run here.
+renderer change.
+
+The review follow-up applies the same rule to container project files and
+compatibility imports. Container sessions default to project resources on.
+If the environment turns them off, the catalog uses the container's own
+Grok config and trust store. Add and rename previews show the exclusion
+reason and a same-name eligible user definition stays effective.
+
+Apply and required-server preflight use the session's resolved policy,
+including a policy retained when an existing session is recreated. When
+the gate is active and Grok skips a required project server, preflight
+blocks launch and tells the user how to make the server eligible. Scoping
+the exclusion to Settings would allow a launch without a required server.
+The fake fixtures cover the trust remedy, inherited and retained policies,
+and the container fallback. The pinned-binary parity assertion remains
+opt-in under `verify:grok:mcp-live`.
 
 ### 2026-11-28: task 10 decided, tasks 17 and 18 added
 

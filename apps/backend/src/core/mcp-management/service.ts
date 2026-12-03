@@ -332,7 +332,14 @@ export class McpManagementService {
     return this.store.withLock(file, work);
   }
 
-  private async specsFor(target: ResolvedTarget): Promise<SourceSpec[]> {
+  private async specsFor(
+    target: ResolvedTarget,
+    grokProjectResources?: boolean,
+  ): Promise<SourceSpec[]> {
+    const info =
+      target.provider === "grok" && grokProjectResources !== undefined
+        ? { ...target.info, projectResources: grokProjectResources }
+        : target.info;
     if (target.info.location === "container") {
       if (!target.info.containerId) {
         return (
@@ -349,6 +356,7 @@ export class McpManagementService {
           writable: this.overlays.writable,
           persistentWorkspace: !!target.persistentWorkspace,
           unavailableReason: CONTAINER_WRITES_UNAVAILABLE,
+          projectResources: info.projectResources,
           overlaySourceIds: target.info.environmentId
             ? await this.overlays.records.sourceIds(target.info.environmentId)
             : [],
@@ -357,7 +365,7 @@ export class McpManagementService {
         this.options.listContainerDirectories,
       );
     }
-    const specs = await providerSources(target.provider, this.sourceContext(target.info));
+    const specs = await providerSources(target.provider, this.sourceContext(info));
     if (target.provider === "claude") await this.claudeAccounts.note(specs);
     return specs;
   }
@@ -513,11 +521,15 @@ export class McpManagementService {
     };
   }
 
-  async snapshot(args: { targetId?: unknown }): Promise<McpManagementSnapshot> {
+  async snapshot(
+    args: { targetId?: unknown },
+    // Internal launch callers supply the policy already resolved for the session.
+    grokProjectResources?: boolean,
+  ): Promise<McpManagementSnapshot> {
     await this.init();
     await this.operations.refresh();
     const target = await resolveTarget(args.targetId, this.options.storage);
-    const specs = await this.specsFor(target);
+    const specs = await this.specsFor(target, grokProjectResources);
     const { catalog, overlays } = await this.loadTargetCatalog(target, specs);
     const capabilities = this.capabilitiesFor(target);
     const { definitions, effective } = summarizeEntries(
@@ -1031,7 +1043,11 @@ export class McpManagementService {
     if (entry && (operation.kind === "remove" || operation.kind === "rename")) {
       reveals = revealedBy(catalog.entries, entry);
     }
-    if (resultName && (operation.kind === "add" || operation.kind === "rename")) {
+    if (
+      !spec.excludedReason &&
+      resultName &&
+      (operation.kind === "add" || operation.kind === "rename")
+    ) {
       const others = sameIdentityEntries(catalog.entries, target.provider, resultName).filter(
         (candidate) => candidate !== entry && !candidate.source.spec.excludedReason,
       );
@@ -1069,7 +1085,9 @@ export class McpManagementService {
           : `If you apply, or when a session next loads this configuration, this server's command starts on ${location}.`,
       );
     }
-    if (spec.trust && spec.trust !== "allowed" && spec.trustReason) warnings.push(spec.trustReason);
+    if (spec.excludedReason) warnings.push(spec.excludedReason);
+    else if (spec.trust && spec.trust !== "allowed" && spec.trustReason)
+      warnings.push(spec.trustReason);
     if (spec.sharedWith.length)
       warnings.push(
         `${spec.sharedWith.map(providerLabel).join(", ")} also ${spec.sharedWith.length === 1 ? "reads" : "read"} this file.`,
@@ -1419,15 +1437,27 @@ export class McpManagementService {
     const now = nowIso(this.now);
     const environmentIds =
       spec.scope === "backend-user" ? null : new Set([target.info.environmentId!]);
+    const grokProject = target.provider === "grok" && spec.scope === "project";
+    // Apply may cover sessions on both sides of the folder-trust gate. Read
+    // the gated verdict once even when the settings view bypasses the gate.
+    const gatedSpec =
+      grokProject && target.info.projectResources
+        ? (await this.specsFor(target, false)).find(
+            (candidate) => candidate.sourceId === spec.sourceId,
+          )
+        : spec;
     const planned = await planRuntimes(
       this.options.probe,
       target.provider,
       spec.scope,
       environmentIds,
-      spec.excludedReason,
+      gatedSpec?.excludedReason,
       now,
       stored.snapshot.savedRevision,
-      { openCodeInstanceSource: !spec.sourceId.startsWith("opencode:user-") },
+      {
+        openCodeInstanceSource: !spec.sourceId.startsWith("opencode:user-"),
+        grokProjectResourcesDefault: target.info.projectResources,
+      },
     );
     const coveredRuntimeIds = new Set(
       planned.runtimes

@@ -110,10 +110,17 @@ export interface NodePlanResult {
 
 type McpOwnership = import("./types.js").CapabilityMcpOwnership;
 
-/** Writes and removes MCP definitions in one provider's user configuration. */
+export type McpLaunchEntry =
+  | { provider: AgentPlatform; ownership: McpOwnership }
+  | { provider: AgentPlatform; definition: McpDefinitionShape };
+
+/** Writes and removes MCP definitions in one provider's configuration. */
 export interface McpInstaller {
   configured?(provider: AgentPlatform, definition: McpDefinitionShape): Promise<boolean>;
-  effective?(ownership: McpOwnership): Promise<boolean>;
+  verifyEffective?(
+    entry: McpLaunchEntry,
+    projectResources?: boolean,
+  ): Promise<{ verified: boolean; excludedReason?: string }>;
   observe?(ownership: McpOwnership): Promise<"present" | "missing" | "drifted" | "unavailable">;
   install(input: {
     provider: AgentPlatform;

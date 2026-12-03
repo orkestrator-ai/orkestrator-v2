@@ -226,6 +226,7 @@ export async function grokFolderTrust(
   input: GrokPolicyInput,
   worktree: string,
   read: TextReader,
+  resolveFolder: (folder: string) => Promise<string> = realpathOr,
 ): Promise<TrustVerdict> {
   if (envFlag(input.env.folderTrust) === false) {
     return { trust: "allowed", reason: "GROK_FOLDER_TRUST=0 turns Grok's folder-trust gate off." };
@@ -240,7 +241,9 @@ export async function grokFolderTrust(
   }
   const main = await mainCheckoutOf(worktree, read);
   const store = await readToml(read, path.join(input.grokHome, "trusted_folders.toml"));
-  const decision = store ? folderTrustEntry(store, await realpathOr(main ?? worktree)) : undefined;
+  const decision = store
+    ? folderTrustEntry(store, await resolveFolder(main ?? worktree))
+    : undefined;
   const which = main ? "this worktree's main checkout" : "this repository";
   if (decision === true) {
     return {

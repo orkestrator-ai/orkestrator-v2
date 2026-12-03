@@ -1038,7 +1038,11 @@ async function settleUnknownOutcomes(
 /** What a launch can check for a target outside the machine-wide homes. */
 export interface ScopedEvidence {
   isolated?: Array<CapabilityLaunchDelivery & { packageDigest: string }>;
-  project?: { environmentId: string; observed: ReadonlyMap<string, string | null> };
+  project?: {
+    environmentId: string;
+    observed: ReadonlyMap<string, string | null>;
+    excludedReasons?: ReadonlyMap<string, string>;
+  };
   account?: {
     accountHomeId: string;
     provider: AgentPlatform;
@@ -1176,12 +1180,11 @@ export function scopedRequiredDelivery(input: {
     evidence?.project?.environmentId === target.environmentId
   ) {
     const project = evidence.project;
-    const verified = Object.values(state.receipts).filter(
+    const receipts = Object.values(state.receipts).filter(
       (receipt) =>
-        receipt.nodeId === target.nodeId &&
-        receipt.environmentId === target.environmentId &&
-        scopedMatch(receipt, project.observed),
+        receipt.nodeId === target.nodeId && receipt.environmentId === target.environmentId,
     );
+    const verified = receipts.filter((receipt) => scopedMatch(receipt, project.observed));
     if (verified.length > 0) {
       return {
         kind: "verified",
@@ -1191,6 +1194,16 @@ export function scopedRequiredDelivery(input: {
           digest: receipt.digest,
         })),
       };
+    }
+    for (const receipt of receipts) {
+      if (
+        receipt.componentId !== component.id ||
+        receipt.packageDigest !== digest ||
+        !receipt.providers.includes(target.provider)
+      )
+        continue;
+      const reason = project.excludedReasons?.get(receipt.id);
+      if (reason) return { kind: "refused", reason };
     }
   }
   if (target.accountHomeId !== undefined) {
@@ -1591,6 +1604,7 @@ export class ScopedCapabilityDelivery {
     target: CapabilityTarget,
     relativeWorktree?: string,
     resolveWorktree?: (state: CapabilityState) => EffectiveAgentResources,
+    projectResources?: boolean,
   ): Promise<ScopedEvidence> {
     const environments = target.environmentId
       ? ((await this.deps.environments?.().catch(() => [])) ?? [])
@@ -1610,7 +1624,12 @@ export class ScopedCapabilityDelivery {
               entry.accountId === target.accountHomeId && entry.provider === target.provider,
           ) ?? null)
         : null;
-    const evidence = await this.evidenceFor(target, relativeWorktree ? null : environment, account);
+    const evidence = await this.evidenceFor(
+      target,
+      relativeWorktree ? null : environment,
+      account,
+      projectResources,
+    );
     if (
       relativeWorktree &&
       environment?.environmentType === "local" &&
@@ -1747,6 +1766,7 @@ export class ScopedCapabilityDelivery {
     target: CapabilityTarget,
     environment?: ScopedEnvironment | null,
     account?: ScopedAccount | null,
+    projectResources?: boolean,
   ): Promise<ScopedEvidence> {
     const state = await this.deps.storage.capabilities.loadCapabilityState();
     const evidence: ScopedEvidence = {};
@@ -1776,14 +1796,13 @@ export class ScopedCapabilityDelivery {
       const mcpKeys = receipts
         .filter((receipt) => projectMcpLocation(receipt.locationId) && observable(receipt))
         .map((receipt) => receipt.id);
-      for (const [key, digest] of await observeProjectMcpEntries(
-        this.deps.storage,
-        mcp,
-        mcpKeys,
-        true,
-      ))
+      const excludedReasons = new Map<string, string>();
+      for (const [key, digest] of await observeProjectMcpEntries(this.deps.storage, mcp, mcpKeys, {
+        projectResources,
+        excludedReasons,
+      }))
         observed.set(key, digest);
-      evidence.project = { environmentId: environment.id, observed };
+      evidence.project = { environmentId: environment.id, observed, excludedReasons };
     }
     if (target.accountHomeId !== undefined && account) {
       const entries = await accountHomeEvidence(account.provider, account.home, this.deps.homes());

@@ -281,6 +281,7 @@ export async function planRuntimes(
      * user files are mirrored again) loads it.
      */
     openCodeInstanceSource?: boolean;
+    grokProjectResourcesDefault?: boolean;
   } = {},
 ): Promise<{ runtimes: PlannedRuntime[]; omitted: number }> {
   const environments = new Map(
@@ -332,13 +333,17 @@ export async function planRuntimes(
       continue;
     }
     const projectScoped = scope === "project" || scope === "claude-local";
-    if (projectScoped && (sourceExcluded || session.projectResources === false)) {
-      add(
-        session,
-        environment,
-        "blocked-policy",
-        sourceExcluded ?? "This session excludes project servers.",
-      );
+    const projectExclusion =
+      provider === "grok"
+        ? (session.projectResources ?? options.grokProjectResourcesDefault) === true
+          ? undefined
+          : sourceExcluded
+        : (sourceExcluded ??
+          (session.projectResources === false
+            ? "This session excludes project servers."
+            : undefined));
+    if (projectScoped && projectExclusion) {
+      add(session, environment, "blocked-policy", projectExclusion);
       continue;
     }
     // Evidence and generations come from host files and host bridge pids only.

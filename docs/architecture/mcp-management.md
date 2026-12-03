@@ -83,6 +83,14 @@ described below. Higher precedence wins for a same-name entry.
 | Claude | Plugin | each plugin the Claude bridge passes: its `.mcp.json`, then `mcpServers` in `.claude-plugin/plugin.json` (an inline map, or a path to a JSON file inside the plugin) | JSON `mcpServers` or a bare map; servers named `plugin:<plugin>:<server>` | 100+ | never | follows `enabledPlugins` (below) |
 | all | Orkestrator | injected at launch | runtime | 1000 | never | — |
 
+Grok environment catalogs use the interactive environment policy. An explicit
+project-resources-off override on a container uses the Grok config and trust
+store inside that container. Apply and required project MCP preflight use the
+session's resolved policy, so existing sessions can differ from the settings
+view. A required project definition skipped by Grok's trust gate blocks launch
+with the trust remedy. Add and rename previews surface the exclusion reason
+and only show precedence changes for eligible definitions.
+
 Injected names (`orkestrator`, `orkestrator-design`,
 `orkestrator_workflow_result`) are shown as protected rows and cannot be claimed
 by a new definition in any provider. A file entry that already uses one is shown

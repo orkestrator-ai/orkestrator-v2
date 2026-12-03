@@ -13,6 +13,7 @@ with [agent-testing.md](agent-testing.md).
 | Goal | Command | When to use it |
 | --- | --- | --- |
 | Test one file | `mise run test:logged -- --name focused -- bun test ./path/to/file.test.ts --parallel=1 --only-failures` | First feedback while editing one owner |
+| Test named files anywhere in the repository | `mise run test:files -- <path>...` | Runs each file from its owning package by explicit path, reports tests run per file, and fails when any file runs none. Use it for focused and review "changed" commands |
 | Test root unit tests | `mise run test:logged -- --name root-unit -- mise run test:unit` | Root `tests/unit` only |
 | Test changed code | `mise run test:changed` | Fast local feedback across affected packages and files |
 | Test the repository | `mise run test` | Authoritative default, non-iOS validation before handoff; excludes the [slow tier](#test-tiers). Only pre-review implementation workers skip it when Multi Review or a build pipeline comes next; review preparation must schedule it when applicable |
@@ -99,10 +100,21 @@ out of that lock (it still queues for host capacity like any other run). An
 experimental, default-off alternative that admits a second complete run when the
 host is calm is described under [Host capacity queue](#host-capacity-queue).
 
-`test:changed` is an optimization, not final proof. It uses Turbo's affected
-package graph and Bun's changes from the local `main` ref. Configuration files,
-dynamic coupling, generated artifacts, or a stale local `main` can make a
-change's true impact wider than the selected set.
+`test:changed` is an optimization, not final proof. It measures changes from
+the merge base of `HEAD` and `origin/main` (a local `main` only when there is no
+`origin/main`), and:
+
+- runs the branch's own changed or added test files first, by explicit path
+  through `scripts/test-files.ts`, in a group that prints how many tests ran in
+  each file and fails when any of them runs none;
+- runs Turbo's affected packages and Bun's import-graph selection (`--changed`)
+  from the same merge base. The import-graph selection may legitimately find
+  nothing, so it passes with no tests.
+
+Changed slow-tier test files are listed and left out; run them with
+`mise run test:files -- <path>`. Configuration files, dynamic coupling, or
+generated artifacts can make a change's true impact wider than the selected
+set.
 
 Never use a bare `bun test` at the repository root. Without an explicit `./`
 path, Bun treats arguments as discovery filters and can collect Playwright
@@ -112,7 +124,14 @@ specifications, package tests, and intentionally malformed fixtures. Use
 For a focused web or backend owner, select its package directory, for example
 `bun test --cwd apps/backend ./src/core/git/pr-monitor-agent-completion.integration.test.ts --parallel=1`.
 The root `bunfig.toml` excludes these package trees, so a root-relative app
-filter can match no tests. Put `--cwd` after `test`: `bun --cwd apps/backend test`
+filter can match no tests. When one argument matches and another does not,
+Bun runs what matched, exits 0 and says nothing about the rest.
+`mise run test:files -- <path>...` avoids all of this: it accepts
+repository-relative paths (or directories) from anywhere in the repository,
+runs each from its owning package with that package's preloads, prints the
+tests run in every file, and fails when a file is missing, is not a Bun test,
+or runs no tests (`--allow-skipped` accepts a file whose tests are all
+skipped). Put `--cwd` after `test`: `bun --cwd apps/backend test`
 dispatches the package's `test` script instead, broadening discovery to the
 package suite. Run focused commands through `test:logged` as above.
 

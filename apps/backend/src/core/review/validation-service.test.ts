@@ -30,6 +30,7 @@ import {
   cleanupReviewValidationFixtures,
 } from "./validation-worker-test-support.js";
 import { longCheckStatusFromRun } from "@orkestrator/protocol/build-pipeline-long-checks";
+import { reviewValidationArtifactPaths } from "@orkestrator/protocol/review-artifacts";
 import type { CommandContext } from "../commands/context.js";
 
 test("cancelled validation preparation preserves partial evidence and its diagnostic", () => {
@@ -525,3 +526,29 @@ test("environment stop drains a long check and publishes its incomplete outcome"
     await cleanupReviewValidationFixtures();
   }
 }, 20_000);
+
+test("preparation carries how many tests a command ran and rejects a negative count", () => {
+  const packageId = "review-validation-counted";
+  const { stdoutPath, stderrPath } = reviewValidationArtifactPaths(packageId, 0);
+  const entry = {
+    command: "cd . && mise run test:files -- ./a.test.ts",
+    status: "passed",
+    exitCode: 0,
+    stdoutPath,
+    stderrPath,
+    durationMs: 10,
+    limitation: null,
+    testsRun: 17,
+  };
+  expect(parseReviewPreparationValidation([entry], packageId)[0]!.testsRun).toBe(17);
+  expect(() => parseReviewPreparationValidation([{ ...entry, testsRun: -1 }], packageId)).toThrow(
+    "testsRun",
+  );
+  // A changed-scope command that ran no tests fails with exit 0 and says why.
+  expect(
+    parseReviewPreparationValidation(
+      [{ ...entry, status: "failed", testsRun: 0, limitation: "ran no tests" }],
+      packageId,
+    )[0]!.status,
+  ).toBe("failed");
+});

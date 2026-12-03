@@ -54,6 +54,15 @@ import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { createGzip } from "node:zlib";
 import { createTestAdmission } from "./test-admission";
+import {
+  changedTestFiles,
+  loadTestSuiteOwners,
+  ownerOf,
+  rerunFlags,
+  rootSuiteOwner,
+  type ChangedTestSelection,
+  type GitRunner,
+} from "./test-files";
 import { testTier, tierArguments, type TestTier } from "./test-tiers";
 
 const root = path.resolve(import.meta.dir, "..");
@@ -114,6 +123,12 @@ export interface TestGroup {
   /** Absolute watchdog budget when this group is slower than a Bun suite. */
   timeoutMs?: number;
   /**
+   * `false` when the group's failing files cannot be rerun alone from its
+   * output: the changed-files group runs Bun in several package directories,
+   * so its file headers are relative to whichever one reported them.
+   */
+  rerunFailingFiles?: false;
+  /**
    * Wall-clock time (`Date.now()` milliseconds) by which the group must have
    * finished, queue wait included. Admission gives up queuing at this time
    * without starting the child, and once admitted shortens `timeoutMs` to
@@ -144,6 +159,12 @@ export interface TestAllDependencies {
   rerunFailedFiles?: boolean;
   /** Where and how a failing file of the task with this prefix reruns alone. */
   resolveRerun?: (taskPrefix: string) => RerunTarget | undefined;
+  /**
+   * The branch's own test files for an affected run. Defaults to reading Git
+   * only with the real group runner; a substituted runner gets none, compared
+   * against `main`.
+   */
+  changedTests?: (tier: TestTier) => ChangedTestSelection | { error: string };
 }
 
 export const TEST_LOG_DIRECTORY_ENV = "ORKESTRATOR_TEST_LOG_DIR";
@@ -1140,9 +1161,40 @@ const ROOT_TEST_PATHS = [
   "./test-fixtures/agent-project/server.test.ts",
 ];
 
+/**
+ * What an affected run (`mise run test:changed`) compares against: Bun's
+ * import-graph selection and Turbo's affected packages both measure changes
+ * from `base`, and `changedTestFiles` run first by explicit path.
+ */
+export interface AffectedRun {
+  base: string;
+  /** Repository-relative test files the branch changed or added. */
+  changedTestFiles: readonly string[];
+}
+
+/** Name of the group that runs the branch's own test files by explicit path. */
+export const CHANGED_TEST_FILES_GROUP = "changed test files";
+
+/** The per-file count block `scripts/test-files.ts` prints last, or undefined. */
+export function focusedFileSummary(output: string | undefined): string | undefined {
+  if (!output) return undefined;
+  const start = output.lastIndexOf("Focused test files (");
+  if (start === -1) return undefined;
+  const end = output.indexOf("\n", output.indexOf("Focused tests: ", start));
+  return output.slice(start, end === -1 ? undefined : end).trimEnd();
+}
+/** Group key that runs a changed test file's owning suite. */
+function changedFileGroupKey(directory: string): TestGroupKey {
+  if (directory === ".") return "root";
+  if (directory === "apps/backend") return "backend";
+  if (directory.startsWith("bridges/")) return "bridges";
+  return "workspace";
+}
+
 export function buildConcurrentGroups(
   cores: number,
-  affected = false,
+  /** `true` compares against `main`, as before a base was resolved. */
+  affectedRun: boolean | AffectedRun = false,
   timingsDirectory?: string,
   /** Which test files run; package scripts read the same tier from the environment. */
   tier: TestTier = "default",
@@ -1179,9 +1231,42 @@ export function buildConcurrentGroups(
     ...(withBackend ? ["@orkestrator/backend"] : []),
     ...(withWorkspace ? WORKSPACE_PACKAGES_AFTER_BACKEND : []),
   ];
-  const changedArguments = affected ? ["--changed=main", "--pass-with-no-tests"] : [];
+  const affected = affectedRun !== false;
+  const base = affectedRun === false ? undefined : affectedRun === true ? "main" : affectedRun.base;
+  const owners = affectedRun === false || affectedRun === true ? [] : loadTestSuiteOwners(root);
+  const changedFiles = (
+    affectedRun === false || affectedRun === true ? [] : affectedRun.changedTestFiles
+  ).filter((file) =>
+    selection.has(changedFileGroupKey(ownerOf(file, owners, rootSuiteOwner()).directory)),
+  );
+  // Root-owned changed files already run by path in their own group.
+  const rootChangedFiles = changedFiles.filter(
+    (file) => ownerOf(file, owners, rootSuiteOwner()).directory === ".",
+  );
+  const changedArguments = base
+    ? [
+        `--changed=${base}`,
+        // Bun's import-graph selection may rightly find nothing to run; the
+        // branch's own test files are checked by the changed-files group.
+        "--pass-with-no-tests",
+        ...rootChangedFiles.map((file) => `--path-ignore-patterns=${file}`),
+      ]
+    : [];
+  // Turbo's `--affected` compares against `main` unless told otherwise.
+  const turboAffectedEnv: Record<string, string> =
+    base && base !== "main" ? { TURBO_SCM_BASE: base } : {};
   const rootSelection = tierArguments(tier, root, ".", ROOT_TEST_PATHS);
   const groups: (TestGroup | false | undefined)[] = [
+    changedFiles.length > 0 && {
+      // The branch's own test files, by explicit path from their owning
+      // suites. Unlike the import-graph selection below, this group fails when
+      // a changed file runs no tests (scripts/test-files.ts).
+      name: CHANGED_TEST_FILES_GROUP,
+      workers: Math.min(capacity, 4, changedFiles.length),
+      command: "bun",
+      args: ["scripts/test-files.ts", ...changedFiles],
+      rerunFailingFiles: false,
+    },
     workspacePackages.length > 0 && {
       name:
         withBackend && withWorkspace
@@ -1207,6 +1292,7 @@ export function buildConcurrentGroups(
       env: {
         [WORKSPACE_WORKERS_ENV]: String(workers.workspace),
         [BACKEND_WORKERS_ENV]: String(workers.backend),
+        ...turboAffectedEnv,
       },
     },
     selection.has("root") &&
@@ -1254,7 +1340,7 @@ export function buildConcurrentGroups(
         "--summarize",
         ...(affected ? ["--affected"] : []),
       ],
-      env: { [WORKSPACE_WORKERS_ENV]: "1" },
+      env: { [WORKSPACE_WORKERS_ENV]: "1", ...turboAffectedEnv },
     },
     selection.has("codex-protocol") &&
       tier !== "slow" && {
@@ -1293,20 +1379,7 @@ export interface RerunTarget {
   flags: string[];
 }
 
-/**
- * The Bun flags of a package's test script (`bun-test-tier.ts <dir> <paths>
- * -- <flags>`), for one file on one worker: shell expansions (timings, worker
- * counts) are dropped and `--parallel=1` added, so preloads stay as the suite
- * has them.
- */
-export function rerunFlags(script: string): string[] {
-  const tokens = script.trim().split(/\s+/);
-  const separator = tokens.indexOf("--");
-  const flags = (separator === -1 ? [] : tokens.slice(separator + 1)).filter(
-    (token) => !/[${}]/.test(token) && !token.startsWith("--parallel"),
-  );
-  return [...flags, "--parallel=1"];
-}
+export { rerunFlags };
 
 /** Resolves Turbo task prefixes to workspace and bridge packages of `repositoryRoot`. */
 export function packageRerunTargets(
@@ -1364,6 +1437,10 @@ async function rerunFailingFiles(
 ): Promise<CompletedGroup[]> {
   const targets: { file: string; group: TestGroup }[] = [];
   for (const { group, result } of failedGroups) {
+    if (group.rerunFailingFiles === false) {
+      log(`Not rerunning ${group.name} alone: its files also run in their own suites.`);
+      continue;
+    }
     const files = result.failingFiles ?? [];
     if (files.length === 0) {
       log(`No failing test file identified in ${group.name}; nothing to rerun there.`);
@@ -1428,6 +1505,17 @@ async function rerunFailingFiles(
   }
   log("The run still fails: passing alone classifies a failure, it does not excuse it.");
   return completed;
+}
+
+function gitRunner(repositoryRoot: string): GitRunner {
+  return (args) => {
+    const result = spawnSync("git", args, {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return { status: result.status ?? 1, stdout: result.stdout ?? "" };
+  };
 }
 
 export async function runAllTests(overrides: Partial<TestAllDependencies> = {}): Promise<number> {
@@ -1511,9 +1599,46 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       (usesDefaultRunner ? createTestTimingsDirectory(dependencies.root) : undefined);
     const runGuards = dependencies.runGuards ?? (usesDefaultRunner ? defaultRunGroup : undefined);
     const guardStage = runGuards !== undefined && runsGuardStage(dependencies.env, tier, selection);
+    let affectedRun: boolean | AffectedRun = false;
+    if (affected) {
+      const changedTests =
+        dependencies.changedTests ??
+        (usesDefaultRunner
+          ? (selectedTier: TestTier) =>
+              changedTestFiles(
+                dependencies.root,
+                selectedTier,
+                ROOT_TEST_PATHS,
+                gitRunner(dependencies.root),
+              )
+          : undefined);
+      const changed = changedTests?.(tier);
+      if (!changed) {
+        affectedRun = true;
+      } else if ("error" in changed) {
+        dependencies.log(
+          `Comparing against main: the branch's base could not be found (${changed.error}), so changed test files are not run by path.`,
+        );
+        affectedRun = true;
+      } else {
+        affectedRun = { base: changed.base, changedTestFiles: changed.files };
+        dependencies.log(
+          `Changes measured from ${changed.baseRef} (merge base ${changed.base.slice(0, 12)}).`,
+        );
+        dependencies.log(
+          changed.files.length > 0
+            ? `Changed test files, run by path (each must run at least one test):\n${changed.files.map((file) => `  ${file}`).join("\n")}`
+            : "No changed test files on this branch; only the affected suites run.",
+        );
+        if (changed.slowSkipped.length > 0)
+          dependencies.log(
+            `Changed slow-tier test files left out (run them with \`mise run test:files -- <path>\`):\n${changed.slowSkipped.map((file) => `  ${file}`).join("\n")}`,
+          );
+      }
+    }
     const groups = buildConcurrentGroups(
       admission?.capacity.workers ?? dependencies.cores,
-      affected,
+      affectedRun,
       timingsDirectory,
       tier,
       selection,
@@ -1641,6 +1766,13 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       const status = result.status ?? 1;
       logBanner(completed);
       dependencies.log(formatTestCounts(result.testCounts));
+      // The changed-files group's per-file counts print even when it passes, so
+      // a reader sees that each of the branch's test files actually ran.
+      const perFile =
+        status === 0 && group.name === CHANGED_TEST_FILES_GROUP
+          ? focusedFileSummary(result.output)
+          : undefined;
+      if (perFile) dependencies.log(perFile);
       if (status !== 0 && result.output) dependencies.log(result.output.trimEnd());
       if (status !== 0) logFailureReports(dependencies, group.name, result);
       if (result.outputLimitExceeded) {

@@ -265,6 +265,11 @@ description = "Run tests affected by changes from main"
 env = { ORKESTRATOR_TEST_AFFECTED = "1" }
 run = "bun scripts/test-all.ts"
 
+[tasks."test:files"]
+description = "Run the given test files from their owning suites with explicit ./ paths; reports tests run per file and fails when any file runs none"
+raw_args = true
+run = "bun scripts/test-files.ts"
+
 [tasks."test:all"]
 description = "Run the complete test suite, including iOS"
 env = { ORKESTRATOR_INCLUDE_IOS = "1", ORKESTRATOR_TEST_TIER = "all" }

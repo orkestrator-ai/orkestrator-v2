@@ -8,6 +8,10 @@ import {
   REVIEW_VALIDATION_ENVIRONMENT_CHANGES_MAX,
 } from "@orkestrator/protocol/review-workflow";
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
+import {
+  changedScopeTestCountFailure,
+  createValidationTestCountScanner,
+} from "./validation-test-counts.js";
 
 /**
  * Environment-side worker, launched with the application's Bun runtime from a
@@ -40,6 +44,10 @@ let policy = { cooperativeCommands: [], profiles: {} };
 // the run but is not itself a run failure: every command still executes.
 let schedulingLimitation;
 const parseSchedulingPolicy = (${TEST_SCHEDULING_POLICY_SOURCE});
+// Reads the test counts a command printed; a changed-scope command that ran
+// none fails (validation-test-counts.ts).
+const createTestCountScanner = (${createValidationTestCountScanner.toString()});
+const changedScopeTestCountFailure = (${changedScopeTestCountFailure.toString()});
 const tickets = new Set();
 const QUEUE_TIMEOUT_MS = Math.max(1000, Math.min(7200000, Number(process.env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000));
 // A cooperative child does real setup before its first publish (shell profile,
@@ -268,6 +276,8 @@ async function execute(cmd, index, readyAt) {
   delete result.queueReason;
   result.startedAt = new Date().toISOString();
   const started = performance.now();
+  let testCounts;
+  try { testCounts = createTestCountScanner(cmd.command); } catch {}
   persist();
   await new Promise(resolve => {
     // Only the command is lowered: this supervisor's heartbeat must stay prompt.
@@ -362,6 +372,8 @@ async function execute(cmd, index, readyAt) {
     child.on("error", () => stopJob("Validation command could not start"));
     [child.stdout, child.stderr].forEach((source, i) => source.on("data", chunk => {
       if (failure) return;
+      // Counting is evidence only; it must never stop the command.
+      try { testCounts?.push(i, chunk); } catch { testCounts = undefined; }
       if (chunk.length > 0) {
         lastOutputAt = performance.now();
         result.lastOutputAt = new Date().toISOString();
@@ -391,10 +403,16 @@ async function execute(cmd, index, readyAt) {
       // interrupted exit status, which wrappers pass through unchanged.
       const interrupted = code === 130 ? "Validation command was interrupted (exit 130); inspect captured output" : null;
       const unavailable = failure ?? interrupted ?? (code === null ? "Validation command ended without an exit code" : code === 75 ? "Validation reported infrastructure unavailability (exit 75); inspect captured output" : cooperative && (!projection || !["completed", "incomplete"].includes(projection.state)) ? "Cooperative runner did not seal its scheduling result" : projection?.state === "incomplete" ? "One or more groups could not complete; inspect captured output" : null);
-      result.status = unavailable ? "incomplete" : code === 0 ? "passed" : "failed";
+      let counted;
+      try { counted = testCounts?.finish(); } catch {}
+      if (counted && counted.testsRun !== undefined) result.testsRun = counted.testsRun;
+      // A command scoped to the change's own tests that ran none fails, even
+      // when its runner exited 0: it says nothing about those tests.
+      const ranNoTests = !unavailable && counted ? changedScopeTestCountFailure(cmd.scope, counted) : null;
+      result.status = unavailable ? "incomplete" : code === 0 && !ranNoTests ? "passed" : "failed";
       delete result.queueReason;
       // A replaced on-demand suite keeps saying what ran in its place.
-      result.limitation = [unavailable, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
+      result.limitation = [unavailable, ranNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
       result.durationMs = cooperative && projection ? projection.executionMs : Math.round(performance.now() - started);
       const cpuMs = childCpuMs(cpuPath);
       if (cpuMs !== undefined) result.cpuMs = cpuMs;

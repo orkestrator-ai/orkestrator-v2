@@ -124,6 +124,19 @@ describe("ReviewValidationStatus", () => {
     expect(changedTestsSummary(run)).toBe("Changed tests: 1 running, 1 waiting for capacity");
   });
 
+  test("says how many tests the changed commands ran once they report a count", () => {
+    const run = runningValidation();
+    run.plan.commands.forEach((command) => (command.scope = "changed"));
+    run.results.forEach((result) => (result.status = "passed"));
+    run.results[0]!.testsRun = 16;
+    run.results[1]!.testsRun = 1;
+    expect(changedTestsSummary(run)).toBe("Changed tests: 2 passed (17 tests ran)");
+    run.results[0]!.testsRun = 0;
+    run.results[1]!.testsRun = undefined;
+    run.results[0]!.status = "failed";
+    expect(changedTestsSummary(run)).toBe("Changed tests: 1 failed, 1 passed (0 tests ran)");
+  });
+
   test("does not render the stop control for a settled run", () => {
     const run = runningValidation();
     run.status = "cancelled";

@@ -952,3 +952,41 @@ test("a commit during a long check invalidates its results", async () => {
   expect(final.error).toContain("HEAD changed during validation");
   expect(longCheckStatusFromRun(final)).toBe("error");
 });
+
+test("a changed-scope command that runs no tests fails, and every command records its count", async () => {
+  const { root, run } = await fixture([
+    command("empty", "printf 'Ran 0 tests across 0 files.\\n' >&2", { scope: "changed" }),
+    command(
+      "partial",
+      "true ./a.test.ts ./b.test.ts; printf 'Ran 15 tests across 1 file.\\n' >&2",
+      {
+        scope: "changed",
+      },
+    ),
+    command("focused", "printf 'Ran 17 tests across 1 file.\\n'", { scope: "changed" }),
+    command("suite", "printf 'Ran 0 tests across 0 files.\\n'", { scope: "general" }),
+    command("other", "echo no counts here", { scope: "changed" }),
+  ]);
+  const done = await completed(root, run);
+  expect(isReviewValidationRun(done)).toBe(true);
+  expect(
+    done.results.map(({ status, exitCode, testsRun }) => [status, exitCode, testsRun]),
+  ).toEqual([
+    ["failed", 0, 0],
+    ["failed", 0, 15],
+    ["passed", 0, 17],
+    ["passed", 0, 0],
+    ["passed", 0, undefined],
+  ]);
+  expect(done.results[0]!.limitation).toContain("ran no tests");
+  expect(done.results[1]!.limitation).toContain("names 2 test files");
+  expect(done.results[2]!.limitation).toBeNull();
+  // The count reaches the review package's validation entries.
+  expect(validationPreparation(done).validation.map((entry) => entry.testsRun)).toEqual([
+    0,
+    15,
+    17,
+    0,
+    undefined,
+  ]);
+});

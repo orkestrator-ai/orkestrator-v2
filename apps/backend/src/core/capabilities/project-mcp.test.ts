@@ -8,7 +8,7 @@
  * goes with its last server.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { promises as fs } from "node:fs";
+import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 
 import { MY_SETUP_ID } from "@orkestrator/protocol/capability-resources";
@@ -377,6 +377,10 @@ test.each(["host", "project"])(
 
 test("a required project MCP server blocks after Grok disables it outside the definition", async () => {
   const fixture = await makeFixture();
+  fixture.mcp.write(
+    "home/.grok/trusted_folders.toml",
+    `[folders."${realpathSync(fixture.worktree)}"]\ntrusted = true\n`,
+  );
   await projectServer(fixture, {
     name: "docs",
     url: "https://docs.example.com/mcp",
@@ -392,6 +396,39 @@ test("a required project MCP server blocks after Grok disables it outside the de
   await expect(fixture.service.preflightSession(launch)).resolves.toBeTruthy();
   fixture.mcp.write("home/.grok/config.toml", 'disabled_mcp_servers = ["docs"]\n');
   await expect(fixture.service.preflightSession(launch)).rejects.toThrow("not verified");
+});
+
+test("a required project MCP server follows Grok folder trust and the launch policy", async () => {
+  const fixture = await makeFixture();
+  await projectServer(fixture, {
+    name: "docs",
+    url: "https://docs.example.com/mcp",
+    provider: "grok",
+    required: true,
+  });
+  const launch = {
+    environmentId: "env-1",
+    projectId: "proj-1",
+    provider: "grok" as const,
+    sessionKey: "required-grok",
+  };
+  const preflight = (projectResources?: boolean) =>
+    fixture.service.preflightSession({
+      ...launch,
+      ...(projectResources !== undefined ? { policy: { projectResources } } : {}),
+    });
+  // The stored session policy bypasses the gate after the default changes.
+  fixture.mcp.environment.agentSettings = { executionPolicy: { projectResources: true } };
+  await expect(preflight()).resolves.toBeTruthy();
+  await expect(preflight(false)).rejects.toThrow("turn project resources on");
+  fixture.mcp.environment.agentSettings = { executionPolicy: { projectResources: false } };
+  await expect(preflight()).rejects.toThrow("until you trust the repository in Grok");
+  await expect(preflight(true)).resolves.toBeTruthy();
+  fixture.mcp.write(
+    "home/.grok/trusted_folders.toml",
+    `[folders."${realpathSync(fixture.worktree)}"]\ntrusted = true\n`,
+  );
+  await expect(preflight(false)).resolves.toBeTruthy();
 });
 
 test("unassignment keeps a previously managed MCP file once Git tracks it", async () => {

@@ -23,7 +23,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-import type { McpInstaller } from "./executor.js";
+import type { McpInstaller, McpLaunchEntry } from "./executor.js";
 import {
   projectMcpLocation,
   projectMcpLocationFor,
@@ -108,7 +108,12 @@ export function projectMcpInstaller(base: McpInstaller, context: ProjectMcpConte
     ...(base.configured
       ? { configured: (provider, definition) => base.configured!(provider, definition) }
       : {}),
-    ...(base.effective ? { effective: (ownership) => base.effective!(ownership) } : {}),
+    ...(base.verifyEffective
+      ? {
+          verifyEffective: (entry, projectResources) =>
+            base.verifyEffective!(entry, projectResources),
+        }
+      : {}),
     ...(base.observe ? { observe: (ownership) => base.observe!(ownership) } : {}),
     async install(input) {
       const location = projectMcpLocationFor(input.provider);
@@ -162,27 +167,33 @@ export async function observeProjectMcpEntries(
   storage: { capabilities: CapabilitiesStorage },
   installer: McpInstaller | undefined,
   keys: readonly string[],
-  forLaunch = false,
+  launch?: { projectResources?: boolean; excludedReasons: Map<string, string> },
 ): Promise<Map<string, string | null>> {
   const observed = new Map<string, string | null>();
   if (keys.length === 0) return observed;
   const executor = await storage.capabilities.loadCapabilityExecutorState();
   for (const key of keys) {
     const applied = executor.applied[key];
+    const entry: McpLaunchEntry | undefined =
+      applied?.externalMcp ??
+      (applied?.mcp ? { provider: applied.mcp.provider, ownership: applied.mcp } : undefined);
+    if (applied && entry && launch && installer?.verifyEffective) {
+      const result = await installer
+        .verifyEffective(entry, launch.projectResources)
+        .catch(() => null);
+      observed.set(key, result?.verified ? applied.digest : null);
+      if (result?.excludedReason) launch.excludedReasons.set(key, result.excludedReason);
+      continue;
+    }
     if (applied?.externalMcp) {
       const { provider, definition } = applied.externalMcp;
       const configured =
-        !forLaunch || (await installer?.configured?.(provider, definition).catch(() => false));
+        !launch || (await installer?.configured?.(provider, definition).catch(() => false));
       observed.set(key, configured ? applied.digest : null);
       continue;
     }
     if (!applied?.mcp) {
       observed.set(key, null);
-      continue;
-    }
-    if (forLaunch && installer?.effective) {
-      const enabled = await installer.effective(applied.mcp).catch(() => false);
-      observed.set(key, enabled ? applied.digest : null);
       continue;
     }
     const seen = installer?.observe

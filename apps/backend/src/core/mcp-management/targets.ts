@@ -100,12 +100,8 @@ async function environmentTarget(
     worktreePath: local ? environment.worktreePath : undefined,
     containerId: local ? undefined : (environment.containerId ?? undefined),
     environmentStatus: environment.status,
-    ...(local
-      ? {
-          projectResources: resolveEnvironmentExecutionPolicy(environment, "interactive-native")
-            .projectResources,
-        }
-      : {}),
+    projectResources: resolveEnvironmentExecutionPolicy(environment, "interactive-native")
+      .projectResources,
   };
   let readOnlyReason: string | undefined;
   if (!local && !environment.containerId) readOnlyReason = CONTAINER_NOT_CREATED_REASON;

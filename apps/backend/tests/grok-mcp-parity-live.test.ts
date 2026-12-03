@@ -15,7 +15,7 @@
  *   `grokFolderTrust`;
  * - the trust gate itself: `grok mcp doctor --json` refuses to start the
  *   project-bound sources of an untrusted folder, which the catalogue must not
- *   report as `allowed`;
+ *   report as `allowed` and must exclude, even with no trust decision;
  * - sources and precedence: the server `grok inspect` keeps for a name defined
  *   in several files is the catalogue's effective row;
  * - the `[compat.*] mcps` switches: `externalCompat` against `grokCompat`;
@@ -310,11 +310,18 @@ describe.skipIf(!ENABLED)(`Grok ${PINNED_TOOLCHAIN_VERSIONS.grok} MCP rules`, ()
       ].includes(spec.sourceId),
     );
     expect(gated).toHaveLength(4);
-    for (const spec of gated)
+    for (const spec of gated) {
       expect({ id: spec.sourceId, trust: spec.trust }).not.toEqual({
         id: spec.sourceId,
         trust: "allowed",
       });
+      // Undecided is excluded too (0039 task 18): doctor holds them back, so
+      // none of their rows may be the catalogue's `effective` one.
+      expect({ id: spec.sourceId, excluded: spec.excludedReason !== undefined }).toEqual({
+        id: spec.sourceId,
+        excluded: true,
+      });
+    }
     expect(specs.find((spec) => spec.sourceId === "grok:user")?.trust).toBeUndefined();
 
     // Declined, the catalogue excludes every one of them.

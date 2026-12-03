@@ -460,6 +460,7 @@ export class CapabilityPreflight {
     graphNode?: string;
     relativeWorktree?: string;
     readOnly?: boolean;
+    projectResources?: boolean;
   }): Promise<EffectiveAgentResources> {
     // A leaf's store holds no setups: its command node resolves the launch.
     if (!this.ctx.deps.isAuthority() && input.target.nodeId === (await this.ctx.deps.selfId())) {
@@ -499,11 +500,15 @@ export class CapabilityPreflight {
         .length > 0;
     let launchInventory = observedForStaging ? await observe() : undefined;
     const scopedEvidence = await this.ctx.scoped
-      .launchEvidence(input.target, input.relativeWorktree, (state) =>
-        this.ctx.resolveFor(state, {
-          ...resolveInput,
-          ...(launchInventory ? { launchInventory } : {}),
-        }),
+      .launchEvidence(
+        input.target,
+        input.relativeWorktree,
+        (state) =>
+          this.ctx.resolveFor(state, {
+            ...resolveInput,
+            ...(launchInventory ? { launchInventory } : {}),
+          }),
+        input.projectResources,
       )
       .catch(() => undefined);
     // Scoped delivery can admit the first package while it runs. Use the same
@@ -668,7 +673,10 @@ export class CapabilityPreflight {
     relativeWorktree?: string;
     provider: AgentPlatform;
     sessionKey: string;
-    policy?: Parameters<typeof nativeAgentDeniedCapabilities>[0] & { id?: string };
+    policy?: Parameters<typeof nativeAgentDeniedCapabilities>[0] & {
+      id?: string;
+      projectResources?: boolean;
+    };
     readOnly?: boolean;
   }): Promise<EffectiveAgentResources | null> {
     let effective: EffectiveAgentResources;
@@ -699,6 +707,9 @@ export class CapabilityPreflight {
         ...(input.relativeWorktree ? { relativeWorktree: input.relativeWorktree } : {}),
         ceiling,
         ...(readOnly ? { readOnly } : {}),
+        ...(input.provider === "grok" && input.policy?.projectResources !== undefined
+          ? { projectResources: input.policy.projectResources }
+          : {}),
       });
     } catch (error) {
       log.warn("service.preflight-failed", { error: formatLogError(error, { message: false }) });

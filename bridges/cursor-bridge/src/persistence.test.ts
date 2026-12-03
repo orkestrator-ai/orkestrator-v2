@@ -11,6 +11,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { newSessionState } from "./agent-session.js";
+import { publicCursorMcpServers } from "./mcp.js";
 import { drainPersistence, loadPersistedState, reopenPersistenceForTests } from "./persistence.js";
 import { clientSessionKeys, sessionIsWorking, sessions, type BridgeToolPart } from "./state.js";
 import { ABANDONED_COMPACTION_NOTE } from "./translate.js";
@@ -391,6 +392,45 @@ describe("pending tool cards after a restart", () => {
         toolState: "failure",
         content: ABANDONED_COMPACTION_NOTE,
       }),
+    ]);
+  });
+});
+
+describe("MCP evidence after a restart", () => {
+  // docs/todo/mcp/0039, task 15: the 2026-11-26 Cursor run listed a
+  // renamed-away server as connected after the bridge restarted.
+  test("calls in the recovered transcript list their server as unknown, never connected", async () => {
+    const state = newSessionState();
+    state.messages.push({
+      id: "m1",
+      role: "assistant",
+      content: "",
+      createdAt: new Date(0).toISOString(),
+      parts: [
+        {
+          type: "tool-invocation",
+          content: "mqu0_alpha: probe",
+          sourcePartId: "m1:0",
+          sourceMessageId: "m1",
+          toolUseId: "mcp-1",
+          toolName: "mcp__mqu0_alpha__probe",
+          toolState: "success",
+        },
+      ],
+    });
+    state.observedMcpTools.add("mcp__mqu0_alpha__probe");
+    sessions.set(state.id, state);
+
+    await persist();
+    sessions.clear();
+    clientSessionKeys.clear();
+    await loadPersistedState();
+
+    const restored = sessions.get(state.id)!;
+    expect(restored.observedMcpTools.size).toBe(0);
+    expect([...(restored.retiredMcpTools ?? [])]).toEqual(["mcp__mqu0_alpha__probe"]);
+    expect(publicCursorMcpServers(restored)).toEqual([
+      { id: "mqu0_alpha", name: "mqu0_alpha", status: "unknown", actions: [] },
     ]);
   });
 });

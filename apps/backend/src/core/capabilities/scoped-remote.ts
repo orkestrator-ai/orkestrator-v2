@@ -462,6 +462,7 @@ export class RemoteScopedDelivery {
   async leafReport(
     target: CapabilityTarget,
     relativeWorktree?: string,
+    projectResources?: boolean,
   ): Promise<LeafScopedReport | undefined> {
     if (!target.environmentId) return undefined;
     if (target.environmentIncarnation !== undefined) {
@@ -489,7 +490,8 @@ export class RemoteScopedDelivery {
     const worktree = relativeWorktree
       ? confinedPath(local.worktree, relativeWorktree)
       : local.worktree;
-    const project = await managedWorktreeEntries(worktree);
+    const project: NonNullable<LeafScopedReport["project"]> =
+      await managedWorktreeEntries(worktree);
     const executor = await this.deps.storage.capabilities.loadCapabilityExecutorState();
     const prefix = scopedKeyPrefix(selfId, target.environmentId);
     const mcpApplied = (relativeWorktree ? [] : Object.entries(executor.applied)).filter(
@@ -501,6 +503,7 @@ export class RemoteScopedDelivery {
     );
     if (mcpApplied.length > 0) {
       const base = this.deps.projectMcp?.(target.environmentId);
+      const excludedReasons = new Map<string, string>();
       const observed = await observeProjectMcpEntries(
         this.deps.storage,
         base
@@ -512,18 +515,18 @@ export class RemoteScopedDelivery {
             })
           : undefined,
         mcpApplied.map(([key]) => key),
-        true,
+        { projectResources, excludedReasons },
       );
       for (const [key, entry] of mcpApplied) {
         const digest = observed.get(key);
-        if (digest) {
-          project.push({
-            locationId: key.slice(prefix.length).split("|")[0]!,
-            componentId: entry.componentId!,
-            packageId: entry.packageId!,
-            digest,
-          });
-        }
+        const excludedReason = excludedReasons.get(key);
+        const copy = {
+          locationId: key.slice(prefix.length).split("|")[0]!,
+          componentId: entry.componentId!,
+          packageId: entry.packageId!,
+        };
+        if (digest) project.push({ ...copy, digest });
+        else if (excludedReason) project.push({ ...copy, excludedReason });
       }
     }
     return { project };

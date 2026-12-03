@@ -109,6 +109,32 @@ describe("host project files under a project-resources policy", () => {
     });
   }
 
+  test.each([false, true])(
+    "Grok apply honors each session's policy with an environment default of %s",
+    async (projectResources) => {
+      fixture.environment.agentSettings = { executionPolicy: { projectResources } };
+      session("grok", "env-env-1:tab-a", { projectResources: true });
+      session("grok", "env-env-1:tab-b", { projectResources: false });
+      const target = await targetIdFor(fixture, "grok", "environment");
+      const result = await saveAndApply("grok", "grok:project", target);
+      expect(result.operation.apply.runtimes.map((runtime) => runtime.state)).toEqual([
+        "restart-required",
+        "blocked-policy",
+      ]);
+      expect(result.operation.apply.runtimes[1]?.reason).toContain("trust the repository");
+    },
+  );
+
+  test("Grok apply respects folder trust when the session keeps the gate on", async () => {
+    fixture.write("home/.grok/config.toml", "[folder_trust]\nenabled = false\n");
+    session("grok", "env-env-1:tab-a", { projectResources: false });
+    const target = await targetIdFor(fixture, "grok", "environment");
+    const result = await saveAndApply("grok", "grok:project", target);
+    expect(result.operation.apply.runtimes.map((runtime) => runtime.state)).toEqual([
+      "restart-required",
+    ]);
+  });
+
   test("a session whose own policy excludes project resources stays blocked", async () => {
     fixture.environment.agentSettings = { executionPolicy: { projectResources: true } };
     session("cursor", "env-env-1:tab-a", { projectResources: false });

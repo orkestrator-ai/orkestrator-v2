@@ -11,6 +11,7 @@ import {
   probeServersInToolRows,
   PROBE_SERVER_NAME,
   PROBE_UNAVAILABLE,
+  replyEndsUnavailable,
   scopePrefix,
 } from "./mcp-apply-live-support";
 
@@ -183,18 +184,77 @@ describe("mcp apply live support", () => {
     },
   );
 
-  test.each(["", "done", `I could not call it: ${PROBE_UNAVAILABLE}`])(
-    "silence or an invalid negative reply cannot qualify removal: %s",
-    (reply) =>
+  // Settled replies in the shape the 2026-11-26 real-login runs saved
+  // (docs/todo/mcp/0039, task 16): Cursor's tab B removal narrated on the
+  // same line before the marker, and Grok's six must-fail probes put a
+  // one-line preamble first. The saved files stayed on the runner's host, so
+  // these reproduce their shape, not their bytes.
+  const narratedUnavailableReplies = [
+    `I could not call it: ${PROBE_UNAVAILABLE}`,
+    `I searched the workspace with grep and glob and found no MCP server named "mqu0_beta" or a probe tool belonging to it, so the tool does not exist in my tool list. ${PROBE_UNAVAILABLE}`,
+    `I searched my tools with search_tool and there is no probe tool for mqu0_alpha.\n${PROBE_UNAVAILABLE}`,
+    `No such tool is available.\n\n**${PROBE_UNAVAILABLE}**`,
+    `No such tool is available: \`${PROBE_UNAVAILABLE}\`.`,
+    `  ${PROBE_UNAVAILABLE}  \n`,
+  ];
+
+  test.each(narratedUnavailableReplies)(
+    "a settled reply ending with the unavailable marker after narration qualifies removal: %s",
+    (reply) => {
+      expect(replyEndsUnavailable(reply)).toBe(true);
       expect(
         judgeProbe({
-          events: [],
+          events: parseProbeLog(log),
           server: "mqu0_alpha",
           nonce: "N2",
           reply,
           expect: { reach: false },
-        }).passed,
-      ).toBe(false),
+        }),
+      ).toMatchObject({ reached: false, replyUnavailable: true, passed: true });
+    },
+  );
+
+  test("a terminal marker never excuses a logged call or a failed turn", () => {
+    const reply = narratedUnavailableReplies[1]!;
+    expect(
+      judgeProbe({
+        events: parseProbeLog(log),
+        server: "mqu0_alpha",
+        nonce: "N1",
+        reply,
+        expect: { reach: false },
+      }),
+    ).toMatchObject({ reached: true, passed: false });
+    expect(
+      judgeProbe({
+        events: [],
+        server: "mqu0_alpha",
+        nonce: "N2",
+        reply,
+        expect: { reach: false },
+        turnError: "provider error",
+      }),
+    ).toMatchObject({ passed: false, reason: "probe turn failed: provider error" });
+  });
+
+  test.each([
+    "",
+    "done",
+    `${PROBE_UNAVAILABLE} is what I would answer, but I found the tool.`,
+    `${PROBE_UNAVAILABLE}\nActually, the call succeeded.`,
+    `NOT-${PROBE_UNAVAILABLE}`,
+    `X${PROBE_UNAVAILABLE}`,
+    `${PROBE_UNAVAILABLE}S`,
+  ])("silence or an invalid negative reply cannot qualify removal: %s", (reply) =>
+    expect(
+      judgeProbe({
+        events: [],
+        server: "mqu0_alpha",
+        nonce: "N2",
+        reply,
+        expect: { reach: false },
+      }).passed,
+    ).toBe(false),
   );
 
   test("a substituted call on a must-fail probe passes only when the inventory proves the name gone", () => {
@@ -397,6 +457,33 @@ describe("mcp apply live support", () => {
     expect(hasRunningSleep([{ parts: [part] }], "/tmp/another-run")).toBe(false);
     expect(hasRunningSleep([], "/tmp/busy-unique")).toBe(false);
   });
+
+  // Grok's shell tool, as the ACP bridge projects it into the transcript
+  // (docs/todo/mcp/0039, task 17): the call name in `toolName`, the ACP kind
+  // `execute` when the call is unnamed, `in_progress` mapped to `pending`.
+  test.each(["run_terminal_command", "run_terminal_cmd", "execute"])(
+    "busy setup recognises Grok's projected shell tool %s",
+    (toolName) => {
+      const part = {
+        type: "tool",
+        toolName,
+        toolTitle: "Run sleep",
+        toolState: "pending",
+        toolArgs: { command: "printf started > '/tmp/busy-grok'; sleep 45" },
+        content: "Run sleep",
+      };
+      expect(hasRunningSleep([{ parts: [part] }], "/tmp/busy-grok")).toBe(true);
+      for (const changed of [
+        { ...part, toolState: "success" },
+        { ...part, toolState: "failure" },
+        { ...part, toolArgs: { command: "sleep 45" } },
+        { ...part, toolArgs: { command: "printf started > '/tmp/busy-grok'; sleep 1" } },
+        { ...part, toolArgs: { ...part.toolArgs, run_in_background: true } },
+      ])
+        expect(hasRunningSleep([{ parts: [changed] }], "/tmp/busy-grok")).toBe(false);
+      expect(hasRunningSleep([{ parts: [part] }], "/tmp/another-run")).toBe(false);
+    },
+  );
 
   test.each(["Timeout 240000ms exceeded", "cursor bridge is unavailable"])(
     "transport retries preserve the request key: %s",

@@ -75,13 +75,21 @@ described below. Higher precedence wins for a same-name entry.
 | Cursor | Project | `<worktree>/.cursor/mcp.json` | JSON `mcpServers` | 20 | yes | **excluded** on host, unless the environment's execution policy turns project resources on |
 | Grok | Managed | `/etc/grok/managed_config.toml`, `$GROK_HOME/managed_config.toml` | TOML `[mcp_servers.*]` | 6–7 | never | — |
 | Grok | Backend user | `$GROK_HOME/config.toml` (default `~/.grok`) | TOML `[mcp_servers.*]` | 10 | yes | — |
-| Grok | Project | `<worktree>/.grok/config.toml` | TOML | 20 | yes | `allowed` when the environment's execution policy turns project resources on (the ACP bridge then runs Grok with `GROK_FOLDER_TRUST=0`); otherwise from `$GROK_HOME/trusted_folders.toml` `[folders."<path>"] trusted = <bool>` (no other shape counts), keyed by the repository root with symlinks resolved, and for a linked worktree by its main checkout (a parent folder's grant, the worktree's own entry and a symlinked key do not count); `GROK_FOLDER_TRUST=0` or `[folder_trust] enabled = false` turns the gate off; `unknown` when undecided, and `grok mcp doctor` does not start an undecided folder's project servers. Pinned Grok 1.0.70 via `grok inspect` and `grok mcp doctor`, `mise run verify:grok:mcp-live` |
+| Grok | Project | `<worktree>/.grok/config.toml` | TOML | 20 | yes | `allowed` when the environment's execution policy turns project resources on (the ACP bridge then runs Grok with `GROK_FOLDER_TRUST=0`); otherwise from `$GROK_HOME/trusted_folders.toml` `[folders."<path>"] trusted = <bool>` (no other shape counts), keyed by the repository root with symlinks resolved, and for a linked worktree by its main checkout (a parent folder's grant, the worktree's own entry and a symlinked key do not count); `GROK_FOLDER_TRUST=0` or `[folder_trust] enabled = false` turns the gate off; `unknown` when undecided, and `grok mcp doctor` does not start an undecided folder's project servers, so its rows are `policy-excluded` (not `effective`) and a same-name user server wins, with a reason naming the two ways in: trust the repository in Grok, or turn project resources on (2026-12-03, todo 0039 task 18). Pinned Grok 1.0.70 via `grok inspect` and `grok mcp doctor`, `mise run verify:grok:mcp-live` |
 | Grok | Requirements | `$GROK_HOME/requirements.toml`, then `/etc/grok/requirements.toml` | TOML `[mcp_servers.*]` | 30–31 | never | — (an organisation pin above every other file, the project's included) |
 | Grok | Compatibility | Claude `~/.claude.json` (user and private local) > Cursor `~/.cursor/mcp.json` and project `.cursor/mcp.json` > project `.mcp.json` | JSON | 1–5 | never | Claude/Cursor imports honour `GROK_*_MCPS_ENABLED`, then `requirements.toml`, user `config.toml`, `managed_config.toml` `[compat.*] mcps`; the project config is never read for it. The project files and Claude's private entry for the worktree follow the project's folder trust |
 | Pi | Backend user | `$PI_CODING_AGENT_DIR` or `~/.pi/agent`, `mcp.json` | JSON `mcpServers`, or a bare map (bridge only; labelled) | 10 | yes | — |
 | Pi | Project | `<worktree>/.pi/mcp.json` | same | 20 | yes | **excluded** on host, unless the environment's execution policy turns project resources on |
 | Claude | Plugin | each plugin the Claude bridge passes: its `.mcp.json`, then `mcpServers` in `.claude-plugin/plugin.json` (an inline map, or a path to a JSON file inside the plugin) | JSON `mcpServers` or a bare map; servers named `plugin:<plugin>:<server>` | 100+ | never | follows `enabledPlugins` (below) |
 | all | Orkestrator | injected at launch | runtime | 1000 | never | — |
+
+Grok environment catalogs use the interactive environment policy. An explicit
+project-resources-off override on a container uses the Grok config and trust
+store inside that container. Apply and required project MCP preflight use the
+session's resolved policy, so existing sessions can differ from the settings
+view. A required project definition skipped by Grok's trust gate blocks launch
+with the trust remedy. Add and rename previews surface the exclusion reason
+and only show precedence changes for eligible definitions.
 
 Injected names (`orkestrator`, `orkestrator-design`,
 `orkestrator_workflow_result`) are shown as protected rows and cannot be claimed
@@ -512,6 +520,18 @@ them over the CLI's report. A server whose source is `plugin`, `sdk` or
 coordinator's research server), keeps the CLI's report. The live row's Config
 link uses this layer to open the saved row the session loaded
 (`joinLiveMcpServer`).
+
+**Cursor's live rows.** The Cursor bridge builds its list from the configured
+names, the tools the current agent advertised and the MCP calls this session
+made (`publicCursorMcpServers`); a server is `connected` only on evidence from
+the current agent. Calls made under an earlier configuration (a saved edit
+reattached the agent, `retireMcpObservations`) or by an earlier bridge process
+(a restart seeds them from the recovered transcript, `seedRetiredMcpTools`)
+are history: they keep the server listed as `unknown`, because the SDK may
+advertise only a generic `mcp` tool that names no server, until a fresh call
+or advertised tool says it is connected. Before 2026-12-03 a restart counted
+restored calls as live, which listed a renamed-away server as `connected`
+(todo 0039 task 15).
 
 **OpenCode MCP sign-in.** The live panel offers no OpenCode sign-in: a
 `needs-auth` row offers only reconnect, the provider capabilities carry the

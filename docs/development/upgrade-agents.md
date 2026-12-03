@@ -2675,10 +2675,10 @@ On upgrade, check the new SDK's `navigateTree` and
    `JSON.stringify` cannot produce is a `RawMcpConfigText`. Since 1.8.0
    pi-mcp's validator rejects an entry whose `protocol` is neither `"auto"`
    nor `"2026-07-28"` (the stateless MCP revision); the bridge and the backend
-   mirror reject it too. The bridge's MCP client always starts with
-   `initialize`, as `auto` does, so a server that only speaks the stateless
-   revision still fails to connect from a native tab. A `$schema` key is
-   ignored by both.
+   mirror reject it too. An explicit `"2026-07-28"` pins the bridge client's
+   negotiation to that revision. The loopback test in `src/mcp.test.ts`
+   covers discovery and tool calls with a stateless-only HTTP server.
+   A `$schema` key is ignored by both.
    Re-read that loader on each bump, then run both parity tests over the
    shared fixtures in `src/testing/mcp-config-fixtures.ts`:
    `src/mcp-config-upstream.test.ts` loads the pinned package's own

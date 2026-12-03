@@ -1033,9 +1033,9 @@ Unadopted today. Each line says what blocks it or what decision it needs.
     carries `environmentId` on MCP rows and elicitations, but nothing scopes
     MCP servers per environment yet.
   - Codex `turn/moderationMetadata`: untyped metadata only; nothing to show.
-  - Pi MCP servers that speak only the stateless `2026-07-28` revision
-    (`protocol` in `mcp.json`): the bridge's MCP client always starts with
-    `initialize`, so such a server does not connect from a native tab.
+  - Pi MCP servers that speak only the stateless `2026-07-28` revision:
+    implemented during upgrade review. An explicit `protocol` in `mcp.json`
+    pins negotiation. The HTTP loopback test covers discovery and tool calls.
   - Grok Build 2.0 "unified": evaluation is
     [8342](8342-evaluate-grok-build-2-unified.md).
   - Cursor `onMcpAuthRequest` (`@internal`) and

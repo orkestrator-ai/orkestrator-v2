@@ -29,6 +29,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LOCAL_CONNECTION_ID } from "@orkestrator/protocol/connections";
 import { BackendProcess, type BackendHttpClient } from "./backend-process.js";
+import { readMacOsSleepOffsetMs } from "./macos-sleep-clock.js";
 import { logBackendExit } from "./backend-exit-diagnosis.js";
 import { registerDesktopShutdown } from "./desktop-shutdown.js";
 import { closeRemoteGatewayDispatcher } from "./remote-gateway-dispatcher.js";
@@ -447,7 +448,9 @@ const nativeDialogs = createNativeDialogs<BrowserWindow>({
 });
 nativeDialogs.install();
 installUncaughtExceptionDialog(process, nativeDialogs);
-const announcedSleeps = createAnnouncedSleepTracker();
+const announcedSleeps = createAnnouncedSleepTracker(() =>
+  readMacOsSleepOffsetMs(app.isPackaged ? path.join(process.resourcesPath, "bin", "bun") : "bun"),
+);
 startEventLoopStallMonitor({
   report: (stall) => reportMainThreadStall(stall, (lagMs) => nativeDialogs.describeStall(lagMs)),
   reportSuspension: reportMainThreadSuspension,

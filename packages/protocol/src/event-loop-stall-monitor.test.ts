@@ -533,14 +533,23 @@ describe("event loop stall monitor", () => {
  * optionally with host counters that (wrongly) keep running through a sleep.
  */
 function announcedHarness(
-  options: { cpuUsage?: () => number; countersRunThroughSleep?: boolean } = {},
+  options: {
+    cpuUsage?: () => number;
+    hostCpuTimes?: () => number[];
+    countersRunThroughSleep?: boolean;
+  } = {},
 ) {
   let clock = () => 0;
-  const tracker = createAnnouncedSleepTracker(() => clock());
+  let sleepOffset = 0;
+  const tracker = createAnnouncedSleepTracker(
+    () => sleepOffset,
+    () => clock(),
+  );
   const awake = [100_000, 100_000];
   let lastRead = 0;
   const run = harness({
-    ...(options.cpuUsage ? { cpuUsage: options.cpuUsage } : {}),
+    cpuUsage: options.cpuUsage,
+    hostCpuTimes: options.hostCpuTimes,
     ...(options.countersRunThroughSleep
       ? {
           hostCpuTimes: () => {
@@ -576,7 +585,8 @@ function announcedHarness(
   }) => {
     run.advance(awakeBeforeMs);
     tracker.suspended();
-    run.advance(asleepMs);
+    sleepOffset += asleepMs;
+    run.advance(asleepMs + awakeAfterMs);
     if (resume === "before-tick") tracker.resumed();
     run.tick(awakeBeforeMs + asleepMs + awakeAfterMs - 500);
     if (resume === "after-tick") tracker.resumed();
@@ -633,17 +643,59 @@ describe("announced host sleep", () => {
     ]);
   });
 
-  test("a cancelled sleep stops hiding stalls once the timer keeps ticking", () => {
-    const run = announcedHarness();
+  test("a cancelled sleep cannot hide an awake stall during the grace period", () => {
+    const run = announcedHarness({ countersRunThroughSleep: true });
     monitor = run.monitor;
-    run.tick();
     run.tracker.suspended();
-    // The host never slept: the timer ran on time past the grace period.
-    for (let elapsed = 0; elapsed <= ANNOUNCED_SUSPEND_GRACE_MS; elapsed += 500) run.tick();
-    run.tick(20_000);
-    expect(run.logs).toEqual([expect.objectContaining({ lagMs: 20_000, level: "error" })]);
+    run.tick();
+    run.tick(12_000);
+    expect(run.logs).toEqual([expect.objectContaining({ lagMs: 12_000, level: "error" })]);
     expect(run.logs[0]?.hostSuspendedMs).toBeUndefined();
     expect(run.suspensions).toEqual([]);
+  });
+
+  for (const resume of ["before-tick", "after-tick"] as const) {
+    test(`a real sleep survives an abandoned suspend with resume ${resume}`, () => {
+      const run = announcedHarness({ countersRunThroughSleep: true });
+      monitor = run.monitor;
+      run.tracker.suspended();
+      for (let elapsed = 0; elapsed <= ANNOUNCED_SUSPEND_GRACE_MS; elapsed += 500) run.tick();
+      run.sleepAndTick({ awakeBeforeMs: 12_000, asleepMs: 60_000, resume });
+      expect(run.logs).toEqual([
+        expect.objectContaining({ lagMs: 12_000, level: "error", hostSuspendedMs: 60_000 }),
+      ]);
+      expect(run.suspensions).toEqual([
+        expect.objectContaining({ suspendedMs: 60_000, announcedMs: 60_000 }),
+      ]);
+    });
+
+    test(`an awake hold after wake stays an error with resume ${resume}`, () => {
+      let times = [100_000];
+      const run = announcedHarness({ hostCpuTimes: () => times });
+      monitor = run.monitor;
+      times = [117_500];
+      run.sleepAndTick({ asleepMs: 30_000, awakeAfterMs: 12_500, resume });
+      expect(run.logs).toEqual([
+        expect.objectContaining({ lagMs: 12_000, level: "error", hostSuspendedMs: 30_000 }),
+      ]);
+      expect(run.suspensions).toEqual([
+        expect.objectContaining({ suspendedMs: 30_000, announcedMs: 30_000 }),
+      ]);
+    });
+  }
+
+  test("a CPU topology change cannot veto an independently measured sleep", () => {
+    let times = [100_000, 100_000];
+    let cpuMicros = 0;
+    const run = announcedHarness({ hostCpuTimes: () => times, cpuUsage: () => cpuMicros });
+    monitor = run.monitor;
+    times = [100_500];
+    cpuMicros = 900_000;
+    run.sleepAndTick({ asleepMs: 30_000 });
+    expect(run.logs).toEqual([]);
+    expect(run.suspensions).toEqual([
+      expect.objectContaining({ suspendedMs: 30_000, announcedMs: 30_000 }),
+    ]);
   });
 
   test("an earlier announced sleep is never charged to a later awake stall", () => {
@@ -660,7 +712,11 @@ describe("announced host sleep", () => {
   test("a process that ran through the announced sleep keeps its stall", () => {
     let cpuMicros = 0;
     let clock = () => 0;
-    const tracker = createAnnouncedSleepTracker(() => clock());
+    let sleepOffset = 0;
+    const tracker = createAnnouncedSleepTracker(
+      () => sleepOffset,
+      () => clock(),
+    );
     const machine = host();
     const run = harness({
       cpuUsage: () => cpuMicros,
@@ -676,6 +732,7 @@ describe("announced host sleep", () => {
     machine.pass(500);
     machine.setSleeping(true);
     run.advance(30_000);
+    sleepOffset += 30_000;
     tracker.resumed();
     run.tick(30_000);
     expect(run.logs).toEqual([expect.objectContaining({ cpuMs: 30_000, level: "error" })]);
@@ -713,53 +770,70 @@ describe("announced host sleep", () => {
 });
 
 describe("createAnnouncedSleepTracker", () => {
-  test("counts the overlap of each announced sleep with the window", () => {
-    let now = 0;
-    const tracker = createAnnouncedSleepTracker(() => now);
-    now = 1_000;
+  test("only charges sleep guaranteed to overlap the requested window", () => {
+    let now = 1_000;
+    let offset = 0;
+    const tracker = createAnnouncedSleepTracker(
+      () => offset,
+      () => now,
+    );
     tracker.suspended();
-    now = 5_000;
+    now = 6_000;
+    offset = 4_000;
     tracker.resumed();
     expect(tracker.sleptMs({ fromMs: 0, toMs: 10_000 })).toBe(4_000);
-    expect(tracker.sleptMs({ fromMs: 3_000, toMs: 10_000 })).toBe(2_000);
+    expect(tracker.sleptMs({ fromMs: 3_000, toMs: 5_500 })).toBe(1_500);
     expect(tracker.sleptMs({ fromMs: 6_000, toMs: 10_000 })).toBe(0);
   });
 
-  test("a repeated suspend or a resume with no suspend changes nothing", () => {
+  test("an open suspend gets no credit if the clock reader is unavailable", () => {
     let now = 0;
-    const tracker = createAnnouncedSleepTracker(() => now);
+    let offset: number | null = 0;
+    const tracker = createAnnouncedSleepTracker(
+      () => offset,
+      () => now,
+    );
+    tracker.suspended();
+    now = 20_000;
+    offset = null;
+    expect(tracker.sleptMs({ fromMs: 0, toMs: now })).toBe(0);
     tracker.resumed();
-    now = 1_000;
+    offset = 20_000;
+    expect(tracker.sleptMs({ fromMs: 0, toMs: now })).toBe(0);
+  });
+
+  test("retains independent measurements across repeated suspend and resume events", () => {
+    let now = 0;
+    let offset = 0;
+    const tracker = createAnnouncedSleepTracker(
+      () => offset,
+      () => now,
+    );
+    tracker.resumed();
     tracker.suspended();
     now = 2_000;
     tracker.suspended();
-    now = 3_000;
-    tracker.resumed();
-    tracker.resumed();
-    expect(tracker.sleptMs({ fromMs: 0, toMs: 10_000 })).toBe(2_000);
-  });
-
-  test("an open suspend counts to the end of the window until its grace runs out", () => {
-    let now = 0;
-    const tracker = createAnnouncedSleepTracker(() => now);
+    now = 5_000;
+    offset = 3_000;
     tracker.suspended();
-    expect(tracker.sleptMs({ fromMs: 0, toMs: 8_000 })).toBe(8_000);
-    expect(
-      tracker.sleptMs({
-        fromMs: ANNOUNCED_SUSPEND_GRACE_MS + 1,
-        toMs: ANNOUNCED_SUSPEND_GRACE_MS + 9_000,
-      }),
-    ).toBe(0);
-    // Expired for good: an earlier window no longer sees it either.
-    expect(tracker.sleptMs({ fromMs: 0, toMs: 8_000 })).toBe(0);
+    now = 9_000;
+    offset = 7_000;
+    tracker.resumed();
+    tracker.resumed();
+    expect(tracker.sleptMs({ fromMs: 0, toMs: 10_000 })).toBe(7_000);
   });
 
   test("keeps a bounded number of sleeps", () => {
     let now = 0;
-    const tracker = createAnnouncedSleepTracker(() => now);
+    let offset = 0;
+    const tracker = createAnnouncedSleepTracker(
+      () => offset,
+      () => now,
+    );
     for (let index = 0; index < ANNOUNCED_SLEEPS_KEPT * 3; index += 1) {
       tracker.suspended();
       now += 1_000;
+      offset += 1_000;
       tracker.resumed();
       now += 1_000;
     }

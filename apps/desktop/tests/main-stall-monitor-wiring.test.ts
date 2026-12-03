@@ -69,11 +69,12 @@ test("main entrypoint supplies host counters and announced sleeps, and routes su
 
 test("main entrypoint follows powerMonitor sleeps into the tracker the monitor reads", () => {
   const source = readFileSync(new URL("../electron/main.ts", import.meta.url), "utf8");
-  const tracker = source.indexOf("const announcedSleeps = createAnnouncedSleepTracker();");
+  const tracker = source.indexOf("const announcedSleeps = createAnnouncedSleepTracker(() =>");
   const monitor = source.indexOf("startEventLoopStallMonitor({");
   const follow = source.indexOf("followAnnouncedSleeps(powerMonitor, announcedSleeps)");
   expect(tracker).toBeGreaterThan(0);
   expect(monitor).toBeGreaterThan(tracker);
+  expect(source.slice(tracker, monitor)).toContain("readMacOsSleepOffsetMs(");
   expect(follow).toBeGreaterThan(monitor);
   // powerMonitor may only be used once the app is ready.
   expect(source.slice(monitor, follow)).toContain(".whenReady()");

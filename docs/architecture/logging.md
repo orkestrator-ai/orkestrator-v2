@@ -1388,50 +1388,59 @@ can share a tick; CPU work alone does not veto suspension. On Linux
 `CLOCK_MONOTONIC` already stops during suspend, so a sleep there was never
 late and this changes nothing.
 
-The desktop also hears the OS announce a sleep. Electron's `powerMonitor`
-emits `suspend` before the host sleeps and `resume` after it wakes; the main
-process feeds both to `createAnnouncedSleepTracker`
-(`packages/protocol/src/event-loop-stall-monitor.ts`) through
-`followAnnouncedSleeps` (`apps/desktop/electron/diagnostic-logging.ts`), and
-the monitor reads it as `announcedSleepMs` for a late tick only. The part of
-the late tick's window between `suspend` and `resume` is sleep, whatever the
-CPU counters say, and the larger of the two estimates is taken out. This needs
-no assumption about how a platform accounts CPU time across a sleep, which is
-the part never qualified on macOS (below). The rules that keep it honest:
+On macOS, Electron's `powerMonitor` events mark when the desktop samples the
+difference between Darwin's continuous clock (`CLOCK_MONOTONIC_RAW`) and its
+awake-only clock (`CLOCK_UPTIME_RAW`). That difference increases by the time the
+host slept, even if the host CPU counters advance. The desktop uses a bounded
+call to its bundled Bun runtime to read the clocks. It samples on suspend and
+resume, and on a late tick while an announcement is open. An unavailable
+clock sample leaves the monitor on the CPU-counter path.
 
-- A late timer can run before the `resume` notification is dispatched, so a
-  `suspend` with no `resume` yet counts to the end of the window.
-- A `suspend` with no `resume` stops counting once a tick runs 30 s after it
-  (`ANNOUNCED_SUSPEND_GRACE_MS`): the host did not sleep, so it cannot hide
-  later stalls. At most eight sleeps are kept.
-- Time before the `suspend` stays a stall, and the process-CPU guard above
-  applies to the announced estimate too.
-- `powerMonitor` is subscribed once the app is ready; a sleep before then is
-  left to the counters, and a failure to subscribe is logged as
-  `desktop` `power-events.unavailable`.
+`createAnnouncedSleepTracker` uses the offset increase to bound the sleep inside
+the timer window. Time spent awake before sleep or while Electron's resume
+callback is queued remains eligible for stall reporting. An unpaired suspend
+with no offset increase contributes zero, and each fresh suspend starts a new
+measurement. The tracker retains at most eight measured sleeps. The monitor
+uses the larger of the measured sleep and the CPU-counter estimate. It applies
+the process-CPU veto only when the host samples are comparable. Electron
+subscribes after app readiness and logs `desktop` `power-events.unavailable`
+if subscription fails.
 
-The suspension line carries `announcedMs` when the OS announced any of the
-sleep, so a later digest can tell which source found it.
+The suspension line carries `announcedMs` when the clock pair measured qualifying
+sleep. Compare it with `suspendedMs`, the larger estimate, to see whether the
+CPU counters supplied additional time.
 
 Self-improvement digest 20261202T234921Z-f411777f counted 535
-`main-thread.stalled` lines over 28 days, the worst 1,071,051 ms (about 18
-minutes, the shape of a sleep), on two macOS machines. 533 of them carry no
-version: the backend's `starting` line recorded its `version` only from
-2.39.3-beta (17 November), so they come from builds before the counter check
-above shipped in 2.39.4-beta. Two came from 2.39.11-beta, after it; their
-records hold no more than their timing, so whether they were sleeps the
-counters missed is unknown. The announced-sleep source was added for that
-case.
+`main-thread.stalled` lines over 28 days on two macOS machines. The longest was
+1,071,051 ms (about 18 minutes). Of the 535 reports, 533 are version-unattributed.
+Backend startup records retained with a version support attribution from
+2.39.3-beta onward, and earlier events can also lack a retained startup marker.
+Two reports were attributed to 2.39.11-beta, after the CPU-counter fix shipped
+in 2.39.4-beta. Those records contain timing only, so their cause remains unknown.
 
-The real-counter integration test
-(`packages/protocol/src/node/host-cpu-times.integration.test.ts`) checks that
-the current OS reader advances at wall-clock rate while the process waits on
-a timer with the host awake. This is not a suspend/resume qualification.
-Actual macOS suspend/resume remains unverified: on a disposable profile on
-that platform, capture monotonic elapsed time and host-counter advances across
-a manually initiated sleep, and check that their difference matches the
-reported suspension, and that the desktop's line carries `announcedMs`. Also check an awake busy block and a blocking wait remain
-stalls. Do not infer hardware qualification from the injected-clock tests.
+The awake-host integration test
+(`packages/protocol/src/node/host-cpu-times.integration.test.ts`) checks the
+host CPU reader while the process waits on a timer. Physical macOS
+suspend/resume qualification remains open. On a dedicated Mac:
+
+1. Start a disposable Electron `dev:test` profile and verify its identity
+   with `dev:status --json`. Record the commit and macOS and Electron versions.
+2. Put the Mac to sleep for at least 30 seconds and wake it. Record the actual
+   sleep and wake times independently, for example from `pmset -g log`.
+   Inspect the profile's `main-thread.host-suspended` event. Check that
+   `suspendedMs` matches the independently measured overlap with the late
+   timer window within sampling and timer precision, and that a pure sleep
+   produces no error-level `main-thread.stalled` event.
+3. Record `announcedMs` and any separately sampled CPU-counter estimate.
+   The clock-pair path passes when `announcedMs` matches the measured sleep
+   and supplies the reported duration, even with a near-zero counter estimate.
+   Only require agreement with elapsed time minus CPU-counter advance when
+   qualifying the counter path.
+4. In the disposable Electron main process, induce a 12-second busy block and
+   a 12-second synchronous wait on an awake host. Repeat the wait immediately
+   after wake before the stall-monitor timer gets to run. Verify that the
+   awake holds still produce error-level `main-thread.stalled` events. Stop
+   and reset the profile and record the content-free diagnostic fields.
 
 ## The Electron relay
 

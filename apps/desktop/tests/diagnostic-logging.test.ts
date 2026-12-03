@@ -6,6 +6,7 @@ import type {
   ArtifactHostRejectReason,
 } from "../electron/artifact-host-session.js";
 import { EventEmitter } from "node:events";
+import { readMacOsSleepOffsetMs } from "../electron/macos-sleep-clock.js";
 import {
   artifactHostDiagnosticFields,
   followAnnouncedSleeps,
@@ -151,6 +152,14 @@ describe("desktop diagnostic logging", () => {
       intervalMs: 500,
       announcedMs: 1_071_051,
     });
+  });
+
+  test.skipIf(process.platform !== "darwin")("reads the native macOS sleep offset", () => {
+    const before = readMacOsSleepOffsetMs(process.execPath);
+    const after = readMacOsSleepOffsetMs(process.execPath);
+    expect(typeof before).toBe("number");
+    expect(typeof after).toBe("number");
+    expect(Math.abs(after! - before!)).toBeLessThan(1);
   });
 
   test("feeds powerMonitor suspend and resume to the tracker until removed", () => {

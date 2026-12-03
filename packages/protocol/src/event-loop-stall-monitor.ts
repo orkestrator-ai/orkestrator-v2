@@ -22,11 +22,11 @@
  *
  * A process that hears the OS announce a sleep (Electron's `powerMonitor`
  * `suspend` and `resume`) passes `announcedSleepMs` too, answered by
- * {@link createAnnouncedSleepTracker}. That needs no counters at all, so a
- * platform whose counters keep running through a sleep still has the sleep
- * taken out. The larger of the two estimates is used.
+ * {@link createAnnouncedSleepTracker}. An independent host clock measures
+ * sleep even when CPU counters keep advancing. The larger estimate is used.
  *
- * Cost: one timer callback every `intervalMs` and a few arithmetic updates.
+ * On-time ticks use one timer callback every `intervalMs` and a few
+ * arithmetic updates in addition to reading the configured counters.
  * Log lines are rate-limited; stalls between lines are folded into the next.
  *
  * A stall line names what ran during it when a process registers a context
@@ -96,9 +96,9 @@ export interface EventLoopStallMonitorOptions {
   /** Takes each host suspension instead of the `event-loop` logger. */
   reportSuspension?: (suspension: EventLoopSuspensionReport) => void;
   /**
-   * Milliseconds of `window` the OS announced the host was asleep for
-   * ({@link AnnouncedSleepTracker.sleptMs}). Read only for a late tick; must
-   * be cheap and must not throw (a throw counts as none).
+   * Measured sleep within `window` after a power announcement
+   * ({@link AnnouncedSleepTracker.sleptMs}). Read only for a late tick.
+   * Keep any clock read bounded. A throw counts as no measurement.
    */
   announcedSleepMs?: (window: { fromMs: number; toMs: number }) => number;
   /** Monotonic milliseconds. */
@@ -190,61 +190,70 @@ export interface EventLoopSuspensionReport {
   announcedMs?: number;
 }
 
-/** Announced sleeps kept at once; older ones cannot overlap a later tick. */
+/** Maximum number of measured sleeps retained between ticks. */
 export const ANNOUNCED_SLEEPS_KEPT = 8;
-/**
- * How long a suspend with no resume yet still counts. A host that really
- * sleeps does so within seconds of announcing it, so a timer still ticking
- * this long afterwards means the sleep was cancelled and no resume will come.
- */
+/** Discard an unpaired announcement after this long with no measured sleep. */
 export const ANNOUNCED_SUSPEND_GRACE_MS = 30_000;
 
 /** Sleeps as the OS announced them, for the monitor's `announcedSleepMs`. */
 export interface AnnouncedSleepTracker {
-  /** The OS said the host is about to sleep. */
   suspended(): void;
-  /** The OS said the host woke. */
   resumed(): void;
-  /** Milliseconds of the window, in `now()` time, that fell inside an announced sleep. */
   sleptMs(window: { fromMs: number; toMs: number }): number;
 }
 
 /**
- * Records suspend and resume announcements on the same monotonic clock as the
- * stall monitor (`performance.now()` by default). A suspend whose resume has
- * not arrived yet counts up to the end of the window asked about: on waking,
- * the late timer can run before the resume notification is dispatched. It
- * stops counting once a tick runs {@link ANNOUNCED_SUSPEND_GRACE_MS} after it,
- * so a cancelled sleep cannot hide later stalls.
+ * Power events mark when to sample the difference between a continuous clock
+ * and an awake-only clock. Only an increase in that offset proves sleep. A
+ * timer can sample it before Electron delivers resume.
  */
 export function createAnnouncedSleepTracker(
+  readSleepOffsetMs: () => number | null,
   now: () => number = () => performance.now(),
 ): AnnouncedSleepTracker {
-  const sleeps: Array<{ from: number; to: number | null }> = [];
+  const sleeps: Array<{ from: number; to: number; duration: number }> = [];
+  let pending: { from: number; offset: number } | undefined;
+
+  function observe(offset: number | null, at: number) {
+    if (!pending || offset === null) return;
+    const duration = offset - pending.offset;
+    // Ignore sub-millisecond differences caused by sampling the two clocks.
+    if (duration >= 1 && duration <= at - pending.from + 1) {
+      sleeps.push({ from: pending.from, to: at, duration: Math.min(duration, at - pending.from) });
+      if (sleeps.length > ANNOUNCED_SLEEPS_KEPT) sleeps.shift();
+      pending = undefined;
+    } else if (duration < -1 || at - pending.from > ANNOUNCED_SUSPEND_GRACE_MS) {
+      pending = undefined;
+    }
+  }
+
   return {
     suspended() {
-      const last = sleeps.at(-1);
-      if (last && last.to === null) return;
-      sleeps.push({ from: now(), to: null });
-      if (sleeps.length > ANNOUNCED_SLEEPS_KEPT) sleeps.shift();
+      const from = now();
+      const offset = readSleepOffsetMs();
+      observe(offset, now());
+      // A new announcement starts a fresh measurement even if the previous
+      // one was cancelled without a resume.
+      pending = offset === null ? undefined : { from, offset };
     },
     resumed() {
-      const last = sleeps.at(-1);
-      if (last && last.to === null) last.to = Math.max(last.from, now());
+      if (!pending) return;
+      observe(readSleepOffsetMs(), now());
+      pending = undefined;
     },
     sleptMs({ fromMs, toMs }) {
+      if (pending) observe(readSleepOffsetMs(), now());
       let total = 0;
       for (let index = sleeps.length - 1; index >= 0; index -= 1) {
         const sleep = sleeps[index]!;
-        const expired =
-          sleep.to === null ? fromMs - sleep.from > ANNOUNCED_SUSPEND_GRACE_MS : sleep.to < fromMs;
-        if (expired) {
+        if (sleep.to <= fromMs) {
           sleeps.splice(index, 1);
           continue;
         }
-        const start = Math.max(sleep.from, fromMs);
-        const end = Math.min(sleep.to ?? toMs, toMs);
-        if (end > start) total += end - start;
+        // We know how much sleep was inside the sample span. Charge only the
+        // minimum that must lie inside this tick, even if the read crossed it.
+        const outside = Math.max(0, fromMs - sleep.from) + Math.max(0, sleep.to - toMs);
+        total += Math.max(0, sleep.duration - outside);
       }
       return Math.round(total);
     },
@@ -265,7 +274,9 @@ export function hostSleptMs(
   if (before.length === 0 || before.length !== after.length) return null;
   let awakeMs = -Infinity;
   for (let index = 0; index < after.length; index += 1) {
-    awakeMs = Math.max(awakeMs, after[index]! - before[index]!);
+    const delta = after[index]! - before[index]!;
+    if (!Number.isFinite(delta) || delta < 0) return null;
+    awakeMs = Math.max(awakeMs, delta);
   }
   if (!Number.isFinite(awakeMs)) return null;
   return Math.max(0, Math.round(elapsedMs - awakeMs));
@@ -407,16 +418,13 @@ export function startEventLoopStallMonitor(
     let inconsistent = false;
     if (rawLagMs >= thresholdMs && hostBaseline && times) {
       const slept = hostSleptMs(hostBaseline.times, times, at - hostBaseline.at);
-      // Process CPU sums all threads. Compare it with the total host capacity
-      // actually counted awake, not with lateness (which can include sleep).
-      // Allow 100 ms per CPU for counter quantisation and read skew.
-      const capacityMs = times.reduce(
-        (total, time, index) => total + Math.max(0, time - (hostBaseline!.times[index] ?? time)),
-        0,
-      );
-      inconsistent = cpuMs !== undefined && cpuMs > capacityMs + times.length * 100;
-      if (slept !== null && slept >= thresholdMs && !inconsistent) {
-        countedMs = Math.min(rawLagMs, slept);
+      if (slept !== null) {
+        // Compare process CPU across threads with the total capacity of
+        // comparable samples, allowing 100 ms per CPU for read skew.
+        const before = hostBaseline.times;
+        const capacityMs = times.reduce((total, time, index) => total + time - before[index]!, 0);
+        inconsistent = cpuMs !== undefined && cpuMs > capacityMs + times.length * 100;
+        if (slept >= thresholdMs && !inconsistent) countedMs = Math.min(rawLagMs, slept);
       }
     }
     if (hostCpuTimes) hostBaseline = times ? { at, times } : null;

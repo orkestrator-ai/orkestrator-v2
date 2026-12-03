@@ -1,15 +1,21 @@
 import { expect, test, type Page } from "@playwright/test";
 
 /** Right-clicks the files pane just above its bottom edge. */
-async function rightClickPaneBottom(page: Page) {
+async function rightClickPaneBottom(page: Page, leftInset?: number) {
   const pane = page.locator("[data-scroll-viewport]");
   const box = await pane.boundingBox();
   if (!box) throw new Error("files pane has no layout box");
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height - 4, { button: "right" });
+  await page.mouse.click(box.x + (leftInset ?? box.width / 2), box.y + box.height - 4, {
+    button: "right",
+  });
 }
 
-for (const tree of ["short", "empty"] as const) {
-  test(`right-clicking the bottom of a ${tree} All files pane offers New folder at the root`, async ({
+for (const { tree, target, leftInset } of [
+  // A 4px inset lands inside the list's 8px left padding.
+  { tree: "short", target: "bottom-left gutter", leftInset: 4 },
+  { tree: "empty", target: "bottom edge" },
+]) {
+  test(`right-clicking the ${target} of the ${tree} All files pane offers New folder at the root`, async ({
     page,
   }) => {
     await page.goto(`/files-empty-space?tree=${tree}`);
@@ -17,7 +23,7 @@ for (const tree of ["short", "empty"] as const) {
       await expect(page.getByRole("button", { name: "README.md", exact: true })).toBeVisible();
     else await expect(page.getByText("No files found")).toBeVisible();
 
-    await rightClickPaneBottom(page);
+    await rightClickPaneBottom(page, leftInset);
     await page.getByRole("menuitem", { name: "New folder" }).click();
     await expect(page.getByRole("dialog", { name: "New folder" })).toContainText("workspace root");
   });

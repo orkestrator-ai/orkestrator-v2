@@ -863,6 +863,19 @@ export const COORDINATOR_VALIDATION_RULE =
   "Validation: Multi Review and build pipelines start by running the project's full validation once against the committed branch, so when review comes next never ask a worker for a full test suite, typecheck, lint or build pass, including in a last message before you start the review. Ask for the focused checks that cover its changes and for those results in its report. State in every worker prompt whether review follows. When no review follows, explicitly ask the worker to run all validation required by the repository before handoff. When review follows, ask for a full run only if the user asks for one or that run's result is what you need to learn, such as when diagnosing a suite failure.";
 
 /**
+ * How workers and verifiers report checks, in a main coordinator's Control MCP
+ * instructions so its briefs ask for it. Every delegated worker is also told
+ * directly (`COORDINATOR_WORKER_EVIDENCE_INSTRUCTION`), so this stays out of
+ * the per-turn context block.
+ *
+ * Workers marked tests passed in PR bodies before running them and reworded a
+ * listed report item that no longer fit; verifiers ran nothing and leaned on
+ * recorded results, or dropped checks the ticket listed as out of scope.
+ */
+export const COORDINATOR_CHECK_EVIDENCE_RULE =
+  "Evidence: tell every worker and verifier to report a check as passed only with its output from that session, to run each check the ticket or brief lists or report it as not run with the reason, and to copy items you ask it to list word for word. A verifier you launch reruns at least the tests that cover the changed files.";
+
+/**
  * How a coordinator closes finished work, sent verbatim as the last line of a
  * terminal build pipeline or Multi Review status wake
  * (`renderCoordinatorStatusNotice`).

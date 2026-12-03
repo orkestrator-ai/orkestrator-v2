@@ -6,7 +6,7 @@ import {
   defaultPrTargetBranch,
   resolvePrTargetBranch,
 } from "./git-workflow-prompts";
-import { createPRPrompt, createResolveConflictsPrompt } from "./pr-prompt";
+import { createPRPrompt, createResolveConflictsPrompt, PR_CHECK_CLAIMS_RULE } from "./pr-prompt";
 import { REVIEW_INSTRUCTION_MAX_LENGTH } from "./review-prompt";
 import {
   DEFAULT_REVIEW_INSTRUCTION,
@@ -266,6 +266,32 @@ describe("createReviewPrompt", () => {
 // --- createPRPrompt ---
 
 describe("createPRPrompt", () => {
+  test("requires same-session pass evidence and attributes earlier results", () => {
+    const prompt = createPRPrompt("main");
+    expect(prompt).toContain(PR_CHECK_CLAIMS_RULE);
+    expect(prompt).toContain(
+      "Mark a check passed in the PR test plan only when the output of a command you ran in this session shows it passed.",
+    );
+    expect(prompt).toContain(
+      "Cite recorded results from earlier stages only under a separate evidence heading, naming the stage and tested commit.",
+    );
+    expect(prompt).toContain("If you did not run it in this session, list it as not run");
+  });
+
+  test("requires the evidence-checked body before the first PR create command", () => {
+    const prompt = createPRPrompt("main");
+    const draft = "Draft the full PR title and description before creating the PR";
+    const check = "Check the drafted body against the evidence rule above";
+    const create = 'gh pr create --base main --title "<title>" --body-file "<body-file>"';
+    for (const step of [draft, PR_CHECK_CLAIMS_RULE, check, create]) {
+      expect(prompt).toContain(step);
+    }
+    expect(prompt.indexOf(draft)).toBeLessThan(prompt.indexOf(PR_CHECK_CLAIMS_RULE));
+    expect(prompt.indexOf(PR_CHECK_CLAIMS_RULE)).toBeLessThan(prompt.indexOf(check));
+    expect(prompt.indexOf(check)).toBeLessThan(prompt.indexOf("gh pr create"));
+    expect(prompt).not.toContain("--fill");
+  });
+
   test("includes safe staging, commit, push, and PR steps", () => {
     const result = createPRPrompt("main");
     expect(result).toContain("## Step 1: Stage Relevant Changes Safely");
@@ -296,7 +322,9 @@ describe("createPRPrompt", () => {
 
   test("uses the provided target branch for PR creation", () => {
     const result = createPRPrompt("develop");
-    expect(result).toContain("gh pr create --base develop --fill");
+    expect(result).toContain(
+      'gh pr create --base develop --title "<title>" --body-file "<body-file>"',
+    );
     expect(result).toContain("git diff origin/develop...HEAD");
   });
 

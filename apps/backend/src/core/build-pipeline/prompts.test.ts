@@ -44,8 +44,11 @@ import {
   structuredReportRepairPrompt,
   verificationPrompt,
   verificationCriteriaSection,
+  VERIFICATION_NO_RECORDED_VALIDATION,
+  VERIFICATION_TICKET_CHECKS_RULE,
   worktreeSnapshotSection,
 } from "./prompts.js";
+import { PR_CHECK_CLAIMS_RULE } from "@orkestrator/protocol/pr-prompt";
 import { IMPLEMENTATION_VALIDATION_HANDOFF } from "../review/validation-prompts.js";
 import type { LegacyReviewPackage, ReviewPackage } from "@orkestrator/protocol/review-workflow";
 import { REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA } from "../review/prompts.js";
@@ -683,6 +686,68 @@ describe("build pipeline prompts", () => {
     expect(prompt).toContain("Use Bun.");
   });
 
+  test("verificationPrompt keeps every check the ticket names in scope", () => {
+    // A verifier skipped the ticket's workspace-wide suites as outside the
+    // criteria and reran a failing script under another interpreter.
+    const prompt = verificationPrompt(pipeline(), "", "main");
+    expect(prompt).toContain(VERIFICATION_TICKET_CHECKS_RULE);
+    expect(VERIFICATION_TICKET_CHECKS_RULE).toContain("Never call one out of scope");
+    expect(VERIFICATION_TICKET_CHECKS_RULE).toContain("never swap its tool, interpreter or flags");
+    expect(VERIFICATION_TICKET_CHECKS_RULE).toContain("name the check and why it was not run");
+  });
+
+  test("verificationPrompt with no recorded validation runs the changed tests itself", () => {
+    // A verifier with nothing recorded ran no tests and passed on reading alone.
+    const prompt = verificationPrompt({ ...pipeline(), reviewPackage: undefined }, "", "main");
+    expect(prompt).toContain(VERIFICATION_NO_RECORDED_VALIDATION);
+    expect(VERIFICATION_NO_RECORDED_VALIDATION).toContain(
+      "run the test files that own the changed code yourself",
+    );
+  });
+
+  test.each([
+    ["empty", []],
+    [
+      "incomplete",
+      [{ command: "bun test ./src/changed.test.ts", status: "incomplete", exitCode: null }],
+    ],
+    ["completed", [{ command: "bun test ./src/changed.test.ts", status: "passed", exitCode: 0 }]],
+  ] as const)(
+    "verificationPrompt gates the fallback on owning test coverage (%s)",
+    (_, results) => {
+      const reviewPackage: LegacyReviewPackage = {
+        id: "package-1",
+        round: 1,
+        preparedAt: "2026-07-29T09:00:00.000Z",
+        targetBranch: "main",
+        baseRef: "base-sha",
+        headRef: "validated-sha",
+        commit: null,
+        completeDiff: "",
+        changedFiles: [],
+        validation: results.map((result) => ({ ...result, stdout: "", stderr: "", durationMs: 0 })),
+        skippedFiles: [],
+        uncommittedFiles: [],
+        limitations: [],
+      };
+      const prompt = verificationPrompt({ ...pipeline(), reviewPackage }, "", "main");
+      const metadata = JSON.parse(
+        prompt.split("<recorded-validation-json>\n")[1]!.split("\n</recorded-validation-json>")[0]!,
+      );
+      expect(metadata.results).toHaveLength(results.length);
+      expect(metadata.results).toMatchObject([...results]);
+      expect(prompt).not.toContain(VERIFICATION_NO_RECORDED_VALIDATION);
+      expect(prompt).toContain("use recorded results for the tests they cover");
+      expect(prompt).toContain(
+        "When a completed recorded check covers the owning test files, skip the fallback.",
+      );
+      expect(prompt).toContain(
+        "If the recorded validation contains no completed check covering the test files that own the changed code, use this fallback",
+      );
+      expect(prompt).toContain("run the test files that own the changed code yourself");
+    },
+  );
+
   test("verificationPrompt lists each criterion by id and forbids passing what it cannot check", () => {
     const prompt = verificationPrompt(
       {
@@ -853,7 +918,7 @@ describe("build pipeline prompts", () => {
     );
   });
 
-  test("verificationPrompt points at the recorded validation instead of rerunning it", () => {
+  test("verificationPrompt reads the file-backed package before deciding whether to run owning tests", () => {
     const filed = pipeline();
     filed.reviewPackage = {
       kind: "file",
@@ -875,14 +940,19 @@ describe("build pipeline prompts", () => {
     expect(prompt).toContain("use the recorded validation headRef as <headRef>");
     expect(prompt).toContain("git log --oneline <headRef>..HEAD");
     expect(prompt).toContain("`.orkestrator/review/package-1.json`");
+    expect(prompt).toContain("read its `validation` entries");
+    expect(prompt).toContain(
+      "An empty package or a check that never completed provides no test coverage.",
+    );
+    expect(prompt).toContain("run the test files that own the changed code yourself");
     expect(prompt).toContain("read bounded relevant ranges");
     expect(prompt).toContain("not a plan to rerun");
     expect(prompt).toContain(
-      "If diagnostics are unavailable or insufficient, report that limitation in the rationale instead of rerunning the command.",
+      "If diagnostics are unavailable or insufficient, report that limitation in the rationale instead of rerunning the command to obtain diagnostics. Follow the owning test rule below if test coverage is missing.",
     );
     expect(prompt).not.toContain("capture rerun output separately");
     expect(prompt).not.toContain("run only the relevant failed or incomplete command when needed");
-    expect(prompt).not.toContain("none is available for this round");
+    expect(prompt).not.toContain(VERIFICATION_NO_RECORDED_VALIDATION);
   });
 
   test("verificationPrompt retains legacy failure diagnostics in an evidence frame", () => {
@@ -1086,16 +1156,13 @@ describe("build pipeline prompts", () => {
     });
   }
 
-  test("verificationPrompt reads recorded evidence without reruns when the address report is absent", () => {
+  test("verificationPrompt still allows narrow checks when the address report is absent", () => {
     const prompt = verificationPrompt(pipeline(), "", "main", undefined, undefined);
 
     expect(prompt).toContain("**Address Findings report**: none.");
-    expect(prompt).toContain("judge from the diff and any recorded validation evidence");
-    expect(prompt).toContain("Read that evidence without rerunning checks");
     expect(prompt).toContain(
-      "if it is unavailable or insufficient, report the limitation in the rationale",
+      "Judge from the diff, recorded validation evidence and any narrow checks permitted by this prompt.",
     );
-    expect(prompt).not.toContain("independently confirmed validation evidence");
   });
 
   test("verificationPrompt frames a typed address result as untrusted evidence", () => {
@@ -1412,7 +1479,31 @@ describe("build pipeline prompts", () => {
     expect(frame).not.toContain("…");
     expect(Buffer.byteLength(frame)).toBeLessThan(MAX_PULL_REQUEST_FOLLOW_UP_BYTES + 1024);
     expect(prompt).toContain("1 more item is in the pipeline's notes");
-    expect(prompt).toContain("Copy each text and detail in full");
+    expect(prompt).toContain("Copy each text and detail word for word and in full");
+  });
+
+  test("a needs-a-look item is kept as given even when it no longer applies", () => {
+    // An agent reworded a required "Not pushed" item because it had pushed.
+    const prompt = prPrompt("main", { followUps: [{ kind: "not-done", text: "Not pushed" }] });
+    expect(prompt).toContain("do not shorten, reword, merge or drop an item");
+    expect(prompt).toContain("keep it as given and add your note after it");
+  });
+
+  test("Ship and the PR description builder share the same-session evidence policy", () => {
+    // Agents marked focused tests passed in PR bodies before running them and
+    // claimed unchanged behaviour the diff did not show.
+    for (const prompt of [
+      prPrompt("main"),
+      prPrompt("main", { existingPullRequestUrl: "https://github.com/o/r/pull/1" }),
+      pullRequestDescriptionPrompt("main"),
+    ]) {
+      expect(prompt).toContain(PR_CHECK_CLAIMS_RULE);
+    }
+    expect(PR_CHECK_CLAIMS_RULE).toContain("a command you ran in this session shows it passed");
+    expect(PR_CHECK_CLAIMS_RULE).toContain("earlier stages only under a separate evidence heading");
+    expect(PR_CHECK_CLAIMS_RULE).toContain("list it as not run, with the reason");
+    expect(PR_CHECK_CLAIMS_RULE).toContain("Do not drop a check the ticket or brief lists");
+    expect(PR_CHECK_CLAIMS_RULE).toContain("Do not say behaviour is unchanged unless");
   });
 
   test("an oversized criterion cannot hide later failure evidence", () => {

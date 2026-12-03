@@ -2016,6 +2016,31 @@ This project uses **shadcn/ui** components. When adding new UI:
 - Avoid files larger than 2000 lines of code. Where files get this big, split them into smaller files, groups around a logical boundary. Also split the tests so that they line up with the split on the file they are testing.
 - Do not log secrets such as API keys, tokens, SSH keys, or credential file contents.
 
+## Reporting checks
+
+These hold for every report a reader trusts: pull request bodies, worker final
+messages, key information, verification verdicts and to-do updates.
+
+- **Passed means you saw it pass.** List a check as passed only when this
+  session ran its command and its output showed a pass. Do not fill in a pull
+  request's test plan before the checks have run. A result another stage
+  recorded (review preparation, a pipeline's validation) may be cited only as
+  that stage's result, never as yours.
+- **Every listed check is run or reported.** Run each check the ticket, brief
+  or prompt lists, or report it as not run with the reason. Never drop one as
+  out of scope, and never swap its tool, interpreter or flags to get a pass; a
+  failure is environmental only with a demonstrated cause.
+- **No unchecked "unchanged" claims.** Say behaviour is unchanged only when the
+  diff, the spec or a check you ran shows it.
+- **Listed items are copied word for word.** When a prompt gives items to list
+  (a `Needs a look` section, required report items), copy each one as given,
+  even one you think no longer applies, and add your note after it.
+- **Verifiers rerun the changed tests.** An agent asked to verify a branch
+  reruns at least the tests that own the changed files itself. The build
+  pipeline's Verify is the exception: it reads the recorded validation the
+  backend hands it, and runs the owning tests when no completed recorded check
+  covers them.
+
 ## Documenting technical decisions
 
 When a ticket, pipeline brief, handoff, todo or final report asks for decisions,

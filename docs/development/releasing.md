@@ -102,7 +102,10 @@ Updates → Channel**, then updates as usual.
    ```
 
    This publishes the npm package from that machine before making the release
-   public. See [npm authentication](#npm-authentication-from-this-machine).
+   public. An agent runs it with the saved npm credential, so the maintainer
+   approves one card; see
+   [Running `release:publish` as an agent](#running-releasepublish-as-an-agent)
+   and [npm authentication](#npm-authentication-from-this-machine).
 
 5. After a **Stable** release only, pin the installer to it and merge the change
    through a pull request:
@@ -242,23 +245,24 @@ from GitHub-hosted runners.
 `mise run release:publish -- --npm-local` (or `mise run publish:cli` for the
 npm step alone) publishes with `bun publish` from the machine that runs it.
 This is the active path while trusted publishing is deferred. It carries no
-provenance. The script keeps
-no npm token on disk (a token file is no longer read). It authenticates in one
-of two ways.
+provenance. The script never reads an npm token from disk (a token file is no
+longer read). It authenticates in one of two ways.
 
-**An exported token.** `NPM_CONFIG_TOKEN` (or `BUN_CONFIG_TOKEN`) is passed to
-`bun publish`, which uses it without a browser step. Create a granular access
-token on npmjs.com with read and write access to the `orkestrator` package
-only and "Bypass two-factor authentication" ticked, export it for this one
-command, and revoke it afterwards. An exported token npm rejects is reported,
-not replaced by a browser sign-in. Once the package disallows tokens, this
-route no longer works.
+**A token in the environment.** `NPM_CONFIG_TOKEN` (or `BUN_CONFIG_TOKEN`) is
+passed to `bun publish`, which uses it without a browser step. Use a granular
+access token from npmjs.com with read and write access to the `orkestrator`
+package only and "Bypass two-factor authentication" ticked. An agent gets it
+there from the saved Orkestrator credential below; a maintainer running the
+command by hand can export it for that one command. A token npm rejects is
+reported, not replaced by a browser sign-in. Once the package disallows
+tokens, this route no longer works.
 
 **Browser approval (no token).** `bun publish` then asks for npm web
 authentication on every publish, even when `npm whoami` succeeds. It prints an
 `https://www.npmjs.com/auth/cli/...` URL and polls until someone approves it in
 a browser; after about five minutes it fails with
-`404 Not Found: .../-/v1/done` and nothing is published. The script watches for
+`404 Not Found: .../-/v1/done` and nothing is published. This is what stalled
+releases: the link expires quickly and is easy to miss. The script watches for
 that URL and, the moment it appears:
 
 - shows a desktop notification ("npm publish is waiting for you"), through
@@ -273,9 +277,49 @@ new notification, up to `ORKESTRATOR_NPM_AUTH_ATTEMPTS` attempts (default 3).
 An expired sign-in publishes nothing, so a retry cannot publish twice. Any
 other failure is not retried.
 
+#### The saved npm credential (one-time setup)
+
+So that a release needs one approval rather than a race against a
+five-minute link, the maintainer saves the npm token once as an Orkestrator
+credential ([agent-credentials.md](../architecture/agent-credentials.md)):
+
+1. On npmjs.com, create the granular token described above (the longest
+   expiry npm allows for a write token; npm caps it at 90 days).
+2. In Orkestrator on the Mac, **Settings → Credentials**, save it with the
+   name `npm publish token`, limited to this project. The value goes to the
+   system keychain; no agent sees it, and it never appears in chat.
+3. When it expires, replace its value there. Saving a new value ends grants
+   made from the old one.
+
+The [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md)
+item for task 5021 tracks this setup while trusted publishing is deferred.
+
 ### Running `release:publish` as an agent
 
-While trusted publishing is deferred, an agent should:
+An agent cutting a release runs both desktop builds and the publish itself
+(see [Cutting a release](#cutting-a-release)); the maintainer's only part is
+one approval. While trusted publishing is deferred, the agent, in the tagged
+checkout on the Mac:
+
+1. Calls `request_credential` with `use: "command"`,
+   `envVar: "NPM_CONFIG_TOKEN"`, `suggestedConnection: "npm publish token"` and
+   `command: "mise run release:publish -- --npm-local"` (that exact command
+   only). The card appears in the
+   agent's tab, and the request lights the environment's "needs your input"
+   badge with the question sound and desktop notification, so the maintainer
+   learns it is waiting without watching the chat. The maintainer picks the
+   saved credential and allows it: that is the release's one approval. The
+   card waits ten minutes; a request that expires can be made again, and
+   nothing has been published in the meantime.
+2. Runs the same command with `run_with_credential` (`timeoutSeconds: 3600`, an
+   `idempotencyKey` such as `release-publish-<version>`). A call that answers
+   `running` is followed with `get_credential_operation`, never by running the
+   command again. The exit code is the outcome.
+3. Only when no credential is saved, or the maintainer declines, falls back to
+   the browser approval below, and says so once in its report so the token
+   gets saved before the next release.
+
+The fallback without a token:
 
 - start `mise run release:publish -- --npm-local 2>&1; echo "EXIT=$?"` as a background task
   (the `EXIT=` line is the status: a background task reports success even when
@@ -494,7 +538,12 @@ How it reaches things, so no one has to work them out again:
 - **SSH.** Tailscale SSH may ask for a browser check (a
   `https://login.tailscale.com/a/...` link) the first time in a while. The
   script raises the same desktop notification as npm's sign-in and keeps
-  waiting; approve it and the build continues. ssh exits 255 both when it
+  waiting; approve it and the build continues. Run `release:linux -- check`
+  at the start of a release, so any check is answered before the builds and
+  the npm card rather than as a second approval later. The check comes from
+  the tailnet's SSH policy (an SSH rule with action `check`); a longer
+  `checkPeriod` on the rule for `omarchy-hp` makes it rare. Changing the
+  tailnet policy is the maintainer's decision, not an agent's. ssh exits 255 both when it
   cannot connect and when an established session dies (Tailscale dropping,
   or three minutes without a keep-alive answer). Once the builder has printed
   `started the Linux release build`, a 255 means the connection dropped and

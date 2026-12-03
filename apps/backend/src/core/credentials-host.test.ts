@@ -159,3 +159,33 @@ test("local launches use the scoped runtime account and enforce the environment 
     runtime.environments.fence.endMove(environment.id);
   }
 });
+
+test("a credential request lights the environment's input-needed badge once", async () => {
+  const { storage, environment, host } = await fixture();
+  const sessionKey = `env-${environment.id}:fixture-native`;
+  await host.requestAttention!({
+    environmentId: environment.id,
+    requestId: "request-1",
+    logicalSessionKey: sessionKey,
+  });
+  const lit = await storage.getEnvironment(environment.id);
+  expect(lit?.hasUnreadWork).toBe(true);
+  expect(lit?.unreadReason).toBe("agent_question");
+  expect(lit?.agentAttentionKeys).toEqual(["credential-request:request-1"]);
+
+  await host.requestAttention!({
+    environmentId: environment.id,
+    requestId: "request-1",
+    logicalSessionKey: sessionKey,
+  });
+  expect((await storage.getEnvironment(environment.id))?.agentAttentionKeys).toEqual([
+    "credential-request:request-1",
+  ]);
+
+  // An environment that is gone, or a coordinator conversation, has nothing to badge.
+  await host.requestAttention!({
+    environmentId: "missing-environment",
+    requestId: "request-2",
+    logicalSessionKey: null,
+  });
+});

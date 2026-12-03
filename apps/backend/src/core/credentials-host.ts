@@ -61,6 +61,19 @@ export function createCredentialHost(context: CommandContext): CredentialHost {
       );
     },
 
+    async requestAttention({ environmentId, requestId, logicalSessionKey }) {
+      // Coordinator conversations have no environment row to badge.
+      if (coordinatorIdFromRuntimeId(environmentId)) return;
+      if (!context.storage.readEnvironmentRow(environmentId)) return;
+      await context.storage.recordEnvironmentAgentAttention(
+        environmentId,
+        [`credential-request:${requestId}`],
+        new Date().toISOString(),
+        "agent_question",
+        logicalSessionKey ?? undefined,
+      );
+    },
+
     async session(environmentId, tabId) {
       const logicalSessionKey = `env-${environmentId}:${tabId}`;
       const session = (await context.storage.readNativeAgentSessionsSnapshot()).find(

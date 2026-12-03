@@ -25,9 +25,11 @@
  *
  * Authentication of the local path (docs/development/releasing.md, "npm authentication"):
  *
- * - With an npm token exported as `NPM_CONFIG_TOKEN` (or `BUN_CONFIG_TOKEN`),
- *   `bun publish` uses it. No token is kept on this machine, so that is a
- *   deliberate one-off.
+ * - With an npm token in `NPM_CONFIG_TOKEN` (or `BUN_CONFIG_TOKEN`),
+ *   `bun publish` uses it. This script never reads a token from disk. An agent
+ *   gets the token into that variable through Orkestrator's credential tools
+ *   (`request_credential`, then `run_with_credential`), from a credential the
+ *   maintainer saved once in Settings, so a release needs one approval.
  * - Otherwise npm asks for web sign-in and prints a link that expires after
  *   about five minutes. The link raises a desktop notification
  *   (`release-approval.ts`), and an attempt whose link expired unapproved is
@@ -159,6 +161,9 @@ export async function publishCli(options: PublishOptions = {}): Promise<number> 
     log(`Publishing with the npm token in ${token.variable}.`);
   } else {
     log("No npm token, so npm will ask for browser approval; a notification will say when.");
+    log(
+      'An agent avoids this by running the publish with the saved npm credential (docs/development/releasing.md, "Running release:publish as an agent").',
+    );
   }
 
   const attempts = npmAuthAttempts(env);

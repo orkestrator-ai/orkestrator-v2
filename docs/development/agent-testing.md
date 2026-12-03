@@ -3817,6 +3817,27 @@ moves the leaf's activity between working and idle on cue.
   goes away (document hidden, offline, streams dropped) while the leaf changes
   and starts a turn; on return, and again after a reload, the badge and the
   activity must match the leaf's.
+- **Relayed push subscriptions** (to-do
+  [8102](../todo/transcripts-and-observation/8102-push-event-layer.md#8-qualify-the-node-subscription-controller-across-two-live-profiles)
+  task 8). Two more command-node windows, A and B, each in its own browser
+  context, view different Pi sessions on the leaf (a second leaf environment
+  is created for B), so the command node's subscription controller holds both
+  in one union on the relay's shared leaf stream. The spec reads each
+  window's push frames from its main stream (`pushFrameFacts`) and its
+  `push_set_subscriptions` calls for the leaf from the network
+  (`pushSetCallFacts`). Keys and upstream stream IDs are compared in memory.
+  The summary records the assertion result, counts and timings. The suite's
+  own command window is hidden meanwhile,
+  so it holds no leaf set. A short (unheld) turn on each session must reach
+  only the window viewing it. A `watch_node_events` lease for a prefix no
+  event has then makes the relay replace its leaf stream. The new prefix must
+  get a distinct upstream push offer. Both windows must get a `node-reset`
+  resync, send a fresh set with their key answered `ok`, reread their session
+  state and transcript, and receive their session's next turn. B then opens
+  A's session. The leaf must observe one fewer native-session key, and a turn
+  on B's session must reach neither window. When B's context closes, the
+  controller must drop its set and the leaf must retain the shared key.
+  A must receive a turn after each step, and its stream must show no `seq` gap.
 
 The older-peer case (main stream without `relayedEvents=per-node`) was
 removed when the old shared relayed name was retired with legacy support on
@@ -3828,6 +3849,14 @@ relayed ring by 10 and the main ring by 0, the returning tab showed the leaf's
 badge in 0.23 s and its activity in 0.53 s, a relayed stream naming the leaf
 reopened after the reload. Frames are reduced by `frameFacts`, the helper the
 support unit test covers.
+
+The relayed-push case passed on macOS on 2026-12-03 (`7bf5f8aee` plus the
+case), six runs; the timings and counts are in to-do 8102, task 8. Each
+turn's change reached the window viewing it in 138–230 ms and never the other
+window. The replaced stream's `node-reset` reached both windows within 25 ms
+of the watch, and both sets were answered again within 53 ms, from one new
+set call to the leaf. After B's switch and close, the leaf observed only A's
+session, and A kept receiving with no `seq` gap.
 
 Both backends share one kernel and loopback, so a cross-machine or slow link is
 not exercised. The content-free summary (timings, counts, ring deltas, badge

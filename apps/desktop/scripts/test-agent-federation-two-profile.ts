@@ -8,9 +8,10 @@ import { SUPERVISED_FLAG, ownerAbortSignal, runUnderSupervisor } from "./dev/own
  *
  * A command node and its leaf as two disposable `dev:test --fixture` profiles
  * on this host, driven in headless Chromium (to-dos 2190 (retired) task 3 and
- * 5840 (retired) tasks 1–2): the remote row's activity against the leaf's own
- * row, per-node relayed events with a busy leaf and an away tab, and the
- * older-peer relay on the wire. Both profiles run with no agent credentials,
+ * 5840 (retired) tasks 1–2, 8102 task 8): the remote row's activity against
+ * the leaf's own row, per-node relayed events with a busy leaf and an away
+ * tab, and relayed push subscriptions shared by two command-node windows
+ * across a replaced leaf stream, a changed set and a closed window. Both profiles run with no agent credentials,
  * `--no-host-seed` and only Pi enabled; the leaf's Pi turns go to
  * `federation-two-profile-fake-model.ts` on loopback. It runs
  * `federation-two-profile.spec.ts`, then both profiles are stopped and reset.

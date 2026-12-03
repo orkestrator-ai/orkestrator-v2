@@ -101,6 +101,7 @@ export async function startOutageLink(options: {
   owner: string;
   gatewayUrl: string;
   rendererUrl: string;
+  observeEventStream?: (url: URL, answer: IncomingMessage) => void;
 }): Promise<OutageLink> {
   const gateway = new URL(options.gatewayUrl);
   const renderer = new URL(options.rendererUrl);
@@ -154,6 +155,9 @@ export async function startOutageLink(options: {
         }
         response.writeHead(answer.statusCode ?? 502, answer.rawHeaders);
         response.flushHeaders();
+        if (kind === "main-stream" && answer.statusCode === 200) {
+          options.observeEventStream?.(new URL(request.url ?? "/", target), answer);
+        }
         answer.pipe(response);
         answer.once("error", () => response.destroy());
         const connection: LinkConnection = {

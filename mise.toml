@@ -404,7 +404,7 @@ description = "Coordinator-to-coordinator node mail (round trip, loop bound, mai
 run = "bun apps/desktop/scripts/test-agent-coordinator-node-mail-fake.ts"
 
 [tasks."test:agent:federation:two-profile"]
-description = "A command node and its leaf as two disposable Pi-only profiles in headless Chromium: remote-row activity against the leaf's own row, per-node relayed events with a busy leaf and an away tab, and the older-peer relay on the wire (fake model, no credentials, nothing billed)"
+description = "A command node and its leaf as two disposable Pi-only profiles in headless Chromium: remote-row activity against the leaf's own row, per-node relayed events with a busy leaf and an away tab, and relayed push subscriptions shared by two command-node windows (fake model, no credentials, nothing billed)"
 run = "bun apps/desktop/scripts/test-agent-federation-two-profile.ts"
 
 [tasks."test:agent:coordinator:restart-fake"]

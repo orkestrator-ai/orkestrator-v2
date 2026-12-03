@@ -28,6 +28,19 @@
  *   does. Then the tab goes away (hidden, offline, streams dropped) while the
  *   leaf changes and starts a turn; back again, and after a reload, the
  *   remote row's change badge and activity must match the leaf's own row.
+ * - **Relayed push subscriptions** (to-do 8102 task 8, design D10). Two more
+ *   command-node windows (A and B), each viewing its own Pi session on the
+ *   leaf, so the command node's subscription controller holds both keys in
+ *   one union on the relay's shared leaf stream. Each window's push frames
+ *   are read off its main stream (`pushFrameFacts`) and its
+ *   `push_set_subscriptions` calls for the leaf off the network
+ *   (`pushSetCallFacts`). A short turn on each session must reach only the
+ *   window viewing it. Then a watch for a new prefix makes the relay replace
+ *   its leaf stream: the new watch gets a distinct upstream push offer,
+ *   and each window must receive a `node-reset`, send a fresh set, reread its
+ *   session and receive its next change. Then B moves to A's session (the
+ *   leaf drops B's key and neither window receives its changes) and closes.
+ *   The leaf keeps A's key and A keeps receiving, with no `seq` gap.
  *
  * Writes a content-free summary to
  * `output/agent-testing/<run>/federation-two-profile/summary.json`.
@@ -36,7 +49,20 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
+import { createGunzip } from "node:zlib";
+import {
+  GATEWAY_CONNECTED_EVENT,
+  SseFrameDecoder,
+  parseGatewayEventData,
+} from "@orkestrator/protocol/gateway-event-stream";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
+import {
+  NATIVE_SESSION_PUSH_TOPIC,
+  PUSH_SET_SUBSCRIPTIONS_COMMAND,
+  formatNativeSessionPushKey,
+  parsePushStreamOffer,
+} from "@orkestrator/protocol/push-events";
 import {
   expect,
   fetchModulesOutsideChromium,
@@ -45,17 +71,27 @@ import {
   type BrowserContext,
   type Page,
 } from "./browser-test";
+import { startOutageLink } from "./client-outage-support";
 import { pointPiAt } from "./coordinator-two-node-support";
 import {
   HOLD_MARKER,
   MODEL_REF,
   PI_PROVIDER,
   FAKE_MODEL_ID,
+  changesFor,
   describeStream,
   frameFacts,
   isRelayedFrame,
   lagSummary,
+  latestAppliedSetAfter,
+  nodeResets,
+  pushFrameFacts,
+  pushSetCallFacts,
+  seqGaps,
   type FrameFacts,
+  type PushSetCallFacts,
+  type TimedPushFrame,
+  type TimedPushSetCall,
 } from "./federation-two-profile-support";
 import {
   attachLeaf,
@@ -99,7 +135,7 @@ const LEAF_TAB = "federation-two-profile-pi";
 type Identity = { environmentId: string; agent: "pi"; logicalSessionKey: string };
 type Calls = { completions: number; refused: number; heldTotal: number; held: number };
 /** A stream as the page recorded it: raw `data` fields, bounded, never written anywhere. */
-type PageStream = { url: string; total: number; data: string[]; closed: boolean };
+type PageStream = { url: string; total: number; data: string[]; at: number[]; closed: boolean };
 type RecordedStream = { url: string; total: number; frames: FrameFacts[]; closed: boolean };
 type RingStats = { latestRevision: number };
 
@@ -120,7 +156,7 @@ test.skip(
  * Playwright serialises it into the page.
  */
 function installStreamRecorder(): void {
-  type Stream = { url: string; total: number; data: string[]; closed: boolean };
+  type Stream = { url: string; total: number; data: string[]; at: number[]; closed: boolean };
   const MAX_FRAMES = 4_000;
   const MAX_BYTES = 16 * 1024 * 1024;
   let bytes = 0;
@@ -149,7 +185,7 @@ function installStreamRecorder(): void {
   class RecordingEventSource extends NativeEventSource {
     constructor(url: string | URL, init?: EventSourceInit) {
       super(url, init);
-      const stream: Stream = { url: String(url), total: 0, data: [], closed: false };
+      const stream: Stream = { url: String(url), total: 0, data: [], at: [], closed: false };
       qa.streams.push(stream);
       records.set(this, stream);
       qa.sources.add(this);
@@ -178,6 +214,7 @@ function installStreamRecorder(): void {
                 if (stream.data.length < MAX_FRAMES && bytes + message.data.length <= MAX_BYTES) {
                   bytes += message.data.length;
                   stream.data.push(message.data);
+                  stream.at.push(performance.timeOrigin + performance.now());
                 }
               }
               return handler.call(this, message);
@@ -207,7 +244,7 @@ function installStreamRecorder(): void {
 async function recordedStreams(page: Page): Promise<RecordedStream[]> {
   const streams = await page.evaluate(() =>
     (window as unknown as { __federationQa: { streams: PageStream[] } }).__federationQa.streams.map(
-      (stream) => ({ ...stream, data: [...stream.data] }),
+      ({ url, total, data, closed }) => ({ url, total, data: [...data], closed }),
     ),
   );
   return streams.map(({ data, ...stream }) => ({
@@ -283,9 +320,14 @@ async function dismissDialogs(page: Page): Promise<void> {
   }
 }
 
-async function openPage(context: BrowserContext, profile: string): Promise<Page> {
+async function openPage(
+  context: BrowserContext,
+  profile: string,
+  prepare?: (page: Page) => void,
+): Promise<Page> {
   const page = await context.newPage();
   page.setDefaultTimeout(30_000);
+  prepare?.(page);
   await page.goto(loginUrl(profile));
   await expect(page.getByTestId("project-search-bar")).toBeVisible({ timeout: 90_000 });
   await page.waitForTimeout(2_000);
@@ -395,6 +437,60 @@ async function setDisplayName(node: Gateway, displayName: string): Promise<void>
   });
 }
 
+/** Observe the push offer on the actual command-to-leaf SSE connection. */
+async function observeLeafRelay(leaf: Gateway) {
+  let latestOffer: { streamId: string; replacementWatch: boolean } | undefined;
+  const link = await startOutageLink({
+    owner: "federation-leaf-relay",
+    gatewayUrl: leaf.origin,
+    rendererUrl: leaf.origin,
+    observeEventStream: (url, answer) => {
+      const prefixes = url.searchParams.get("events")?.split(",") ?? [];
+      if (!prefixes.includes("push.")) return;
+      const decoder = new StringDecoder("utf8");
+      const frames = new SseFrameDecoder();
+      const gunzip = answer.headers["content-encoding"] === "gzip" ? createGunzip() : null;
+      const source = gunzip ?? answer;
+      const stop = () => {
+        source.off("data", observe);
+        if (gunzip) {
+          answer.unpipe(gunzip);
+          gunzip.destroy();
+        }
+      };
+      const observe = (chunk: Buffer) => {
+        try {
+          for (const frame of frames.push(decoder.write(chunk))) {
+            if (!frame.data) continue;
+            const event = parseGatewayEventData(frame.data);
+            if (event?.event !== GATEWAY_CONNECTED_EVENT) continue;
+            const offer = parsePushStreamOffer(event.payload);
+            if (offer) {
+              latestOffer = {
+                streamId: offer.streamId,
+                replacementWatch: prefixes.includes(REPLACE_PREFIX),
+              };
+            }
+            stop();
+            return;
+          }
+        } catch {
+          // An unreadable offer is missing evidence. Leave the live transport alone.
+          stop();
+        }
+      };
+      source.on("data", observe);
+      if (gunzip) {
+        gunzip.once("error", stop);
+        answer.once("close", stop);
+        answer.pipe(gunzip);
+      }
+    },
+  });
+  cleanup.push(() => link.close());
+  return { origin: link.url, latestOffer: () => latestOffer };
+}
+
 interface Setup {
   command: Gateway;
   leaf: Gateway;
@@ -407,6 +503,7 @@ interface Setup {
   leafContext: BrowserContext;
   commandPage: Page;
   leafPage: Page;
+  leafRelay: Awaited<ReturnType<typeof observeLeafRelay>>;
   /** Lines appended to the leaf worktree's README so far. */
   appended: number;
 }
@@ -544,6 +641,45 @@ async function openContext(browser: Browser, record: boolean): Promise<BrowserCo
   return context;
 }
 
+/**
+ * Gives a leaf environment one active Pi native tab on the fake model and
+ * starts its session, so a window that opens the environment views it.
+ */
+async function seedPiTab(leaf: Gateway, environmentId: string): Promise<Identity> {
+  const layout = await leaf.invoke<{ revision?: number } | null>("get_pane_layout", {
+    environmentId,
+  });
+  await leaf.invoke("save_pane_layout", {
+    environmentId,
+    expectedRevision: layout?.revision ?? 0,
+    layout: {
+      version: PANE_LAYOUT_VERSION,
+      containerId: null,
+      activePaneId: "pane-federation-two-profile",
+      root: {
+        kind: "leaf",
+        id: "pane-federation-two-profile",
+        activeTabId: LEAF_TAB,
+        tabs: [
+          {
+            id: LEAF_TAB,
+            type: "agent-native",
+            nativeAgentData: { environmentId, platform: "pi", isLocal: true },
+            initialAgentModel: MODEL_REF,
+          },
+        ],
+      },
+    },
+  });
+  const identity: Identity = {
+    environmentId,
+    agent: "pi",
+    logicalSessionKey: `env-${environmentId}:${LEAF_TAB}`,
+  };
+  await leaf.invoke("ensure_native_agent_session", { ...identity, model: MODEL_REF });
+  return identity;
+}
+
 test.beforeAll(async ({ browser }) => {
   test.setTimeout(900_000);
   const command = gateway(commandProfile);
@@ -561,7 +697,8 @@ test.beforeAll(async ({ browser }) => {
   cleanup.push(async () => restorePi());
   await setDisplayName(command, COMMAND_NAME);
   await setDisplayName(leaf, LEAF_NAME);
-  const { nodeId: leafNodeId } = await attachLeaf(command, leaf);
+  const leafRelay = await observeLeafRelay(leaf);
+  const { nodeId: leafNodeId } = await attachLeaf(command, { ...leaf, origin: leafRelay.origin });
   cleanup.push(() => command.invoke("forget_node", { nodeId: leafNodeId }).catch(() => undefined));
   const stamp = Date.now().toString(36);
   const commandEnvironmentName = `fed-cmd-${stamp}`;
@@ -574,37 +711,7 @@ test.beforeAll(async ({ browser }) => {
   cleanup.push(() =>
     leaf.invoke("delete_environment", { environmentId: leafEnvironment.id }).catch(() => 0),
   );
-  const layout = await leaf.invoke<{ revision?: number } | null>("get_pane_layout", {
-    environmentId: leafEnvironment.id,
-  });
-  await leaf.invoke("save_pane_layout", {
-    environmentId: leafEnvironment.id,
-    expectedRevision: layout?.revision ?? 0,
-    layout: {
-      version: PANE_LAYOUT_VERSION,
-      containerId: null,
-      activePaneId: "pane-federation-two-profile",
-      root: {
-        kind: "leaf",
-        id: "pane-federation-two-profile",
-        activeTabId: LEAF_TAB,
-        tabs: [
-          {
-            id: LEAF_TAB,
-            type: "agent-native",
-            nativeAgentData: { environmentId: leafEnvironment.id, platform: "pi", isLocal: true },
-            initialAgentModel: MODEL_REF,
-          },
-        ],
-      },
-    },
-  });
-  const identity: Identity = {
-    environmentId: leafEnvironment.id,
-    agent: "pi",
-    logicalSessionKey: `env-${leafEnvironment.id}:${LEAF_TAB}`,
-  };
-  await leaf.invoke("ensure_native_agent_session", { ...identity, model: MODEL_REF });
+  const identity = await seedPiTab(leaf, leafEnvironment.id);
 
   const commandContext = await openContext(browser, true);
   cleanup.push(() => commandContext.close().catch(() => undefined));
@@ -631,6 +738,7 @@ test.beforeAll(async ({ browser }) => {
     leafContext,
     commandPage,
     leafPage,
+    leafRelay,
     appended: 0,
   };
   summary.topology = { leafNodeId, platforms: ["pi"] };
@@ -792,6 +900,525 @@ test("relayed events arrive per node with a busy leaf and an inactive tab (#2212
   };
 });
 
+/**
+ * The relayed-push case (to-do 8102 task 8): clients of the command node,
+ * each a separate browser context with the stream recorder, whose
+ * `push_set_subscriptions` calls for the leaf are read off the network.
+ */
+interface PushClient {
+  label: string;
+  context: BrowserContext;
+  page: Page;
+  setCalls: TimedPushSetCall[];
+  sessionReads: { transcript: number; state: number };
+}
+
+/** A prefix no event has: watching it makes the relay replace its leaf stream. */
+const REPLACE_PREFIX = "qualify-push-replace.";
+/** How long a key nobody holds must stay silent once its turn is over. */
+const SILENCE_MS = 2_000;
+
+async function openPushClient(
+  browser: Browser,
+  label: string,
+  identity: Identity,
+): Promise<PushClient> {
+  const { command, leaf, leafNodeId, leafRelay } = s();
+  const invoke = `${command.origin}/__orkestrator/invoke`;
+  // A window may read the leaf directly even though push always uses the command stream.
+  const leafInvokes = new Set([
+    `${leaf.origin}/__orkestrator/invoke`,
+    `${leafRelay.origin}/__orkestrator/invoke`,
+    `${command.origin}/__orkestrator/nodes/${leafNodeId}/__orkestrator/invoke`,
+  ]);
+  const context = await openContext(browser, true);
+  cleanup.push(() => context.close().catch(() => undefined));
+  const setCalls: PushClient["setCalls"] = [];
+  const sessionReads = { transcript: 0, state: 0 };
+  const page = await openPage(context, commandProfile, (page) => {
+    page.on("response", (response) => {
+      const request = response.request();
+      if (request.method() !== "POST") return;
+      const requestedAt = request.timing().startTime;
+      if (leafInvokes.has(request.url()) && response.ok()) {
+        const { command, args } = request.postDataJSON() as {
+          command?: string;
+          args?: Partial<Identity>;
+        };
+        if (
+          args?.environmentId === identity.environmentId &&
+          args.agent === identity.agent &&
+          args.logicalSessionKey === identity.logicalSessionKey
+        ) {
+          if (
+            command === "get_native_agent_live_update" ||
+            command === "get_native_agent_transcript_update"
+          ) {
+            sessionReads.transcript = Math.max(sessionReads.transcript, requestedAt);
+          }
+          if (
+            command === "get_native_agent_live_update" ||
+            command === "get_native_agent_session_state_update"
+          ) {
+            sessionReads.state = Math.max(sessionReads.state, requestedAt);
+          }
+        }
+        return;
+      }
+      if (request.url() !== invoke) return;
+      const body = request.postData();
+      if (!body?.includes(PUSH_SET_SUBSCRIPTIONS_COMMAND)) return;
+      const answeredAt = Date.now();
+      void response
+        .json()
+        .catch(() => null)
+        .then((answer) => {
+          const facts = pushSetCallFacts(body, answer, leafNodeId);
+          if (facts) setCalls.push({ ...facts, requestedAt, answeredAt });
+        });
+    });
+  });
+  return { label, context, page, setCalls, sessionReads };
+}
+
+/** Every push frame a page's main streams carried, by arrival, and their `seq` gaps. */
+async function pushFrames(page: Page): Promise<{ frames: TimedPushFrame[]; seqGaps: number }> {
+  const streams = await page.evaluate(() =>
+    (window as unknown as { __federationQa: { streams: PageStream[] } }).__federationQa.streams.map(
+      ({ url, data, at }) => ({ url, data: [...data], at: [...at] }),
+    ),
+  );
+  const frames: TimedPushFrame[] = [];
+  let gaps = 0;
+  for (const stream of streams) {
+    if (describeStream(stream.url).kind !== "main") continue;
+    const own: TimedPushFrame[] = [];
+    stream.data.forEach((data, index) => {
+      const facts = pushFrameFacts(data);
+      if (facts) own.push({ ...facts, at: stream.at[index] ?? 0 });
+    });
+    gaps += seqGaps(own.map((frame) => frame.seq));
+    frames.push(...own);
+  }
+  return { frames: frames.sort((a, b) => a.at - b.at), seqGaps: gaps };
+}
+
+function sessionMatch(key: string, since: number) {
+  return { nodeId: s().leafNodeId, topic: NATIVE_SESSION_PUSH_TOPIC, key, since };
+}
+
+/** The newest applied set the client made since `since`, once it satisfies `accept`. */
+async function settledSet(
+  client: PushClient,
+  label: string,
+  since: number,
+  accept: (call: PushSetCallFacts) => boolean,
+): Promise<TimedPushSetCall> {
+  let latest: TimedPushSetCall | undefined;
+  await expect
+    .poll(
+      () => {
+        latest = latestAppliedSetAfter(client.setCalls, since);
+        return latest !== undefined && accept(latest);
+      },
+      { timeout: VIEW_TIMEOUT_MS, intervals: [100], message: `${client.label}: ${label}` },
+    )
+    .toBe(true);
+  return latest!;
+}
+
+/** Opens a leaf environment in the client's window and waits for its set to hold `key`. */
+async function viewLeafSession(client: PushClient, environmentName: string, key: string) {
+  const since = Date.now();
+  await revealRow(client.page, environmentName);
+  await sidebarEnvironmentRow(client.page, environmentName).click();
+  await expect(client.page.getByTestId("remote-workspace-region")).toHaveAttribute(
+    "data-node",
+    s().leafNodeId,
+  );
+  const set = await settledSet(client, "its set holds the viewed session", since, (call) =>
+    call.okKeys.includes(key),
+  );
+  await expect
+    .poll(() => Math.min(client.sessionReads.transcript, client.sessionReads.state), {
+      timeout: VIEW_TIMEOUT_MS,
+      message: `${client.label} loaded its leaf transcript and session state`,
+    })
+    .toBeGreaterThan(since);
+  return { set, subscribedMs: set.answeredAt - since };
+}
+
+/** The first change to `key` a client received since `since`. */
+async function firstChange(client: PushClient, key: string, since: number): Promise<number> {
+  let first = 0;
+  await expect
+    .poll(
+      async () => {
+        first =
+          changesFor((await pushFrames(client.page)).frames, sessionMatch(key, since))[0] ?? 0;
+        return first > 0;
+      },
+      {
+        timeout: DISPATCH_TIMEOUT_MS,
+        intervals: [100],
+        message: `${client.label} received a change for its session`,
+      },
+    )
+    .toBe(true);
+  return first;
+}
+
+async function sessionPhase(identity: Identity): Promise<string | undefined> {
+  const projection = await s().leaf.invoke<{ turn?: { phase?: string } } | null>(
+    "get_native_agent_projection",
+    identity,
+  );
+  return projection?.turn?.phase;
+}
+
+/**
+ * Runs one short (unheld) turn on a leaf session. Every client in `receivers`
+ * must get a change for its key; once the turn is over and has had
+ * `SILENCE_MS` to settle, none in `silent` may have one. Answers the delivery
+ * time and frame count per client.
+ */
+async function deliverTurn(
+  identity: Identity,
+  label: string,
+  receivers: readonly PushClient[],
+  silent: readonly PushClient[] = [],
+) {
+  const { leaf, model } = s();
+  const key = formatNativeSessionPushKey(identity);
+  const completions = (await calls(model.origin)).completions;
+  const dispatchedAt = Date.now();
+  await leaf.invoke("dispatch_native_agent_prompt", {
+    ...identity,
+    prompt: `Reply with one word (${label}).`,
+    requestId: `federation-push-${label}-${dispatchedAt}`,
+    model: MODEL_REF,
+  });
+  const firstAt = await Promise.all(
+    receivers.map((client) => firstChange(client, key, dispatchedAt)),
+  );
+  await expect
+    .poll(async () => (await calls(model.origin)).completions, {
+      timeout: DISPATCH_TIMEOUT_MS,
+      message: `the ${label} turn reached the fake model`,
+    })
+    .toBeGreaterThan(completions);
+  await expect
+    .poll(() => sessionPhase(identity), {
+      timeout: DISPATCH_TIMEOUT_MS,
+      message: `the ${label} turn ended`,
+    })
+    .toBe("idle");
+  await new Promise((resolve) => setTimeout(resolve, SILENCE_MS));
+  const result: Record<string, { deliveryMs: number | null; frames: number }> = {};
+  for (const [index, client] of receivers.entries()) {
+    const frames = changesFor(
+      (await pushFrames(client.page)).frames,
+      sessionMatch(key, dispatchedAt),
+    );
+    result[client.label] = { deliveryMs: firstAt[index]! - dispatchedAt, frames: frames.length };
+  }
+  for (const client of silent) {
+    const frames = changesFor(
+      (await pushFrames(client.page)).frames,
+      sessionMatch(key, dispatchedAt),
+    );
+    expect(frames.length, `${client.label} holds no set for the ${label} session`).toBe(0);
+    result[client.label] = { deliveryMs: null, frames: 0 };
+  }
+  return result;
+}
+
+type RelayedNodeMetrics = {
+  nodes: number;
+  heldKeys: number;
+  downstreamSets: number;
+  leafSetCalls: number;
+  leafSetFailures: number;
+  answeredFromCache: number;
+  changesFannedOut: number;
+  resyncs: number;
+  seqGaps: number;
+  limitDenials: number;
+};
+
+/** The command node's subscription controller counters (`push.relayedNodes`). */
+async function relayedNodeMetrics(): Promise<RelayedNodeMetrics> {
+  const { command } = s();
+  const response = await fetch(`${command.origin}/__orkestrator/metrics`, {
+    headers: { authorization: `Bearer ${command.secret()}`, origin: command.origin },
+  });
+  expect(response.ok, "the command node's metrics").toBe(true);
+  const body = (await response.json()) as { push?: { relayedNodes?: RelayedNodeMetrics } };
+  expect(body.push?.relayedNodes, "the command node runs the subscription controller").toBeTruthy();
+  return body.push!.relayedNodes!;
+}
+
+/** The leaf's `native-session` subscriptions and observed keys (`push`). */
+async function leafSessionMetrics() {
+  const { leaf } = s();
+  const response = await fetch(`${leaf.origin}/__orkestrator/metrics`, {
+    headers: { authorization: `Bearer ${leaf.secret()}`, origin: leaf.origin },
+  });
+  expect(response.ok, "the leaf's metrics").toBe(true);
+  const body = (await response.json()) as {
+    push?: {
+      subscriptionsByTopic?: Record<string, number>;
+      observedKeysByTopic?: Record<string, number>;
+    };
+  };
+  return {
+    subscriptions: body.push?.subscriptionsByTopic?.[NATIVE_SESSION_PUSH_TOPIC] ?? 0,
+    observedKeys: body.push?.observedKeysByTopic?.[NATIVE_SESSION_PUSH_TOPIC] ?? 0,
+  };
+}
+
+function delta(after: RelayedNodeMetrics, before: RelayedNodeMetrics) {
+  return Object.fromEntries(
+    (Object.keys(after) as Array<keyof RelayedNodeMetrics>).map((name) => [
+      name,
+      after[name] - before[name],
+    ]),
+  );
+}
+
+test("relayed push subscriptions survive a replaced leaf stream and a departing client (8102 task 8)", async ({
+  browser,
+}) => {
+  test.setTimeout(900_000);
+  const { leaf, commandPage, leafEnvironment, leafRelay, identity: identityA } = s();
+  // The suite's own command window holds no leaf set while this runs: a
+  // hidden document sends an empty set.
+  await setHidden(commandPage, true);
+  try {
+    const nameB = `fed-leaf-b-${Date.now().toString(36)}`;
+    const environmentB = await createLeafEnvironment(leaf, nameB);
+    cleanup.push(() =>
+      leaf.invoke("delete_environment", { environmentId: environmentB.id }).catch(() => 0),
+    );
+    const identityB = await seedPiTab(leaf, environmentB.id);
+    const keyA = formatNativeSessionPushKey(identityA);
+    const keyB = formatNativeSessionPushKey(identityB);
+    const controllerAtStart = await relayedNodeMetrics();
+    await expect
+      .poll(async () => (await relayedNodeMetrics()).downstreamSets, {
+        timeout: VIEW_TIMEOUT_MS,
+        message: "the hidden fixture window released its leaf set",
+      })
+      .toBe(0);
+    const leafBaseline = await leafSessionMetrics();
+
+    // Two clients of the command node, each viewing its own session on the leaf.
+    const clientA = await openPushClient(browser, "A", identityA);
+    const clientB = await openPushClient(browser, "B", identityB);
+    const viewA = await viewLeafSession(clientA, leafEnvironment.name, keyA);
+    const viewB = await viewLeafSession(clientB, nameB, keyB);
+    expect(
+      viewA.set.keys.some(({ key }) => key === keyB),
+      "A's set is its own",
+    ).toBe(false);
+    expect(
+      viewB.set.keys.some(({ key }) => key === keyA),
+      "B's set is its own",
+    ).toBe(false);
+    const subscribed = await relayedNodeMetrics();
+    expect(
+      subscribed.downstreamSets,
+      "both windows hold a set for the leaf",
+    ).toBeGreaterThanOrEqual(2);
+    const leafSubscribed = await leafSessionMetrics();
+    expect(leafSubscribed.observedKeys, "two more native sessions are observed on the leaf").toBe(
+      leafBaseline.observedKeys + 2,
+    );
+
+    // 1. Both receive push, each for its own session only.
+    const shared = {
+      a: await deliverTurn(identityA, "shared-a", [clientA], [clientB]),
+      b: await deliverTurn(identityB, "shared-b", [clientB], [clientA]),
+    };
+
+    // 2. The relay replaces its leaf stream for a new prefix while both are subscribed.
+    const beforeReplace = await relayedNodeMetrics();
+    const originalOffer = leafRelay.latestOffer();
+    expect(originalOffer?.replacementWatch, "the original offer predates the new watch").toBe(
+      false,
+    );
+    const replacedAt = Date.now();
+    const { watchId } = await s().command.invoke<{ watchId: string }>("watch_node_events", {
+      nodeId: s().leafNodeId,
+      prefixes: [REPLACE_PREFIX],
+    });
+    const recovery: Record<string, { resyncMs: number; resubscribedMs: number; resyncs: number }> =
+      {};
+    let restored: Record<string, Awaited<ReturnType<typeof deliverTurn>>>;
+    let afterReplace: RelayedNodeMetrics;
+    try {
+      await expect
+        .poll(
+          () => {
+            const offer = leafRelay.latestOffer();
+            return offer?.replacementWatch === true && offer.streamId !== originalOffer!.streamId;
+          },
+          { timeout: VIEW_TIMEOUT_MS, message: "the new watch opened a distinct leaf push stream" },
+        )
+        .toBe(true);
+      for (const [client, key] of [
+        [clientA, keyA],
+        [clientB, keyB],
+      ] as const) {
+        let resetAt = 0;
+        await expect
+          .poll(
+            async () => {
+              resetAt =
+                nodeResets((await pushFrames(client.page)).frames, s().leafNodeId, replacedAt)[0] ??
+                0;
+              return resetAt > 0;
+            },
+            {
+              timeout: VIEW_TIMEOUT_MS,
+              intervals: [100],
+              message: `${client.label} was told to resync the leaf`,
+            },
+          )
+          .toBe(true);
+        const resubscribed = await settledSet(
+          client,
+          "its set sent after the resync was applied",
+          resetAt,
+          (call) => call.okKeys.includes(key),
+        );
+        await expect
+          .poll(() => Math.min(client.sessionReads.transcript, client.sessionReads.state), {
+            timeout: VIEW_TIMEOUT_MS,
+            message: `${client.label} reread its leaf transcript and session state after the reset`,
+          })
+          .toBeGreaterThan(resetAt);
+        recovery[client.label] = {
+          resyncMs: resetAt - replacedAt,
+          resubscribedMs: resubscribed.answeredAt - replacedAt,
+          resyncs: nodeResets((await pushFrames(client.page)).frames, s().leafNodeId, replacedAt)
+            .length,
+        };
+      }
+      afterReplace = await relayedNodeMetrics();
+      expect(afterReplace.resyncs, "the controller resynced the leaf").toBeGreaterThan(
+        beforeReplace.resyncs,
+      );
+      expect(afterReplace.leafSetCalls, "the union was sent to the new stream").toBeGreaterThan(
+        beforeReplace.leafSetCalls,
+      );
+      expect(
+        (await leafSessionMetrics()).observedKeys,
+        "the replacement restored both leaf keys",
+      ).toBe(leafSubscribed.observedKeys);
+      // The union is restored: each client receives its own session again.
+      restored = {
+        a: await deliverTurn(identityA, "restored-a", [clientA], [clientB]),
+        b: await deliverTurn(identityB, "restored-b", [clientB], [clientA]),
+      };
+    } finally {
+      await s()
+        .command.invoke("unwatch_node_events", { watchId })
+        .catch(() => undefined);
+    }
+
+    // 3. B changes its subscription to A's session: B's key leaves the union, A's is shared.
+    const switchedAt = Date.now();
+    await revealRow(clientB.page, leafEnvironment.name);
+    await sidebarEnvironmentRow(clientB.page, leafEnvironment.name).click();
+    const switched = await settledSet(
+      clientB,
+      "its set moved to A's session",
+      switchedAt,
+      (call) => call.okKeys.includes(keyA) && !call.keys.some(({ key }) => key === keyB),
+    );
+    const expectedSharedKeys = leafBaseline.observedKeys + 1;
+    await expect
+      .poll(async () => (await leafSessionMetrics()).observedKeys, {
+        timeout: VIEW_TIMEOUT_MS,
+        message: "the leaf released B's old key and still observes the shared session",
+      })
+      .toBe(expectedSharedKeys);
+    const leafAfterSwitch = await leafSessionMetrics();
+    const afterSwitch = await relayedNodeMetrics();
+    const switchedTurns = {
+      a: await deliverTurn(identityA, "switched-a", [clientA, clientB]),
+      b: await deliverTurn(identityB, "switched-b", [], [clientA, clientB]),
+    };
+
+    // 4. B closes: A keeps the shared key and keeps receiving.
+    const closedAt = Date.now();
+    await clientB.context.close();
+    let afterClose = afterSwitch;
+    await expect
+      .poll(
+        async () => {
+          afterClose = await relayedNodeMetrics();
+          return afterClose.downstreamSets;
+        },
+        { timeout: VIEW_TIMEOUT_MS, message: "the controller dropped B's set" },
+      )
+      .toBeLessThan(afterSwitch.downstreamSets);
+    const releasedMs = Date.now() - closedAt;
+    const closedTurns = { a: await deliverTurn(identityA, "closed-a", [clientA]) };
+    const leafAfterClose = await leafSessionMetrics();
+    expect(
+      leafAfterClose.observedKeys,
+      "the leaf still observes only the shared key above baseline",
+    ).toBe(expectedSharedKeys);
+
+    const gapsA = (await pushFrames(clientA.page)).seqGaps;
+    expect(gapsA, "A's stream lost no push frame").toBe(0);
+    const totals = await pushFrames(clientA.page);
+    summary.relayedPush = {
+      subscribe: {
+        aMs: viewA.subscribedMs,
+        bMs: viewB.subscribedMs,
+        topics: [
+          ...new Set([...viewA.set.keys, ...viewB.set.keys].map(({ topic }) => topic)),
+        ].sort(),
+      },
+      shared,
+      replacement: {
+        distinctUpstreamOffer: true,
+        recovery,
+        restored: restored!,
+        controller: delta(afterReplace!, beforeReplace),
+      },
+      switched: { setMs: switched.answeredAt - switchedAt, turns: switchedTurns },
+      closed: { releasedMs, turns: closedTurns },
+      clientA: {
+        pushFrames: totals.frames.length,
+        changeFrames: totals.frames.filter((frame) => frame.kind === "changed").length,
+        resyncFrames: totals.frames.filter((frame) => frame.kind === "resync").length,
+        seqGaps: gapsA,
+        setCalls: clientA.setCalls.length,
+      },
+      clientB: { setCalls: clientB.setCalls.length },
+      leaf: {
+        baseline: leafBaseline,
+        subscribed: leafSubscribed,
+        afterSwitch: leafAfterSwitch,
+        afterClose: leafAfterClose,
+      },
+      controller: {
+        atStart: controllerAtStart,
+        subscribed,
+        afterSwitch,
+        afterClose,
+        run: delta(afterClose, controllerAtStart),
+      },
+    };
+  } finally {
+    await setHidden(commandPage, false);
+  }
+});
+
 test("the phone palette opens the shown leaf's Files panel", async () => {
   const { commandPage, leafEnvironment, leafNodeId } = s();
   const desktop = commandPage.viewportSize()!;
@@ -871,6 +1498,17 @@ test("past sessions refuse a disconnected owner and resume durably after reconne
     );
   await expect.poll(async () => (await list()).some((entry) => entry.detail === prompt)).toBe(true);
   const sessionId = (await list()).find((entry) => entry.detail === prompt)!.sessionId;
+  // A past conversation is one whose tab was closed: while its logical
+  // session is still open, a resume elsewhere is refused as "already open in
+  // another tab" (#2600). Closing retains the conversation.
+  await leaf.invoke("teardown_tab", {
+    environmentId: leafEnvironment.id,
+    tabId: "past-palette-fixture",
+    kind: "pi-native",
+  });
+  await expect
+    .poll(async () => (await list()).some((entry) => entry.sessionId === sessionId))
+    .toBe(true);
 
   await revealRow(commandPage, leafEnvironment.name);
   await sidebarEnvironmentRow(commandPage, leafEnvironment.name).click();

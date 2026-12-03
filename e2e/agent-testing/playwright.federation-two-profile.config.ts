@@ -6,7 +6,8 @@ process.once("exit", enterPrivateTestTmpdir());
 
 /**
  * The two-profile federation suite (`mise run test:agent:federation:two-profile`;
- * to-dos 2190 (retired) task 3 and 5840 (retired) tasks 1–2). Separate from
+ * to-dos 2190 (retired) task 3, 5840 (retired) tasks 1–2 and 8102 task 8).
+ * Separate from
  * the browser config so it runs only on the two profiles set up for it: the
  * command node is `ORKESTRATOR_AGENT_TEST_PROFILE`, the leaf
  * `ORKESTRATOR_AGENT_TEST_FEDERATION_LEAF_PROFILE`; Pi only, no credentials,

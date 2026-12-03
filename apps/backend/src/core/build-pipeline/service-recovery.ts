@@ -620,7 +620,7 @@ export class BuildPipelineRecovery {
     await this.ctx.save(pipeline, pipeline.backendRevision);
     const body = completionCommentBody(pipeline);
     const outcome = pipeline.phase === "complete" ? "complete" : "failed";
-    const result =
+    const result: { commentId?: string; postedAt?: string; acknowledge?: () => void } =
       source.type === "linear"
         ? await this.postLinearComment(pipeline, source.issueId, body)
         : await (this.ctx.options.writeGitHubComment?.(pipeline, { outcome, body }) ??
@@ -641,6 +641,7 @@ export class BuildPipelineRecovery {
     pipeline.completionCommentPostedAt = result.postedAt ?? new Date().toISOString();
     delete pipeline.completionCommentError;
     await this.ctx.save(pipeline, pipeline.backendRevision);
+    result.acknowledge?.();
   }
 
   private postLinearComment(
@@ -686,17 +687,18 @@ export class BuildPipelineRecovery {
     commentId: string;
     postedAt?: string;
   }): Promise<void> {
-    const stale = (pipeline: BuildPipeline) =>
-      pipeline.phase !== comment.outcome || pipeline.completionCommentStatus === "posted";
-    const record = await this.ctx.storage.getBuildPipeline(comment.pipelineId);
-    // Gone with its environment, or running again: its next ending speaks for it.
-    if (!record || stale(record.snapshot as BuildPipeline)) return;
-    await this.ctx.mutate(comment.pipelineId, (pipeline) => {
-      if (stale(pipeline)) return;
+    await this.ctx.withLock(comment.pipelineId, async () => {
+      const record = await this.ctx.storage.getBuildPipeline(comment.pipelineId);
+      // Gone with its environment, or running again: its next ending speaks for it.
+      if (!record) return;
+      const pipeline = record.snapshot as BuildPipeline;
+      if (pipeline.phase !== comment.outcome || pipeline.completionCommentStatus === "posted")
+        return;
       pipeline.completionCommentStatus = "posted";
       pipeline.completionCommentId = comment.commentId;
       pipeline.completionCommentPostedAt = comment.postedAt ?? new Date().toISOString();
       delete pipeline.completionCommentError;
+      await this.ctx.save(pipeline, record.revision);
     });
   }
 

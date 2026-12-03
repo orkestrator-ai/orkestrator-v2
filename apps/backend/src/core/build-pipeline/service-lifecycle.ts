@@ -1,4 +1,4 @@
-import { MAX_GITHUB_PENDING_COMMENTS, MAX_LINEAR_PENDING_COMMENTS } from "../storage/index.js";
+import { MAX_LINEAR_PENDING_COMMENTS } from "../storage/index.js";
 import { unsignedLinearFileMarkdown } from "@orkestrator/protocol/linear-files";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
@@ -184,7 +184,6 @@ export class BuildPipelineLifecycle {
     this.ctx.stopped = false;
     const terminalReconciliations: Promise<void>[] = [];
     let restoredLinearComments = 0;
-    let restoredGitHubComments = 0;
     for (const record of await this.ctx.storage.listAllBuildPipelines()) {
       if (!record.snapshot || typeof record.snapshot !== "object") continue;
       const normalized = {
@@ -238,11 +237,9 @@ export class BuildPipelineLifecycle {
       const restoreGitHub =
         restorable &&
         this.ctx.options.restoreGitHubComment !== undefined &&
-        restoredGitHubComments < MAX_GITHUB_PENDING_COMMENTS &&
         pipeline.source?.type === "github";
       if (restoreLinear || restoreGitHub) {
         if (restoreLinear) restoredLinearComments += 1;
-        else restoredGitHubComments += 1;
         try {
           await this.recovery.restoreQueuedComment(pipeline);
         } catch (error) {
@@ -899,8 +896,7 @@ export class BuildPipelineLifecycle {
         delete candidate.pauseCause;
         delete candidate.error;
         delete candidate.failureContext;
-        // Let the next ending reconcile. Linear deduplicates per pipeline and ending.
-        // GitHub deduplicates per pipeline.
+        // Let the next ending reconcile. Both providers deduplicate per pipeline and ending.
         delete candidate.completionCommentStatus;
         delete candidate.completionCommentError;
       }

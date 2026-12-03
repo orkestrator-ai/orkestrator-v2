@@ -173,7 +173,7 @@ export type BuildPipelineServiceOptions = {
   writeGitHubComment?: (
     pipeline: BuildPipeline,
     comment: { outcome: "complete" | "failed"; body: string },
-  ) => Promise<{ commentId?: string; postedAt?: string }>;
+  ) => Promise<{ commentId?: string; postedAt?: string; acknowledge: () => void }>;
   /** Queues a retained GitHub ending whose comment failed, during initialization. */
   restoreGitHubComment?: (
     pipeline: BuildPipeline,

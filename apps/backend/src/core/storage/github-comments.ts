@@ -20,6 +20,7 @@ export type GitHubPendingComment = {
   issueNumber: number;
   outcome: GitHubCommentOutcome;
   body: string;
+  revision: number;
   attempts: number;
   createdAt: string;
   nextAttemptAt: string;
@@ -35,10 +36,9 @@ export type GitHubPendingCommentInput = Pick<
   | "issueNumber"
   | "outcome"
   | "body"
+  | "revision"
 >;
 
-/** Comments waiting to be posted; a further one is refused, never an older one dropped. */
-export const MAX_GITHUB_PENDING_COMMENTS = 500;
 /** The longest queued comment; a longer one is cut (GitHub's own limit is 65,536). */
 export const MAX_GITHUB_COMMENT_BODY = 20_000;
 /** The longest stored failure reason. */
@@ -77,6 +77,12 @@ function parseGitHubPendingComment(value: unknown): GitHubPendingComment | null 
     issueNumber,
     outcome: value.outcome,
     body: value.body.slice(0, MAX_GITHUB_COMMENT_BODY),
+    revision:
+      typeof value.revision === "number" &&
+      Number.isSafeInteger(value.revision) &&
+      value.revision >= 0
+        ? value.revision
+        : 0,
     attempts:
       typeof value.attempts === "number" && Number.isInteger(value.attempts) && value.attempts >= 0
         ? value.attempts
@@ -104,19 +110,22 @@ export class GitHubCommentsRepository {
       .filter((record): record is GitHubPendingComment => record !== null);
   }
 
-  /**
-   * Queues a build's ending, due at `nextAttemptAt`. A completion replaces a
-   * queued failure; a failure never replaces a queued completion. The same
-   * ending again keeps its attempts but takes the new text and due time when
-   * `reschedule` is set (a direct attempt is about to run). Answers the entry
-   * now queued for the pipeline, or `full`.
-   */
+  hasGitHubPendingComment(record: GitHubPendingComment): boolean {
+    return this.matchesAttempt(
+      parseGitHubPendingComment(
+        this.context.loadStoreRow(this.pendingCommentsFile(), record.pipelineId),
+      ),
+      record,
+    );
+  }
+
+  /** Admit the latest saved ending regardless of the number already owed. */
   enqueueGitHubPendingComment(
     input: GitHubPendingCommentInput,
     nextAttemptAt: Date,
     now: Date = new Date(),
     reschedule = true,
-  ): GitHubPendingComment | "full" {
+  ): GitHubPendingComment {
     const record = parseGitHubPendingComment({
       ...input,
       attempts: 0,
@@ -124,75 +133,53 @@ export class GitHubCommentsRepository {
       nextAttemptAt: nextAttemptAt.toISOString(),
     });
     if (!record) throw new Error("Expected a GitHub issue, pipeline, project and comment.");
-    return this.context.updateStore(
-      this.pendingCommentsFile(),
-      (): unknown[] => [],
-      (records) => {
-        const index = records.findIndex(
-          (entry) => isRecord(entry) && entry.pipelineId === record.pipelineId,
-        );
-        const previous = index >= 0 ? parseGitHubPendingComment(records[index]) : null;
-        if (previous && previous.outcome === "complete" && record.outcome === "failed") {
-          return previous;
-        }
-        if (previous && previous.outcome === record.outcome) {
-          if (!reschedule) return previous;
-          previous.body = record.body;
-          previous.nextAttemptAt = record.nextAttemptAt;
-          records[index] = previous;
-          return previous;
-        }
-        if (index >= 0) {
-          records[index] = record;
-        } else {
-          if (records.length >= MAX_GITHUB_PENDING_COMMENTS) return "full";
-          records.push(record);
-        }
-        return record;
-      },
-    );
-  }
-
-  /** A failed attempt: counted, with its reason and the next due time. */
-  deferGitHubPendingComment(
-    pipelineId: string,
-    outcome: GitHubCommentOutcome,
-    failure: { error: string; nextAttemptAt: Date },
-  ): boolean {
-    return this.updatePendingComment(pipelineId, outcome, (record) => {
-      record.attempts += 1;
-      record.lastError = failure.error.slice(0, MAX_GITHUB_WRITE_ERROR) || "GitHub failed";
-      record.nextAttemptAt = failure.nextAttemptAt.toISOString();
-      return true;
+    return this.context.updateStoreRow(this.pendingCommentsFile(), record.pipelineId, (current) => {
+      const previous = parseGitHubPendingComment(current);
+      if (previous && previous.revision > record.revision) return { result: previous };
+      if (previous?.outcome === record.outcome) {
+        if (!reschedule) return { result: previous };
+        record.attempts = previous.attempts;
+        record.createdAt = previous.createdAt;
+      }
+      return { result: record, value: record };
     });
   }
 
-  /** The comment is on the issue and the pipeline was told: the entry is done. */
-  finishGitHubPendingComment(pipelineId: string, outcome: GitHubCommentOutcome): boolean {
-    return this.updatePendingComment(pipelineId, outcome, () => "remove");
-  }
-
-  private updatePendingComment(
-    pipelineId: string,
-    outcome: GitHubCommentOutcome,
-    change: (record: GitHubPendingComment) => boolean | "remove",
+  deferGitHubPendingComment(
+    attempt: GitHubPendingComment,
+    failure: { error: string; nextAttemptAt: Date },
   ): boolean {
-    return this.context.updateStore(
+    return this.context.updateStoreRow(
       this.pendingCommentsFile(),
-      (): unknown[] => [],
-      (records) => {
-        const index = records.findIndex(
-          (entry) =>
-            isRecord(entry) && entry.pipelineId === pipelineId && entry.outcome === outcome,
-        );
-        const record = index >= 0 ? parseGitHubPendingComment(records[index]) : null;
-        if (!record) return false;
-        const changed = change(record);
-        if (changed === "remove") records.splice(index, 1);
-        else if (changed) records[index] = record;
-        return Boolean(changed);
+      attempt.pipelineId,
+      (current) => {
+        const record = parseGitHubPendingComment(current);
+        if (!record || !this.matchesAttempt(record, attempt)) return { result: false };
+        record.attempts += 1;
+        record.lastError = failure.error.slice(0, MAX_GITHUB_WRITE_ERROR) || "GitHub failed";
+        record.nextAttemptAt = failure.nextAttemptAt.toISOString();
+        return { result: true, value: record };
       },
     );
+  }
+
+  /** The comment is on the issue and the pipeline was told: the entry is done. */
+  finishGitHubPendingComment(attempt: GitHubPendingComment): boolean {
+    return this.context.updateStoreRow(
+      this.pendingCommentsFile(),
+      attempt.pipelineId,
+      (current) => {
+        const matches = this.matchesAttempt(parseGitHubPendingComment(current), attempt);
+        return matches ? { result: true, delete: true } : { result: false };
+      },
+    );
+  }
+
+  private matchesAttempt(
+    record: GitHubPendingComment | null,
+    attempt: GitHubPendingComment,
+  ): boolean {
+    return record?.revision === attempt.revision && record.outcome === attempt.outcome;
   }
 
   /** A removed project's comments are never posted: their text goes with it. */
@@ -220,6 +207,7 @@ export class GitHubCommentsRepository {
 export type GitHubCommentsStorage = Pick<
   GitHubCommentsRepository,
   | "listGitHubPendingComments"
+  | "hasGitHubPendingComment"
   | "enqueueGitHubPendingComment"
   | "deferGitHubPendingComment"
   | "finishGitHubPendingComment"

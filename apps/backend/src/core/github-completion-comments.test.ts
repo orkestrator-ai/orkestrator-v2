@@ -8,6 +8,7 @@ import path from "node:path";
 import { lifecycleMachine } from "./build-pipeline/kanban-transitions-test-support.js";
 import { withService, startInput, mutateStored } from "./build-pipeline/service-test-support.js";
 import {
+  githubCompletionMarker,
   GitHubCompletionComments,
   postRecordedGitHubCompletionComment,
   type GitHubCommentTargetResolver,
@@ -316,6 +317,197 @@ describe("a GitHub-issue build's completion comment", () => {
     expect(github.comments).toEqual([expect.stringContaining("✅ Orkestrator build completed")]);
   });
 
+  test("a newer failure replaces a queued success, and a stale submit cannot replace it", async () => {
+    const github = fakeGitHub();
+    github.down = true;
+    const { storage, queue, life, pipeline, time, stored } = await machine();
+    await life.ended(pipeline, "complete");
+    const earlier = { ...pipeline };
+    await life.ended(pipeline, "failed");
+    await expect(
+      queue.submit(storage, resolveTarget, earlier, {
+        outcome: "complete",
+        body: "Earlier ending",
+      }),
+    ).rejects.toThrow("A later ending");
+    await queue.idle();
+    expect(await storage.githubComments.listGitHubPendingComments()).toMatchObject([
+      { pipelineId: pipeline.id, outcome: "failed", attempts: 1 },
+    ]);
+    github.down = false;
+    time.advance(LINEAR_WRITE_RETRY_MS);
+    await queue.idle();
+    expect(github.comments).toEqual([expect.stringContaining("❌ Orkestrator build failed")]);
+    expect(await stored()).toMatchObject({ phase: "failed", completionCommentStatus: "posted" });
+  });
+
+  test("Restart Step followed by cancellation delivers the new failed ending", async () => {
+    const github = fakeGitHub();
+    github.down = true;
+    const time = clock();
+    const queue = new GitHubCompletionComments(new IntegrationLocks(), time);
+    cleanups.push(() => queue.shutdown());
+    let queueStorage: StorageService;
+    await withService(
+      async (service, storage) => {
+        queueStorage = storage;
+        await storage.addProject({
+          id: "project-1",
+          name: "Web",
+          gitUrl: "https://github.com/acme/web.git",
+          localPath: null,
+          addedAt: new Date(0).toISOString(),
+          order: 0,
+        });
+        queue.onPosted((comment) => service.noteCompletionCommentPosted(comment));
+        const started = await service.start(startInput({ source: githubSource }));
+        for (let pass = 0; pass < 6; pass += 1) {
+          await service.advanceNow(started.id);
+        }
+        const queued = await storage.githubComments.listGitHubPendingComments();
+        expect(queued).toMatchObject([{ outcome: "complete" }]);
+        const completed = (await storage.getBuildPipeline(started.id))?.snapshot as BuildPipeline;
+        const build = completed.sessions.find(({ phase }) => phase === "build");
+        expect(build).toBeDefined();
+        await service.restartStep(started.id, build!.sessionKey);
+        await service.cancel(started.id);
+        await queue.idle();
+        expect(await storage.githubComments.listGitHubPendingComments()).toMatchObject([
+          { pipelineId: started.id, outcome: "failed" },
+        ]);
+        github.down = false;
+        time.advance(LINEAR_WRITE_RETRY_MS);
+        await queue.idle();
+        expect(github.comments).toEqual([expect.stringContaining("❌ Orkestrator build failed")]);
+        expect((await storage.getBuildPipeline(started.id))?.snapshot).toMatchObject({
+          completionCommentStatus: "posted",
+        });
+        queue.shutdown();
+      },
+      {
+        writeGitHubComment: (pipeline, comment) =>
+          queue.submit(queueStorage, resolveTarget, pipeline, comment),
+      },
+    );
+  });
+
+  test("an ending admitted beyond the former capacity survives environment deletion", async () => {
+    const github = fakeGitHub();
+    github.down = true;
+    const { storage, queue, life, pipeline, time } = await machine();
+    const old = Array.from({ length: 500 }, (_, index) =>
+      storage.githubComments.enqueueGitHubPendingComment(
+        {
+          pipelineId: `backlog-${index}`,
+          projectId: pipeline.projectId,
+          revision: 1,
+          repositoryOwner: "acme",
+          repositoryName: "web",
+          issueNumber: 7,
+          outcome: "complete",
+          body: "Backlog",
+        },
+        new Date(time.now() + 3 * LINEAR_WRITE_RETRY_MS),
+      ),
+    );
+    await life.ended(pipeline, "complete");
+    await queue.idle();
+    expect(await storage.githubComments.listGitHubPendingComments()).toHaveLength(501);
+    await storage.deleteBuildPipelinesByEnvironment("env-1");
+    await storage.removeEnvironment("env-1");
+    storage.githubComments.finishGitHubPendingComment(old[0]!);
+    github.down = false;
+    time.advance(LINEAR_WRITE_RETRY_MS);
+    await queue.idle();
+    expect(github.comments).toEqual([
+      expect.stringContaining(githubCompletionMarker(pipeline.id, "complete")),
+    ]);
+    expect(await storage.githubComments.listGitHubPendingComments()).toHaveLength(499);
+    queue.requestDrain();
+    await queue.idle();
+    expect(github.comments).toHaveLength(1);
+  });
+
+  test("legacy success and new failure get distinct receipts", async () => {
+    const github = fakeGitHub();
+    const { storage, life, pipeline, stored } = await machine();
+    github.comments.push(
+      `✅ Orkestrator build completed.\n\n${githubCompletionMarker(pipeline.id)}`,
+    );
+    await life.ended(pipeline, "failed");
+    expect(github.comments).toHaveLength(2);
+    expect(await stored()).toMatchObject({
+      completionCommentStatus: "posted",
+      completionCommentId: "2",
+    });
+    expect(await storage.kanban.getGitHubCompletionComment(pipeline.id, "failed")).toMatchObject({
+      commentId: "2",
+    });
+  });
+
+  test("an outcome-free retry adopts a suffixed completion without a receipt", async () => {
+    const github = fakeGitHub();
+    const { storage, locks, pipeline } = await machine();
+    github.comments.push(`Done.\n\n${githubCompletionMarker(pipeline.id, "complete")}`);
+    await expect(
+      postRecordedGitHubCompletionComment(storage, locks, resolveTarget, {
+        pipelineId: pipeline.id,
+        projectId: pipeline.projectId,
+        repositoryOwner: "acme",
+        repositoryName: "web",
+        issueNumber: 7,
+        body: "Done",
+      }),
+    ).resolves.toMatchObject({ status: "already-posted", commentId: "1" });
+    expect(github.comments).toHaveLength(1);
+  });
+
+  test("both receipts prevent reposting even after the remote comments are edited", async () => {
+    const github = fakeGitHub();
+    const { life, pipeline, storage } = await machine();
+    await life.ended(pipeline, "failed");
+    await life.ended(pipeline, "complete");
+    github.comments.splice(0, 2, "Edited failure", "Edited completion");
+    const requests = github.requests;
+    await life.ended(pipeline, "failed");
+    await life.ended(pipeline, "complete");
+    expect(github.requests).toBe(requests);
+    expect(await storage.kanban.getGitHubCompletionComment(pipeline.id, "failed")).toMatchObject({
+      commentId: "1",
+    });
+    expect(await storage.kanban.getGitHubCompletionComment(pipeline.id, "complete")).toMatchObject({
+      commentId: "2",
+    });
+  });
+
+  test("a queued attempt progresses through multiple pages with separate request deadlines", async () => {
+    const github = fakeGitHub();
+    const { storage, queue, pipeline, time } = await machine();
+    const fetchGitHub = globalThis.fetch;
+    let pages = 0;
+    globalThis.fetch = mock(async (url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") return fetchGitHub(url, init);
+      pages += 1;
+      time.advance(16_000);
+      init?.signal?.throwIfAborted();
+      return new Response("[]", {
+        headers: {
+          "content-type": "application/json",
+          ...(pages === 1
+            ? {
+                link: '<https://api.github.com/repos/acme/web/issues/7/comments?per_page=100&page=2>; rel="next"',
+              }
+            : {}),
+        },
+      });
+    }) as unknown as typeof fetch;
+    await queue.restore(storage, resolveTarget, pipeline, { outcome: "complete", body: "Done" });
+    await queue.idle();
+    expect(pages).toBe(2);
+    expect(github.comments).toEqual([expect.stringContaining("Done")]);
+    expect(await storage.githubComments.listGitHubPendingComments()).toEqual([]);
+  });
+
   test("a build running again is not marked posted by its previous ending's comment", async () => {
     fakeGitHub();
     const { storage, life, pipeline, stored } = await machine();
@@ -383,6 +575,100 @@ describe("a GitHub-issue build's completion comment", () => {
       {
         restoreGitHubComment: (pipeline, comment) =>
           queue.restore(restoreStorage, resolveTarget, pipeline, comment),
+      },
+    );
+  });
+
+  test("startup restores all retained failures beyond the former restore cap", async () => {
+    const restoreGitHubComment = mock(async () => {});
+    await withService(
+      async (service, storage) => {
+        const started = await service.start(startInput());
+        const terminal = {
+          ...started,
+          phase: "failed",
+          source: githubSource,
+          completionCommentStatus: "failed",
+        };
+        for (let index = 0; index <= 500; index += 1) {
+          const id = `restored-github-${index}`;
+          await storage.saveBuildPipeline(id, started.projectId, started.environmentId, 1, {
+            ...terminal,
+            id,
+            taskId: id,
+          });
+        }
+        await service.init();
+        expect(restoreGitHubComment).toHaveBeenCalledTimes(501);
+      },
+      { restoreGitHubComment },
+    );
+  });
+
+  test("manual retry of a deferred entry recovers automatically if the posted-status save throws", async () => {
+    const github = fakeGitHub();
+    const time = clock();
+    const queue = new GitHubCompletionComments(new IntegrationLocks(), time);
+    cleanups.push(() => queue.shutdown());
+    let restoreStorage: StorageService;
+    await withService(
+      async (service, storage) => {
+        restoreStorage = storage;
+        await storage.addProject({
+          id: "project-1",
+          name: "Web",
+          gitUrl: "https://github.com/acme/web.git",
+          localPath: null,
+          addedAt: new Date(0).toISOString(),
+          order: 0,
+        });
+        const started = await service.start(startInput());
+        const stored = async () =>
+          (await storage.getBuildPipeline(started.id))?.snapshot as BuildPipeline;
+        await mutateStored(storage, started.id, (pipeline) => {
+          pipeline.phase = "complete";
+          pipeline.source = githubSource;
+        });
+        queue.onPosted((comment) => service.noteCompletionCommentPosted(comment));
+        github.down = true;
+        await expect(service.retryCompletionComment(started.id)).rejects.toThrow("queued");
+        await queue.idle();
+        expect(await storage.githubComments.listGitHubPendingComments()).toMatchObject([
+          { attempts: 1, outcome: "complete" },
+        ]);
+
+        github.down = false;
+        const fault = mock(async (stage: string) => {
+          if (
+            stage === "after-control-save" &&
+            (await stored()).completionCommentStatus === "posted"
+          ) {
+            storage.setBuildPipelineTranscriptFaults(null);
+            throw new Error("posted status save failed");
+          }
+        });
+        storage.setBuildPipelineTranscriptFaults({ at: fault });
+        await expect(service.retryCompletionComment(started.id)).rejects.toThrow(
+          "posted status save failed",
+        );
+        await queue.idle();
+        expect(github.comments).toHaveLength(1);
+        expect((await stored()).completionCommentStatus).toBe("failed");
+        expect(await storage.githubComments.listGitHubPendingComments()).toHaveLength(1);
+
+        time.advance(LINEAR_WRITE_RETRY_MS);
+        await queue.idle();
+        expect(github.comments).toHaveLength(1);
+        expect(await stored()).toMatchObject({
+          completionCommentStatus: "posted",
+          completionCommentId: "1",
+        });
+        expect(await storage.githubComments.listGitHubPendingComments()).toEqual([]);
+        queue.shutdown();
+      },
+      {
+        writeGitHubComment: (pipeline, comment) =>
+          queue.submit(restoreStorage, resolveTarget, pipeline, comment),
       },
     );
   });

@@ -129,6 +129,18 @@ export type KanbanDeliveryPolicyListener = (
   policy: DeliveryPolicy | undefined,
 ) => void;
 
+/** The latest receipt keeps its original row shape for older records and cleanup. */
+function readGitHubCommentReceipts(current: unknown): {
+  latest: GitHubCompletionComment | null;
+  other?: GitHubCompletionComment;
+} {
+  if (!current) return { latest: null };
+  const { otherOutcome, ...latest } = current as GitHubCompletionComment & {
+    otherOutcome?: GitHubCompletionComment;
+  };
+  return { latest, other: otherOutcome };
+}
+
 export class KanbanRepository {
   private deliveryPolicyListener?: KanbanDeliveryPolicyListener;
   private readonly removedProjects: KanbanRemovedProjectStore;
@@ -1502,12 +1514,16 @@ export class KanbanRepository {
     return nextRecord;
   }
 
-  async getGitHubCompletionComment(pipelineId: string): Promise<GitHubCompletionComment | null> {
-    const comments = await this.context.loadJson<GitHubCompletionComment[]>(
-      this.files.githubCompletionCommentsFile(),
-      () => [],
+  async getGitHubCompletionComment(
+    pipelineId: string,
+    outcome?: GitHubCompletionComment["outcome"],
+  ): Promise<GitHubCompletionComment | null> {
+    const { latest, other } = readGitHubCommentReceipts(
+      this.context.loadStoreRow(this.files.githubCompletionCommentsFile(), pipelineId),
     );
-    return comments.find((comment) => comment.pipelineId === pipelineId) ?? null;
+    if (outcome) return [latest, other].find((receipt) => receipt?.outcome === outcome) ?? null;
+    if (latest?.status === "posted") return latest;
+    return other?.status === "posted" ? other : latest;
   }
 
   /**
@@ -1537,16 +1553,27 @@ export class KanbanRepository {
       ...record,
       updatedAt: record.updatedAt ?? nowIso(),
     };
-    this.context.updateStore(
+    return this.context.updateStoreRow(
       this.files.githubCompletionCommentsFile(),
-      (): GitHubCompletionComment[] => [],
-      (comments) => {
-        const index = comments.findIndex((comment) => comment.pipelineId === record.pipelineId);
-        if (index >= 0) comments[index] = nextRecord;
-        else comments.push(nextRecord);
+      record.pipelineId,
+      (current) => {
+        const { latest, other } = readGitHubCommentReceipts(current);
+        const receipts = [latest, other];
+        const posted = receipts.find(
+          (receipt) =>
+            receipt?.status === "posted" &&
+            (nextRecord.outcome === undefined || receipt.outcome === nextRecord.outcome),
+        );
+        if (posted) return { result: posted };
+        const otherOutcome = receipts.find(
+          (receipt) => receipt?.outcome && receipt.outcome !== nextRecord.outcome,
+        );
+        return {
+          result: nextRecord,
+          value: { ...nextRecord, ...(otherOutcome ? { otherOutcome } : {}) },
+        };
       },
     );
-    return nextRecord;
   }
 }
 

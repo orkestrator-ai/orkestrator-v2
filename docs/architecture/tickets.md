@@ -472,26 +472,22 @@ credential.
   pipeline (`<!-- orkestrator-github-run:<pipeline> -->`), and a completion
   has its own (`…:<pipeline>:complete -->`), so a build that failed,
   commented, was retried and then completed gets both comments, and repeating
-  either ending adds nothing. Every attempt reads the issue's comments for the
-  marker first, so an answer lost after GitHub accepted the comment is never a
-  second comment. A completion posted before comments were kept per ending
-  (plain marker, `✅` text) is adopted rather than posted again. Attempts for
-  one pipeline are serialized in the process and across processes sharing the
-  data directory.
+  either ending adds nothing. Each outcome keeps its own delivery receipt.
+  When a receipt is missing, the attempt looks for the marker on the issue.
+  Each scan page and the POST get their own request deadline. A legacy
+  completion with the plain marker and `✅` text counts as a completion.
+  Attempts for one pipeline are serialized in the process and across processes
+  sharing the data directory.
 - **The ending is queued before posting.** There is one
-  `github-pending-comments` entry per pipeline, holding the latest ending, its
-  repository, issue number and text (up to 20,000 characters). The queue holds
-  up to 500 entries, survives restart and environment removal, and the entry
-  is removed only once the comment is on the issue and the pipeline has been
-  told. A later completion replaces a queued failure; a failure never replaces
-  a queued completion. A failed attempt (GitHub unreachable, no credential, a
-  refusal) is retried after a minute, doubling to an hour; the pipeline shows
-  the reason with "The comment is queued and will be retried", and turns to
-  posted when the queue delivers it. A pipeline already deleted with its
-  environment is not needed: the comment still lands, found by its marker if
-  an earlier attempt got through. Startup queues again the ending of a retained
-  terminal build whose comment status is failed. Project removal deletes its
-  entries, and an entry whose project is gone is dropped unposted.
+  `github-pending-comments` row per pipeline, holding the latest ending, its
+  saved revision, repository, issue number and text (up to 20,000 characters).
+  Admission persists every owed comment and the drain attempts a bounded
+  batch at a time. A newer ending replaces either outcome. The row survives
+  restart and environment removal and is cleared after delivery is recorded
+  on any retained pipeline. A failed attempt is retried after a minute,
+  doubling to an hour. The pipeline shows the reason and says the comment is
+  queued. Startup restores failed GitHub comments from retained terminal
+  builds. Project removal deletes its pending comments.
 - **Retry** on the build posts at once through the same queue.
 
 *What was wrong before (found 2026-12-03):* the comment was tried once and

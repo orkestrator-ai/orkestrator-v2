@@ -348,99 +348,106 @@ describe("Electron backend command registry", () => {
   // Seeding both with the same payload keeps these tests asserting the same thing
   // on every platform instead of silently depending on the developer's OS.
 
-  test("serializes and persists idempotent GitHub completion comments", async () => {
-    const originalFetch = globalThis.fetch;
-    const { context } = createContext(createEnvironment());
-    const commands = createCommandRegistry();
-    let completionRecord: {
-      pipelineId: string;
-      repositoryOwner: string;
-      repositoryName: string;
-      issueNumber: number;
-      status: "posted" | "failed";
-      commentId?: string;
-      postedAt?: string;
-      error?: string;
-    } | null = null;
-    let commentCreateCalls = 0;
+  test.each([undefined, "complete"] as const)(
+    "serializes and persists idempotent GitHub completion comments (outcome %s)",
+    async (outcome) => {
+      const originalFetch = globalThis.fetch;
+      const { context } = createContext(createEnvironment());
+      const commands = createCommandRegistry();
+      let completionRecord: {
+        pipelineId: string;
+        repositoryOwner: string;
+        repositoryName: string;
+        issueNumber: number;
+        status: "posted" | "failed";
+        outcome?: "complete";
+        commentId?: string;
+        postedAt?: string;
+        error?: string;
+      } | null = null;
+      let commentCreateCalls = 0;
 
-    Object.assign(context.storage, {
-      loadConfig: mock(async () => ({
-        version: "1.0.0",
-        global: { useHostGitHubCredentials: false, githubToken: "github_secret_token" },
-        repositories: {},
-      })),
-    });
-    Object.assign(context.storage.kanban, {
-      getGitHubCompletionComment: mock(async () => completionRecord),
-      saveGitHubCompletionComment: mock(async (record: typeof completionRecord) => {
-        completionRecord = record;
-        return record;
-      }),
-    });
-
-    globalThis.fetch = mock(async (_url: string | URL | Request, init?: RequestInit) => {
-      if ((init?.method ?? "GET") === "GET") {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-
-      commentCreateCalls += 1;
-      const payload = JSON.parse(String(init?.body)) as { body: string };
-      expect(payload.body).toContain("<!-- orkestrator-github-run:pipeline-github -->");
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      return new Response(
-        JSON.stringify({
-          id: 9001,
-          body: payload.body,
-          html_url: "https://github.com/acme/widget/issues/42#issuecomment-9001",
-          created_at: "2026-07-24T12:00:00.000Z",
-          updated_at: "2026-07-24T12:00:00.000Z",
-          user: { login: "ork-user" },
+      Object.assign(context.storage, {
+        loadConfig: mock(async () => ({
+          version: "1.0.0",
+          global: { useHostGitHubCredentials: false, githubToken: "github_secret_token" },
+          repositories: {},
+        })),
+      });
+      Object.assign(context.storage.kanban, {
+        getGitHubCompletionComment: mock(async () => completionRecord),
+        saveGitHubCompletionComment: mock(async (record: typeof completionRecord) => {
+          completionRecord = record;
+          return record;
         }),
-        { status: 201, headers: { "content-type": "application/json" } },
-      );
-    }) as unknown as typeof fetch;
-
-    const args = {
-      pipelineId: "pipeline-github",
-      projectId: "project-1",
-      repositoryOwner: "acme",
-      repositoryName: "project",
-      issueNumber: 42,
-      body: "Result: Complete",
-    };
-    try {
-      const [first, second] = await Promise.all([
-        commands.get("post_github_completion_comment")?.(args, context),
-        commands.get("post_github_completion_comment")?.(args, context),
-      ]);
-
-      expect(commentCreateCalls).toBe(1);
-      expect(first).toEqual({
-        status: "posted",
-        commentId: "9001",
-        postedAt: "2026-07-24T12:00:00.000Z",
       });
-      expect(second).toEqual({
-        status: "already-posted",
-        commentId: "9001",
-        postedAt: "2026-07-24T12:00:00.000Z",
-      });
-      expect(completionRecord).toMatchObject({
+
+      globalThis.fetch = mock(async (_url: string | URL | Request, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET") {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+
+        commentCreateCalls += 1;
+        const payload = JSON.parse(String(init?.body)) as { body: string };
+        const suffix = outcome ? ":complete" : "";
+        expect(payload.body).toContain(`<!-- orkestrator-github-run:pipeline-github${suffix} -->`);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return new Response(
+          JSON.stringify({
+            id: 9001,
+            body: payload.body,
+            html_url: "https://github.com/acme/widget/issues/42#issuecomment-9001",
+            created_at: "2026-07-24T12:00:00.000Z",
+            updated_at: "2026-07-24T12:00:00.000Z",
+            user: { login: "ork-user" },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }) as unknown as typeof fetch;
+
+      const args = {
         pipelineId: "pipeline-github",
+        projectId: "project-1",
         repositoryOwner: "acme",
         repositoryName: "project",
         issueNumber: 42,
-        status: "posted",
-        commentId: "9001",
-      });
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
+        body: "Result: Complete",
+        ...(outcome ? { outcome } : {}),
+      };
+      try {
+        const [first, second] = await Promise.all([
+          commands.get("post_github_completion_comment")?.(args, context),
+          commands.get("post_github_completion_comment")?.(args, context),
+        ]);
+
+        expect(commentCreateCalls).toBe(1);
+        expect(first).toEqual({
+          status: "posted",
+          commentId: "9001",
+          postedAt: "2026-07-24T12:00:00.000Z",
+        });
+        expect(second).toEqual({
+          status: "already-posted",
+          commentId: "9001",
+          postedAt: "2026-07-24T12:00:00.000Z",
+        });
+        expect(completionRecord).toMatchObject({
+          pipelineId: "pipeline-github",
+          repositoryOwner: "acme",
+          repositoryName: "project",
+          issueNumber: 42,
+          ...(outcome ? { outcome } : {}),
+          status: "posted",
+          commentId: "9001",
+        });
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    },
+  );
 
   test("recovers a GitHub completion comment accepted before local persistence", async () => {
     const originalFetch = globalThis.fetch;

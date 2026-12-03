@@ -80,7 +80,6 @@ export {
   type GitHubCommentOutcome,
   type GitHubCommentsStorage,
   type GitHubPendingComment,
-  MAX_GITHUB_PENDING_COMMENTS,
 } from "./github-comments.js";
 export { leaseWaitMetrics } from "./lease-metrics.js";
 export {

@@ -23,7 +23,6 @@ import {
 } from "./git/index.js";
 import type { IntegrationLocks } from "./integration-locks.js";
 import {
-  LINEAR_WRITE_TIMEOUT_MS,
   LinearDrainLoop,
   linearWriteRetryDelay,
   raceAbort,
@@ -38,13 +37,9 @@ import type {
 
 const log = createLogger("build-pipeline");
 
-/** Overall deadline of one attempt, every page of the marker scan included. */
-export const GITHUB_COMMENT_TIMEOUT_MS = LINEAR_WRITE_TIMEOUT_MS;
-/**
- * How long a direct attempt keeps its entry from the background drain; past
- * it (the process died mid-attempt) the entry is due again.
- */
-const GITHUB_DIRECT_HOLD_MS = 2 * GITHUB_COMMENT_TIMEOUT_MS;
+/** A direct attempt gets a head start; the posting lock still serializes later attempts. */
+const GITHUB_DIRECT_HOLD_MS = 60_000;
+const GITHUB_DRAIN_BATCH_SIZE = 25;
 
 export type GitHubCommentTarget = { token: string; repository: GitHubRepositoryRef };
 /** The project's repository and this machine's GitHub credential; throws when either is missing. */
@@ -62,6 +57,7 @@ export interface GitHubCommentsQueueStorage extends CompletionRecordStorage {
   githubComments: Pick<
     GitHubCommentsStorage,
     | "listGitHubPendingComments"
+    | "hasGitHubPendingComment"
     | "enqueueGitHubPendingComment"
     | "deferGitHubPendingComment"
     | "finishGitHubPendingComment"
@@ -101,12 +97,13 @@ function isEndingComment(
   pipelineId: string,
   outcome: GitHubCommentOutcome | undefined,
 ): boolean {
-  if (body.includes(githubCompletionMarker(pipelineId, outcome))) return true;
-  return (
-    outcome === "complete" &&
-    body.includes(githubCompletionMarker(pipelineId)) &&
-    body.trimStart().startsWith("✅ Orkestrator build completed")
-  );
+  if (body.includes(githubCompletionMarker(pipelineId, "complete"))) {
+    return outcome !== "failed";
+  }
+  if (!body.includes(githubCompletionMarker(pipelineId))) return false;
+  if (outcome === undefined) return true;
+  const legacyCompletion = body.trimStart().startsWith("✅ Orkestrator build completed");
+  return legacyCompletion ? outcome === "complete" : outcome === "failed";
 }
 
 /** `fetch` that also stops when `signal` aborts (GitHub requests carry their own timeout too). */
@@ -151,7 +148,7 @@ export function postRecordedGitHubCompletionComment(
           `GitHub pipeline repository does not match the selected project (${target.repository.owner}/${target.repository.name}).`,
         );
       }
-      const existing = await storage.kanban.getGitHubCompletionComment(pipelineId);
+      const existing = await storage.kanban.getGitHubCompletionComment(pipelineId, outcome);
       // A failed run's comment says nothing about the completion that followed it.
       if (
         existing?.status === "posted" &&
@@ -185,8 +182,12 @@ export function postRecordedGitHubCompletionComment(
         );
         if (matchingComment) {
           const commentId = String(matchingComment.id);
+          const detectedCompletion =
+            matchingComment.body.includes(githubCompletionMarker(pipelineId, "complete")) ||
+            matchingComment.body.trimStart().startsWith("✅ Orkestrator build completed");
           await storage.kanban.saveGitHubCompletionComment({
             ...record,
+            ...(outcome === undefined && detectedCompletion ? { outcome: "complete" } : {}),
             status: "posted",
             commentId,
             postedAt: matchingComment.createdAt,
@@ -213,7 +214,7 @@ export function postRecordedGitHubCompletionComment(
         return { status: "posted", commentId, postedAt: comment.createdAt };
       } catch (error) {
         const message = sanitizeGitHubError(error, token);
-        // Keep the record of a comment already posted for another ending.
+        // Keep any posted receipt intact when reporting a failed attempt.
         if (existing?.status !== "posted") {
           await storage.kanban.saveGitHubCompletionComment({
             ...record,
@@ -263,14 +264,15 @@ export class GitHubCompletionComments {
 
   /**
    * Queues the ending, then posts it now. On failure the ending stays queued
-   * and is retried with backoff; the error says so.
+   * and is retried with backoff. The caller acknowledges success after
+   * the pipeline records the delivery.
    */
   async submit(
     storage: GitHubCommentsQueueStorage,
     resolveTarget: GitHubCommentTargetResolver,
-    pipeline: Pick<BuildPipeline, "id" | "projectId" | "source">,
+    pipeline: Pick<BuildPipeline, "id" | "projectId" | "source" | "backendRevision">,
     ending: { outcome: GitHubCommentOutcome; body: string },
-  ): Promise<GitHubCompletionCommentResult> {
+  ): Promise<GitHubCompletionCommentResult & { acknowledge: () => void }> {
     const record = await this.enqueue(
       storage,
       resolveTarget,
@@ -281,34 +283,33 @@ export class GitHubCompletionComments {
     );
     if (!record) throw new Error("The GitHub completion comment could not be queued");
     try {
-      if (record.outcome !== ending.outcome) {
+      if (record.revision !== pipeline.backendRevision || record.outcome !== ending.outcome) {
         throw new Error("A later ending's completion comment is already queued for this build.");
       }
       try {
-        const signal = AbortSignal.any([
-          this.stop.signal,
-          AbortSignal.timeout(GITHUB_COMMENT_TIMEOUT_MS),
-        ]);
-        const result = await raceAbort(
-          (abort) => this.post(storage, resolveTarget, record, abort),
-          signal,
-        );
-        storage.githubComments.finishGitHubPendingComment(record.pipelineId, record.outcome);
-        return result;
+        const result = await this.attempt(storage, resolveTarget, record);
+        return {
+          ...result,
+          acknowledge: () => {
+            storage.githubComments.finishGitHubPendingComment(record);
+          },
+        };
       } catch (error) {
-        const reason = this.defer(storage, record, error).replace(/[.\s]+$/, "");
-        throw new Error(`${reason}. The comment is queued and will be retried.`);
+        const { reason } = this.defer(storage, record, error);
+        throw new Error(
+          `${reason.replace(/[.\s]+$/, "")}. The comment is queued and will be retried.`,
+        );
       }
     } finally {
       this.loop.request();
     }
   }
 
-  /** Queues a retained ending without attempting it now or changing an existing entry. */
+  /** Queues a retained ending without resetting backoff for the same outcome. */
   async restore(
     storage: GitHubCommentsQueueStorage,
     resolveTarget: GitHubCommentTargetResolver,
-    pipeline: Pick<BuildPipeline, "id" | "projectId" | "source">,
+    pipeline: Pick<BuildPipeline, "id" | "projectId" | "source" | "backendRevision">,
     ending: { outcome: GitHubCommentOutcome; body: string },
   ): Promise<void> {
     await this.enqueue(storage, resolveTarget, pipeline, ending, this.loop.now(), false);
@@ -339,7 +340,7 @@ export class GitHubCompletionComments {
   private async enqueue(
     storage: GitHubCommentsQueueStorage,
     resolveTarget: GitHubCommentTargetResolver,
-    pipeline: Pick<BuildPipeline, "id" | "projectId" | "source">,
+    pipeline: Pick<BuildPipeline, "id" | "projectId" | "source" | "backendRevision">,
     ending: { outcome: GitHubCommentOutcome; body: string },
     dueAt: number,
     reschedule: boolean,
@@ -348,9 +349,10 @@ export class GitHubCompletionComments {
     const source = pipeline.source;
     if (!(await storage.getProject(pipeline.projectId)) || this.loop.closed) return null;
     this.attach(storage, resolveTarget);
-    const queued = storage.githubComments.enqueueGitHubPendingComment(
+    return storage.githubComments.enqueueGitHubPendingComment(
       {
         pipelineId: pipeline.id,
+        revision: pipeline.backendRevision,
         projectId: pipeline.projectId,
         repositoryOwner: source.repositoryOwner,
         repositoryName: source.repositoryName,
@@ -362,36 +364,36 @@ export class GitHubCompletionComments {
       new Date(this.loop.now()),
       reschedule,
     );
-    return queued === "full" ? null : queued;
   }
 
   private async drain(): Promise<number> {
     const storage = this.storage;
     const resolveTarget = this.resolveTarget;
     if (!storage || !resolveTarget) return Number.POSITIVE_INFINITY;
-    while (!this.loop.closed) {
-      const now = this.loop.now();
-      const pending = await storage.githubComments.listGitHubPendingComments();
-      const record = pending.find((entry) => Date.parse(entry.nextAttemptAt) <= now);
-      if (!record) {
-        return Math.min(
-          Number.POSITIVE_INFINITY,
-          ...pending.map((entry) => Date.parse(entry.nextAttemptAt)),
-        );
-      }
+    const now = this.loop.now();
+    const pending = await storage.githubComments.listGitHubPendingComments();
+    const batch: GitHubPendingComment[] = [];
+    let nextDue = Number.POSITIVE_INFINITY;
+    for (const entry of pending) {
+      const due = Date.parse(entry.nextAttemptAt);
+      if (due <= now && batch.length < GITHUB_DRAIN_BATCH_SIZE) batch.push(entry);
+      else nextDue = Math.min(nextDue, due);
+    }
+    for (const record of batch) {
+      if (this.loop.closed) return Number.POSITIVE_INFINITY;
+      if (!storage.githubComments.hasGitHubPendingComment(record)) continue;
       // A removed project's comment is never posted.
       if (!(await storage.getProject(record.projectId))) {
-        storage.githubComments.finishGitHubPendingComment(record.pipelineId, record.outcome);
+        storage.githubComments.finishGitHubPendingComment(record);
         continue;
       }
       let result: GitHubCompletionCommentResult;
       try {
-        result = await this.loop.bounded(
-          (signal) => this.post(storage, resolveTarget, record, signal),
-          "GitHub completion comment attempt timed out",
-        );
+        result = await this.attempt(storage, resolveTarget, record);
       } catch (error) {
-        if (!this.loop.closed) this.defer(storage, record, error);
+        if (!this.loop.closed) {
+          nextDue = Math.min(nextDue, this.defer(storage, record, error).retryAt);
+        }
         continue;
       }
       try {
@@ -407,50 +409,55 @@ export class GitHubCompletionComments {
           pipelineId: record.pipelineId,
           error: formatLogError(error),
         });
-        if (!this.loop.closed) this.defer(storage, record, error);
+        if (!this.loop.closed) {
+          nextDue = Math.min(nextDue, this.defer(storage, record, error).retryAt);
+        }
         continue;
       }
-      storage.githubComments.finishGitHubPendingComment(record.pipelineId, record.outcome);
+      storage.githubComments.finishGitHubPendingComment(record);
     }
-    return Number.POSITIVE_INFINITY;
+    return nextDue;
   }
 
-  private post(
+  private attempt(
     storage: GitHubCommentsQueueStorage,
     resolveTarget: GitHubCommentTargetResolver,
     record: GitHubPendingComment,
-    signal: AbortSignal,
   ): Promise<GitHubCompletionCommentResult> {
-    const { pipelineId, outcome } = record;
-    return postRecordedGitHubCompletionComment(storage, this.locks, resolveTarget, record, {
-      signal,
-      // A later ending replaced it, or another attempt finished it: post nothing.
-      beforePost: async () => {
-        const owed = (await storage.githubComments.listGitHubPendingComments()).some(
-          (entry) => entry.pipelineId === pipelineId && entry.outcome === outcome,
-        );
-        if (!owed) throw new Error("The GitHub completion comment is no longer queued.");
-      },
-    });
+    // Each GitHub request has its own deadline. Keep the scan and POST under
+    // the same lock, with shutdown cancellation across pages.
+    return raceAbort(
+      (signal) =>
+        postRecordedGitHubCompletionComment(storage, this.locks, resolveTarget, record, {
+          signal,
+          beforePost: async () => {
+            if (!storage.githubComments.hasGitHubPendingComment(record)) {
+              throw new Error("The GitHub completion comment is no longer queued.");
+            }
+          },
+        }),
+      this.stop.signal,
+    );
   }
 
   private defer(
     storage: GitHubCommentsQueueStorage,
     record: GitHubPendingComment,
     error: unknown,
-  ): string {
+  ): { reason: string; retryAt: number } {
     const reason = sanitizeGitHubError(error);
     const attempts = record.attempts + 1;
     const delay = linearWriteRetryDelay(attempts);
-    storage.githubComments.deferGitHubPendingComment(record.pipelineId, record.outcome, {
+    const retryAt = this.loop.now() + delay;
+    storage.githubComments.deferGitHubPendingComment(record, {
       error: reason,
-      nextAttemptAt: new Date(this.loop.now() + delay),
+      nextAttemptAt: new Date(retryAt),
     });
     log.warn("github-comment.failed", {
       pipelineId: record.pipelineId,
       attempts,
       retryInMs: delay,
     });
-    return reason;
+    return { reason, retryAt };
   }
 }

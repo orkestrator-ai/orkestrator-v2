@@ -104,13 +104,15 @@ recorded 2026-12-03 against `main` at `7bf5f8ae`.
 - Single-shot reads stay single: `ensureCurrentBootReady`'s first check,
   the agent MCP registry's boot read, and `prepareEgressGatewayForStart`'s
   read of a running gateway before it decides whether to restart it.
-- Measured effect (2026-11-30 on CI, 2026-12-03 on omarchy-hp): a fresh
-  restricted start spends one readiness exec and no unfinished firewall
-  read instead of R = 6 or 7 and k ≥ 0, so 0729's 16 + k + R is 17 on both
-  CI architectures and the reference host (28 on CI on 2026-10-28). A warm
-  start costs 5 calls (10 or 11 before). Warm start now meets its 2 s
-  target everywhere (1.44 to 1.52 s); fresh to ready still misses for
-  another reason, owned by 0729 task 3.
+- The 2026-11-30 CI and 2026-12-03 omarchy-hp runs recorded one readiness
+  exec and one firewall read per steady fresh start. Those counts show
+  the effect of the bounded waits in these runs. With R = 1 and k = 0,
+  0729's post-cut decomposition (16 + k + R) gives 17 calls. The October 28
+  to November 30 CI drop from 28 to 17 spans both 0729's call cuts and
+  0870's bounded waits. A warm start costs 5 calls (10 or 11 in the
+  October 28 Desktop runs after the 0729 cuts). Warm start now meets its
+  2 s target on CI and the reference host (1.44 to 1.52 s). Fresh to ready
+  still misses, and 0729 task 3 owns that target decision.
 - Probe timings on omarchy-hp with `--network none` containers of the image
   are in
   [container-qualification.md](../../development/container-qualification.md#bounded-readiness-probe-on-omarchy-hp-and-a-blocked-reference-host-run-2026-10-30).
@@ -131,9 +133,9 @@ also runs those suites on both architectures when the PR touches its paths.
 
 - Task 3: decide the calls target from the recorded runs (17 on CI and the
   reference host). The measurements are done: CI on 2026-11-30 and
-  omarchy-hp after this change on 2026-12-03. A reference-host run at the
-  commit before this change was not made; CI's runs before (28) and after
-  (17) on the same runners already show the change.
+  omarchy-hp on 2026-12-03. The repeated post-change measurements and
+  their call breakdown support the calls-target decision. An intermediate
+  run before 0870 would quantify its separate contribution to the total.
 
 ## Assumptions and decisions
 

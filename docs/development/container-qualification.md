@@ -344,20 +344,28 @@ Bold marks a miss. The CI columns are the weekly `main` run 46449525781
 images `sha256:9fa1eba221ecc41a0bd9df0c598f62ffdacbd63a1c5cfd761493ce2d0702e490`
 x64 and `sha256:9903147783a400f176083dada91d557b978a936afa9cb7bea363d455e3abf7e2`
 arm64), read from its `container-benchmarks-*` artefacts with `gh run download`.
+The Desktop column is the [2026-10-25 baseline](#workload-budgets-and-the-built-in-default-2026-10-25)
+on Docker Desktop 29.9.2 arm64 (18 CPUs, pre-gateway image
+`orkestrator-v2:q0022-arm64`, built-in default of 5,888 MiB and 4,096 PIDs).
+The calls target for that run was ≤ 21. A dash marks an unreported metric.
 
-| Measure (target) | omarchy-hp run 1 | run 2 | run 3, unrestricted | CI x64 | CI arm64 |
-| --- | --- | --- | --- | --- | --- |
-| Fresh to ready (≤ 3 s) | **4.27 s** | **4.24 s** | **4.17 s** | **3.15 s** | **3.70 s** |
-| storage / create / gateway / runtime start / ready | 0.60 / 0.47 / 1.25 / 0.14 / 1.71 s | 0.59 / 0.49 / 1.20 / 0.14 / 1.71 s | 0.58 / 0.45 / 1.20 / 0.14 / 1.66 s | 0.21 / 0.13 / 1.00 / 0.09 / 1.66 s | 0.25 / 0.15 / 1.12 / 0.10 / 1.88 s |
-| Incomplete fresh boots (none) | none | none | none | none | none |
-| Docker calls per fresh environment, median (max) (≤ 27) | 17 (24) | 17 (24) | 17 (24) | 17 (24) | 17 (24) |
-| Three concurrent, slowdown (≤ 1.5×) | 1.19× | 1.23× | 1.27× | 1.17× | 0.99× |
-| Warm stop (≤ 1 s) | 0.18 s | 0.18 s | 0.18 s | 0.13 s | 0.14 s |
-| `stop_environment`, login shell open (≤ 1.5 s) | 0.82 s | 0.79 s | 0.82 s | 0.52 s | 0.70 s |
-| Warm start (≤ 2 s) | 1.51 s | 1.52 s | 1.52 s | 1.44 s | 1.49 s |
-| 5,000-file copy (≤ 20 s) | 14.2 s | 14.1 s | 14.2 s | 11.5 s | 14.4 s |
-| Calls per minute, view open (≤ 36) | 24 | 24 | 24 | 24 | 24 |
-| Followers after grace (0) | 0 | 0 | 0 | 0 | 0 |
+| Measure (target) | omarchy-hp run 1 | run 2 | run 3, unrestricted | CI x64 | CI arm64 | Desktop arm64 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fresh to ready (≤ 3 s) | **4.27 s** | **4.24 s** | **4.17 s** | **3.15 s** | **3.70 s** | 2.75 s |
+| storage / create / gateway / runtime start / ready | 0.60 / 0.47 / 1.25 / 0.14 / 1.71 s | 0.59 / 0.49 / 1.20 / 0.14 / 1.71 s | 0.58 / 0.45 / 1.20 / 0.14 / 1.66 s | 0.21 / 0.13 / 1.00 / 0.09 / 1.66 s | 0.25 / 0.15 / 1.12 / 0.10 / 1.88 s | — |
+| Incomplete fresh boots (none) | none | none | none | none | none | none |
+| Docker calls per fresh environment, median (max) (≤ 27) | 17 (24) | 17 (24) | 17 (24) | 17 (24) | 17 (24) | 15 (—) |
+| Three concurrent, slowdown (≤ 1.5×) | 1.19× | 1.23× | 1.27× | 1.17× | 0.99× | 1.22× |
+| Warm stop (≤ 1 s) | 0.18 s | 0.18 s | 0.18 s | 0.13 s | 0.14 s | 0.59 s |
+| `stop_environment`, login shell open (≤ 1.5 s) | 0.82 s | 0.79 s | 0.82 s | 0.52 s | 0.70 s | — |
+| Warm start (≤ 2 s) | 1.51 s | 1.52 s | 1.52 s | 1.44 s | 1.49 s | 1.60 s |
+| 5,000-file copy (≤ 20 s) | 14.2 s | 14.1 s | 14.2 s | 11.5 s | 14.4 s | 17.5 s |
+| Calls per minute, view open (≤ 36) | 24 | 24 | 24 | 24 | 24 | 24 |
+| Followers after grace (0) | 0 | 0 | 0 | 0 | 0 | 0 |
+
+The [October 28 Desktop runs](#benchmarks-on-linux-engine-ci-and-the-call-and-start-time-misses-2026-10-28)
+include the gateway and show how the 0729 cuts alone changed fresh-start
+calls on that host from 31 to 24 or 25, before 0870's bounded waits.
 
 The step row gives the medians of `freshRestricted.storage`, `.create`,
 `.startToReady.gateway`, `.runtimeStart` and `.ready`. The first fresh start
@@ -379,10 +387,18 @@ The first start of a process adds 7 one-off calls (`info` twice, `system df`,
 `context inspect`, and the copy-refusal probe's `create`, `cp` and `rm`),
 which is the maximum of 24. A warm start costs 5 calls (one each of the
 runtime inspect, gateway inspect, gateway exec, `docker start` and readiness
-exec). Against 0729's pre-0870 decomposition, 16 + k + R with R = 6 or 7
-readiness polls, 0870's bounded wait leaves R = 1 and k = 0, and CI went from
-28 (2026-10-28) to 17. This is the first CI run after 0729's cuts that 0729
-named; it confirms the ≤ 27 target on both architectures.
+exec). The single readiness exec and single firewall read show how 0870's
+bounded waits behave in these runs. In 0729's post-cut decomposition
+(16 + k + R), that is R = 1 and k = 0. The CI comparison from 28
+(2026-10-28) to 17 (2026-11-30) spans both 0729's call cuts and 0870's
+bounded waits.
+
+The [November 30 run](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/46449525781)
+confirms the ≤ 27 target on both architectures for that revision. The earlier
+[October 29 run on PR #1424](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/40799843615)
+passed C28 and the benchmark upload step on both architectures. Its current
+artifact listing contains only Docker build records, and its job logs omit
+the measured call counts. The first-run confirmation stays open in 0729.
 
 **Warm start: met everywhere.** 1.51 to 1.52 s here and 1.44 to 1.49 s on CI,
 against 1.90 to 2.28 s on CI on 2026-10-28. The readiness step is one exec
@@ -402,9 +418,10 @@ step split:
   and the ≤ 3 s target predates it (set before 2026-10-25, when the gateway
   became a second container). Without it, the runtime's own path here is
   about 2.8 to 2.9 s, inside the target.
-- This daemon creates and starts containers more slowly than the CI runners:
-  storage and create together take 1.05 to 1.08 s here against 0.34 s on CI
-  x64. Outside the harness, a labelled `docker create` of the image took
+- This daemon creates and starts containers more slowly than the CI runners.
+  The sums of the storage and create step medians range from 1.03 to 1.08 s
+  here against 0.34 s on CI x64. Outside the harness, a labelled
+  `docker create` of the image took
   165 to 174 ms, a `docker start` 164 to 172 ms and a `docker run --rm`
   444 to 472 ms (5 rounds each, removed afterwards). Whether the containerd
   snapshotter on btrfs or the Engine version (29.9.1 against the 29.7.2 the
@@ -3910,10 +3927,10 @@ A warm start whose gateway already reported `applied` also skips the second
 firewall read. The median for fresh restricted starts went from 31 in the
 one run before the change (steady runs 28 to 31) to 24 or 25 in each of the
 six runs after it. Warm starts went from 12 calls to 10 or 11. On CI the same
-arithmetic gives 24 to 26 calls. The artefacts of any CI run between this
-change and 0870 (merged 2026-10-30) have expired after their 30 days; the
-weekly run of 2026-11-30, with both changes, measured 17 on both
-architectures ([2026-12-03](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
+arithmetic gives 24 to 26 calls. The October 29 CI benchmark reports are
+unavailable. The later weekly run of 2026-11-30, with both 0729 and 0870,
+measured 17 on both architectures
+([reference-host and CI results](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
 
 **Start time.** The runtime's warm start path in the backend did not change
 with 0109. The benchmark's warm stop leaves the gateway running, and on the
@@ -3938,8 +3955,8 @@ the boot's readiness step, and it is quantised:
   The reference-host run (0729 task 5) was blocked on 2026-10-30 by
   exhausted address pools (above) and ran on 2026-12-03
   ([Reference-host benchmarks at HEAD on omarchy-hp](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
-  With 0870's bounded waits both CI and the reference host now meet the
-  calls and warm-start targets; fresh to ready still misses, for a
+  The later runs with both 0729 and 0870 meet the calls and warm-start
+  targets on CI and the reference host. Fresh to ready still misses, for a
   different reason recorded there.
 
 ## C14 staged inputs on any host uid, Linux Engine (2026-10-28)

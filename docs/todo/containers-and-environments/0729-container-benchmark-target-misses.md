@@ -2,8 +2,10 @@
 
 Checked against `main` at `863b5782` (2026-10-27). Attribution, call cuts,
 re-baseline and CI record done 2026-10-28 on `main` at `79f3bc97`. The
-reference-host run and the CI confirmation of the calls target done
-2026-12-03 on `main` at `7bf5f8ae`; the fresh-to-ready miss remains (task 3).
+reference-host run completed 2026-12-03 on `main` at `7bf5f8ae`. The
+November 30 CI run met the calls target after 0729 and 0870. The first CI
+confirmation after the 0729 cuts stays open under Qualification, and the
+fresh-to-ready target decision remains in task 3.
 
 The container benchmark (C28) in the "Container live qualification" workflow
 reports 26 to 28 Docker CLI calls per fresh environment against a target of at
@@ -185,9 +187,9 @@ reachable (task 5). The cause was found on Docker Desktop instead.
   directory instead, so the seed copy was replaced by one inspect of a
   stopped gateway before its start, a gateway still adds 6 and the target is
   unchanged).
-  The old code's 28 still misses it. CI's
-  decomposition predicts 24 to 26 after the change; the first CI run of this
-  change confirms it.
+  The old code's 28 still misses it. CI's decomposition predicts 24 to 26
+  after the cuts. Confirmation on the first CI run stays open under
+  Qualification.
 - **Start time.** The targets are kept. The x64 fresh-to-ready miss
   predates 0109, and the warm-start misses are a quantisation step on top
   of runner variance. Both reasons are recorded in `container-qualification.md`.
@@ -212,9 +214,10 @@ Measured on omarchy-hp at `7bf5f8ae` (task 5) and in the weekly CI run
   outside the harness on this daemon). Without that, the runtime's own path
   here is about 2.8 to 2.9 s, inside the target. The target was set before
   the gateway existed.
-- The reference host is slower than CI at storage and create (1.05 to
-  1.08 s against 0.34 s on x64): a `docker create` takes about 170 ms and a
-  `docker run --rm` about 450 ms on its daemon. Not attributed further
+- The reference host is slower than CI at storage and create. The sums of
+  the step medians range from 1.03 to 1.08 s against 0.34 s on x64. A
+  `docker create` takes about 170 ms and a `docker run --rm` about 450 ms
+  on its daemon. Not attributed further
   (containerd snapshotter on btrfs, or Engine 29.9.1 against the 29.7.2 the
   targets were set on).
 - Certainty: the step times are measured; the gateway's share of the create
@@ -312,13 +315,13 @@ difference.
   runtime start 1, readiness 1; by container: gateway 5, runtime 4, neither
   8. The first start of a process adds 7 one-off probes (the 24). Warm
   starts cost 5.
-- The same harness, run by the weekly CI on 2026-11-30, gave the same 17
-  (24) on both architectures, which confirms the ≤ 27 target that task 3
-  left to the first CI run.
+- The weekly CI run on 2026-11-30 measured the same median of 17 (24 maximum)
+  on both architectures, confirming the ≤ 27 target at that later revision.
+  The earlier run's qualification is tracked below.
 - Cleanup: the daemon had the same 3 networks (`bridge`, `host`, `none`), 0
   probe networks, 0 containers and 0 volumes before and after; the image tag
   was removed afterwards and nothing was pruned.
-- The run's figures and the CI ones side by side are in
+- The reference-host, CI and Docker Desktop figures are in
   [container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03).
 
 ## Current state
@@ -348,8 +351,16 @@ of a fresh start). The poll-quantisation fix,
 
 ### Qualification
 
-None left. The first CI run's calls figure and task 5 were done on
-2026-12-03.
+- First CI confirmation after the 0729 cuts remains open. The
+  [October 29 run on PR #1424](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/40799843615)
+  passed C28 and the benchmark upload step on x64 and arm64. GitHub now
+  lists only Docker build records for the run, and the logs omit measured
+  call counts. Recover either architecture's report if a copy becomes
+  available, and record the comparison with the ≤ 27 target for each
+  architecture recovered.
+- The later [November 30 run](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/46449525781)
+  confirmed 17 median and 24 maximum on both architectures with both 0729
+  and 0870 applied. The reference-host runs completed task 5.
 
 ### Target decision
 
@@ -405,6 +416,9 @@ Took the recommended option: cut, then re-baseline.
   gateway's 6 fixed calls. A tighter number fitted to Desktop's 24 or 25
   would have tied the target to one loaded host's poll counts. With this
   one, the pre-change code's 28 is still a miss.
+- The October 29 run's report is unavailable, so first-run confirmation
+  stays open. The November 30 CI report establishes the result for the
+  revision with both changes.
 
 ### Task 3: keep the start-time targets and record the reason
 
@@ -469,9 +483,10 @@ Took the recommended host.
   within 0.1 s, so the budget does not explain the miss.
 - Did not run an image at `1aabf049`'s parent or at the commit before 0870,
   which the Outstanding work had suggested. The ticket asked for HEAD; the
-  2026-10 Desktop A/B already settled task 2, and CI's runs before (28 calls,
-  2026-10-28) and after 0870 (17, 2026-11-30) on the same runners show
-  0870's effect.
+  2026-10 Desktop A/B already settled task 2. CI went from 28 calls on
+  2026-10-28 to 17 on 2026-11-30 across both the 0729 call cuts and 0870's
+  bounded waits. One readiness exec and one firewall read in the recorded
+  runs show the effect of the bounded waits on those two steps.
 - The harness's own labels, fixtures and default-pool networks; no
   pass-through `docker` shim was needed now that the pools are free.
 

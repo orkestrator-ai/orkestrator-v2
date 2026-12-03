@@ -2,6 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import type { BuildPipelineKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
 import { BuildChatTab } from "../../apps/web/src/components/build-pipeline/BuildChatTab";
 import { PipelineKeyInformationTab } from "../../apps/web/src/components/build-pipeline/PipelineKeyInformationTab";
+import { KanbanBoard } from "../../apps/web/src/components/kanban/KanbanBoard";
+import { Toaster } from "../../apps/web/src/components/ui/sonner";
+import { TooltipProvider } from "../../apps/web/src/components/ui/tooltip";
 import {
   TerminalProvider,
   useTerminalContext,
@@ -15,7 +18,9 @@ import {
   type BuildPipeline,
 } from "../../apps/web/src/stores/buildPipelineStore";
 import { usePaneLayoutStore } from "../../apps/web/src/stores/paneLayoutStore";
+import { useUIStore } from "../../apps/web/src/stores/uiStore";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
+import type { KanbanTask } from "../../apps/web/src/lib/backend";
 
 const ENVIRONMENT_ID = "key-info-environment";
 const PIPELINE_ID = "key-info-pipeline";
@@ -179,6 +184,21 @@ const pipeline: BuildPipeline = buildPipelineFixture({
   keyInformation,
 });
 
+const notesTicket: KanbanTask = {
+  id: pipeline.taskId,
+  projectId: pipeline.projectId,
+  title: "Fixture source ticket",
+  description: "",
+  acceptanceCriteria: "",
+  kind: "work-brief",
+  sections: {},
+  status: "backlog",
+  comments: [],
+  images: [],
+  createdAt: pipeline.createdAt,
+  order: 0,
+};
+
 /** Stands in for the terminal container: a `key-information` tab replaces the build view. */
 function TabHost({ onOpen }: { onOpen: (options?: CreateTabOptions) => void }) {
   const { setCreateTab } = useTerminalContext();
@@ -200,7 +220,12 @@ function TabHost({ onOpen }: { onOpen: (options?: CreateTabOptions) => void }) {
  */
 export function KeyInformationTabFixture() {
   const params = new URLSearchParams(window.location.search);
-  const [view, setView] = useState<"build" | "tab">(params.get("view") === "tab" ? "tab" : "build");
+  const notes = params.get("view") === "notes";
+  const ticket = params.get("ticket");
+  const [view, setView] = useState<"build" | "tab">(
+    notes || params.get("view") === "tab" ? "tab" : "build",
+  );
+  const selectedProjectId = useUIStore((state) => state.selectedProjectId);
   const [openedWith, setOpenedWith] = useState<string>("");
   const empty = params.get("empty") === "1";
   const hydration = params.get("hydration");
@@ -209,6 +234,19 @@ export function KeyInformationTabFixture() {
   useLayoutEffect(() => {
     const fixturePipeline = {
       ...pipeline,
+      source:
+        ticket === "kanban"
+          ? ({ type: "kanban", taskId: notesTicket.id } as const)
+          : ticket === "invalid"
+            ? ({
+                type: "github",
+                repositoryOwner: "acme",
+                repositoryName: "app",
+                issueNumber: 42,
+                issueUrl: "",
+                status: "open",
+              } as const)
+            : undefined,
       keyInformation: empty
         ? undefined
         : longSummary
@@ -216,6 +254,17 @@ export function KeyInformationTabFixture() {
           : keyInformation,
     };
     let reads = 0;
+    if (ticket === "kanban") {
+      window.orkestrator = {
+        invoke: async (command: string) => {
+          if (command !== "get_kanban_tasks") return null;
+          const response = await fetch("/notes-ticket-fixture");
+          if (!response.ok) throw new Error("Fixture board temporarily unavailable");
+          return [notesTicket];
+        },
+        listen: () => () => undefined,
+      } as unknown as Window["orkestrator"];
+    }
     if (hydration) {
       window.orkestrator = {
         invoke: async () => {
@@ -267,7 +316,7 @@ export function KeyInformationTabFixture() {
         ],
       ]),
     });
-  }, [empty, hydration, longSummary]);
+  }, [empty, hydration, longSummary, ticket]);
 
   const onOpen = useCallback(
     (options?: CreateTabOptions) => {
@@ -288,7 +337,12 @@ export function KeyInformationTabFixture() {
           <span data-testid="opened-with">{openedWith}</span>
         </div>
         <div className="relative min-h-0 flex-1">
-          {view === "build" ? (
+          {ticket === "kanban" && selectedProjectId === pipeline.projectId ? (
+            <TooltipProvider>
+              <KanbanBoard projectId={selectedProjectId} />
+              <Toaster />
+            </TooltipProvider>
+          ) : view === "build" ? (
             <BuildChatTab
               data={{
                 pipelineId: PIPELINE_ID,
@@ -300,7 +354,11 @@ export function KeyInformationTabFixture() {
             />
           ) : (
             <PipelineKeyInformationTab
-              data={{ environmentId: ENVIRONMENT_ID, pipelineId: PIPELINE_ID }}
+              data={{
+                environmentId: ENVIRONMENT_ID,
+                pipelineId: PIPELINE_ID,
+                view: notes ? "notes" : undefined,
+              }}
             />
           )}
         </div>

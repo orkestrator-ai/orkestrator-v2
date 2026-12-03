@@ -113,6 +113,56 @@ test("the tab explains an empty brief", async ({ page }) => {
   await expect(page.getByText("Nothing has been recorded yet")).toBeVisible();
 });
 
+test("Notes opens the source ticket after a failed Kanban load is retried", async ({
+  page,
+}, testInfo) => {
+  let boardAvailable = false;
+  await page.route("**/notes-ticket-fixture", (route) =>
+    route.fulfill({ status: boardAvailable ? 200 : 503 }),
+  );
+  await page.goto("/key-information-tab?view=notes&ticket=kanban");
+  const notes = page.getByTestId("pipeline-key-information-tab");
+  const openTicket = notes.getByRole("button", { name: "Open ticket on the Kanban board" });
+  await expect(notes.getByText(/^Notes ·/)).toBeVisible();
+  await openTicket.focus();
+  await openTicket.press("Enter");
+
+  const error = page.getByRole("alert").filter({ hasText: "Could not load Kanban tickets." });
+  const missing = page.getByText("That ticket is no longer on this board.");
+  const ticket = page.getByRole("dialog", { name: "Fixture source ticket" });
+  await expect(error).toBeVisible();
+  await expect(missing).toHaveCount(0);
+  await expect(ticket).toHaveCount(0);
+  await page.screenshot({
+    path: `output/visual-previews/notes-ticket-load-failed-${testInfo.project.name}.png`,
+  });
+
+  boardAvailable = true;
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(ticket).toBeVisible();
+  await expect(error).toHaveCount(0);
+  await expect(missing).toHaveCount(0);
+  await page.screenshot({
+    path: `output/visual-previews/notes-ticket-after-retry-${testInfo.project.name}.png`,
+  });
+
+  await page.reload();
+  await expect(openTicket).toBeVisible();
+});
+
+test("Notes hides the ticket button when a saved GitHub URL is empty", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/key-information-tab?view=notes&ticket=invalid");
+  const notes = page.getByTestId("pipeline-key-information-tab");
+  await expect(notes.getByText(/^Notes ·/)).toBeVisible();
+  await expect(notes.getByRole("button", { name: "Open issue #42 on GitHub" })).toHaveCount(0);
+  await expect(notes.getByRole("button", { name: "Open pipeline" })).toBeVisible();
+  await page.screenshot({
+    path: `output/visual-previews/notes-invalid-ticket-after-${testInfo.project.name}.png`,
+  });
+});
+
 for (const state of ["loading", "error", "missing"] as const) {
   test(`hydration ${state} is visible and recoverable`, async ({ page }, testInfo) => {
     await page.goto(`/key-information-tab?view=tab&hydration=${state}`);

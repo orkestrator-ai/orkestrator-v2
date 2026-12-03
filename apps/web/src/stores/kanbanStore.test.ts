@@ -441,25 +441,27 @@ describe("kanbanStore task actions", () => {
     appCommandStore(kanbanStore).setState({ tasks: [], isLoading: false, currentProjectId: null });
   });
 
-  test("loads the latest selected project and ignores a stale response", async () => {
-    const stale = deferred<KanbanTask[]>();
-    getKanbanTasksMock
-      .mockImplementationOnce(() => stale.promise)
-      .mockResolvedValueOnce([task({ id: "new" })]);
-    const first = appCommandStore(kanbanStore).getState().loadTasks("project-1");
-    await appCommandStore(kanbanStore).getState().loadTasks("project-2");
-    stale.resolve([task({ id: "old" })]);
-    await first;
-    expect(appCommandStore(kanbanStore).getState()).toMatchObject({
-      currentProjectId: "project-2",
-      isLoading: false,
-    });
-    expect(
-      appCommandStore(kanbanStore)
-        .getState()
-        .tasks.map((item) => item.id),
-    ).toEqual(["new"]);
-  });
+  test.each(["project-1", "project-2"])(
+    "ignores an older response after loading %s",
+    async (projectId) => {
+      const stale = deferred<KanbanTask[]>();
+      const current = task({ id: "new", projectId });
+      getKanbanTasksMock
+        .mockImplementationOnce(() => stale.promise)
+        .mockResolvedValueOnce([current]);
+      const board = appCommandStore(kanbanStore);
+      const first = board.getState().loadTasks("project-1");
+      await board.getState().loadTasks(projectId);
+      stale.resolve([task({ id: "old" })]);
+      await first;
+      expect(board.getState()).toMatchObject({
+        currentProjectId: projectId,
+        isLoading: false,
+        taskLoadResult: "loaded",
+        tasks: [current],
+      });
+    },
+  );
 
   test("finds environment tasks directly and through kanban-owned pipelines", () => {
     const direct = task({ id: "direct", environmentId: "env-direct" });
@@ -574,7 +576,10 @@ describe("kanbanStore task actions", () => {
     appCommandStore(kanbanStore).setState({ tasks: [task()] });
     getKanbanTasksMock.mockRejectedValueOnce(new Error("load failed"));
     await appCommandStore(kanbanStore).getState().loadTasks("project-1");
-    expect(appCommandStore(kanbanStore).getState().isLoading).toBe(false);
+    expect(appCommandStore(kanbanStore).getState()).toMatchObject({
+      isLoading: false,
+      taskLoadResult: "failed",
+    });
     addKanbanTaskMock.mockRejectedValueOnce(new Error("add failed"));
     await expect(
       appCommandStore(kanbanStore).getState().addTask("project-1", "x", "y"),

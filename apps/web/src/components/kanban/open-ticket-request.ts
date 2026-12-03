@@ -4,14 +4,14 @@ import type { KanbanTask } from "@/lib/backend";
 export interface OpenTicketRequestState {
   openTicketRequest: { projectId: string; ticketId: string } | null;
   tasks: KanbanTask[];
-  isLoading: boolean;
   currentProjectId: string | null;
+  taskLoadResult: "loaded" | "failed" | null;
 }
 
 export type OpenTicketResolution =
   /** No request, or one for another project's board. */
   | { kind: "none" }
-  /** The board is still loading this project's tickets. */
+  /** The board has yet to load this project's tickets successfully. */
   | { kind: "wait" }
   | { kind: "open"; task: KanbanTask }
   /** The board has loaded and the ticket is not on it. */
@@ -19,8 +19,7 @@ export type OpenTicketResolution =
 
 /**
  * Decides what the board for `projectId` does with the pending request to open
- * a ticket. A request waits while the board's tickets are loading or belong to
- * another project, so a stale list never reads as "not found".
+ * a ticket. A request waits for a successful load of the requested project.
  */
 export function resolveOpenTicketRequest(
   state: OpenTicketRequestState,
@@ -28,10 +27,12 @@ export function resolveOpenTicketRequest(
 ): OpenTicketResolution {
   const request = state.openTicketRequest;
   if (!request || request.projectId !== projectId) return { kind: "none" };
+  if (state.taskLoadResult !== "loaded" || state.currentProjectId !== projectId) {
+    return { kind: "wait" };
+  }
   const task = state.tasks.find(
     (candidate) => candidate.id === request.ticketId && candidate.projectId === projectId,
   );
   if (task) return { kind: "open", task };
-  if (state.isLoading || state.currentProjectId !== projectId) return { kind: "wait" };
   return { kind: "missing", ticketId: request.ticketId };
 }

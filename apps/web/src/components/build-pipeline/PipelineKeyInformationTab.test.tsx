@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, mock, describe, expect, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { BuildPipelineKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
 import { emptyKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
@@ -19,6 +19,7 @@ afterAll(() => mock.module("@/lib/build-pipeline-persistence", () => persistence
 const { PipelineKeyInformationTab } = await import("./PipelineKeyInformationTab");
 import { keyInformation } from "./key-information-test-fixture";
 import { appCommandStore } from "@/test/app-command-store";
+import { mockToastError } from "../../../../../tests/mocks/sonner";
 
 /**
  * The key information tab: the brief the header panel shows, laid out for a
@@ -79,6 +80,21 @@ const briefTab: TabInfo = {
   type: "key-information",
   keyInformationTabData: { environmentId: ENVIRONMENT_ID, pipelineId: PIPELINE_ID },
 };
+
+const linearSource = {
+  type: "linear",
+  issueId: "issue-1",
+  issueIdentifier: "ENG-7",
+  issueUrl: "https://linear.app/acme/issue/ENG-7",
+} as const;
+const githubSource = {
+  type: "github",
+  repositoryOwner: "acme",
+  repositoryName: "app",
+  issueNumber: 42,
+  issueUrl: "https://github.com/acme/app/issues/42",
+  status: "open",
+} as const;
 
 function seed(next: BuildPipeline, tabs: TabInfo[] = [buildTab, briefTab]) {
   appCommandStore(buildPipelineStore).setState({
@@ -486,12 +502,7 @@ describe("PipelineKeyInformationTab", () => {
     try {
       let tab = renderTab({
         ...pipeline,
-        source: {
-          type: "linear",
-          issueId: "issue-1",
-          issueIdentifier: "ENG-7",
-          issueUrl: "https://linear.app/acme/issue/ENG-7",
-        },
+        source: linearSource,
         backendRevision: 13,
       });
       fireEvent.click(within(tab).getByRole("button", { name: "Open ENG-7 in Linear" }));
@@ -500,20 +511,54 @@ describe("PipelineKeyInformationTab", () => {
       cleanup();
       tab = renderTab({
         ...pipeline,
-        source: {
-          type: "github",
-          repositoryOwner: "acme",
-          repositoryName: "app",
-          issueNumber: 42,
-          issueUrl: "https://github.com/acme/app/issues/42",
-          status: "open",
-        },
+        source: githubSource,
         backendRevision: 14,
       });
       fireEvent.click(within(tab).getByRole("button", { name: "Open issue #42 on GitHub" }));
       expect(openExternal).toHaveBeenCalledWith("https://github.com/acme/app/issues/42");
     } finally {
       window.orkestrator = original;
+    }
+  });
+
+  test.each([
+    [linearSource, "Open ENG-7 in Linear"],
+    [githubSource, "Open issue #42 on GitHub"],
+  ] as const)("reports an external open rejected for %j", async (source, label) => {
+    const openExternal = mock(async (_url: string) => {
+      throw new Error("Browser unavailable");
+    });
+    const original = window.orkestrator;
+    window.orkestrator = { ...original, shell: { openExternal } } as typeof window.orkestrator;
+    mockToastError.mockClear();
+    try {
+      const tab = renderTab({ ...pipeline, source });
+      fireEvent.click(within(tab).getByRole("button", { name: label }));
+      expect(openExternal).toHaveBeenCalledWith(source.issueUrl);
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith("Could not open the ticket", {
+          description: "Browser unavailable",
+        }),
+      );
+    } finally {
+      window.orkestrator = original;
+    }
+  });
+
+  test.each([
+    "",
+    "/issues/42",
+    "//example.test/42",
+    "https:example.test",
+    "https://[bad]",
+    "ftp://example.test/42",
+  ])("omits the external ticket button for an invalid address %j", (issueUrl) => {
+    for (const source of [linearSource, githubSource]) {
+      const tab = renderTab({ ...pipeline, source: { ...source, issueUrl } });
+      expect(within(tab).queryByRole("button", { name: /Open .+ (in Linear|on GitHub)/ })).toBe(
+        null,
+      );
+      cleanup();
     }
   });
 

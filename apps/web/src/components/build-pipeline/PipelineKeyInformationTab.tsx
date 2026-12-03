@@ -57,7 +57,7 @@ interface SummaryTile {
 /**
  * Where a pipeline's ticket opens: a Kanban ticket on the project's board, a
  * Linear or GitHub issue at its own address. Undefined for a pipeline started
- * from a prompt, or a Linear issue recorded without its address.
+ * from a prompt, or an external issue without a usable web address.
  */
 export function pipelineTicketLink(
   source: BuildPipelineSource | undefined,
@@ -69,14 +69,20 @@ export function pipelineTicketLink(
     case "kanban":
       return { kind: "board", ticketId: source.taskId, label: "Open ticket on the Kanban board" };
     case "linear":
-      return source.issueUrl
-        ? { kind: "url", url: source.issueUrl, label: `Open ${source.issueIdentifier} in Linear` }
-        : undefined;
     case "github":
+      if (!source.issueUrl || !/^https?:\/\/[^/\\\s?#]/i.test(source.issueUrl)) return undefined;
+      try {
+        new URL(source.issueUrl);
+      } catch {
+        return undefined;
+      }
       return {
         kind: "url",
         url: source.issueUrl,
-        label: `Open issue #${source.issueNumber} on GitHub`,
+        label:
+          source.type === "linear"
+            ? `Open ${source.issueIdentifier} in Linear`
+            : `Open issue #${source.issueNumber} on GitHub`,
       };
     default:
       return undefined;

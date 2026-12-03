@@ -635,6 +635,7 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
         global.addressFindingsPreExistingRepairSupported === true &&
         global.addressFindingsRepairsPreExisting === true,
       onOff,
+      true,
     ),
   },
   {

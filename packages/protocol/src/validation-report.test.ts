@@ -19,6 +19,7 @@ import {
   isValidationReport,
   renderValidationReportMarkdown,
   validationReportFailureLabel,
+  validationReportOutcomeText,
 } from "./validation-report.js";
 
 const headRef = "b".repeat(40);
@@ -244,11 +245,13 @@ describe("validation report", () => {
     expect(isValidationReport(badCounts)).toBe(false);
   });
 
-  test("renders the changed tests first and names each label", () => {
+  test("renders the outcome, then the changed tests, and names each label", () => {
     const markdown = renderValidationReportMarkdown(
       buildValidationReport({ validation, validationPlan: plan, failureTriage: triage }),
     );
-    expect(markdown.indexOf("### Changed tests")).toBe(0);
+    expect(markdown.indexOf("### Outcome")).toBe(0);
+    expect(markdown).toContain(`- ${validationReportOutcomeText("failed")}`);
+    expect(markdown.indexOf("### Changed tests")).toBeGreaterThan(0);
     expect(markdown).toContain("- `cd . && bun test src/pairing.test.ts`: passed (exit 0)");
     expect(markdown).toContain(
       "- src/x.test.ts: broken on main — pre-existing (also fails on the merge base)",
@@ -269,6 +272,203 @@ describe("validation report", () => {
     );
     const negative = { ...report, changedTests: [{ ...report.changedTests[0]!, testsRun: -1 }] };
     expect(isValidationReport(negative)).toBe(false);
+  });
+});
+
+describe("validation report outcome", () => {
+  const suiteOnly = [
+    validation[0]!,
+    validation[1]!,
+    { command: "cd . && mise run typecheck", status: "passed" as const, exitCode: 0 },
+  ];
+  function suiteTriage(failures: TriagedValidationFailure[]): ValidationFailureTriage {
+    return {
+      ...triage,
+      commands: [
+        { command: "cd . && mise run test", failures, omittedFailures: 0, unattributed: false },
+      ],
+    };
+  }
+  const onBase = failure("broken on main", "unrelated", ["failed-on-merge-base"]);
+
+  test("every check passing is passed", () => {
+    const passing = suiteOnly.map((entry) => ({ ...entry, status: "passed" as const }));
+    expect(buildValidationReport({ validation: passing, validationPlan: plan }).outcome).toBe(
+      "passed",
+    );
+  });
+
+  test("failures the merge base already has do not fail the change", () => {
+    const report = buildValidationReport({
+      validation: suiteOnly,
+      validationPlan: plan,
+      failureTriage: suiteTriage([
+        onBase,
+        failure("on CI", "unrelated", ["failed-on-target-ci"]),
+        failure("retried", "unrelated", ["passed-on-retry"], "flaky"),
+      ]),
+    });
+    expect(report.outcome).toBe("passed-except-pre-existing");
+    expect(isValidationReport(report)).toBe(true);
+    expect(renderValidationReportMarkdown(report)).toContain(
+      validationReportOutcomeText("passed-except-pre-existing"),
+    );
+  });
+
+  test("a prerequisite skip leaves changed-scope validation unverified", () => {
+    const report = buildValidationReport({
+      validation: [
+        {
+          ...suiteOnly[0]!,
+          status: "skipped",
+          exitCode: null,
+          limitation: "A prerequisite did not pass",
+        },
+        ...suiteOnly.slice(1),
+      ],
+      validationPlan: plan,
+      failureTriage: suiteTriage([onBase]),
+    });
+    expect(report.outcome).toBe("failed");
+    expect(report.failures[0]?.label).toBe("pre-existing");
+    expect(renderValidationReportMarkdown(report)).toContain(
+      "a changed-scope check lacks passing evidence",
+    );
+  });
+
+  test("only a passing changed-scope result can cover a skipped changed check", () => {
+    const entries = [
+      ...suiteOnly,
+      {
+        ...suiteOnly[0]!,
+        status: "skipped" as const,
+        exitCode: null,
+        limitation: "Covered by changed (identical command)",
+      },
+    ];
+    const commands = [
+      ...plan.commands,
+      planCommand("repeat", plan.commands[0]!.command, "changed"),
+    ];
+    const report = (validationPlan: ReviewValidationPlan, validation: Entries) =>
+      buildValidationReport({ validationPlan, validation, failureTriage: suiteTriage([onBase]) });
+    expect(report({ ...plan, commands }, entries).outcome).toBe("passed-except-pre-existing");
+    const general = [{ ...commands[0]!, scope: "general" as const }, ...commands.slice(1)];
+    expect(report({ ...plan, commands: general }, entries).outcome).toBe("failed");
+    expect(
+      report({ ...plan, commands }, [
+        { ...entries[0]!, status: "skipped", exitCode: null },
+        ...entries.slice(1),
+      ]).outcome,
+    ).toBe("failed");
+  });
+
+  test("repeated command text cannot reuse attribution from a different execution", () => {
+    const attributed = suiteTriage([onBase]).commands[0]!;
+    const entries = [...suiteOnly, suiteOnly[1]!];
+    const validationPlan = {
+      ...plan,
+      commands: [
+        ...plan.commands,
+        { ...plan.commands[1]!, id: "suite-again", dependsOn: ["types"] },
+      ],
+    };
+    for (const commands of [
+      [{ ...attributed, unattributed: true, failures: [] }, attributed],
+      [attributed],
+    ]) {
+      const report = buildValidationReport({
+        validation: entries,
+        validationPlan,
+        failureTriage: { ...triage, commands },
+      });
+      expect(report.unexplainedCommands).toEqual([attributed.command]);
+      expect(report.outcome).toBe("failed");
+    }
+  });
+
+  test("rounds with no executed checks have no outcome", () => {
+    const empty = buildValidationReport({
+      validation: [],
+      validationPlan: { ...plan, commands: [], limitations: ["No runnable checks found"] },
+    });
+    const skipped = buildValidationReport({
+      validation: [
+        { ...suiteOnly[0]!, status: "skipped", exitCode: null, limitation: "On demand" },
+      ],
+      validationPlan: { ...plan, commands: [plan.commands[0]!] },
+    });
+    for (const report of [empty, skipped]) {
+      expect(report.outcome).toBeUndefined();
+      expect(isValidationReport(report)).toBe(true);
+      expect(renderValidationReportMarkdown(report)).not.toContain("### Outcome");
+    }
+  });
+
+  test("a confirmed base failure in the changed suite still leaves the change unverified", () => {
+    const changedFailure = { ...suiteOnly[0]!, status: "failed" as const, exitCode: 1 };
+    const failureTriage = suiteTriage([onBase]);
+    const report = buildValidationReport({
+      validation: [changedFailure],
+      validationPlan: { ...plan, commands: [plan.commands[0]!] },
+      failureTriage: {
+        ...failureTriage,
+        commands: [{ ...failureTriage.commands[0]!, command: changedFailure.command }],
+      },
+    });
+    expect(report.unexplainedCommands).toEqual([]);
+    expect(report.outcome).toBe("failed");
+    expect(report.failures[0]?.label).toBe("pre-existing");
+    expect(renderValidationReportMarkdown(report)).toContain(
+      "a changed-scope check lacks passing evidence",
+    );
+  });
+
+  type Entries = Parameters<typeof buildValidationReport>[0]["validation"];
+  const notPassed: Array<[string, ValidationFailureTriage, Entries]> = [
+    [
+      "a failure that is not pre-existing",
+      suiteTriage([onBase, failure("elsewhere", "unrelated", ["no-changed-dependency"])]),
+      suiteOnly,
+    ],
+    [
+      "a failure the change caused",
+      suiteTriage([onBase, failure("mine", "related", ["imports-changed-file"])]),
+      suiteOnly,
+    ],
+    [
+      "only a flaky failure",
+      suiteTriage([failure("r", "unrelated", ["passed-on-retry"], "flaky")]),
+      suiteOnly,
+    ],
+    ["a failed check no test explains", suiteTriage([onBase]), validation],
+    [
+      "the change's own tests failing",
+      suiteTriage([onBase]),
+      [{ ...validation[0]!, status: "failed" as const, exitCode: 1 }, ...suiteOnly.slice(1)],
+    ],
+    [
+      "omitted failures",
+      {
+        ...suiteTriage([onBase]),
+        commands: [{ ...suiteTriage([onBase]).commands[0]!, omittedFailures: 1 }],
+      },
+      suiteOnly,
+    ],
+  ];
+  test.each(notPassed)("%s is failed", (_name, failureTriage, entries) => {
+    expect(
+      buildValidationReport({ validation: entries, validationPlan: plan, failureTriage }).outcome,
+    ).toBe("failed");
+  });
+
+  test("a failed check without triage is failed, and the guard rejects an unknown outcome", () => {
+    const report = buildValidationReport({ validation: suiteOnly, validationPlan: plan });
+    expect(report.outcome).toBe("failed");
+    expect(isValidationReport({ ...report, outcome: "maybe" })).toBe(false);
+    // A report sealed before the outcome existed still reads.
+    const { outcome: _outcome, ...older } = report;
+    expect(isValidationReport(older)).toBe(true);
   });
 });
 

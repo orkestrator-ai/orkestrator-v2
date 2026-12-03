@@ -29,7 +29,8 @@ test.each(["custom", "restart", "reconsolidate", "automatic"] as const)(
       provider,
       async ({ service, storage, start, snapshot }) => {
         const automatic = kind === "automatic";
-        if (automatic) await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: true });
+        // The switch is on by default; a manual launch starts with it turned off.
+        await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: automatic });
         const started = await start();
         const id = started.id;
         const advance = (done: Parameters<typeof advanceUntil>[3]) =>

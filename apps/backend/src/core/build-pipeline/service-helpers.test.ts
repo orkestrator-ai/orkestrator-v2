@@ -30,6 +30,7 @@ import {
   normalizeTranscriptFingerprint,
   resumePromptFor,
   stageAfterReview,
+  recordedValidationFailed,
   transcriptFingerprint,
 } from "./service-helpers.js";
 
@@ -106,6 +107,94 @@ describe("stageAfterReview", () => {
         ? { sessionPhase: "verify", phase: "verifying" }
         : { sessionPhase: "address-findings", phase: "addressing-findings" },
     );
+  });
+});
+
+describe("stageAfterReview with recorded validation to address", () => {
+  test("a clean review goes to Address Findings when told to address recorded validation", () => {
+    expect(
+      stageAfterReview({ issues: [], testCoverageGaps: [] }, { addressRecordedValidation: true }),
+    ).toEqual({ sessionPhase: "address-findings", phase: "addressing-findings" });
+    expect(
+      stageAfterReview({ issues: [], testCoverageGaps: [] }, { addressRecordedValidation: false }),
+    ).toEqual({ sessionPhase: "verify", phase: "verifying" });
+  });
+});
+
+describe("recordedValidationFailed", () => {
+  const reference = {
+    kind: "file" as const,
+    id: "run-1",
+    round: 1,
+    preparedAt: "2026-12-03T00:00:00.000Z",
+    targetBranch: "main",
+    baseRef: "base",
+    headRef: "head",
+    filePath: ".orkestrator/review/run-1.json",
+    sha256: "a".repeat(64),
+    bytes: 10,
+    changedFileCount: 1,
+    limitations: [],
+  };
+  function run(id: string, statuses: string[]) {
+    return {
+      id,
+      results: statuses.map((status, index) => ({ id: `c${index}`, command: "x", status })),
+    } as unknown as NonNullable<BuildPipeline["validationRun"]>;
+  }
+
+  test("reads the package's own validation run", () => {
+    expect(recordedValidationFailed({ reviewPackage: reference })).toBe(false);
+    expect(
+      recordedValidationFailed({
+        reviewPackage: reference,
+        validationRun: run("run-1", ["passed", "failed"]),
+      }),
+    ).toBe(true);
+    expect(
+      recordedValidationFailed({
+        reviewPackage: reference,
+        validationRun: run("run-1", ["passed", "incomplete"]),
+      }),
+    ).toBe(true);
+    expect(
+      recordedValidationFailed({
+        reviewPackage: reference,
+        validationRun: run("run-1", ["passed", "skipped"]),
+      }),
+    ).toBe(false);
+  });
+
+  test("falls back to the reference's failure summary when the run is another one", () => {
+    const summary = {
+      mergeBase: null,
+      ids: ["0123456789abcdef"],
+      relatedIds: [],
+      related: 0,
+      unrelated: 1,
+      undetermined: 0,
+      unattributedCommands: 0,
+    };
+    expect(
+      recordedValidationFailed({
+        reviewPackage: { ...reference, failureSummary: summary },
+        validationRun: run("run-0", ["passed"]),
+      }),
+    ).toBe(true);
+    expect(
+      recordedValidationFailed({
+        reviewPackage: { ...reference, failureSummary: { ...summary, ids: [], unrelated: 0 } },
+      }),
+    ).toBe(false);
+  });
+
+  test("an inline package holds its own results, and no package has none", () => {
+    expect(recordedValidationFailed({})).toBe(false);
+    expect(
+      recordedValidationFailed({
+        reviewPackage: { validation: [{ command: "x", status: "failed" }] } as never,
+      }),
+    ).toBe(true);
   });
 });
 

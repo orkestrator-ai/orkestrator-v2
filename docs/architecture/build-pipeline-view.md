@@ -267,7 +267,10 @@ a transcript.
   `build-pipeline/service-helpers.ts`): the accepted report, a single
   reviewer's or the panel's consolidated one, goes to Address Findings when it has
   issues or test coverage gaps, and straight to Verify when it has neither. So
-  a clean pass is followed by Verify on the line, with no Address Findings node. The
+  a clean pass is followed by Verify on the line, with no Address Findings node,
+  unless the round's recorded validation failed and the pre-existing repair
+  switch (below) is on: then a clean review goes to Address Findings too, so
+  something tries to fix those failures (`recordedValidationFailed`). The
   fan-out opens the next stage before it drops `reviewFanout`, so a crash in
   between never leaves `reviewing` with nothing to drive it.
 - **Address Findings → Verify.** Address Findings submits a typed `address-findings-result` and Verify reads
@@ -282,12 +285,13 @@ a transcript.
   no report there either, and Verify is told none is available. A round with no Address Findings
   (a clean review) gives Verify no report.
 - **Pre-existing failures.** With Settings → Review's "Address Findings also
-  fixes pre-existing test failures on the base branch" switch on (off by
-  default), Address Findings also repairs recorded failures labelled
-  `pre-existing`, each in its own commit, and Verify counts those repairs. The
-  Address Findings session records the choice it ran with
-  (`addressFindingsPreExistingFailures`). See
-  [Repairing pre-existing failures](review-preparation.md#repairing-pre-existing-failures-opt-in).
+  fixes pre-existing test failures on the base branch" switch on (the default
+  since 2026-12-03), Address Findings also tries to repair recorded failures
+  labelled `pre-existing`, each in its own commit, and Verify counts those
+  repairs; one it cannot repair never blocks Verify. The Address Findings
+  session records the choice it ran with (`addressFindingsPreExistingFailures`).
+  See
+  [Repairing pre-existing failures](review-preparation.md#repairing-pre-existing-failures).
 - **Fan-out.** The live pass reads `reviewFanout.reviewers`: status, queue
   position ("queued · #3 of 7"), "starting", the error, issue counts. Reviewers
   with no session yet are nodes too. Once the pass is retired, each reviewer

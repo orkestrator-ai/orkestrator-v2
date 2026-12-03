@@ -126,6 +126,42 @@ describe("patching the global config", () => {
     });
   });
 
+  test("legacy unset opts out and Reset to default removes that override", async () => {
+    await withStorage(async (storage) => {
+      const registry = createCommandRegistry();
+      const runtime = new BackendRuntime({ emit: () => undefined });
+      const context = { storage, runtime } as CommandContext;
+      const key = "addressFindingsRepairsPreExisting";
+      try {
+        await registry.get("patch_global_config")!({ patch: {}, unset: [key] }, context);
+        expect(await registry.get("get_config")!({}, context)).toMatchObject({
+          global: { [key]: false },
+        });
+        expect(addressFindingsPreExistingFailurePolicy((await storage.loadConfig()).global)).toBe(
+          "excuse",
+        );
+        expect((await storage.globalSettingSources()).storedKeys).toContain(key);
+
+        expect(
+          await registry.get("reset_global_settings")!(
+            {
+              keys: [key],
+              expect: [{ key, present: true, value: false }],
+            },
+            context,
+          ),
+        ).toMatchObject({ status: "reset", config: { global: { [key]: true } } });
+        expect((await storage.loadOwnConfig()).global[key]).toBeUndefined();
+        expect((await storage.globalSettingSources()).storedKeys).not.toContain(key);
+        expect(addressFindingsPreExistingFailurePolicy((await storage.loadConfig()).global)).toBe(
+          "repair",
+        );
+      } finally {
+        runtime.shutdown();
+      }
+    });
+  });
+
   test("get_config decodes with malformed stored or inherited review values", async () => {
     await withStorage(async (storage) => {
       const config = defaultConfig();
@@ -151,14 +187,18 @@ describe("patching the global config", () => {
       };
       try {
         const own = await read();
-        expect(own).not.toHaveProperty("addressFindingsRepairsPreExisting");
+        // The malformed stored value is dropped, and the response reports the
+        // effective value: the default, on.
+        expect(own.addressFindingsRepairsPreExisting).toBe(true);
         expect(own.addressFindingsPreExistingRepairSupported).toBe(true);
-        await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: true });
+        await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: false });
         storage.inheritedGlobalSettings = () => ({ addressFindingsRepairsPreExisting: "true" });
         const inherited = await read();
-        expect(inherited).not.toHaveProperty("addressFindingsRepairsPreExisting");
+        // A malformed inherited value still masks the machine's own `false`,
+        // and is dropped, so the default applies.
+        expect(inherited.addressFindingsRepairsPreExisting).toBe(true);
         expect(addressFindingsPreExistingFailurePolicy((await storage.loadConfig()).global)).toBe(
-          "excuse",
+          "repair",
         );
         await storage.patchGlobalConfig({ addressFindingsRepairsPreExisting: false });
         storage.inheritedGlobalSettings = () => ({ addressFindingsRepairsPreExisting: true });

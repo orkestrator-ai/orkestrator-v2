@@ -217,6 +217,50 @@ test("fields explain their effective value and source; Modified tells overrides 
   expect(within(modified).queryByRole("button", { name: /Scrollback buffer/ }) === null).toBe(true);
 });
 
+test.each([true, false])(
+  "repair setting search and reset reflect the On default (effective %s)",
+  async (enabled) => {
+    const key = "addressFindingsRepairsPreExisting";
+    const backend = install(
+      { addressFindingsPreExistingRepairSupported: true, [key]: enabled },
+      enabled ? [] : [key],
+    );
+    renderInAppCommandScope(
+      <SettingsPage open defaultSection="general" onOpenChange={() => undefined} />,
+    );
+    fireEvent.change(searchField(), { target: { value: "base branch failures" } });
+    const results = await screen.findByRole("region", { name: "Settings search results" });
+    fireEvent.click(
+      await within(results).findByRole("button", { name: /^Address Findings also fixes/ }),
+    );
+    const explanation = await waitFor(() => {
+      const element = document.querySelector(
+        '[data-setting-explanation="review.address-findings-pre-existing"]',
+      );
+      expect(element?.textContent).toContain(
+        enabled ? "Default; nothing stored on Desk" : "Set on Desk",
+      );
+      return element!;
+    });
+    expect(explanation.textContent).toContain(enabled ? "Effective: On" : "Effective: Off");
+    if (enabled) {
+      expect(explanation.textContent).not.toContain("Differs from default");
+      expect(
+        within(explanation as HTMLElement).queryByRole("button", { name: /Reset/ }) === null,
+      ).toBe(true);
+    } else {
+      fireEvent.click(
+        within(explanation as HTMLElement).getByRole("button", { name: /Reset.*pre-existing/ }),
+      );
+      const dialog = await screen.findByRole("alertdialog");
+      expect(within(dialog).getByTestId("reset-preview").textContent).toContain(
+        "After resetOn (default)",
+      );
+      expect(backend.resets).toEqual([]);
+    }
+  },
+);
+
 test("a reset previews its effect, refuses a value that moved, and removes the override on confirm", async () => {
   const backend = install({ debugLogging: true }, ["debugLogging"]);
   backend.beforeReset = () => {

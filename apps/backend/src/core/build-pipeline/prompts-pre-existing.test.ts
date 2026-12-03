@@ -1,11 +1,13 @@
 /**
- * The opt-in "Address Findings also fixes pre-existing test failures"
- * setting (`address-findings-pre-existing.ts`) as the prompt builders see it.
+ * The "Address Findings also fixes pre-existing test failures" setting
+ * (`address-findings-pre-existing.ts`) as the prompt builders see it.
  *
- * With the default policy every Address Findings and Verify prompt must stay
+ * With the `excuse` policy (the switch turned off, and every run recorded
+ * without a policy) each Address Findings and Verify prompt must stay
  * byte-for-byte what it was before the setting existed. The digests below
- * were taken from the builders as they were before the setting was added;
- * change them only when the default-path text is meant to change.
+ * were taken from the builders as they were before the setting was added,
+ * and updated on 2026-12-03 when the validation report guide gained its
+ * `outcome` and test counts; change them only when the excuse-path text is meant to change.
  */
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
@@ -51,7 +53,7 @@ const builders: Array<{
 }> = [
   {
     name: "pipeline Address instruction",
-    digest: "76a1e08c2c9065591805cbd8d2004d718506ec4bd1b9e9aba9bb7689cd841478",
+    digest: "38147e4c003a37bce0ef725e05013156ae60467be984f76521562638d33f89bd",
     build: (...policy) => addressFindingsValidationInstruction(reviewPackage, "release", ...policy),
   },
   {
@@ -61,12 +63,12 @@ const builders: Array<{
   },
   {
     name: "graph Address node guidance",
-    digest: "ff1e2608d9f278b71fa6f7bf10ad7e98a105b9f9a3d4726383c937e8907eb0b3",
+    digest: "66ec28bf8b4552eba0e5abb4ac63205017a9a385c702afbe17b9168e2332611d",
     build: (...policy) => addressFindingsValidationGuidance(reviewPackage, "release", ...policy),
   },
   {
     name: "Multi Review instruction with the rerun rule",
-    digest: "0de0dd767cf11d8c3584ed90a97a8e0768c68099070c7c913605e161984d7eb3",
+    digest: "d3046e692f795b657732f15734815162a16f4c70130793c39e9bf6a7452822d1",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,
@@ -78,7 +80,7 @@ const builders: Array<{
   },
   {
     name: "Multi Review instruction with verified checks",
-    digest: "f3f1de8300c36902ad62c93169acd9313d9d78e3c73ed46de2f926856155c4d5",
+    digest: "9059bb7978bfc95f89b1df016a12d8177fba43317f3ef14732c2848fde53498b",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,
@@ -95,7 +97,7 @@ const builders: Array<{
   },
 ];
 
-describe("pre-existing failure policy: off (the default)", () => {
+describe("pre-existing failure policy: excuse (switch off, or a run recorded without a policy)", () => {
   for (const { name, digest, build } of builders) {
     test(`${name} is byte-for-byte today's text, omitted or explicit`, () => {
       expect(sha256(build())).toBe(digest);
@@ -103,7 +105,7 @@ describe("pre-existing failure policy: off (the default)", () => {
     });
   }
 
-  test("no default-path prompt mentions the pre-existing repair rule", () => {
+  test("no excuse-path prompt mentions the pre-existing repair rule", () => {
     for (const { build } of builders) {
       expect(build()).not.toContain("**Pre-existing failures**");
       expect(build()).not.toContain("**Pre-existing repairs**");

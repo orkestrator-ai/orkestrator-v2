@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   addressFindingsPreExistingFailurePolicy,
+  addressFindingsRepairsPreExistingEnabled,
   isAddressFindingsPreExistingFailurePolicy,
   recordedAddressFindingsPreExistingFailurePolicy,
 } from "./address-findings-pre-existing.js";
@@ -8,19 +9,23 @@ import { INHERITED_GLOBAL_SETTING_KEYS } from "./controller-settings.js";
 import { RESETTABLE_GLOBAL_SETTING_KEYS } from "./setting-sources.js";
 
 describe("Address Findings pre-existing failure policy", () => {
-  test("only an explicit true repairs; a missing or malformed setting is off", () => {
+  test("only an explicit false excuses; a missing or malformed setting repairs", () => {
     expect(
       addressFindingsPreExistingFailurePolicy({ addressFindingsRepairsPreExisting: true }),
     ).toBe("repair");
     expect(
       addressFindingsPreExistingFailurePolicy({ addressFindingsRepairsPreExisting: false }),
     ).toBe("excuse");
-    // An older config or peer has no field.
-    expect(addressFindingsPreExistingFailurePolicy({})).toBe("excuse");
-    expect(addressFindingsPreExistingFailurePolicy(undefined)).toBe("excuse");
+    // A config that never changed the switch has no field.
+    expect(addressFindingsPreExistingFailurePolicy({})).toBe("repair");
+    expect(addressFindingsPreExistingFailurePolicy(undefined)).toBe("repair");
     expect(
-      addressFindingsPreExistingFailurePolicy({ addressFindingsRepairsPreExisting: "true" }),
-    ).toBe("excuse");
+      addressFindingsPreExistingFailurePolicy({ addressFindingsRepairsPreExisting: "false" }),
+    ).toBe("repair");
+    expect(addressFindingsRepairsPreExistingEnabled({})).toBe(true);
+    expect(
+      addressFindingsRepairsPreExistingEnabled({ addressFindingsRepairsPreExisting: false }),
+    ).toBe(false);
   });
 
   test("a recorded policy reads back, and a record without one is excuse", () => {

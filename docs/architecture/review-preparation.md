@@ -21,7 +21,9 @@ classifies each failing test from evidence that already exists
 ([failure triage](#failure-triage)). Address Findings runs targeted checks for the files
 it edits and fixes the recorded failures that relate to the ticket or the
 branch; for one it believes unrelated it cites the triage, and it never runs a
-check against the target branch. Multi Review's Address Findings follows the
+check against the target branch. With the pre-existing repair switch on (the
+default) it also tries to repair failures the merge base already has
+([below](#repairing-pre-existing-failures)). Multi Review's Address Findings follows the
 same rules against its branch
 ([below](#multi-reviews-address-findings-repairs-failed-validation-too)). It ends by submitting a typed fix result
 ([below](#the-address-findings--verify-handoff)). Verify is a quick acceptance review of
@@ -144,18 +146,24 @@ automatic Address Findings even when the consolidated report is empty.
 The clean-review shortcut to Auto-PR requires both an empty report and no
 recorded validation to triage.
 
-## Repairing pre-existing failures (opt-in)
+## Repairing pre-existing failures
 
-Settings → Review has a switch, **Address Findings also fixes pre-existing
-test failures on the base branch** (global `addressFindingsRepairsPreExisting`,
-`packages/protocol/src/address-findings-pre-existing.ts`). It is **off by
-default**, for new and existing installs. The switch is disabled when the
-command node does not advertise support. It is a review preference, so a
-command node hands it to the machines it controls
-(`INHERITED_GLOBAL_SETTING_KEYS`) and it can be reset to the default.
+Verify excuses a failure confirmed on the merge base. The validation report
+reads `passed-except-pre-existing` when the other execution evidence supports
+that outcome ([below](#the-validation-report)). The step that
+fixes issues still tries to repair it. Settings → Review has a switch,
+**Address Findings also fixes pre-existing test failures on the base branch**
+(global `addressFindingsRepairsPreExisting`,
+`packages/protocol/src/address-findings-pre-existing.ts`). It is **on by
+default** since 2026-12-03, when the user asked on the validation ticket for
+the fixing step to try pre-existing failures too; only an explicit `false`
+turns it off. The switch is disabled when the command node does not advertise
+support. It is a review preference, so a command node hands it to the
+machines it controls (`INHERITED_GLOBAL_SETTING_KEYS`) and it can be reset to
+the default.
 
-- **Off.** Every Address Findings prompt and Verify prompt is byte-for-byte what
-  it was before the switch existed: the repair rule fixes failures related to
+- **Off.** Every Address Findings prompt and Verify prompt is what it was
+  before the switch existed: the repair rule fixes failures related to
   the ticket or branch and the excuse rule lets the rest be left with evidence.
   `build-pipeline/prompts-pre-existing.test.ts` pins those texts by digest.
 - **On.** After the unchanged repair and excuse rules, the prompt adds a
@@ -167,12 +175,23 @@ command node hands it to the machines it controls
   skipping or deleting the test; commit each such repair on its own, apart from
   the branch's own fixes; rerun only the repaired check; and list each repair
   separately (a `Pre-existing repair:` note in the pipeline's Address Findings
-  result, or its own entry in Multi Review's summary). Repair the root cause
-  of a flaky test when the ticket explicitly requires it or the failure is
-  related to the branch. For incidental flakes, follow the repository's
-  flaky-test register instructions or leave the failure with its evidence.
-  `unrelated` and `undetermined` failures keep today's handling. The rule is
-  given only with recorded validation, where those labels exist.
+  result, or its own entry in Multi Review's summary). One that cannot be
+  repaired within a reasonable change is left with its evidence. Repair the
+  root cause of a flaky test when the ticket explicitly requires it or the
+  failure is related to the branch. For incidental flakes, follow the
+  repository's flaky-test register instructions or leave the failure with its
+  evidence. `unrelated` and `undetermined` failures keep today's handling. The
+  rule is given only with recorded validation, where those labels exist.
+- **A clean review still reaches Address Findings.** In the Build pipeline a
+  review with no findings used to go straight to Verify, which passes a
+  pre-existing failure without anything trying to fix it. With the switch on,
+  a clean review whose round recorded a failed or incomplete check goes to
+  Address Findings instead (`stageAfterReview` with
+  `recordedValidationFailed`, `build-pipeline/service-helpers.ts`); it also
+  repairs any failure the branch caused there rather than in a later Rework
+  round. With the switch off a clean review routes as before. Multi Review
+  already sends a clean review with failed validation to Address Findings
+  ([above](#multi-reviews-address-findings-repairs-failed-validation-too)).
 - **Verify.** When this round's Address Findings ran with the switch on, the
   pipeline's Verify adds `VERIFICATION_PRE_EXISTING_REPAIR_RULE`: a
   pre-existing failure repaired by a commit after the validated headRef, still
@@ -196,11 +215,22 @@ also record the field only for `repair`, so their default shape is preserved.
 A graph's Verify node does not know the Address node's choice and keeps
 today's rule.
 
+**The value a client sees.** A config that never changed the switch has no
+field. `get_config` reports the effective value (`redactGlobalConfig`,
+`commands/validation.ts`), so a client shows what its backend does without
+knowing that backend's default: an older backend still reads absent as off.
+The settings form stores `true` or `false` once the user changes it, never
+an unset, for the same reason. An older client's `patch_global_config` unset
+for this setting writes an explicit `false` on current backends. The
+`reset_global_settings` command removes the override and restores the backend's
+default.
+
 **The trade-off.** Repairing pre-existing failures makes pull requests larger
 and mixes unrelated fixes into a change, even in their own commits; and builds
 running in parallel on the same base can each repair the same failing test and
-then conflict. That is why the switch is off by default (chosen on
-2026-11-26).
+then conflict. The switch was off by default from 2026-11-26 for that reason;
+on 2026-12-03 the user chose to have the fixing step try pre-existing failures
+by default, accepting the trade-off.
 
 ## Fresh discovery for arbitrary repositories
 
@@ -494,6 +524,16 @@ Package generation also writes `validationReport`
 `validation`, `validationPlan` and `failureTriage` and never from a new run. It
 is what every reader starts with:
 
+- `outcome`: the round judged for this change. `passed` when at least one check ran,
+  every check that ran passed, and any planned changed-scope checks have
+  passing evidence; `passed-except-pre-existing` when checks failed but every
+  failing execution is accounted for by its own listed tests, all planned
+  changed-scope checks passed or were covered by a passing changed-scope check, every failure's triage verdict is `unrelated` and each is labelled
+  `pre-existing` (or `flaky` beside one), so validation passed for this change
+  and the failures are the merge base's; `failed` otherwise, including a
+  failure no listed test explains or failures counted but not listed. Prompts
+  tell readers not to report a `passed-except-pre-existing` change as failing
+  validation or unverified. Absent when no checks ran and on older reports.
 - `changedTests`: the result of each `changed`-scope command, apart from every
   other suite, so a failing unrelated suite cannot hide whether the change's
   own tests passed. Each entry carries `testsRun` when the command printed a

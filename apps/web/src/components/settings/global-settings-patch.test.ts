@@ -90,9 +90,10 @@ describe("globalConfigPatchFromCoreFields", () => {
     });
   });
 
-  test("the pre-existing failure repair switch is off by default, stored on, removed off", () => {
+  test("the pre-existing failure repair switch shows the backend's value and stores both choices", () => {
+    // A renderer config without the field is an older backend, which reads
+    // absent as off; a current backend always reports its effective value.
     expect(baseline.addressFindingsRepairsPreExisting).toBe(false);
-    // An install or older config without the field reads as off.
     const { addressFindingsRepairsPreExisting: _absent, ...withoutField } =
       appCommandStore(configStore).getState().config.global;
     expect(storedCoreFields(withoutField).addressFindingsRepairsPreExisting).toBe(false);
@@ -101,9 +102,10 @@ describe("globalConfigPatchFromCoreFields", () => {
       patch: { addressFindingsRepairsPreExisting: true },
       unset: [],
     });
+    // Off is stored, not removed: on a current backend an absent field is on.
     expect(globalConfigPatchFromCoreFields(baseline, on)).toEqual({
-      patch: {},
-      unset: ["addressFindingsRepairsPreExisting"],
+      patch: { addressFindingsRepairsPreExisting: false },
+      unset: [],
     });
     expect(
       storedCoreFields({

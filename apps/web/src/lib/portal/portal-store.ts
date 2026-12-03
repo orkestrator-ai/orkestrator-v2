@@ -64,6 +64,22 @@ export interface PortalState {
 
 const REFRESH_DEBOUNCE_MS = 100;
 
+function normalizeNodeEnvironments(node: NodeSummary): NodeSummary {
+  // Supported command nodes can still omit these fields. Publish the same
+  // nullable shape as current producers before the sidebar consumes it.
+  if (!Array.isArray(node.environments)) return node;
+  return {
+    ...node,
+    environments: node.environments.map((environment) => ({
+      ...environment,
+      deleteFailure:
+        typeof environment.deleteFailure === "string" ? environment.deleteFailure : null,
+      deletingSince:
+        typeof environment.deletingSince === "string" ? environment.deletingSince : null,
+    })),
+  };
+}
+
 /** A routed write's answer was lost; the command node recorded it against the node. */
 export class OutcomeUnknownError extends Error {
   constructor(
@@ -173,7 +189,7 @@ export class PortalStore {
     this.store.setState((state) => ({
       selfId: summariesValue?.selfId ?? statusValue?.nodeId ?? state.selfId,
       status: statusValue ?? state.status,
-      nodes: summariesValue?.nodes ?? state.nodes,
+      nodes: summariesValue?.nodes.map(normalizeNodeEnvironments) ?? state.nodes,
       commandRelease: summariesValue
         ? summariesValue.selfVersion
           ? { version: summariesValue.selfVersion, domains: summariesValue.selfDomains ?? null }

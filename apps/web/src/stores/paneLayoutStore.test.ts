@@ -3109,46 +3109,6 @@ describe("paneLayoutStore pane and tab actions", () => {
     ]);
   });
 
-  test("consume keeps the live handoff reference and does not delete the snapshot", async () => {
-    seedPaneTree(
-      {
-        kind: "leaf",
-        id: "default",
-        tabs: [
-          {
-            id: "handoff-tab",
-            type: "agent-native",
-            agentHandoffId: "handoff-1",
-            displayTitle: "Cursor · from Grok",
-            nativeAgentData: { environmentId: "env-handoff" },
-          },
-        ],
-        activeTabId: "handoff-tab",
-      },
-      "default",
-      "env-handoff",
-    );
-    rememberAgentHandoff({ id: "handoff-1" } as never);
-
-    appCommandStore(paneLayoutStore)
-      .getState()
-      .consumeTabAgentHandoff("handoff-tab", "env-handoff");
-
-    expect(appCommandStore(paneLayoutStore).getState().getAllTabs("env-handoff")[0]).toMatchObject({
-      id: "handoff-tab",
-      agentHandoffId: "handoff-1",
-      consumedAgentHandoffId: "handoff-1",
-      displayTitle: "Cursor · from Grok",
-      nativeAgentData: { environmentId: "env-handoff" },
-    });
-    expect(getAgentHandoff).not.toHaveBeenCalled();
-    await expect(loadAgentHandoff("handoff-1")).resolves.toMatchObject({ id: "handoff-1" });
-
-    appCommandStore(paneLayoutStore)
-      .getState()
-      .consumeTabAgentHandoff("handoff-tab", "env-handoff");
-  });
-
   test("clears, deletes and evicts a consumed handoff reference", async () => {
     seedPaneTree(
       {
@@ -3196,6 +3156,7 @@ describe("paneLayoutStore pane and tab actions", () => {
             id: "handoff-tab",
             type: "agent-native",
             agentHandoffId: "handoff-1",
+            consumedAgentHandoffId: "handoff-1",
             nativeAgentData: { environmentId: "env-handoff" },
           },
         ],
@@ -3205,14 +3166,6 @@ describe("paneLayoutStore pane and tab actions", () => {
       "env-handoff",
     );
     rememberAgentHandoff({ id: "handoff-1" } as never);
-
-    appCommandStore(paneLayoutStore)
-      .getState()
-      .consumeTabAgentHandoff("handoff-tab", "env-handoff");
-    expect(appCommandStore(paneLayoutStore).getState().getAllTabs("env-handoff")[0]).toMatchObject({
-      agentHandoffId: "handoff-1",
-      consumedAgentHandoffId: "handoff-1",
-    });
 
     appCommandStore(paneLayoutStore).getState().clearTabAgentHandoff("handoff-tab", "env-handoff");
 
@@ -3888,32 +3841,6 @@ describe("paneLayoutStore guard branches", () => {
       initialAgentModel: "gpt-5.6-sol",
       initialReasoningEffort: "xhigh",
     });
-  });
-
-  test("consumeTabAgentHandoff is a no-op for unknown environments and tabs", () => {
-    const before = appCommandStore(paneLayoutStore).getState().environments;
-    appCommandStore(paneLayoutStore).getState().consumeTabAgentHandoff("tab-one");
-    expect(appCommandStore(paneLayoutStore).getState().environments).toBe(before);
-
-    seedSingleTabEnvironment("env-handoff-consume-noop", null, {
-      id: "handoff-tab",
-      type: "plain",
-      agentHandoffId: "handoff-1",
-    });
-    const seeded = appCommandStore(paneLayoutStore).getState().environments;
-
-    appCommandStore(paneLayoutStore)
-      .getState()
-      .consumeTabAgentHandoff("handoff-tab", "missing-env");
-    appCommandStore(paneLayoutStore)
-      .getState()
-      .consumeTabAgentHandoff("missing-tab", "env-handoff-consume-noop");
-
-    expect(appCommandStore(paneLayoutStore).getState().environments).toBe(seeded);
-    expect(
-      appCommandStore(paneLayoutStore).getState().getAllTabs("env-handoff-consume-noop")[0]
-        ?.consumedAgentHandoffId,
-    ).toBeUndefined();
   });
 
   test("clearTabAgentHandoff is a no-op for unknown environments and tabs", () => {

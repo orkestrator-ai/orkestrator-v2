@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { decodeCommandResult } from "@orkestrator/protocol/contract";
+import { getNodeSummariesCommand } from "@orkestrator/protocol/contract/domains/nodes";
 import { PROJECT_COPY_CHANGED_EVENT } from "@orkestrator/protocol/project-copy";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
+import { nodeEnvironmentRowFacts } from "@/components/environments/environment-row-facts";
+import type { MachineView } from "@/lib/federation/aggregate";
 import { listMachineAgentAccounts } from "@/lib/backend/agent-accounts";
 import { loadHandoverPlan } from "@/lib/command-handover";
 import { invoke } from "@/lib/native/backend";
@@ -112,6 +117,66 @@ async function callEveryPortalApi() {
 }
 
 describe("portal APIs are command-scope calls (plan item 5004)", () => {
+  test("normalizes deletion details omitted by a supported command node before building row facts", async () => {
+    const backendId = "bk_leaf" as BackendId;
+    const projectId = "project-1";
+    const ordinary = toNodeEnvironmentSummary(backendId, { id: "ordinary", projectId })!;
+    const { deleteFailure, deletingSince, ...floorSummary } = ordinary;
+    expect([deleteFailure, deletingSince]).toEqual([null, null]);
+    const runningWithoutTimestamp = { ...floorSummary, deleting: true };
+    const deletingSinceWithTimestamp = "2026-12-03T01:00:00.000Z";
+    const decoded = decodeCommandResult(getNodeSummariesCommand, {
+      selfId: "bk_command",
+      selfVersion: "2.39.1-beta",
+      nodes: [
+        {
+          nodeId: backendId,
+          environments: [
+            floorSummary,
+            runningWithoutTimestamp,
+            { ...runningWithoutTimestamp, deletingSince: deletingSinceWithTimestamp },
+            { ...runningWithoutTimestamp, deleteFailure: "Deletion failed" },
+          ],
+        },
+      ],
+    });
+    if (decoded._tag === "Failure") throw decoded.failure;
+    invokeMock.mockImplementation(async (command: string) =>
+      command === "get_node_summaries" ? decoded.success : answerAsCommandNode(command),
+    );
+    await portalStore.refresh();
+
+    const { environments } = portalStore.getState().nodes[0]!;
+    const machine: MachineView = {
+      backendId,
+      connectionId: backendId,
+      name: "Leaf",
+      colorToken: "teal",
+      bound: false,
+      freshness: "current",
+      transport: "connected",
+      projects: [],
+      environmentsByProject: new Map([[projectId, environments]]),
+      truncated: false,
+      loadedAt: 1,
+    };
+    const facts = environments.map((environment) =>
+      nodeEnvironmentRowFacts(machine, environment, { busy: false, writable: true }, false),
+    );
+    expect(
+      facts.map(({ deleting, deleteFailure, deletingSince }) => ({
+        deleting,
+        deleteFailure,
+        deletingSince,
+      })),
+    ).toEqual([
+      { deleting: false, deleteFailure: null, deletingSince: null },
+      { deleting: true, deleteFailure: null, deletingSince: null },
+      { deleting: true, deleteFailure: null, deletingSince: deletingSinceWithTimestamp },
+      { deleting: false, deleteFailure: "Deletion failed", deletingSince: null },
+    ]);
+  });
+
   test("an app window never reads the portal global; every portal API calls its command scope", async () => {
     const portal = watchPortalGlobal({ invoke: mock(), listen: mock() });
     await callEveryPortalApi();

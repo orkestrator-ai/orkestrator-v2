@@ -146,6 +146,40 @@ describe("against the backend", () => {
     ).toEqual(layout);
   });
 
+  test("keeps the latest edit made during the first read after save and refresh", async () => {
+    const server = fakeBackend();
+    const stored = single();
+    const revision = server.remoteSave("p", stored);
+    const read = Promise.withResolvers<CoordinatorPaneLayoutRecord>();
+    invokeMock.mockImplementationOnce(() => read.promise);
+
+    const store = appCommandStore(coordinatorPaneLayoutStore);
+    const early = focusCoordinatorPane(stored, stored.activePaneId, "side-1");
+    const latest = focusCoordinatorPane(stored, stored.activePaneId, "side-2");
+    store.getState().setLayout("p", early);
+    const hydrating = store.getState().hydrate("p");
+    await flushPromises();
+    expect(invokeMock).toHaveBeenCalledWith("get_coordinator_pane_layout", { projectId: "p" });
+    store.getState().setLayout("p", latest);
+    read.resolve(server.records.get("p")!);
+    await hydrating;
+    await flushPromises();
+
+    expect(server.saves).toEqual([{ projectId: "p", expectedRevision: revision }]);
+    expect(server.records.get("p")).toMatchObject({ layout: latest, revision: revision + 1 });
+    expect(store.getState().entries.p).toMatchObject({
+      layout: latest,
+      revision: revision + 1,
+      ready: true,
+    });
+    await store.getState().hydrate("p");
+    expect(store.getState().entries.p).toMatchObject({
+      layout: latest,
+      revision: revision + 1,
+      ready: true,
+    });
+  });
+
   test("saves changes in order, each against the revision the last one returned", async () => {
     const server = fakeBackend();
     await appCommandStore(coordinatorPaneLayoutStore).getState().hydrate("p");

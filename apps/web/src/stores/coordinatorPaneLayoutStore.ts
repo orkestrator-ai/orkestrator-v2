@@ -295,6 +295,8 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
         try {
           const record = await layoutApi(scope).getCoordinatorPaneLayout(projectId);
           if (!live(started)) return;
+          // A first read for this project owns any edit queued against it.
+          if (hydrating.has(projectId) || unconfirmedEdits.get(projectId) !== layout) continue;
           patch(projectId, { revision: record?.revision ?? 0 });
         } catch {
           continue; // Still unconfirmed; the next mount or reconnect tries again.
@@ -317,8 +319,12 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
       try {
         const record = await layoutApi(scope).getCoordinatorPaneLayout(projectId);
         if (!live(started)) return;
+        // Publish the queued layout with the revision it will be saved against.
+        const localEdit = pending.get(projectId) ?? unconfirmedEdits.get(projectId);
+        unconfirmedEdits.delete(projectId);
+        if (localEdit) pending.set(projectId, localEdit);
         patch(projectId, {
-          layout: unconfirmedEdits.get(projectId) ?? record?.layout ?? entry(projectId)?.layout,
+          layout: localEdit ?? record?.layout ?? entry(projectId)?.layout,
           revision: record?.revision ?? 0,
           ready: true,
           failed: false,
@@ -328,8 +334,8 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
         readFailed(projectId, started);
         return;
       }
-      await sendUnconfirmedEdits(started);
       if (live(started) && pending.has(projectId)) void flush(projectId);
+      await sendUnconfirmedEdits(started);
     };
 
     /** One read per project at a time; a mount, a retry and a resync share it. */

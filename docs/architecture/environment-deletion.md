@@ -214,8 +214,10 @@ which is the ordinary delete. A delete clears `deletionError` before it does
 anything else, and a restart still retries it. Node summaries carry this as
 `deleting: true` for every tombstone, including failed deletes, so availability
 filters keep fencing them. `deleteFailure` is a fixed, content-free message, or
-`null` when no failure is recorded; raw errors stay on the owning machine. Rows
-suppress the spinner when it is set. The bound machine view uses the same failure and tombstone helpers.
+`null` when no failure is recorded; raw errors stay on the owning machine. The
+portal fills in `null` for deletion details omitted by a supported command node.
+Rows suppress the spinner when a failure is set. The bound machine view uses
+the same failure and tombstone helpers.
 
 A delete with no failure past two minutes says so under its name, with the
 stage it is on ("Still deleting after 4 min: removing the worktree", from

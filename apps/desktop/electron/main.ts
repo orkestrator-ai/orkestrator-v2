@@ -1,5 +1,8 @@
 import { appShortcut } from "@orkestrator/protocol/keyboard-shortcuts";
-import { startEventLoopStallMonitor } from "@orkestrator/protocol/event-loop-stall-monitor";
+import {
+  createAnnouncedSleepTracker,
+  startEventLoopStallMonitor,
+} from "@orkestrator/protocol/event-loop-stall-monitor";
 import { readHostCpuTimes } from "@orkestrator/protocol/node/host-cpu-times";
 import {
   app,
@@ -12,6 +15,7 @@ import {
   nativeImage,
   net,
   Notification,
+  powerMonitor,
   protocol,
   safeStorage,
   session,
@@ -192,6 +196,7 @@ import {
 } from "./command-handover.js";
 import { ArtifactHostManager } from "./artifact-host-manager.js";
 import {
+  followAnnouncedSleeps,
   reportArtifactHostDiagnostics,
   reportMainThreadStall,
   reportMainThreadSuspension,
@@ -442,6 +447,7 @@ const nativeDialogs = createNativeDialogs<BrowserWindow>({
 });
 nativeDialogs.install();
 installUncaughtExceptionDialog(process, nativeDialogs);
+const announcedSleeps = createAnnouncedSleepTracker();
 startEventLoopStallMonitor({
   report: (stall) => reportMainThreadStall(stall, (lagMs) => nativeDialogs.describeStall(lagMs)),
   reportSuspension: reportMainThreadSuspension,
@@ -451,7 +457,15 @@ startEventLoopStallMonitor({
   },
   // A sleeping host is a suspension, not a stall (docs/architecture/logging.md).
   hostCpuTimes: () => readHostCpuTimes(),
+  announcedSleepMs: (window) => announcedSleeps.sleptMs(window),
 });
+// powerMonitor cannot be used before ready; a sleep before then is left to the counters.
+void app
+  .whenReady()
+  .then(() => followAnnouncedSleeps(powerMonitor, announcedSleeps))
+  .catch((error: unknown) =>
+    desktopLog.warn("power-events.unavailable", { error: formatLogError(error) }),
+  );
 const showNonBlockingError = (title: string, detail: string): void => {
   void showRestartPrompt({
     title,

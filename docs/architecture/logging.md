@@ -559,9 +559,9 @@ along. The `source` a relay adds is kept only as a known provider plus an enviro
 | `storage` | `snapshot.integrity-failed` | none | A snapshot failed its integrity check. |
 | `storage` | `operation.slow` | `database`, `op`, `table`, `mode`, `durationMs`, `beginMs`, `sqlMs`, `commitMs`, `busy`, `folded`, `foldedMaxMs` | A synchronous SQLite call held the event loop for 250 ms or more; see [what ran during a stall](#what-ran-during-a-stall). |
 | `event-loop` | `stalled` | `lagMs`, `intervalMs`, `cpuMs`, `hostSuspendedMs`, `storageMs`, `storageDatabase`, `storageOp`, `storageTable`, `storageLongestMs`, `storageBusy`, `commandsInFlight`, `blockingCommandMs`, `jobsInWindow` | A stall of 10 seconds or more: only at `error`, not the routine `warn`. The `storage*` and command fields are the backend's [stall context](#what-ran-during-a-stall). Time the host slept is not counted; see [host sleep is not a stall](#host-sleep-is-not-a-stall). |
-| `event-loop` | `host-suspended` | `suspendedMs`, `lagMs`, `intervalMs`, `suppressed` | A timer was late because the machine slept, at `info`. At most one line per 30 s; `suppressed` counts the ones between. |
+| `event-loop` | `host-suspended` | `suspendedMs`, `lagMs`, `intervalMs`, `suppressed`, `announcedMs` | A timer was late because the machine slept, at `info`. At most one line per 30 s; `suppressed` counts the ones between. `announcedMs` is the part the OS announced, when the process listens for that. |
 | `desktop` | `main-thread.stalled` | `lagMs`, `intervalMs`, `cpuMs`, `hostSuspendedMs` | The same, for the main process. |
-| `desktop` | `main-thread.host-suspended` | `suspendedMs`, `lagMs`, `intervalMs`, `suppressed` | The same, for the main process. |
+| `desktop` | `main-thread.host-suspended` | `suspendedMs`, `lagMs`, `intervalMs`, `suppressed`, `announcedMs` | The same, for the main process, which does listen: `announcedMs` is the part Electron's `powerMonitor` announced. |
 | `backend` | `previous-run` | `outcome`, `ranForMs`, `lastSeenAgoMs` | This start read how the previous run ended, from the [health summary](#health-summary-and-the-clean-exit-marker). |
 | `logging` | `essential.started` | `owner` | This process began writing the file. |
 | `logging` | `essential.stopped` | `owner` | It stopped, in an orderly exit. |
@@ -1388,6 +1388,40 @@ can share a tick; CPU work alone does not veto suspension. On Linux
 `CLOCK_MONOTONIC` already stops during suspend, so a sleep there was never
 late and this changes nothing.
 
+The desktop also hears the OS announce a sleep. Electron's `powerMonitor`
+emits `suspend` before the host sleeps and `resume` after it wakes; the main
+process feeds both to `createAnnouncedSleepTracker`
+(`packages/protocol/src/event-loop-stall-monitor.ts`) through
+`followAnnouncedSleeps` (`apps/desktop/electron/diagnostic-logging.ts`), and
+the monitor reads it as `announcedSleepMs` for a late tick only. The part of
+the late tick's window between `suspend` and `resume` is sleep, whatever the
+CPU counters say, and the larger of the two estimates is taken out. This needs
+no assumption about how a platform accounts CPU time across a sleep, which is
+the part never qualified on macOS (below). The rules that keep it honest:
+
+- A late timer can run before the `resume` notification is dispatched, so a
+  `suspend` with no `resume` yet counts to the end of the window.
+- A `suspend` with no `resume` stops counting once a tick runs 30 s after it
+  (`ANNOUNCED_SUSPEND_GRACE_MS`): the host did not sleep, so it cannot hide
+  later stalls. At most eight sleeps are kept.
+- Time before the `suspend` stays a stall, and the process-CPU guard above
+  applies to the announced estimate too.
+- `powerMonitor` is subscribed once the app is ready; a sleep before then is
+  left to the counters, and a failure to subscribe is logged as
+  `desktop` `power-events.unavailable`.
+
+The suspension line carries `announcedMs` when the OS announced any of the
+sleep, so a later digest can tell which source found it.
+
+Self-improvement digest 20261202T234921Z-f411777f counted 535
+`main-thread.stalled` lines over 28 days, the worst 1,071,051 ms (about 18
+minutes, the shape of a sleep), on two macOS machines. 533 of them carry no
+version: the backend's `starting` line recorded its `version` only from
+2.39.3-beta (17 November), so they come from builds before the counter check
+above shipped in 2.39.4-beta. Two came from 2.39.11-beta, after it; their
+records hold no more than their timing, so whether they were sleeps the
+counters missed is unknown. The announced-sleep source was added for that
+case.
 
 The real-counter integration test
 (`packages/protocol/src/node/host-cpu-times.integration.test.ts`) checks that
@@ -1396,7 +1430,7 @@ a timer with the host awake. This is not a suspend/resume qualification.
 Actual macOS suspend/resume remains unverified: on a disposable profile on
 that platform, capture monotonic elapsed time and host-counter advances across
 a manually initiated sleep, and check that their difference matches the
-reported suspension. Also check an awake busy block and a blocking wait remain
+reported suspension, and that the desktop's line carries `announcedMs`. Also check an awake busy block and a blocking wait remain
 stalls. Do not infer hardware qualification from the injected-clock tests.
 
 ## The Electron relay

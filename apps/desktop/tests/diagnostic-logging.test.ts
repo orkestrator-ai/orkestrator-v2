@@ -5,8 +5,10 @@ import type {
   ArtifactHostBlockReason,
   ArtifactHostRejectReason,
 } from "../electron/artifact-host-session.js";
+import { EventEmitter } from "node:events";
 import {
   artifactHostDiagnosticFields,
+  followAnnouncedSleeps,
   reportArtifactHostDiagnostics,
   reportMainThreadStall,
   reportMainThreadSuspension,
@@ -131,6 +133,41 @@ describe("desktop diagnostic logging", () => {
         },
       },
     ]);
+  });
+
+  test("a suspension the OS announced says how much of it was announced", () => {
+    reportMainThreadSuspension({
+      suspendedMs: 1_071_051,
+      lagMs: 1_071_051,
+      endedAt: "t",
+      intervalMs: 500,
+      suppressed: 0,
+      announcedMs: 1_071_051,
+    });
+    expect(capture.records()[0]?.fields).toEqual({
+      suspendedMs: 1_071_051,
+      lagMs: 1_071_051,
+      endedAt: "t",
+      intervalMs: 500,
+      announcedMs: 1_071_051,
+    });
+  });
+
+  test("feeds powerMonitor suspend and resume to the tracker until removed", () => {
+    const power = new EventEmitter();
+    const calls: string[] = [];
+    const remove = followAnnouncedSleeps(power, {
+      suspended: () => calls.push("suspended"),
+      resumed: () => calls.push("resumed"),
+    });
+    power.emit("suspend");
+    power.emit("resume");
+    remove();
+    power.emit("suspend");
+    power.emit("resume");
+    expect(calls).toEqual(["suspended", "resumed"]);
+    expect(power.listenerCount("suspend")).toBe(0);
+    expect(power.listenerCount("resume")).toBe(0);
   });
 
   test("keeps every artifact reason as an accepted scalar field", () => {

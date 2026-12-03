@@ -36,13 +36,14 @@ export const RUNTIME_LOG_AREAS = defineLogAreas({
       },
       "host-suspended": {
         description:
-          "A timer fired late because the machine slept (its CPU time counters stopped), not because this process was held, so it is not a stall. `suspendedMs` is the sleep, `lagMs` the whole lateness and `suppressed` the suspensions not written since the last line.",
+          "A timer fired late because the machine slept (its CPU time counters stopped, or the process was told of the sleep through `announcedSleepMs`), not because this process was held, so it is not a stall. `suspendedMs` is the sleep, `lagMs` the whole lateness, `announcedMs` the part the OS announced (absent when only the counters found it) and `suppressed` the suspensions not written since the last line.",
         essential: true,
         fields: {
           suspendedMs: "number",
           lagMs: "number",
           intervalMs: "number",
           suppressed: "number",
+          announcedMs: "number",
         },
       },
     },

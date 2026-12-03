@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  boundedRetryAfterMs,
   classifyProviderFailure,
+  formatRetryAfter,
+  MAX_PROVIDER_RETRY_AFTER_MS,
   PROVIDER_FAILURE_REASONS,
   PROVIDER_FAILURE_REMEDIES,
   providerFailurePresentation,
@@ -162,4 +165,22 @@ test("a retry's request id is stable for one failure and distinct across failure
     providerFailureRetryRequestId("native-terminal:error:abc", "2026-11-19T11:00:00Z"),
   );
   expect(first).toMatch(/^failure-retry:[0-9a-f]{16}$/);
+});
+
+describe("retry-after", () => {
+  test("bounds a provider's retry-after to a day and drops malformed values", () => {
+    expect(boundedRetryAfterMs(1_500.4)).toBe(1_500);
+    expect(boundedRetryAfterMs(0)).toBe(0);
+    expect(boundedRetryAfterMs(MAX_PROVIDER_RETRY_AFTER_MS * 3)).toBe(MAX_PROVIDER_RETRY_AFTER_MS);
+    for (const value of [-1, Number.NaN, Infinity, "500", undefined, null]) {
+      expect(boundedRetryAfterMs(value)).toBeUndefined();
+    }
+  });
+
+  test("formats compactly for a row", () => {
+    expect(formatRetryAfter(200)).toBe("1 s");
+    expect(formatRetryAfter(45_000)).toBe("45 s");
+    expect(formatRetryAfter(5 * 60_000)).toBe("5 min");
+    expect(formatRetryAfter(3 * 3_600_000)).toBe("3 h");
+  });
 });

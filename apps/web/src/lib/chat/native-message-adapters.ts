@@ -1125,6 +1125,8 @@ type BackgroundTaskDetails = Pick<
   | "usage"
   | "agentRole"
   | "kind"
+  | "durationMs"
+  | "cancellable"
   | "parentTaskId"
   | "prompt"
   | "command"
@@ -1166,6 +1168,12 @@ function backgroundTaskDetails(task: BackgroundTaskDetails | undefined): Backgro
   const details: Record<string, unknown> = {};
   for (const key of BACKGROUND_TASK_DETAIL_KEYS) {
     if (task[key]) details[key] = task[key];
+  }
+  // Falsy but meaningful: `cancellable: false` hides the stop control, and a
+  // settled task can take 0 ms. Absent stays absent.
+  if (typeof task.cancellable === "boolean") details.cancellable = task.cancellable;
+  if (typeof task.durationMs === "number" && Number.isFinite(task.durationMs)) {
+    details.durationMs = Math.max(0, task.durationMs);
   }
   return details as BackgroundTaskDetails;
 }
@@ -1241,6 +1249,10 @@ export interface ClaudeBackgroundTaskState {
   /** Projection only; see the protocol summary's `agentRole`. */
   agentRole?: string;
   kind?: NativeBackgroundTask["kind"];
+  /** See the protocol summary's `durationMs`. */
+  durationMs?: number;
+  /** See the protocol summary's `cancellable`. */
+  cancellable?: boolean;
   parentTaskId?: string;
   prompt?: string;
   command?: string;
@@ -1560,6 +1572,10 @@ export interface BackgroundTaskSnapshot {
   /** See the protocol summary's `agentRole`. */
   agentRole?: string;
   kind?: NativeBackgroundTask["kind"];
+  /** See the protocol summary's `durationMs`. */
+  durationMs?: number;
+  /** See the protocol summary's `cancellable`. */
+  cancellable?: boolean;
   /** See the protocol summary's `parentTaskId`. */
   parentTaskId?: string;
   prompt?: string;

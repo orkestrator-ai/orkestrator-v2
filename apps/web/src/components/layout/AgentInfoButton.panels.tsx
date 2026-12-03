@@ -32,6 +32,8 @@ import type {
   NativeAgentRuntimeNotice,
   NativeAgentRuntimeSummary,
 } from "@orkestrator/protocol/native-agent";
+import { noticeCodeTitle } from "@orkestrator/protocol/native-agent";
+import { formatRetryAfter } from "@orkestrator/protocol/provider-failures";
 
 function formatUsd(value: number): string {
   if (value === 0) return "$0.00";
@@ -399,8 +401,16 @@ function RuntimeNoticeCard({
             appearance.button,
           )}
           aria-label={`Show details for ${notice.message}`}
+          data-notice-code={notice.code}
         >
           <span className="min-w-0 flex-1">
+            {/* A coded notice leads with the shared title, so the same
+                condition reads the same whichever provider raised it. */}
+            {notice.code ? (
+              <span className="mb-0.5 block text-[10px] font-medium uppercase tracking-[0.12em] opacity-75">
+                {noticeCodeTitle(notice.code)}
+              </span>
+            ) : null}
             {notice.message}
             {count > 1 ? ` (${count})` : ""}
           </span>
@@ -410,7 +420,9 @@ function RuntimeNoticeCard({
       <DialogContent size="xl" className={appearance.dialog}>
         <DialogHeader>
           <DialogTitle>
-            {providerLabel} runtime {severity === "error" ? "error" : "notice"}
+            {notice.code
+              ? `${providerLabel}: ${noticeCodeTitle(notice.code)}`
+              : `${providerLabel} runtime ${severity === "error" ? "error" : "notice"}`}
           </DialogTitle>
           <DialogDescription>
             {count === 1 ? "One occurrence" : `${count} occurrences`}. Sensitive values and local
@@ -871,6 +883,11 @@ interface AccountRow {
   spendUsd?: number;
   limitUsd?: number;
   credit?: string;
+  /** A rate limit's ceiling and what is left of it, in the provider's unit. */
+  limit?: number;
+  remaining?: number;
+  /** How long the provider asked callers to wait, in milliseconds. */
+  retryAfterMs?: number;
 }
 
 function creditSnapshotValue(credits: NonNullable<ContextUsageSnapshot["credits"]>): string {
@@ -910,6 +927,18 @@ function normalizeLabel(label: string): string {
 }
 
 /**
+ * A rate limit reported as counts rather than a percentage still has a
+ * spent fraction; without it a window with nothing left would read
+ * "Available".
+ */
+function rateLimitUsedPercent(limit: AgentRateLimitWindow): number | undefined {
+  if (limit.limit === undefined || limit.remaining === undefined || limit.limit <= 0) {
+    return undefined;
+  }
+  return Math.min(100, Math.max(0, ((limit.limit - limit.remaining) / limit.limit) * 100));
+}
+
+/**
  * Everything account-scoped, from every provider, as one ordered list.
  *
  * Limits and quota windows are listed together in alphanumeric label order,
@@ -936,9 +965,16 @@ function buildAccountRows({
     key: `limit:${index}:${limit.label}`,
     label: limit.label,
     kind: "limit" as const,
-    ...(limit.usedPercent !== undefined ? { usedPercent: limit.usedPercent } : {}),
+    ...(limit.usedPercent !== undefined
+      ? { usedPercent: limit.usedPercent }
+      : rateLimitUsedPercent(limit) !== undefined
+        ? { usedPercent: rateLimitUsedPercent(limit) }
+        : {}),
     ...(limit.resetsAt !== undefined ? { resetsAt: limit.resetsAt } : {}),
     ...(limit.windowMinutes !== undefined ? { windowMinutes: limit.windowMinutes } : {}),
+    ...(limit.limit !== undefined ? { limit: limit.limit } : {}),
+    ...(limit.remaining !== undefined ? { remaining: limit.remaining } : {}),
+    ...(limit.retryAfterMs !== undefined ? { retryAfterMs: limit.retryAfterMs } : {}),
   }));
   const limitsByLabel = new Map(limitRows.map((row) => [normalizeLabel(row.label), row]));
 
@@ -1041,6 +1077,15 @@ function AccountRowView({ row, nowMs }: { row: AccountRow; nowMs: number }) {
     ...(row.limitUsd !== undefined ? [{ label: "Limit", value: formatUsd(row.limitUsd) }] : []),
     ...(row.credit !== undefined && !isCreditOnlyRow(row)
       ? [{ label: "Credits", value: row.credit }]
+      : []),
+    ...(row.limit !== undefined
+      ? [{ label: "Quota", value: row.limit.toLocaleString("en-US") }]
+      : []),
+    ...(row.remaining !== undefined
+      ? [{ label: "Remaining", value: row.remaining.toLocaleString("en-US") }]
+      : []),
+    ...(row.retryAfterMs !== undefined
+      ? [{ label: "Retry after", value: formatRetryAfter(row.retryAfterMs) }]
       : []),
   ];
 
@@ -1293,6 +1338,7 @@ export function UsagePanel({
     );
   }
 
+  const subagentSpend = latestSubagentSpend(usage.turns);
   const used = Math.max(0, usage.usedTokens);
   const contextWindow =
     !usage.occupancyUnknown &&
@@ -1363,6 +1409,9 @@ export function UsagePanel({
         {usage.durationMs !== undefined ? (
           <Metric label="Elapsed" value={formatDuration(usage.durationMs)} />
         ) : null}
+        {subagentSpend ? (
+          <Metric label="Sub-agents" value={subagentSpend.value} detail={subagentSpend.detail} />
+        ) : null}
         {usage.permissionDenials !== undefined ? (
           <Metric
             label="Denied"
@@ -1394,6 +1443,35 @@ export function UsagePanel({
       </div>
     </div>
   );
+}
+
+/**
+ * What the newest turn that attributes sub-agent spend says sub-agents cost:
+ * a dollar figure when the provider reports one, else their tokens. Only one
+ * turn is described, since the retained turns are a bounded tail and a sum
+ * over them would read as a session total it is not.
+ */
+function latestSubagentSpend(
+  turns: AgentInfoUsageSnapshot["turns"],
+): { value: string; detail: string } | undefined {
+  const turn = turns
+    ?.slice()
+    .reverse()
+    .find((candidate) => candidate.subagentCostUsd !== undefined || candidate.subagentTokens);
+  if (!turn) return undefined;
+  const input = turn.subagentTokens?.input;
+  const output = turn.subagentTokens?.output;
+  const tokens = [
+    ...(input !== undefined ? [`${formatTokenCount(input)} in`] : []),
+    ...(output !== undefined ? [`${formatTokenCount(output)} out`] : []),
+  ].join(" / ");
+  if (turn.subagentCostUsd !== undefined) {
+    return {
+      value: formatUsd(turn.subagentCostUsd),
+      detail: tokens ? `last turn · ${tokens}` : "last turn",
+    };
+  }
+  return tokens ? { value: tokens, detail: "last turn" } : undefined;
 }
 
 const INTERACTION_KIND_LABELS: Record<string, string> = {

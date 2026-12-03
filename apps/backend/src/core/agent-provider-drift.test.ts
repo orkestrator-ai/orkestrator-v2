@@ -457,3 +457,76 @@ describe("normalizeProviderContextUsage turn timestamps", () => {
     ]);
   });
 });
+
+describe("provider-neutral notice codes and usage fields", () => {
+  test("a known notice code passes through; an unknown one is dropped", () => {
+    expect(
+      normalizeProviderRuntimeNotices([
+        { message: "github, linear", code: "config-not-applied", severity: "warning" },
+        { message: "Something new", code: "future-code" },
+      ]),
+    ).toEqual([
+      {
+        message: "github, linear",
+        code: "config-not-applied",
+        severity: "warning",
+        source: "bridge",
+      },
+      { message: "Something new", severity: "warning", source: "bridge" },
+    ]);
+  });
+
+  test("a coded error advisory keeps its code", () => {
+    expect(
+      providerAdvisoryNotices([
+        { message: "Lost the provider", id: "conn", severity: "error", code: "reconnecting" },
+      ]),
+    ).toEqual([
+      {
+        kind: "advisory",
+        message: "Lost the provider",
+        severity: "error",
+        occurrenceId: "conn",
+        code: "reconnecting",
+      },
+    ]);
+  });
+
+  test("rate-limit windows keep limit, remaining and a bounded retry-after", () => {
+    const usage = normalizeProviderContextUsage({
+      usedTokens: 1,
+      rateLimits: [
+        { label: "Requests", limit: 500, remaining: 12, retryAfterMs: 45_000.4 },
+        { label: "Bad", limit: -1, remaining: Number.NaN, retryAfterMs: 1e12 },
+      ],
+    });
+    expect(usage?.rateLimits).toEqual([
+      { label: "Requests", limit: 500, remaining: 12, retryAfterMs: 45_000 },
+      { label: "Bad", retryAfterMs: 24 * 60 * 60 * 1_000 },
+    ]);
+  });
+
+  test("turns keep sub-agent spend only when well formed", () => {
+    const usage = normalizeProviderContextUsage({
+      usedTokens: 1,
+      turns: [
+        {
+          turnId: "t1",
+          costUsd: 1.5,
+          subagentCostUsd: 0.4,
+          subagentTokens: { input: 10, output: 5 },
+        },
+        { turnId: "t2", subagentCostUsd: -1, subagentTokens: { input: "x" } },
+      ],
+    });
+    expect(usage?.turns).toEqual([
+      {
+        turnId: "t1",
+        costUsd: 1.5,
+        subagentCostUsd: 0.4,
+        subagentTokens: { input: 10, output: 5 },
+      },
+      { turnId: "t2" },
+    ]);
+  });
+});

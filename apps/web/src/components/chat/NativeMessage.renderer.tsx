@@ -38,6 +38,7 @@ import {
 import {
   CompactionPart,
   ImagePart,
+  ModerationNotice,
   RetryPart,
   StatusLine,
   StatusPart,
@@ -338,6 +339,7 @@ function MessagePartContent({
         />
       );
     case "text":
+      if (part.moderation) return <ModerationNotice moderation={part.moderation} />;
       return (
         <TextPart
           content={part.content}
@@ -400,8 +402,10 @@ function MessagePartContent({
           />
         );
       }
-      // Use specialized TodoToolPart for TodoWrite / Cursor updateTodos / Grok todo_write tools
-      if (!part.toolDenied && isTodoTool(part.toolName)) {
+      // One todo card for every provider's list: the backend's normalised
+      // `todoSnapshot` (any whole-list todo or plan tool), else the names the
+      // renderer has always recognised (TodoWrite, updateTodos, todo_write…).
+      if (!part.toolDenied && (part.todoSnapshot !== undefined || isTodoTool(part.toolName))) {
         return (
           <TodoToolPart
             expansionKey={toolKey}
@@ -411,6 +415,7 @@ function MessagePartContent({
             toolOutput={part.toolOutput}
             toolError={part.toolError}
             taskSnapshot={part.taskSnapshot}
+            todoSnapshot={part.todoSnapshot}
             deferredDetails={deferredDetails}
           />
         );

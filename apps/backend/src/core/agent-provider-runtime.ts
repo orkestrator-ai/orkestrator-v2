@@ -19,6 +19,7 @@ import {
   isNativeAgentCostSource,
   isNativeAgentPricingTier,
   normalizeNativeAgentRuntimeSteerJournal,
+  parseNativeAgentNoticeCode,
   type NativeAgentContextUsage,
   type NativeAgentNotice,
   type NativeAgentNoticeSeverity,
@@ -28,6 +29,7 @@ import {
   type NativeAgentRuntimeNotice,
   type NativeAgentRuntimeSummary,
 } from "@orkestrator/protocol/native-agent";
+import { boundedRetryAfterMs } from "@orkestrator/protocol/provider-failures";
 import type {
   ProviderActivityState,
   ProviderSessionRegistration,
@@ -265,6 +267,24 @@ export function normalizeProviderContextUsage(value: unknown): NativeAgentContex
         if (!Number.isNaN(at.getTime())) normalized[key] = at.toISOString();
       }
       if (isNativeAgentPricingTier(turn.pricingTier)) normalized.pricingTier = turn.pricingTier;
+      // Sub-agent attribution: part of the turn's spend, kept only when well formed.
+      if (
+        typeof turn.subagentCostUsd === "number" &&
+        Number.isFinite(turn.subagentCostUsd) &&
+        turn.subagentCostUsd >= 0
+      ) {
+        normalized.subagentCostUsd = turn.subagentCostUsd;
+      }
+      const subagentTokens = asRecord(turn.subagentTokens);
+      if (subagentTokens) {
+        const tokens: { input?: number; output?: number } = {};
+        for (const key of ["input", "output"] as const) {
+          const value = subagentTokens[key];
+          if (typeof value === "number" && Number.isFinite(value) && value >= 0)
+            tokens[key] = value;
+        }
+        if (Object.keys(tokens).length > 0) normalized.subagentTokens = tokens;
+      }
       return [normalized];
     });
     if (turns.length > 0) usage.turns = turns;
@@ -357,12 +377,22 @@ export function normalizeProviderRateLimits(value: unknown): NativeAgentRateLimi
       typeof limit.resetsAt === "string" && Number.isFinite(Date.parse(limit.resetsAt))
         ? limit.resetsAt
         : undefined;
+    // Counts in the provider's own unit (requests or tokens); a negative or
+    // non-finite count is not a reading.
+    const count = (value: unknown) =>
+      typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+    const limitCount = count(limit.limit);
+    const remaining = count(limit.remaining);
+    const retryAfterMs = boundedRetryAfterMs(limit.retryAfterMs);
     return [
       {
         label: limit.label.slice(0, 128),
         ...(usedPercent === undefined ? {} : { usedPercent }),
         ...(windowMinutes === undefined ? {} : { windowMinutes }),
         ...(resetsAt === undefined ? {} : { resetsAt }),
+        ...(limitCount === undefined ? {} : { limit: limitCount }),
+        ...(remaining === undefined ? {} : { remaining }),
+        ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
       },
     ];
   });
@@ -459,6 +489,9 @@ export function normalizeProviderRuntimeNotices(value: unknown): NativeAgentRunt
     const source = NATIVE_AGENT_NOTICE_SOURCES.includes(item.source as NativeAgentNoticeSource)
       ? (item.source as NativeAgentNoticeSource)
       : "bridge";
+    // A shared condition code; one this build does not know is dropped and the
+    // notice reads as its message alone.
+    const code = parseNativeAgentNoticeCode(item.code);
     const occurrences = Array.isArray(item.occurrences)
       ? item.occurrences.slice(-5).flatMap((rawOccurrence) => {
           const occurrence = asRecord(rawOccurrence);
@@ -487,6 +520,7 @@ export function normalizeProviderRuntimeNotices(value: unknown): NativeAgentRunt
       severity,
       source,
       ...(occurrences.length > 0 ? { occurrences } : {}),
+      ...(code ? { code } : {}),
     });
   }
   return notices;
@@ -535,6 +569,7 @@ export function providerAdvisoryNotices(
       message: notice.message,
       severity: "error",
       ...(occurrenceId ? { occurrenceId } : {}),
+      ...(notice.code ? { code: notice.code } : {}),
     });
   }
   return [...advisories.values()].slice(-limit);

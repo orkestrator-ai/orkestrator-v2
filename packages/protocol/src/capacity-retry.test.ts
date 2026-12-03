@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_CAPACITY_RETRY_POLICY,
   capacityRetryDelayMs,
+  capacityRetryWaitMs,
   formatRetryDelay,
   namesLimitOrLogin,
 } from "./capacity-retry.js";
@@ -57,5 +58,40 @@ describe("capacityRetryDelayMs", () => {
   test("a sub-second wait still reads as one second", () => {
     expect(formatRetryDelay(120)).toBe("1 s");
     expect(formatRetryDelay(8_400)).toBe("8 s");
+  });
+});
+
+describe("capacityRetryWaitMs", () => {
+  const policy = DEFAULT_CAPACITY_RETRY_POLICY;
+
+  test("without a retry-after it is the jittered backoff", () => {
+    expect(capacityRetryWaitMs(policy, 2, { random: () => 1 })).toBe(2_000);
+    expect(capacityRetryWaitMs(policy, 3, { random: () => 0, failure: {} })).toBe(3_000);
+  });
+
+  test("waits at least the provider's retry-after", () => {
+    expect(capacityRetryWaitMs(policy, 2, { random: () => 1, retryAfterMs: 45_000 })).toBe(45_000);
+    expect(
+      capacityRetryWaitMs(policy, 2, { random: () => 1, failure: { retryAfterMs: 30_000 } }),
+    ).toBe(30_000);
+  });
+
+  test("keeps the longer backoff when the retry-after is shorter", () => {
+    expect(capacityRetryWaitMs(policy, 5, { random: () => 1, retryAfterMs: 1_000 })).toBe(54_000);
+  });
+
+  test("a retry-after may exceed the policy ceiling but never a day", () => {
+    expect(capacityRetryWaitMs(policy, 2, { random: () => 1, retryAfterMs: 5 * 60_000 })).toBe(
+      300_000,
+    );
+    expect(
+      capacityRetryWaitMs(policy, 2, { random: () => 1, retryAfterMs: 10 * 24 * 3_600_000 }),
+    ).toBe(24 * 3_600_000);
+  });
+
+  test("ignores a malformed retry-after", () => {
+    for (const retryAfterMs of [-1, Number.NaN, Infinity, "60000", null]) {
+      expect(capacityRetryWaitMs(policy, 2, { random: () => 1, retryAfterMs })).toBe(2_000);
+    }
   });
 });

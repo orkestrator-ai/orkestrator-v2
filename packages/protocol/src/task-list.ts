@@ -379,3 +379,388 @@ export class TaskRegistry {
     return {};
   }
 }
+
+// ---------------------------------------------------------------------------
+// Normalised todo lists (every provider)
+// ---------------------------------------------------------------------------
+//
+// Unlike Claude's `Task*` tools, every other provider's todo tool posts the
+// whole list on every call: Claude `TodoWrite`, OpenCode `todowrite`, Cursor
+// `updateTodos`, Grok `todo_write`, Codex `update_plan` and its plan items
+// (`todo_list`), ACP `plan` entries (the bridge's synthetic `todo_list` card)
+// and Pi's todo extensions. Each names its fields differently. The rules below
+// read all of them into one `TodoListSnapshot`, which the backend projection
+// stamps on the tool part as `todoSnapshot` for every provider, live and on
+// reload, so the renderer shows one list shape and never re-parses a call.
+//
+// The renderer keeps the same rules as a fallback (`apps/web/src/lib/todo-tool.ts`
+// delegates here) for a backend that predates the stamp.
+
+/** Display status of one todo. `cancelled` covers deleted and abandoned items. */
+export type TodoSnapshotStatus = "pending" | "in_progress" | "completed" | "cancelled";
+
+export const TODO_SNAPSHOT_STATUSES: readonly TodoSnapshotStatus[] = [
+  "pending",
+  "in_progress",
+  "completed",
+  "cancelled",
+];
+
+/** One todo as of one tool call. */
+export interface TodoSnapshotItem {
+  /** The provider's own id, when it gave one; rendered as `#id`, never invented. */
+  id?: string;
+  content: string;
+  status: TodoSnapshotStatus;
+}
+
+/** The whole todo list (or plan) immediately after one tool call. */
+export interface TodoListSnapshot {
+  items: TodoSnapshotItem[];
+  /** Plan id when the list came from a plan (ACP `planId`). */
+  planId?: string;
+  /** True when the provider removed the plan or list (ACP `plan_removed`). */
+  cleared?: boolean;
+  /** Items dropped by {@link MAX_TODO_SNAPSHOT_ITEMS}; never truncate silently. */
+  truncated?: number;
+}
+
+/**
+ * Cap on `items`. The snapshot rides on the tool part in every projection
+ * frame, so it is bounded like `TaskListSnapshot`.
+ */
+export const MAX_TODO_SNAPSHOT_ITEMS = 200;
+/** Longest todo text kept; a longer one is cut and marked with an ellipsis. */
+export const MAX_TODO_CONTENT_CHARS = 1_000;
+/** Longest todo or plan id kept; a longer one is dropped rather than cut. */
+export const MAX_TODO_ID_CHARS = 128;
+
+/** Todo-list tools whose call carries the whole list, by normalised name. */
+const TODO_LIST_TOOL_NAMES = new Set([
+  // Claude TodoWrite, OpenCode todowrite/todoread, Grok todo_write.
+  "todowrite",
+  "todo_write",
+  "todoread",
+  "todo_read",
+  // Codex plan items and the ACP bridge's synthetic plan card.
+  "todo_list",
+  // Cursor.
+  "updatetodos",
+  "update_todos",
+  // Codex exec `update_plan` function call.
+  "update_plan",
+  "updateplan",
+  // Pi todo extensions.
+  "todo",
+  "todos",
+  "write_todos",
+]);
+
+function normalizedToolName(toolName: string | undefined): string | undefined {
+  return typeof toolName === "string" ? toolName.trim().toLowerCase() : undefined;
+}
+
+/** Whether a tool posts a whole todo list (or plan) that {@link todoListSnapshotFromToolCall} reads. */
+export function isTodoListTool(toolName: string | undefined): boolean {
+  const normalized = normalizedToolName(toolName);
+  return normalized !== undefined && TODO_LIST_TOOL_NAMES.has(normalized);
+}
+
+/**
+ * The status a provider's spelling denotes, or `undefined` for anything else.
+ * Accepts every alias the providers use: `done`/`complete`, `running`/`active`,
+ * `todo`/`open`, `canceled`/`deleted`, and `in progress`/`in-progress`.
+ */
+export function parseTodoSnapshotStatus(status: unknown): TodoSnapshotStatus | undefined {
+  if (typeof status !== "string") return undefined;
+  const normalized = status
+    .trim()
+    .toLowerCase()
+    .replace(/[-\s]+/g, "_");
+  if (normalized === "complete" || normalized === "done") return "completed";
+  if (normalized === "running" || normalized === "active") return "in_progress";
+  if (normalized === "todo" || normalized === "open") return "pending";
+  if (normalized === "canceled" || normalized === "deleted") return "cancelled";
+  return TODO_SNAPSHOT_STATUSES.includes(normalized as TodoSnapshotStatus)
+    ? (normalized as TodoSnapshotStatus)
+    : undefined;
+}
+
+function readTodoString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) return trimmed;
+    }
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  }
+  return undefined;
+}
+
+function isTodoRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function looksLikePlaceholderTaskLabel(value: string): boolean {
+  return /^(?:task\s*)?#?\d+$/.test(value.trim().toLowerCase());
+}
+
+/** The first meaningful text field, preferring a real label over `#12`. */
+function bestTodoContent(record: Record<string, unknown>): string | undefined {
+  const candidates = [
+    record.subject,
+    record.title,
+    record.content,
+    record.step,
+    record.task,
+    record.description,
+    record.name,
+    record.text,
+    record.activeForm,
+    record.active_form,
+  ]
+    .map((value) => readTodoString(value))
+    .filter((value): value is string => typeof value === "string");
+  return candidates.find((value) => !looksLikePlaceholderTaskLabel(value)) ?? candidates[0];
+}
+
+function todoRecordId(record: Record<string, unknown>): string | undefined {
+  return readTodoString(record.taskId, record.taskID, record.task_id, record.id);
+}
+
+/** The list a payload carries, whichever key the provider used. */
+function firstTodosArray(candidate: Record<string, unknown>): unknown[] | undefined {
+  if (Array.isArray(candidate.newTodos)) return candidate.newTodos;
+  if (Array.isArray(candidate.new_todos)) return candidate.new_todos;
+  if (Array.isArray(candidate.todos)) return candidate.todos;
+  return undefined;
+}
+
+/** Plan entries: ACP `entries`, ACP v2 `plan.entries`, Codex `plan`. */
+function planEntriesArray(candidate: Record<string, unknown>): unknown[] | undefined {
+  if (Array.isArray(candidate.entries)) return candidate.entries;
+  if (Array.isArray(candidate.plan)) return candidate.plan;
+  if (isTodoRecord(candidate.plan) && Array.isArray(candidate.plan.entries)) {
+    return candidate.plan.entries;
+  }
+  return undefined;
+}
+
+// --- Legacy per-call item parser (the renderer's former rules) -------------
+
+/** One todo as the per-call parser reads it, with the id folded into the text. */
+export interface TodoCallItem {
+  content: string;
+  status: TodoSnapshotStatus;
+}
+
+function taskCandidatesFromPayload(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (!isTodoRecord(value)) return [];
+  const todosArray = firstTodosArray(value);
+  if (todosArray) return todosArray;
+  if (Array.isArray(value.tasks)) return value.tasks;
+  if (Array.isArray(value.items)) return value.items;
+  if (isTodoRecord(value.task)) return [value.task];
+  return [value];
+}
+
+function taskContentFromRecord(record: Record<string, unknown>): string | undefined {
+  const taskId = todoRecordId(record);
+  const content = bestTodoContent(record);
+  const idPrefix = `#${taskId}`;
+  if (content && taskId && !content.startsWith(`${idPrefix} `) && content !== idPrefix) {
+    return `${idPrefix} ${content}`;
+  }
+  if (content) return content;
+  if (taskId) return `Task #${taskId}`;
+  return undefined;
+}
+
+function parseTaskItemsFromPayload(
+  value: unknown,
+  options?: { requireRecognizedStatus?: boolean },
+): TodoCallItem[] {
+  return taskCandidatesFromPayload(value).flatMap((candidate) => {
+    if (typeof candidate === "string") {
+      const content = candidate.trim();
+      return content ? [{ content, status: "pending" as const }] : [];
+    }
+    if (!isTodoRecord(candidate)) return [];
+    const content = taskContentFromRecord(candidate);
+    if (!content) return [];
+    const status = parseTodoSnapshotStatus(candidate.status);
+    if (options?.requireRecognizedStatus && !status) return [];
+    return [{ content, status: status ?? "pending" }];
+  });
+}
+
+function parseJson(text: string | undefined): unknown {
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Todos from a tool's JSON output (`{ todos }`, `{ newTodos }` or a bare array). */
+export function todoItemsFromOutput(toolOutput?: string): TodoCallItem[] {
+  const parsed = parseJson(toolOutput);
+  const todos = Array.isArray(parsed)
+    ? parsed
+    : isTodoRecord(parsed)
+      ? (firstTodosArray(parsed) ?? [])
+      : [];
+  return parseTaskItemsFromPayload(todos, { requireRecognizedStatus: true });
+}
+
+/**
+ * The renderer's per-call reading of a todo or task tool: the args' `todos`,
+ * else (for a Claude task tool) the args themselves, else the output's todos,
+ * else (for a task tool) the output's tasks. Ids are folded into the text
+ * (`#3 Write tests`), as the fallback row has always shown them.
+ */
+export function todoItemsFromToolCall(
+  toolName: string | undefined,
+  toolArgs: Record<string, unknown> | undefined,
+  toolOutput?: string,
+): TodoCallItem[] {
+  const todosFromArgs = Array.isArray(toolArgs?.todos)
+    ? parseTaskItemsFromPayload(toolArgs.todos, { requireRecognizedStatus: true })
+    : [];
+  if (todosFromArgs.length > 0) return todosFromArgs;
+  const isTaskTool = isTaskListTool(toolName);
+  if (isTaskTool) {
+    const tasksFromArgs = parseTaskItemsFromPayload(toolArgs);
+    if (tasksFromArgs.length > 0) return tasksFromArgs;
+  }
+  const todosFromOutput = todoItemsFromOutput(toolOutput);
+  if (todosFromOutput.length > 0) return todosFromOutput;
+  return isTaskTool ? parseTaskItemsFromPayload(parseJson(toolOutput)) : [];
+}
+
+// --- Normalised snapshot ----------------------------------------------------
+
+function boundedTodoId(value: unknown): string | undefined {
+  const id = readTodoString(value);
+  return id && id.length <= MAX_TODO_ID_CHARS ? id : undefined;
+}
+
+function boundedTodoContent(value: string): string {
+  return value.length > MAX_TODO_CONTENT_CHARS
+    ? `${value.slice(0, MAX_TODO_CONTENT_CHARS - 1)}…`
+    : value;
+}
+
+/** Items of one list, bounded; entries without text or a known status are skipped. */
+function snapshotItems(entries: readonly unknown[]): {
+  items: TodoSnapshotItem[];
+  truncated: number;
+} {
+  const items: TodoSnapshotItem[] = [];
+  let truncated = 0;
+  for (const entry of entries) {
+    let item: TodoSnapshotItem | undefined;
+    if (typeof entry === "string") {
+      const content = entry.trim();
+      if (content) item = { content: boundedTodoContent(content), status: "pending" };
+    } else if (isTodoRecord(entry)) {
+      const content = bestTodoContent(entry);
+      const status =
+        parseTodoSnapshotStatus(entry.status) ??
+        (typeof entry.completed === "boolean"
+          ? entry.completed
+            ? "completed"
+            : "pending"
+          : undefined);
+      if (content && status) {
+        const id = boundedTodoId(todoRecordId(entry));
+        item = { ...(id ? { id } : {}), content: boundedTodoContent(content), status };
+      }
+    }
+    if (!item) continue;
+    if (items.length >= MAX_TODO_SNAPSHOT_ITEMS) {
+      truncated += 1;
+      continue;
+    }
+    items.push(item);
+  }
+  return { items, truncated };
+}
+
+function planIdOf(record: Record<string, unknown>): string | undefined {
+  return (
+    boundedTodoId(record.planId) ??
+    boundedTodoId(record.plan_id) ??
+    (isTodoRecord(record.plan) ? boundedTodoId(record.plan.id) : undefined)
+  );
+}
+
+function clearedFlag(record: Record<string, unknown>): boolean {
+  return (
+    record.cleared === true ||
+    record.planRemoved === true ||
+    record.plan_removed === true ||
+    record.sessionUpdate === "plan_removed"
+  );
+}
+
+function snapshotFromRecord(record: Record<string, unknown>): TodoListSnapshot | undefined {
+  const planId = planIdOf(record);
+  if (clearedFlag(record)) {
+    return { items: [], ...(planId ? { planId } : {}), cleared: true };
+  }
+  const entries = firstTodosArray(record) ?? planEntriesArray(record);
+  if (!entries) return undefined;
+  const { items, truncated } = snapshotItems(entries);
+  // A non-empty list in which nothing parsed is a shape we do not know, not
+  // an empty list: report nothing and let the renderer show the raw call.
+  if (items.length === 0 && entries.length > 0) return undefined;
+  return {
+    items,
+    ...(planId ? { planId } : {}),
+    ...(truncated > 0 ? { truncated } : {}),
+  };
+}
+
+/**
+ * The whole todo list one tool call left behind, for every provider's
+ * whole-list todo tool ({@link isTodoListTool}); `undefined` for anything else,
+ * including Claude's `Task*` tools (their list is `TaskListSnapshot`) and a
+ * call whose list could not be read.
+ *
+ * Reads the args first (`todos`, `newTodos`, plan `entries`, Codex `plan`),
+ * then the output's JSON. An explicit empty list is a real, empty snapshot;
+ * a removed plan (`cleared`/`planRemoved`) is `{ items: [], cleared: true }`.
+ */
+export function todoListSnapshotFromToolCall(
+  toolName: string | undefined,
+  args: unknown,
+  output?: unknown,
+): TodoListSnapshot | undefined {
+  if (isTaskListTool(toolName) || !isTodoListTool(toolName)) return undefined;
+  if (Array.isArray(args)) return snapshotFromRecord({ todos: args });
+  const fromArgs = isTodoRecord(args) ? snapshotFromRecord(args) : undefined;
+  if (fromArgs) return fromArgs;
+  const parsed = typeof output === "string" ? parseJson(output) : output;
+  if (Array.isArray(parsed)) return snapshotFromRecord({ todos: parsed });
+  return isTodoRecord(parsed) ? snapshotFromRecord(parsed) : undefined;
+}
+
+/**
+ * A snapshot that arrived from outside (a bridge that stamps its own, a
+ * persisted row), re-validated and re-bounded; `undefined` when malformed.
+ */
+export function parseTodoListSnapshot(value: unknown): TodoListSnapshot | undefined {
+  if (!isTodoRecord(value) || !Array.isArray(value.items)) return undefined;
+  const planId = boundedTodoId(value.planId);
+  if (value.cleared === true) return { items: [], ...(planId ? { planId } : {}), cleared: true };
+  const { items, truncated } = snapshotItems(value.items);
+  const reported =
+    typeof value.truncated === "number" && Number.isSafeInteger(value.truncated)
+      ? Math.max(0, value.truncated)
+      : 0;
+  const total = truncated + reported;
+  return { items, ...(planId ? { planId } : {}), ...(total > 0 ? { truncated: total } : {}) };
+}

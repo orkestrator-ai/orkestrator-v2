@@ -2,7 +2,9 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { AlertCircle, ChevronRight, Clock, RotateCcw, Sparkles } from "lucide-react";
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
+  boundedRetryAfterMs,
   classifyProviderFailure,
+  formatRetryAfter,
   providerFailurePresentation,
   supportedProviderFailureRemedies,
   type ProviderFailureDescriptor,
@@ -110,6 +112,12 @@ export function ProviderFailureAlert({
     : !deadline && classification.resetHint
       ? `${agentLabel ?? "The provider"} says it resets ${classification.resetHint}.`
       : undefined;
+  // The provider's own Retry-After, when it sent one (any reason may carry it).
+  const retryAfterMs = boundedRetryAfterMs(failure?.retryAfterMs);
+  const retryAfterLine =
+    retryAfterMs !== undefined
+      ? `${agentLabel ?? "The provider"} asked to wait ${formatRetryAfter(retryAfterMs)} before retrying.`
+      : undefined;
   const details = text.trim();
   const transient = TRANSIENT.has(reason);
 
@@ -143,6 +151,15 @@ export function ProviderFailureAlert({
               <p className="mt-1.5 flex items-center gap-1.5 text-xs text-foreground/90">
                 <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
                 {resetLine}
+              </p>
+            ) : null}
+            {retryAfterLine ? (
+              <p
+                className="mt-1.5 flex items-center gap-1.5 text-xs text-foreground/90"
+                data-retry-after-ms={retryAfterMs}
+              >
+                <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                {retryAfterLine}
               </p>
             ) : null}
             {remedies.length > 0 ? (

@@ -584,6 +584,7 @@ const BACKGROUND_TASK_KIND_LABELS: Record<NonNullable<NativeBackgroundTask["kind
   "remote-agent": "Remote agent",
   mcp: "MCP",
   teammate: "Teammate",
+  media: "Media",
   other: "Task",
 };
 
@@ -1024,7 +1025,9 @@ function BackgroundTaskActivitySlot({
   }, [label, onFailed, onStopped, stopBackgroundTask, stopping, taskId]);
 
   const icon = <AgentActivityIcon status={presentation.status} spinning={presentation.spinning} />;
-  if (!presentation.live || !stopBackgroundTask) return icon;
+  // `cancellable: false` is the provider saying this task cannot be stopped on
+  // its own; absent keeps the platform's stop (every task predating the field).
+  if (!presentation.live || !stopBackgroundTask || task.cancellable === false) return icon;
 
   return (
     <span className="group/stop-slot relative flex size-7 shrink-0">
@@ -1114,7 +1117,9 @@ export function BackgroundTaskCard({
   const durationLabel = useAgentRuntimeLabel(
     presentation.status,
     startedAt,
-    backgroundTaskDurationMs(startedAt, task.settledAt),
+    // A settled task's own wall time wins over the clock-edge difference.
+    (presentation.live ? undefined : task.durationMs) ??
+      backgroundTaskDurationMs(startedAt, task.settledAt),
     task.id,
   );
   const children = useBackgroundTaskChildren(task.id);

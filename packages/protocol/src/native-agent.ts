@@ -27,8 +27,10 @@ import type {
 } from "./native-agent-steer-rejection.js";
 import type { TranscriptMediaSnapshot } from "./transcript-media-pins.js";
 import type { NativeAgentCostSource } from "./native-agent-cost-source.js";
+import type { NativeAgentNoticeCode } from "./native-agent-notices.js";
 
 export * from "./native-agent-steer-rejection.js";
+export * from "./native-agent-notices.js";
 export * from "./native-agent-policy-effects.js";
 export * from "./native-agent-capabilities.js";
 export * from "./native-agent-cost-source.js";
@@ -1592,12 +1594,7 @@ export interface NativeAgentContextUsage {
     | "heuristic"
     | "provider";
   updatedAt?: string;
-  rateLimits?: Array<{
-    label: string;
-    usedPercent?: number;
-    resetsAt?: string;
-    windowMinutes?: number;
-  }>;
+  rateLimits?: NativeAgentRateLimitWindow[];
   credits?: {
     hasCredits?: boolean;
     unlimited?: boolean;
@@ -1655,6 +1652,14 @@ export interface NativeAgentTurnUsage {
   modelId?: string;
   /** The rate the provider says this run actually billed at; absent when unreported. */
   pricingTier?: NativeAgentPricingTier;
+  /**
+   * The part of `costUsd` spent by sub-agents (delegated tasks) during this
+   * turn, when the provider attributes it. Included in `costUsd`, never
+   * added to it.
+   */
+  subagentCostUsd?: number;
+  /** Tokens sub-agents spent during this turn, when the provider attributes them. */
+  subagentTokens?: { input?: number; output?: number };
 }
 
 export interface NativeAgentAccountUsageWindow {
@@ -1828,6 +1833,15 @@ export interface NativeAgentRateLimitWindow {
   usedPercent?: number;
   resetsAt?: string;
   windowMinutes?: number;
+  /** The window's request or token ceiling, in the provider's own unit. */
+  limit?: number;
+  /** What is left of `limit` in this window. */
+  remaining?: number;
+  /**
+   * How long the provider asked callers to wait before the next request, in
+   * milliseconds (a `Retry-After`), bounded to a day. Absent when unreported.
+   */
+  retryAfterMs?: number;
 }
 
 export interface NativeAgentRuntimeNoticeOccurrence {
@@ -1867,6 +1881,12 @@ export interface NativeAgentRuntimeNotice {
   source?: NativeAgentNoticeSource;
   /** Most recent redacted occurrences, bounded by the provider projection. */
   occurrences?: NativeAgentRuntimeNoticeOccurrence[];
+  /**
+   * The provider-neutral condition this notice reports, when it is one of the
+   * shared codes; the renderer titles it with `noticeCodeTitle`. Unknown codes
+   * are dropped at the backend hop.
+   */
+  code?: NativeAgentNoticeCode;
 }
 
 /**
@@ -2092,7 +2112,13 @@ export type NativeAgentNotice = {
    * is reading the transcript, not the panel, when the thing it is about
    * happens.
    */
-  | { kind: "advisory"; message: string; severity: NativeAgentNoticeSeverity }
+  | {
+      kind: "advisory";
+      message: string;
+      severity: NativeAgentNoticeSeverity;
+      /** The shared condition this advisory reports; see `NativeAgentRuntimeNotice.code`. */
+      code?: NativeAgentNoticeCode;
+    }
 );
 
 export interface NativeAgentBackgroundTaskSummary {
@@ -2161,6 +2187,21 @@ export interface NativeAgentBackgroundTaskSummary {
   agentRole?: string;
   /** What sort of work the task is, when the provider says. */
   kind?: NativeAgentBackgroundTaskKind;
+  /**
+   * Wall time of a settled task, in milliseconds: the provider's own figure,
+   * else `settledAt - startedAt`. Absent while the task runs; the card's live
+   * timer ticks from `startedAt` then.
+   */
+  durationMs?: number;
+  /**
+   * Whether the stop control can end *this* task (`stop_native_agent_background_task`).
+   *
+   * Absent keeps the platform's behaviour (a stop control on every live task
+   * where the platform advertises `backgroundTasks`), which is what every
+   * bridge predating this field relied on. `false` hides the control for a
+   * task the provider cannot stop on its own; `true` says it can.
+   */
+  cancellable?: boolean;
   /**
    * The task whose agent launched this one. Absent when the conversation's own
    * agent launched it, or the launcher is not itself a task. The parent may
@@ -2251,7 +2292,7 @@ export interface NativeAgentWorkflowAgent {
 }
 
 export type NativeAgentBackgroundTaskKind =
-  "shell" | "agent" | "workflow" | "remote-agent" | "mcp" | "teammate" | "other";
+  "shell" | "agent" | "workflow" | "remote-agent" | "mcp" | "teammate" | "media" | "other";
 
 export interface NativeAgentBackgroundTaskUsage {
   totalTokens: number;

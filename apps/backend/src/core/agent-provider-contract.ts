@@ -706,8 +706,12 @@ export interface ProviderInteractiveSnapshot {
   suggestedPrompt?: string;
   completionBlockedByBackgroundTasks?: boolean;
   error?: string;
-  /** Identity and provider-reported timing for this failed turn. */
-  failedTurn?: { id: string; occurredAt: string; resetsAt?: string };
+  /**
+   * Identity and provider-reported timing for this failed turn: when an
+   * exhausted window resets, and how long the provider asked callers to wait
+   * (`retryAfterMs`, bounded to a day).
+   */
+  failedTurn?: { id: string; occurredAt: string; resetsAt?: string; retryAfterMs?: number };
   /**
    * The provider-neutral reason for `error`, when the bridge translated one
    * from the provider's own code. Absent: `error`'s text classifies it.

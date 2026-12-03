@@ -3,7 +3,7 @@ import { AlertCircle, CheckSquare, ChevronRight, ListTodo, Square } from "lucide
 import { cn } from "@/lib/utils";
 import { getTodoItems, getTodoToolLabel } from "@/lib/todo-tool";
 import type { TodoStatus } from "@/lib/todo-tool";
-import type { TaskListSnapshot } from "@/lib/chat/native-message-types";
+import type { TaskListSnapshot, TodoListSnapshot } from "@/lib/chat/native-message-types";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useMessagePartExpansion } from "@/lib/chat/message-part-expansion";
 
@@ -29,6 +29,12 @@ interface TodoToolPartProps {
    * rather than just the task it touched.
    */
   taskSnapshot?: TaskListSnapshot;
+  /**
+   * The whole todo list (or plan) after this call, normalised by the backend
+   * for every provider's whole-list todo tool. Read before the call's own args
+   * and output, which an older backend leaves this to parse instead.
+   */
+  todoSnapshot?: TodoListSnapshot;
   /** Output exists behind a detail reference and loads when this row opens. */
   deferredDetails?: boolean;
 }
@@ -47,6 +53,7 @@ export function TodoToolPart({
   toolOutput,
   toolError,
   taskSnapshot,
+  todoSnapshot,
   deferredDetails = false,
 }: TodoToolPartProps) {
   const fallbackExpansionId = useId();
@@ -60,20 +67,31 @@ export function TodoToolPart({
   // state (every task deleted) and is rendered as such. A backend that could
   // not parse the call sends no snapshot at all, which lands on the fallback
   // below rather than showing an empty list as though it were fact.
-  const hasSnapshot = taskSnapshot !== undefined;
-  const todos: DisplayTask[] = hasSnapshot
+  // Claude's task list wins (it is the list, not one call); then the
+  // backend's normalised todo list; then the call itself, for a backend that
+  // predates either.
+  const hasSnapshot = taskSnapshot !== undefined || todoSnapshot !== undefined;
+  const todos: DisplayTask[] = taskSnapshot
     ? taskSnapshot.items.map((task) => ({
         id: task.id,
         content: task.subject,
         status: task.status,
       }))
-    : getTodoItems(toolArgs, toolOutput, toolName);
+    : todoSnapshot
+      ? todoSnapshot.items.map((item) => ({
+          ...(item.id !== undefined ? { id: item.id } : {}),
+          content: item.content,
+          status: item.status,
+        }))
+      : getTodoItems(toolArgs, toolOutput, toolName);
+  const planCleared = !taskSnapshot && todoSnapshot?.cleared === true;
+  const planId = taskSnapshot ? undefined : todoSnapshot?.planId;
 
   const changedTaskId = taskSnapshot?.changedTaskId;
-  const truncatedCount = taskSnapshot?.truncated ?? 0;
+  const truncatedCount = taskSnapshot?.truncated ?? todoSnapshot?.truncated ?? 0;
   // The backend knows its view is missing tasks it never saw created, so the
   // list is shown without any claim to be the whole of it.
-  const isPartialList = hasSnapshot && !taskSnapshot.complete;
+  const isPartialList = taskSnapshot !== undefined && !taskSnapshot.complete;
 
   const completedCount = todos.filter((todo) => todo.status === "completed").length;
   const cancelledCount = todos.filter((todo) => todo.status === "cancelled").length;
@@ -113,7 +131,7 @@ export function TodoToolPart({
         )}
         {totalCount === 0 && hasSnapshot && (
           <span className="flex-1 text-left text-muted-foreground leading-none">
-            {isPartialList ? "no tasks tracked" : "no tasks"}
+            {planCleared ? "plan cleared" : isPartialList ? "no tasks tracked" : "no tasks"}
           </span>
         )}
         {toolState && (
@@ -195,7 +213,17 @@ export function TodoToolPart({
 
             {totalCount === 0 && hasSnapshot && (
               <div className="px-3 py-2 text-xs text-muted-foreground">
-                {isPartialList ? "No tasks tracked yet for this session." : "Task list is empty."}
+                {planCleared
+                  ? "The agent removed this plan."
+                  : isPartialList
+                    ? "No tasks tracked yet for this session."
+                    : "Task list is empty."}
+              </div>
+            )}
+
+            {planId && totalCount > 0 && (
+              <div className="px-3 pb-2 font-mono text-[10px] text-muted-foreground/70">
+                plan {planId}
               </div>
             )}
 

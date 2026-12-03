@@ -392,6 +392,60 @@ to the Agents panel, and not claimed or announced as finished, because its outco
 (`applyClaudeBackgroundTaskStates`, to-do 8303, retired). This is a floor for
 a stale copy of a row, not the fix for one; the bridge settles the cause.
 
+## Provider-neutral turn shapes
+
+Several things a provider says about a turn arrive in each vendor's own
+words. These shapes carry them in one form, so the renderer reads the same
+row whichever provider raised it. Every field is optional and off by default:
+an older backend or bridge that never sets one leaves the renderer on its
+previous behaviour, and an older renderer ignores the field (bridges also
+write the shared wording into `content`). The words live in
+`packages/protocol/src/native-agent-notices.ts`, re-exported from
+`@orkestrator/protocol/native-agent`. The backend projection
+(`native-agent/projection-neutral-shapes.ts`, called from `projectionPart`)
+re-validates them for every provider on the live, progressive and
+history-page paths. The provider mapping below is the intended one; the
+bridges adopt it in phase 4 of the 2026-12-03 SDK upgrade.
+
+| Shape | Where it rides | Shared wording | Intended providers |
+| --- | --- | --- | --- |
+| `NativeAgentInterruption { source: user \| session \| system \| provider, reason?, via? }` | `interruption` on the interruption `status` part | `interruptionNoticeText`: "Interrupted by user", "Stopped by the session", "Stopped by the system", "Stopped by the provider", plus "(permission denied)" or "(rewind)" | Claude (`stop`, `permission_denied`, `rewind`, via `terminal`/`client`); every bridge's Stop row |
+| `NativeAgentModeration { mode: hide \| block, reason?, replacement? }` | `moderation` on a `text` part | `moderationNoticeText`; a `wellbeingPromptHelpline` replacement adds Orkestrator's own helpline text | Codex `AgentMessageDisplay` hide/block (not `show`), Claude refusals where reported |
+| `NativeAgentNoticeCode` (`reconnecting`, `config-not-applied`, `mcp-starting`, `extension-diagnostic`) | `code` on `NativeAgentRuntimeNotice` and the `advisory` `NativeAgentNotice` | `noticeCodeTitle`, shown above the provider's message | Cursor reconnects and blocked inline MCP servers; Claude `settings_not_in_effect`/`managed_hooks_not_loaded`; Pi diagnostics and `models.json` warnings; ACP MCP startup |
+| `ProviderFailureDescriptor.retryAfterMs` | `failure` on the session error's row (`failedTurn.retryAfterMs` from the bridge) | "<Agent> asked to wait 45 s before retrying." | Any provider that reports a `Retry-After` |
+| `NativeAgentRateLimitWindow.limit`, `remaining`, `retryAfterMs` | `rateLimits` in usage | Usage panel rows: Quota, Remaining, Retry after; counts without a percentage fill the bar | Providers whose limits arrive as counts (headers) |
+| `NativeAgentTurnUsage.subagentCostUsd`, `subagentTokens` | `turns[]` in usage | Usage panel "Sub-agents" metric for the newest turn that reports it | Pi `appendUsage`; Claude and Cursor task usage where known |
+| `NativeAgentBackgroundTaskSummary.kind: "media"`, `durationMs`, `cancellable` | background task snapshot | Card kind label "Media"; settled duration from `durationMs` | OpenCode image/video jobs; ACP where real |
+| `TodoListSnapshot { items, planId?, cleared?, truncated? }` | `todoSnapshot` on a tool part | One todo card | Claude `TodoWrite`, OpenCode `todowrite`/`todoread`, Cursor `updateTodos`, Codex plan items and `update_plan`, ACP/Grok plan entries (with `planId`, and `cleared` for `plan_removed`), Pi todo tools |
+
+Rules the renderer and backend keep:
+
+- **Moderated text never reaches a reader.** A bridge puts
+  `moderationNoticeText` in `content`, and the projection replaces `content`
+  with it again whenever `moderation` is set, so a bridge that left the text
+  in still shows only the notice.
+- **Unknown notice codes are dropped** at the backend hop
+  (`normalizeProviderRuntimeNotices`); the notice reads as its message alone.
+- **The stop control.** It appears on a live task only where the platform has
+  `backgroundTasks` and the session state is authoritative, as before. A task
+  with `cancellable: false` hides it; `true` or absent keeps it, so a Claude
+  task (which predates the field) still shows Stop. The control calls the
+  existing `stop_native_agent_background_task`; no new command was added.
+- **Retry-after bounds.** `boundedRetryAfterMs` accepts 0 to 24 hours. The
+  to-do 1010 capacity backoff (`capacityRetryWaitMs` in
+  `packages/protocol/src/capacity-retry.ts`) waits the larger of its jittered
+  delay and the retry-after; the retry-after is not capped by the policy's
+  `maxDelayMs`.
+- **Todos are normalised once.** `todoListSnapshotFromToolCall` in
+  `packages/protocol/src/task-list.ts` holds the parsing rules for every
+  provider. The projection stamps the result from the call's whole input and
+  output, before either moves behind a detail reference, and re-bounds a
+  snapshot a bridge stamped itself (200 items, 1,000 characters each, ids of
+  at most 128). `TodoToolPart` reads `taskSnapshot` (Claude's `Task*` tools),
+  then `todoSnapshot`, then falls back to parsing the call
+  (`apps/web/src/lib/todo-tool.ts`, which delegates to protocol). A tool row
+  with a `todoSnapshot` is shown as the todo card whatever its name.
+
 ## What survives a restart
 
 "Bridge restart" means the bridge process dies and a successor starts on the

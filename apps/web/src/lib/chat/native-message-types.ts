@@ -11,10 +11,12 @@ import type { UserCommandRecord } from "@orkestrator/protocol/user-commands";
 import type {
   NativeAgentBackgroundTaskKind,
   NativeAgentBackgroundTaskUsage,
+  NativeAgentInterruption,
+  NativeAgentModeration,
   NativeAgentWorkflowAgent,
   NativeAgentWorkflowAgentCounts,
 } from "@orkestrator/protocol/native-agent";
-import type { TaskListSnapshot } from "@orkestrator/protocol/task-list";
+import type { TaskListSnapshot, TodoListSnapshot } from "@orkestrator/protocol/task-list";
 import type { UserPromptPresentationKind } from "@orkestrator/protocol/review-evidence-frames";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
@@ -79,6 +81,13 @@ export interface NativeBackgroundTask {
   agentRole?: string;
   /** What sort of work the task is; see the protocol summary's `kind`. */
   kind?: NativeAgentBackgroundTaskKind;
+  /** Settled wall time; see the protocol summary's `durationMs`. */
+  durationMs?: number;
+  /**
+   * Whether the stop control may end this task; see the protocol summary's
+   * `cancellable`. Absent keeps the platform's behaviour; `false` hides it.
+   */
+  cancellable?: boolean;
   /** The task whose agent launched this one; see the protocol summary. */
   parentTaskId?: string;
   /** The prompt an agent or workflow task was started with. */
@@ -110,7 +119,12 @@ export interface NativeBackgroundTask {
  * resulting list here, so the renderer never reconstructs it — see
  * `@orkestrator/protocol/task-list`, the one implementation.
  */
-export type { TaskListSnapshot, TaskSnapshotItem } from "@orkestrator/protocol/task-list";
+export type {
+  TaskListSnapshot,
+  TaskSnapshotItem,
+  TodoListSnapshot,
+  TodoSnapshotItem,
+} from "@orkestrator/protocol/task-list";
 
 export interface NativeBasePart {
   content: string;
@@ -202,6 +216,13 @@ export interface NativeBasePart {
   backgroundTaskId?: string;
   /** Task list state immediately after this tool call, for task tools. */
   taskSnapshot?: TaskListSnapshot;
+  /**
+   * The whole todo list (or plan) after this call, for every provider's
+   * whole-list todo tool, normalised by the backend projection
+   * (`todoListSnapshotFromToolCall`). Absent from an older backend, where the
+   * renderer reads the call itself.
+   */
+  todoSnapshot?: TodoListSnapshot;
   subagentId?: string;
   subagentName?: string;
   subagentRole?: string;
@@ -257,6 +278,11 @@ export interface NativeBasePart {
 
 export interface NativeTextPart extends NativeBasePart {
   type: "text";
+  /**
+   * The provider hid or blocked this reply. `content` then holds the shared
+   * notice, never the moderated text; the renderer shows a notice row.
+   */
+  moderation?: NativeAgentModeration;
 }
 
 /** A transcript excerpt the user attached as context for this prompt. */
@@ -348,6 +374,11 @@ export interface NativeImagePart extends NativeBasePart {
 export interface NativeStatusPart extends NativeBasePart {
   type: "status";
   failure?: import("@orkestrator/protocol/provider-failures").ProviderFailureDescriptor;
+  /**
+   * Who interrupted the turn, on an interruption row. The renderer shows
+   * `interruptionNoticeText(interruption)`; absent, the row's `content`.
+   */
+  interruption?: NativeAgentInterruption;
 }
 
 export interface NativeToolGroupPart extends NativeBasePart {

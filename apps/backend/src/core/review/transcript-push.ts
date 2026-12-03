@@ -13,7 +13,7 @@ import {
 } from "@orkestrator/protocol/multi-review";
 import type { ReviewTranscriptPushKey } from "@orkestrator/protocol/push-events";
 import type { ReviewerTranscriptRead } from "./reviewer-transcript.js";
-import type { ReviewTranscriptTarget } from "../push/review-transcript-push-topic.js";
+import type { ReviewTranscriptTarget } from "../push/index.js";
 
 function digestOf(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("base64url");

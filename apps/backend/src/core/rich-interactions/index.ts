@@ -11,6 +11,9 @@ import { RichInteractionService, type FollowupDelivery } from "./service.js";
 
 export { RichInteractionError, RichInteractionService } from "./service.js";
 export { RichInteractionStore } from "./store.js";
+export { RICH_INTERACTION_STORE_LAYOUTS } from "./layout.js";
+export type { GraphCardExpectation } from "./product-commands.js";
+export { RICH_INTERACTION_TOOL_INSTRUCTIONS, registerRichInteractionTools } from "./tools.js";
 
 /**
  * Builds the rich interaction service over the backend's storage and native

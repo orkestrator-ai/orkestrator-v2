@@ -27,7 +27,7 @@
  * Token usage is metered throughout. The runner holds no state of its own
  * beyond its write queue and its host (`agent-branch-types.ts`).
  */
-import { beginCapabilityTurn } from "./capabilities/running-work.js";
+import { beginCapabilityTurn } from "./capabilities/index.js";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
 import { takesCapabilitySessionPlugins } from "@orkestrator/protocol/capability-resources";
 import { REVIEW_FANOUT_MAX_FINAL_USAGE_POLLS } from "@orkestrator/protocol/review-fanout";

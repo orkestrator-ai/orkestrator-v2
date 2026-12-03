@@ -16,7 +16,7 @@ import {
   type PushSubscriptionRequest,
 } from "@orkestrator/protocol/push-events";
 
-import type { PushNodeSubscriptions } from "../push/push-hub.js";
+import type { PushNodeSubscriptions } from "../push/index.js";
 import type { RelayPushSink } from "./node-event-relay.js";
 
 const log = createLogger("push");

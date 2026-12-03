@@ -1,4 +1,4 @@
-import { CredentialRecordStore } from "../credentials/records.js";
+import { CredentialRecordStore } from "../credentials/index.js";
 import type { StorageContext } from "./context.js";
 
 /** Adapts the agent credential records to the shared database and change journal. */

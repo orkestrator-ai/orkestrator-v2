@@ -13,7 +13,6 @@ import {
 } from "@orkestrator/protocol/contract/domains/kanban";
 import { exportLinearConnectionCommand } from "@orkestrator/protocol/contract/domains/ticket-sync";
 import { linearFileUrl } from "@orkestrator/protocol/linear-files";
-import { checkSignedLinearFile } from "../linear-files/download.js";
 import { isBackendId } from "@orkestrator/protocol/federation";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
@@ -34,7 +33,11 @@ import {
   requireLinearDeleteScope,
   updateLinearIssue,
 } from "../linear-boards.js";
-import { issueFilesAreOnBoard, readLinearIssueFiles } from "../linear-files/index.js";
+import {
+  checkSignedLinearFile,
+  issueFilesAreOnBoard,
+  readLinearIssueFiles,
+} from "../linear-files/index.js";
 import { linearBoardLinkKey, type LinearBoardLink } from "../storage/index.js";
 
 /**

@@ -70,9 +70,11 @@ import {
 } from "@orkestrator/protocol/contract/domains/capabilities";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
-import { setCapabilityPluginEnabled } from "../capabilities/index.js";
-import { CapabilityError } from "../capabilities/security.js";
-import type { CapabilityService } from "../capabilities/service.js";
+import {
+  CapabilityError,
+  setCapabilityPluginEnabled,
+  type CapabilityService,
+} from "../capabilities/index.js";
 import type { CommandContext } from "./context.js";
 import { wrapRegistrar } from "./registry-contracts.js";
 import type { CommandRegistrar } from "./registry-types.js";

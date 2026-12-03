@@ -347,7 +347,7 @@ export function AllFilesView({
             onDragLeave={() => setIsRootDragOver(false)}
             onDrop={handleRootDrop}
             className={cn(
-              "flex min-h-40 flex-col items-center justify-center py-8 text-muted-foreground",
+              "flex min-h-full flex-col items-center justify-center py-8 text-muted-foreground",
               isRootDragOver && "bg-primary/15 ring-1 ring-inset ring-primary/60",
             )}
           >
@@ -408,7 +408,9 @@ export function AllFilesView({
 
   return (
     <>
-      <div className="flex min-h-40 select-none flex-col p-2">
+      {/* Fills the scrolling pane, so the empty space below the last row
+          reaches the pane's bottom edge and opens the workspace menu. */}
+      <div className="flex min-h-full select-none flex-col px-2 pt-2">
         {workspaceRootTarget && (
           <WorkspaceCreateMenu
             disabled={movePending}
@@ -448,7 +450,7 @@ export function AllFilesView({
             onRequestFile={requestCreateFile}
             onRequestFolder={requestCreateFolder}
           >
-            <div className="min-h-16 flex-1" aria-label="Workspace empty space" />
+            <div className="-mx-2 min-h-16 flex-1" aria-label="Workspace empty space" />
           </WorkspaceCreateMenu>
         )}
       </div>

@@ -1,12 +1,16 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { FileText, Hammer, Info, StickyNote } from "lucide-react";
+import { ExternalLink, FileText, Hammer, Info, StickyNote, Ticket } from "lucide-react";
+import { toast } from "sonner";
 import {
   hasKeyInformation,
   type BuildPipelineKeyInformation,
 } from "@orkestrator/protocol/build-pipeline-key-information";
+import type { BuildPipelineSource } from "@orkestrator/protocol/build-pipeline";
 import { pipelineFollowUps } from "@orkestrator/protocol/build-pipeline-notes";
 import { Button } from "@/components/ui/button";
+import { openInBrowser } from "@/lib/backend";
 import { hydrateBuildPipeline } from "@/lib/build-pipeline-persistence";
+import { openTicketOnScopeBoard } from "@/lib/open-ticket-on-board";
 import { cn } from "@/lib/utils";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -48,6 +52,35 @@ interface SummaryTile {
   value: string;
   detail?: string;
   tone: "neutral" | "good" | "bad" | "warn";
+}
+
+/**
+ * Where a pipeline's ticket opens: a Kanban ticket on the project's board, a
+ * Linear or GitHub issue at its own address. Undefined for a pipeline started
+ * from a prompt, or a Linear issue recorded without its address.
+ */
+export function pipelineTicketLink(
+  source: BuildPipelineSource | undefined,
+):
+  | { kind: "board"; ticketId: string; label: string }
+  | { kind: "url"; url: string; label: string }
+  | undefined {
+  switch (source?.type) {
+    case "kanban":
+      return { kind: "board", ticketId: source.taskId, label: "Open ticket on the Kanban board" };
+    case "linear":
+      return source.issueUrl
+        ? { kind: "url", url: source.issueUrl, label: `Open ${source.issueIdentifier} in Linear` }
+        : undefined;
+    case "github":
+      return {
+        kind: "url",
+        url: source.issueUrl,
+        label: `Open issue #${source.issueNumber} on GitHub`,
+      };
+    default:
+      return undefined;
+  }
 }
 
 const TILE_TONE: Record<SummaryTile["tone"], string> = {
@@ -142,6 +175,20 @@ export function PipelineKeyInformationTab({ data }: { data: KeyInformationTabDat
     store.setActiveTab(paneId, tabId, data.environmentId);
   };
 
+  const ticket = pipelineTicketLink(pipeline.source);
+  const openTicket = () => {
+    if (!ticket) return;
+    if (ticket.kind === "board") {
+      openTicketOnScopeBoard(scope, pipeline.projectId, ticket.ticketId);
+      return;
+    }
+    void openInBrowser(ticket.url).catch((error: unknown) => {
+      toast.error("Could not open the ticket", {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    });
+  };
+
   return (
     <div
       data-testid="pipeline-key-information-tab"
@@ -158,6 +205,24 @@ export function PipelineKeyInformationTab({ data }: { data: KeyInformationTabDat
             {keyInformationUpdatedLine(pipeline.keyInformation)}
           </div>
         </div>
+        {ticket ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={ticket.label}
+            title={ticket.label}
+            className="shrink-0"
+            onClick={openTicket}
+          >
+            {ticket.kind === "board" ? (
+              <Ticket className="size-3.5" />
+            ) : (
+              <ExternalLink className="size-3.5" />
+            )}
+            <span className="hidden @xl:inline">Open ticket</span>
+          </Button>
+        ) : null}
         {buildTab ? (
           <Button
             type="button"

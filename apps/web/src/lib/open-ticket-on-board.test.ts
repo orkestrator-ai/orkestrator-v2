@@ -4,7 +4,8 @@ import type { KanbanTask } from "@/lib/backend";
 import { kanbanStore } from "@/stores/kanbanStore";
 import { uiStore } from "@/stores/uiStore";
 import { appCommandStore } from "@/test/app-command-store";
-import { openTicketOnBoard } from "./open-ticket-on-board";
+import { appCommandScope } from "@/lib/node-scope-slots";
+import { openTicketOnBoard, openTicketOnScopeBoard } from "./open-ticket-on-board";
 
 const CLOSE_EVENT = "orkestrator:close-global-settings";
 
@@ -49,5 +50,24 @@ describe("openTicketOnBoard", () => {
     const wanted = { id: "418", projectId: "p2", title: "Ticket" } as KanbanTask;
     store.setState({ tasks: [wanted] });
     expect(request()).toEqual({ kind: "open", task: wanted });
+  });
+
+  test("opens the ticket on the board of the given node without leaving its workspace", () => {
+    let closed = 0;
+    const onClose = () => (closed += 1);
+    window.addEventListener(CLOSE_EVENT, onClose);
+    try {
+      openTicketOnScopeBoard(appCommandScope(), "p3", "7");
+    } finally {
+      window.removeEventListener(CLOSE_EVENT, onClose);
+    }
+    expect(closed).toBe(0);
+    expect(appCommandStore(kanbanStore).getState().openTicketRequest).toEqual({
+      projectId: "p3",
+      ticketId: "7",
+    });
+    const ui = appCommandStore(uiStore).getState();
+    expect(ui.selectedProjectId).toBe("p3");
+    expect(ui.projectBoardTab).toBe("kanban");
   });
 });

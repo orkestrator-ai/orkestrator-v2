@@ -4,7 +4,9 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { BuildPipelineKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
 import { emptyKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
 import { type BuildPipeline, buildPipelineStore } from "@/stores/buildPipelineStore";
+import { kanbanStore } from "@/stores/kanbanStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { uiStore } from "@/stores/uiStore";
 import type { PaneLeaf, TabInfo } from "@/types/paneLayout";
 import * as realPersistence from "@/lib/build-pipeline-persistence";
 const persistenceSnapshot = { ...realPersistence };
@@ -448,6 +450,89 @@ describe("PipelineKeyInformationTab", () => {
   test("offers no Open pipeline when the build tab is closed", () => {
     const tab = renderTab({ ...pipeline, keyInformation, backendRevision: 6 }, [briefTab]);
     expect(within(tab).queryByRole("button", { name: "Open pipeline" }) === null).toBe(true);
+  });
+
+  test("Open ticket opens a Kanban ticket on the project's board, beside Open pipeline", () => {
+    const tab = renderTab({
+      ...pipeline,
+      source: { type: "kanban", taskId: "task-1" },
+      keyInformation,
+      backendRevision: 12,
+    });
+    const buttons = within(tab)
+      .getAllByRole("button", { name: /^Open / })
+      .map((button) => button.getAttribute("aria-label"));
+    expect(buttons).toEqual(["Open ticket on the Kanban board", "Open pipeline"]);
+
+    try {
+      fireEvent.click(within(tab).getByRole("button", { name: "Open ticket on the Kanban board" }));
+
+      expect(appCommandStore(kanbanStore).getState().openTicketRequest).toEqual({
+        projectId: "project-1",
+        ticketId: "task-1",
+      });
+      const ui = appCommandStore(uiStore).getState();
+      expect(ui.selectedProjectId).toBe("project-1");
+      expect(ui.projectBoardTab).toBe("kanban");
+    } finally {
+      appCommandStore(kanbanStore).getState().clearOpenTicketRequest();
+    }
+  });
+
+  test("Open ticket opens a Linear or GitHub issue at its own address", () => {
+    const openExternal = mock(async (_url: string) => undefined);
+    const original = window.orkestrator;
+    window.orkestrator = { ...original, shell: { openExternal } } as typeof window.orkestrator;
+    try {
+      let tab = renderTab({
+        ...pipeline,
+        source: {
+          type: "linear",
+          issueId: "issue-1",
+          issueIdentifier: "ENG-7",
+          issueUrl: "https://linear.app/acme/issue/ENG-7",
+        },
+        backendRevision: 13,
+      });
+      fireEvent.click(within(tab).getByRole("button", { name: "Open ENG-7 in Linear" }));
+      expect(openExternal).toHaveBeenCalledWith("https://linear.app/acme/issue/ENG-7");
+
+      cleanup();
+      tab = renderTab({
+        ...pipeline,
+        source: {
+          type: "github",
+          repositoryOwner: "acme",
+          repositoryName: "app",
+          issueNumber: 42,
+          issueUrl: "https://github.com/acme/app/issues/42",
+          status: "open",
+        },
+        backendRevision: 14,
+      });
+      fireEvent.click(within(tab).getByRole("button", { name: "Open issue #42 on GitHub" }));
+      expect(openExternal).toHaveBeenCalledWith("https://github.com/acme/app/issues/42");
+    } finally {
+      window.orkestrator = original;
+    }
+  });
+
+  test("offers no Open ticket for a pipeline with no ticket to open", () => {
+    const openTicket = (tab: HTMLElement) =>
+      within(tab).queryByRole("button", { name: /ticket|Linear|GitHub/ });
+    // Started from a prompt: no source at all.
+    expect(openTicket(renderTab({ ...pipeline, backendRevision: 15 }))).toBe(null);
+    cleanup();
+    // A Linear issue recorded without its address.
+    expect(
+      openTicket(
+        renderTab({
+          ...pipeline,
+          source: { type: "linear", issueId: "issue-1", issueIdentifier: "ENG-7" },
+          backendRevision: 16,
+        }),
+      ),
+    ).toBe(null);
   });
 
   test("updates in place when the backend pushes a newer brief", () => {

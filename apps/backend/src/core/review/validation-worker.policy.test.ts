@@ -963,7 +963,7 @@ test("changed-scope validation records executed cases and missing paths from rea
       changed,
     ),
     command("mixed", "bun test ./mixed.test.ts --parallel=1", changed),
-    command("suite", "bun test ./skipped.test.ts --parallel=1", { scope: "general" }),
+    command("suite", "bun test ./skipped.test.ts --parallel=2", { scope: "general" }),
     command("malformed", "printf 'Ran 9007199254740992 tests across 1 file.\\n' >&2", changed),
     command("other", "echo no counts here", changed),
   ]);

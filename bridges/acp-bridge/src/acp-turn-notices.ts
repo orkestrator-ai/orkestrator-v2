@@ -20,8 +20,8 @@ import { markTranscriptChanged } from "./acp-state-revision.js";
 /**
  * Who stopped a turn that ended `cancelled`. The user's Stop (the cancel route
  * reserves the turn's sequence) and a closing tab are the bridge's own; any
- * other cancellation came from the bridge's limits or the agent. Grok names a refused permission as
- * the cause (`_meta.cancellationCategory: "PermissionRejected"`).
+ * other cancellation came from the bridge's limits or the agent. Grok names
+ * a refused permission as the cause (`_meta.cancellationCategory: "PermissionRejected"`).
  */
 export function turnInterruption(
   state: Pick<
@@ -36,11 +36,14 @@ export function turnInterruption(
 ): NativeAgentInterruption {
   const meta = isObject(result) && isObject(result._meta) ? result._meta : undefined;
   const permissionDenied = meta?.cancellationCategory === "PermissionRejected";
+  const systemCancelled =
+    state.systemCancelledPromptSequence === promptSequence ||
+    state.expiredRequestPromptSequence === promptSequence;
   const source: NativeAgentInterruption["source"] = state.closing
     ? "session"
     : state.retryCancelledPromptSequence === promptSequence
       ? "user"
-      : state.systemCancelledPromptSequence === promptSequence
+      : systemCancelled
         ? "system"
         : "provider";
   return { source, ...(permissionDenied ? { reason: "permission_denied" } : {}) };

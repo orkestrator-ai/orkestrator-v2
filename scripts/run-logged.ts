@@ -8,7 +8,9 @@ import {
 } from "./test-all";
 
 function usage(): never {
-  console.error("Usage: mise run test:logged --name <label> -- <command> [args...]");
+  console.error(
+    "Usage: mise run test:logged [--name <label>] [--show-output] -- <command> [args...]",
+  );
   process.exit(2);
 }
 
@@ -19,6 +21,8 @@ if (args[0] === "--name") {
   name = args[1]?.trim() || usage();
   args.splice(0, 2);
 }
+const showOutput = args[0] === "--show-output";
+if (showOutput) args.shift();
 if (args[0] === "--") args.shift();
 const command = args.shift();
 if (!command) usage();
@@ -40,5 +44,6 @@ console.log(
   `${status === 0 ? "PASS" : "FAIL"} ${name} (${(elapsedMs / 1_000).toFixed(1)}s, ${result.outputBytes ?? 0} output bytes)`,
 );
 if (status !== 0 && result.output) console.error(result.output);
+if (status === 0 && showOutput && result.output) console.log(result.output);
 if (status !== 0 && artifacts) console.error(`Failure artifacts: ${artifacts}`);
 process.exitCode = status;

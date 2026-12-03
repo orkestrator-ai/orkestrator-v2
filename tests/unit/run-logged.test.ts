@@ -76,6 +76,7 @@ describe("scripts/run-logged.ts", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("PASS focused validation");
+    expect(result.stdout).not.toContain("bounded output");
     const entries = await readdir(result.logDirectory);
     expect(entries).toContain("summary.json");
     expect(entries.some((entry) => entry.endsWith(".log"))).toBe(false);
@@ -84,6 +85,25 @@ describe("scripts/run-logged.ts", () => {
     ) as { succeeded: boolean; groups: Array<{ name: string }> };
     expect(summary.succeeded).toBe(true);
     expect(summary.groups[0]?.name).toBe("focused validation");
+  });
+
+  test("prints passing diagnostics on request and still removes the raw log", async () => {
+    const result = await runLogged([
+      "--name",
+      "focused validation",
+      "--show-output",
+      "--",
+      process.execPath,
+      "-e",
+      "process.stdout.write('bounded output')",
+    ]);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("PASS focused validation");
+    expect(result.stdout).toContain("bounded output");
+    expect((await readdir(result.logDirectory)).some((entry) => entry.endsWith(".log"))).toBe(
+      false,
+    );
   });
 
   test("propagates failure status and retains a compressed artifact", async () => {

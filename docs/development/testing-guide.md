@@ -1660,12 +1660,24 @@ gzip -cd "$ORK_TEST_ARTIFACT_DIR/root-and-agent-support-tests.log.gz" \
   | tail -n 200
 ```
 
+When a focused test reports a diagnostic on success, pass `--show-output`
+after `--name` to print the bounded console copy. Raw passing logs are still
+removed. For example, on macOS the socket Type of Service guard probe reports
+what happened to the default fetch and verifies the guard against a native
+`EINVAL` on a separate reset socket:
+
+```bash
+mise run test:logged -- --name tos-guard --show-output -- \
+  bun --cwd=apps/desktop test --preload ../../tests/setup-node.ts \
+  ./tests/socket-tos-guard.integration.test.ts --parallel=1 --only-failures
+```
+
 The limits are:
 
 | Resource | Default behavior |
 | --- | --- |
 | Persisted output | 64 MiB per command group, then terminate the group |
-| Failure output printed to the terminal | First 32 KiB and last 256 KiB, with a marker where the middle was left out |
+| Command output printed to the terminal | First 32 KiB and last 256 KiB, with a marker where the middle was left out |
 | Failure reports printed after the tail | Every `(fail)` line with up to 40 preceding lines of its own task, at most 25 per group |
 | No-output watchdog | 5 minutes |
 | Absolute group deadline | 30 minutes, or 60 minutes for the iOS group |

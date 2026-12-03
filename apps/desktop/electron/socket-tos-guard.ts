@@ -23,7 +23,8 @@ type GuardedSetter = ((this: net.Socket, tos: number) => net.Socket) & {
  * best-effort; this mirrors that for any runtime that does not. The request
  * itself still fails through the socket's normal ECONNRESET error path, which
  * `fetch` callers handle. `tests/socket-tos-guard.integration.test.ts` reports
- * whether the pinned runtime still needs it.
+ * the observed outcome of a default fetch and exercises the guarded native
+ * setter on a separate reset socket.
  */
 export function installSocketTypeOfServiceGuard(
   socketPrototype: TypeOfServiceSocket = net.Socket.prototype as TypeOfServiceSocket,

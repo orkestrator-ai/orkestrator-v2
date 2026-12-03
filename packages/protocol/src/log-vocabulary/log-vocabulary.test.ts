@@ -26,6 +26,7 @@ const CURATED_ESSENTIAL_EVENTS = [
   "backend shutdown.finished",
   "backend shutdown.signal-received",
   "backend starting",
+  "bridge.claude prompt.send-failed",
   "bridge.claude query.failed",
   "bridge.cursor session.resume-fell-back",
   "bridge.pi session.resume-fell-back",

@@ -102,8 +102,6 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
         "A prompt accepted by the route ended on a provider refusal; the turn already logged prompt.provider-refused.",
       "prompt.processing-failed":
         "A prompt accepted by the route failed while processing, before the turn could report it.",
-      "prompt.processing-refused":
-        "A prompt accepted by the route was refused by the session before it started (409 conflict or 503 not processed); `status` is the refusal's HTTP status.",
       "prompt.processing-reported":
         "A prompt accepted by the route failed; the turn already logged prompt.failed.",
       "prompt.processing-usage-limited":
@@ -113,8 +111,13 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
       "prompt.received": "A prompt reached the bridge; only its length is logged.",
       "prompt.refused":
         "The session refused a prompt with 409 conflict (busy with background work, or a claim held elsewhere) or 503 (provably not processed); the caller may retry.",
-      "prompt.send-failed":
-        "A prompt request failed on a fault, not a refusal; the route answered with an error and `status` is its HTTP status.",
+      "prompt.send-failed": {
+        description:
+          "A prompt request failed with an unreported fault; `status` is the HTTP status the route returned.",
+        essential: true,
+        minLevel: "error",
+        fields: { status: "number", ...ESSENTIAL_ERROR_FIELDS },
+      },
       "prompt.send-reported":
         "A prompt request failed on a rejection the turn already logged (usage limit, provider refusal or prompt.failed); the route answered with an error.",
       "prompt.usage-limited":

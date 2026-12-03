@@ -223,16 +223,25 @@ export class BuildPipelineLifecycle {
           continue;
         }
       }
-      if (
-        this.ctx.options.restoreLinearComment &&
-        restoredLinearComments < MAX_LINEAR_PENDING_COMMENTS &&
-        pipeline.source?.type === "linear" &&
+      // A failed comment of a retained terminal build is queued again, so it
+      // lands without a manual retry (a pre-upgrade failure, or a queue entry
+      // that was lost).
+      const restorable =
         pipeline.completionCommentStatus === "failed" &&
-        (pipeline.phase === "complete" || pipeline.phase === "failed")
-      ) {
-        restoredLinearComments += 1;
+        (pipeline.phase === "complete" || pipeline.phase === "failed");
+      const restoreLinear =
+        restorable &&
+        this.ctx.options.restoreLinearComment !== undefined &&
+        restoredLinearComments < MAX_LINEAR_PENDING_COMMENTS &&
+        pipeline.source?.type === "linear";
+      const restoreGitHub =
+        restorable &&
+        this.ctx.options.restoreGitHubComment !== undefined &&
+        pipeline.source?.type === "github";
+      if (restoreLinear || restoreGitHub) {
+        if (restoreLinear) restoredLinearComments += 1;
         try {
-          await this.recovery.restoreLinearComment(pipeline);
+          await this.recovery.restoreQueuedComment(pipeline);
         } catch (error) {
           log.warn("restore.skipped", { pipelineId: pipeline.id, error: formatLogError(error) });
         }
@@ -887,8 +896,7 @@ export class BuildPipelineLifecycle {
         delete candidate.pauseCause;
         delete candidate.error;
         delete candidate.failureContext;
-        // Let the next ending reconcile. Linear deduplicates per pipeline and ending.
-        // GitHub deduplicates per pipeline.
+        // Let the next ending reconcile. Both providers deduplicate per pipeline and ending.
         delete candidate.completionCommentStatus;
         delete candidate.completionCommentError;
       }

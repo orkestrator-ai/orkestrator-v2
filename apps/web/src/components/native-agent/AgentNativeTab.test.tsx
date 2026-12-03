@@ -4535,6 +4535,9 @@ describe("AgentNativeTab", () => {
       tabId,
       data: freshTab("claude"),
       initialPrompt: "Create a design matching this screenshot",
+      initialPromptAttachments: [
+        { id: "design-image", type: "image" as const, path, name: "design.png" },
+      ],
       isActive: true,
     };
     const view = renderInAppCommandScope(<AgentNativeTab {...props} />);

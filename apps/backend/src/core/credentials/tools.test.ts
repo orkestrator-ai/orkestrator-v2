@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { copyFile, mkdir, symlink, writeFile } from "node:fs/promises";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { AgentToolsServer, type AgentToolConnection } from "../agent-tools.js";
 import { FakeOpenCode2Server } from "../opencode2/fake-server.test-support.js";
 import { openCode2TabMcpServer } from "../opencode2/permissions.js";
@@ -77,6 +79,80 @@ async function callConnection(
         content?: { text: string }[];
       };
     },
+  };
+}
+
+async function stubbedRelease(worktree: string) {
+  const repository = resolve(import.meta.dir, "../../../../..");
+  const bin = join(worktree, "bin");
+  const version = "2.30.0-beta";
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const config = Bun.TOML.parse(await Bun.file(join(repository, "mise.toml")).text()) as {
+    tasks: Record<string, unknown>;
+  };
+  const taskNames = ["release:publish", "publish:cli", "smoke:cli"];
+  await mkdir(bin);
+  await writeFile(
+    join(worktree, "mise.toml"),
+    Bun.TOML.stringify({
+      tasks: Object.fromEntries(taskNames.map((name) => [name, config.tasks[name]])),
+    }),
+  );
+  for (const file of [
+    "electron-builder.release.config.ts",
+    "scripts/release-desktop.ts",
+    "scripts/publish-cli.ts",
+    "scripts/mac-update-feed.ts",
+    "scripts/release-approval.ts",
+  ]) {
+    const destination = join(worktree, file);
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(join(repository, file), destination);
+  }
+  for (const name of ["protocol", "toolchain"]) {
+    const directory = join(worktree, "packages", name);
+    await mkdir(directory, { recursive: true });
+    await symlink(join(repository, "packages", name, "src"), join(directory, "src"), "dir");
+  }
+  await writeFile(join(worktree, "package.json"), JSON.stringify({ version, build: {} }));
+  await mkdir(join(worktree, "packages", "cli"));
+  await writeFile(join(worktree, "packages", "cli", "package.json"), JSON.stringify({ version }));
+  const stubs = {
+    bun: `case "$*" in
+      'run --cwd packages/cli smoke:pack') echo smoke-stub ;;
+      'publish --cwd packages/cli --access public --tag beta')
+        test "$NPM_CONFIG_TOKEN" = '${TEST_SECRET}' || exit 87
+        echo npm-stub ;;
+      'scripts/release-desktop.ts '*|scripts/publish-cli.ts) exec "$FIXTURE_REAL_BUN" "$@" ;;
+      *) exit 88 ;;
+    esac`,
+    git: `case "$1" in
+      status) ;;
+      rev-parse) echo '${sha}' ;;
+      ls-remote) printf '%s\\t%s\\n' '${sha}' "$3" ;;
+      -C) exit 1 ;;
+      *) exit 88 ;;
+    esac`,
+    gh: `case "$1 $2" in
+      'api --paginate') echo '{"id":100,"tag":"v${version}","draft":true,"assets":["app.dmg","app.zip","app.AppImage","app.pacman","toolchain-pins.json","beta-mac.yml","beta-linux.yml"]}' ;;
+      'release download') echo 'minimumSystemVersion: "22.0.0"' ;;
+      'release edit') echo release-edit-stub ;;
+      *) exit 88 ;;
+    esac`,
+    curl: "exit 22",
+  };
+  for (const [name, body] of Object.entries(stubs)) {
+    await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+  }
+  const mise = Bun.which("mise");
+  if (!mise) throw new Error("mise is required to run the release task fixture");
+  await symlink(mise, join(bin, "mise"));
+  return {
+    PATH: [bin, "/usr/bin", "/bin"].join(delimiter),
+    FIXTURE_REAL_BUN: process.execPath,
+    MISE_TRUSTED_CONFIG_PATHS: worktree,
+    MISE_GLOBAL_CONFIG_FILE: join(worktree, "mise-global.toml"),
+    MISE_SYSTEM_CONFIG_FILE: join(worktree, "mise-system.toml"),
   };
 }
 
@@ -215,6 +291,80 @@ describe("credential tools", () => {
     });
     expect(run.body.result?.structuredContent).toMatchObject({ state: "succeeded" });
   });
+
+  test("an approved saved npm credential reaches the local release tasks", async () => {
+    const command = "mise run release:publish -- --npm-local";
+    const env = await stubbedRelease(h.worktree);
+    h.setLaunch({ target: "worktree", cwd: h.worktree, env, shell: "/bin/sh" });
+    // Keep all workstation commands in the fixture. A non-login shell keeps
+    // the stub PATH, and the real mise task graph runs the real release scripts.
+    const spawner = fakeSpawner(({ args, env }) => {
+      if (args[1] !== command) return { code: 88 };
+      const result = Bun.spawnSync(["/bin/sh", "-c", command], {
+        cwd: h.worktree,
+        env,
+        timeout: 5_000,
+      });
+      return {
+        code: result.exitCode ?? 1,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    });
+    const service = h.restart({ spawnProcess: spawner.spawnProcess });
+    server.setCredentialToolHost(service);
+    const saved = await service.createConnection({
+      name: "npm publish token",
+      value: TEST_SECRET,
+      projectIds: ["project-1"],
+    });
+    const tool = (name: string, args: Record<string, unknown>) =>
+      call("tab-1", "tools/call", { name, arguments: args });
+    const asked = await tool("request_credential", {
+      label: "npm publish token",
+      purpose: "Publish the tagged Orkestrator release from this Mac",
+      use: "command",
+      envVar: "NPM_CONFIG_TOKEN",
+      suggestedConnection: saved.name,
+      command,
+      waitSeconds: 0,
+    });
+    const request = asked.body.result?.structuredContent as { requestId: string; state: string };
+    expect(request.state).toBe("pending");
+    const { requestId } = request;
+    const status = () => tool("get_credential_request", { requestId, waitSeconds: 0 });
+    expect((await status()).body.result?.structuredContent).toMatchObject({ state: "pending" });
+    expect(spawner.spawned).toHaveLength(0);
+    const pending = service.tabSnapshot({ environmentId: "env-1", tabId: "tab-1" }).requests[0]!;
+    await service.approve({
+      requestId,
+      revision: pending.revision,
+      source: { kind: "connection", connectionId: saved.id },
+    });
+    const granted = (await status()).body.result?.structuredContent as {
+      state: string;
+      grant: { grantId: string; source: string };
+    };
+    expect(granted).toMatchObject({
+      state: "granted",
+      grant: { source: "saved: npm publish token" },
+    });
+    const run = await tool("run_with_credential", {
+      grantId: granted.grant.grantId,
+      command,
+      timeoutSeconds: 3600,
+      idempotencyKey: "release-publish-fixture",
+      waitSeconds: 20,
+    });
+    const result = run.body.result?.structuredContent;
+    expect(result).toMatchObject({ state: "succeeded", exitCode: 0 });
+    expect(result?.stdout).toContain("smoke-stub");
+    expect(result?.stdout).toContain("Publishing with the npm token in NPM_CONFIG_TOKEN.");
+    expect(result?.stdout).toContain("npm-stub");
+    expect(result?.stdout).toContain("release-edit-stub");
+    expect(run.raw).not.toContain("browser approval");
+    expect(run.raw).not.toContain(TEST_SECRET);
+  }, 10_000);
 });
 
 test("a native OpenCode read-only turn denies credential dispatch at the provider and MCP", async () => {

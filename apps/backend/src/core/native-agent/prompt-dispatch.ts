@@ -1,4 +1,4 @@
-import { beginCapabilityTurn } from "../capabilities/running-work.js";
+import { beginCapabilityTurn } from "../capabilities/index.js";
 import { bugReportInitialApprovalMode, validBugReportApprovalMode } from "../bug-report-runtime.js";
 import {
   PROVIDER_FAILURE_RETRY_ID_PREFIX,

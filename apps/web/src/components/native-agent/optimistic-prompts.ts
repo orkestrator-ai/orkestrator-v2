@@ -18,6 +18,7 @@ export interface OptimisticPrompt {
   requestId?: string;
   sessionId?: string;
   confirmation?: TranscriptConfirmation;
+  launchAttachments?: NativeComposeDraft["attachments"];
   // Captured when the prompt first appears, before it can produce any rows.
   priorDisplayIds: readonly string[];
   shownBeforeDispatch?: boolean;

@@ -37,7 +37,7 @@ import {
   defaultGitRunner,
   gitCommonDir,
   syncGraphWorktreeExclude,
-} from "./capabilities/project-git.js";
+} from "./capabilities/index.js";
 import {
   GRAPH_BRANCH_WORKTREE_DIRECTORY,
   GRAPH_COMMIT_PATTERN,

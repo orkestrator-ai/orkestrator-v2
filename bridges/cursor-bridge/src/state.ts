@@ -491,14 +491,18 @@ export interface SessionState {
    * evicts cards for display, and an MCP server must not vanish from the panel
    * because its last call scrolled out of the window — the transcript module
    * says as much itself. Names only, never arguments or results, and
-   * runtime-only: a restore re-seeds this from the transcript it recovered.
+   * runtime-only: a restore seeds `retiredMcpTools`, not this, from the
+   * transcript it recovered, because a call the previous process made is not
+   * evidence of what the restarted agent loaded.
    */
   observedMcpTools: Set<string>;
   /**
-   * MCP evidence from before the last configuration reattach: qualified names
-   * this session called under a previous MCP configuration. A saved edit may
-   * have removed their server, so they keep the server listed but can no
-   * longer say it is connected. Runtime-only, bounded like `observedMcpTools`.
+   * MCP evidence from before the last configuration reattach or bridge
+   * restart: qualified names this session called under a previous MCP
+   * configuration or process. A saved edit may have removed their server, so
+   * they keep the server listed but can no longer say it is connected.
+   * Runtime-only (a restore seeds it from the recovered transcript), bounded
+   * like `observedMcpTools`.
    */
   retiredMcpTools?: Set<string>;
   /**

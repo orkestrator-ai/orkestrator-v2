@@ -243,6 +243,8 @@ export async function withService(
     workspaceWriters?: (storage: StorageService) => WorkspaceWriters;
     prepareLinearFiles?: BuildPipelineServiceOptions["prepareLinearFiles"];
     restoreLinearComment?: BuildPipelineServiceOptions["restoreLinearComment"];
+    writeGitHubComment?: BuildPipelineServiceOptions["writeGitHubComment"];
+    restoreGitHubComment?: BuildPipelineServiceOptions["restoreGitHubComment"];
     /** Each worker's own mail identity on turns without a result tool. */
     resolveWorkerToolConnection?: BuildPipelineServiceOptions["resolveWorkerToolConnection"];
   } = {},
@@ -446,6 +448,8 @@ export async function withService(
       : {}),
     environmentGit: options.environmentGit,
     restoreLinearComment: options.restoreLinearComment,
+    writeGitHubComment: options.writeGitHubComment,
+    restoreGitHubComment: options.restoreGitHubComment,
     branchPushState: options.branchPushState,
     environmentFence: options.environmentFence,
     assertEnvironmentQuiescent: options.assertEnvironmentQuiescent,

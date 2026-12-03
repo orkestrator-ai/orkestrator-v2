@@ -333,20 +333,32 @@ function changedTestIds(run: ReviewValidationRun): Set<string> {
 
 /**
  * One line with the change's own tests' result, apart from every other suite,
- * e.g. "Changed tests: passed" or "Changed tests: 1 passed, 1 running". Null
+ * e.g. "Changed tests: passed (17 tests ran)" or "Changed tests: 1 passed, 1
+ * running"; the count appears once a command has reported one. Null
  * when the plan scoped no command to them.
  */
 export function changedTestsSummary(run: ReviewValidationRun): string | null {
   const ids = changedTestIds(run);
   if (ids.size === 0) return null;
   const counts = new Map<string, number>();
+  let testsRun: number | undefined;
+  let reportedCounts = 0;
   for (const result of run.results) {
     if (!ids.has(result.id)) continue;
     const label = result.status === "queued" ? "waiting for capacity" : result.status;
     counts.set(label, (counts.get(label) ?? 0) + 1);
+    if (result.testsRun !== undefined) {
+      testsRun = (testsRun ?? 0) + result.testsRun;
+      reportedCounts++;
+    }
   }
   const parts = [...counts].map(([label, count]) => (ids.size === 1 ? label : `${count} ${label}`));
-  return `Changed tests: ${parts.join(", ")}`;
+  // How many tests actually ran, so "passed" after running nothing cannot pass for proof.
+  const ran =
+    testsRun === undefined
+      ? ""
+      : ` (${testsRun} ${testsRun === 1 ? "test" : "tests"} ran${reportedCounts < ids.size ? `, count reported by ${reportedCounts} of ${ids.size} commands` : ""})`;
+  return `Changed tests: ${parts.join(", ")}${ran}`;
 }
 
 /** Snapshot projection plus an on-demand bounded log reader; lifecycle remains backend-owned. */

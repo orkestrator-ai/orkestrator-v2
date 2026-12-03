@@ -576,6 +576,9 @@ function preserveRendererLocalTabFields(
   const preserved: TabInfo = {
     ...authoritative,
     ...(current.initialPrompt !== undefined ? { initialPrompt: current.initialPrompt } : {}),
+    ...(current.initialPromptAttachments !== undefined
+      ? { initialPromptAttachments: current.initialPromptAttachments }
+      : {}),
     ...(current.initialCommands !== undefined
       ? { initialCommands: [...current.initialCommands] }
       : {}),

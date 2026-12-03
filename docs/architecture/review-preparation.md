@@ -33,11 +33,22 @@ creates no worktrees. It judges each failing test rather than each command: a
 `related` failure blocks unless the diff shows a repair, an `unrelated` one
 never blocks unless an acceptance criterion names it, and an `undetermined` one
 blocks only when its diagnostics tie it to the change. A blocking failure sends
-the round to Rework. Verify runs one narrow check only when an acceptance criterion
-cannot be judged by reading the code. A criterion that needs a slow run (a corpus
+the round to Rework. Verify uses narrow checks for missing test evidence or
+for criteria it cannot judge from the diff and recorded evidence. A criterion
+that needs a slow run (a corpus
 or parity comparison, a full suite) is handed to the pipeline as a
 [long check](pipeline-long-checks.md) instead, which holds Verify until the
-run's result reaches it.
+run's result reaches it. A check the ticket itself names stays in scope
+(`VERIFICATION_TICKET_CHECKS_RULE`): Verify settles it from recorded validation
+that shows its result, runs it, or marks its criterion not checked with the
+reason. If the check has no criterion ID, Verify reports its status and
+evidence in the verdict rationale, with a reason if it did not run. It never
+calls one out of scope, never passes one on another agent's claim, and never
+reruns a failing one under a different tool or interpreter. Verify runs the
+test files that own the changed code before passing a criterion that depends
+on them when no completed recorded check covers those files. This applies
+when the package is missing, has no results, or has only incomplete or
+unrelated results.
 
 ## The Address Findings → Verify handoff
 
@@ -236,6 +247,14 @@ tests the change adds or edits (or the tests that own the files it changes) and
 `general` otherwise; discovery lists a `changed` command first and never lets it
 replace a required suite. General-suite coverage and duplicate-command suppression
 cannot suppress a changed-scope result. Plans from before scopes existed read as `general`.
+The worker records executed cases in `testsRun` when the runner reports them.
+It reads the focused and changed runners' own totals, or subtracts Bun's
+skipped and todo cases from its closing total. A `changed` command fails
+when its output shows it ran no tests or shows missing named files in a
+literal Bun invocation. Named files are checked within each invocation, so
+a later repeat cannot cover a missing file. Use the repository's focused
+runner for per-file executed counts, including with quiet output. Commands
+with no recognizable test evidence keep their exit-code status.
 The discovery schema and built-in graph ports use `validation-plan@2`, which requires `scope`; graph type `validation-plan@1` keeps the
 earlier shape (`REVIEW_VALIDATION_PLAN_V1_SCHEMA`), because a versioned graph
 type never gains a required field. Runtime validation bounds the plan to 32 commands and 24,000 UTF-8
@@ -517,7 +536,8 @@ is what every reader starts with:
   validation or unverified. Absent when no checks ran and on older reports.
 - `changedTests`: the result of each `changed`-scope command, apart from every
   other suite, so a failing unrelated suite cannot hide whether the change's
-  own tests passed. When it is empty, `changedTestsNote` says why (no plan, no
+  own tests passed. Each entry carries `testsRun` when the command printed a
+  count. When it is empty, `changedTestsNote` says why (no plan, no
   `changed` command, or validation that does not line up with the plan).
 - `failures`: every failing test the triage listed, with one label:
   `caused-by-change` (verdict `related`), `pre-existing` (it also failed on the

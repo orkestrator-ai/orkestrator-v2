@@ -377,6 +377,20 @@ describe("Multi Review template ↔ multi-review-service", () => {
     expect(node(plan, "pr")).toMatchObject({ kind: "system", action: "open-pull-request" });
   });
 
+  test("automatic Address Findings reads the sealed package's recorded validation", () => {
+    // The engine's Address Findings carries the round's recorded validation
+    // (multiReviewAddressFindingsValidationInstruction); the graph node gets it
+    // from the package the reviewers read, through the built-in's package input.
+    const address = agent(plan, "address-findings");
+    expect(address.prompt).toEqual({ builtIn: "address-findings" });
+    const packagePort = address.inputs.find((port) => port.name === "package");
+    expect(packagePort?.type).toBe("review-package@2");
+    const feeds = plan.edges.filter(
+      (entry) => entry.to.node === "address-findings" && entry.to.port === "package",
+    );
+    expect(feeds.map((entry) => entry.from)).toEqual([{ node: "package", port: "package" }]);
+  });
+
   test("fan-out bounds and fan-in policy", () => {
     expect(agent(plan, "review").fanOut).toEqual({ min: 1, max: MAX_BUILD_PIPELINE_REVIEWERS });
     const reports = node(plan, "consolidate").inputs.find((port) => port.name === "reports")!;

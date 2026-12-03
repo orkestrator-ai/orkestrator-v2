@@ -97,7 +97,7 @@ const MAX_PENDING_CONSUMPTIONS = 256;
 
 export interface GraphAgentExecutorDependencies {
   capabilityPreflight?: Pick<
-    import("./capabilities/service.js").CapabilityService,
+    import("./capabilities/index.js").CapabilityService,
     "preflightSession"
   >["preflightSession"];
   /** A graph session's private capability plugins (`CapabilityService.sessionPlugins`). */

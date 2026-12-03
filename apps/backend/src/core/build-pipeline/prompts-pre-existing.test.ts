@@ -7,7 +7,7 @@
  * byte-for-byte what it was before the setting existed. The digests below
  * were taken from the builders as they were before the setting was added,
  * and updated on 2026-12-03 when the validation report guide gained its
- * `outcome`; change them only when the excuse-path text is meant to change.
+ * `outcome` and test counts; change them only when the excuse-path text is meant to change.
  */
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
@@ -53,7 +53,7 @@ const builders: Array<{
 }> = [
   {
     name: "pipeline Address instruction",
-    digest: "67cc4bff824e0db26fe9cd9b02d97c3483f76c329fa43dba62310136581380aa",
+    digest: "38147e4c003a37bce0ef725e05013156ae60467be984f76521562638d33f89bd",
     build: (...policy) => addressFindingsValidationInstruction(reviewPackage, "release", ...policy),
   },
   {
@@ -63,12 +63,12 @@ const builders: Array<{
   },
   {
     name: "graph Address node guidance",
-    digest: "08ae6de231c29e47751cc2cd2580e288f3d74836bf9584777f8b17f2e461819f",
+    digest: "66ec28bf8b4552eba0e5abb4ac63205017a9a385c702afbe17b9168e2332611d",
     build: (...policy) => addressFindingsValidationGuidance(reviewPackage, "release", ...policy),
   },
   {
     name: "Multi Review instruction with the rerun rule",
-    digest: "82b5a2c554269335fdc1ff58459ad2f062690f057d1176eb8e7346990836c3f8",
+    digest: "d3046e692f795b657732f15734815162a16f4c70130793c39e9bf6a7452822d1",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,
@@ -80,7 +80,7 @@ const builders: Array<{
   },
   {
     name: "Multi Review instruction with verified checks",
-    digest: "b53c0be99e49187bf1df36aef2321ff8aa0eb71691b04dac6622ccbd77732e1b",
+    digest: "9059bb7978bfc95f89b1df016a12d8177fba43317f3ef14732c2848fde53498b",
     build: (...policy) =>
       multiReviewAddressFindingsValidationInstruction(
         reviewPackage,

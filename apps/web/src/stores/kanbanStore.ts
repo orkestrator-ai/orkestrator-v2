@@ -71,6 +71,7 @@ export interface KanbanState {
   buildStarts: Map<string, KanbanBuildStart>;
   isLoading: boolean;
   currentProjectId: string | null;
+  taskLoadResult: "loaded" | "failed" | null;
   notes: string;
   notesLoading: boolean;
   /** A successful snapshot exists for currentNotesProjectId, even during refresh. */
@@ -166,11 +167,13 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
   // settles it. Other viewers of the board did not attempt this move.
   const requestedStatusRevisions = new Map<string, number>();
   const clearingBuildStatuses = new Map<string, Promise<void>>();
+  let taskLoadSequence = 0;
   return {
     tasks: [],
     buildStarts: new Map(),
     isLoading: false,
     currentProjectId: null,
+    taskLoadResult: null,
     notes: "",
     notesLoading: false,
     notesLoaded: false,
@@ -196,12 +199,13 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       }),
 
     loadTasks: async (projectId) => {
+      const sequence = ++taskLoadSequence;
       if (get().currentProjectId !== projectId) requestedStatusRevisions.clear();
-      set({ isLoading: true, currentProjectId: projectId });
+      set({ isLoading: true, currentProjectId: projectId, taskLoadResult: null });
       try {
         const tasks = await api().getKanbanTasks(projectId);
-        // Guard: only update if the user hasn't navigated to a different project
-        if (get().currentProjectId === projectId) {
+        // A newer load supersedes this one, even for the same project.
+        if (sequence === taskLoadSequence) {
           if (requestedStatusRevisions.size > 0) {
             const byId = new Map(tasks.map((task) => [task.id, task]));
             let restored = false;
@@ -214,12 +218,12 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
             }
             if (restored) showHeldTicketMove();
           }
-          set({ tasks, isLoading: false });
+          set({ tasks, isLoading: false, taskLoadResult: "loaded" });
         }
       } catch (error) {
         log.error("tasks.load-failed", { projectId, error: formatLogError(error) });
-        if (get().currentProjectId === projectId) {
-          set({ isLoading: false });
+        if (sequence === taskLoadSequence) {
+          set({ isLoading: false, taskLoadResult: "failed" });
         }
       }
     },

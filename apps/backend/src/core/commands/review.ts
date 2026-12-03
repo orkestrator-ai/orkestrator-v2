@@ -223,6 +223,8 @@ export type ReviewPreparationValidation = {
   limitation: string | null;
   stdoutSha256?: string;
   stderrSha256?: string;
+  /** Tests the command's output reported running, when it printed a count. */
+  testsRun?: number;
 };
 
 export type ReviewPreparationFileNote = {
@@ -414,9 +416,15 @@ export function parseReviewPreparationValidation(
         "limitation",
         "stdoutSha256",
         "stderrSha256",
+        "testsRun",
       ],
       `validation[${index}]`,
     );
+    if (
+      entry.testsRun !== undefined &&
+      (!Number.isSafeInteger(entry.testsRun) || (entry.testsRun as number) < 0)
+    )
+      throw new Error(`Expected validation[${index}].testsRun to be a non-negative integer`);
     const command = asString(entry.command, `validation[${index}].command`);
     for (const key of ["stdoutSha256", "stderrSha256"] as const) {
       if (
@@ -517,6 +525,7 @@ export function parseReviewPreparationValidation(
       limitation: limitation as string | null,
       ...(entry.stdoutSha256 === undefined ? {} : { stdoutSha256: entry.stdoutSha256 as string }),
       ...(entry.stderrSha256 === undefined ? {} : { stderrSha256: entry.stderrSha256 as string }),
+      ...(entry.testsRun === undefined ? {} : { testsRun: entry.testsRun as number }),
     };
   });
 }
@@ -1187,6 +1196,7 @@ export async function generateReviewPackage(
       stderrBytes: artifactSizes.get(entry.stderrPath!) ?? 0,
       ...(entry.stdoutSha256 === undefined ? {} : { stdoutSha256: entry.stdoutSha256 }),
       ...(entry.stderrSha256 === undefined ? {} : { stderrSha256: entry.stderrSha256 }),
+      ...(entry.testsRun === undefined ? {} : { testsRun: entry.testsRun }),
       durationMs: entry.durationMs,
       ...limitation,
     };

@@ -322,6 +322,8 @@ export type GitHubCompletionComment = {
   repositoryOwner: string;
   repositoryName: string;
   issueNumber: number;
+  /** Which ending it reports; absent on a record from before comments were kept per ending. */
+  outcome?: "complete" | "failed";
   status: "posted" | "failed";
   commentId?: string;
   postedAt?: string;

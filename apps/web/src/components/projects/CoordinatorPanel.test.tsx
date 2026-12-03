@@ -1278,6 +1278,34 @@ describe("CoordinatorPanel", () => {
       expect(screen.getByTestId("compose-annotation-count")).toBeTruthy();
     });
 
+    test("clears the whole first-prompt draft from the composer once it is accepted", async () => {
+      getAgentProjection.mockImplementation(async () => {
+        const projection = launchProjection("idle");
+        return {
+          ...projection,
+          capabilities: { ...projection.capabilities, attachments: { images: true, files: true } },
+        };
+      });
+      let accept!: () => void;
+      dispatchIntent.mockImplementationOnce(
+        (input) =>
+          new Promise((resolve) => {
+            accept = () => resolve({ outcome: "accepted", requestId: input.requestId });
+          }),
+      );
+      const { finishFetch } = await sendHeldFirstPrompt(fullDraft);
+      await act(async () => finishFetch(gitStatus));
+      await waitFor(() => expect(dispatchIntent).toHaveBeenCalledTimes(1));
+      expect(composerText()).toBe("");
+      await act(async () => accept());
+      await waitFor(() =>
+        expect(appCommandStore(nativeComposeStore).getState().drafts.has(launchSessionKey)).toBe(
+          false,
+        ),
+      );
+      expect(composerText()).toBe("");
+    });
+
     test("keeps a long first prompt expanded through assignment and dispatch", async () => {
       const text = Array.from({ length: 40 }, (_, index) => `Opening line ${index + 1}`).join("\n");
       const { finishFetch } = await sendHeldFirstPrompt({ text });

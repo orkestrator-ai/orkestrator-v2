@@ -90,8 +90,10 @@ export async function lifecycleMachine(
     invoke,
     options,
     save: async (pipeline: BuildPipeline) => {
+      pipeline.backendRevision += 1;
       await storage.saveBuildPipeline(pipeline.id, projectId, environmentId, 1, pipeline);
     },
+    withLock: async <T>(_id: string, work: () => Promise<T>) => work(),
     mutate: async (id: string, mutation: (pipeline: BuildPipeline) => void | Promise<void>) => {
       const record = await storage.getBuildPipeline(id);
       const pipeline = record!.snapshot as BuildPipeline;

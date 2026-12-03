@@ -615,6 +615,7 @@ export class ProjectsRepository {
         ),
       );
       await this.repos.linear.deleteLinearPendingCommentsForProject(projectId);
+      await this.repos.githubComments.deleteGitHubPendingCommentsForProject(projectId);
       this.repos.linear.deletePendingLinearMergedLabelsForProject(projectId);
       await this.enqueueProjectMutation(async () => {
         this.context.updateStoreRow(this.files.projectsFile(), projectId, (current) => {
@@ -2285,6 +2286,7 @@ export class ProjectsRepository {
       "agent_question" | "setup_approval"
     > = "agent_question",
     sessionKey?: string,
+    options?: { credentialRequest: true },
   ): Promise<{ environment: Environment; recorded: boolean }> {
     if (!isAgentActivityTimestamp(occurredAt)) {
       throw new Error("occurredAt must be a valid ISO timestamp");
@@ -2324,8 +2326,11 @@ export class ProjectsRepository {
       attributeUnreadWork(environment, reason, sessionKey);
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
-      if (raisesAttention(unreadBefore, reasonBefore, environment.unreadReason))
-        this.notifyAttention(environment);
+      if (
+        options?.credentialRequest ||
+        raisesAttention(unreadBefore, reasonBefore, environment.unreadReason)
+      )
+        this.notifyAttention(environment, options);
       return { environment, recorded: true };
     });
   }
@@ -2333,11 +2338,11 @@ export class ProjectsRepository {
   /**
    * Raises the attention event for an environment whose unread badge this
    * backend just lit (an edge, never a re-light of a badge already shown, except
-   * the escalation {@link raisesAttention} describes). Only agent and terminal
-   * reasons count; a client marking it unread does not.
+   * the escalation {@link raisesAttention} describes), or for a newly recorded
+   * credential request. A client marking the environment unread emits nothing.
    */
-  private notifyAttention(environment: Environment): void {
-    const reason = environment.unreadReason;
+  private notifyAttention(environment: Environment, options?: { credentialRequest: true }): void {
+    const reason = options?.credentialRequest ? "agent_question" : environment.unreadReason;
     if (!isEnvironmentAttentionReason(reason)) return;
     this.context.changes.notifyEnvironmentAttention({
       attentionId: shared.randomUUID(),
@@ -2345,6 +2350,7 @@ export class ProjectsRepository {
       projectId: environment.projectId,
       reason,
       occurredAt: environment.lastActivityAt ?? shared.nowIso(),
+      ...options,
     });
   }
 

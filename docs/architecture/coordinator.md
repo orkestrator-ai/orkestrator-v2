@@ -2662,6 +2662,17 @@ requirements and reports any required full validation it did not run. A follow-u
 sent as mail or to an existing tab does not carry that instruction, so there the
 coordinator's rule is the only guard.
 
+Reporting checks follows the same pattern. Every delegation frame also carries
+`COORDINATOR_WORKER_EVIDENCE_INSTRUCTION`: a worker marks a check passed only
+when it ran the command in that session and saw it pass, runs every check the
+prompt or ticket lists or reports it as not run with the reason (never as out
+of scope), copies items it is asked to list word for word, and, when asked to
+verify, reruns at least the tests that cover the changed files rather than
+leaning on another agent's recorded results. The main coordinator's Control MCP
+instructions carry the matching `COORDINATOR_CHECK_EVIDENCE_RULE` so its briefs
+ask for the same; it stays out of the per-turn context block because the
+delegation frame already reaches every launched worker.
+
 A coordinator turn ends when it has delegated. It does not wait for the worker,
 so the composer stays open. A prompt typed during a turn is queued and runs
 before any worker mail. While the turn is running the send button reads **Send

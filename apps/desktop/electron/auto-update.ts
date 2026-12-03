@@ -53,7 +53,7 @@ export type UpdaterLike = {
   channel: string | null;
   on(event: "update-downloaded", listener: (info: { version: string }) => void): unknown;
   on(event: "download-progress", listener: (info: { percent: number }) => void): unknown;
-  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "error", listener: (error: Error, detail?: string) => void): unknown;
   checkForUpdates(): Promise<UpdateCheckResult | null>;
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
 };
@@ -119,12 +119,27 @@ export type AutoUpdateOptions = {
     window: BrowserWindow | null,
     options: MessageBoxOptions,
   ): Promise<MessageBoxReturnValue>;
-  log?: Pick<Logger<LogEventOf<"updater">>, "info" | "warn">;
+  log?: Pick<Logger<LogEventOf<"updater">>, "info" | "warn" | "error">;
   /** Called after every check, background ones included. */
   onCheckResult?(report: UpdateCheckReport): void;
   /** Linux installs the image first and restarts it through the desktop quit lifecycle. */
   installAppImage?(): boolean;
 };
+
+function isTransientCheckFailure(error: Error, detail?: string): boolean {
+  // AppUpdater adds this context in checkForUpdates. Other error events can
+  // arrive during a check too, including late native staging errors.
+  if (!detail?.startsWith("Cannot check for updates: ")) return false;
+  const { code, statusCode } = error as Error & { code?: unknown; statusCode?: unknown };
+  return (
+    (typeof statusCode === "number" && statusCode >= 500 && statusCode < 600) ||
+    (typeof code === "string" &&
+      /^(?:EAI_AGAIN|ENOTFOUND|ECONNRESET|ECONNREFUSED|ETIMEDOUT)$/.test(code)) ||
+    /^net::ERR_(?:INTERNET_DISCONNECTED|NETWORK_CHANGED|NAME_NOT_RESOLVED|TIMED_OUT|CONNECTION_(?:CLOSED|RESET|REFUSED|TIMED_OUT))$/.test(
+      error.message,
+    )
+  );
+}
 
 /**
  * Drives electron-updater with a restart prompt in place of a forced restart.
@@ -223,11 +238,13 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
     readinessRevision += 1;
   }
 
-  updater.on("error", (error) => {
+  updater.on("error", (error, detail) => {
     // MacUpdater emits update-downloaded for its ZIP before native staging.
     // A later native error must also invalidate an already-open restart dialog.
     invalidateReadiness();
-    log.warn("update.failed", { error: formatLogError(error) });
+    const fields = { error: formatLogError(error) };
+    if (isTransientCheckFailure(error, detail)) log.warn("update.failed", fields);
+    else log.error("update.failed", fields);
   });
 
   function reportCheck(report: Omit<UpdateCheckReport, "checkedAt">): void {

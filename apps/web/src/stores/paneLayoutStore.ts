@@ -1156,7 +1156,9 @@ export const paneLayoutStore = defineScopedStore<PaneLayoutState>("pane-layout",
       const newRoot = updateLeaf(envState.root, paneWithTab.id, (leaf) => ({
         ...leaf,
         tabs: leaf.tabs.map((tab) =>
-          tab.id === tabId ? { ...tab, initialPrompt: undefined } : tab,
+          tab.id === tabId
+            ? { ...tab, initialPrompt: undefined, initialPromptAttachments: undefined }
+            : tab,
         ),
       }));
 

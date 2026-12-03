@@ -18,7 +18,6 @@ import type {
 import {
   closeGitHubIssue,
   getGitHubIssue,
-  listGitHubIssueComments,
   listGitHubIssues,
   postGitHubIssueComment,
   sanitizeGitHubError,
@@ -26,6 +25,7 @@ import {
   updateGitHubIssueComment,
   updateGitHubIssueStatus,
 } from "../git/index.js";
+import { postRecordedGitHubCompletionComment } from "../github-completion-comments.js";
 import { asString, requireGitHubProject, asGitHubIssueStatus, asNumber } from "./helpers.js";
 
 /**
@@ -42,99 +42,23 @@ export function registerGitHubCommands(
   register(
     postGitHubCompletionCommentCommand,
     async (
-      { pipelineId, projectId, repositoryOwner, repositoryName, issueNumber, body },
+      { pipelineId, projectId, repositoryOwner, repositoryName, issueNumber, body, outcome },
       context,
-    ) => {
-      const runId = asString(pipelineId, "pipelineId");
-      const targetProjectId = asString(projectId, "projectId");
-      const owner = asString(repositoryOwner, "repositoryOwner").trim();
-      const name = asString(repositoryName, "repositoryName").trim();
-      const targetIssueNumber = asNumber(issueNumber, "issueNumber");
-      const commentBody = asString(body, "body").trim();
-      if (!commentBody) throw new Error("Completion comment cannot be empty");
-
-      return context.runtime.integrationLocks.withGitHubCompletionComment(runId, () =>
-        context.storage.kanban.withGitHubCompletionCommentLock(runId, async () => {
-          const target = await requireGitHubProject(context, targetProjectId);
-          if (
-            target.repository.owner.toLowerCase() !== owner.toLowerCase() ||
-            target.repository.name.toLowerCase() !== name.toLowerCase()
-          ) {
-            throw new Error(
-              `GitHub pipeline repository does not match the selected project (${target.repository.owner}/${target.repository.name}).`,
-            );
-          }
-          const existing = await context.storage.kanban.getGitHubCompletionComment(runId);
-          if (existing?.status === "posted" && existing.commentId) {
-            return {
-              status: "already-posted",
-              commentId: existing.commentId,
-              postedAt: existing.postedAt,
-            };
-          }
-
-          const { token, repository } = target;
-          const marker = `<!-- orkestrator-github-run:${runId} -->`;
-          try {
-            // Always scan before posting. This recovers the case where GitHub
-            // accepted a previous request but the response or local persistence
-            // failed, and makes explicit retries safe.
-            const comments = await listGitHubIssueComments(token, repository, targetIssueNumber);
-            const matchingComment = comments.find((comment) => comment.body.includes(marker));
-            if (matchingComment) {
-              const commentId = String(matchingComment.id);
-              await context.storage.kanban.saveGitHubCompletionComment({
-                pipelineId: runId,
-                repositoryOwner: repository.owner,
-                repositoryName: repository.name,
-                issueNumber: targetIssueNumber,
-                status: "posted",
-                commentId,
-                postedAt: matchingComment.createdAt,
-              });
-              return {
-                status: "already-posted",
-                commentId,
-                postedAt: matchingComment.createdAt,
-              };
-            }
-
-            const comment = await postGitHubIssueComment(
-              token,
-              repository,
-              targetIssueNumber,
-              `${commentBody}\n\n${marker}`,
-            );
-            const commentId = String(comment.id);
-            await context.storage.kanban.saveGitHubCompletionComment({
-              pipelineId: runId,
-              repositoryOwner: repository.owner,
-              repositoryName: repository.name,
-              issueNumber: targetIssueNumber,
-              status: "posted",
-              commentId,
-              postedAt: comment.createdAt,
-            });
-            return {
-              status: "posted",
-              commentId,
-              postedAt: comment.createdAt,
-            };
-          } catch (error) {
-            const message = sanitizeGitHubError(error, token);
-            await context.storage.kanban.saveGitHubCompletionComment({
-              pipelineId: runId,
-              repositoryOwner: repository.owner,
-              repositoryName: repository.name,
-              issueNumber: targetIssueNumber,
-              status: "failed",
-              error: message,
-            });
-            throw new Error(message);
-          }
-        }),
-      );
-    },
+    ) =>
+      postRecordedGitHubCompletionComment(
+        context.storage,
+        context.runtime.integrationLocks,
+        (targetProjectId) => requireGitHubProject(context, targetProjectId),
+        {
+          pipelineId: asString(pipelineId, "pipelineId"),
+          projectId: asString(projectId, "projectId"),
+          repositoryOwner: asString(repositoryOwner, "repositoryOwner"),
+          repositoryName: asString(repositoryName, "repositoryName"),
+          issueNumber: asNumber(issueNumber, "issueNumber"),
+          body: asString(body, "body"),
+          ...(outcome ? { outcome } : {}),
+        },
+      ),
   );
   register(getGitHubIssuesCommand, async ({ projectId }, context) => {
     const target = await requireGitHubProject(context, asString(projectId, "projectId"));

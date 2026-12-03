@@ -54,6 +54,23 @@ not run. The next owner run passed all six tests with the same worker count.
 - `mise run flaky:recurrence -- 9902 --base 259e88d90c9cb3e6e24de95d8333dbc5a12cbef2`
   reported the case open. The port selection code is unchanged.
 
+## Recurrence — 2026-12-03 (socket TOS guard review preparation)
+
+On macOS arm64 (Electron 45.4.1) at `50e19ce15`, base `2dda27466a`, the
+review preparation's full `mise run test:logged -- --name agent-electron -- mise run test:agent:electron`
+repeated `No two adjacent free loopback ports` from `freePortPair` (line 128,
+called at line 495) in `beforeAll`. Suite: 75 passed, 1 failed, 11 skipped,
+5 did not run, 10.9 min. The branch changes only the socket Type of Service
+guard test, its fixture, a comment and the opt-in `--show-output` flag of
+`scripts/run-logged.ts`; nothing on this spec's path.
+
+- Owner rerun alone passed all six tests in 15.6 s:
+  `ORKESTRATOR_AGENT_TEST_RUN_ID=tos-guard-seeded-owner mise run test:logged -- --name tos-guard-seeded-owner -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts service-preview-seeded-electron.spec.ts --workers=1`.
+- Evidence: the review package's `validation-06.stderr.txt` and
+  `output/agent-testing/tos-guard-seeded-owner/electron/results.json`.
+- `mise run flaky:recurrence -- 9902 --base 2dda27466ac7c7cafeb39a615d8da09f0ce691da`
+  reported the case open. The port selection code is unchanged.
+
 ## Triage note (2026-11-15)
 
 Not changed. Recorded failure: `beforeAll` finding no adjacent ports, a host port-availability dependency. Electron specs and their configs were not run or edited in this pass (shared with other groups, and unverifiable here); no spec-local explicit signal could be justified without a live reproduction. Stays `open`.

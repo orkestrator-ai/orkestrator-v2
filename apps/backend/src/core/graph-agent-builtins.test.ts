@@ -31,6 +31,8 @@ import {
   addressFindingsValidationInstruction,
   buildPipelineReviewPackageContext,
   buildPrompt,
+  MULTI_REVIEW_STRUCTURED_VALIDATION_REPORTING,
+  multiReviewAddressFindingsValidationInstruction,
   reworkPrompt,
   PULL_REQUEST_TITLE_MAX_CHARACTERS,
   prPrompt,
@@ -429,6 +431,24 @@ describe("equivalence with the bound builders", () => {
     );
   });
 
+  test("verify reports a description-only check in the rationale when the ticket has no criteria", () => {
+    const task: TaskSnapshot = {
+      ...snapshot(),
+      description: "Run bun test ./src/reports.test.ts for this change.",
+      acceptanceCriteria: "",
+      acceptanceCriteriaItems: [],
+    };
+    const text = graphBuiltInPromptText({
+      ...exampleContext("verify"),
+      inputs: { ticket: artifact("ticket", "ticket", graphTicketFromTaskSnapshot(task)) },
+    });
+    expect(text).toContain("Run bun test ./src/reports.test.ts for this change.");
+    expect(text).toContain("Return an empty `acceptanceCriteria` array");
+    expect(text).toContain(
+      "For every ticket-listed check without a criterion ID, record its status and evidence in the verdict rationale, including the reason if it was not run.",
+    );
+  });
+
   test("pipeline-address-findings is addressFindingsReportPrompt with the validation instruction minus its output contract", () => {
     const report = example<StructuredReviewReport>("review-report");
     const reviewPackage = example<ReviewPackageReference>("review-package");
@@ -603,6 +623,69 @@ describe("equivalence with the bound builders", () => {
         testCoverageGaps: [],
       } as StructuredReviewReport),
     );
+  });
+
+  test("address-findings repairs the package's recorded failed validation, scoped to the branch", () => {
+    const report = example<StructuredReviewReport>("review-report");
+    const reviewPackage = example<ReviewPackageReference>("review-package");
+    const failedCheck = { command: "bun run test", status: "failed" } as const;
+    const packageInput = {
+      ...artifact("package", "review-package", reviewPackage),
+      validationChecks: [failedCheck],
+    };
+    const context = {
+      ...exampleContext("address-findings"),
+      inputs: { report: artifact("report", "review-report", report), package: packageInput },
+    };
+    const text = graphBuiltInPromptText(context);
+    // The bespoke Multi Review's instruction, verbatim: the tail of
+    // addressFindingsReportPrompt already states the rerun rule.
+    expect(text).toBe(
+      addressFindingsReportPrompt(
+        report,
+        multiReviewAddressFindingsValidationInstruction(reviewPackage, "main", false, [
+          failedCheck,
+        ]),
+      ),
+    );
+    // The recorded validation evidence: the sealed package and the verified failed command.
+    expect(text).toContain("**Recorded validation**");
+    expect(text).toContain(reviewPackage.filePath);
+    expect(text).toContain(JSON.stringify(failedCheck.command));
+    // Repair what relates to the branch, rerun that exact command, excuse only with evidence.
+    expect(text).toContain("Fix every recorded failure that relates to this branch's changes");
+    expect(text).toContain("rerun that exact command");
+    expect(text).toContain(
+      "Only failures unrelated to this branch's changes may be excused as pre-existing",
+    );
+    expect(text).not.toContain("relates to the ticket");
+
+    // A custom Address Findings carries the rerun rule itself.
+    const instruction = "Only fix the P1 issue.";
+    const custom = graphBuiltInPromptText({ ...context, instruction });
+    expect(custom).toContain(
+      multiReviewAddressFindingsValidationInstruction(reviewPackage, "main", true, [failedCheck]),
+    );
+
+    // Structured validation reporting is added only when the node reports excuses.
+    expect(text).not.toContain(MULTI_REVIEW_STRUCTURED_VALIDATION_REPORTING);
+    expect(graphBuiltInPromptText({ ...context, reportsValidationExcuses: true })).toContain(
+      MULTI_REVIEW_STRUCTURED_VALIDATION_REPORTING,
+    );
+
+    // A package whose checks were not verified from its sealed bytes is refused.
+    const { validationChecks: _unverified, ...unverified } = packageInput;
+    expect(() =>
+      graphBuiltInPromptText({ ...context, inputs: { ...context.inputs, package: unverified } }),
+    ).toThrow(GraphBuiltInPromptError);
+
+    // Without a package input the prompt is the findings alone, as before.
+    expect(
+      graphBuiltInPromptText({
+        ...context,
+        inputs: { report: artifact("report", "review-report", report) },
+      }),
+    ).toBe(addressFindingsReportPrompt(report));
   });
 
   test("both Address built-ins add the pre-existing repair rule only for a recorded repair policy", () => {

@@ -1,3 +1,4 @@
+import type { WorkspaceAttachment } from "@/components/chat/NativeAttachmentMenu";
 import type { TabType } from "@/contexts";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type {
@@ -327,6 +328,8 @@ export interface TabInfo {
   autoPipelineData?: AutoPipelineTabData;
   /** Initial prompt to send to agent (only for claude/opencode tabs) */
   initialPrompt?: string;
+  /** Renderer-local snapshot of the opening prompt's staged files. */
+  initialPromptAttachments?: readonly WorkspaceAttachment[];
   /** Initial commands to execute (only for plain terminal tabs) */
   initialCommands?: string[];
   /** Optional tab chrome title; the tab number is appended by the tab bar. */

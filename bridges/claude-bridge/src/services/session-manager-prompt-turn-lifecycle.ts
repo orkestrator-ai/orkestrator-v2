@@ -93,9 +93,8 @@ export const PROVIDER_REFUSED_ERROR_PROPERTY = "providerRefused";
  * `prompt.provider-refused`). The prompt route logs every rejection again when
  * it settles; without this it reported each failed turn a second time at
  * error level, as `prompt.processing-failed`, so one broken turn counted twice
- * in the diagnostics. A rejection without it never reached the turn's own report
- * (a turn that failed before its query started, or a fault outside the turn)
- * and the route still logs it as an error.
+ * in the diagnostics. An unmarked rejection gives the route no evidence of a
+ * prior report, so the route logs it according to the response it returns.
  *
  * A plain string key for the same reason as {@link USAGE_LIMITED_ERROR_PROPERTY}.
  */
@@ -111,7 +110,7 @@ function markErrorProperty(error: unknown, property: string): void {
       writable: false,
     });
   } catch {
-    // A frozen or exotic rejection keeps the route's text classification only.
+    // The route treats a frozen or exotic rejection without the mark as unreported.
   }
 }
 

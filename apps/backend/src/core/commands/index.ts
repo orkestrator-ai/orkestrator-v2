@@ -105,6 +105,7 @@ export {
   cursorApiKeyFingerprint,
   FILE_LINE_COUNT_CHUNK_BYTES,
   resolveCursorApiKey,
+  requireGitHubProject,
   resolveOpenCodeZenApiKey,
   stripRendererCredentials,
   UNTRACKED_SCAN_CONCURRENCY,

@@ -693,6 +693,7 @@ describe("DesignWorkspaceDialog", () => {
       expect(agentCall?.[1]?.initialPrompt).toContain("Match this screenshot");
       expect(draftAtLaunch).not.toBeNull();
       expect(draftAtLaunch!.attachments).toHaveLength(1);
+      expect(agentCall?.[1]?.initialPromptAttachments).toEqual(draftAtLaunch!.attachments);
       expect(draftAtLaunch!.attachments[0]).toMatchObject({ type: "image" });
       expect(draftAtLaunch!.attachments[0]!.path).toStartWith("/tmp/wt/.orkestrator/clipboard/");
       expect(onOpenChange).toHaveBeenCalledWith(false);

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, test, mock, beforeEach, spyOn } from "bun:test";
 import { Hono } from "hono";
 import { gunzipSync } from "node:zlib";
-import { configureLogger } from "@orkestrator/protocol/logger";
+import { configureLogger, resetLogger, type LogRecord } from "@orkestrator/protocol/logger";
 import { TaskRegistry } from "@orkestrator/protocol/task-list";
 import { AGENT_INTERACTION_LIMITS } from "@orkestrator/protocol/agent-interactions";
 import { MCP_CONFIG_REPORTING_VERSION } from "@orkestrator/protocol/mcp-management";
@@ -20,6 +20,7 @@ const realClaudeSignInSnapshot = { ...realClaudeSignIn };
 // The real session map (not mocked): the mixed-version suite places a session
 // here so the real catalogue functions serve real rows through the route.
 import { sessions as coreSessions } from "../services/session-manager-core.js";
+import { markTurnFailureReported } from "../services/session-manager-prompt-turn-lifecycle.js";
 import { claudeLaunchProfile } from "../services/session-manager-runtime.js";
 import type { SessionState } from "../types/index.js";
 
@@ -1216,19 +1217,6 @@ describe("session routes", () => {
       expect(mockSendPrompt).not.toHaveBeenCalled();
     });
 
-    test("does not dispatch when the durable request-id claim fails", async () => {
-      mockClaimPromptDispatch.mockRejectedValueOnce(new Error("journal unavailable"));
-
-      const res = await jsonRequest("POST", "/session/s-1/prompt", {
-        prompt: "Launch once",
-        requestId: "initial-prompt:env-1:tab-1",
-      });
-
-      expect(res.status).toBe(500);
-      expect(await jsonBody(res)).toEqual({ error: "journal unavailable" });
-      expect(mockSendPrompt).not.toHaveBeenCalled();
-    });
-
     test("returns 404 when the session disappears during a durable request-id claim", async () => {
       mockClaimPromptDispatch.mockResolvedValueOnce("not-found");
 
@@ -1240,20 +1228,6 @@ describe("session routes", () => {
       expect(res.status).toBe(404);
       expect(await jsonBody(res)).toEqual({ error: "Session not found" });
       expect(mockSendPrompt).not.toHaveBeenCalled();
-    });
-
-    test("does not acknowledge a claimed prompt whose SDK startup barrier rejects", async () => {
-      mockSendPrompt.mockRejectedValueOnce(new Error("attachment unreadable"));
-
-      const res = await jsonRequest("POST", "/session/s-1/prompt", {
-        prompt: "Launch with attachment",
-        requestId: "initial-prompt:env-1:tab-startup-failure",
-      });
-
-      expect(res.status).toBe(500);
-      expect(await jsonBody(res)).toEqual({ error: "attachment unreadable" });
-      expect(mockClaimPromptDispatch).toHaveBeenCalledTimes(1);
-      expect(mockSendPrompt).toHaveBeenCalledTimes(1);
     });
 
     test("maps a request-id reservation conflict to 409", async () => {
@@ -1273,26 +1247,106 @@ describe("session routes", () => {
       expect(mockSendPrompt).not.toHaveBeenCalled();
     });
 
-    test("maps a claim refused on a busy preference lock to 503", async () => {
-      // The backend reads 503 as "not processed" and keeps the retry, where a
-      // 500 would park the prompt as outcome unknown.
-      mockClaimPromptDispatch.mockRejectedValueOnce(
-        refusal(
-          "unavailable",
-          "The session's preferences are busy, so the prompt was not sent. Try again.",
-        ),
-      );
+    describe("claim rejection logging", () => {
+      const rejectionLogs: Array<{ level: LogRecord["level"]; event: string; status: unknown }> =
+        [];
 
-      const res = await jsonRequest("POST", "/session/s-1/prompt", {
-        prompt: "Launch once",
-        requestId: "initial-prompt:env-1:tab-1",
+      beforeEach(() => {
+        rejectionLogs.length = 0;
+        configureLogger({
+          areaLevels: { "bridge.claude": "debug" },
+          sink: ({ record }) => {
+            if (
+              record?.area === "bridge.claude" &&
+              (record.level === "error" ||
+                record.level === "warn" ||
+                record.event === "prompt.send-reported")
+            ) {
+              rejectionLogs.push({
+                level: record.level,
+                event: record.event,
+                status: record.fields?.status,
+              });
+            }
+          },
+        });
       });
 
-      expect(res.status).toBe(503);
-      expect(await jsonBody(res)).toEqual({
-        error: "The session's preferences are busy, so the prompt was not sent. Try again.",
+      afterEach(() => resetLogger());
+
+      test("does not dispatch when the durable request-id claim fails", async () => {
+        const message = "Cannot write /test/usage-limit/preferences.json";
+        mockClaimPromptDispatch.mockRejectedValueOnce(new Error(message));
+
+        const res = await jsonRequest("POST", "/session/s-1/prompt", {
+          prompt: "Launch once",
+          requestId: "initial-prompt:env-1:tab-1",
+        });
+
+        expect(res.status).toBe(500);
+        expect(await jsonBody(res)).toEqual({ error: message });
+        expect(mockSendPrompt).not.toHaveBeenCalled();
+        expect(rejectionLogs).toEqual([
+          { level: "error", event: "prompt.send-failed", status: 500 },
+        ]);
       });
-      expect(mockSendPrompt).not.toHaveBeenCalled();
+
+      test("does not acknowledge a claimed prompt whose SDK startup barrier rejects", async () => {
+        mockSendPrompt.mockRejectedValueOnce(new Error("attachment unreadable"));
+
+        const res = await jsonRequest("POST", "/session/s-1/prompt", {
+          prompt: "Launch with attachment",
+          requestId: "initial-prompt:env-1:tab-startup-failure",
+        });
+
+        expect(res.status).toBe(500);
+        expect(await jsonBody(res)).toEqual({ error: "attachment unreadable" });
+        expect(mockClaimPromptDispatch).toHaveBeenCalledTimes(1);
+        expect(mockSendPrompt).toHaveBeenCalledTimes(1);
+        expect(rejectionLogs).toEqual([
+          { level: "error", event: "prompt.send-failed", status: 500 },
+        ]);
+      });
+
+      test("logs a pre-handoff rejection already reported by the turn at debug", async () => {
+        const error = new Error("Provider rejected startup");
+        markTurnFailureReported(error);
+        mockSendPrompt.mockRejectedValueOnce(error);
+
+        const res = await jsonRequest("POST", "/session/s-1/prompt", {
+          prompt: "Launch once",
+          requestId: "initial-prompt:env-1:reported-failure",
+        });
+
+        expect(res.status).toBe(500);
+        expect(await jsonBody(res)).toEqual({ error: error.message });
+        expect(rejectionLogs).toEqual([
+          { level: "debug", event: "prompt.send-reported", status: 500 },
+        ]);
+      });
+
+      test("maps a claim refused on a busy preference lock to 503", async () => {
+        // The backend reads 503 as "not processed" and keeps the retry, where a
+        // 500 would park the prompt as outcome unknown.
+        mockClaimPromptDispatch.mockRejectedValueOnce(
+          refusal(
+            "unavailable",
+            "The session's preferences are busy, so the prompt was not sent. Try again.",
+          ),
+        );
+
+        const res = await jsonRequest("POST", "/session/s-1/prompt", {
+          prompt: "Launch once",
+          requestId: "initial-prompt:env-1:tab-1",
+        });
+
+        expect(res.status).toBe(503);
+        expect(await jsonBody(res)).toEqual({
+          error: "The session's preferences are busy, so the prompt was not sent. Try again.",
+        });
+        expect(mockSendPrompt).not.toHaveBeenCalled();
+        expect(rejectionLogs).toEqual([{ level: "warn", event: "prompt.refused", status: 503 }]);
+      });
     });
 
     test("forwards a structured schema and stable request id", async () => {

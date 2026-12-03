@@ -40,7 +40,7 @@ import {
   isOpenCodeWorkflowResultToolName,
   openCodeWorkflowResultTurnProblem,
 } from "./policy-rules.js";
-import { isLinearFileWriteResultTool } from "../linear-files/authorization.js";
+import { isLinearFileWriteResultTool } from "../linear-files/index.js";
 import type { OpenCode2McpServers } from "./mcp.js";
 import {
   OPENCODE2_ARTIFACTS_MCP_PREFIX,

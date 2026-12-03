@@ -10,7 +10,7 @@ function state(overrides: Partial<OpenTicketRequestState> = {}): OpenTicketReque
   return {
     openTicketRequest: { projectId: "p1", ticketId: "418" },
     tasks: [],
-    isLoading: false,
+    taskLoadResult: "loaded",
     currentProjectId: "p1",
     ...overrides,
   };
@@ -39,8 +39,13 @@ describe("resolveOpenTicketRequest", () => {
     });
   });
 
-  test("waits while the board is loading or still holds another project's tasks", () => {
-    expect(resolveOpenTicketRequest(state({ isLoading: true }), "p1")).toEqual({ kind: "wait" });
+  test("waits while the board is loading, failed to load, or holds another project's tasks", () => {
+    expect(resolveOpenTicketRequest(state({ taskLoadResult: null }), "p1")).toEqual({
+      kind: "wait",
+    });
+    expect(resolveOpenTicketRequest(state({ taskLoadResult: "failed" }), "p1")).toEqual({
+      kind: "wait",
+    });
     expect(resolveOpenTicketRequest(state({ currentProjectId: "p2" }), "p1")).toEqual({
       kind: "wait",
     });

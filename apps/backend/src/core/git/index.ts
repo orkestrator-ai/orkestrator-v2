@@ -109,6 +109,7 @@ export {
   updateGitHubIssue,
   updateGitHubIssueComment,
   updateGitHubIssueStatus,
+  type GitHubFetch,
   type GitHubIssueStatus,
   type GitHubRepositoryRef,
 } from "./github.js";

@@ -13,7 +13,7 @@ import {
 } from "@orkestrator/protocol/contract/domains/rich-interactions";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { RichInteractionError, type RichInteractionService } from "../rich-interactions/service.js";
+import { RichInteractionError, type RichInteractionService } from "../rich-interactions/index.js";
 
 /**
  * The `rich-interactions` domain. Refusals keep their stable code in the

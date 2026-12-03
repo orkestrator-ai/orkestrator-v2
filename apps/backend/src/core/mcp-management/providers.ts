@@ -474,6 +474,32 @@ export function opencodeManagedDir(
   }
 }
 
+/**
+ * Why a Grok project file in a folder with no trust decision is excluded.
+ * Grok's sessions here run with the folder-trust gate on (project resources
+ * are off), and a non-interactive Grok does not start an undecided folder's
+ * project servers (`grok mcp doctor`: "folder untrusted"; the 2026-11-26 live
+ * run, docs/todo/mcp/0039 task 18). An interactive Grok terminal may still
+ * ask, so the reason says how the file becomes eligible.
+ */
+const GROK_UNDECIDED_FOLDER_EXCLUDED =
+  "Excluded: Grok skips this folder's project servers until you trust the repository in Grok (--trust or /hooks-trust; for a worktree, trust its main checkout) or turn project resources on in this environment's execution policy.";
+
+/** Trust fields of Grok's project file: an undecided folder is excluded too. */
+function grokProjectTrustFields(
+  verdict: TrustVerdict,
+): Pick<SourceSpec, "trust" | "trustReason" | "excludedReason"> {
+  const fields = trustFields(verdict);
+  return verdict.trust === "unknown"
+    ? { ...fields, excludedReason: GROK_UNDECIDED_FOLDER_EXCLUDED }
+    : verdict.trust === "excluded"
+      ? {
+          ...fields,
+          excludedReason: `${verdict.reason} To load them, trust the repository in Grok (--trust or /hooks-trust) or turn project resources on in this environment's execution policy.`,
+        }
+      : fields;
+}
+
 async function grokSources(
   input: SourceContext,
   worktree: string | undefined,
@@ -549,27 +575,26 @@ async function grokSources(
     // A session whose policy turns project resources on runs Grok with
     // `GROK_FOLDER_TRUST=0` (the ACP bridge's `providerEnv`), so the store
     // does not decide for it.
-    projectTrust = input.inContainer
-      ? undefined
-      : input.context.projectResources === true
+    projectTrust =
+      input.context.projectResources === true
         ? {
             trust: "allowed",
             reason:
               "This environment's execution policy turns project resources on, so its Grok sessions run with folder trust off and load this file.",
           }
-        : await grokFolderTrust(policy, worktree, read);
+        : await grokFolderTrust(
+            policy,
+            worktree,
+            read,
+            // Container paths must never be resolved against the backend's filesystem.
+            input.inContainer ? async (folder) => folder : undefined,
+          );
     add(
       projectSource("grok", "project", worktree, path.join(".grok", "config.toml"), homes, {
         format: "toml",
         subtree: ["mcp_servers"],
         precedence: 20,
-        ...(projectTrust
-          ? trustFields(projectTrust)
-          : {
-              trust: "unknown",
-              trustReason:
-                "Grok loads project configuration only for folders you have trusted in Grok.",
-            }),
+        ...grokProjectTrustFields(projectTrust),
       }),
     );
   }
@@ -578,6 +603,7 @@ async function grokSources(
   // `inProject`: Grok holds the file's servers back in an untrusted folder,
   // which `grok mcp doctor` shows for the project files and for Claude's
   // private entry for this folder alike.
+  const projectTrustFields = projectTrust ? grokProjectTrustFields(projectTrust) : {};
   const compat = (
     spec: SourceSpec,
     owner: string,
@@ -587,8 +613,8 @@ async function grokSources(
     const excluded =
       enabled && !enabled.enabled
         ? `Excluded: turned off by ${enabled.source ?? "a Grok compatibility setting"}.`
-        : inProject && projectTrust?.trust === "excluded"
-          ? `Excluded: ${projectTrust.reason}`
+        : inProject
+          ? projectTrustFields.excludedReason
           : undefined;
     return {
       ...spec,
@@ -961,6 +987,8 @@ export interface ContainerSourceOptions {
   persistentWorkspace: boolean;
   /** Why nothing in the container can be written, when `writable` is false. */
   unavailableReason: string;
+  /** Whether Grok's launch policy bypasses folder trust. Containers default to on. */
+  projectResources?: boolean;
   /** Persisted source identities; only fixed, supported filenames are honoured. */
   overlaySourceIds?: string[];
 }
@@ -1007,7 +1035,12 @@ export async function containerSources(
   listDirectories?: ContainerDirectoryLister,
 ): Promise<SourceSpec[]> {
   const specs = await providerSources(provider, {
-    context: { kind: "environment", location: "local-worktree", worktreePath: CONTAINER_WORKSPACE },
+    context: {
+      kind: "environment",
+      location: "local-worktree",
+      worktreePath: CONTAINER_WORKSPACE,
+      projectResources: provider === "grok" ? (options.projectResources ?? true) : undefined,
+    },
     homes: CONTAINER_HOMES,
     inContainer: true,
     ...containerProbes(containerId, reader),
@@ -1046,10 +1079,13 @@ export async function containerSources(
               ? CONTAINER_PROJECT_EPHEMERAL_REASON
               : spec.readOnlyReason,
         displayPath: spec.path,
-        // Container sessions opt into project resources; the host exclusions do not apply.
-        trust: "allowed" as const,
-        trustReason: "Loaded by sessions in this container.",
-        excludedReason: undefined,
+        ...(provider === "grok"
+          ? {}
+          : {
+              trust: "allowed" as const,
+              trustReason: "Loaded by sessions in this container.",
+              excludedReason: undefined,
+            }),
       };
     }
     if (copied) {

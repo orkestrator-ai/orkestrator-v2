@@ -204,6 +204,9 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const launchScope = useScopesWithCommandFallback().scope;
   const tasks = useKanbanStore((s) => s.tasks);
   const loadTasks = useKanbanStore((s) => s.loadTasks);
+  const taskLoadFailed = useKanbanStore(
+    (s) => s.currentProjectId === projectId && s.taskLoadResult === "failed",
+  );
   const moveTask = useKanbanStore((s) => s.moveTask);
   const clearTaskBuildStatus = useKanbanStore((s) => s.clearTaskBuildStatus);
   const deleteTask = useKanbanStore((s) => s.deleteTask);
@@ -457,6 +460,14 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
             onDismissConflicts={dismissConflicts}
             onShareAll={() => shareTickets()}
           />
+          {taskLoadFailed && (
+            <div className="flex items-center justify-between gap-3 border-b px-4 py-2 text-sm">
+              <p role="alert">Could not load Kanban tickets.</p>
+              <Button size="sm" variant="outline" onClick={() => void loadTasks(projectId)}>
+                Retry
+              </Button>
+            </div>
+          )}
           {/* Columns */}
           <div className="flex-1 snap-x snap-mandatory overflow-x-auto p-3 sm:p-6">
             <DndContext

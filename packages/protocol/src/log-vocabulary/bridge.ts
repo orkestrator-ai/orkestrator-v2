@@ -110,8 +110,16 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
         "A prompt turn ended because Claude refused it on the account's or the service's state; `reason` is the SDK's API error code and the session reports the error.",
       "prompt.received": "A prompt reached the bridge; only its length is logged.",
       "prompt.refused":
-        "The session refused a prompt with 409 conflict (busy with background work, or a claim held elsewhere); the caller may retry.",
-      "prompt.send-failed": "A prompt request failed; the route answered with an error.",
+        "The session refused a prompt with 409 conflict (busy with background work, or a claim held elsewhere) or 503 (provably not processed); the caller may retry.",
+      "prompt.send-failed": {
+        description:
+          "A prompt request failed with an unreported fault; `status` is the HTTP status the route returned.",
+        essential: true,
+        minLevel: "error",
+        fields: { status: "number", ...ESSENTIAL_ERROR_FIELDS },
+      },
+      "prompt.send-reported":
+        "A prompt request failed on a rejection the turn already logged (usage limit, provider refusal or prompt.failed); the route answered with an error.",
       "prompt.usage-limited":
         "A prompt turn ended because the account's plan allowance is used up; the session reports the limit.",
       "query.close-failed":

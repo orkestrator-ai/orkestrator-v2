@@ -1,10 +1,12 @@
 import { afterAll, beforeEach, mock, describe, expect, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { BuildPipelineKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
 import { emptyKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
 import { type BuildPipeline, buildPipelineStore } from "@/stores/buildPipelineStore";
+import { kanbanStore } from "@/stores/kanbanStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { uiStore } from "@/stores/uiStore";
 import type { PaneLeaf, TabInfo } from "@/types/paneLayout";
 import * as realPersistence from "@/lib/build-pipeline-persistence";
 const persistenceSnapshot = { ...realPersistence };
@@ -17,6 +19,7 @@ afterAll(() => mock.module("@/lib/build-pipeline-persistence", () => persistence
 const { PipelineKeyInformationTab } = await import("./PipelineKeyInformationTab");
 import { keyInformation } from "./key-information-test-fixture";
 import { appCommandStore } from "@/test/app-command-store";
+import { mockToastError } from "../../../../../tests/mocks/sonner";
 
 /**
  * The key information tab: the brief the header panel shows, laid out for a
@@ -77,6 +80,21 @@ const briefTab: TabInfo = {
   type: "key-information",
   keyInformationTabData: { environmentId: ENVIRONMENT_ID, pipelineId: PIPELINE_ID },
 };
+
+const linearSource = {
+  type: "linear",
+  issueId: "issue-1",
+  issueIdentifier: "ENG-7",
+  issueUrl: "https://linear.app/acme/issue/ENG-7",
+} as const;
+const githubSource = {
+  type: "github",
+  repositoryOwner: "acme",
+  repositoryName: "app",
+  issueNumber: 42,
+  issueUrl: "https://github.com/acme/app/issues/42",
+  status: "open",
+} as const;
 
 function seed(next: BuildPipeline, tabs: TabInfo[] = [buildTab, briefTab]) {
   appCommandStore(buildPipelineStore).setState({
@@ -448,6 +466,118 @@ describe("PipelineKeyInformationTab", () => {
   test("offers no Open pipeline when the build tab is closed", () => {
     const tab = renderTab({ ...pipeline, keyInformation, backendRevision: 6 }, [briefTab]);
     expect(within(tab).queryByRole("button", { name: "Open pipeline" }) === null).toBe(true);
+  });
+
+  test("Open ticket opens a Kanban ticket on the project's board, beside Open pipeline", () => {
+    const tab = renderTab({
+      ...pipeline,
+      source: { type: "kanban", taskId: "task-1" },
+      keyInformation,
+      backendRevision: 12,
+    });
+    const buttons = within(tab)
+      .getAllByRole("button", { name: /^Open / })
+      .map((button) => button.getAttribute("aria-label"));
+    expect(buttons).toEqual(["Open ticket on the Kanban board", "Open pipeline"]);
+
+    try {
+      fireEvent.click(within(tab).getByRole("button", { name: "Open ticket on the Kanban board" }));
+
+      expect(appCommandStore(kanbanStore).getState().openTicketRequest).toEqual({
+        projectId: "project-1",
+        ticketId: "task-1",
+      });
+      const ui = appCommandStore(uiStore).getState();
+      expect(ui.selectedProjectId).toBe("project-1");
+      expect(ui.projectBoardTab).toBe("kanban");
+    } finally {
+      appCommandStore(kanbanStore).getState().clearOpenTicketRequest();
+    }
+  });
+
+  test("Open ticket opens a Linear or GitHub issue at its own address", () => {
+    const openExternal = mock(async (_url: string) => undefined);
+    const original = window.orkestrator;
+    window.orkestrator = { ...original, shell: { openExternal } } as typeof window.orkestrator;
+    try {
+      let tab = renderTab({
+        ...pipeline,
+        source: linearSource,
+        backendRevision: 13,
+      });
+      fireEvent.click(within(tab).getByRole("button", { name: "Open ENG-7 in Linear" }));
+      expect(openExternal).toHaveBeenCalledWith("https://linear.app/acme/issue/ENG-7");
+
+      cleanup();
+      tab = renderTab({
+        ...pipeline,
+        source: githubSource,
+        backendRevision: 14,
+      });
+      fireEvent.click(within(tab).getByRole("button", { name: "Open issue #42 on GitHub" }));
+      expect(openExternal).toHaveBeenCalledWith("https://github.com/acme/app/issues/42");
+    } finally {
+      window.orkestrator = original;
+    }
+  });
+
+  test.each([
+    [linearSource, "Open ENG-7 in Linear"],
+    [githubSource, "Open issue #42 on GitHub"],
+  ] as const)("reports an external open rejected for %j", async (source, label) => {
+    const openExternal = mock(async (_url: string) => {
+      throw new Error("Browser unavailable");
+    });
+    const original = window.orkestrator;
+    window.orkestrator = { ...original, shell: { openExternal } } as typeof window.orkestrator;
+    mockToastError.mockClear();
+    try {
+      const tab = renderTab({ ...pipeline, source });
+      fireEvent.click(within(tab).getByRole("button", { name: label }));
+      expect(openExternal).toHaveBeenCalledWith(source.issueUrl);
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith("Could not open the ticket", {
+          description: "Browser unavailable",
+        }),
+      );
+    } finally {
+      window.orkestrator = original;
+    }
+  });
+
+  test.each([
+    "",
+    "/issues/42",
+    "//example.test/42",
+    "https:example.test",
+    "https://[bad]",
+    "ftp://example.test/42",
+  ])("omits the external ticket button for an invalid address %j", (issueUrl) => {
+    for (const source of [linearSource, githubSource]) {
+      const tab = renderTab({ ...pipeline, source: { ...source, issueUrl } });
+      expect(within(tab).queryByRole("button", { name: /Open .+ (in Linear|on GitHub)/ })).toBe(
+        null,
+      );
+      cleanup();
+    }
+  });
+
+  test("offers no Open ticket for a pipeline with no ticket to open", () => {
+    const openTicket = (tab: HTMLElement) =>
+      within(tab).queryByRole("button", { name: /ticket|Linear|GitHub/ });
+    // Started from a prompt: no source at all.
+    expect(openTicket(renderTab({ ...pipeline, backendRevision: 15 }))).toBe(null);
+    cleanup();
+    // A Linear issue recorded without its address.
+    expect(
+      openTicket(
+        renderTab({
+          ...pipeline,
+          source: { type: "linear", issueId: "issue-1", issueIdentifier: "ENG-7" },
+          backendRevision: 16,
+        }),
+      ),
+    ).toBe(null);
   });
 
   test("updates in place when the backend pushes a newer brief", () => {

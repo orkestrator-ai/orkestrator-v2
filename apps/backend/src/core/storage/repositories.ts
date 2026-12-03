@@ -25,6 +25,7 @@ import { StorageFiles } from "./files.js";
 import { KanbanRepository } from "./kanban.js";
 import { KanbanBoardStore } from "./kanban-board.js";
 import { KanbanSyncRepository } from "./kanban-sync-repository.js";
+import { GitHubCommentsRepository } from "./github-comments.js";
 import { LinearRepository } from "./linear.js";
 import { NativeAgentDeliveries } from "./native-deliveries.js";
 import { NativeAgentSessionsRepository } from "./native.js";
@@ -80,6 +81,7 @@ export class StorageRepositories {
   readonly kanban: KanbanRepository;
   readonly ticketSync: KanbanSyncRepository;
   readonly linear: LinearRepository;
+  readonly githubComments: GitHubCommentsRepository;
   readonly previewServices: PreviewServicesRepository;
   readonly nodes: NodesRepository;
   readonly coordinatorNotices: CoordinatorNoticesRepository;
@@ -130,6 +132,7 @@ export class StorageRepositories {
     this.kanban = new KanbanRepository(context, files, kanbanBoard);
     this.ticketSync = new KanbanSyncRepository(context, files, kanbanBoard);
     this.linear = new LinearRepository(context);
+    this.githubComments = new GitHubCommentsRepository(context);
     this.previewServices = new PreviewServicesRepository(context);
     this.nodes = new NodesRepository(context);
     this.capabilities = new CapabilitiesRepository(context);

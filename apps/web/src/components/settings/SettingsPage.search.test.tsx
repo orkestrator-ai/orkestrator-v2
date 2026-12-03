@@ -246,8 +246,8 @@ test.each([true, false])(
     if (enabled) {
       expect(explanation.textContent).not.toContain("Differs from default");
       expect(
-        within(explanation as HTMLElement).queryByRole("button", { name: /Reset/ }),
-      ).toBeNull();
+        within(explanation as HTMLElement).queryByRole("button", { name: /Reset/ }) === null,
+      ).toBe(true);
     } else {
       fireEvent.click(
         within(explanation as HTMLElement).getByRole("button", { name: /Reset.*pre-existing/ }),

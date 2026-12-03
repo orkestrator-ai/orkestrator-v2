@@ -12,6 +12,7 @@ import {
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
   COORDINATOR_PR_RULE,
   COORDINATOR_VALIDATION_RULE,
+  COORDINATOR_CHECK_EVIDENCE_RULE,
 } from "@orkestrator/protocol/coordinator";
 import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 
@@ -103,6 +104,7 @@ describe("Orkestrator control MCP server", () => {
       expect(instructions.includes(COORDINATOR_ENVIRONMENT_CHOICE_RULE)).toBe(role === "main");
       expect(instructions.includes(COORDINATOR_PR_RULE)).toBe(role === "main");
       expect(instructions.includes(COORDINATOR_VALIDATION_RULE)).toBe(role === "main");
+      expect(instructions.includes(COORDINATOR_CHECK_EVIDENCE_RULE)).toBe(role === "main");
     },
   );
 

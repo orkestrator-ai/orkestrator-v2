@@ -52,6 +52,17 @@ export interface CredentialHost {
   beginUse?(environmentId: string, tabId: string): Promise<() => void>;
   /** Where a tab's credential commands run; throws a user-facing error when they cannot. */
   launch(environmentId: string, tabId: string): Promise<CredentialLaunch>;
+  /**
+   * Lights the environment's "needs your input" badge for a new request, which
+   * plays the question sound and raises the desktop notification, so a person
+   * who is not watching the tab learns a card is waiting. Keyed by the request
+   * id so it rings once. Content-free: ids only.
+   */
+  requestAttention?(input: {
+    environmentId: string;
+    requestId: string;
+    logicalSessionKey: string | null;
+  }): Promise<void>;
 }
 
 export interface CredentialServiceOptions {

@@ -28,8 +28,8 @@ import { int, str, toolInput, withDefault } from "./tool-schema.js";
 import {
   RICH_INTERACTION_TOOL_INSTRUCTIONS,
   registerRichInteractionTools,
-} from "./rich-interactions/tools.js";
-import type { RichInteractionService } from "./rich-interactions/service.js";
+  type RichInteractionService,
+} from "./rich-interactions/index.js";
 import { parseTicketSectionsPatch } from "@orkestrator/protocol/ticket-sections";
 import {
   ticketKindField,
@@ -101,7 +101,7 @@ import {
   CREDENTIAL_TOOL_INSTRUCTIONS,
   registerCredentialTools,
   type CredentialToolHost,
-} from "./credentials/tools.js";
+} from "./credentials/index.js";
 import {
   ORKESTRATOR_ARTIFACT_MCP_PATH,
   ORKESTRATOR_ARTIFACT_MCP_SERVER_NAME,

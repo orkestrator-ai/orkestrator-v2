@@ -97,6 +97,7 @@ export interface LaunchRequest {
   sessionKey: string;
   relativeWorktree?: string;
   readOnly?: boolean;
+  projectResources?: boolean;
   ceiling: CapabilityPermissionCeiling;
   templateId?: string;
   graphNode?: string;
@@ -348,6 +349,9 @@ export function launchCacheKey(request: LaunchRequest): string {
       graphNode: request.graphNode ?? null,
       ceiling: request.ceiling.digest,
       ...(request.readOnly ? { readOnly: true } : {}),
+      ...(request.projectResources !== undefined
+        ? { projectResources: request.projectResources }
+        : {}),
     }),
   );
 }
@@ -365,13 +369,13 @@ function manifestDigestFor(effective: EffectiveAgentResources): string {
 // --- A leaf's own copies (worktree, container) --------------------------------
 
 /**
- * What a leaf reports with a launch about the target's own copies, ids and
- * digests only: the managed copies in the environment's worktree (project
- * directories and project MCP files), or the capability record staged into
+ * What a leaf reports with a launch about the target's own copies: ids and
+ * digests from the environment's worktree (and reasons for MCP exclusions),
+ * or the capability record staged into
  * its container with the container's label.
  */
 export interface LeafScopedReport {
-  project?: ReportedCopy[];
+  project?: ReportedProjectCopy[];
   account?: {
     accountHomeId: string;
     entries: Record<string, AccountEntryState>;
@@ -385,20 +389,19 @@ export interface LeafScopedReport {
 }
 
 type ReportedCopy = { locationId: string; packageId?: string; componentId: string; digest: string };
+type ReportedProjectCopy =
+  ReportedCopy | (Omit<ReportedCopy, "digest"> & { digest?: undefined; excludedReason: string });
 const MAX_REPORTED_SCOPED = 2_000;
 
-function parseScopedCopies(value: unknown): ReportedCopy[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return value.slice(0, MAX_REPORTED_SCOPED).flatMap((raw: unknown) => {
-    const entry = (raw ?? {}) as Record<string, unknown>;
-    const locationId = text(entry.locationId);
-    const packageId = text(entry.packageId);
-    const componentId = text(entry.componentId);
-    const digest = text(entry.digest, 200);
-    return locationId && componentId && digest
-      ? [{ locationId, componentId, digest, ...(packageId ? { packageId } : {}) }]
-      : [];
-  });
+function parseScopedCopy(raw: unknown): ReportedCopy | undefined {
+  const entry = (raw ?? {}) as Record<string, unknown>;
+  const locationId = text(entry.locationId);
+  const packageId = text(entry.packageId);
+  const componentId = text(entry.componentId);
+  const digest = text(entry.digest, 200);
+  if (locationId && componentId && digest) {
+    return { locationId, componentId, digest, ...(packageId ? { packageId } : {}) };
+  }
 }
 
 /** A leaf's report, bounded: it is input from a peer. */
@@ -406,8 +409,26 @@ export function parseLeafScopedReport(value: unknown): LeafScopedReport | undefi
   if (!value || typeof value !== "object") return undefined;
   const record = value as Record<string, unknown>;
   const report: LeafScopedReport = {};
-  const project = parseScopedCopies(record.project);
-  if (project) report.project = project;
+  if (Array.isArray(record.project)) {
+    report.project = record.project
+      .slice(0, MAX_REPORTED_SCOPED)
+      .flatMap((raw: unknown): ReportedProjectCopy[] => {
+        const copy = parseScopedCopy(raw);
+        if (copy) return [copy];
+        const entry = (raw ?? {}) as Record<string, unknown>;
+        const locationId = text(entry.locationId);
+        const componentId = text(entry.componentId);
+        const packageId = text(entry.packageId);
+        const excludedReason = text(entry.excludedReason, 500);
+        return locationId &&
+          projectMcpLocation(locationId) &&
+          componentId &&
+          packageId &&
+          excludedReason
+          ? [{ locationId, componentId, packageId, excludedReason }]
+          : [];
+      });
+  }
   const account = record.account as Record<string, unknown> | undefined;
   const accountHomeId = text(account?.accountHomeId);
   if (accountHomeId && account?.entries && typeof account.entries === "object") {
@@ -421,7 +442,13 @@ export function parseLeafScopedReport(value: unknown): LeafScopedReport | undefi
       )
         entries[location] = status;
     }
-    report.account = { accountHomeId, entries, copies: parseScopedCopies(account.copies) ?? [] };
+    const copies = Array.isArray(account.copies)
+      ? account.copies
+          .slice(0, MAX_REPORTED_SCOPED)
+          .map(parseScopedCopy)
+          .filter((copy) => copy !== undefined)
+      : [];
+    report.account = { accountHomeId, entries, copies };
   }
   const container = (record.container ?? null) as Record<string, unknown> | null;
   const containerId = container ? text(container.containerId) : undefined;
@@ -448,6 +475,7 @@ export function scopedEvidenceFromReport(
   }
   if (report.project && target.environmentId && target.environmentIncarnation === undefined) {
     const observed = new Map<string, string | null>();
+    const excludedReasons = new Map<string, string>();
     for (const receipt of Object.values(state.receipts)) {
       if (receipt.nodeId !== target.nodeId || receipt.environmentId !== target.environmentId)
         continue;
@@ -458,8 +486,9 @@ export function scopedEvidenceFromReport(
           (entry.packageId === undefined || entry.packageId === receipt.packageId),
       );
       observed.set(receipt.id, seen?.digest ?? null);
+      if (seen && "excludedReason" in seen) excludedReasons.set(receipt.id, seen.excludedReason);
     }
-    evidence.project = { environmentId: target.environmentId, observed };
+    evidence.project = { environmentId: target.environmentId, observed, excludedReasons };
   }
   const account = report.account;
   if (
@@ -767,6 +796,7 @@ export interface LeafLaunchAuthorityDeps {
   scopedReport?(
     target: CapabilityTarget,
     relativeWorktree?: string,
+    projectResources?: boolean,
   ): Promise<LeafScopedReport | undefined>;
   now(): string;
 }
@@ -800,7 +830,7 @@ export class LeafLaunchAuthority {
   async preflight(request: LaunchRequest): Promise<LeafLaunchResult> {
     const inventory = await this.deps.observeSelf().catch(() => undefined);
     const report = await this.deps
-      .scopedReport?.(request.target, request.relativeWorktree)
+      .scopedReport?.(request.target, request.relativeWorktree, request.projectResources)
       .catch(() => undefined);
     const key = launchCacheKey(request);
     const pluginListingScope = {};
@@ -854,7 +884,9 @@ export class LeafLaunchAuthority {
             .observeSelf(requiredManagedPlugins(answered.answer), pluginListingScope)
             .catch(() => undefined)
         : inventory,
-      this.deps.scopedReport?.(request.target, request.relativeWorktree).catch(() => undefined),
+      this.deps
+        .scopedReport?.(request.target, request.relativeWorktree, request.projectResources)
+        .catch(() => undefined),
     ]);
     if (answered) {
       if (targets?.length && latestReport?.project) {

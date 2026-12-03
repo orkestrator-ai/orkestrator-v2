@@ -306,11 +306,11 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     return this.lifecycle.retryCompletionComment(pipelineId);
   }
 
-  /** A queued Linear completion comment was posted. */
-  noteLinearCommentPosted(
-    comment: Parameters<BuildPipelineRecovery["noteLinearCommentPosted"]>[0],
+  /** A queued Linear or GitHub completion comment was posted. */
+  noteCompletionCommentPosted(
+    comment: Parameters<BuildPipelineRecovery["noteCompletionCommentPosted"]>[0],
   ): Promise<void> {
-    return this.recovery.noteLinearCommentPosted(comment);
+    return this.recovery.noteCompletionCommentPosted(comment);
   }
 
   // -------------------------------------------------------------------------

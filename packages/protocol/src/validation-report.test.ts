@@ -259,6 +259,20 @@ describe("validation report", () => {
     expect(markdown).toContain("- src/x.test.ts: mine — caused by this change");
     expect(markdown).toContain(`Pre-existing failures also failed on merge base \`${mergeBase}\`.`);
   });
+
+  test("carries how many tests each changed command ran, and the guard checks it", () => {
+    const counted = validation.map((entry) =>
+      entry.command === "cd . && bun test src/pairing.test.ts" ? { ...entry, testsRun: 17 } : entry,
+    );
+    const report = buildValidationReport({ validation: counted, validationPlan: plan });
+    expect(report.changedTests[0]!.testsRun).toBe(17);
+    expect(isValidationReport(report)).toBe(true);
+    expect(renderValidationReportMarkdown(report)).toContain(
+      "- `cd . && bun test src/pairing.test.ts`: passed (exit 0), 17 tests ran",
+    );
+    const negative = { ...report, changedTests: [{ ...report.changedTests[0]!, testsRun: -1 }] };
+    expect(isValidationReport(negative)).toBe(false);
+  });
 });
 
 describe("validation report outcome", () => {

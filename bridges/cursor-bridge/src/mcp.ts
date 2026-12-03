@@ -726,19 +726,31 @@ export function retireMcpObservations(state: SessionState): void {
 }
 
 /**
- * Re-observe MCP calls from a transcript a restart recovered.
+ * Keep the MCP servers a recovered transcript called listed, as history.
  *
- * The accumulator is runtime state, like `runTools`, so a new process starts
+ * The accumulators are runtime state, like `runTools`, so a new process starts
  * with nothing. The persisted transcript is the only surviving record of what
- * the previous one called, so read it once here instead of leaving the panel
- * short a server until the next turn happens to use it again.
+ * the previous process called, so read it once here instead of leaving the
+ * panel short a server until the next turn happens to use it again (Cursor's
+ * SDK may advertise only a generic `mcp` tool, which names no server).
+ *
+ * Those calls are not evidence of what the restarted agent loaded: the
+ * configuration may have renamed or removed their server since, so they seed
+ * the retired set, which lists the server as `unknown` until a fresh call or
+ * advertised tool says it is connected (docs/todo/mcp/0039, task 15).
  */
-export function seedObservedMcpTools(state: SessionState): void {
+export function seedRetiredMcpTools(state: SessionState): void {
+  const retired = state.retiredMcpTools ?? new Set<string>();
   for (const message of state.messages) {
     for (const part of message.parts) {
-      if (part.type === "tool-invocation") recordObservedMcpTool(state, part.toolName);
+      if (retired.size >= MAX_OBSERVED_MCP_TOOLS) break;
+      if (part.type !== "tool-invocation") continue;
+      const toolName = part.toolName;
+      if (toolName === undefined || !toolName.startsWith("mcp__")) continue;
+      retired.add(toolName.slice(0, MAX_MCP_QUALIFIED_NAME_LENGTH));
     }
   }
+  if (retired.size > 0) state.retiredMcpTools = retired;
 }
 
 function ensureServer(

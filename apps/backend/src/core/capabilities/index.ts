@@ -15,6 +15,12 @@
  * - discovery from the existing skill locations, the provider plugin
  *   listings (`inventory-plugins.ts`, a short limit per agent) and MCP
  *   management's catalog.
+ *
+ * The rest of the backend imports this file, re-exported by name. Two modules
+ * are named exceptions in `.oxlintrc.json`: `portable-inputs.ts` imports
+ * `native-ownership.ts` and `security.ts` directly, because this file reaches
+ * `portable-inputs.ts` again at runtime, so importing it there would close a
+ * runtime import cycle.
  */
 import { createHash } from "node:crypto";
 
@@ -60,6 +66,21 @@ import { CapabilityService } from "./service.js";
 
 export { CapabilityService } from "./service.js";
 export { CapabilityError } from "./security.js";
+export { CapabilityEnvironmentAuthority } from "./environment-authority.js";
+export {
+  clearGraphRunExcludes,
+  defaultGitRunner,
+  gitCommonDir,
+  syncGraphWorktreeExclude,
+} from "./project-git.js";
+export { beginCapabilityTurn } from "./running-work.js";
+export { remoteScopedEnvironments } from "./scoped-sources.js";
+export {
+  CAPABILITY_COLLECTIONS,
+  CAPABILITY_STATE_FORMAT_VERSION,
+  type CapabilityExecutorState,
+  type CapabilityState,
+} from "./types.js";
 
 const PROVIDER_BINARIES: Record<AgentPlatform, string | null> = {
   claude: "claude",
@@ -86,7 +107,11 @@ export function mcpManagementInstaller(
   service: () => McpManagementService | undefined,
   scope?: { environmentId: string },
 ): McpInstaller {
-  const backendTarget = async (provider: AgentPlatform, write = false) => {
+  const backendTarget = async (
+    provider: AgentPlatform,
+    write = false,
+    projectResources?: boolean,
+  ) => {
     const mcp = service();
     if (!mcp) return { error: "MCP management is not available on this machine." } as const;
     const list = await mcp.listTargets(scope ? { environmentId: scope.environmentId } : {});
@@ -100,7 +125,7 @@ export function mcpManagementInstaller(
     if (!target)
       return { error: `No ${provider} MCP configuration is managed on this machine.` } as const;
     if (write && target.readOnlyReason) return { error: target.readOnlyReason } as const;
-    const snapshot = await mcp.snapshot({ targetId: target.targetId });
+    const snapshot = await mcp.snapshot({ targetId: target.targetId }, projectResources);
     return { mcp, target, snapshot } as const;
   };
   /** Where a new server goes: the backend's default source, or the provider's project file. */
@@ -122,21 +147,36 @@ export function mcpManagementInstaller(
         found.mcp.matchesCapabilityConfiguration(found.target.targetId, entryId, definition)
       );
     },
-    async effective(ownership) {
-      const found = await backendTarget(ownership.provider);
-      if ("error" in found || found.snapshot.freshness !== "fresh") return false;
-      const entryId = found.snapshot.effective[ownership.name];
+    async verifyEffective(entry, projectResources) {
+      const found = await backendTarget(entry.provider, false, projectResources);
+      if ("error" in found || found.snapshot.freshness !== "fresh") return { verified: false };
+      const { mcp, target, snapshot } = found;
+      const name = "ownership" in entry ? entry.ownership.name : entry.definition.name;
+      const entryId = snapshot.effective[name];
       if (
-        !entryId ||
-        !found.snapshot.definitions.some(
-          (entry) => entry.entryId === entryId && entry.status === "effective",
-        )
-      )
-        return false;
-      const identity = await found.mcp.capabilityEntryIdentity(found.target.targetId, entryId);
-      return (
-        identity?.sourceId === ownership.sourceId && identity.fingerprint === ownership.fingerprint
+        entryId &&
+        snapshot.definitions.some((row) => row.entryId === entryId && row.status === "effective")
+      ) {
+        if ("ownership" in entry) {
+          const identity = await mcp.capabilityEntryIdentity(target.targetId, entryId);
+          if (
+            identity?.sourceId === entry.ownership.sourceId &&
+            identity.fingerprint === entry.ownership.fingerprint
+          )
+            return { verified: true };
+        } else if (
+          await mcp.matchesCapabilityConfiguration(target.targetId, entryId, entry.definition)
+        ) {
+          return { verified: true };
+        }
+      }
+      if (!scope || entry.provider !== "grok") return { verified: false };
+      const sourceId =
+        "ownership" in entry ? entry.ownership.sourceId : writeSource(entry.provider, found);
+      const excluded = snapshot.definitions.find(
+        (row) => row.sourceId === sourceId && row.name === name && row.status === "policy-excluded",
       );
+      return { verified: false, excludedReason: excluded?.statusReason };
     },
     async observe(ownership) {
       const found = await backendTarget(ownership.provider);

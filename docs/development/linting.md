@@ -280,7 +280,8 @@ new.
     `plan-usage/`, `features/`, `previews/`, `worktrees/`, `git/`, `coordinator/`,
     `agent-accounts/`, `workflows/`, `review/`, `build-pipeline/`,
     `native-agent/`, `recurring/`, `tmux/`, `terminals/`, `containers/`,
-    `environments/`, `storage/`, `commands/`) are
+    `environments/`, `storage/`, `commands/`, `capabilities/`, `credentials/`,
+    `linear-files/`, `push/`, `rich-interactions/`) are
     reached only
     through their
     `index.ts`, which re-exports by name (never `export *`); how a folder is laid out and how its exceptions are found is in [`backend-domain-folders.md`](backend-domain-folders.md). A new domain folder starts with an `index.ts`
@@ -333,6 +334,16 @@ new.
     command registry included, and no cycle results. The tests and scripts
     that use other tmux internals are outside both overrides, and no
     `tests/unit` test imports the domain.
+
+    `capabilities/` (whose pattern covers `provider-adapters/` too) and
+    `linear-files/` have two exceptions each, for one importer whose route
+    through `index.ts` would close a runtime cycle: `portable-inputs.ts`
+    imports `capabilities/native-ownership.ts` and `capabilities/security.ts`,
+    and `capabilities/index.ts` reaches `portable-inputs.ts` again at runtime;
+    `agent-tools.ts` imports `linear-files/tool.ts` and
+    `linear-files/authorization.ts`, because the Linear file service reaches
+    the agent tools server again. `credentials/`, `push/` and
+    `rich-interactions/` have none.
 
     The `terminals/` boundary has no exception in either override either.
     `terminals/index.ts` re-exports every module its production importers

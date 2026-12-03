@@ -138,12 +138,22 @@ upstream configuration instead of pushing.
 
 An agent cutting a release runs both desktop builds itself and does not hand
 either to the maintainer: `mise run release:desktop` on the Mac, and the Linux
-half from the same Mac with `mise run release:linux -- build`, which reaches
-the Linux builder (`omarchy-hp`) over SSH and fetches from GitHub over HTTPS
-through the builder's `gh`. Run `mise run release:linux -- check` first rather
-than guessing hosts. While trusted publishing is deferred, use
-`mise run release:publish -- --npm-local`. If npm asks for browser approval,
-pass the sign-in link to the user at once. After trusted publishing is set up,
+half from the same Mac with `mise run release:linux -- build --unattended`.
+It reaches the Linux builder (`omarchy-hp`) over SSH and fetches from GitHub
+over HTTPS through the builder's `gh`. The one-approval workflow requires a
+maintainer-approved unattended route. Run `mise run release:linux -- check --unattended`
+first. If it fails, stop before requesting the npm credential. While trusted
+publishing is deferred, publish with
+`mise run release:publish -- --npm-local` run through `run_with_credential`:
+first `request_credential` for the saved `npm publish token` credential
+(`envVar: "NPM_CONFIG_TOKEN"`, that exact command). Its card notifies the
+maintainer, and approving it is the release's one approval. Wait on the
+returned request ID while it is pending, and stop if the maintainer declines
+or cancels. Never race npm's five-minute browser sign-in link while that
+credential exists. Fall back to the browser link (pass it to the user at
+once) only when no credential is saved,
+and report that the credential should be saved before the next release. After
+trusted publishing is set up,
 `mise run release:publish` uses the GitHub workflow, whose `npm-publish`
 deployment needs reviewer approval. Pass its run address to the user at once.
 Details: [`docs/development/releasing.md`](docs/development/releasing.md).
@@ -380,6 +390,7 @@ passing output, and compresses failing evidence. Do not add a second `tee`.
 
 ```bash
 mise run test:changed # Fast affected-only feedback; not final handoff proof.
+mise run test:files -- <path>... # Named test files from their owning suites; fails when one runs no tests.
 mise run test:logged -- --name root-tests -- bun test ./tests --parallel=4 --only-failures
 mise run test:logged -- --name web-typecheck -- bun run --cwd apps/web typecheck
 ```
@@ -1463,6 +1474,7 @@ root and bridge subset commands below.
 ```bash
 mise run test
 mise run test:changed # Fast affected-only feedback; not final handoff proof.
+mise run test:files -- <path>... # Named test files from their owning suites; fails when one runs no tests.
 mise run test:slow # Only the slow tier (real processes and wall-clock waits); on demand.
 mise run test:full # Default and slow tiers; what CI runs.
 mise run test:all # Both tiers plus the serial iOS suite when Xcode is available.
@@ -2005,6 +2017,31 @@ This project uses **shadcn/ui** components. When adding new UI:
 
 - Avoid files larger than 2000 lines of code. Where files get this big, split them into smaller files, groups around a logical boundary. Also split the tests so that they line up with the split on the file they are testing.
 - Do not log secrets such as API keys, tokens, SSH keys, or credential file contents.
+
+## Reporting checks
+
+These hold for every report a reader trusts: pull request bodies, worker final
+messages, key information, verification verdicts and to-do updates.
+
+- **Passed means you saw it pass.** List a check as passed only when this
+  session ran its command and its output showed a pass. Do not fill in a pull
+  request's test plan before the checks have run. A result another stage
+  recorded (review preparation, a pipeline's validation) may be cited only as
+  that stage's result, never as yours.
+- **Every listed check is run or reported.** Run each check the ticket, brief
+  or prompt lists, or report it as not run with the reason. Never drop one as
+  out of scope, and never swap its tool, interpreter or flags to get a pass; a
+  failure is environmental only with a demonstrated cause.
+- **No unchecked "unchanged" claims.** Say behaviour is unchanged only when the
+  diff, the spec or a check you ran shows it.
+- **Listed items are copied word for word.** When a prompt gives items to list
+  (a `Needs a look` section, required report items), copy each one as given,
+  even one you think no longer applies, and add your note after it.
+- **Verifiers rerun the changed tests.** An agent asked to verify a branch
+  reruns at least the tests that own the changed files itself. The build
+  pipeline's Verify is the exception: it reads the recorded validation the
+  backend hands it, and runs the owning tests when no completed recorded check
+  covers them.
 
 ## Documenting technical decisions
 

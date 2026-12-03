@@ -696,6 +696,7 @@ export function PaneBackedAgentNativeTab({ tabId = "tab-resume" }: { tabId?: str
       data={data}
       isActive
       initialPrompt={tab?.initialPrompt}
+      initialPromptAttachments={tab?.initialPromptAttachments}
       initialAgentPlatform={tab?.initialAgentPlatform}
       initialAgentModel={tab?.initialAgentModel}
       initialReasoningEffort={tab?.initialReasoningEffort}
@@ -792,7 +793,11 @@ export function seedAssignedPane(
   tabId: string,
   initial: Pick<
     TabInfo,
-    "initialConversationMode" | "initialFastMode" | "initialExecutionProfileId" | "initialPrompt"
+    | "initialConversationMode"
+    | "initialFastMode"
+    | "initialExecutionProfileId"
+    | "initialPrompt"
+    | "initialPromptAttachments"
   >,
 ) {
   appCommandStore(paneLayoutStore).setState({

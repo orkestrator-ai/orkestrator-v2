@@ -12,6 +12,8 @@ export const CREDENTIALS_LOG_AREAS = defineLogAreas({
       "run.failed":
         "A credential run failed unexpectedly after it started; its operation is recorded as outcome unknown.",
       "sweep.failed": "The periodic expiry sweep failed; every use still checks expiry itself.",
+      "request.attention-not-recorded":
+        "A new credential request could not light its environment's attention badge, so no notification was raised; the card still waits for a decision.",
       "start.failed":
         "The credential service could not start; agent credential tools are unavailable on this backend.",
     },

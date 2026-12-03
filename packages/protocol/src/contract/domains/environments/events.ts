@@ -13,7 +13,7 @@ import {
 import { defineEvent } from "../../event.js";
 import { environmentsDomain } from "./domain.js";
 
-/** An environment's unread badge lit on its own (`EnvironmentAttentionEvent`). */
+/** An unread badge lit on its own or a credential request needs approval. */
 export const environmentAttentionEvent = defineEvent({
   domain: environmentsDomain,
   name: ENVIRONMENT_ATTENTION_EVENT,
@@ -23,6 +23,7 @@ export const environmentAttentionEvent = defineEvent({
     projectId: Schema.String,
     reason: Schema.Literals(ENVIRONMENT_ATTENTION_REASONS),
     occurredAt: Schema.String,
+    credentialRequest: Schema.optional(Schema.Boolean),
   }),
 });
 

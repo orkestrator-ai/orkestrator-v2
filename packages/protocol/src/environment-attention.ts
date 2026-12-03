@@ -14,7 +14,8 @@ import type { EnvironmentUnreadReason } from "./contract/domains/environments/mo
  * One exception to "one per badge edge": a badge already lit for a reason that
  * needs no input (the agent finished or failed) raises again when an agent
  * then asks a question or waits on the user, because that is the event the
- * user must not miss. A badge already showing a question does not raise again.
+ * user must not miss. A newly recorded credential request raises independently
+ * of the badge edge, since its approval card can be on a background tab.
  *
  * Each event has a unique `attentionId`, so a client that receives it twice
  * (a replayed stream, a reconnect) acts on it once. Events raised while a
@@ -75,6 +76,7 @@ export interface EnvironmentAttentionEvent {
   projectId: string;
   reason: EnvironmentAttentionReason;
   occurredAt: string;
+  credentialRequest?: boolean;
 }
 
 export function isEnvironmentAttentionReason(value: unknown): value is EnvironmentAttentionReason {
@@ -92,6 +94,7 @@ export function isEnvironmentAttentionEvent(value: unknown): value is Environmen
     isId(event.environmentId) &&
     isId(event.projectId) &&
     isEnvironmentAttentionReason(event.reason) &&
+    (event.credentialRequest === undefined || typeof event.credentialRequest === "boolean") &&
     typeof event.occurredAt === "string" &&
     event.occurredAt.length <= 64
   );

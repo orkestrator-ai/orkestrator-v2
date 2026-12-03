@@ -870,7 +870,7 @@ async function startAutoUpdate(): Promise<void> {
       ? createAppImageUpdater(electronUpdater.AppImageUpdater)
       : null;
     const updater = appImageUpdater ?? electronUpdater.autoUpdater;
-    updater.logger = createUpdaterLibraryLogger();
+    updater.logger = createUpdaterLibraryLogger(updater);
     const { VersionOrderedGitHubProvider } = await import("./github-update-provider.js");
     updater.setFeedURL({
       provider: "custom",

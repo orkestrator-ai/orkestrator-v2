@@ -12,7 +12,8 @@ export const UPDATER_LOG_AREAS = defineLogAreas({
       "release.not-ready":
         "The newest release has no update files for this platform yet, so the check uses the one before it.",
       "library.message":
-        "One line from electron-updater at its own level, except that its error lines are warnings: each is a recoverable fallback or a failure also logged as update.failed, check.failed or download.failed. Its debug output, which includes the differential download plan, is off by default.",
+        "One line from electron-updater. Error-event echoes and differential-download fallbacks are warnings. Debug output, including the differential download plan, is off by default.",
+      "library.file-close-failed": "electron-updater failed to close a differential-download file.",
       "remote.check-failed": "A check a remote client requested failed.",
       "remote.installing": "Installing an update for a remote client.",
       "remote.read-failed": "Update requests could not be read from the Local backend.",
@@ -24,7 +25,8 @@ export const UPDATER_LOG_AREAS = defineLogAreas({
       "remote.unavailable": "Updates requested by remote clients are unavailable in this session.",
       "restart-prompt.failed": "The restart prompt for a downloaded update failed.",
       unavailable: "Auto-update could not be set up in this session.",
-      "update.failed": "electron-updater reported an update error.",
+      "update.failed":
+        "electron-updater reported an update error. Transient check failures are warnings.",
       "standalone.restarting": "A standalone backend is restarting into a new version.",
     },
   },

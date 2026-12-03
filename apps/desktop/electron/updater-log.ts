@@ -1,9 +1,4 @@
-import {
-  createLogger,
-  formatLogError,
-  type Logger,
-  type LogEventOf,
-} from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 
 /** electron-updater's `Logger` interface. */
@@ -14,7 +9,10 @@ export interface UpdaterLibraryLogger {
   debug?(message: string): void;
 }
 
-type UpdaterLog = Logger<LogEventOf<"updater">>;
+type UpdaterErrorSource = {
+  prependListener(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "error", listener: () => void): unknown;
+};
 
 /** The library hands over strings or errors. Anything else has no safe form. */
 function libraryFields(message: unknown) {
@@ -26,27 +24,55 @@ function libraryFields(message: unknown) {
 /**
  * electron-updater defaults to `console`, and its debug output includes the
  * differential download plan: thousands of lines, most of a sampled day's log.
- * Its levels are kept, so that plan sits at `debug`, off by default; turn it on
+ * That plan sits at `debug`, off by default; turn it on
  * with `ORKESTRATOR_LOG_LEVEL=updater=debug`.
  *
  * `debug` reads as absent while the level is off because the library checks for
  * the method before it serializes the plan, so an unused plan is never built.
  *
- * The library's `error` lines are written as warnings. Its constructor logs
- * every `error` event it emits, so each failed background check (offline, a
- * GitHub outage) arrived at error level while the controller reported the same
- * failure as an `update.failed` warning. Its other error lines are a
- * recoverable fallback to a full download, or precede an error that is thrown
- * or emitted and so reaches the controller too.
+ * The library echoes each emitted error as `Error: <stack or message>`. Keep
+ * those echoes and differential-download fallbacks at warn. The controller
+ * owns the structured event for emitted errors. Other errors may only be
+ * reported here, so retain them at error.
  */
-export function createUpdaterLibraryLogger(
-  log: UpdaterLog = createLogger("updater"),
-): UpdaterLibraryLogger {
+export function createUpdaterLibraryLogger(updater?: UpdaterErrorSource): UpdaterLibraryLogger {
+  const log = createLogger("updater");
   const debug = (message: string) => log.debug("library.message", () => libraryFields(message));
+  let errorEcho: string | undefined;
+  // The upstream listener runs synchronously between these two listeners.
+  // Match its exact echo so arbitrary install stderr beginning with "Error: "
+  // still keeps its own severity.
+  updater?.prependListener("error", (error) => {
+    errorEcho = `Error: ${error.stack || error.message}`;
+  });
+  updater?.on("error", () => {
+    errorEcho = undefined;
+  });
   return {
     info: (message) => log.info("library.message", libraryFields(message)),
     warn: (message) => log.warn("library.message", libraryFields(message)),
-    error: (message) => log.warn("library.message", libraryFields(message)),
+    error: (message) => {
+      const fields = libraryFields(message);
+      if (typeof message === "string") {
+        if (
+          message === errorEcho ||
+          message.startsWith("Cannot download differentially, fallback to full download:")
+        ) {
+          log.warn("library.message", fields);
+          return;
+        }
+        if (
+          message.startsWith('cannot close file "') ||
+          message.startsWith("cannot close files:")
+        ) {
+          // The essential log drops vendor text. Use a specific event so the
+          // filesystem fault is identifiable even without normal log saving.
+          log.error("library.file-close-failed", fields);
+          return;
+        }
+      }
+      log.error("library.message", fields);
+    },
     get debug() {
       return log.isEnabled("debug") ? debug : undefined;
     },

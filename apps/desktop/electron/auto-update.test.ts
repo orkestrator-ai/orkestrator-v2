@@ -82,7 +82,11 @@ function createHarness(
     response: 0,
     checkboxChecked: false,
   }));
-  const log = { info: mock(() => undefined), warn: mock(() => undefined) };
+  const log = {
+    info: mock(() => undefined),
+    warn: mock(() => undefined),
+    error: mock(() => undefined),
+  };
   const onCheckResult = mock((_report: UpdateCheckReport) => undefined);
   const controller = createAutoUpdateController({
     updater,

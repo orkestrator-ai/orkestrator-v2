@@ -102,6 +102,28 @@ describe("requests and approval", () => {
     expect(answer.grant).toBeNull();
   });
 
+  test("a new request asks for the person's attention, and a failure to ring does not refuse it", async () => {
+    const h = await harness();
+    const rung: unknown[] = [];
+    h.host.requestAttention = async (input) => {
+      rung.push(input);
+      throw new Error("badge store unavailable");
+    };
+    const request = await h.service.requestAccess(h.caller, {
+      label: "npm publish token",
+      purpose: "Publish the release to npm",
+      use: "command",
+      bindingName: "NPM_CONFIG_TOKEN",
+    });
+    expect(request.state).toBe("pending");
+    expect(rung).toEqual([
+      { environmentId: "env-1", requestId: request.id, logicalSessionKey: "env-env-1:tab-1" },
+    ]);
+    // Deciding a request rings nothing more.
+    h.service.decline({ requestId: request.id, revision: request.revision });
+    expect(rung).toHaveLength(1);
+  });
+
   test("an approval of an old revision or a decided request is refused", async () => {
     const h = await harness();
     const request = await h.service.requestAccess(h.caller, {

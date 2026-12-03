@@ -22,3 +22,27 @@
 ## Triage note (2026-11-15)
 
 Not changed. Recorded failure: capped-tree waits already given larger budgets on 2026-11-04. The specs run through `e2e/preview/playwright.preview.config.ts` or `e2e/agent-testing/playwright.browser.config.ts`, which this pass did not change (shared configs; a global assertion budget could loosen latency rules like the banner delay). Not run. Stays `open`.
+
+## Observation on 2026-12-03
+
+The release credential branch at `c382f2e19`, based on `2dda27466a`, reproduced
+the timeout in `e2e/agent-testing/browser-gateway.spec.ts:851`. The recurrence
+check found the case open and the earlier fix in the base.
+
+- With `ORKESTRATOR_AGENT_TEST_PROFILE=credential-attention-r1` and matching
+  run ID, `mise run test:logged -- --name findings-browser-smoke -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts backend-owned-state.spec.ts`
+  ran with one worker. It reported 15 passed, 10 skipped, and this failure.
+  The 240 s budget expired while `retry.focus()` at line 973 retried a detached
+  Retry button. Playwright recorded 260.5 s including cleanup.
+- With `ORKESTRATOR_AGENT_TEST_PROFILE=credential-attention-r1-final` and run
+  ID `credential-attention-r1-tree-rerun`, `mise run test:logged -- --name findings-file-tree-rerun -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts --grep 'capped file tree loads subtrees'`
+  ran the case by itself with one worker. The 240 s budget expired at the
+  `hidden.o` visibility assertion on line 976 after pressing Enter. Playwright
+  recorded 260.8 s including cleanup. This attempt did not establish a
+  passing isolated run.
+
+Both teardown runs rejected the trace at the 64 MiB sanitization bound. The
+command logs are in `/tmp/orkestrator-test-run.8N0BiR` and
+`/tmp/orkestrator-test-run.fwEKkl`. The branch changed no file-tree code.
+The failure moved between two steps of the same retry workflow, and the cause
+of the stall remains unconfirmed.

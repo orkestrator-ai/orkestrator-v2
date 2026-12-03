@@ -2,6 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import type { EnvironmentAttentionEvent } from "@orkestrator/protocol/environment-attention";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { BackendRuntime } from "./backend-runtime.js";
 import type { CommandContext } from "./commands/context.js";
@@ -158,4 +160,53 @@ test("local launches use the scoped runtime account and enforce the environment 
   } finally {
     runtime.environments.fence.endMove(environment.id);
   }
+});
+
+test("each new credential request alerts even with an unread question", async () => {
+  const { storage, environment, host } = await fixture();
+  const events: EnvironmentAttentionEvent[] = [];
+  cleanup.push(storage.addEnvironmentAttentionListener((event) => events.push(event)));
+  await storage.recordEnvironmentAgentAttention(
+    environment.id,
+    ["existing-question"],
+    new Date().toISOString(),
+  );
+  const request = {
+    environmentId: environment.id,
+    requestId: "request-1",
+    logicalSessionKey: `env-${environment.id}:fixture-native`,
+  };
+  await host.requestAttention!(request);
+  await host.requestAttention!(request);
+  await host.requestAttention!({ ...request, requestId: "request-2" });
+
+  const lit = await storage.getEnvironment(environment.id);
+  expect(lit?.hasUnreadWork).toBe(true);
+  expect(lit?.unreadReason).toBe("agent_question");
+  expect(lit?.agentAttentionKeys).toEqual([
+    "existing-question",
+    "credential-request:request-1",
+    "credential-request:request-2",
+  ]);
+  expect(events.map((event) => event.credentialRequest)).toEqual([undefined, true, true]);
+  expect(events.every((event) => event.reason === "agent_question")).toBe(true);
+  expect(new Set(events.map((event) => event.attentionId)).size).toBe(3);
+});
+
+test("credential attention skips missing environments and coordinator conversations", async () => {
+  const { storage, environment, host } = await fixture();
+  const coordinatorId = coordinatorRuntimeId("fixture-coordinator", "fixture-conversation");
+  // A row for this id makes the test exercise the coordinator guard.
+  await storage.addEnvironment({ ...environment, id: coordinatorId });
+  const events: EnvironmentAttentionEvent[] = [];
+  cleanup.push(storage.addEnvironmentAttentionListener((event) => events.push(event)));
+  for (const environmentId of ["missing-environment", coordinatorId]) {
+    await host.requestAttention!({
+      environmentId,
+      requestId: "request-1",
+      logicalSessionKey: null,
+    });
+  }
+  expect((await storage.getEnvironment(coordinatorId))?.hasUnreadWork).not.toBe(true);
+  expect(events).toEqual([]);
 });

@@ -9,7 +9,9 @@ was built and why, where it departs from that plan.
 ## In one paragraph
 
 An agent calls `request_credential`. A card appears above the composer of the
-tab that asked. The person picks a saved credential or types a value, picks
+tab that asked, and the request lights the environment's "needs your input"
+badge, with the question sound and desktop notification, so a person who is
+not watching that tab learns a card is waiting. The person picks a saved credential or types a value, picks
 how long the grant lasts, and allows it. The backend stores the value (in the
 system keychain, or in memory for a one-off), creates a **grant** for the
 **environment** (bound to its runtime), and the agent receives the grant id.
@@ -73,7 +75,13 @@ in the database.
   the asking tab, a valid native tab named by an environment-wide caller, or
   `*` for every native agent tab of the environment. States: `pending`,
   `granted`, `declined`, `expired`, `cancelled`. Waits 10 minutes for a
-  person. Each authenticated caller may have four pending at once, regardless
+  person. Each new environment request records attention once
+  (`CredentialHost.requestAttention`: reason `agent_question`, keyed
+  `credential-request:<id>`, attributed to the asking session). Its event is
+  emitted even if the badge is already unread. Clients use the credential
+  request marker to alert with the enabled settings even in a focused
+  environment, where the card may be on another tab. A failure to record
+  attention is logged and does not refuse the request. Each authenticated caller may have four pending at once, regardless
   of where the cards appear. A pending request is cancelled
   when its tab closes or the conversation that asked ends.
 - **Grant**: the effective permission the backend computed: environment,
@@ -498,6 +506,8 @@ Each records the choice, the alternatives considered and why.
 - `tools.test.ts`: tool registration per connection kind, caller scope, no
   value in any answer.
 - `redaction.test.ts`, `vault.test.ts`.
+- `apps/backend/src/core/credentials-host.test.ts`: the host's session,
+  runtime and launch answers, and the attention a new request rings.
 - `apps/backend/src/core/control-mcp/server-coordinator-workflows.test.ts`:
   the coordinator cannot reach the human-only commands.
 - `apps/web/src/components/native-agent/CredentialRequestCard.test.tsx`,

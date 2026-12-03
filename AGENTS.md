@@ -138,12 +138,22 @@ upstream configuration instead of pushing.
 
 An agent cutting a release runs both desktop builds itself and does not hand
 either to the maintainer: `mise run release:desktop` on the Mac, and the Linux
-half from the same Mac with `mise run release:linux -- build`, which reaches
-the Linux builder (`omarchy-hp`) over SSH and fetches from GitHub over HTTPS
-through the builder's `gh`. Run `mise run release:linux -- check` first rather
-than guessing hosts. While trusted publishing is deferred, use
-`mise run release:publish -- --npm-local`. If npm asks for browser approval,
-pass the sign-in link to the user at once. After trusted publishing is set up,
+half from the same Mac with `mise run release:linux -- build --unattended`.
+It reaches the Linux builder (`omarchy-hp`) over SSH and fetches from GitHub
+over HTTPS through the builder's `gh`. The one-approval workflow requires a
+maintainer-approved unattended route. Run `mise run release:linux -- check --unattended`
+first. If it fails, stop before requesting the npm credential. While trusted
+publishing is deferred, publish with
+`mise run release:publish -- --npm-local` run through `run_with_credential`:
+first `request_credential` for the saved `npm publish token` credential
+(`envVar: "NPM_CONFIG_TOKEN"`, that exact command). Its card notifies the
+maintainer, and approving it is the release's one approval. Wait on the
+returned request ID while it is pending, and stop if the maintainer declines
+or cancels. Never race npm's five-minute browser sign-in link while that
+credential exists. Fall back to the browser link (pass it to the user at
+once) only when no credential is saved,
+and report that the credential should be saved before the next release. After
+trusted publishing is set up,
 `mise run release:publish` uses the GitHub workflow, whose `npm-publish`
 deployment needs reviewer approval. Pass its run address to the user at once.
 Details: [`docs/development/releasing.md`](docs/development/releasing.md).

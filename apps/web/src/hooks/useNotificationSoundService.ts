@@ -6,7 +6,6 @@ import {
   isEnvironmentAttentionEvent,
   isInputNeededAttentionReason,
   type EnvironmentAttentionEvent,
-  type EnvironmentAttentionReason,
 } from "@orkestrator/protocol/environment-attention";
 import { normalizeNotificationSoundSettings } from "@orkestrator/protocol/notification-sounds";
 import type { BackendId } from "@orkestrator/protocol/federation";
@@ -88,18 +87,26 @@ function soundSettings() {
 
 /**
  * Alerts that an agent is blocked on the user: the "agent question" cue and a
- * desktop notification, each behind its own setting. Unlike the "agent
- * stopped" cue this ignores which environment is selected unless the window
- * also has focus: a question left unanswered in a background window is the
- * one event the user asked never to miss.
+ * desktop notification, each behind its own setting. Ordinary questions
+ * stay quiet in the focused environment. Credential cards may be on hidden
+ * tabs, so they alert even in the focused environment.
  */
 function alertInputNeeded(
-  input: { environmentId: string; projectId: string; reason: EnvironmentAttentionReason },
+  input: Pick<
+    EnvironmentAttentionEvent,
+    "environmentId" | "projectId" | "reason" | "credentialRequest"
+  >,
   visibleEnvironmentId: string | null,
   lastCue: { current: LastCue },
   remote?: ReturnType<typeof remoteAttentionTarget>,
 ): void {
-  if (input.environmentId === visibleEnvironmentId && isWindowForeground()) return;
+  // The selected environment can contain a credential card on a hidden tab.
+  if (
+    !input.credentialRequest &&
+    input.environmentId === visibleEnvironmentId &&
+    isWindowForeground()
+  )
+    return;
   const settings = soundSettings();
   let playback = Promise.resolve(false);
   if (settings.agentQuestion) {
@@ -126,13 +133,14 @@ function alertInputNeeded(
 function alertRemoteAttention(
   windowScope: WindowScope,
   nodeId: string,
-  { environmentId, projectId, reason }: EnvironmentAttentionEvent,
+  event: EnvironmentAttentionEvent,
   lastCue: { current: LastCue },
 ): void {
+  const { environmentId, projectId, reason } = event;
   const onScreen = shownEnvironmentOn(windowScope, nodeId);
   if (isInputNeededAttentionReason(reason)) {
     alertInputNeeded(
-      { environmentId, projectId, reason },
+      event,
       onScreen,
       lastCue,
       remoteAttentionTarget(nodeId, projectId, environmentId),
@@ -147,7 +155,7 @@ function alertRemoteAttention(
 
 /**
  * Plays the "agent stopped" cue from the backend's `environment-attention`
- * events (one per badge edge, with an id), and primes Web Audio on the first
+ * events (each with a dedupe id), and primes Web Audio on the first
  * user gesture. An environment already on screen stays quiet: that is this
  * client's own presentation decision, as is the cue being a sound at all.
  *
@@ -252,14 +260,10 @@ export function useNotificationSoundService(): void {
     void listen<unknown>(ENVIRONMENT_ATTENTION_EVENT, (event) => {
       // The payload crosses a process boundary; validate rather than trust.
       if (!isEnvironmentAttentionEvent(event.payload)) return;
-      const { attentionId, environmentId, projectId, reason } = event.payload;
+      const { attentionId, environmentId, reason } = event.payload;
       if (!seen.add(attentionId)) return;
       if (isInputNeededAttentionReason(reason)) {
-        alertInputNeeded(
-          { environmentId, projectId, reason },
-          visibleEnvironmentRef.current,
-          lastCueRef,
-        );
+        alertInputNeeded(event.payload, visibleEnvironmentRef.current, lastCueRef);
         return;
       }
       if (environmentId === visibleEnvironmentRef.current) return;

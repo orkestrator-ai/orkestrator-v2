@@ -1,6 +1,7 @@
 import { credentialOwnerAlive } from "./owner.js";
 import { assertCredentialPolicy } from "./policy.js";
 import { randomUUID } from "node:crypto";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   CREDENTIAL_HTTP_METHODS,
   CREDENTIAL_ANY_TAB,
@@ -31,6 +32,8 @@ import {
   type StoredRequest,
 } from "./records.js";
 import { newCredentialEntryId } from "./vault.js";
+
+const log = createLogger("credentials");
 
 /**
  * Requests and grants (docs/architecture/agent-credentials.md, "Requests and
@@ -315,7 +318,30 @@ export class CredentialAccess {
       rows.putRequest(record);
     });
     this.context.announce(caller.environmentId);
+    this.requestAttention(record);
     return publicRecord(record);
+  }
+
+  /**
+   * A card nobody sees waits out its ten minutes and expires, so a new request
+   * rings the environment's attention like an agent question. Best effort: the
+   * request stands whether or not the badge could be lit.
+   */
+  private requestAttention(record: StoredRequest): void {
+    const host = this.context.host;
+    if (!host.requestAttention) return;
+    void host
+      .requestAttention({
+        environmentId: record.environmentId,
+        requestId: record.id,
+        logicalSessionKey: record.internal.logicalSessionKey || null,
+      })
+      .catch((error: unknown) => {
+        log.warn("request.attention-not-recorded", {
+          scope: record.environmentId,
+          error: formatLogError(error),
+        });
+      });
   }
 
   /** An environment-wide caller's hint only selects an existing approval surface. */

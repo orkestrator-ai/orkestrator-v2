@@ -114,6 +114,32 @@ describe("runRemoteRelease", () => {
     expect(lines.join("\n")).not.toContain("attach");
   });
 
+  test.each(["check", "build", "attach"])(
+    "agent %s stops on a cold Tailscale check",
+    async (mode) => {
+      const { runtime, approvals, lines } = fakeRuntime("", 0);
+      runtime.run = async (command, _script, onOutput, signal) => {
+        expect(command).toContain("BatchMode=yes");
+        expect(command).toContain("ControlPath=none");
+        expect(signal?.aborted).toBe(false);
+        onOutput("To authenticate, visit: https://login.tailscale.com/a/");
+        onOutput("fixture-check\n");
+        expect(signal?.aborted).toBe(true);
+        return 143;
+      };
+      expect(await runRemoteRelease([mode, "--unattended"], {}, runtime)).toBe(1);
+      expect(approvals).toEqual([]);
+      expect(lines.join("\n")).toContain("configure an unattended route");
+    },
+  );
+
+  test("agent check succeeds on an unattended route", async () => {
+    const { runtime, ran, approvals } = fakeRuntime("[builder] ready\n", 0);
+    expect(await runRemoteRelease(["check", "--unattended"], {}, runtime)).toBe(0);
+    expect(ran[0]?.command).toContain("BatchMode=yes");
+    expect(approvals).toEqual([]);
+  });
+
   test("points at attach when a started build fails", async () => {
     const { runtime, lines } = fakeRuntime(
       "[builder] started the Linux release build (pid 42)\n[builder] release-desktop build exited with 1\n",

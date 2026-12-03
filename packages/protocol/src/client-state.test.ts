@@ -72,6 +72,9 @@ describe("environment attention events", () => {
       occurredAt: "2026-11-01T00:00:00.000Z",
     };
     expect(isEnvironmentAttentionEvent(event)).toBe(true);
+    const credential = { ...event, reason: "agent_question", credentialRequest: true };
+    expect(isEnvironmentAttentionEvent(credential)).toBe(true);
+    expect(isEnvironmentAttentionEvent({ ...credential, credentialRequest: "true" })).toBe(false);
     expect(isEnvironmentAttentionEvent({ ...event, reason: "marked_unread" })).toBe(false);
     expect(isEnvironmentAttentionEvent({ ...event, attentionId: "" })).toBe(false);
     const wake = {

@@ -339,6 +339,19 @@ describe("from the backend's attention events", () => {
       expect(shownNotifications).toHaveLength(1);
     });
 
+    test("alerts for a credential card that may be on a hidden tab in the focused environment", async () => {
+      appCommandStore(uiStore).setState({ selectedEnvironmentId: "worker" });
+      focus(true);
+      await mounted();
+
+      const event = { ...question("worker", "credential-1"), credentialRequest: true };
+      deliver(event);
+      deliver(event);
+      await waitFor(() => expect(shownNotifications).toHaveLength(1));
+      expect(playConfiguredNotificationSound).toHaveBeenCalledTimes(1);
+      expect(playConfiguredNotificationSound).toHaveBeenCalledWith("agent-question");
+    });
+
     test("is not swallowed by a stop cue that just played", async () => {
       await mounted();
       deliver(attention("one", "a1"));

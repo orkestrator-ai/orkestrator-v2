@@ -953,40 +953,102 @@ test("a commit during a long check invalidates its results", async () => {
   expect(longCheckStatusFromRun(final)).toBe("error");
 });
 
-test("a changed-scope command that runs no tests fails, and every command records its count", async () => {
+test("changed-scope validation records executed cases and missing paths from real Bun runs", async () => {
+  const changed = { scope: "changed" } as const;
   const { root, run } = await fixture([
-    command("empty", "printf 'Ran 0 tests across 0 files.\\n' >&2", { scope: "changed" }),
+    command("empty", "bun test ./skipped.test.ts --parallel=1", changed),
     command(
       "partial",
-      "true ./a.test.ts ./b.test.ts; printf 'Ran 15 tests across 1 file.\\n' >&2",
-      {
-        scope: "changed",
-      },
+      "bun test ./mixed.test.ts ./missing.test.ts --parallel=1 && bun test ./mixed.test.ts --parallel=1",
+      changed,
     ),
-    command("focused", "printf 'Ran 17 tests across 1 file.\\n'", { scope: "changed" }),
-    command("suite", "printf 'Ran 0 tests across 0 files.\\n'", { scope: "general" }),
-    command("other", "echo no counts here", { scope: "changed" }),
+    command("mixed", "bun test ./mixed.test.ts --parallel=1", changed),
+    command("suite", "bun test ./skipped.test.ts --parallel=1", { scope: "general" }),
+    command("malformed", "printf 'Ran 9007199254740992 tests across 1 file.\\n' >&2", changed),
+    command("other", "echo no counts here", changed),
   ]);
+  await writeFile(
+    path.join(root, "skipped.test.ts"),
+    'import { test } from "bun:test"; test.skip("skip", () => {});',
+  );
+  await writeFile(
+    path.join(root, "mixed.test.ts"),
+    'import { test } from "bun:test"; test("pass", () => {}); test.skip("skip", () => {}); test.todo("todo");',
+  );
   const done = await completed(root, run);
   expect(isReviewValidationRun(done)).toBe(true);
   expect(
     done.results.map(({ status, exitCode, testsRun }) => [status, exitCode, testsRun]),
   ).toEqual([
     ["failed", 0, 0],
-    ["failed", 0, 15],
-    ["passed", 0, 17],
+    ["failed", 0, 2],
+    ["passed", 0, 1],
     ["passed", 0, 0],
+    ["passed", 0, undefined],
     ["passed", 0, undefined],
   ]);
   expect(done.results[0]!.limitation).toContain("ran no tests");
-  expect(done.results[1]!.limitation).toContain("names 2 test files");
+  expect(done.results[1]!.limitation).toContain("./missing.test.ts");
   expect(done.results[2]!.limitation).toBeNull();
-  // The count reaches the review package's validation entries.
   expect(validationPreparation(done).validation.map((entry) => entry.testsRun)).toEqual([
     0,
-    15,
-    17,
+    2,
+    1,
     0,
     undefined,
+    undefined,
+  ]);
+});
+
+test("the worker reads successful and mixed changed-runner totals without counting raw diagnostics twice", async () => {
+  const { root, run } = await fixture([
+    command("pass", "bun run test:changed", { scope: "changed" }),
+    command("mixed", "FIXTURE_FAIL=1 bun run test:changed", {
+      scope: "changed",
+      dependsOn: ["pass"],
+    }),
+  ]);
+  const runner = path.resolve(import.meta.dir, "../../../../../scripts/test-all.ts");
+  await writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({
+      scripts: { "test:changed": "bun aggregate.ts" },
+    }),
+  );
+  await writeFile(
+    path.join(root, "one.test.ts"),
+    `
+    import { expect, test } from "bun:test";
+    test("pass", () => {});
+    test.skip("skip", () => {});
+    test("conditional", () => expect(process.env.FIXTURE_FAIL).toBeUndefined());
+  `,
+  );
+  await writeFile(
+    path.join(root, "aggregate.ts"),
+    `
+    import { FailureReportCollector, runAllTests } from ${JSON.stringify(runner)};
+    process.exitCode = await runAllTests({
+      root: import.meta.dir,
+      env: { ORKESTRATOR_TEST_AFFECTED: "1", ORKESTRATOR_TEST_GROUPS: "root" },
+      changedTests: () => ({ baseRef: "main", base: "main", files: [], slowSkipped: [] }),
+      runGroup: async () => {
+        const child = Bun.spawnSync([process.execPath, "test", "./one.test.ts", "--parallel=1"], {
+          cwd: import.meta.dir,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const collector = new FailureReportCollector();
+        collector.push(child.stderr);
+        collector.finish();
+        return { status: child.exitCode, output: child.stderr.toString(), testCounts: collector.testCounts };
+      },
+    });
+  `,
+  );
+  const done = await completed(root, run);
+  expect(done.results.map(({ status, testsRun }) => [status, testsRun])).toEqual([
+    ["passed", 2],
+    ["failed", 2],
   ]);
 });

@@ -32,8 +32,8 @@ import { SLOW_TESTS } from "./test-tiers";
 
 const repositoryRoot = path.resolve(import.meta.dir, "..");
 
-/** A Bun test file name: `.test.` or `_test_` with a JavaScript or TypeScript extension. */
-const BUN_TEST_FILE = /(?:\.test|_test_)[^/]*\.[cm]?[jt]sx?$/;
+/** A Bun test file name: `.test.` or `_test.` with a JavaScript or TypeScript extension. */
+const BUN_TEST_FILE = /(?:\.test|_test)\.[cm]?[jt]sx?$/;
 /** Playwright specifications (`*.spec.ts`), which Bun must not load. */
 const PLAYWRIGHT_SPEC_FILE = /(?:\.spec|_spec_)[^/]*\.[cm]?[jt]sx?$/;
 /** Directories never searched when a directory is passed. */
@@ -239,7 +239,7 @@ export function selectFocusedFiles(
     } else if (!BUN_TEST_FILE.test(name)) {
       refused.push({
         input,
-        reason: 'not a Bun test file (the name needs ".test." or "_test_")',
+        reason: 'not a Bun test file (the name needs ".test." or "_test.")',
       });
     } else {
       add(resolved.relative);
@@ -429,10 +429,15 @@ export function changedTestFiles(
     mergeBase.status === 0 && mergeBase.stdout.trim()
       ? mergeBase.stdout.trim()
       : git(["rev-parse", `${baseRef}^{commit}`]).stdout.trim() || baseRef;
-  const listed = [
-    git(["diff", "--name-only", "--diff-filter=d", "-z", base]),
-    git(["ls-files", "--others", "--exclude-standard", "-z"]),
-  ].flatMap((result) => (result.status === 0 ? result.stdout.split("\0") : []));
+  const listed: string[] = [];
+  for (const args of [
+    ["diff", "--name-only", "--diff-filter=d", "-z", base],
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+  ]) {
+    const result = git(args);
+    if (result.status !== 0) return { error: `git ${args[0]} failed (exit ${result.status})` };
+    listed.push(...result.stdout.split("\0"));
+  }
   const owners = loadTestSuiteOwners(root);
   const rootOwner = rootSuiteOwner(rootDiscoveryPaths);
   const files: string[] = [];
@@ -450,12 +455,16 @@ export function changedTestFiles(
   return { baseRef, base, files: files.sort(), slowSkipped: slowSkipped.sort() };
 }
 
+// The CLI suite reads the bundles and staged resources produced by its build.
+export const CLI_TEST_OWNER = "packages/cli";
+
 export interface FocusedRunnerDependencies {
   root: string;
   /** Directories inputs are resolved against, in order. */
   bases: string[];
   env: NodeJS.ProcessEnv;
   log: (message: string) => void;
+  buildCli: (cwd: string, env: NodeJS.ProcessEnv) => Promise<number>;
   /** Runs `bun test <args>` in `cwd`; resolves to its exit status. */
   runBun: (cwd: string, args: string[], env: NodeJS.ProcessEnv) => Promise<number>;
   /** Reads the JUnit report, or undefined when Bun wrote none. */
@@ -497,6 +506,7 @@ export async function runFocusedTests(
   // "production" loads React's production build, which has no `act`.
   delete env.NODE_ENV;
   delete env.ORKESTRATOR_BRIDGE_DEBUG;
+  delete env.ORKESTRATOR_BUILD_COMMIT;
 
   const verdicts: FileVerdict[] = [];
   let failedStatus = 0;
@@ -510,6 +520,17 @@ export async function runFocusedTests(
       }
       const report = path.join(reportDirectory, `suite-${index}.xml`);
       const cwd = path.join(dependencies.root, run.owner.directory);
+      if (run.owner.directory === CLI_TEST_OWNER) {
+        log(`\n$ (cd ${CLI_TEST_OWNER} && bun run build)`);
+        const status = await dependencies.buildCli(cwd, env);
+        if (status !== 0) {
+          log(`CLI build failed (exit ${status}); its tests could not run.`);
+          failedStatus ||= status;
+          interrupted = status > 128;
+          for (const file of run.files) verdicts.push(fileVerdict(file, undefined, allowSkipped));
+          continue;
+        }
+      }
       log(`\n$ (cd ${run.owner.directory} && bun test ${run.args.join(" ")})`);
       const status = await dependencies.runBun(
         cwd,
@@ -563,6 +584,24 @@ export async function runFocusedTests(
   return failedStatus;
 }
 
+function runChild(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { cwd, env, stdio: "inherit" });
+    // Pass the runner's signals on so Bun can stop its own workers.
+    const forward = (signal: NodeJS.Signals) => child.kill(signal);
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    for (const signal of signals) process.on(signal, forward);
+    const settle = (status: number) => {
+      for (const signal of signals) process.off(signal, forward);
+      resolve(status);
+    };
+    child.once("error", () => settle(1));
+    child.once("close", (code, signal) =>
+      settle(code ?? (signal ? 128 + (osConstants.signals[signal] ?? 1) : 1)),
+    );
+  });
+}
+
 const defaultDependencies = (): FocusedRunnerDependencies => ({
   root: repositoryRoot,
   bases: [process.cwd(), process.env.MISE_ORIGINAL_CWD, repositoryRoot].filter(
@@ -570,22 +609,8 @@ const defaultDependencies = (): FocusedRunnerDependencies => ({
   ),
   env: process.env,
   log: (message) => console.log(message),
-  runBun: (cwd, args, env) =>
-    new Promise((resolve) => {
-      const child = spawn(process.execPath, ["test", ...args], { cwd, env, stdio: "inherit" });
-      // Pass the runner's signals on so Bun can stop its own workers.
-      const forward = (signal: NodeJS.Signals) => child.kill(signal);
-      const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-      for (const signal of signals) process.on(signal, forward);
-      const settle = (status: number) => {
-        for (const signal of signals) process.off(signal, forward);
-        resolve(status);
-      };
-      child.once("error", () => settle(1));
-      child.once("close", (code, signal) =>
-        settle(code ?? (signal ? 128 + (osConstants.signals[signal] ?? 1) : 1)),
-      );
-    }),
+  buildCli: (cwd, env) => runChild(cwd, ["run", "build"], env),
+  runBun: (cwd, args, env) => runChild(cwd, ["test", ...args], env),
   readReport: (file) => {
     try {
       return readFileSync(file, "utf8");

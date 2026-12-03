@@ -104,12 +104,15 @@ host is calm is described under [Host capacity queue](#host-capacity-queue).
 the merge base of `HEAD` and `origin/main` (a local `main` only when there is no
 `origin/main`), and:
 
-- runs the branch's own changed or added test files first, by explicit path
+- runs the branch's own changed or added test files by explicit path
   through `scripts/test-files.ts`, in a group that prints how many tests ran in
-  each file and fails when any of them runs none;
+  each file and fails when any of them runs none. When it includes a CLI test,
+  the group waits for the workspace task before building the CLI artifacts it
+  tests;
 - runs Turbo's affected packages and Bun's import-graph selection (`--changed`)
   from the same merge base. The import-graph selection may legitimately find
-  nothing, so it passes with no tests.
+  nothing, so it passes with no tests. If Git fails to enumerate changed
+  paths, the run reports an incomplete selection.
 
 Changed slow-tier test files are listed and left out; run them with
 `mise run test:files -- <path>`. Configuration files, dynamic coupling, or
@@ -131,7 +134,7 @@ repository-relative paths (or directories) from anywhere in the repository,
 runs each from its owning package with that package's preloads, prints the
 tests run in every file, and fails when a file is missing, is not a Bun test,
 or runs no tests (`--allow-skipped` accepts a file whose tests are all
-skipped). Put `--cwd` after `test`: `bun --cwd apps/backend test`
+skipped). Focused CLI tests build their artifacts before running. Put `--cwd` after `test`: `bun --cwd apps/backend test`
 dispatches the package's `test` script instead, broadening discovery to the
 package suite. Run focused commands through `test:logged` as above.
 

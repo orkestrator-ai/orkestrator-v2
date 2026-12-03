@@ -134,7 +134,9 @@ describe("ReviewValidationStatus", () => {
     run.results[0]!.testsRun = 0;
     run.results[1]!.testsRun = undefined;
     run.results[0]!.status = "failed";
-    expect(changedTestsSummary(run)).toBe("Changed tests: 1 failed, 1 passed (0 tests ran)");
+    expect(changedTestsSummary(run)).toBe(
+      "Changed tests: 1 failed, 1 passed (0 tests ran, count reported by 1 of 2 commands)",
+    );
   });
 
   test("does not render the stop control for a settled run", () => {

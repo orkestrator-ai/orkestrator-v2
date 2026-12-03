@@ -56,6 +56,7 @@ import { createGzip } from "node:zlib";
 import { createTestAdmission } from "./test-admission";
 import {
   changedTestFiles,
+  CLI_TEST_OWNER,
   loadTestSuiteOwners,
   ownerOf,
   rerunFlags,
@@ -1616,10 +1617,8 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       if (!changed) {
         affectedRun = true;
       } else if ("error" in changed) {
-        dependencies.log(
-          `Comparing against main: the branch's base could not be found (${changed.error}), so changed test files are not run by path.`,
-        );
-        affectedRun = true;
+        dependencies.log(`INCOMPLETE: cannot select changed test files: ${changed.error}`);
+        return 75;
       } else {
         affectedRun = { base: changed.base, changedTestFiles: changed.files };
         dependencies.log(
@@ -1720,26 +1719,40 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
     const startedAt = Date.now();
     let completedCount = 0;
 
-    const groupResults: CompletedGroup[] = await Promise.all(
+    const runTestGroup = async (group: TestGroup): Promise<CompletedGroup> => {
+      const groupStartedAt = Date.now();
+      running.set(group.name, groupStartedAt);
+      const result = await runGroup(
+        group,
+        group.env ? { ...runEnvironment, ...group.env } : runEnvironment,
+      ).finally(() => running.delete(group.name));
+      const completed = { group, result, elapsedMs: Date.now() - groupStartedAt };
+      completedCount += 1;
+      // Appended only when host admission measured the group, so every other
+      // run keeps its finish line exactly.
+      const observed =
+        result.observedCores !== undefined && result.reservedSlots !== undefined
+          ? `, observed ${result.observedCores.toFixed(1)} cores of ${result.reservedSlots} slots`
+          : "";
+      dependencies.log(
+        `${result.infrastructureError || result.timeoutReason || result.outputLimitExceeded ? "INCOMPLETE" : result.status === 0 ? "PASS" : "FAIL"} ${group.name} finished (${completedCount}/${groups.length}, ${formatDuration(completed.elapsedMs)}${observed})`,
+      );
+      return completed;
+    };
+    const workspace = groups.find((group) => group.args.includes("test:workspace"));
+    const workspaceRun = workspace && runTestGroup(workspace);
+    const groupResults = await Promise.all(
       groups.map(async (group) => {
-        const groupStartedAt = Date.now();
-        running.set(group.name, groupStartedAt);
-        const result = await runGroup(
-          group,
-          group.env ? { ...runEnvironment, ...group.env } : runEnvironment,
-        ).finally(() => running.delete(group.name));
-        const completed = { group, result, elapsedMs: Date.now() - groupStartedAt };
-        completedCount += 1;
-        // Appended only when host admission measured the group, so every other
-        // run keeps its finish line exactly.
-        const observed =
-          result.observedCores !== undefined && result.reservedSlots !== undefined
-            ? `, observed ${result.observedCores.toFixed(1)} cores of ${result.reservedSlots} slots`
-            : "";
-        dependencies.log(
-          `${result.infrastructureError || result.timeoutReason || result.outputLimitExceeded ? "INCOMPLETE" : result.status === 0 ? "PASS" : "FAIL"} ${group.name} finished (${completedCount}/${groups.length}, ${formatDuration(completed.elapsedMs)}${observed})`,
-        );
-        return completed;
+        if (group === workspace) return workspaceRun!;
+        // The workspace task can rebuild CLI output while its tests read it.
+        // Finish the entire task before the focused runner rebuilds that output.
+        if (
+          group.name === CHANGED_TEST_FILES_GROUP &&
+          group.args.some((arg) => arg.startsWith(`${CLI_TEST_OWNER}/`))
+        ) {
+          await workspaceRun;
+        }
+        return runTestGroup(group);
       }),
     );
     // The guard stage's log is retained or deleted with the groups'.
@@ -1785,6 +1798,34 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
     }
 
     dependencies.log(`\nTest groups finished in ${formatDuration(Date.now() - startedAt)}`);
+
+    if (affected) {
+      // Publish once, before diagnostic reruns. The focused group's JUnit
+      // total replaces its raw Bun summaries, which may include other files.
+      let testsRun = 0;
+      let complete = true;
+      for (const { group, result } of groupResults) {
+        if (group.name === "codex protocol lockfile") continue;
+        const focused = group.name === CHANGED_TEST_FILES_GROUP;
+        const count = focused
+          ? Number(
+              /^Focused tests: (\d+) ran across /m.exec(
+                focusedFileSummary(result.output) ?? "",
+              )?.[1],
+            )
+          : result.testCounts
+            ? result.testCounts.pass + result.testCounts.fail
+            : result.status === 0
+              ? 0
+              : NaN;
+        testsRun += count;
+        if (result.infrastructureError || result.timeoutReason || result.outputLimitExceeded)
+          complete = false;
+      }
+      dependencies.log(
+        `Orkestrator test:changed executed: ${complete && Number.isSafeInteger(testsRun) ? testsRun : "unavailable"}`,
+      );
+    }
 
     if (firstFailure !== 0) {
       const failed = groupResults

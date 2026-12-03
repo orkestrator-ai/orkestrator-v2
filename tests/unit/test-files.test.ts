@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   buildConcurrentGroups,
@@ -73,7 +77,7 @@ describe("selecting focused test files", () => {
     expect(refused.map(({ input, reason }) => [input, reason.split(";")[0]])).toEqual([
       ["tests/unit/no-such-file.test.ts", "no such file in this checkout"],
       ["e2e/agent-testing/design-canvas.spec.ts", "a Playwright spec"],
-      ["README.md", 'not a Bun test file (the name needs ".test." or "_test_")'],
+      ["README.md", 'not a Bun test file (the name needs ".test." or "_test.")'],
       ["../outside.test.ts", "no such file in this checkout"],
     ]);
   });
@@ -171,6 +175,7 @@ function focusedDependencies(
       bases: [repositoryRoot],
       env: { NODE_ENV: "production" },
       log: (message) => logs.push(message),
+      buildCli: async () => 0,
       runBun: async (cwd, args, env) => {
         expect(env.NODE_ENV).toBeUndefined();
         current = path.relative(repositoryRoot, cwd) || ".";
@@ -268,6 +273,7 @@ describe("selecting a branch's changed test files", () => {
       diff: [
         BACKEND_TEST,
         "apps/backend/src/core/build-pipeline/skip.ts",
+        "apps/web/src/components/graph-designer/graph-designer.test-fixtures.ts",
         "e2e/agent-testing/design-canvas.spec.ts",
         // An intentionally failing fixture the root suite never discovers.
         "test-fixtures/test-diagnostics/console-object-failure.test.ts",
@@ -304,6 +310,15 @@ describe("selecting a branch's changed test files", () => {
     expect(
       changedTestFiles(repositoryRoot, "default", [], fakeGit({ refs: [] }).git, exists),
     ).toEqual({ error: "none of origin/main, main resolves to a commit" });
+  });
+
+  test.each(["diff", "ls-files"])("reports a failed git %s", (operation) => {
+    const { git } = fakeGit({ mergeBase: "abc123", diff: [BACKEND_TEST] });
+    const brokenGit: GitRunner = (args) =>
+      args[0] === operation ? { status: 128, stdout: "" } : git(args);
+    expect(changedTestFiles(repositoryRoot, "default", ["tests"], brokenGit, exists)).toEqual({
+      error: `git ${operation} failed (exit 128)`,
+    });
   });
 
   test("deleted files are not selected", () => {
@@ -421,12 +436,165 @@ describe("test:changed runs the branch's own test files by path", () => {
     });
     expect(await runAllTests(dependencies)).toBe(0);
     expect(logs).toContain(summary);
+    expect(logs).toContain("Orkestrator test:changed executed: 15");
   });
 
-  test("falls back to main, saying why, when the base cannot be resolved", async () => {
-    const { dependencies, logs, started } = affectedDependencies(() => ({ error: "no refs" }));
-    expect(await runAllTests(dependencies)).toBe(0);
-    expect(logs[0]).toContain("the branch's base could not be found (no refs)");
-    expect(started.find((group) => group.name === ROOT_GROUP)!.args).toContain("--changed=main");
+  test("a selection error stops the run as incomplete", async () => {
+    const { dependencies, logs, started } = affectedDependencies(() => ({
+      error: "git ls-files failed (exit 128)",
+    }));
+    expect(await runAllTests(dependencies)).toBe(75);
+    expect(logs[0]).toContain("cannot select changed test files: git ls-files failed");
+    expect(started).toEqual([]);
+  });
+
+  test("a changed CLI test waits for the workspace task to finish", async () => {
+    const { dependencies } = affectedDependencies(() => ({
+      baseRef: "origin/main",
+      base: "abc123",
+      files: ["packages/cli/tests/cli.test.ts"],
+      slowSkipped: [],
+    }));
+    dependencies.env.ORKESTRATOR_TEST_GROUPS = "workspace";
+    const workspaceStarted = Promise.withResolvers<void>();
+    const workspaceFinished = Promise.withResolvers<void>();
+    const started: string[] = [];
+    dependencies.runGroup = async (group) => {
+      started.push(group.name);
+      if (group.args.includes("test:workspace")) {
+        workspaceStarted.resolve();
+        await workspaceFinished.promise;
+      }
+      return { status: 0 };
+    };
+    const result = runAllTests(dependencies);
+    try {
+      await workspaceStarted.promise;
+      expect(started).toHaveLength(1);
+    } finally {
+      workspaceFinished.resolve();
+      expect(await result).toBe(0);
+    }
+    expect(started).toHaveLength(2);
+    expect(started[1]).toBe(CHANGED_TEST_FILES_GROUP);
   });
 });
+
+async function withFocusedFixture(run: (root: string) => Promise<void>): Promise<void> {
+  const root = await mkdtemp(path.join(tmpdir(), "focused-runner-fixture-"));
+  try {
+    await mkdir(path.join(root, "scripts"));
+    await Promise.all(
+      ["test-files.ts", "test-tiers.ts"].map((name) =>
+        cp(path.join(repositoryRoot, "scripts", name), path.join(root, "scripts", name)),
+      ),
+    );
+    await run(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test("the focused CLI suite builds its artifacts in a clean checkout", () =>
+  withFocusedFixture(async (root) => {
+    const cli = path.join(root, "packages/cli");
+    await mkdir(path.join(cli, "tests"), { recursive: true });
+    await writeFile(
+      path.join(cli, "package.json"),
+      JSON.stringify({
+        scripts: {
+          build: "bun build.ts",
+          "test:workspace": "bun ../../scripts/bun-test-tier.ts packages/cli tests --",
+        },
+      }),
+    );
+    await writeFile(path.join(cli, "build.ts"), 'await Bun.write("dist/main.js", "built");');
+    await writeFile(
+      path.join(cli, "tests/build.test.ts"),
+      `
+      import { expect, test } from "bun:test";
+      test("the build is ready", async () => expect(await Bun.file("dist/main.js").text()).toBe("built"));
+    `,
+    );
+    const runner = Bun.spawn(
+      [process.execPath, "scripts/test-files.ts", "packages/cli/tests/build.test.ts"],
+      {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [status, stdout, stderr] = await Promise.all([
+      runner.exited,
+      new Response(runner.stdout).text(),
+      new Response(runner.stderr).text(),
+    ]);
+    expect({ status, report: stdout + stderr }).toMatchObject({
+      status: 0,
+      report: expect.stringContaining("1 test ran"),
+    });
+  }));
+
+test.skipIf(process.platform === "win32")(
+  "forwards SIGTERM to Bun and starts no later suite",
+  () =>
+    withFocusedFixture(async (root) => {
+      await mkdir(path.join(root, "apps/first"), { recursive: true });
+      await writeFile(
+        path.join(root, "apps/first/package.json"),
+        JSON.stringify({
+          scripts: { "test:workspace": "bun ../../scripts/bun-test-tier.ts apps/first . --" },
+        }),
+      );
+      await writeFile(
+        path.join(root, "apps/first/first.test.ts"),
+        `
+      import { test } from "bun:test";
+      test("wait", async () => {
+        console.log("signal-fixture-ready");
+        await Bun.sleep(10_000);
+      });
+    `,
+      );
+      await writeFile(
+        path.join(root, "second.test.ts"),
+        `
+      import { test } from "bun:test";
+      test("record start", async () => Bun.write("second-started", "yes"));
+    `,
+      );
+      const runner = spawn(
+        process.execPath,
+        [
+          "scripts/test-files.ts",
+          "apps/first/first.test.ts",
+          "second.test.ts",
+          "--",
+          "--timeout=12000",
+        ],
+        { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const closed = once(runner, "close");
+      let output = "";
+      let sent = false;
+      for (const stream of [runner.stdout, runner.stderr]) {
+        stream.on("data", (chunk: Buffer) => {
+          output += chunk.toString();
+          if (!sent && output.includes("signal-fixture-ready")) {
+            sent = true;
+            runner.kill("SIGTERM");
+          }
+        });
+      }
+      const [code] = await closed;
+      expect({ code, sent, output }).toMatchObject({
+        code: 143,
+        sent: true,
+        output: expect.stringContaining("second.test.ts"),
+      });
+      await expect(readFile(path.join(root, "second-started"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }),
+  15_000,
+);

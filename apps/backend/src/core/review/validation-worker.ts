@@ -277,7 +277,7 @@ async function execute(cmd, index, readyAt) {
   result.startedAt = new Date().toISOString();
   const started = performance.now();
   let testCounts;
-  try { testCounts = createTestCountScanner(cmd.command); } catch {}
+  try { testCounts = createTestCountScanner(cmd.command, cwd); } catch {}
   persist();
   await new Promise(resolve => {
     // Only the command is lowered: this supervisor's heartbeat must stay prompt.

@@ -206,14 +206,14 @@ tests the change adds or edits (or the tests that own the files it changes) and
 `general` otherwise; discovery lists a `changed` command first and never lets it
 replace a required suite. General-suite coverage and duplicate-command suppression
 cannot suppress a changed-scope result. Plans from before scopes existed read as `general`.
-The worker also reads the test counts a command prints (Bun's `Ran N tests
-across M files` lines, summed; `validation-test-counts.ts`) into the result's
-`testsRun`. A `changed` command whose output shows it ran no tests, or tests
-from fewer files than it names on its command line, is `failed` with a
-limitation saying so, even when it exited 0: Bun turns a path it cannot find
-into a name filter that matches nothing, and runs what did match without a
-word about the rest. A command whose output has no recognizable count is not
-judged.
+The worker records executed cases in `testsRun` when the runner reports them.
+It reads the focused and changed runners' own totals, or subtracts Bun's
+skipped and todo cases from its closing total. A `changed` command fails
+when its output shows it ran no tests or shows missing named files in a
+literal Bun invocation. Named files are checked within each invocation, so
+a later repeat cannot cover a missing file. Use the repository's focused
+runner for per-file executed counts, including with quiet output. Commands
+with no recognizable test evidence keep their exit-code status.
 The discovery schema and built-in graph ports use `validation-plan@2`, which requires `scope`; graph type `validation-plan@1` keeps the
 earlier shape (`REVIEW_VALIDATION_PLAN_V1_SCHEMA`), because a versioned graph
 type never gains a required field. Runtime validation bounds the plan to 32 commands and 24,000 UTF-8

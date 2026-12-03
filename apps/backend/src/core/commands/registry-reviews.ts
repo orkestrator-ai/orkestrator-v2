@@ -34,6 +34,7 @@ import {
   stopMultiReviewReviewerCommand,
   stopMultiReviewValidationCommand,
   stopReviewValidationCommandCommand,
+  runReviewValidationCommandNowCommand,
   unstickMultiReviewReviewerCommand,
 } from "@orkestrator/protocol/contract/domains/multi-review";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
@@ -96,6 +97,15 @@ export function registerReviewWorkflowCommands(
       asNonBlankString(environmentId, "environmentId"),
       run,
       "stop-command",
+      context,
+      { resultId: asNonBlankString(resultId, "resultId") },
+    ),
+  );
+  register(runReviewValidationCommandNowCommand, ({ environmentId, run, resultId }, context) =>
+    controlReviewValidation(
+      asNonBlankString(environmentId, "environmentId"),
+      run,
+      "run-now",
       context,
       { resultId: asNonBlankString(resultId, "resultId") },
     ),

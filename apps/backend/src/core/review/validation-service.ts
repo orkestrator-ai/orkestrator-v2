@@ -257,12 +257,16 @@ export async function readReviewValidationOutput(
 /**
  * All requests are short control operations; command execution lives in the
  * environment. `stop-command` terminates one command (`resultId`) and lets the
- * remaining commands continue; `cancel` stops the whole run.
+ * remaining commands continue; `run-now` overrides capacity budgets for a
+ * queued command; `cancel` stops the whole run.
  */
+export type ReviewValidationControlAction =
+  "start" | "status" | "cancel" | "stop-command" | "run-now";
+
 export async function controlReviewValidation(
   environmentId: string,
   value: unknown,
-  action: "start" | "status" | "cancel" | "stop-command",
+  action: ReviewValidationControlAction,
   context: CommandContext,
   options: { resultId?: string; targetBranch?: string; targetCommit?: string } = {},
 ): Promise<ReviewValidationRun> {
@@ -282,13 +286,13 @@ export async function controlReviewValidation(
 async function controlReviewValidationOnce(
   environmentId: string,
   value: unknown,
-  action: "start" | "status" | "cancel" | "stop-command",
+  action: ReviewValidationControlAction,
   context: CommandContext,
   options: { resultId?: string; targetBranch?: string; targetCommit?: string },
 ): Promise<ReviewValidationRun> {
   if (!isReviewValidationRun(value)) throw new Error("Invalid review validation run");
   const resultId =
-    action === "stop-command"
+    action === "stop-command" || action === "run-now"
       ? validationIdentity(options.resultId ?? "", "review validation result ID")
       : undefined;
   if (resultId !== undefined && !value.plan.commands.some((cmd) => cmd.id === resultId)) {

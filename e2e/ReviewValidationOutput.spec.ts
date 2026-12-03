@@ -282,6 +282,32 @@ test("one command can be stopped without opening output or hiding the other rows
   await expect(stop).toHaveCount(0);
 });
 
+test("a command waiting for capacity can be run now without opening output", async ({ page }) => {
+  await page.goto("/review-validation-output");
+  await page.getByRole("button", { name: "Show running validation" }).click();
+  const row = validationRow(page, "mise run typecheck");
+  const label = row.locator("[data-slot='validation-status-label']");
+  const runNow = row.getByRole("button", { name: "Run mise run typecheck now" });
+  await expect(label).toHaveText("waiting for capacity");
+  await expect(runNow).toBeVisible();
+  // Settled rows offer no run control.
+  await expect(
+    validationRow(page, "mise run lintfix").getByRole("button", { name: /^Run / }),
+  ).toHaveCount(0);
+  await runNow.click();
+  await expect(runNow).toBeDisabled();
+  await expect(label).toHaveText("starting");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Acknowledge queued command" }).click();
+  await expect(label).toHaveText("waiting for capacity");
+  await expect(runNow).toBeEnabled();
+  await runNow.click();
+  await page.getByRole("button", { name: "Start queued command" }).click();
+  await expect(label).toHaveText("running");
+  await expect(runNow).toHaveCount(0);
+  await expect(row.getByRole("button", { name: "Stop mise run typecheck" })).toBeVisible();
+});
+
 for (const width of [320, 390]) {
   test(`mobile queued status and stop control fit together at ${width}px after reload`, async ({
     page,
@@ -296,29 +322,37 @@ for (const width of [320, 390]) {
     const status = row.locator("[data-slot='validation-status']");
     const label = status.locator("[data-slot='validation-status-label']");
     const stop = row.getByRole("button", { name: "Stop mise run typecheck" });
+    const runNow = row.getByRole("button", { name: "Run mise run typecheck now" });
     await expect(label).toHaveText("waiting for capacity");
     await status.scrollIntoViewIfNeeded();
     await expect(label).toBeInViewport({ ratio: 1 });
+    await expect(runNow).toBeInViewport({ ratio: 1 });
     await expect(stop).toBeInViewport({ ratio: 1 });
 
     const layout = await status.evaluate((cell) => {
       const labelElement = cell.querySelector("[data-slot='validation-status-label']")!;
-      const control = cell.querySelector("button")!;
+      // Run now, then stop: both sit beside the label inside the cell.
+      const controls = Array.from(cell.querySelectorAll("button")).map((control) =>
+        control.getBoundingClientRect(),
+      );
       const range = document.createRange();
       range.selectNodeContents(labelElement);
       const textRects = Array.from(range.getClientRects());
       const cellRect = cell.getBoundingClientRect();
-      const controlRect = control.getBoundingClientRect();
       return {
+        controlCount: controls.length,
         lineCount: textRects.length,
         textInsideCell: textRects.every(
           (rect) => rect.left >= cellRect.left && rect.right <= cellRect.right,
         ),
-        textControlGap: controlRect.left - Math.max(...textRects.map((rect) => rect.right)),
-        controlInsideCell: controlRect.left >= cellRect.left && controlRect.right <= cellRect.right,
+        textControlGap: controls[0]!.left - Math.max(...textRects.map((rect) => rect.right)),
+        controlInsideCell: controls.every(
+          (rect) => rect.left >= cellRect.left && rect.right <= cellRect.right,
+        ),
         documentOverflow: document.documentElement.scrollWidth - window.innerWidth,
       };
     });
+    expect(layout.controlCount).toBe(2);
     expect(layout.lineCount).toBe(1);
     expect(layout.textInsideCell).toBe(true);
     expect(layout.textControlGap).toBeGreaterThanOrEqual(4);

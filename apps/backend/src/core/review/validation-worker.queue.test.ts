@@ -3,7 +3,11 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { newReviewValidationRun } from "@orkestrator/protocol/review-workflow";
-import { createHostTestScheduler } from "@orkestrator/protocol/node/host-test-scheduler";
+import {
+  createHostTestScheduler,
+  HOST_TEST_SCHEDULER_SOURCE,
+  VALIDATION_RUN_NOW_SUFFIX,
+} from "@orkestrator/protocol/node/host-test-scheduler";
 import { validationPreparation } from "./validation-service.js";
 import { parseReviewPreparationValidation } from "../commands/review.js";
 import { tmpdir } from "node:os";
@@ -44,6 +48,48 @@ test("waiting for a shared workspace resource is reported as queue time with its
   expect(done.results.map((r) => r.status)).toEqual(["passed", "passed"]);
   expect(done.results[1]!.queuedMs).toBeGreaterThan(700);
   expect(done.results[1]!.queueReason).toBeUndefined();
+});
+
+test("Run preserves shared workspace resources and rejects a pending dependent", async () => {
+  const { root, run } = await fixture([
+    command("build", "while [ ! -f .orkestrator/release-build ]; do sleep 0.05; done", {
+      resources: ["dist"],
+      timeoutMs: 20_000,
+    }),
+    command("check", "touch .orkestrator/check-ran", { resources: ["dist"] }),
+    command("after-check", "exit 0", { dependsOn: ["check"] }),
+  ]);
+  await control(root, run, "start");
+  await observeUntil(
+    root,
+    run,
+    (next) => next.results[0]?.status === "running" && next.results[1]?.status === "queued",
+    5000,
+  );
+  await expect(control(root, run, "run-now", {}, "check")).rejects.toThrow("exclusive resource");
+  await expect(control(root, run, "run-now", {}, "after-check")).rejects.toThrow(
+    "once the command is waiting for capacity",
+  );
+  const waiting = await control(root, run, "status");
+  expect(waiting.results.map((result) => result.status)).toEqual(["running", "queued", "pending"]);
+  expect(waiting.results[1]!.queueReason).toContain("Waiting for build");
+  for (const index of [1, 2]) {
+    const marker = path.join(
+      root,
+      ".orkestrator/review-artifacts",
+      run.id,
+      "scheduler-" + index + ".json" + VALIDATION_RUN_NOW_SUFFIX,
+    );
+    expect(await Bun.file(marker).exists()).toBe(false);
+  }
+  await writeFile(path.join(root, ".orkestrator", "release-build"), "");
+  const done = await completed(root, run);
+  expect(done.results.map((r) => r.status)).toEqual(["passed", "passed", "passed"]);
+  // A settled command is left alone; unknown commands are rejected.
+  expect(await control(root, run, "run-now", {}, "check")).toEqual(done);
+  await expect(control(root, run, "run-now", {}, "missing")).rejects.toThrow(
+    "Validation control failed",
+  );
 });
 
 // The change's own tests run before the suites, so their result exists even
@@ -107,18 +153,21 @@ test("waiting for the local command budget reports queue time and clears its rea
   );
   expect(waiting.results[2]!.queueReason).toBe("Waiting for this review's local command budget");
   expect(waiting.results[2]!.startedAt).toBeUndefined();
-  await writeFile(path.join(root, ".orkestrator/release-first"), "release");
+  await control(root, run, "run-now", {}, "third");
   const running = await observeUntil(
     root,
     run,
     (next) => next.results[2]?.status === "running",
     5000,
   );
-  expect(running.results[1]!.status).toBe("running");
+  expect(running.results.slice(0, 2).map((result) => result.status)).toEqual([
+    "running",
+    "running",
+  ]);
   expect(running.results[2]!.queuedMs).toBeGreaterThanOrEqual(waiting.results[2]!.queuedMs!);
   expect(running.results[2]!.queueReason).toBeUndefined();
   await Promise.all(
-    ["second", "third"].map((name) =>
+    ["first", "second", "third"].map((name) =>
       writeFile(path.join(root, `.orkestrator/release-${name}`), "release"),
     ),
   );
@@ -196,6 +245,11 @@ admission.close(); process.exitCode = result.status ?? 1;`,
       5000,
     );
     expect(hostWait.results[1]!.durationMs).toBe(0);
+    await expect(control(root, run, "run-now", {}, "check")).rejects.toThrow("exclusive resource");
+    expect((await control(root, run, "status")).results[1]).toMatchObject({
+      status: "queued",
+      queueReason: expect.stringContaining("exclusive resource"),
+    });
     scheduler.release(blocker);
     const done = await completed(root, run);
     const projection = JSON.parse(
@@ -217,6 +271,70 @@ admission.close(); process.exitCode = result.status ?? 1;`,
     scheduler.close();
   }
 }, 15000);
+
+test.each(["current", "legacy"] as const)(
+  "Run through the worker handles a %s cooperative admission channel",
+  async (protocol) => {
+    const { root, run } = await cooperativeFixture([command("check", "bun cooperative.ts")], {
+      "cooperative.ts":
+        protocol === "current"
+          ? `import { createTestAdmission } from __MODULE__;
+const admission = createTestAdmission(import.meta.dir, process.env, console.log);
+const result = await admission.run({ name: "fixture", command: "unused", args: [], workers: 1 }, async () => ({ status: 0 }));
+admission.close(); process.exitCode = result.status ?? 1;`
+          : `const fs = require("node:fs");
+const channel = process.env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE;
+const scheduler = (${HOST_TEST_SCHEDULER_SOURCE})();
+const ticket = scheduler.enqueue({ owner: scheduler.owner(import.meta.dir), workers: 1, memoryMiB: 1 });
+const publish = (state, queueReason) => {
+  fs.writeFileSync(channel + ".tmp", JSON.stringify({
+    version: 1, timing: "wall", state, queueReason,
+    heartbeat: Date.now(), queuedMs: 0, executionMs: 0,
+  }));
+  fs.renameSync(channel + ".tmp", channel);
+};
+try {
+  while (true) {
+    const reservation = scheduler.poll(ticket);
+    if (reservation.state === "running") break;
+    publish("queued", reservation.queueReason);
+    await Bun.sleep(50);
+  }
+  publish("completed");
+} finally { scheduler.release(ticket); scheduler.close(); }`,
+    });
+    const scheduler = createHostTestScheduler({
+      directory: path.join(root, ".orkestrator", "scheduler"),
+      workers: 2,
+      memoryMiB: 2048,
+    });
+    const holder = scheduler.enqueue({ owner: "b".repeat(64), ...scheduler.capacity() });
+    try {
+      await control(root, run, "start");
+      await observeUntil(
+        root,
+        run,
+        (next) => next.results[0]?.queueReason?.includes("worker slots") === true,
+        5000,
+      );
+      if (protocol === "current") {
+        await control(root, run, "run-now", {}, "check");
+        expect((await completed(root, run)).results[0]!.status).toBe("passed");
+        expect(scheduler.poll(holder).state).toBe("running");
+      } else {
+        await expect(control(root, run, "run-now", {}, "check")).rejects.toThrow(
+          "This validation runner does not support Run",
+        );
+        expect((await control(root, run, "status")).results[0]!.status).toBe("queued");
+        scheduler.release(holder);
+        expect((await completed(root, run)).results[0]!.status).toBe("passed");
+      }
+    } finally {
+      scheduler.release(holder);
+      scheduler.close();
+    }
+  },
+);
 
 test("host queue survives reconnect, excludes wait from timeout, and cancels without running", async () => {
   const { root, run } = await fixture([command("check", "printf admitted", { timeoutMs: 1000 })]);
@@ -242,6 +360,32 @@ test("host queue survives reconnect, excludes wait from timeout, and cancels wit
     expect(done.results[0]!.status).toBe("passed");
     expect(done.results[0]!.queuedMs).toBeGreaterThan(1000);
     expect(done.results[0]!.durationMs).toBeLessThan(1000);
+  } finally {
+    scheduler.release(ticket);
+    scheduler.close();
+  }
+});
+
+test("run now admits a command waiting for host capacity while the host stays busy", async () => {
+  const { root, run } = await fixture([command("check", "printf admitted")]);
+  const scheduler = createHostTestScheduler({
+    directory: path.join(root, ".orkestrator", "scheduler"),
+  });
+  const capacity = scheduler.capacity();
+  const ticket = scheduler.enqueue({
+    owner: scheduler.owner(root),
+    workers: capacity.workers,
+    memoryMiB: capacity.memoryMiB,
+  });
+  try {
+    await control(root, run);
+    await waitUntilQueued(root, run);
+    await control(root, run, "run-now", {}, "check");
+    const done = await completed(root, run);
+    expect(done.results[0]!.status).toBe("passed");
+    expect(done.results[0]!.queueReason).toBeUndefined();
+    // The blocking reservation was never released.
+    expect(scheduler.poll(ticket).state).toBe("running");
   } finally {
     scheduler.release(ticket);
     scheduler.close();

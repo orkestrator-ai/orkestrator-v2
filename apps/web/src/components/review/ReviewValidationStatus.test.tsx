@@ -261,6 +261,117 @@ describe("ReviewValidationStatus", () => {
     expect(screen.queryByRole("button", { name: "Stop bun run check" }) === null).toBe(true);
   });
 
+  test("shows starting until Run is acknowledged, even if the next group is queued", async () => {
+    const run = runningValidation();
+    Object.assign(run.results[0]!, {
+      status: "queued",
+      queueReason: "Waiting for worker slots",
+    });
+    const loadOutput = mock(async () => {
+      throw new Error("output must not load");
+    });
+    let finish!: () => void;
+    const runNowCommand = mock(
+      () =>
+        new Promise<ReviewValidationRun>((resolve) => {
+          finish = () => resolve(run);
+        }),
+    );
+    const view = render(
+      <ReviewValidationStatus
+        environmentId="env-1"
+        run={run}
+        loadOutput={loadOutput}
+        stopCommand={null}
+        runNowCommand={runNowCommand}
+      />,
+    );
+
+    // Only a command waiting for capacity offers it.
+    expect(screen.queryByRole("button", { name: "Run bun run build now" }) === null).toBe(true);
+    const runNow = screen.getByRole("button", { name: "Run bun run check now" });
+    fireEvent.keyDown(runNow, { key: "Enter" });
+    fireEvent.click(runNow);
+
+    expect(runNowCommand).toHaveBeenCalledTimes(1);
+    expect(runNowCommand).toHaveBeenCalledWith("env-1", run, "check");
+    expect(screen.queryByRole("dialog") === null).toBe(true);
+    expect(loadOutput).not.toHaveBeenCalled();
+    const status = () =>
+      view.container.querySelector('[data-slot="validation-status"]')?.textContent;
+    expect(status()).toBe("starting");
+    expect(
+      (screen.getByRole("button", { name: "Run bun run check now" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await act(async () => finish());
+    expect(status()).toBe("waiting for capacity");
+    expect(
+      (screen.getByRole("button", { name: "Run bun run check now" }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+
+    const started = runningValidation();
+    view.rerender(
+      <ReviewValidationStatus
+        environmentId="env-1"
+        run={started}
+        loadOutput={loadOutput}
+        stopCommand={null}
+        runNowCommand={runNowCommand}
+      />,
+    );
+    expect(status()).toBe("running");
+    expect(screen.queryByRole("button", { name: "Run bun run check now" }) === null).toBe(true);
+  });
+
+  test("restores the run control when the request fails, and hides it when disabled", async () => {
+    const run = runningValidation();
+    run.results[0]!.status = "queued";
+    const runNowCommand = mock(async () => {
+      throw new Error("worker unavailable");
+    });
+    const view = render(
+      <ReviewValidationStatus
+        environmentId="env-1"
+        run={run}
+        stopCommand={null}
+        runNowCommand={runNowCommand}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Run bun run check now" }));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Run bun run check now" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    expect(view.container.querySelector('[data-slot="validation-status"]')?.textContent).toBe(
+      "waiting for capacity",
+    );
+
+    view.rerender(
+      <ReviewValidationStatus
+        environmentId="env-1"
+        run={run}
+        stopCommand={null}
+        runNowCommand={null}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Run bun run check now" }) === null).toBe(true);
+
+    view.rerender(
+      <ReviewValidationStatus
+        environmentId="env-1"
+        run={run}
+        stopCommand={null}
+        runNowCommand={runNowCommand}
+        onStop={mock(() => undefined)}
+        stopping
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Run bun run check now" }) === null).toBe(true);
+  });
+
   test("rehydrates a queued result and later incomplete evidence after an inactive view", () => {
     const run = runningValidation();
     Object.assign(run.results[0]!, {

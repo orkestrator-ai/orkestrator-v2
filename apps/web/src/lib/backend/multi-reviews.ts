@@ -79,6 +79,18 @@ export function createMultiReviewsApi(client: BackendClient) {
     return domain().stop_review_validation_command({ environmentId, run, resultId });
   }
 
+  /**
+   * Start one validation command that is waiting for capacity without waiting
+   * any longer. It still waits for its prerequisites.
+   */
+  async function runReviewValidationCommandNow(
+    environmentId: string,
+    run: ReviewValidationRun,
+    resultId: string,
+  ): Promise<ReviewValidationRun> {
+    return domain().run_review_validation_command_now({ environmentId, run, resultId });
+  }
+
   async function startMultiReview(
     input: StartMultiReviewInput,
   ): Promise<BackendMultiReviewWorkflow> {
@@ -352,6 +364,7 @@ export function createMultiReviewsApi(client: BackendClient) {
   return {
     getReviewValidationOutput,
     stopReviewValidationCommand,
+    runReviewValidationCommandNow,
     startMultiReview,
     addressMultiReviewFindings,
     startMultiReviewCustomAddressFindings,
@@ -387,6 +400,7 @@ export type MultiReviewsApi = ReturnType<typeof createMultiReviewsApi>;
 export const {
   getReviewValidationOutput,
   stopReviewValidationCommand,
+  runReviewValidationCommandNow,
   startMultiReview,
   addressMultiReviewFindings,
   startMultiReviewCustomAddressFindings,

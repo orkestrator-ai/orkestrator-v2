@@ -18,9 +18,13 @@ import {
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import { RuntimeClockContext, useRuntimeClockNow } from "@/lib/review/runtime-clock";
 import { knownValidationOutput, mergeValidationOutput } from "./validation-output-merge";
-import { Copy, Loader2, RefreshCw, Square, SquareTerminal } from "lucide-react";
+import { Copy, Loader2, Play, RefreshCw, Square, SquareTerminal } from "lucide-react";
 import { toast } from "sonner";
-import type { getReviewValidationOutput, stopReviewValidationCommand } from "@/lib/backend";
+import type {
+  getReviewValidationOutput,
+  runReviewValidationCommandNow,
+  stopReviewValidationCommand,
+} from "@/lib/backend";
 import { stripAnsi } from "@/lib/terminal-utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -324,6 +328,35 @@ const UNSETTLED_RESULT_STATUSES: ReadonlySet<ReviewValidationResult["status"]> =
   "running",
 ]);
 
+type PendingCommandActions = {
+  /** Commands the user asked to stop. */
+  stop: ReadonlySet<string>;
+  /** Commands the user asked to run without waiting for capacity. */
+  start: ReadonlySet<string>;
+};
+type PendingCommandRequests = PendingCommandActions & { runId: string };
+
+function emptyPendingRequests(runId: string): PendingCommandRequests {
+  return { runId, stop: new Set(), start: new Set() };
+}
+
+/** Stop follows the snapshot. Run stays pending until its control response. */
+function settlePendingRequests(
+  current: PendingCommandRequests,
+  run: ReviewValidationRun,
+  runActive: boolean,
+): PendingCommandRequests {
+  if (current.runId !== run.id) return emptyPendingRequests(run.id);
+  if (current.stop.size === 0) return current;
+  const stop = new Set(
+    Array.from(current.stop).filter((id) => {
+      const status = run.results.find((result) => result.id === id)?.status;
+      return runActive && status !== undefined && UNSETTLED_RESULT_STATUSES.has(status);
+    }),
+  );
+  return stop.size === current.stop.size ? current : { ...current, stop };
+}
+
 /** Ids of the commands the plan scoped to the change's own tests. */
 function changedTestIds(run: ReviewValidationRun): Set<string> {
   return new Set(
@@ -368,6 +401,7 @@ export function ReviewValidationStatus({
   now: liveNow,
   loadOutput: loadOutputOverride,
   stopCommand: stopCommandOverride,
+  runNowCommand: runNowCommandOverride,
   onStop,
   stopping = false,
 }: {
@@ -385,6 +419,11 @@ export function ReviewValidationStatus({
    * hide per-command stop controls.
    */
   stopCommand?: typeof stopReviewValidationCommand | null;
+  /**
+   * Starts one command that is waiting for capacity without waiting any
+   * longer. Pass `null` to hide per-command run controls.
+   */
+  runNowCommand?: typeof runReviewValidationCommandNow | null;
   /** Optional owner action that stops active commands while retaining partial evidence. */
   onStop?: () => void;
   stopping?: boolean;
@@ -396,6 +435,10 @@ export function ReviewValidationStatus({
     stopCommandOverride === undefined
       ? nodeBackend.stopReviewValidationCommand
       : stopCommandOverride;
+  const runNowCommand =
+    runNowCommandOverride === undefined
+      ? nodeBackend.runReviewValidationCommandNow
+      : runNowCommandOverride;
   // Without a parent time or clock, times are measured from when this mounted.
   const [mountedAt] = useState(Date.now);
   const clock = useContext(RuntimeClockContext);
@@ -409,17 +452,18 @@ export function ReviewValidationStatus({
   const selectedResult = run.results.find((result) => result.id === selectedResultId);
   const runActive = run.status === "running";
   const statusLabel = run.status === "cancelled" ? "canceled" : run.status;
-  // Requested stops stay visible until the authoritative snapshot settles them.
-  const [pendingStops, setPendingStops] = useState<{
-    runId: string;
-    resultIds: ReadonlySet<string>;
-  }>({ runId: run.id, resultIds: new Set() });
+  // Requested stops and starts stay visible until the authoritative snapshot
+  // settles them.
+  const [pendingRequests, setPendingRequests] = useState<PendingCommandRequests>(() =>
+    emptyPendingRequests(run.id),
+  );
   const currentRunId = useRef(run.id);
   useLayoutEffect(() => {
     currentRunId.current = run.id;
   }, [run.id]);
-  const stoppingResultIds = pendingStops.runId === run.id ? pendingStops.resultIds : new Set();
-  // Each new snapshot drops the stops it settled.
+  const currentRequests =
+    pendingRequests.runId === run.id ? pendingRequests : emptyPendingRequests(run.id);
+  // Each new snapshot drops the requests it settled.
   const [settledFrom, setSettledFrom] = useState({
     runId: run.id,
     results: run.results,
@@ -431,41 +475,38 @@ export function ReviewValidationStatus({
     settledFrom.runActive !== runActive
   ) {
     setSettledFrom({ runId: run.id, results: run.results, runActive });
-    setPendingStops((current) => {
-      if (current.runId !== run.id) return { runId: run.id, resultIds: new Set() };
-      if (current.resultIds.size === 0) return current;
-      const next = new Set(
-        Array.from(current.resultIds).filter((id) => {
-          const status = run.results.find((result) => result.id === id)?.status;
-          return runActive && status !== undefined && UNSETTLED_RESULT_STATUSES.has(status);
-        }),
-      );
-      return next.size === current.resultIds.size ? current : { ...current, resultIds: next };
-    });
+    setPendingRequests((current) => settlePendingRequests(current, run, runActive));
   }
-  const requestStopCommand = useCallback(
-    async (result: ReviewValidationResult) => {
-      if (!stopCommand) return;
-      setPendingStops((current) => ({
-        runId: run.id,
-        resultIds: new Set(current.runId === run.id ? current.resultIds : []).add(result.id),
-      }));
+  const requestCommandAction = useCallback(
+    async (kind: keyof PendingCommandActions, result: ReviewValidationResult) => {
+      const action = kind === "stop" ? stopCommand : runNowCommand;
+      if (!action) return;
+      setPendingRequests((current) => {
+        const base = current.runId === run.id ? current : emptyPendingRequests(run.id);
+        return { ...base, [kind]: new Set(base[kind]).add(result.id) };
+      });
+      let failed = false;
       try {
-        await stopCommand(environmentId, run, result.id);
+        await action(environmentId, run, result.id);
       } catch (reason) {
-        setPendingStops((current) => {
-          if (current.runId !== run.id) return current;
-          const resultIds = new Set(current.resultIds);
-          resultIds.delete(result.id);
-          return { ...current, resultIds };
-        });
+        failed = true;
         if (currentRunId.current === run.id)
           toast.error(
-            `Failed to stop ${result.command}: ${reason instanceof Error ? reason.message : String(reason)}`,
+            `Failed to ${kind === "stop" ? "stop" : "start"} ${result.command}: ${reason instanceof Error ? reason.message : String(reason)}`,
           );
+      } finally {
+        // A cooperative group can start and return the suite to the queue
+        // before the next snapshot. Run settles with the control response.
+        if (kind === "start" || failed)
+          setPendingRequests((current) => {
+            if (current.runId !== run.id || !current[kind].has(result.id)) return current;
+            const ids = new Set(current[kind]);
+            ids.delete(result.id);
+            return { ...current, [kind]: ids };
+          });
       }
     },
-    [environmentId, run, stopCommand],
+    [environmentId, run, stopCommand, runNowCommand],
   );
 
   return (
@@ -548,12 +589,20 @@ export function ReviewValidationStatus({
             {run.results.map((result) => {
               const resultElapsedMs = reviewValidationResultElapsedMs(result, now);
               const queuedMs = result.queuedMs ?? 0;
-              const stoppingResult = stoppingResultIds.has(result.id);
+              const stoppingResult = currentRequests.stop.has(result.id);
               const canStopResult =
                 stopCommand !== null &&
                 runActive &&
                 !stopping &&
                 UNSETTLED_RESULT_STATUSES.has(result.status);
+              const startingResult = currentRequests.start.has(result.id);
+              const canRunNow =
+                // A mocked or older backend binding may not provide it.
+                Boolean(runNowCommand) &&
+                runActive &&
+                !stopping &&
+                !stoppingResult &&
+                result.status === "queued";
               return (
                 <tr
                   key={result.id}
@@ -597,36 +646,62 @@ export function ReviewValidationStatus({
                       <span data-slot="validation-status-label">
                         {stoppingResult && canStopResult
                           ? "stopping"
-                          : result.status === "queued"
-                            ? "waiting for capacity"
-                            : result.status}
+                          : startingResult && canRunNow
+                            ? "starting"
+                            : result.status === "queued"
+                              ? "waiting for capacity"
+                              : result.status}
                       </span>
-                      {canStopResult && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="-my-1 size-6 shrink-0 text-muted-foreground hover:text-failure"
-                          aria-label={`Stop ${result.command}`}
-                          title={
-                            result.status === "running"
-                              ? "Stop this command; the remaining commands continue"
-                              : "Skip this command; the remaining commands continue"
-                          }
-                          disabled={stoppingResult}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void requestStopCommand(result);
-                          }}
-                          onKeyDown={(event) => event.stopPropagation()}
-                        >
-                          {stoppingResult ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <Square className="size-3" />
-                          )}
-                        </Button>
-                      )}
+                      <div className="flex shrink-0 items-start">
+                        {canRunNow && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="-my-1 size-6 shrink-0 text-muted-foreground hover:text-primary"
+                            aria-label={`Run ${result.command} now`}
+                            title="Run this command now without waiting for capacity"
+                            disabled={startingResult}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void requestCommandAction("start", result);
+                            }}
+                            onKeyDown={(event) => event.stopPropagation()}
+                          >
+                            {startingResult ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <Play className="size-3" />
+                            )}
+                          </Button>
+                        )}
+                        {canStopResult && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="-my-1 size-6 shrink-0 text-muted-foreground hover:text-failure"
+                            aria-label={`Stop ${result.command}`}
+                            title={
+                              result.status === "running"
+                                ? "Stop this command; the remaining commands continue"
+                                : "Skip this command; the remaining commands continue"
+                            }
+                            disabled={stoppingResult}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void requestCommandAction("stop", result);
+                            }}
+                            onKeyDown={(event) => event.stopPropagation()}
+                          >
+                            {stoppingResult ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <Square className="size-3" />
+                            )}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </td>
                   <td

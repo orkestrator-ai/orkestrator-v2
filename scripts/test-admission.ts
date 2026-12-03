@@ -1,9 +1,13 @@
 import path from "node:path";
-import { createHostTestScheduler } from "../packages/protocol/src/node/host-test-scheduler";
-import { renameSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
+import {
+  createHostTestScheduler,
+  hasValidationRunNowRequest,
+  VALIDATION_RUN_NOW_SUFFIX,
+} from "../packages/protocol/src/node/host-test-scheduler";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import type { CommandResult, TestGroup } from "./test-all";
 
 /**
@@ -257,9 +261,16 @@ export function createTestAdmission(
     return usageScope;
   };
   const adaptiveReservation = env[ADAPTIVE_RESERVATION_ENV] === "1";
-  type AdmissionJob = { state: "queued" | "running"; queueReason?: string };
+  type AdmissionJob = {
+    state: "queued" | "running";
+    queueReason?: string;
+    resourceBlocked?: boolean;
+  };
   const jobs = new Map<string, AdmissionJob>();
   const channel = env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE;
+  const runNowPath = channel && channel + VALIDATION_RUN_NOW_SUFFIX;
+  let runNowEpoch = 1;
+  let runNowAcceptedEpoch: number | undefined;
   const queueTimeout = Math.max(
     1000,
     Math.min(7200000, Number(env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000),
@@ -302,6 +313,10 @@ export function createTestAdmission(
         pid: process.pid,
         state,
         queueReason,
+        runNowEpoch,
+        runNowAcceptedEpoch,
+        resourceBlocked:
+          jobs.size > 0 && Array.from(jobs.values()).every((job) => job.resourceBlocked),
         heartbeat: now,
         executionMs: Math.floor(executionMs),
         queuedMs: Math.floor(queuedMs),
@@ -385,10 +400,28 @@ export function createTestAdmission(
         let granted: number;
         let queuedMs: number;
         while (true) {
-          const status = scheduler.poll(id);
           const job = jobs.get(id)!;
+          let status = scheduler.poll(id);
+          if (
+            !cancelled &&
+            status.state === "queued" &&
+            !status.blockedOn.length &&
+            runNowPath &&
+            !Array.from(jobs.values()).some((job) => job.state === "running") &&
+            (deadline === undefined || now() < deadline) &&
+            now() - queuedAt < queueTimeout &&
+            hasValidationRunNowRequest(fs, runNowPath, runNowEpoch) &&
+            scheduler.forceAdmit(id)
+          ) {
+            runNowAcceptedEpoch = runNowEpoch;
+            status = scheduler.poll(id);
+          }
           job.queueReason = status.queueReason;
+          job.resourceBlocked = status.blockedOn.length > 0;
           if (status.state === "running") {
+            // Ordinary admission also ends this queue wait. A Run request for
+            // this epoch cannot spill over into another group.
+            runNowEpoch++;
             queuedMs = Math.max(0, Math.floor(now() - queuedAt));
             granted = status.workers;
             advanceClock();

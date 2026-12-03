@@ -100,6 +100,21 @@ export const stopReviewValidationCommandCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * Overrides local or host capacity budgets for a queued command. Shared
+ * resources and prerequisites still apply.
+ */
+export const runReviewValidationCommandNowCommand = defineCommand({
+  domain: multiReviewDomain,
+  name: "run_review_validation_command_now",
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({ environmentId: Schema.String, run: checked, resultId: Schema.String }),
+  result: ReviewValidationRunSchema,
+  critical: [],
+});
+
 export const getReviewValidationOutputCommand = defineCommand({
   domain: multiReviewDomain,
   name: "get_review_validation_output",
@@ -356,6 +371,7 @@ export const MULTI_REVIEW_COMMANDS = [
   statusReviewValidationCommand,
   cancelReviewValidationCommand,
   stopReviewValidationCommandCommand,
+  runReviewValidationCommandNowCommand,
   getReviewValidationOutputCommand,
   getMultiReviewWorkflowCommand,
   listMultiReviewWorkflowsCommand,

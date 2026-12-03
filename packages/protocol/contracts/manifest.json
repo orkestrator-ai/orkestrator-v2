@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1099,
-    "defined": 1099,
+    "commands": 1100,
+    "defined": 1100,
     "untyped": 0,
     "events": 48
   },
@@ -7826,6 +7826,15 @@
       "critical": [],
       "argsDigest": "sha256:fea22a198eeed53b67808ccb284d7098e7f6c0924968398a6cdcb3c85f614641",
       "resultDigest": "sha256:1b3f774aa813c844d15eec254eebc42f2a09e38f727d4e27e8b7bff3b9e22df0"
+    },
+    "run_review_validation_command_now": {
+      "domain": "multi-review",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:bfeb4105781994cb4c1072d8ec3b4fbf5e750dfb31f1743250bb48ab3aaa8451",
+      "resultDigest": "sha256:bfe9d6534c27cd6ef8884145f527ce3f55806cafdd26caa7aa130e661a7adcf4"
     },
     "run_scheduled_job": {
       "domain": "system",

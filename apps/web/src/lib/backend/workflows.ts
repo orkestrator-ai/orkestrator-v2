@@ -1177,6 +1177,7 @@ export {
 export {
   getReviewValidationOutput,
   stopReviewValidationCommand,
+  runReviewValidationCommandNow,
   startMultiReview,
   addressMultiReviewFindings,
   startMultiReviewCustomAddressFindings,

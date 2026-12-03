@@ -1103,7 +1103,14 @@ Publishing the same or an older completion revision again is a backend no-op,
 including after the user has selected another tab.
 
 The Ship stage passes the same list to `prPrompt`, which has the description
-carry a `## Needs a look` section, so the person merging sees it. Items go into
+carry a `## Needs a look` section, so the person merging sees it. Each item is
+copied word for word, kept even when the agent thinks it no longer applies
+(a note goes after it instead), after an agent reworded a required item it
+believed was out of date. Every prompt that writes a pull request description
+(Ship, the description step, the Create PR button and Multi Review's auto-PR)
+carries `PR_CHECK_CLAIMS_RULE` (`packages/protocol/src/pr-prompt.ts`): a check
+is listed as passed only with a result the agent has, and one it did not run is
+listed as not run with the reason. Items go into
 the prompt whole or not at all, with test evidence first: at most 30 items,
 within 64 KiB of serialized JSON. Oversized items are skipped so shorter
 items can still fit. When entries overflow, Ship writes the complete list to

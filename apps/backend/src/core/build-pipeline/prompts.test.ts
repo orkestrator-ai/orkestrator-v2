@@ -44,8 +44,11 @@ import {
   structuredReportRepairPrompt,
   verificationPrompt,
   verificationCriteriaSection,
+  VERIFICATION_NO_RECORDED_VALIDATION,
+  VERIFICATION_TICKET_CHECKS_RULE,
   worktreeSnapshotSection,
 } from "./prompts.js";
+import { PR_CHECK_CLAIMS_RULE } from "@orkestrator/protocol/pr-prompt";
 import { IMPLEMENTATION_VALIDATION_HANDOFF } from "../review/validation-prompts.js";
 import type { LegacyReviewPackage, ReviewPackage } from "@orkestrator/protocol/review-workflow";
 import { REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA } from "../review/prompts.js";
@@ -681,6 +684,25 @@ describe("build pipeline prompts", () => {
       '{"complete":true,"rationale":"...","acceptanceCriteria":[{"id":"ac-1","status":"passed","evidence":"..."}]}',
     );
     expect(prompt).toContain("Use Bun.");
+  });
+
+  test("verificationPrompt keeps every check the ticket names in scope", () => {
+    // A verifier skipped the ticket's workspace-wide suites as outside the
+    // criteria and reran a failing script under another interpreter.
+    const prompt = verificationPrompt(pipeline(), "", "main");
+    expect(prompt).toContain(VERIFICATION_TICKET_CHECKS_RULE);
+    expect(VERIFICATION_TICKET_CHECKS_RULE).toContain("Never call one out of scope");
+    expect(VERIFICATION_TICKET_CHECKS_RULE).toContain("never swap its tool, interpreter or flags");
+    expect(VERIFICATION_TICKET_CHECKS_RULE).toContain("name the check and why it was not run");
+  });
+
+  test("verificationPrompt with no recorded validation runs the changed tests itself", () => {
+    // A verifier with nothing recorded ran no tests and passed on reading alone.
+    const prompt = verificationPrompt({ ...pipeline(), reviewPackage: undefined }, "", "main");
+    expect(prompt).toContain(VERIFICATION_NO_RECORDED_VALIDATION);
+    expect(VERIFICATION_NO_RECORDED_VALIDATION).toContain(
+      "run the test files that own the changed code yourself",
+    );
   });
 
   test("verificationPrompt lists each criterion by id and forbids passing what it cannot check", () => {
@@ -1412,7 +1434,30 @@ describe("build pipeline prompts", () => {
     expect(frame).not.toContain("…");
     expect(Buffer.byteLength(frame)).toBeLessThan(MAX_PULL_REQUEST_FOLLOW_UP_BYTES + 1024);
     expect(prompt).toContain("1 more item is in the pipeline's notes");
-    expect(prompt).toContain("Copy each text and detail in full");
+    expect(prompt).toContain("Copy each text and detail word for word and in full");
+  });
+
+  test("a needs-a-look item is kept as given even when it no longer applies", () => {
+    // An agent reworded a required "Not pushed" item because it had pushed.
+    const prompt = prPrompt("main", { followUps: [{ kind: "not-done", text: "Not pushed" }] });
+    expect(prompt).toContain("do not shorten, reword, merge or drop an item");
+    expect(prompt).toContain("keep it as given and add your note after it");
+  });
+
+  test("every pull request prompt ties a passed check to a result the agent has", () => {
+    // Agents marked focused tests passed in PR bodies before running them and
+    // claimed unchanged behaviour the diff did not show.
+    for (const prompt of [
+      prPrompt("main"),
+      prPrompt("main", { existingPullRequestUrl: "https://github.com/o/r/pull/1" }),
+      pullRequestDescriptionPrompt("main"),
+    ]) {
+      expect(prompt).toContain(PR_CHECK_CLAIMS_RULE);
+    }
+    expect(PR_CHECK_CLAIMS_RULE).toContain("Mark a check passed only when you have its result");
+    expect(PR_CHECK_CLAIMS_RULE).toContain("list it as not run, with the reason");
+    expect(PR_CHECK_CLAIMS_RULE).toContain("Do not drop a check the ticket or brief lists");
+    expect(PR_CHECK_CLAIMS_RULE).toContain("Do not say behaviour is unchanged unless");
   });
 
   test("an oversized criterion cannot hide later failure evidence", () => {

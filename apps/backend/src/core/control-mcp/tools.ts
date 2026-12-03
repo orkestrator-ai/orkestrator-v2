@@ -19,6 +19,7 @@ import {
   COORDINATOR_REQUEST_ID_RULE,
   COORDINATOR_TIMERS_AND_ACCOUNTS_RULE,
   COORDINATOR_VALIDATION_RULE,
+  COORDINATOR_CHECK_EVIDENCE_RULE,
   coordinatorIdFromRuntimeId,
   type CoordinatorTurnOrigin,
 } from "@orkestrator/protocol/coordinator";
@@ -312,7 +313,7 @@ export async function createControlMcp(
         // Side agents launch nothing, so these rules are the main coordinator's.
         // With messaging off they promise wakes, so the note below stands instead.
         (coordinatorScope?.capabilities.includes("environments") && messagingEnabled
-          ? ` ${COORDINATOR_ENVIRONMENT_CHOICE_RULE} ${COORDINATOR_PR_RULE} ${COORDINATOR_VALIDATION_RULE}`
+          ? ` ${COORDINATOR_ENVIRONMENT_CHOICE_RULE} ${COORDINATOR_PR_RULE} ${COORDINATOR_VALIDATION_RULE} ${COORDINATOR_CHECK_EVIDENCE_RULE}`
           : "") +
         (coordinatorScope?.capabilities.includes("accounts") &&
         schedulingEnabled &&

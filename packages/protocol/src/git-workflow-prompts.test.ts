@@ -6,7 +6,7 @@ import {
   defaultPrTargetBranch,
   resolvePrTargetBranch,
 } from "./git-workflow-prompts";
-import { createPRPrompt, createResolveConflictsPrompt } from "./pr-prompt";
+import { createPRPrompt, createResolveConflictsPrompt, PR_CHECK_CLAIMS_RULE } from "./pr-prompt";
 import { REVIEW_INSTRUCTION_MAX_LENGTH } from "./review-prompt";
 import {
   DEFAULT_REVIEW_INSTRUCTION,
@@ -266,6 +266,13 @@ describe("createReviewPrompt", () => {
 // --- createPRPrompt ---
 
 describe("createPRPrompt", () => {
+  test("ties every check the description calls passed to a result the agent has", () => {
+    // Agents marked focused tests passed in PR bodies before running them.
+    expect(createPRPrompt("main")).toContain(
+      `Say how the change was validated. ${PR_CHECK_CLAIMS_RULE}`,
+    );
+  });
+
   test("includes safe staging, commit, push, and PR steps", () => {
     const result = createPRPrompt("main");
     expect(result).toContain("## Step 1: Stage Relevant Changes Safely");

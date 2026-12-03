@@ -18,6 +18,7 @@ import { coordinatorProcessPolicy as grokCoordinatorPolicy } from "../../../../.
 import { resolvePiMcpServers } from "../../../../../bridges/pi-bridge/src/mcp-config.js";
 import {
   COORDINATOR_ASYNC_CONTRACT,
+  COORDINATOR_CHECK_EVIDENCE_RULE,
   COORDINATOR_ENVIRONMENT_CHOICE_RULE,
   COORDINATOR_PR_RULE,
   COORDINATOR_VALIDATION_RULE,
@@ -26,6 +27,7 @@ import {
 import {
   COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION,
   COORDINATOR_JOB_DELEGATION_INSTRUCTION,
+  COORDINATOR_WORKER_EVIDENCE_INSTRUCTION,
   COORDINATOR_WORKER_NO_PR_INSTRUCTION,
   COORDINATOR_WORKER_VALIDATION_INSTRUCTION,
 } from "@orkestrator/protocol/review-evidence-frames";
@@ -355,6 +357,26 @@ describe("coordinator read-only conformance", () => {
     ]) {
       expect(instruction).toContain(COORDINATOR_WORKER_NO_PR_INSTRUCTION);
     }
+  });
+
+  test("every delegated worker reports only checks it ran, and verifiers rerun tests", () => {
+    // Workers marked tests passed before running them and reworded a listed
+    // item; verifiers ran nothing or dropped checks the ticket listed.
+    for (const instruction of [
+      COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION,
+      COORDINATOR_JOB_DELEGATION_INSTRUCTION,
+    ]) {
+      expect(instruction).toContain(COORDINATOR_WORKER_EVIDENCE_INSTRUCTION);
+    }
+    expect(COORDINATOR_WORKER_EVIDENCE_INSTRUCTION).toContain(
+      "mark a check passed only when you ran its command in this session",
+    );
+    expect(COORDINATOR_WORKER_EVIDENCE_INSTRUCTION).toContain("never as out of scope");
+    expect(COORDINATOR_WORKER_EVIDENCE_INSTRUCTION).toContain("word for word");
+    expect(COORDINATOR_WORKER_EVIDENCE_INSTRUCTION).toContain(
+      "rerun at least the tests that cover the changed files yourself",
+    );
+    expect(COORDINATOR_CHECK_EVIDENCE_RULE).toContain("tell every worker and verifier");
   });
 
   test("full validation belongs to review, not to the worker handing off to it", () => {

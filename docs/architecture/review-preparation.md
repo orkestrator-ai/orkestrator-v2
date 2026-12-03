@@ -35,7 +35,14 @@ the round to Rework. Verify runs one narrow check only when an acceptance criter
 cannot be judged by reading the code. A criterion that needs a slow run (a corpus
 or parity comparison, a full suite) is handed to the pipeline as a
 [long check](pipeline-long-checks.md) instead, which holds Verify until the
-run's result reaches it.
+run's result reaches it. A check the ticket itself names stays in scope
+(`VERIFICATION_TICKET_CHECKS_RULE`): Verify settles it from recorded validation
+that shows its result, runs it, or marks its criterion not checked with the
+reason. It never calls one out of scope, never passes one on another agent's
+claim, and never reruns a failing one under a different tool or interpreter.
+When the round has no recorded validation at all, Verify runs the test files
+that own the changed code itself before passing a criterion that depends on
+them (`VERIFICATION_NO_RECORDED_VALIDATION`).
 
 ## The Address Findings → Verify handoff
 

@@ -1,6 +1,19 @@
 /** The PR creation and conflict resolution prompts shared by the renderer and the backend. */
 
 /**
+ * What a pull request description may say about checks, for every prompt that
+ * writes one (the Create PR button, Multi Review's auto-PR and the build
+ * pipeline's Ship and description steps).
+ *
+ * Agents marked focused tests as passed in PR bodies before running them,
+ * claimed the default behaviour was unchanged when it was not, and filled a
+ * test plan with checks nobody ran. The rule ties each claim to a result the
+ * agent actually has.
+ */
+export const PR_CHECK_CLAIMS_RULE =
+  "Report checks only as they ran. Mark a check passed only when you have its result: the output of a command you ran in this session, or a recorded result you read (such as a review or pipeline validation record), naming where it came from. A check that was planned, expected or only claimed in a message is not passed: list it as not run, with the reason. Do not drop a check the ticket or brief lists; list it as not run with the reason instead. Do not say behaviour is unchanged unless the diff or a check you ran shows it.";
+
+/**
  * Generates the prompt for the PR creation workflow.
  * This prompt instructs the agent to commit relevant changes (if any), push,
  * and create a PR from the commits ahead of the target branch.
@@ -63,6 +76,7 @@ Create a PR against the \`${targetBranch}\` branch:
    - Summarize the key changes and their purpose
    - List the main features or fixes included
    - Note any breaking changes or migration steps if applicable
+   - Say how the change was validated. ${PR_CHECK_CLAIMS_RULE}
 
 ## Output
 

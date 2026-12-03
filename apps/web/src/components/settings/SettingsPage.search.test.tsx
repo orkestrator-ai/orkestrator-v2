@@ -244,7 +244,7 @@ test.each([true, false])(
     });
     expect(explanation.textContent).toContain(enabled ? "Effective: On" : "Effective: Off");
     if (enabled) {
-      expect(explanation.textContent).not.toContain("Override");
+      expect(explanation.textContent).not.toContain("Differs from default");
       expect(
         within(explanation as HTMLElement).queryByRole("button", { name: /Reset/ }),
       ).toBeNull();

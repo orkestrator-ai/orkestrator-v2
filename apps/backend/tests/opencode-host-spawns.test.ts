@@ -75,8 +75,9 @@ describe("host OpenCode at spawn boundaries", () => {
           `OPENCODE_DB='${path.join(dataDir, "opencode2", "opencode.db")}'`,
         );
         expect(written).toContain("OPENCODE_DISABLE_FILEWATCHER='1'");
+        expect(written).toContain('"automations":false');
         expect(written).toEndWith(
-          `'${path.join(bin, "opencode2")}' --standalone --prompt 'Check'\n`,
+          `'${path.join(bin, "opencode2")}' --standalone --prompt 'Check' )\n`,
         );
       } else expect(written).toBe(data);
       await commands.get("bootstrap_terminal_session")!({ sessionId, data }, context);
@@ -117,7 +118,7 @@ describe("host OpenCode at spawn boundaries", () => {
     if (expected === "managed") {
       expect(written).toContain("env -u OPENCODE_CONFIG ");
       expect(written).toContain(`OPENCODE_DB='${path.join(dataDir, "opencode2", "opencode.db")}'`);
-      expect(written).toContain('model: "opencode-go/claude-haiku-5-5"');
+      expect(written).toContain('"model":"opencode-go/claude-haiku-5-5"');
       expect(written).toEndWith(`'${path.join(bin, "opencode2")}' --standalone --prompt 'Hi' )\n`);
       expect(written).not.toContain("--model");
       // The tab shares the host servers' configuration directory.

@@ -1,4 +1,3 @@
-import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import { isClientOnlyNativeMessage } from "@/lib/chat/client-only-messages";
 import * as backend from "@/lib/backend";
@@ -233,23 +232,14 @@ export async function loadAgentHandoff(
  *
  * Handoffs are immutable server-side: a retry with the same id returns the
  * committed record. A record that is not the one asked for is refused rather
- * than cached, so memory and disk cannot silently disagree. A backend that
- * predates the command cannot build one, and says why rather than failing with
- * a bare command name.
+ * than cached, so memory and disk cannot silently disagree.
  */
 export async function createAgentHandoff(
   input: backend.CreateAgentHandoffInput,
   scope: NodeScope = appCommandScope(),
 ): Promise<AgentHandoffSnapshot> {
   const cache = handoffCacheOf(scope);
-  const record = await cache.api.createAgentHandoff(input).catch((error: unknown) => {
-    if (incompatibility(error, "create_agent_handoff")) {
-      throw new Error(
-        "Continuing in another agent needs a newer Orkestrator backend. Update this machine and try again.",
-      );
-    }
-    throw error;
-  });
+  const record = await cache.api.createAgentHandoff(input);
   const snapshot = snapshotFromRecord(input.handoffId, record);
   if (
     !snapshot ||

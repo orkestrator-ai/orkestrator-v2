@@ -133,12 +133,6 @@ export const globalSettingsFields = {
   agentSettings: Schema.optional(AgentSettingsTierSchema),
   /** OpenCode provider catalogues offered in model pickers; empty means unrestricted. */
   openCodeModelProviders: optionalStrings,
-  /**
-   * Retired on 2026-11-11 with OpenCode 1.x: OpenCode 2 runs every session and
-   * nothing reads this. Kept so the schema an older peer exchanges is
-   * unchanged; see the version compatibility register.
-   */
-  openCodeProtocol: Schema.optional(Schema.Literals(["legacy", "v2"])),
   /** Maximum concurrently open spawned-agent threads per native Codex session. */
   codexMaxConcurrentThreads: Schema.Finite,
   /** Longest a Claude native background shell command may run, in hours. */

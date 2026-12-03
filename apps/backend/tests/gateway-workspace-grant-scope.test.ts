@@ -38,7 +38,7 @@ const leafConfig = {
   repositories: {},
 };
 
-/** What a realm from before `patch_global_config` sends when a model is favourited. */
+/** A whole-settings write that changes nothing but the inherited favourites. */
 const olderRealmFavouriteEcho = {
   global: {
     ...leafConfig.global,
@@ -51,6 +51,21 @@ const patchEcho = {
   patch: stripRendererCredentials(leafConfig.global),
   unset: ["absentSetting"],
 };
+
+/** Settings writes that would change nothing; a workspace client is refused them all the same. */
+const unchangedWrites: Array<[string, Record<string, unknown>]> = [
+  ["update_global_config", olderRealmFavouriteEcho],
+  [
+    "update_global_config",
+    {
+      global: { ...olderRealmFavouriteEcho.global, experimentalCodexRawEventLogging: true },
+      preserveInheritedSettings: true,
+    },
+  ],
+  ["patch_global_config", patchEcho],
+  ["patch_global_config", { patch: { openCodeProtocol: "v2" } }],
+  ["patch_global_config", {}],
+];
 
 const changingWrites: Array<[string, Record<string, unknown>]> = [
   [
@@ -128,8 +143,7 @@ describe("a client grant at the leaf's gateway", () => {
       const refused = await call(command, args);
       expect({ command, status: refused.status }).toEqual({ command, status: 403 });
     }
-    // Only the reads that checked the two settings writes reached the backend.
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["get_config", "get_config"]);
+    expect(invoke.mock.calls).toEqual([]);
   });
 
   test("allows Work panel Stop but refuses the leaf-only controller command", async () => {
@@ -156,48 +170,12 @@ describe("a client grant at the leaf's gateway", () => {
     );
   });
 
-  test("answers an older realm's unchanged settings echo without writing", async () => {
+  test("refuses a settings write that would change nothing, without reading the settings", async () => {
     const { invoke, call } = await gatewayWithBackend();
-    const answered = await call("update_global_config", olderRealmFavouriteEcho);
-    expect(answered.status).toBe(200);
-    expect(answered.json()).toEqual({ result: leafConfig });
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["get_config"]);
-  });
-
-  test("answers an older client's save carrying the retired raw logging key without writing", async () => {
-    const { invoke, call } = await gatewayWithBackend();
-    const answered = await call("update_global_config", {
-      global: { ...olderRealmFavouriteEcho.global, experimentalCodexRawEventLogging: true },
-      preserveInheritedSettings: true,
-    });
-    expect(answered.status).toBe(200);
-    expect(answered.json()).toEqual({ result: leafConfig });
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["get_config"]);
-  });
-
-  test("answers a no-op patch with realistic redacted settings without writing", async () => {
-    const { invoke, call } = await gatewayWithBackend();
-    const answered = await call("patch_global_config", patchEcho);
-    expect(answered.status).toBe(200);
-    expect(answered.json()).toEqual({ result: leafConfig });
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["get_config"]);
-  });
-
-  test("refuses a settings write when the settings cannot be read", async () => {
-    const invoke = mock(async () => {
-      throw new Error("storage unavailable");
-    });
-    const { info } = await startGateway({
-      backend: { invoke, commandAccess: registryCommandAccess },
-      backendHello: async () => identity,
-      nodeHooks,
-    });
-    const refused = await requestUrl(new URL("/__orkestrator/invoke", info.url).toString(), {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ command: "update_global_config", args: olderRealmFavouriteEcho }),
-    });
-    expect(refused.status).toBe(403);
+    for (const [command, args] of unchangedWrites) {
+      expect((await call(command, args)).status).toBe(403);
+    }
+    expect(invoke.mock.calls).toEqual([]);
   });
 });
 
@@ -226,20 +204,15 @@ describe("the allow-list at the gateway (plan item 7012)", () => {
     const commands = registryCommands();
     const statuses: Record<string, number> = {};
     for (const [command] of commands) {
-      // The two settings writes are answered from `get_config` when unchanged;
-      // `null` settings never are, so they are refused like the rest.
       statuses[command] = (await call(command)).status;
     }
     const expected = Object.fromEntries(
       commands.map(([command, access]) => [command, access === "workspace" ? 200 : 403]),
     );
     expect(statuses).toEqual(expected);
-    // Every workspace command reached the backend, and nothing else did but
-    // the two `get_config` reads that checked the settings writes.
+    // Every workspace command reached the backend, and nothing else did.
     const admitted = commands.filter(([, access]) => access === "workspace").map(([c]) => c);
-    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(
-      [...admitted, "get_config", "get_config"].sort(),
-    );
+    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual([...admitted].sort());
   });
 
   test("an unregistered or undefined command is refused through a grant", async () => {
@@ -267,9 +240,7 @@ describe("the allow-list at the gateway (plan item 7012)", () => {
 });
 
 describe("the relay through the command node", () => {
-  async function relayToFakeLeaf(
-    failure?: "disconnect" | "status" | "oversized" | "json" | "missing",
-  ) {
+  async function relayToFakeLeaf() {
     const seen: Array<{ command: string; authorization?: string }> = [];
     const leaf = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -279,22 +250,8 @@ describe("the relay through the command node", () => {
           command: string;
         };
         seen.push({ command, authorization: request.headers.authorization });
-        if (failure === "disconnect") {
-          request.socket.destroy();
-          return;
-        }
-        response.writeHead(failure === "status" ? 503 : 200, {
-          "content-type": "application/json",
-        });
-        response.end(
-          failure === "oversized"
-            ? JSON.stringify({ result: leafConfig, padding: "x".repeat(4 * 1024 * 1024) })
-            : failure === "json"
-              ? "invalid JSON"
-              : failure === "missing"
-                ? "{}"
-                : JSON.stringify({ result: command === "get_config" ? leafConfig : null }),
-        );
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ result: command === "get_config" ? leafConfig : null }));
       });
     });
     await new Promise<void>((resolve) => leaf.listen(0, "127.0.0.1", resolve));
@@ -333,10 +290,7 @@ describe("the relay through the command node", () => {
         const refused = await call(command, args);
         expect({ command, status: refused.status }).toEqual({ command, status: 403 });
       }
-      expect(seen).toEqual([
-        { command: "get_config", authorization: "Bearer leaf-token" },
-        { command: "get_config", authorization: "Bearer leaf-token" },
-      ]);
+      expect(seen).toEqual([]);
     } finally {
       await close();
     }
@@ -368,13 +322,9 @@ describe("the relay through the command node", () => {
         ...Object.fromEntries(
           commands.map(([command, access]) => [command, access === "workspace" ? 200 : 403]),
         ),
-        // An empty patch changes nothing: answered with the leaf's settings,
-        // never forwarded (`isGlobalConfigEcho`).
-        patch_global_config: 200,
         no_such_command: 403,
       });
-      // Only workspace commands, and the reads that checked the two settings
-      // writes, reached the leaf.
+      // Only workspace commands reached the leaf.
       const admitted = commands.filter(([, access]) => access === "workspace").map(([c]) => c);
       expect(seen.map(({ command }) => command).filter((c) => !admitted.includes(c))).toEqual([]);
       expect(
@@ -387,44 +337,15 @@ describe("the relay through the command node", () => {
     }
   });
 
-  test("answers an older realm's unchanged settings echo with the leaf's settings", async () => {
+  test("refuses a settings write that would change nothing, without reaching the leaf", async () => {
     const { seen, call, close } = await relayToFakeLeaf();
     try {
-      const answered = await call("update_global_config", olderRealmFavouriteEcho);
-      expect(answered.status).toBe(200);
-      expect(answered.json()).toEqual({ result: leafConfig });
-      expect(seen.map(({ command }) => command)).toEqual(["get_config"]);
-    } finally {
-      await close();
-    }
-  });
-  test("answers a no-op patch with realistic redacted leaf settings without writing", async () => {
-    const { seen, call, close } = await relayToFakeLeaf();
-    try {
-      const answered = await call("patch_global_config", patchEcho);
-      expect(answered.status).toBe(200);
-      expect(answered.json()).toEqual({ result: leafConfig });
-      expect(seen.map(({ command }) => command)).toEqual(["get_config"]);
-    } finally {
-      await close();
-    }
-  });
-
-  test.each(["disconnect", "status", "oversized", "json", "missing"] as const)(
-    "fails closed on a %s config read without forwarding writes",
-    async (failure) => {
-      const { seen, call, close } = await relayToFakeLeaf(failure);
-      try {
-        for (const [command, args] of [
-          ["update_global_config", olderRealmFavouriteEcho],
-          ["patch_global_config", patchEcho],
-        ] as const) {
-          expect((await call(command, args)).status).toBe(403);
-        }
-        expect(seen.map(({ command }) => command)).toEqual(["get_config", "get_config"]);
-      } finally {
-        await close();
+      for (const [command, args] of unchangedWrites) {
+        expect((await call(command, args)).status).toBe(403);
       }
-    },
-  );
+      expect(seen).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
 });

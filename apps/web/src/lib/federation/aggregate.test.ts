@@ -40,6 +40,8 @@ function environment(
     activity: "idle",
     hasUnreadWork: false,
     deleting: false,
+    deleteFailure: null,
+    deletingSince: null,
     isProjectHome: false,
     ...extra,
   };

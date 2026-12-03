@@ -527,12 +527,6 @@ const nativeAgentSessionFields = {
   agent: NativeAgentProviderSchema,
   logicalSessionKey: Schema.String,
   providerSessionId: Schema.String,
-  /**
-   * Retired on 2026-11-11 with OpenCode 1.x, when OpenCode 2 became the only
-   * line: a record written by the 2.x preview may still carry `v2`. Nothing
-   * reads or writes it; kept so the schema is unchanged for older peers.
-   */
-  openCodeProtocol: Schema.optional(Schema.Literal("v2")),
   origin: Schema.Literals(AGENT_INTERACTION_ORIGINS),
   interactionPolicy: protocolObject<AgentInteractionPolicy>(),
   /** Provider-neutral interactive choices that survive renderer and backend restarts. */
@@ -651,8 +645,6 @@ export const DispatchOutcomeSchema = openRecord({
   outcome: Schema.String,
   requestId: optionalString,
   error: optionalString,
-  /** No longer set (every bridge confirms compaction instructions); kept so the registered result schema is unchanged. */
-  instructionsIgnored: optionalBoolean,
   requestIdRetired: optionalBoolean,
   /** A temporary refusal with nothing sent: a new request id may succeed. */
   transient: optionalBoolean,
@@ -664,8 +656,6 @@ export const DispatchOutcomeSchema = openRecord({
 /** `NativeAgentSessionActionOutcome` (native-agent.ts), including a verified steer refusal. */
 export const SessionActionOutcomeSchema = openRecord({
   outcome: Schema.String,
-  /** No longer set (every bridge confirms compaction instructions); kept so the registered result schema is unchanged. */
-  instructionsIgnored: optionalBoolean,
   shareUrl: optionalString,
   preview: Schema.optional(Schema.Unknown),
   requestId: optionalString,

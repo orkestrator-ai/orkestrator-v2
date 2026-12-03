@@ -7,10 +7,6 @@ import {
   type AgentHandoffSnapshot,
   type AgentProvider,
 } from "@/lib/agent-handoff";
-import * as backend from "@/lib/backend";
-import { createAgentHandoffsApi } from "@/lib/backend/agent-handoffs";
-import { backendApiForScope } from "@/lib/backend/client";
-import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { isClientOnlyNativeMessage } from "@/lib/chat/client-only-messages";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
@@ -20,8 +16,6 @@ interface AgentHandoffState {
   handoff: AgentHandoffSnapshot | null;
   loading: boolean;
   error: string | null;
-  /** The backend delivers this handoff itself with the tab's first dispatch. */
-  backendDelivers: boolean;
 }
 
 interface StoredAgentHandoffState extends AgentHandoffState {
@@ -41,7 +35,6 @@ const EMPTY_STATE: StoredAgentHandoffState = {
   loading: false,
   error: null,
   errorAt: null,
-  backendDelivers: false,
 };
 
 /** What a request shows before its load settles; no request is the empty state. */
@@ -57,27 +50,7 @@ function pendingHandoffState(
     loading: true,
     error: null,
     errorAt: null,
-    backendDelivers: false,
   };
-}
-
-/**
- * Whether the backend delivers handoffs. Every supported backend does, so an
- * answer that cannot be read counts as "yes" and the renderer sends plain text.
- * Prepending here instead would put a second copy of the history in front of
- * the prompt whenever dispatch adds a block before the text (a user-command
- * block, coordinator attachment paths), because only the backend can see the
- * final prompt. The backend also leaves a prompt that already holds the
- * carrier alone, so neither answer can send the history twice.
- */
-async function backendDeliversHandoffs(scope: NodeScope): Promise<boolean> {
-  try {
-    return (
-      await backendApiForScope(scope, createAgentHandoffsApi, backend).getAgentHandoffCapabilities()
-    ).delivery;
-  } catch {
-    return true;
-  }
 }
 
 export function useAgentHandoff(
@@ -96,8 +69,8 @@ export function useAgentHandoff(
   ready: boolean;
   /**
    * The transferred history while it is still waiting for the destination's
-   * first prompt. Display state: the backend prepends it at dispatch, unless
-   * `backendDelivers` is false (a backend that predates that).
+   * first prompt. Display state: the backend prepends it at dispatch, as only
+   * it sees the final prompt.
    */
   pendingHistory?: string;
   displayMessages: NativeMessage[];
@@ -132,11 +105,10 @@ export function useAgentHandoff(
         loading: false,
         error: message,
         errorAt: new Date().toISOString(),
-        backendDelivers: false,
       });
     };
-    void Promise.all([loadAgentHandoff(handoffId, scope), backendDeliversHandoffs(scope)])
-      .then(([handoff, backendDelivers]) => {
+    void loadAgentHandoff(handoffId, scope)
+      .then((handoff) => {
         if (cancelled) return;
         if (!handoff) {
           fail("The transferred conversation could not be loaded.");
@@ -157,7 +129,6 @@ export function useAgentHandoff(
           loading: false,
           error: null,
           errorAt: null,
-          backendDelivers,
         });
       })
       .catch((error) => {
@@ -228,7 +199,6 @@ export function useAgentHandoff(
     handoff: state.handoff,
     loading: state.loading,
     error: state.error,
-    backendDelivers: state.backendDelivers,
     ready,
     pendingHistory:
       ready && !destinationTranscriptStarted && !consumedHandoffId

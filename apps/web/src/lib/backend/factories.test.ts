@@ -41,11 +41,7 @@ const ALSO_COMMAND_NODE = new Set([
  * Capability reads folded into their domains: every supported node has them,
  * so the client answers without a call (to-do 8304 (retired)).
  */
-const ANSWERED_LOCALLY = new Set([
-  "getAgentHandoffCapabilities",
-  "getClientStateCapabilities",
-  "getNativeAgentSyncCapabilities",
-]);
+const ANSWERED_LOCALLY = new Set(["getNativeAgentSyncCapabilities"]);
 
 function factoryName(file: string): string {
   const base = file.replace(/\.ts$/, "");

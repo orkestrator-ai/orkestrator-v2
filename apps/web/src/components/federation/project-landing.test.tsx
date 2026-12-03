@@ -85,6 +85,8 @@ function machineView(overrides: Partial<MachineView> = {}): MachineView {
     activity: "working",
     hasUnreadWork: false,
     deleting: false,
+    deleteFailure: null,
+    deletingSince: null,
     isProjectHome: false,
   };
   return {

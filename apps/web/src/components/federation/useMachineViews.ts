@@ -124,12 +124,13 @@ function boundEnvironments(
       hasUnreadWork: environment.hasUnreadWork === true,
       ...(environment.environmentType ? { environmentType: environment.environmentType } : {}),
       deleting: environmentHasDeletionTombstone(environment),
-      ...(environmentDeletionFailure(environment) ? { deleteFailure: NODE_DELETE_FAILURE } : {}),
-      ...(!environmentDeletionFailure(environment) &&
-      environmentHasDeletionTombstone(environment) &&
-      environment.lifecycleOperationStartedAt
-        ? { deletingSince: environment.lifecycleOperationStartedAt }
-        : {}),
+      deleteFailure: environmentDeletionFailure(environment) ? NODE_DELETE_FAILURE : null,
+      deletingSince:
+        !environmentDeletionFailure(environment) &&
+        environmentHasDeletionTombstone(environment) &&
+        environment.lifecycleOperationStartedAt
+          ? environment.lifecycleOperationStartedAt
+          : null,
       ...(environmentDeletionStep(environment)
         ? { deletingStep: environmentDeletionStep(environment)! }
         : {}),

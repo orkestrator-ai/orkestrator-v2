@@ -213,14 +213,16 @@ reason recorded the row stops spinning, shows the reason and offers **Retry**,
 which is the ordinary delete. A delete clears `deletionError` before it does
 anything else, and a restart still retries it. Node summaries carry this as
 `deleting: true` for every tombstone, including failed deletes, so availability
-filters keep fencing them. `deleteFailure` is a fixed, content-free message; raw
-errors stay on the owning machine. Rows suppress the spinner when that field is
-present. The bound machine view uses the same failure and tombstone helpers.
+filters keep fencing them. `deleteFailure` is a fixed, content-free message, or
+`null` when no failure is recorded; raw errors stay on the owning machine. The
+portal fills in `null` for deletion details omitted by a supported command node.
+Rows suppress the spinner when a failure is set. The bound machine view uses
+the same failure and tombstone helpers.
 
 A delete with no failure past two minutes says so under its name, with the
 stage it is on ("Still deleting after 4 min: removing the worktree", from
 `lifecycleOperationStartedAt` and `deletionStep`, relayed as `deletingSince` and
-`deletingStep`). `environmentDeletionStep` answers only for a running delete
+`deletingStep`; `deletingSince` is `null` unless a delete is running). `environmentDeletionStep` answers only for a running delete
 and only for a stage this version knows: a failed delete shows its failure
 instead, and a stage a newer machine relays is left out rather than shown raw.
 A failed delete keeps `deletionStep`, so the record still says where it stopped.

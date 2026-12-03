@@ -123,10 +123,6 @@ function normalizeFileSubtreeSnapshot(
   response: unknown,
   command: string,
 ): ConditionalSnapshot<FileSubtree> {
-  // Older backends ignore knownDigest and return the directory itself.
-  if (isRecord(response) && Array.isArray(response.children)) {
-    return { unchanged: false, digest: "", value: response as unknown as FileSubtree };
-  }
   if (
     !isRecord(response) ||
     typeof response.unchanged !== "boolean" ||

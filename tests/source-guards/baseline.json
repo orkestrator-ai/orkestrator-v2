@@ -367,7 +367,6 @@
     "apps/web/src/lib/app-shortcuts.ts": 1,
     "apps/web/src/lib/changes/subscriptions.ts": 1,
     "apps/web/src/lib/claude-tmux-client.ts": 1,
-    "apps/web/src/lib/client-state-capabilities.ts": 1,
     "apps/web/src/lib/node-scope-slots.ts": 2,
     "apps/web/src/lib/portal/command-scope.ts": 3,
     "apps/web/src/lib/portal/portal-layout.ts": 1,

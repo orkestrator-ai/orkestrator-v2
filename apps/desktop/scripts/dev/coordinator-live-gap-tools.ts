@@ -376,7 +376,6 @@ export function changesOutcome(
   listed: boolean;
   committedSide: boolean;
   uncommittedSide: boolean;
-  unsupported: boolean;
 } {
   const answer = output ? gapResultJson(output) : undefined;
   const file = gapFileName(probe);
@@ -393,7 +392,6 @@ export function changesOutcome(
     uncommittedSide:
       uncommitted.includes(plus(UNCOMMITTED_LINE(probe))) &&
       !uncommitted.includes(plus(COMMITTED_LINE(probe))),
-    unsupported: answer?.diffScopeUnsupported !== undefined,
   };
 }
 
@@ -572,8 +570,8 @@ export function evaluateGapToolsScenario(input: GapToolsInput): CoordinatorLiveC
   checks.push(
     check(
       "changes-split",
-      changes.listed && changes.committedSide && changes.uncommittedSide && !changes.unsupported,
-      `listed ${changes.listed}, committed side ${changes.committedSide}, uncommitted side ${changes.uncommittedSide}${changes.unsupported ? ", diffScope unsupported" : ""}${unexpected(one("get_worker_changes"))}`,
+      changes.listed && changes.committedSide && changes.uncommittedSide,
+      `listed ${changes.listed}, committed side ${changes.committedSide}, uncommitted side ${changes.uncommittedSide}${unexpected(one("get_worker_changes"))}`,
     ),
   );
 

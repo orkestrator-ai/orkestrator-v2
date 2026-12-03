@@ -625,22 +625,6 @@ describe("agent handoff cache and persistence", () => {
     expect(mockGetAgentHandoff).not.toHaveBeenCalled();
   });
 
-  test("names the limitation when the backend cannot build a handoff", async () => {
-    mockCreateAgentHandoff.mockRejectedValueOnce(
-      new Error("Unknown backend command: create_agent_handoff"),
-    );
-    await expect(
-      createAgentHandoff({
-        handoffId: "handoff-1",
-        environmentId: "env-1",
-        sourceAgent: "claude",
-        logicalSessionKey: "env-env-1:tab-1",
-        sourceSessionId: "claude-session",
-        destinationProvider: "codex",
-      }),
-    ).rejects.toThrow("newer Orkestrator backend");
-  });
-
   test("coalesces concurrent reads and validates record ownership/version", async () => {
     const handoff = createHandoff();
     const pending = deferred<unknown>();

@@ -187,8 +187,6 @@ export const WorkerChangesSchema = openRecord({
   uncommitted: Schema.optional(Schema.Unknown),
   truncated: optionalBoolean,
   unavailable: optionalString,
-  /** No longer set (every node honours `diffScope`); kept so the registered result schema is unchanged. */
-  diffScopeUnsupported: optionalString,
 });
 
 /** A worker environment launched on a node by a command node's coordinator. */

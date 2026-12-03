@@ -3544,25 +3544,6 @@ describe("AgentInfoButton session actions", () => {
     expectNoHandoffCreated();
   });
 
-  test("says why when the backend predates building handoffs", async () => {
-    seedClaudeProjection();
-    const route = nativeInvokeMock.getMockImplementation()!;
-    nativeInvokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-      if (command === "create_agent_handoff") {
-        throw new Error("Unknown backend command: create_agent_handoff");
-      }
-      return route(command, args);
-    });
-    startHandoff(claudeTab(), "Codex");
-
-    await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith(
-        "Continuing in another agent needs a newer Orkestrator backend. Update this machine and try again.",
-      ),
-    );
-    expectNoHandoffCreated();
-  });
-
   test("does not open a destination tab when the source tab carries no native data", async () => {
     seedCodexProjection();
 

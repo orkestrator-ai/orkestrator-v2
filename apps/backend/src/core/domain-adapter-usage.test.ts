@@ -106,12 +106,12 @@ describe("backend adapter usage", () => {
         "domain-adapter.renderer.node-mail.v0": entry,
         "domain-adapter.renderer.made-up.v0": entry,
         "domain-adapter.anyone.node-mail.v0": entry,
-        "workspace-grant.config-echo": entry,
+        "usage-limit.text-classified": entry,
       },
     });
     expect(Object.keys(normalized.paths).sort()).toEqual([
       "domain-adapter.renderer.node-mail.v0",
-      "workspace-grant.config-echo",
+      "usage-limit.text-classified",
     ]);
   });
 });

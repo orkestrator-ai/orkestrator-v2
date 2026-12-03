@@ -109,11 +109,9 @@ export function nodeEnvironmentRowFacts(
     status: environment.status,
     deleting: environment.deleting && !environment.deleteFailure,
     deletionPending: environment.deleting,
-    deleteFailure: environment.deleteFailure ?? null,
+    deleteFailure: environment.deleteFailure,
     deletingSince:
-      environment.deleting && !environment.deleteFailure
-        ? (environment.deletingSince ?? null)
-        : null,
+      environment.deleting && !environment.deleteFailure ? environment.deletingSince : null,
     // Relayed by another machine: only a step this client knows is shown.
     deletingStep:
       environment.deleting &&

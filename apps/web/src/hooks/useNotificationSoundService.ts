@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import {
   COORDINATOR_WAKE_ATTENTION_EVENT,
   ENVIRONMENT_ATTENTION_EVENT,
@@ -11,10 +11,8 @@ import { normalizeNotificationSoundSettings } from "@orkestrator/protocol/notifi
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { BoundedKeySet } from "@/lib/bounded-hydration";
 import { isWindowForeground } from "@/lib/window-foreground";
-import { clientStateCapabilities } from "@/lib/client-state-capabilities";
-import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT, type UnlistenFn } from "@/lib/native/events";
+import { listen, type UnlistenFn } from "@/lib/native/events";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { useEnvironmentStore } from "@/stores/environmentStore";
 import { configStore, useConfigStore } from "@/stores/configStore";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import {
@@ -164,10 +162,8 @@ function alertRemoteAttention(
  * muted desktop) already has its own mute. Moving it per device would bring
  * back browser-local state with no synced default for a new client.
  *
- * A backend that predates the event keeps the previous inference from the
- * environment snapshot's `hasUnreadWork` edge. Existing unread work at startup
- * is baselined rather than replayed, on either path; an event missed while
- * disconnected is not replayed either, because a late sound is not state.
+ * An event missed while disconnected is not replayed, because a late sound is
+ * not state.
  *
  * Plays the "coordinator report" cue from `coordinator-wake-attention` on the
  * same terms: once per wake, quiet while that coordinator's page is on screen in
@@ -183,7 +179,6 @@ function alertRemoteAttention(
  * environments is on screen.
  */
 export function useNotificationSoundService(): void {
-  const environments = useEnvironmentStore((state) => state.environments);
   const selectedEnvironmentId = useVisibleEnvironmentId();
   const agentStoppedSoundEnabled = useConfigStore(
     (state) =>
@@ -205,7 +200,6 @@ export function useNotificationSoundService(): void {
     at: Number.NEGATIVE_INFINITY,
     kind: null,
   });
-  const previousUnreadRef = useRef<Map<string, boolean> | null>(null);
   // Wake events arrive on the window's own stream, so they are its command node's.
   const { windowScope } = useScopesWithCommandFallback();
   const commandNodeId = windowScope.commandScope().nodeId;
@@ -222,38 +216,11 @@ export function useNotificationSoundService(): void {
   useEffect(() => {
     visibleEnvironmentRef.current = visibleEnvironmentId;
   }, [visibleEnvironmentId]);
-  const [eventDriven, setEventDriven] = useState(false);
   useRemoteNodeAttention((nodeId, event) =>
     alertRemoteAttention(windowScopeRef.current, nodeId, event, lastCueRef),
   );
 
   useEffect(() => {
-    let disposed = false;
-    const probe = () => {
-      void clientStateCapabilities()
-        .then((capabilities) => {
-          if (!disposed) setEventDriven(capabilities.environmentAttention);
-        })
-        // Nothing learned: stays on the current path until the next reconnect.
-        .catch(() => undefined);
-    };
-    // First, so the capability cache hears a reconnect before this re-probes.
-    probe();
-    let stopReconnects: UnlistenFn | null = null;
-    void listen(NATIVE_EVENT_STREAM_CONNECTED_EVENT, probe)
-      .then((stop) => {
-        if (disposed) stop();
-        else stopReconnects = stop;
-      })
-      .catch(() => undefined);
-    return () => {
-      disposed = true;
-      stopReconnects?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!eventDriven) return;
     let disposed = false;
     let stop: UnlistenFn | null = null;
     const seen = new BoundedKeySet(ATTENTION_DEDUPE_LIMIT);
@@ -280,7 +247,7 @@ export function useNotificationSoundService(): void {
       disposed = true;
       stop?.();
     };
-  }, [eventDriven]);
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -308,41 +275,6 @@ export function useNotificationSoundService(): void {
       stop?.();
     };
   }, []);
-
-  useEffect(() => {
-    const nextUnread = new Map(
-      environments.map((environment) => [environment.id, environment.hasUnreadWork === true]),
-    );
-    const previousUnread = previousUnreadRef.current;
-    previousUnreadRef.current = nextUnread;
-    if (!previousUnread || eventDriven) return;
-
-    let stoppedCue = false;
-    for (const environment of environments) {
-      const environmentId = environment.id;
-      // A newly discovered environment belongs to snapshot hydration, not a
-      // renderer-observed edge. The selected environment can optimistically
-      // clear this bit before an authoritative snapshot restores it, so its
-      // raw badge edge is not a semantic background completion.
-      if (
-        environmentId === selectedEnvironmentId ||
-        nextUnread.get(environmentId) !== true ||
-        previousUnread.get(environmentId) !== false
-      )
-        continue;
-      const reason = environment.unreadReason;
-      if (isInputNeededAttentionReason(reason)) {
-        alertInputNeeded(
-          { environmentId, projectId: environment.projectId, reason },
-          selectedEnvironmentId,
-          lastCueRef,
-        );
-      } else if (!stoppedCue) {
-        stoppedCue = true;
-        void playConfiguredNotificationSound("agent-stopped");
-      }
-    }
-  }, [environments, eventDriven, selectedEnvironmentId]);
 
   useEffect(() => {
     if (

@@ -36,7 +36,6 @@ const identity: NativeAgentViewIdentity = {
 };
 
 let phase: "idle" | "running" = "running";
-let liveUpdateVersions: number[] | undefined;
 const transcriptSnapshot = (): NativeAgentTranscriptUpdate<TestMessage> => ({
   viewVersion: 1,
   status: "snapshot",
@@ -115,7 +114,6 @@ mock.module("@/lib/backend", () => ({
   getNativeAgentSyncCapabilities: async () => ({
     historyPagingVersions: [1],
     progressiveViewVersions: [1],
-    ...(liveUpdateVersions ? { liveUpdateVersions } : {}),
   }),
   getNativeAgentTranscriptUpdate: getNativeAgentTranscriptUpdateMock,
   getNativeAgentSessionStateUpdate: getNativeAgentSessionStateUpdateMock,
@@ -146,6 +144,8 @@ const discoveryReads = () => getNativeAgentDiscoveryUpdateMock.mock.calls.length
 const stateReads = () => getNativeAgentSessionStateUpdateMock.mock.calls.length;
 const transcriptReads = () => getNativeAgentTranscriptUpdateMock.mock.calls.length;
 const liveReads = () => getNativeAgentLiveUpdateMock.mock.calls.length;
+/** Session state read on its own or within the combined live read. */
+const sessionReads = () => stateReads() + liveReads();
 const realTick = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function changeFor(revision: number, cause?: string) {
@@ -178,7 +178,6 @@ async function settledSession() {
 
 beforeEach(() => {
   phase = "running";
-  liveUpdateVersions = undefined;
   resetNativeAgentSyncCapabilityForTests();
   getNativeAgentTranscriptUpdateMock.mockClear();
   getNativeAgentSessionStateUpdateMock.mockClear();
@@ -204,11 +203,11 @@ describe("discovery leaves the 500 ms round", () => {
     const { clock } = installFakeReadCoordinator();
     await settledSession();
     const mounted = discoveryReads();
-    const before = stateReads();
+    const before = sessionReads();
 
     for (let tick = 0; tick < 10; tick += 1) await act(() => clock.advance(500));
 
-    await waitFor(() => expect(stateReads()).toBeGreaterThanOrEqual(before + 10));
+    await waitFor(() => expect(sessionReads()).toBeGreaterThanOrEqual(before + 10));
     expect(discoveryReads()).toBe(mounted);
   });
 
@@ -236,11 +235,11 @@ describe("discovery leaves the 500 ms round", () => {
     installFakeReadCoordinator();
     await settledSession();
     const mounted = discoveryReads();
-    const before = stateReads();
+    const before = sessionReads();
 
     dispatchResourceChange(changeFor(1, "projection-read"));
     await act(() => realTick(70));
-    await waitFor(() => expect(stateReads()).toBeGreaterThan(before));
+    await waitFor(() => expect(sessionReads()).toBeGreaterThan(before));
     expect(discoveryReads()).toBe(mounted);
 
     dispatchResourceChange(changeFor(2, "discovery-renewal"));
@@ -396,8 +395,7 @@ describe("discovery leaves the 500 ms round", () => {
 });
 
 describe("transcript and state in one request", () => {
-  test("a backend that offers it gets one request per round", async () => {
-    liveUpdateVersions = [1];
+  test("a round over held tokens is one request", async () => {
     const { clock } = installFakeReadCoordinator();
     await settledSession();
     const beforeTranscript = transcriptReads();
@@ -418,7 +416,6 @@ describe("transcript and state in one request", () => {
   });
 
   test("the first read of a view stays two requests", async () => {
-    liveUpdateVersions = [1];
     installFakeReadCoordinator();
     await settledSession();
     expect(liveReads()).toBe(0);
@@ -426,19 +423,7 @@ describe("transcript and state in one request", () => {
     expect(stateReads()).toBeGreaterThan(0);
   });
 
-  test("an older backend keeps the two reads and is never sent the command", async () => {
-    const { clock } = installFakeReadCoordinator();
-    await settledSession();
-    const beforeTranscript = transcriptReads();
-    const beforeState = stateReads();
-    await act(() => clock.advance(500));
-    await waitFor(() => expect(stateReads()).toBe(beforeState + 1));
-    expect(transcriptReads()).toBe(beforeTranscript + 1);
-    expect(liveReads()).toBe(0);
-  });
-
   test("a change from it applies like the separate reads", async () => {
-    liveUpdateVersions = [1];
     const { clock } = installFakeReadCoordinator();
     const view = await settledSession();
     phase = "idle";
@@ -449,7 +434,6 @@ describe("transcript and state in one request", () => {
   });
 
   test("a pending part is read on its own, and the answered part is not sent again", async () => {
-    liveUpdateVersions = [1];
     const { clock } = installFakeReadCoordinator();
     const view = await settledSession();
     const beforeTranscript = transcriptReads();
@@ -471,7 +455,6 @@ describe("transcript and state in one request", () => {
   });
 
   test("an unavailable state part revokes authority, and the next round reads apart", async () => {
-    liveUpdateVersions = [1];
     const { clock } = installFakeReadCoordinator();
     const view = await settledSession();
     const beforeState = stateReads();
@@ -489,31 +472,11 @@ describe("transcript and state in one request", () => {
     await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
   });
 
-  test("a backend without the command falls back in the same round and stays there", async () => {
-    liveUpdateVersions = [1];
-    const { clock } = installFakeReadCoordinator();
-    await settledSession();
-    const beforeTranscript = transcriptReads();
-    const beforeState = stateReads();
-    getNativeAgentLiveUpdateMock.mockImplementationOnce(async () => {
-      throw new Error("Unknown backend command: get_native_agent_live_update");
-    });
-
-    await act(() => clock.advance(500));
-    await waitFor(() => expect(stateReads()).toBe(beforeState + 1));
-    expect(transcriptReads()).toBe(beforeTranscript + 1);
-    await act(() => realTick(0));
-    await act(() => clock.advance(500));
-    await waitFor(() => expect(stateReads()).toBe(beforeState + 2));
-    expect(liveReads()).toBe(1);
-  });
-
   for (const message of [
     "Native agent live update response exceeded 20 MiB",
     "Invalid native agent live update response",
   ]) {
     test(`falls back in the same round and disables combined reads: ${message}`, async () => {
-      liveUpdateVersions = [1];
       const { clock } = installFakeReadCoordinator();
       await settledSession();
       const beforeTranscript = transcriptReads();
@@ -532,7 +495,6 @@ describe("transcript and state in one request", () => {
   }
 
   test("both pending parts are read separately in the same round", async () => {
-    liveUpdateVersions = [1];
     const { clock } = installFakeReadCoordinator();
     await settledSession();
     const beforeTranscript = transcriptReads();
@@ -552,7 +514,6 @@ describe("transcript and state in one request", () => {
     { ...identity, sourceGeneration: "generation-2" },
   ]) {
     test(`state-first replacement refreshes discovery: ${replacement.providerSessionId}/${replacement.sourceGeneration}`, async () => {
-      liveUpdateVersions = [1];
       const { clock } = installFakeReadCoordinator();
       const oldDiscovery = discoveryReady();
       if (oldDiscovery.status !== "snapshot") throw new Error("expected snapshot");
@@ -638,7 +599,6 @@ describe("transcript and state in one request", () => {
   }
 
   test("any other failure is reported, as a failed read would be", async () => {
-    liveUpdateVersions = [1];
     const { clock } = installFakeReadCoordinator();
     const view = await settledSession();
     getNativeAgentLiveUpdateMock.mockImplementationOnce(async () => {

@@ -133,6 +133,8 @@ function cleanupPreview(selectionToken: string, id: string, name: string) {
     selectionToken,
     expiresAt: "2099-01-01T00:00:00.000Z",
     truncated: false,
+    legacyRuntimes: [],
+    legacyRuntimesUnchecked: 0,
     rows: [
       {
         kind: "container",

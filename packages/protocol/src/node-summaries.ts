@@ -108,10 +108,10 @@ export interface NodeEnvironmentSummary {
   createdAt?: string;
   /** A retained deletion tombstone; true during failure as well as execution. */
   deleting: boolean;
-  /** Fixed content-free reason; absent on older machines. Overrides row progress, not availability. */
-  deleteFailure?: string;
-  /** When the running delete started, so a slow one can say how long it has taken. */
-  deletingSince?: string;
+  /** Fixed content-free reason, or null. Overrides row progress, not availability. */
+  deleteFailure: string | null;
+  /** When the running delete started, so a slow one can say how long it has taken; null otherwise. */
+  deletingSince: string | null;
   /** Which step the running delete is on; absent on older machines and once it fails. */
   deletingStep?: EnvironmentDeletionStep;
   /**
@@ -471,13 +471,14 @@ export function toNodeEnvironmentSummary(
       : {}),
     // Availability stays fenced until the tombstone is removed, even on failure.
     deleting: environmentHasDeletionTombstone(raw),
-    ...(deleteFailure ? { deleteFailure: NODE_DELETE_FAILURE } : {}),
-    ...(deleteFailure === null &&
-    environmentHasDeletionTombstone(raw) &&
-    typeof raw.lifecycleOperationStartedAt === "string" &&
-    raw.lifecycleOperationStartedAt
-      ? { deletingSince: raw.lifecycleOperationStartedAt.slice(0, MAX_TIMESTAMP) }
-      : {}),
+    deleteFailure: deleteFailure ? NODE_DELETE_FAILURE : null,
+    deletingSince:
+      deleteFailure === null &&
+      environmentHasDeletionTombstone(raw) &&
+      typeof raw.lifecycleOperationStartedAt === "string" &&
+      raw.lifecycleOperationStartedAt
+        ? raw.lifecycleOperationStartedAt.slice(0, MAX_TIMESTAMP)
+        : null,
     ...(deletingStep ? { deletingStep } : {}),
     ...(typeof raw.cleanupAfterMergeError === "string" && raw.cleanupAfterMergeError.length > 0
       ? { deletionRetryable: true as const }

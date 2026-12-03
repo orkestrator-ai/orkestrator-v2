@@ -1,18 +1,12 @@
-import type { ClientStateCapabilities } from "@orkestrator/protocol/client-state";
 import type { CoordinatorPaneLayoutRecord } from "@orkestrator/protocol/coordinator-pane-layout";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createClientStateApi } from "@/lib/backend/client-state";
-import { clientStateCapabilities } from "@/lib/client-state-capabilities";
 import {
   sanitizeCoordinatorPaneLayout,
   type CoordinatorPaneLayout,
 } from "@/lib/coordinator-pane-layout";
-import {
-  clearLegacyPersistedState,
-  readLegacyPersistedState,
-  writeLegacyPersistedState,
-} from "@/lib/legacy-local-state";
+import { clearLegacyPersistedState, readLegacyPersistedState } from "@/lib/legacy-local-state";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { defineScopedStore } from "@/lib/node-scope/scoped-store";
 import { scopedStoreHook } from "@/lib/node-scope/scoped-store";
@@ -20,7 +14,7 @@ import { onResourceChanged, onResourceResync, onViewSafetyCheck } from "@/lib/re
 
 /** The key earlier releases kept every project's layout under (per machine). */
 export const LEGACY_COORDINATOR_LAYOUT_KEY = "coordinator-pane-layouts";
-/** Projects an older backend's browser copy remembers (least recently used dropped first). */
+/** Projects read from that copy for the one-time import (the most recently saved kept). */
 export const MAX_REMEMBERED_COORDINATOR_LAYOUTS = 50;
 /**
  * When a project's first read fails, it is read again after each of these
@@ -33,7 +27,7 @@ interface LayoutEntry {
   layout: CoordinatorPaneLayout | undefined;
   /** The backend revision `layout` was saved at or read from; 0 when none is stored. */
   revision: number;
-  /** False until this client knows what the backend (or the browser copy) holds. */
+  /** False until this client knows what the backend holds. */
   ready: boolean;
   /** The last attempt to learn that failed; still not ready. */
   failed: boolean;
@@ -44,7 +38,7 @@ export type CoordinatorPaneLayoutStatus = "loading" | "ready" | "failed";
 
 export interface CoordinatorPaneLayoutState {
   entries: Record<string, LayoutEntry>;
-  /** Applies a local change and saves it (to the backend, or the browser copy on an older one). */
+  /** Applies a local change and saves it to the backend. */
   setLayout: (projectId: string, layout: CoordinatorPaneLayout) => void;
   /**
    * Reads the project's stored layout; called when its coordinator page
@@ -75,19 +69,21 @@ function layoutApi(scope: NodeScope) {
  * Saves are serialized per project and compare-and-swap on the revision. A
  * conflict means another client saved first: its layout is adopted. Changes
  * from other clients arrive as `coordinator-pane-layout` hints and through the
- * periodic resync. Against an older backend the layout stays in this browser's
- * copy, as before; against a current one that copy is imported once and
- * deleted.
+ * periodic resync. The browser copy earlier releases kept is imported once
+ * and deleted.
  *
  * A failed read leaves the project not ready (to-do 5000, now retired): a panel
  * that rendered "nothing stored" would reconcile its default single group and
- * save it, and after a failed capability read that save went out over the
- * groups the backend held once the backend answered.
+ * save it over the groups the backend held.
  */
 export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayoutState>(
   "coordinator-pane-layout",
   (scope) => (set, get) => {
-    let mode: "backend" | "legacy" | null = null;
+    /**
+     * Set by the first read: edits before it are held in `unconfirmedEdits`,
+     * edits after it are saved.
+     */
+    let reading = false;
     let migration: Promise<void> | null = null;
     let stopSubscriptions: Array<() => void> | null = null;
     const saving = new Set<string>();
@@ -139,16 +135,6 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
         byProject.set(record.projectId, layout);
       }
       return Array.from(byProject, ([projectId, layout]) => ({ projectId, layout }));
-    };
-
-    const writeLegacy = (projectId: string, layout: CoordinatorPaneLayout) => {
-      const layouts = [
-        ...legacyLayouts()
-          .filter((item) => item.projectId !== projectId)
-          .slice(-(MAX_REMEMBERED_COORDINATOR_LAYOUTS - 1)),
-        { projectId, layout },
-      ].map((item) => ({ ...item, updatedAt: Date.now() }));
-      writeLegacyPersistedState(LEGACY_COORDINATOR_LAYOUT_KEY, { layouts }, scope);
     };
 
     /** One-time import of this browser's copy. Kept for a later session if any save failed. */
@@ -228,9 +214,8 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
     const reconcileAll = async () => {
       await Promise.all(
         Object.keys(get().entries).map(async (projectId) => {
-          // A project whose first read failed starts again from the capabilities.
+          // A project whose first read failed starts again from the beginning.
           if (!entry(projectId)?.ready) return hydrate(projectId);
-          if (mode !== "backend") return;
           // A change a dropped connection failed to save goes out first.
           return pending.has(projectId) ? flush(projectId) : refresh(projectId);
         }),
@@ -243,7 +228,7 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
         onResourceChanged(
           "coordinator-pane-layout",
           (change) => {
-            if (mode === "backend" && entry(change.id)) void refresh(change.id);
+            if (reading && entry(change.id)) void refresh(change.id);
           },
           scope,
         ),
@@ -301,8 +286,8 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
     };
 
     /**
-     * Edits made before the backend answered its capabilities were based on no
-     * revision of its layout, so they are saved over whatever it holds now. The
+     * Edits made before the first read were based on no revision of the
+     * backend's layout, so they are saved over whatever it holds now. The
      * import cannot carry them: revision 0 never replaces a stored layout.
      */
     const sendUnconfirmedEdits = async (started: number) => {
@@ -310,6 +295,8 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
         try {
           const record = await layoutApi(scope).getCoordinatorPaneLayout(projectId);
           if (!live(started)) return;
+          // A first read for this project owns any edit queued against it.
+          if (hydrating.has(projectId) || unconfirmedEdits.get(projectId) !== layout) continue;
           patch(projectId, { revision: record?.revision ?? 0 });
         } catch {
           continue; // Still unconfirmed; the next mount or reconnect tries again.
@@ -321,31 +308,7 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
     };
 
     const readStored = async (projectId: string, started: number) => {
-      let capabilities: ClientStateCapabilities;
-      try {
-        capabilities = await clientStateCapabilities(scope);
-      } catch {
-        // Nothing is known about the backend yet, so nothing is known about
-        // the layout either: not ready, and read again later.
-        readFailed(projectId, started);
-        return;
-      }
-      if (!live(started)) return;
-      if (!capabilities.coordinatorPaneLayouts) {
-        mode = "legacy";
-        unconfirmedEdits.clear();
-        const current = entry(projectId);
-        if (current?.ready) return;
-        patch(projectId, {
-          layout:
-            current?.layout ?? legacyLayouts().find((item) => item.projectId === projectId)?.layout,
-          ready: true,
-          failed: false,
-        });
-        stopRetrying(projectId);
-        return;
-      }
-      mode = "backend";
+      reading = true;
       await migrate();
       if (!live(started)) return;
       if (entry(projectId)?.ready) {
@@ -356,8 +319,12 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
       try {
         const record = await layoutApi(scope).getCoordinatorPaneLayout(projectId);
         if (!live(started)) return;
+        // Publish the queued layout with the revision it will be saved against.
+        const localEdit = pending.get(projectId) ?? unconfirmedEdits.get(projectId);
+        unconfirmedEdits.delete(projectId);
+        if (localEdit) pending.set(projectId, localEdit);
         patch(projectId, {
-          layout: unconfirmedEdits.get(projectId) ?? record?.layout ?? entry(projectId)?.layout,
+          layout: localEdit ?? record?.layout ?? entry(projectId)?.layout,
           revision: record?.revision ?? 0,
           ready: true,
           failed: false,
@@ -367,8 +334,8 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
         readFailed(projectId, started);
         return;
       }
-      await sendUnconfirmedEdits(started);
       if (live(started) && pending.has(projectId)) void flush(projectId);
+      await sendUnconfirmedEdits(started);
     };
 
     /** One read per project at a time; a mount, a retry and a resync share it. */
@@ -394,11 +361,8 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
         const current = entry(projectId);
         if (current?.layout === layout) return;
         patch(projectId, { layout });
-        if (mode !== "backend") {
-          // Unknown yet: kept in the browser copy too, which an older backend's
-          // session keeps using.
-          writeLegacy(projectId, layout);
-          if (mode === null) unconfirmedEdits.set(projectId, layout);
+        if (!reading) {
+          unconfirmedEdits.set(projectId, layout);
           return;
         }
         pending.set(projectId, layout);
@@ -412,7 +376,7 @@ export const coordinatorPaneLayoutStore = defineScopedStore<CoordinatorPaneLayou
       reset: () => {
         unsubscribe();
         hydrating.clear();
-        mode = null;
+        reading = false;
         migration = null;
         saving.clear();
         pending.clear();

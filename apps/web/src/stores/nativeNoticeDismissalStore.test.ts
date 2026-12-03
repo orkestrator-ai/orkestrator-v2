@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import type { ClientStateCapabilities } from "@orkestrator/protocol/client-state";
 import { NOTICE_DISMISSAL_LIMITS } from "@orkestrator/protocol/notice-dismissals";
 import type { NoticeDismissalSession } from "@orkestrator/protocol/notice-dismissals";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import { invoke as nativeInvoke } from "@/lib/native/backend";
 import { dispatchResourceChange } from "@/lib/resource-sync";
 import {
@@ -12,14 +10,6 @@ import {
 
 const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
 const key = LEGACY_NOTICE_DISMISSAL_KEY;
-
-const capabilities = (noticeDismissals: boolean): ClientStateCapabilities => ({
-  coordinatorPaneLayouts: false,
-  coordinatorUpstreamMerge: false,
-  coordinatorUpstreamAutoMerge: false,
-  noticeDismissals,
-  environmentAttention: false,
-});
 
 async function flushPromises() {
   for (let index = 0; index < 20; index += 1) await Promise.resolve();
@@ -75,13 +65,10 @@ beforeEach(() => {
 
 afterEach(() => {
   store.getState().clear();
-  resetClientStateCapabilitiesForTests();
   invokeMock.mockImplementation(() => Promise.resolve());
 });
 
-describe("against a backend that owns dismissals", () => {
-  beforeEach(() => resetClientStateCapabilitiesForTests(capabilities(true)));
-
+describe("against the backend", () => {
   test("a dismissal is applied at once and saved; other clients' changes arrive by hint", async () => {
     const { server, calls } = fakeBackend();
     await store.getState().ensureHydrated();
@@ -183,44 +170,6 @@ describe("against a backend that owns dismissals", () => {
     await store.getState().ensureHydrated();
     expect(store.getState().ready).toBe(true);
     expect(localStorage.getItem(key)).not.toBeNull();
-  });
-});
-
-describe("against an older backend", () => {
-  beforeEach(() => resetClientStateCapabilitiesForTests(capabilities(false)));
-
-  test("keeps dismissals in the browser copy and reads them back", async () => {
-    await store.getState().ensureHydrated();
-    store.getState().dismiss("codex/session-a", "occurrence-1");
-    const persisted = localStorage.getItem(key);
-    expect(persisted).not.toBeNull();
-    expect(invokeMock).not.toHaveBeenCalledWith("dismiss_notices", expect.anything());
-
-    store.getState().clear();
-    localStorage.setItem(key, persisted!);
-    await store.getState().ensureHydrated();
-    expect(store.getState().sessions).toEqual([
-      { sessionIdentity: "codex/session-a", occurrenceIds: ["occurrence-1"] },
-    ]);
-  });
-
-  test("keeps dismissals for active conditions and retires recovered ones", async () => {
-    await store.getState().ensureHydrated();
-    const state = store.getState();
-    state.dismiss("codex/session-a", "mcp:t1:github");
-    state.dismiss("codex/session-a", "mcp:t1:docs");
-    state.dismiss("codex/session-b", "mcp:t2:github");
-
-    store.getState().reconcile("codex/session-a", ["mcp:t1:github"]);
-    expect(store.getState().sessions).toEqual([
-      { sessionIdentity: "codex/session-b", occurrenceIds: ["mcp:t2:github"] },
-      { sessionIdentity: "codex/session-a", occurrenceIds: ["mcp:t1:github"] },
-    ]);
-
-    store.getState().reconcile("codex/session-a", []);
-    expect(store.getState().sessions).toEqual([
-      { sessionIdentity: "codex/session-b", occurrenceIds: ["mcp:t2:github"] },
-    ]);
   });
 });
 

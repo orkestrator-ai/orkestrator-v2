@@ -33,7 +33,6 @@ import {
   reconcileCoordinatorLayout,
   splitCoordinatorPaneAtEdge,
 } from "@/lib/coordinator-pane-layout";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import { resetUpstreamCheckForTests } from "@/lib/coordinator-upstream-check";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
 
@@ -205,7 +204,6 @@ describe("CoordinatorPanel render cost", () => {
     tabRenders.clear();
     workerPrompts = [];
     resetUpstreamCheckForTests();
-    resetClientStateCapabilitiesForTests();
     appCommandStore(coordinatorPaneLayoutStore).getState().reset();
     // Two groups, so both conversations' tabs are mounted.
     const single = reconcileCoordinatorLayout(null, ["conversation-1", "side-1"]);

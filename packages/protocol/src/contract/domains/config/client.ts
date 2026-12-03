@@ -15,11 +15,6 @@
  * ({@link CONFIG_CLIENT_STATE_CAPABILITIES}), so `clientStateCapabilities()`
  * answers without a round trip.
  *
- * The config-echo compatibility path (`isGlobalConfigEcho`, counter
- * `workspace-grant.config-echo`) is the receiving node's and is unchanged: an
- * older realm's unchanged settings write is still answered with the current
- * settings.
- *
  * Only the current version has an adapter: the older ones went with the
  * one-time support floor v2.39.1-beta (to-do 8304 (retired), 2026-11-26). A domains map
  * that omits this domain yields `unsupported-version`. Without a domains

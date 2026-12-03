@@ -16,10 +16,6 @@ import {
   resetTranscriptArtifactCapabilities,
 } from "@/hooks/useTranscriptArtifactCapabilities";
 import {
-  clientStateCapabilities,
-  resetClientStateCapabilitiesForTests,
-} from "@/lib/client-state-capabilities";
-import {
   getChangeTrackingCapabilities,
   resetChangeTrackingCapabilitiesForTests,
 } from "@/lib/backend/changes";
@@ -255,11 +251,9 @@ describe("a scope's capability cache is independent", () => {
     expect(a.client.calls("changes_get_capabilities")).toHaveLength(1);
   });
 
-  test("client-state and sync capabilities are the domains' own answers", async () => {
+  test("sync capabilities are the domain's own answer", async () => {
     const a = openLeaf(NODE_A, {});
-    resetClientStateCapabilitiesForTests(undefined, a.scope);
     invalidateNativeAgentSyncCapability(a.scope);
-    expect((await clientStateCapabilities(a.scope)).noticeDismissals).toBe(true);
     expect(await nativeAgentProgressiveSyncSupported(a.scope)).toBe(true);
     await expect(requireNativeAgentProgressiveSync(a.scope)).resolves.toBeUndefined();
   });

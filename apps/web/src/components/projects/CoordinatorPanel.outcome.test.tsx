@@ -27,7 +27,6 @@ import { projectStore } from "@/stores/projectStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { coordinatorPaneLayoutStore } from "@/stores/coordinatorPaneLayoutStore";
-import { resetClientStateCapabilitiesForTests } from "@/lib/client-state-capabilities";
 import { resetUpstreamCheckForTests } from "@/lib/coordinator-upstream-check";
 import { resetNativeAgentSyncCapabilityForTests } from "@/hooks/useNativeAgentSession";
 import { createSessionKey } from "@/lib/utils";
@@ -366,7 +365,6 @@ describe("CoordinatorPanel outcome-first wording and banners", () => {
     appCommandStore(nativeAgentProjectionStore).getState().reset();
     appCommandStore(coordinatorPaneLayoutStore).getState().reset();
     resetUpstreamCheckForTests();
-    resetClientStateCapabilitiesForTests();
     for (const fn of [ensure, getCoordinatorView, getGit, fetchGit, select, assignAgent]) {
       fn.mockClear();
     }

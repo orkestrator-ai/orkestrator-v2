@@ -47,14 +47,17 @@ let transcriptUpdates: Array<
 let stateUpdates: Array<
   () => NativeAgentSessionStateUpdate | Promise<NativeAgentSessionStateUpdate>
 > = [];
-const readLiveUpdate = mock(async (): Promise<NativeAgentLiveUpdate<TestMessage>> => {
-  throw new Error("Unexpected combined live update");
+/** Unscripted, the combined read leaves both parts to their own reads. */
+const pendingLiveUpdate = async (): Promise<NativeAgentLiveUpdate<TestMessage>> => ({
+  viewVersion: 1,
+  transcript: { viewVersion: 1, status: "pending" },
+  state: { viewVersion: 1, status: "pending" },
 });
+const readLiveUpdate = mock(pendingLiveUpdate);
 const readCapabilities = mock(async () => ({
   historyPagingVersions: [1],
   progressiveViewVersions: [1],
   transcriptPatchVersions: [],
-  liveUpdateVersions: [] as number[],
 }));
 const readTranscript = mock(async (input: { knownToken?: string; forceSnapshot?: boolean }) => {
   const next = transcriptUpdates.shift();
@@ -188,7 +191,8 @@ beforeEach(() => {
   transcriptUpdates = [];
   stateUpdates = [];
   readTranscript.mockClear();
-  readLiveUpdate.mockClear();
+  readLiveUpdate.mockReset();
+  readLiveUpdate.mockImplementation(pendingLiveUpdate);
   appCommandStore(paneLayoutStore).setState({
     environments: new Map(),
     hydration: new Map(),
@@ -479,14 +483,6 @@ describe("useNativeAgentSession background read flags", () => {
     async (readPath) => {
       const combined = readPath === "combined";
       const transcriptFailure = "Transcript read failed";
-      if (combined) {
-        readCapabilities.mockImplementationOnce(async () => ({
-          historyPagingVersions: [1],
-          progressiveViewVersions: [1],
-          transcriptPatchVersions: [],
-          liveUpdateVersions: [1],
-        }));
-      }
       transcriptUpdates = [() => transcriptSnapshot("transcript-1", [])];
       stateUpdates = [() => stateSnapshot("state-1")];
       const { result, seen, reset } = renderCountedSession();
@@ -541,7 +537,7 @@ describe("useNativeAgentSession background read flags", () => {
         await act(async () => {
           inFlight = result.current.refresh({ manual: false });
         });
-        expect(readLiveUpdate).toHaveBeenCalledTimes(combined ? 1 : 0);
+        expect(readLiveUpdate).toHaveBeenCalledTimes(1);
         expect(readTranscript).toHaveBeenCalledTimes(combined ? 0 : 1);
         expect(result.current.transcriptError).toBe(transcriptFailure);
         expect(result.current.sessionStateAvailability).toBe("current");

@@ -119,7 +119,6 @@ mock.module("@/hooks/useAgentHandoff", () => ({
     ready: true,
     pendingHistory,
     displayMessages: emptyMessages,
-    backendDelivers: true,
   }),
 }));
 mock.module("@/hooks/useNativeComposeBarPaste", () => ({

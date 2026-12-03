@@ -45,7 +45,7 @@ import { errorCode, ipcErrorText } from "@orkestrator/protocol/contract/ipc-erro
 import {
   disableNativeLiveUpdate,
   invalidateNativeAgentSyncCapability,
-  nativeLiveUpdateSupported,
+  nativeLiveUpdateDisabled,
   nativeObservationEventsSupported,
   nativeTranscriptPatchesSupported,
   requireNativeAgentProgressiveSync,
@@ -285,7 +285,10 @@ function historyMessageWindow(params: {
   return params.serverWindow?.truncated ? withServerFields(false) : undefined;
 }
 
-/** A backend that turned out not to have the command answers both parts `pending`. */
+/**
+ * An unusable answer (oversized or invalid) reads as both parts `pending`, so
+ * each is read on its own this round, and turns the combined read off.
+ */
 async function readLiveUpdate<TMessage>(
   scope: NodeScope,
   send: <T>(command: string, input: object, run: () => Promise<T>) => Promise<T>,
@@ -300,11 +303,7 @@ async function readLiveUpdate<TMessage>(
       error instanceof Error &&
       (error.message === "Native agent live update response exceeded 20 MiB" ||
         error.message === "Invalid native agent live update response");
-    if (
-      !invalidResponse &&
-      incompatibility(error, "get_native_agent_live_update")?.code !== "unknown-command"
-    )
-      throw error;
+    if (!invalidResponse) throw error;
     disableNativeLiveUpdate(scope);
     const pending = { viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION, status: "pending" } as const;
     return { viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION, transcript: pending, state: pending };
@@ -2082,7 +2081,7 @@ export function useNativeAgentSession<TMessage = unknown>({
          * recovery after a part was lost) reads them apart, so a cold transcript
          * never holds session state back. A part the backend could not answer
          * in time comes back `pending` and is read on its own below, as is
-         * everything if this backend turns out not to have the command.
+         * everything after an unusable combined answer.
          */
         const liveTranscriptToken = progressiveTranscriptTokenRef.current;
         const liveStateToken = progressiveStateTokenRef.current;
@@ -2091,7 +2090,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           !readUnread &&
           liveTranscriptToken &&
           liveStateToken &&
-          nativeLiveUpdateSupported(scope)
+          !nativeLiveUpdateDisabled(scope)
             ? readLiveUpdate<TMessage>(scope, send, {
                 ...identity,
                 viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION,

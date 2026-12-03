@@ -7,19 +7,11 @@ import {
   type NoticeDismissalSnapshot,
 } from "@orkestrator/protocol/notice-dismissals";
 import * as backend from "@/lib/backend";
-import { clientStateCapabilities } from "@/lib/client-state-capabilities";
-import {
-  clearLegacyPersistedState,
-  readLegacyPersistedState,
-  writeLegacyPersistedState,
-} from "@/lib/legacy-local-state";
+import { clearLegacyPersistedState, readLegacyPersistedState } from "@/lib/legacy-local-state";
 import { onResourceChanged, onResourceResync, onViewSafetyCheck } from "@/lib/resource-sync";
 
 /** The key earlier releases kept dismissals under (per machine). */
 export const LEGACY_NOTICE_DISMISSAL_KEY = "native-notice-dismissals";
-/** Bounds on the browser copy kept against an older backend. */
-const MAX_DISMISSED_NOTICE_SESSIONS = 50;
-const MAX_DISMISSED_NOTICES_PER_SESSION = 20;
 
 interface NativeNoticeDismissalState {
   sessions: NoticeDismissalSession[];
@@ -42,12 +34,12 @@ interface NativeNoticeDismissalState {
  *
  * A dismissal applies here at once and is saved in the background. Changes from
  * other clients arrive as `notice-dismissal` hints and through the periodic
- * resync. Against an older backend the dismissals stay in this browser's copy,
- * as before; against a current one that copy is imported once and deleted.
+ * resync. The browser copy earlier releases kept is imported once and deleted.
  * Both dimensions are bounded by the store that holds them.
  */
 export const useNativeNoticeDismissalStore = create<NativeNoticeDismissalState>()((set, get) => {
-  let mode: "backend" | "legacy" | null = null;
+  /** Set once hydration starts: later changes are saved to the backend. */
+  let hydrating = false;
   let hydration: Promise<void> | null = null;
   let stopSubscriptions: Array<() => void> | null = null;
   let revision = -1;
@@ -69,7 +61,7 @@ export const useNativeNoticeDismissalStore = create<NativeNoticeDismissalState>(
   };
 
   const reread = async () => {
-    if (mode !== "backend") return;
+    if (!hydrating) return;
     // Authoritative even across a backend whose revision restarted.
     revision = -1;
     await refresh();
@@ -89,39 +81,20 @@ export const useNativeNoticeDismissalStore = create<NativeNoticeDismissalState>(
       });
   };
 
-  const persistLegacy = () => {
-    const sessions = get()
-      .sessions.slice(-MAX_DISMISSED_NOTICE_SESSIONS)
-      .map((session) => ({
-        sessionIdentity: session.sessionIdentity,
-        occurrenceIds: session.occurrenceIds.slice(-MAX_DISMISSED_NOTICES_PER_SESSION),
-      }));
-    writeLegacyPersistedState(LEGACY_NOTICE_DISMISSAL_KEY, { sessions });
-  };
-
   const hydrate = async () => {
-    const capabilities = await clientStateCapabilities();
     const saved = normalizeNoticeDismissalSessions(
       readLegacyPersistedState(LEGACY_NOTICE_DISMISSAL_KEY)?.sessions,
     );
-    if (!capabilities.noticeDismissals) {
-      mode = "legacy";
-      set({
-        sessions: normalizeNoticeDismissalSessions([...saved, ...get().sessions]),
-        ready: true,
-      });
-      return;
-    }
-    mode = "backend";
+    hydrating = true;
     stopSubscriptions ??= [
       onResourceChanged("notice-dismissal", () => {
-        if (mode === "backend") void refresh();
+        if (hydrating) void refresh();
       }),
       // Not in the durable manifest, so both recovery paths apply.
       onResourceResync(reread),
       onViewSafetyCheck(reread),
     ];
-    // Dismissals made while the backend was unknown travel with the import.
+    // Dismissals made before hydration travel with the import.
     const local = get().sessions;
     const toImport = [...saved, ...local].filter((session) => session.occurrenceIds.length > 0);
     try {
@@ -159,10 +132,9 @@ export const useNativeNoticeDismissalStore = create<NativeNoticeDismissalState>(
           },
         ],
       });
-      if (mode === "backend") {
+      // Before hydration a dismissal travels with the import instead.
+      if (hydrating) {
         write(() => backend.dismissNotices([{ sessionIdentity, occurrenceIds: [occurrenceId] }]));
-      } else {
-        persistLegacy();
       }
     },
     reconcile: (sessionIdentity, activeOccurrenceIds) => {
@@ -181,10 +153,8 @@ export const useNativeNoticeDismissalStore = create<NativeNoticeDismissalState>(
         sessions:
           occurrenceIds.length > 0 ? [...others, { sessionIdentity, occurrenceIds }] : others,
       });
-      if (mode === "backend") {
+      if (hydrating) {
         write(() => backend.reconcileNoticeDismissals(sessionIdentity, activeOccurrenceIds));
-      } else {
-        persistLegacy();
       }
     },
     ensureHydrated: () => {
@@ -198,7 +168,7 @@ export const useNativeNoticeDismissalStore = create<NativeNoticeDismissalState>(
     clear: () => {
       for (const stop of stopSubscriptions ?? []) stop();
       stopSubscriptions = null;
-      mode = null;
+      hydrating = false;
       hydration = null;
       revision = -1;
       inFlightWrites = 0;

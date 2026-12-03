@@ -14,11 +14,8 @@
  * `access`: `admin` for exactly the settings writes the old grant deny-list
  * refused (plan item 7012 replaced it with this field; global settings, notification sounds,
  * the desktop catalogue and the four credentials); `workspace` for the rest.
- * A workspace client's refused global-settings write that would change
- * nothing is still answered with the current settings (`isGlobalConfigEcho`,
- * counter `workspace-grant.config-echo`): the gateway and the relay decide
- * that from the raw arguments before the registry runs, so the definitions
- * leave it unchanged. `read` equals `isNodeReadCommand`.
+ * A workspace client's global-settings write is refused with 403 whether or
+ * not it would change anything. `read` equals `isNodeReadCommand`.
  *
  * Browser-safe.
  */

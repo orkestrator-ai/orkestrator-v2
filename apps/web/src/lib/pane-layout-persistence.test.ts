@@ -252,7 +252,7 @@ describe("pane layout persistence", () => {
     stop();
   });
 
-  test("round-trips consume then clear of a handoff through persist and restore", async () => {
+  test("round-trips a previously consumed handoff before and after clearing it", async () => {
     const save = mock(async (environmentId: string, input: LayoutInput) =>
       createSaved(environmentId, input),
     );
@@ -274,6 +274,7 @@ describe("pane layout persistence", () => {
           id: "native",
           type: "agent-native",
           agentHandoffId: "handoff-1",
+          consumedAgentHandoffId: "handoff-1",
           nativeAgentData: {
             environmentId: "env-1",
             containerId: "container-1",
@@ -284,8 +285,6 @@ describe("pane layout persistence", () => {
       );
     await waitForTimers();
 
-    appCommandStore(paneLayoutStore).getState().consumeTabAgentHandoff("native", "env-1");
-    await waitForTimers();
     const consumed = save.mock.calls.at(-1)?.[1];
     expect(JSON.stringify(consumed)).toContain('"agentHandoffId":"handoff-1"');
     expect(JSON.stringify(consumed)).toContain('"consumedAgentHandoffId":"handoff-1"');

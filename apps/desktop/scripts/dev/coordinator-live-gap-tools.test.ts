@@ -238,19 +238,16 @@ describe("gap-tools prompts", () => {
       listed: true,
       committedSide: true,
       uncommittedSide: true,
-      unsupported: false,
     });
-    // An older node that ignored diffScope answers one combined diff.
+    // One combined diff puts both lines on each side.
     const combined = JSON.stringify({
       committed: { files: [{ path: "gap-abc123.txt" }] },
       uncommitted: { files: [{ path: "gap-abc123.txt" }] },
       diffs: diff(["committed-abc123", "uncommitted-abc123"]),
-      diffScopeUnsupported: "the node predates diffScope",
     });
     expect(changesOutcome(combined, probe)).toMatchObject({
       committedSide: false,
       uncommittedSide: false,
-      unsupported: true,
     });
   });
 });

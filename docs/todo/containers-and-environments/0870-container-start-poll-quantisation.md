@@ -16,13 +16,14 @@ benchmark misses.
 
 ## Task analysis
 
-Analysed 2026-10-28 against `main` at `79f3bc97`.
+Analysed 2026-10-28 against `main` at `79f3bc97`; task 3's measurements
+recorded 2026-12-03 against `main` at `7bf5f8ae`.
 
 ### Tasks
 
 1. **Bound the waits inside the container**: one exec waits for the state itself, up to a bounded window, instead of one exec per 250 ms. Status: done 2026-10-30 (`containers/readiness.ts`, `egress-gateway.ts`; deterministic tests, and probe timings in the real image).
 2. **Re-qualify the readiness faults**: the C09 fault cases and the gateway-cannot-apply case pass with the new wait. Status: done on Linux amd64, 2026-10-30. All nine live readiness cases passed in one run, plus four C09 stale-record and active-exec interruption checks. Explicit unused subnets bypassed the exhausted default pools without removing other runs' resources; fixture repairs and host prerequisites are recorded in the qualification evidence below.
-3. **Re-measure the benchmark**: on CI and on the reference host, then tighten the calls target in `container-qualification.md` if the waits stop scaling with boot time. Status: blocked (waits on the next Container live qualification CI run on both architectures). The reference-host half is unblocked: the probe-network sweep freed omarchy-hp's address pools on 2026-11-26 ([container qualification](../../development/container-qualification.md#probe-network-sweep-on-omarchy-hps-pre-fix-backlog-2026-11-26)). Task 2 is qualified locally; repeated reference-host and CI measurements are still needed.
+3. **Re-measure the benchmark**: on CI and on the reference host, then tighten the calls target in `container-qualification.md` if the waits stop scaling with boot time. Status: open; the measurements are done and only the calls-target decision is left. The weekly CI run 46449525781 (2026-11-30, both architectures) and three runs on omarchy-hp at `7bf5f8ae` (2026-12-03, 0729 task 5) all measured 17 calls per steady fresh start, with one readiness exec and one firewall read, and 5 per warm start ([container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
 
 ### 1. Bound the waits inside the container
 
@@ -103,10 +104,15 @@ Analysed 2026-10-28 against `main` at `79f3bc97`.
 - Single-shot reads stay single: `ensureCurrentBootReady`'s first check,
   the agent MCP registry's boot read, and `prepareEgressGatewayForStart`'s
   read of a running gateway before it decides whether to restart it.
-- Expected effect, not yet measured by the harness: a fresh restricted start
-  spends about one readiness exec and no unfinished firewall reads instead
-  of R = 6 or 7 and k ≥ 0. 0729's 16 + k + R becomes about 17, and
-  `startToReady.ready` loses up to one poll period of quantisation.
+- The 2026-11-30 CI and 2026-12-03 omarchy-hp runs recorded one readiness
+  exec and one firewall read per steady fresh start. Those counts show
+  the effect of the bounded waits in these runs. With R = 1 and k = 0,
+  0729's post-cut decomposition (16 + k + R) gives 17 calls. The October 28
+  to November 30 CI drop from 28 to 17 spans both 0729's call cuts and
+  0870's bounded waits. A warm start costs 5 calls (10 or 11 in the
+  October 28 Desktop runs after the 0729 cuts). Warm start now meets its
+  2 s target on CI and the reference host (1.44 to 1.52 s). Fresh to ready
+  still misses, and 0729 task 3 owns that target decision.
 - Probe timings on omarchy-hp with `--network none` containers of the image
   are in
   [container-qualification.md](../../development/container-qualification.md#bounded-readiness-probe-on-omarchy-hp-and-a-blocked-reference-host-run-2026-10-30).
@@ -125,10 +131,11 @@ omarchy-hp. Before that, explicit unused subnets allowed the live fault
 qualification to complete. CI's "Container live qualification" workflow
 also runs those suites on both architectures when the PR touches its paths.
 
-- Task 3: the benchmark on omarchy-hp at the commit before this change and
-  after it (this also closes 0729 task 5), and the next CI run's
-  `freshRestricted.dockerCallBreakdown` (`boot.ready runtime exec`) and
-  `startToReady.ready` on both architectures. Then decide the calls target.
+- Task 3: decide the calls target from the recorded runs (17 on CI and the
+  reference host). The measurements are done: CI on 2026-11-30 and
+  omarchy-hp on 2026-12-03. The repeated post-change measurements and
+  their call breakdown support the calls-target decision. An intermediate
+  run before 0870 would quantify its separate contribution to the total.
 
 ## Assumptions and decisions
 
@@ -207,6 +214,17 @@ readiness-fault suite with a workspace image.
 The recommended option was to derive a target from repeated qualified runs.
 There were none, so `container-qualification.md` keeps ≤ 27. The expected
 figure is in Current state.
+
+### Task 3: measurements recorded, target left to the next worker (2026-12-03)
+
+Recorded by 0729 task 5, whose ticket covered running the harness, not
+changing a target.
+
+- The repeated qualified runs the recommended option asked for now exist:
+  CI x64 and arm64 (one run each, five fresh starts) and three reference-host
+  runs, all 17 calls with the same per-phase split.
+- Task 3 is therefore `open` rather than blocked, and the folder index row
+  says `backlog`.
 
 ## Constraints and rationale
 

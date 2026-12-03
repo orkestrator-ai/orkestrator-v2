@@ -236,6 +236,31 @@ function isReportedTurnFailure(error: unknown): boolean {
 }
 
 /**
+ * Whether a rejection is the session refusing a prompt as designed rather than
+ * a fault: a conflict (a CLI still running background work, a claim held
+ * elsewhere) or a definite "not processed" the backend retries. The caller is
+ * answered with the reason and retries it, so each attempt is a warning, not
+ * an error. Every `prompt.send-failed` error in the essential-log up to
+ * 2.39.8-beta was such a 409 ("Claude is still running background work …").
+ */
+function isPromptRefusal(error: unknown): boolean {
+  const status = sessionErrorStatus(error);
+  return status === 409 || status === 503;
+}
+
+/**
+ * Whether the turn already recorded this rejection itself: a usage limit, a
+ * provider refusal or any other failure it logged as `prompt.failed`.
+ */
+function isTurnRecordedRejection(error: unknown): boolean {
+  return (
+    isUsageLimitedRejection(error) ||
+    isProviderRefusedRejection(error) ||
+    isReportedTurnFailure(error)
+  );
+}
+
+/**
  * Log a prompt turn that failed after the route accepted it. A turn the
  * provider refused on a used-up plan allowance was already recorded by the
  * turn as `prompt.usage-limited` and is reported to the session; it is an
@@ -256,6 +281,13 @@ export function logPromptProcessingFailure(error: unknown): void {
   }
   if (isReportedTurnFailure(error)) {
     log.debug("prompt.processing-reported", { error: formatLogError(error) });
+    return;
+  }
+  if (isPromptRefusal(error)) {
+    log.warn("prompt.processing-refused", {
+      status: sessionErrorStatus(error),
+      error: formatLogError(error, { stack: false }),
+    });
     return;
   }
   log.error("prompt.processing-failed", { error: formatLogError(error) });
@@ -1040,6 +1072,7 @@ session.post("/:id/prompt", async (c) => {
     if (requestId) {
       const dispatchState = await claimPromptDispatch(id, requestId, () => {
         let resolveStarted: (() => void) | undefined;
+        let queryStarted = false;
         let rejectStarted: ((error: unknown) => void) | undefined;
         const started = new Promise<void>((resolve, reject) => {
           resolveStarted = resolve;
@@ -1053,7 +1086,10 @@ session.post("/:id/prompt", async (c) => {
             requestId,
           },
           {
-            onQueryStarted: () => resolveStarted?.(),
+            onQueryStarted: () => {
+              queryStarted = true;
+              resolveStarted?.();
+            },
           },
         );
         void completion.then(
@@ -1064,7 +1100,10 @@ session.post("/:id/prompt", async (c) => {
           },
           (error) => {
             rejectStarted?.(error);
-            logPromptProcessingFailure(error);
+            // A rejection before the SDK handoff fails the claim, and the
+            // route answers and logs it below; logging it here as well made
+            // one refused prompt two errors.
+            if (queryStarted) logPromptProcessingFailure(error);
           },
         );
         return { started, completion };
@@ -1129,8 +1168,16 @@ session.post("/:id/prompt", async (c) => {
     // A conflict is the session answering as designed (a CLI still running
     // background work, a claim another request holds), and its caller
     // retries it: an ERROR per attempt filled a day's log with 11,843 of them.
-    if (status === 409) log.warn("prompt.refused", { status, error: formatLogError(error) });
-    else log.error("prompt.send-failed", { error: formatLogError(error) });
+    // A 503 is the same kind of refusal: it provably did nothing and the
+    // backend retries it. A rejection the turn already recorded (a usage
+    // limit, a provider refusal, a reported failure) is not reported again.
+    if (isPromptRefusal(error)) {
+      log.warn("prompt.refused", { status, error: formatLogError(error, { stack: false }) });
+    } else if (isTurnRecordedRejection(error)) {
+      log.debug("prompt.send-reported", { status, error: formatLogError(error) });
+    } else {
+      log.error("prompt.send-failed", { status, error: formatLogError(error) });
+    }
     return c.json({ error: errorMessage(error, "Failed to send prompt") }, status);
   }
 });

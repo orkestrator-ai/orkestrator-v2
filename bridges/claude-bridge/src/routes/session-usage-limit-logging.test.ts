@@ -3,12 +3,16 @@ import { Hono } from "hono";
 import { configureLogger } from "@orkestrator/protocol/logger";
 import {
   createSession,
+  mockGetPluginsForSdk,
   nextQueryCall,
+  releaseWithBackgroundWork,
   track,
   waitFor,
   withTemporaryClaudeHome,
 } from "../services/session-manager-test-harness.js";
 import { markTurnFailureReported } from "../services/session-manager-prompt-turn-lifecycle.js";
+import { sessionOperationError } from "../services/session-manager-core.js";
+import { assertClaudeRuntimeAccepts } from "../services/session-manager-runtime.js";
 import sessionRoutes, { logPromptProcessingFailure } from "./session.js";
 
 /**
@@ -233,5 +237,91 @@ describe("logPromptProcessingFailure", () => {
     const reported = lines(debugs).filter((line) => line.startsWith(PROCESSING_REPORTED));
     expect(reported).toHaveLength(1);
     expect(reported[0]).toContain("Claude ended the turn on an API error.");
+  });
+});
+
+/**
+ * The shape behind every `prompt.send-failed` error this host's service log
+ * kept up to 2.39.8-beta (digest 20261202T234921Z-f411777f): a CLI still
+ * running background work refused a prompt whose launch profile changed after
+ * the route's own pre-check, so the refusal surfaced inside the dispatch. The
+ * route answered 409, but the claim's completion handler had already logged
+ * the same rejection as an error-level `prompt.processing-failed`, and the
+ * route's catch logged it again as `prompt.send-failed`. A refusal is a
+ * designed answer the caller retries: one warning, no error.
+ */
+for (const withRequestId of [true, false]) {
+  test(`a background-work refusal inside the dispatch is one warning ${withRequestId ? "with" : "without"} a request id`, async () => {
+    await withTemporaryClaudeHome("claude-dispatch-refusal-route-", async () => {
+      const { session, call, firstPrompt } = await releaseWithBackgroundWork(
+        `dispatch-refusal-${withRequestId}`,
+      );
+      // Count how many plugin reads the route's pre-check makes, then let a
+      // plugin appear only after it: the change lands between the check and
+      // the dispatch, as a repository edit can.
+      let reads = 0;
+      mockGetPluginsForSdk.mockImplementation(async () => {
+        reads += 1;
+        return [];
+      });
+      await assertClaudeRuntimeAccepts(session, undefined);
+      const preCheckReads = reads;
+      reads = 0;
+      mockGetPluginsForSdk.mockImplementation(async () => {
+        reads += 1;
+        return reads <= preCheckReads ? [] : [{ type: "local", path: "/test/new-plugin" }];
+      });
+
+      const response = await app.request(`/session/${session.id}/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: "after the edit",
+          ...(withRequestId ? { requestId: "dispatch-refusal" } : {}),
+        }),
+      });
+
+      const refusedLine = withRequestId
+        ? "[bridge.claude] prompt.refused"
+        : "[bridge.claude] prompt.processing-refused";
+      if (withRequestId) {
+        expect(response.status).toBe(409);
+        expect(((await response.json()) as { error: string }).error).toContain(
+          "still running background work",
+        );
+      } else {
+        expect(response.status).toBe(202);
+      }
+      await waitFor(() => lines(warnings).some((line) => line.startsWith(refusedLine)));
+      expect(lines(warnings).filter((line) => line.startsWith(refusedLine))).toHaveLength(1);
+      expect(bridgeErrorLines()).toEqual([]);
+      expect(session.status).toBe("idle");
+
+      call.finish();
+      await firstPrompt;
+    });
+  });
+}
+
+describe("refusals are warnings", () => {
+  test.each([
+    ["conflict", 409],
+    ["unavailable", 503],
+  ] as const)("a %s rejection is a processing refusal, not a failure", (code, status) => {
+    logPromptProcessingFailure(sessionOperationError(code, "refused"));
+
+    expect(bridgeErrorLines()).toEqual([]);
+    const refused = lines(warnings).filter((line) =>
+      line.startsWith("[bridge.claude] prompt.processing-refused"),
+    );
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toContain(`status=${status}`);
+  });
+
+  test("an invalid-request rejection is still a processing failure", () => {
+    logPromptProcessingFailure(sessionOperationError("invalid", "no durable key"));
+
+    expect(bridgeErrorLines()).toHaveLength(1);
+    expect(bridgeErrorLines()[0]).toStartWith(PROCESSING_FAILED);
   });
 });

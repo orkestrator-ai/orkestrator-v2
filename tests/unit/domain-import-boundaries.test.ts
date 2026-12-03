@@ -34,6 +34,19 @@ const domains = [
     exceptions: ["coordinators.js", "service.js", "stores.js"],
     unitExceptions: ["service.js", "stores.js", "test-support.js"],
   },
+  {
+    name: "capabilities",
+    privateLeaves: ["project-git.js", "provider-adapters/codex-plugins.js"],
+    exceptions: ["native-ownership.js", "security.js"],
+  },
+  { name: "credentials", privateLeaves: ["vault.js"], exceptions: [] },
+  {
+    name: "linear-files",
+    privateLeaves: ["service.js"],
+    exceptions: ["authorization.js", "tool.js"],
+  },
+  { name: "push", privateLeaves: ["push-hub.js"], exceptions: [] },
+  { name: "rich-interactions", privateLeaves: ["store.js"], exceptions: [] },
 ];
 
 interface LintReport {

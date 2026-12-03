@@ -30,7 +30,11 @@ export function createValidationTestCountScanner(
   };
   // Read simple literal commands only. Expansions, pipelines and shell
   // control flow cannot reliably be paired with console output.
-  const invocations: { cwd: string; files: Map<string, string> }[] = [];
+  const invocations: {
+    cwd: string;
+    files: Map<string, string>;
+    explicitOnly: boolean;
+  }[] = [];
   const literal = /^(?:'[^']*'|"[^"$`\\]*"|[^\s'"$&;|<>()`\\*?[\]])+$/;
   const words = command.match(/(?:'[^']*'|"[^"]*"|[^\s'";&|()<>])+|&&|[;|&()<>]|\n/g) ?? [];
   const args: string[] = [];
@@ -63,16 +67,23 @@ export function createValidationTestCountScanner(
     if (test < 0) return;
     let runDirectory = directory;
     const targets: string[] = [];
+    let explicitOnly = true;
     for (let i = bun + 1; i < args.length; i++) {
       const arg = args[i]!;
       if (i === test) continue;
       if (arg === "--cwd") runDirectory = normalize(directory, args[++i] ?? ".");
       else if (arg.startsWith("--cwd=")) runDirectory = normalize(directory, arg.slice(6));
       else if (valueOptions.has(arg)) i++;
-      else if (!arg.startsWith("-") && i > test && testFile.test(arg)) targets.push(arg);
+      else if (!arg.startsWith("-") && i > test) {
+        if (testFile.test(arg)) targets.push(arg);
+        if (!testFile.test(arg) || (!arg.startsWith("/") && !arg.startsWith("./"))) {
+          explicitOnly = false;
+        }
+      }
     }
     invocations.push({
       cwd: runDirectory,
+      explicitOnly,
       files: new Map(targets.map((file) => [normalize(runDirectory, file), file])),
     });
   };
@@ -146,13 +157,17 @@ export function createValidationTestCountScanner(
         testsRun = (testsRun ?? 0) + executed;
         const invocation = prefix ? undefined : invocations[completedInvocations++];
         if (trackInvocations && invocation?.files.size) {
-          // A quiet reporter may omit passing file headers. A file shortfall
-          // is still conclusive within this invocation, never across two runs.
+          // A quiet reporter may omit passing file headers. An exact count
+          // proves coverage only when the inputs were all explicit file paths.
           const reported = new Set(
             Array.from(state.headers, (file) => normalize(invocation.cwd, file)),
           );
           const unconfirmed = [...invocation.files].filter(([file]) => !reported.has(file));
-          if (reported.size === files || files < invocation.files.size) {
+          if (
+            reported.size === files ||
+            !invocation.explicitOnly ||
+            files !== invocation.files.size
+          ) {
             missingFiles.push(...unconfirmed.map(([, file]) => file));
           }
         }
@@ -160,15 +175,17 @@ export function createValidationTestCountScanner(
       buckets.delete(prefix);
       return;
     } else if (
-      /did not match any test files|No tests found|No test files found|collected 0 items/i.test(
+      /did not match any test files|^Test filter .* had no matches$|^No tests found!?$|^No test files found|collected 0 items/i.test(
         body,
       )
     ) {
       sawNoTests = true;
-      if (!prefix && /did not match any test files/.test(body)) {
+      if (!prefix && invocations.length > 0) {
         const invocation = invocations[completedInvocations++];
         if (trackInvocations && invocation) missingFiles.push(...invocation.files.values());
       }
+      buckets.delete(prefix);
+      return;
     } else {
       return;
     }

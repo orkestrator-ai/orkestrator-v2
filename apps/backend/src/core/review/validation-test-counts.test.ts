@@ -44,6 +44,10 @@ describe("counting the tests a validation command ran", () => {
         .missingFiles,
     ).toEqual([]);
     expect(
+      scan("bun test ./b.test.ts ./ --only-failures", [[1, "Ran 2 tests across 1 file.\n"]])
+        .missingFiles,
+    ).toEqual(["./b.test.ts"]);
+    expect(
       scan("bun test ./b.test.ts", [[1, "a.test.ts:\nRan 2 tests across 1 file.\n"]]).missingFiles,
     ).toEqual(["./b.test.ts"]);
   });
@@ -54,6 +58,13 @@ describe("counting the tests a validation command ran", () => {
         [1, "The following filters did not match any test files in --cwd=/repo:\n"],
       ]),
     ).toEqual({ testsRun: undefined, missingFiles: ["./apps/x.test.ts"], sawNoTests: true });
+  });
+
+  test("recognizes Bun's quiet empty-filter result", () => {
+    const result = scan("bun test ./a.test.ts --pass-with-no-tests", [
+      [1, 'Test filter "./a.test.ts" had no matches\n'],
+    ]);
+    expect(changedScopeTestCountFailure("changed", result)).toContain("ran no tests");
   });
 
   test("prefers wrapper totals over duplicated raw diagnostics, including reruns", () => {

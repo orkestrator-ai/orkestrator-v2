@@ -356,6 +356,7 @@ describe("StorageService store writers", () => {
       "coordinatorNotices",
       "coordinators",
       "environmentIsolation",
+      "githubComments",
       "graphDescribe",
       "graphEffects",
       "graphRuns",

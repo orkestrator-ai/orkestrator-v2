@@ -92,6 +92,7 @@ the change journal.
 | `AgentMailBudgets` | `storage/agent-mail-budgets.ts` | Routed mail budgets: pair loop budget and hourly limit, resets, releases and the held-mail notice |
 | `KanbanRepository` | `storage/kanban.ts` | Kanban, project notes, feature plans, Linear and GitHub completion comments |
 | `LinearRepository` | `storage/linear.ts` | Linear board links per repository, disconnects to apply on other machines, `create_linear_issue` request keys, and the `merged` labels and completion comments with delivery leases and comment receipts ([tickets.md](tickets.md#linear)), reached as `storage.linear` |
+| `GitHubCommentsRepository` | `storage/github-comments.ts` | Completion comments still owed to GitHub issues, one per pipeline, with their retry schedule ([tickets.md](tickets.md#completion-comments-on-github-issues)), reached as `storage.githubComments` |
 | `KanbanSyncRepository` | `storage/kanban-sync-repository.ts` | Kanban sync across machines ([tickets.md](tickets.md#sync-across-machines)), reached as `storage.ticketSync`; shares `KanbanBoardStore` (`storage/kanban-board.ts`: the Kanban lease, its reads and the commit that stamps each change for sync) with `KanbanRepository` |
 | `PreviewServicesRepository` | `storage/preview-services.ts` | Preview services and settings, the backend profile and identity |
 | `NodesRepository` | `storage/nodes.ts` | Command-node stores |

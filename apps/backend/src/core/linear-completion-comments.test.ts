@@ -125,7 +125,7 @@ async function machine(options: { connected: boolean }) {
     writeLinearComment: (pipeline, comment) => queue.submit(storage, pipeline, comment),
     restoreLinearComment: (pipeline, comment) => queue.restore(storage, pipeline, comment),
   });
-  queue.onPosted((comment) => life.recovery.noteLinearCommentPosted(comment));
+  queue.onPosted((comment) => life.recovery.noteCompletionCommentPosted(comment));
   const pipeline = life.pipeline("ENG-1", {
     source: {
       type: "linear",
@@ -235,7 +235,7 @@ describe("a Linear-sourced build's completion comment", () => {
       now: () => time.now() + LINEAR_WRITE_RETRY_MS,
     });
     cleanups.push(() => next.shutdown());
-    next.onPosted((comment) => life.recovery.noteLinearCommentPosted(comment));
+    next.onPosted((comment) => life.recovery.noteCompletionCommentPosted(comment));
     next.start(storage);
     await next.idle();
     expect(linear.comments).toHaveLength(1);
@@ -278,7 +278,7 @@ describe("a Linear-sourced build's completion comment", () => {
     pipeline.phase = "building";
     delete pipeline.completionCommentStatus;
     await storage.saveBuildPipeline(pipeline.id, "project-1", "env-1", 1, pipeline);
-    await life.recovery.noteLinearCommentPosted({
+    await life.recovery.noteCompletionCommentPosted({
       pipelineId: pipeline.id,
       outcome: "failed",
       commentId: "comment-1",
@@ -352,7 +352,7 @@ describe("a Linear-sourced build's completion comment", () => {
           pipeline.completionCommentStatus = "failed";
           pipeline.completionCommentError = "Linear is not connected on this machine";
         });
-        queue.onPosted((comment) => service.noteLinearCommentPosted(comment));
+        queue.onPosted((comment) => service.noteCompletionCommentPosted(comment));
         await service.init();
         expect(await storage.linear.listLinearPendingComments()).toMatchObject([
           { pipelineId: started.id, outcome: "complete" },

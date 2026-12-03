@@ -620,6 +620,36 @@
                   "!**/commands/servers.js"
                 ],
                 "message": "Import the commands domain through commands/index.js."
+              },
+              {
+                "group": [
+                  "**/capabilities/**",
+                  "!**/capabilities/index.js",
+                  "!**/capabilities/native-ownership.js",
+                  "!**/capabilities/security.js"
+                ],
+                "message": "Import the capabilities domain through capabilities/index.js."
+              },
+              {
+                "group": ["**/credentials/*", "!**/credentials/index.js"],
+                "message": "Import the credentials domain through credentials/index.js."
+              },
+              {
+                "group": [
+                  "**/linear-files/*",
+                  "!**/linear-files/index.js",
+                  "!**/linear-files/authorization.js",
+                  "!**/linear-files/tool.js"
+                ],
+                "message": "Import the linear-files domain through linear-files/index.js."
+              },
+              {
+                "group": ["**/push/*", "!**/push/index.js"],
+                "message": "Import the push domain through push/index.js."
+              },
+              {
+                "group": ["**/rich-interactions/*", "!**/rich-interactions/index.js"],
+                "message": "Import the rich-interactions domain through rich-interactions/index.js."
               }
             ]
           }
@@ -867,6 +897,38 @@
                   "!**/backend/src/core/commands/testing.js"
                 ],
                 "message": "Import the commands domain through commands/index.js."
+              },
+              {
+                "group": [
+                  "**/backend/src/core/capabilities/**",
+                  "!**/backend/src/core/capabilities/index.js"
+                ],
+                "message": "Import the capabilities domain through capabilities/index.js."
+              },
+              {
+                "group": [
+                  "**/backend/src/core/credentials/*",
+                  "!**/backend/src/core/credentials/index.js"
+                ],
+                "message": "Import the credentials domain through credentials/index.js."
+              },
+              {
+                "group": [
+                  "**/backend/src/core/linear-files/*",
+                  "!**/backend/src/core/linear-files/index.js"
+                ],
+                "message": "Import the linear-files domain through linear-files/index.js."
+              },
+              {
+                "group": ["**/backend/src/core/push/*", "!**/backend/src/core/push/index.js"],
+                "message": "Import the push domain through push/index.js."
+              },
+              {
+                "group": [
+                  "**/backend/src/core/rich-interactions/*",
+                  "!**/backend/src/core/rich-interactions/index.js"
+                ],
+                "message": "Import the rich-interactions domain through rich-interactions/index.js."
               }
             ]
           }

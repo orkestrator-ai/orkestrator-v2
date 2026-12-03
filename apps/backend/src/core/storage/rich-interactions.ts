@@ -1,4 +1,4 @@
-import { RichInteractionStore } from "../rich-interactions/store.js";
+import { RichInteractionStore } from "../rich-interactions/index.js";
 import type { StorageContext } from "./context.js";
 
 /** Adapts the rich interaction store to the shared database and change journal. */

@@ -30,8 +30,8 @@ import type {
 } from "@orkestrator/protocol/environment-attention";
 import type { ScheduledJobStore } from "../scheduled-jobs/index.js";
 import type { PermissionRuleStore } from "../permission-rules/index.js";
-import type { RichInteractionStore } from "../rich-interactions/store.js";
-import type { CredentialRecordStore } from "../credentials/records.js";
+import type { RichInteractionStore } from "../rich-interactions/index.js";
+import type { CredentialRecordStore } from "../credentials/index.js";
 import {
   reconcileRetiredLoopedReviewSessions,
   type RetirementProvider,

@@ -1,5 +1,7 @@
-import { createRichInteractionService } from "./rich-interactions/index.js";
-import type { RichInteractionService } from "./rich-interactions/service.js";
+import {
+  createRichInteractionService,
+  type RichInteractionService,
+} from "./rich-interactions/index.js";
 import {
   connectCoordinatorNodeWakes,
   COORDINATOR_STATUS_COALESCE_MS,
@@ -222,9 +224,9 @@ import { McpManagementService } from "./mcp-management/index.js";
 import {
   createCapabilityEnvironmentAuthority,
   createCapabilityService,
+  remoteScopedEnvironments,
   type CapabilityNodeAccess,
 } from "./capabilities/index.js";
-import { remoteScopedEnvironments } from "./capabilities/scoped-sources.js";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { reapOrphanedClaudeTmuxRuntimes, reapOrphanedLocalServers } from "./local-server-reaper.js";
 import { claudeTmuxRuntimeRootPrefix } from "./tmux/index.js";

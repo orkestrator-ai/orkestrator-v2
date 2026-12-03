@@ -8,7 +8,7 @@ applied. From to-do 0012 (retired 2026-11-26), whose last step left this.
 ### Tasks
 
 1. **Decide which remaining `core/` root groups become domain folders**, and move them one domain per pull request. Status: open.
-2. **Add the lint patterns five existing folders lack**: `capabilities/`, `credentials/`, `linear-files/`, `push/` and `rich-interactions/`. Status: open.
+2. **Add the lint patterns five existing folders lack**: `capabilities/`, `credentials/`, `linear-files/`, `push/` and `rich-interactions/`. Status: done (2026-12-03).
 
 ### 1. Decide which remaining `core/` root groups become domain folders
 
@@ -24,7 +24,7 @@ exceptions are chosen are in
 [`backend-domain-folders.md`](../../development/backend-domain-folders.md);
 the boundary rules are in [`linting.md`](../../development/linting.md)
 ("Module boundaries"). Thirty-six domain folders exist, each with an
-`index.ts`; 31 have both lint patterns (task 2 covers the other five). 0012 settled two placements before it was
+`index.ts`; all 36 have both lint patterns since task 2 (2026-12-03). 0012 settled two placements before it was
 retired: `keyed-record-format.ts` and `pi-model-catalog-seeding.ts` stay at
 the root (the second beside `pi-catalog-probes.ts` and the
 `host-model-catalog-*.ts` files), and `auto-pipeline*.ts` stays at the root.
@@ -56,6 +56,8 @@ were taken; they go stale within a day, so each slice measures its own.
 
 ### 2. Add the lint patterns five existing folders lack
 
+Done 2026-12-03: see "Assumptions and decisions" below.
+
 **Problem.** `capabilities/`, `credentials/`, `linear-files/`, `push/` and
 `rich-interactions/` each have an `index.ts`, but neither `.oxlintrc.json`
 override has a pattern for them, so a deep import into any of them is not
@@ -81,6 +83,37 @@ counted.
   - **One change per folder.**
     - Pros: smaller reviews.
     - Cons: five full validation runs for what is mostly specifier rewrites.
+
+## Assumptions and decisions
+
+### Task 2: one change for the five folders, four exceptions
+
+Chosen the recommended option: one change that adds both patterns
+(`apps/backend/src/**` and `tests/unit/**`) for `capabilities/`,
+`credentials/`, `linear-files/`, `push/` and `rich-interactions/`, and points
+the 22 production files that deep-imported them (the composition root
+included) at each folder's `index.ts`.
+`capabilities/`'s pattern uses `**` so it also covers `provider-adapters/`;
+the other four have no subfolder and use `*` like the earlier domains.
+
+The exceptions were found by applying each importer's rewrite alone and
+counting `import(no-cycle)` errors, then confirming the combined set at zero:
+
+- `capabilities/native-ownership.ts` and `capabilities/security.ts`, for
+  `portable-inputs.ts` (routing it through `capabilities/index.ts` closed five
+  cycles). They are left out of `index.ts`, which still re-exports
+  `CapabilityError` from `security.ts` for the command registry.
+- `linear-files/authorization.ts` and `linear-files/tool.ts`, for
+  `agent-tools.ts` (34 cycles, the service reaching the agent tools server
+  again). `authorization.ts` is still re-exported from `index.ts` for the
+  OpenCode 2 modules; `tool.ts` is not, since `agent-tools.ts` is its only
+  importer.
+
+`credentials/`, `push/` and `rich-interactions/` needed no exception: the
+storage layer imports their record stores and layouts through `index.ts`
+without a cycle. No `tests/unit` file imported any of the five, so that
+override has no exception. Each folder's `index.ts` header and
+[`linting.md`](../../development/linting.md) name the exceptions.
 
 ## Constraints and rationale
 

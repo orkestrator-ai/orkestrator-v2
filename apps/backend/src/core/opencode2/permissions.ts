@@ -22,7 +22,7 @@
  * (`orkestrator_artifacts_<id>`) servers, and the workflow-result broker
  * except during a turn that owns a result tool.
  */
-import { isLinearFileWriteResultTool } from "../linear-files/authorization.js";
+import { isLinearFileWriteResultTool } from "../linear-files/index.js";
 import { LINEAR_FILE_TOOL_NAME } from "@orkestrator/protocol/linear-files";
 import { createHash } from "node:crypto";
 import { WORKFLOW_RESULT_MCP_SERVER_NAME } from "@orkestrator/protocol/workflow-results";

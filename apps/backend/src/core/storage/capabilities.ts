@@ -9,7 +9,7 @@ import {
   CAPABILITY_STATE_FORMAT_VERSION,
   type CapabilityExecutorState,
   type CapabilityState,
-} from "../capabilities/types.js";
+} from "../capabilities/index.js";
 import type { StorageContext } from "./context.js";
 import { isRecord, nowIso } from "./shared.js";
 

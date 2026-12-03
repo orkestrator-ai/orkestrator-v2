@@ -28,12 +28,12 @@ export type CommandContext = {
   previews?: import("../previews/index.js").PreviewRuntime;
   mcpManagement?: import("../mcp-management/index.js").McpManagementService;
   /** Agent Capabilities: library, setups, reconciliation and this machine's executor. */
-  capabilities?: import("../capabilities/service.js").CapabilityService;
+  capabilities?: import("../capabilities/index.js").CapabilityService;
   /** A leaf's container staging and environment cards under the command node (`environment-authority.ts`). */
-  capabilityEnvironments?: import("../capabilities/environment-authority.js").CapabilityEnvironmentAuthority;
+  capabilityEnvironments?: import("../capabilities/index.js").CapabilityEnvironmentAuthority;
   webAnnotations?: import("../web-annotations/index.js").WebAnnotationService;
   /** App-owned rich interactions (docs/architecture/rich-interactions.md). */
-  richInteractions?: import("../rich-interactions/service.js").RichInteractionService;
+  richInteractions?: import("../rich-interactions/index.js").RichInteractionService;
   /** Transcript artifacts: durable revisions, receipts and publications. */
   transcriptArtifacts?: import("../transcript-artifacts/index.js").TranscriptArtifactService;
   /** Backend rollout switch for web annotations (enabled / read-only / disabled). */

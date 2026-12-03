@@ -15,6 +15,12 @@
  * - discovery from the existing skill locations, the provider plugin
  *   listings (`inventory-plugins.ts`, a short limit per agent) and MCP
  *   management's catalog.
+ *
+ * The rest of the backend imports this file, re-exported by name. Two modules
+ * are named exceptions in `.oxlintrc.json`: `portable-inputs.ts` imports
+ * `native-ownership.ts` and `security.ts` directly, because this file reaches
+ * `portable-inputs.ts` again at runtime, so importing it there would close a
+ * runtime import cycle.
  */
 import { createHash } from "node:crypto";
 
@@ -60,6 +66,21 @@ import { CapabilityService } from "./service.js";
 
 export { CapabilityService } from "./service.js";
 export { CapabilityError } from "./security.js";
+export { CapabilityEnvironmentAuthority } from "./environment-authority.js";
+export {
+  clearGraphRunExcludes,
+  defaultGitRunner,
+  gitCommonDir,
+  syncGraphWorktreeExclude,
+} from "./project-git.js";
+export { beginCapabilityTurn } from "./running-work.js";
+export { remoteScopedEnvironments } from "./scoped-sources.js";
+export {
+  CAPABILITY_COLLECTIONS,
+  CAPABILITY_STATE_FORMAT_VERSION,
+  type CapabilityExecutorState,
+  type CapabilityState,
+} from "./types.js";
 
 const PROVIDER_BINARIES: Record<AgentPlatform, string | null> = {
   claude: "claude",

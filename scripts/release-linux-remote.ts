@@ -7,7 +7,7 @@
  *   bun scripts/release-linux-remote.ts attach           # follow a build already running
  *
  * Options: `--host <ssh-host>` (default `ORKESTRATOR_RELEASE_LINUX_HOST`, else
- * `omarchy-hp`) and `--checkout <dir>` (default
+ * `omarchy-hp`), `--unattended` (stop if SSH requests approval), and `--checkout <dir>` (default
  * `ORKESTRATOR_RELEASE_LINUX_CHECKOUT`, else `~/project/apps/orkestrator-v2`).
  *
  * `build` checks out this checkout's HEAD on the builder and starts
@@ -44,10 +44,11 @@ export type RemoteReleaseOptions = {
   host: string;
   checkout: string;
   publish: boolean;
+  unattended?: boolean;
 };
 
 const USAGE =
-  "usage: release-linux-remote.ts check | build [--no-publish] | attach  [--host <ssh-host>] [--checkout <dir>]";
+  "usage: release-linux-remote.ts check | build [--no-publish] | attach [--unattended] [--host <ssh-host>] [--checkout <dir>]";
 
 export function parseRemoteReleaseArgs(
   args: string[],
@@ -65,6 +66,8 @@ export function parseRemoteReleaseArgs(
     const flag = rest[index];
     if (flag === "--no-publish" && mode === "build") {
       options.publish = false;
+    } else if (flag === "--unattended") {
+      options.unattended = true;
     } else if ((flag === "--host" || flag === "--checkout") && rest[index + 1]) {
       options[flag === "--host" ? "host" : "checkout"] = rest[++index]!;
     } else {
@@ -90,9 +93,10 @@ export function shellQuote(word: string): string {
  */
 export const REMOTE_SCRIPT_PATH = path.join(import.meta.dir, "release-linux-remote.sh");
 
-export function sshCommand(host: string, remoteArgs: string[]): string[] {
+export function sshCommand(host: string, remoteArgs: string[], unattended = false): string[] {
   return [
     "ssh",
+    ...(unattended ? ["-o", "BatchMode=yes", "-o", "ControlPath=none"] : []),
     "-o",
     "ConnectTimeout=20",
     "-o",
@@ -117,7 +121,12 @@ export type RemoteRuntime = {
   version: () => string;
   head: () => string;
   /** Runs `command` with `script` on stdin, passing output through; returns its exit code. */
-  run: (command: string[], script: string, onOutput: (text: string) => void) => Promise<number>;
+  run: (
+    command: string[],
+    script: string,
+    onOutput: (text: string) => void,
+    signal?: AbortSignal,
+  ) => Promise<number>;
   onApproval: (link: ApprovalLink) => void;
   log: (line: string) => void;
 };
@@ -135,10 +144,14 @@ const defaultRuntime: RemoteRuntime = {
     (JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { version: string })
       .version,
   head: () => capture(["git", "rev-parse", "HEAD"]),
-  run: async (command, script, onOutput) => {
-    const child = Bun.spawn(command, { cwd: root, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-    child.stdin.write(script);
-    await child.stdin.end();
+  run: async (command, script, onOutput, signal) => {
+    const child = Bun.spawn(command, {
+      cwd: root,
+      stdin: new Blob([script]),
+      stdout: "pipe",
+      stderr: "pipe",
+      signal,
+    });
     await Promise.all([
       teeStream(child.stdout, process.stdout, onOutput),
       teeStream(child.stderr, process.stderr, onOutput),
@@ -160,23 +173,42 @@ export async function runRemoteRelease(
     throw new Error(`${version} has a suffix no update channel ships.`);
   }
   const commit = runtime.head();
-  const command = sshCommand(options.host, remoteArgs(options, commit, version));
+  const command = sshCommand(
+    options.host,
+    remoteArgs(options, commit, version),
+    options.unattended,
+  );
   runtime.log(
     `\n${options.mode === "check" ? "Checking" : options.mode === "build" ? "Building" : "Following"} the Linux release of v${version} on ${options.host}` +
       (options.mode === "build" ? ` at ${commit.slice(0, 8)}` : "") +
       ".",
   );
   runtime.log(`$ ${command.slice(0, -1).join(" ")} 'bash -s -- …'`);
-  const watcher = new ApprovalWatcher(runtime.onApproval);
+  const connection = options.unattended ? new AbortController() : undefined;
+  const watcher = new ApprovalWatcher((link) => {
+    if (connection && link.kind === "tailscale") connection.abort();
+    else if (!connection) runtime.onApproval(link);
+  });
   const script = readFileSync(REMOTE_SCRIPT_PATH, "utf8");
   // The tail is enough to spot the start marker even when it straddles chunks.
   let tail = "";
   let started = false;
-  const exitCode = await runtime.run(command, script, (text) => {
-    watcher.push(text);
-    tail = (tail + text).slice(-MARKER_CARRY_BYTES);
-    if (tail.includes(BUILD_STARTED_MARKER)) started = true;
-  });
+  const exitCode = await runtime.run(
+    command,
+    script,
+    (text) => {
+      watcher.push(text);
+      tail = (tail + text).slice(-MARKER_CARRY_BYTES);
+      if (tail.includes(BUILD_STARTED_MARKER)) started = true;
+    },
+    connection?.signal,
+  );
+  if (connection?.signal.aborted) {
+    runtime.log(
+      "The builder requires a Tailscale SSH approval. Have the maintainer configure an unattended route before resuming the agent release.",
+    );
+    return 1;
+  }
   for (const line of remoteReleaseAdvice(options, exitCode, started)) runtime.log(line);
   return exitCode;
 }
@@ -192,23 +224,27 @@ const ATTACH = "`mise run release:linux -- attach`";
  * alone does not say whether a build is running; the start marker does.
  */
 export function remoteReleaseAdvice(
-  options: Pick<RemoteReleaseOptions, "mode" | "host">,
+  options: Pick<RemoteReleaseOptions, "mode" | "host" | "unattended">,
   exitCode: number,
   started: boolean,
 ): string[] {
   if (exitCode === 0) return [];
+  const attach = options.unattended ? "`mise run release:linux -- attach --unattended`" : ATTACH;
   const following = started || options.mode === "attach";
   if (exitCode === 255) {
     if (following) {
       return [
-        `\nThe ssh connection to ${options.host} dropped (exit 255). The build carries on there; follow it again with ${ATTACH}.`,
+        `\nThe ssh connection to ${options.host} dropped (exit 255). The build carries on there; follow it again with ${attach}.`,
       ];
     }
     const lines = [
-      `\nssh could not reach ${options.host}, or lost the connection (exit 255). Check \`ssh ${options.host} true\`, Tailscale, and ORKESTRATOR_RELEASE_LINUX_HOST.`,
+      `\nssh could not reach ${options.host}, or lost the connection (exit 255). ` +
+        (options.unattended
+          ? "Check the maintainer-approved unattended SSH route, Tailscale, and ORKESTRATOR_RELEASE_LINUX_HOST."
+          : `Check \`ssh ${options.host} true\`, Tailscale, and ORKESTRATOR_RELEASE_LINUX_HOST.`),
     ];
     if (options.mode === "build") {
-      lines.push(`If the build had already started it carries on; ${ATTACH} shows it.`);
+      lines.push(`If the build had already started it carries on; ${attach} shows it.`);
     }
     return lines;
   }
@@ -218,7 +254,7 @@ export function remoteReleaseAdvice(
     ];
   }
   if (following) {
-    return [`\n${ATTACH} replays the build's log and result.`];
+    return [`\n${attach} replays the build's log and result.`];
   }
   return [];
 }

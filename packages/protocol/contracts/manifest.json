@@ -10135,7 +10135,7 @@
     },
     "environment-attention": {
       "domain": "environments",
-      "payloadDigest": "sha256:c9518c75fa944b011afa05f02365e852de2180c308cb72ee5f5efa57f9746a37"
+      "payloadDigest": "sha256:acefa9cbd1654ce264fbf9afbc20cdef708172d123b90bcd2cf43dce90bed4d2"
     },
     "environment-diff-stats-changed": {
       "domain": "git",

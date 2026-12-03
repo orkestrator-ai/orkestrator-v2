@@ -29,7 +29,7 @@
  *   `bun publish` uses it. This script never reads a token from disk. An agent
  *   gets the token into that variable through Orkestrator's credential tools
  *   (`request_credential`, then `run_with_credential`), from a credential the
- *   maintainer saved once in Settings, so a release needs one approval.
+ *   maintainer saved once in Settings, so npm publishing needs one approval.
  * - Otherwise npm asks for web sign-in and prints a link that expires after
  *   about five minutes. The link raises a desktop notification
  *   (`release-approval.ts`), and an attempt whose link expired unapproved is

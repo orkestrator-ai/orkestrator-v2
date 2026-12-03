@@ -71,6 +71,7 @@ export function createCredentialHost(context: CommandContext): CredentialHost {
         new Date().toISOString(),
         "agent_question",
         logicalSessionKey ?? undefined,
+        { credentialRequest: true },
       );
     },
 

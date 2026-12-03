@@ -75,10 +75,13 @@ in the database.
   the asking tab, a valid native tab named by an environment-wide caller, or
   `*` for every native agent tab of the environment. States: `pending`,
   `granted`, `declined`, `expired`, `cancelled`. Waits 10 minutes for a
-  person. Creating one rings the environment's attention once
+  person. Each new environment request records attention once
   (`CredentialHost.requestAttention`: reason `agent_question`, keyed
-  `credential-request:<id>`, attributed to the asking session); a failure to
-  ring is logged and does not refuse the request. Each authenticated caller may have four pending at once, regardless
+  `credential-request:<id>`, attributed to the asking session). Its event is
+  emitted even if the badge is already unread. Clients use the credential
+  request marker to alert with the enabled settings even in a focused
+  environment, where the card may be on another tab. A failure to record
+  attention is logged and does not refuse the request. Each authenticated caller may have four pending at once, regardless
   of where the cards appear. A pending request is cancelled
   when its tab closes or the conversation that asked ends.
 - **Grant**: the effective permission the backend computed: environment,

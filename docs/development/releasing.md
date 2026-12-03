@@ -77,7 +77,10 @@ Updates → Channel**, then updates as usual.
    If a lockfile step fails after the manifests are written, rerun the same
    target to repeat the install and verification steps. A same-target retry
    requires every manifest to already match.
-2. **On the Mac** (Apple Silicon), check out `main` at the merge commit:
+2. **On the Mac** (Apple Silicon), check out `main` at the merge commit.
+   For an agent release, verify the [unattended builder route](#linux-build-from-the-mac)
+   with `mise run release:linux -- check --unattended` before starting either
+   desktop build:
 
    ```bash
    mise run release:desktop
@@ -91,8 +94,8 @@ Updates → Channel**, then updates as usual.
    ```
 
    It runs `release:desktop` on the builder over SSH; see
-   [Linux build from the Mac](#linux-build-from-the-mac). An agent cutting a
-   release runs this itself rather than asking the maintainer to.
+   [Linux build from the Mac](#linux-build-from-the-mac). An agent runs the
+   build itself with `--unattended` after the preflight passes.
 
 4. From either machine, once both builds have finished, publish from the tagged
    checkout while npm trusted publishing is deferred:
@@ -279,9 +282,8 @@ other failure is not retried.
 
 #### The saved npm credential (one-time setup)
 
-So that a release needs one approval rather than a race against a
-five-minute link, the maintainer saves the npm token once as an Orkestrator
-credential ([agent-credentials.md](../architecture/agent-credentials.md)):
+To use a credential card for npm publishing, the maintainer saves the npm
+token once as an Orkestrator credential ([agent-credentials.md](../architecture/agent-credentials.md)):
 
 1. On npmjs.com, create the granular token described above (the longest
    expiry npm allows for a write token; npm caps it at 90 days).
@@ -296,28 +298,39 @@ item for task 5021 tracks this setup while trusted publishing is deferred.
 
 ### Running `release:publish` as an agent
 
-An agent cutting a release runs both desktop builds and the publish itself
-(see [Cutting a release](#cutting-a-release)); the maintainer's only part is
-one approval. While trusted publishing is deferred, the agent, in the tagged
-checkout on the Mac:
+An agent runs both desktop builds and publishes from the tagged checkout on
+the Mac. The one-approval workflow requires the [unattended Linux builder
+route](#linux-build-from-the-mac) and the saved npm credential. While trusted
+publishing is deferred:
 
-1. Calls `request_credential` with `use: "command"`,
-   `envVar: "NPM_CONFIG_TOKEN"`, `suggestedConnection: "npm publish token"` and
-   `command: "mise run release:publish -- --npm-local"` (that exact command
-   only). The card appears in the
-   agent's tab, and the request lights the environment's "needs your input"
-   badge with the question sound and desktop notification, so the maintainer
-   learns it is waiting without watching the chat. The maintainer picks the
-   saved credential and allows it: that is the release's one approval. The
-   card waits ten minutes; a request that expires can be made again, and
-   nothing has been published in the meantime.
-2. Runs the same command with `run_with_credential` (`timeoutSeconds: 3600`, an
-   `idempotencyKey` such as `release-publish-<version>`). A call that answers
-   `running` is followed with `get_credential_operation`, never by running the
-   command again. The exit code is the outcome.
-3. Only when no credential is saved, or the maintainer declines, falls back to
-   the browser approval below, and says so once in its report so the token
-   gets saved before the next release.
+1. Call `request_credential` with:
+
+   ```json
+   {
+     "label": "npm publish token",
+     "purpose": "Publish the tagged Orkestrator release from this Mac",
+     "use": "command",
+     "envVar": "NPM_CONFIG_TOKEN",
+     "suggestedConnection": "npm publish token",
+     "command": "mise run release:publish -- --npm-local"
+   }
+   ```
+
+   The request lights the "needs your input" badge and alerts the maintainer
+   through the enabled question sound and desktop notification, including when
+   the environment is already unread or the card is on a hidden tab. The
+   maintainer selects the saved credential and approves it.
+2. If the tool returns `pending` after its bounded wait (45 seconds by
+   default), call `get_credential_request` with the returned `requestId`.
+   Continue waiting on that ID while it is pending. If the card expires after
+   ten minutes, a new request can be made. On `declined` or `cancelled`, stop.
+3. On `granted`, pass the returned `grant.grantId` as `grantId` to
+   `run_with_credential` with the exact same command, `timeoutSeconds: 3600`
+   and an `idempotencyKey` such as `release-publish-<version>`. If it
+   returns `running`, follow its `operationId` with
+   `get_credential_operation`. The exit code gives the outcome.
+4. Use the browser fallback only when the saved credential is absent.
+   Report that it needs to be saved before the next release.
 
 The fallback without a token:
 
@@ -535,19 +548,21 @@ says nothing is running instead of suggesting `attach`.
 
 How it reaches things, so no one has to work them out again:
 
-- **SSH.** Tailscale SSH may ask for a browser check (a
-  `https://login.tailscale.com/a/...` link) the first time in a while. The
-  script raises the same desktop notification as npm's sign-in and keeps
-  waiting; approve it and the build continues. Run `release:linux -- check`
-  at the start of a release, so any check is answered before the builds and
-  the npm card rather than as a second approval later. The check comes from
-  the tailnet's SSH policy (an SSH rule with action `check`); a longer
-  `checkPeriod` on the rule for `omarchy-hp` makes it rare. Changing the
-  tailnet policy is the maintainer's decision, not an agent's. ssh exits 255 both when it
-  cannot connect and when an established session dies (Tailscale dropping,
-  or three minutes without a keep-alive answer). Once the builder has printed
-  `started the Linux release build`, a 255 means the connection dropped and
-  the build carries on: run `attach`. Before that, check the host.
+- **SSH.** Before using the one-approval workflow, the maintainer must
+  provision and verify an unattended route from the release Mac's identity to
+  the designated builder account. For Tailscale SSH, this means a narrowly scoped
+  policy that permits that source, destination and account without a per-release
+  browser check. The maintainer owns the tailnet policy. Verify the route from a
+  cold SSH authentication state, with any cached Tailscale check expired.
+  At release time run `mise run release:linux -- check --unattended`, then
+  use `--unattended` for `build` and any `attach`. This uses SSH batch mode
+  without connection reuse and stops if Tailscale asks for approval. If the
+  route fails, stop the agent release before requesting the npm credential.
+  For interactive maintenance, the helper without `--unattended` can notify
+  and wait for a Tailscale browser check. SSH exits 255 both when it cannot
+  connect and when an established session drops. If the builder already
+  printed `started the Linux release build`, the build carries on; use
+  `attach` to follow it.
 - **Git.** An SSH session from the Mac carries no GitHub SSH key, so the
   builder's `origin` (`git@github.com:...`) cannot be fetched as is. The
   script rewrites GitHub to HTTPS and authenticates through the builder's

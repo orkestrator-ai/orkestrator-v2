@@ -658,6 +658,7 @@ export class StorageService {
     occurredAt: string,
     reason?: "agent_question" | "setup_approval",
     sessionKey?: string,
+    options?: { credentialRequest: true },
   ): Promise<{ environment: Environment; recorded: boolean }> {
     return this.repos.projects.recordEnvironmentAgentAttention(
       environmentId,
@@ -665,6 +666,7 @@ export class StorageService {
       occurredAt,
       reason,
       sessionKey,
+      options,
     );
   }
 

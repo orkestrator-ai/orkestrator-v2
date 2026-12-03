@@ -30,3 +30,11 @@
 - **Related change:** to-do 7062 (retired) touched only the Electron config's
   spec list and added `startup-recovery-electron.spec.ts`; nothing on this
   spec's Vite start path.
+- **Runtime evidence (2026-12-03, macOS 27.2 arm64):** the reset-socket
+  fixture behind `apps/desktop/tests/socket-tos-guard.integration.test.ts`
+  crashes with an uncaught `setTypeOfService EINVAL` under Node 24.21.0
+  (undici 7.29.1), but under Electron 45.4.1's Node 24.22.3 (undici 7.30.2)
+  undici never calls the setter for a default `fetch` and wraps it in a
+  try/catch when it does. Which undici the Playwright worker's Node 24.22.1
+  bundles was not checked; if it is 7.30.x this hypothesis no longer applies
+  to that runtime.

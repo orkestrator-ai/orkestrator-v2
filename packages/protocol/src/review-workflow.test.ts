@@ -687,6 +687,13 @@ describe("pointer review package", () => {
     expect(
       isReviewPackage(pointerPackage({ validation: [{ ...entry, stdoutBytes: undefined }] })),
     ).toBe(false);
+    // How many tests a command reported running is optional, and never negative.
+    expect(isReviewPackage(pointerPackage({ validation: [{ ...entry, testsRun: 17 }] }))).toBe(
+      true,
+    );
+    expect(isReviewPackage(pointerPackage({ validation: [{ ...entry, testsRun: -1 }] }))).toBe(
+      false,
+    );
   });
 
   test("accepts a reference with no diff size and still validates a legacy one", () => {

@@ -439,6 +439,7 @@ export function validationPreparation(
             : r.limitation,
         stdoutSha256: r.stdoutSha256,
         stderrSha256: r.stderrSha256,
+        ...(r.testsRun === undefined ? {} : { testsRun: r.testsRun }),
       };
     }),
     uncommittedFiles: (run.environmentChanges ?? []).map((filePath) => ({

@@ -113,6 +113,12 @@ export interface ReviewValidationResult {
   cpuMs?: number;
   /** Host scheduler slots granted, which may be below the request when admitted partially. */
   reservedWorkers?: number;
+  /**
+   * Tests the command's output reported running (Bun's `Ran N tests` lines,
+   * summed). Absent when it printed no recognizable count. A changed-scope
+   * command that ran none is `failed`, with a limitation saying so.
+   */
+  testsRun?: number;
   limitation: string | null;
 }
 
@@ -294,6 +300,7 @@ export function isReviewValidationRun(value: unknown): value is ReviewValidation
       uint(r.durationMs) &&
       (r.queuedMs === undefined || uint(r.queuedMs)) &&
       (r.cpuMs === undefined || uint(r.cpuMs)) &&
+      (r.testsRun === undefined || uint(r.testsRun)) &&
       (r.reservedWorkers === undefined ||
         (Number.isSafeInteger(r.reservedWorkers) && (r.reservedWorkers as number) >= 1)) &&
       (r.queueReason === undefined || text(r.queueReason, 1024)) &&

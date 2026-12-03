@@ -217,6 +217,14 @@ tests the change adds or edits (or the tests that own the files it changes) and
 `general` otherwise; discovery lists a `changed` command first and never lets it
 replace a required suite. General-suite coverage and duplicate-command suppression
 cannot suppress a changed-scope result. Plans from before scopes existed read as `general`.
+The worker records executed cases in `testsRun` when the runner reports them.
+It reads the focused and changed runners' own totals, or subtracts Bun's
+skipped and todo cases from its closing total. A `changed` command fails
+when its output shows it ran no tests or shows missing named files in a
+literal Bun invocation. Named files are checked within each invocation, so
+a later repeat cannot cover a missing file. Use the repository's focused
+runner for per-file executed counts, including with quiet output. Commands
+with no recognizable test evidence keep their exit-code status.
 The discovery schema and built-in graph ports use `validation-plan@2`, which requires `scope`; graph type `validation-plan@1` keeps the
 earlier shape (`REVIEW_VALIDATION_PLAN_V1_SCHEMA`), because a versioned graph
 type never gains a required field. Runtime validation bounds the plan to 32 commands and 24,000 UTF-8
@@ -488,7 +496,8 @@ is what every reader starts with:
 
 - `changedTests`: the result of each `changed`-scope command, apart from every
   other suite, so a failing unrelated suite cannot hide whether the change's
-  own tests passed. When it is empty, `changedTestsNote` says why (no plan, no
+  own tests passed. Each entry carries `testsRun` when the command printed a
+  count. When it is empty, `changedTestsNote` says why (no plan, no
   `changed` command, or validation that does not line up with the plan).
 - `failures`: every failing test the triage listed, with one label:
   `caused-by-change` (verdict `related`), `pre-existing` (it also failed on the

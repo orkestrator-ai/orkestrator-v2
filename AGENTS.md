@@ -390,6 +390,7 @@ passing output, and compresses failing evidence. Do not add a second `tee`.
 
 ```bash
 mise run test:changed # Fast affected-only feedback; not final handoff proof.
+mise run test:files -- <path>... # Named test files from their owning suites; fails when one runs no tests.
 mise run test:logged -- --name root-tests -- bun test ./tests --parallel=4 --only-failures
 mise run test:logged -- --name web-typecheck -- bun run --cwd apps/web typecheck
 ```
@@ -1473,6 +1474,7 @@ root and bridge subset commands below.
 ```bash
 mise run test
 mise run test:changed # Fast affected-only feedback; not final handoff proof.
+mise run test:files -- <path>... # Named test files from their owning suites; fails when one runs no tests.
 mise run test:slow # Only the slow tier (real processes and wall-clock waits); on demand.
 mise run test:full # Default and slow tiers; what CI runs.
 mise run test:all # Both tiers plus the serial iOS suite when Xcode is available.

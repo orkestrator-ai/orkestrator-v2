@@ -59,6 +59,11 @@ export interface ValidationReportCommand {
   command: string;
   status: ValidationReportCommandStatus;
   exitCode: number | null;
+  /**
+   * Tests the command's output reported running. Absent when it printed no
+   * recognizable count; a changed-scope command that ran none has failed.
+   */
+  testsRun?: number;
 }
 
 export interface ValidationReportFailure {
@@ -133,6 +138,7 @@ interface ReportValidationEntry {
   command: string;
   status: ValidationReportCommandStatus;
   exitCode: number | null;
+  testsRun?: number;
 }
 
 /**
@@ -160,6 +166,7 @@ export function buildValidationReport(input: {
         command: entry.command,
         status: entry.status,
         exitCode: entry.exitCode,
+        ...(entry.testsRun === undefined ? {} : { testsRun: entry.testsRun }),
       });
     });
     if (changedTests.length === 0) changedTestsNote = CHANGED_TESTS_NOTE_NONE_PLANNED;
@@ -247,7 +254,8 @@ export function isValidationReport(value: unknown): value is ValidationReport {
         isText(entry.id) &&
         isCommand(entry.command) &&
         STATUSES.includes(String(entry.status)) &&
-        (entry.exitCode === null || Number.isSafeInteger(entry.exitCode)),
+        (entry.exitCode === null || Number.isSafeInteger(entry.exitCode)) &&
+        (entry.testsRun === undefined || isCount(entry.testsRun)),
     ) ||
     (value.changedTestsNote !== undefined && !isText(value.changedTestsNote)) ||
     !(
@@ -303,7 +311,11 @@ export function renderValidationReportMarkdown(report: ValidationReport): string
   } else {
     for (const entry of report.changedTests) {
       const exit = entry.exitCode === null ? "" : ` (exit ${entry.exitCode})`;
-      lines.push(`- \`${entry.command}\`: ${entry.status}${exit}`);
+      const ran =
+        entry.testsRun === undefined
+          ? ""
+          : `, ${entry.testsRun} ${entry.testsRun === 1 ? "test" : "tests"} ran`;
+      lines.push(`- \`${entry.command}\`: ${entry.status}${exit}${ran}`);
     }
     if (report.changedTestsNote) lines.push(`- ${report.changedTestsNote}`);
   }

@@ -59,6 +59,8 @@ export interface ReviewPackageCommandResult {
   stdoutSha256?: string;
   stderrSha256?: string;
   durationMs: number;
+  /** Tests the command's output reported running, when it printed a count. */
+  testsRun?: number;
   limitation?: string;
 }
 
@@ -476,6 +478,7 @@ export function isReviewPackage(value: unknown, round?: number): value is Review
           !isBoundedNonEmptyString(entry.limitation, REVIEW_MAX_CONTEXT_TEXT_LENGTH)) ||
         (entry.exitCode !== null && !Number.isSafeInteger(entry.exitCode)) ||
         !isNonNegativeInteger(entry.durationMs) ||
+        (entry.testsRun !== undefined && !isNonNegativeInteger(entry.testsRun)) ||
         !isNonNegativeInteger(entry.stdoutBytes) ||
         !isNonNegativeInteger(entry.stderrBytes) ||
         (entry.stdoutSha256 !== undefined &&

@@ -4,6 +4,7 @@ import type {
   SelfImprovementTheme,
   SelfImprovementTrackedItem,
 } from "@orkestrator/protocol/self-improvement";
+import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SETTINGS_CARD_CLASS, SettingsSectionHeader } from "./SettingsPageLayout";
 
@@ -308,18 +309,35 @@ function TrackedTicketRow({
   item: SelfImprovementTrackedItem;
   onOpen: (() => void) | null;
 }) {
+  // When the problem was first tracked, which for a ticket a run filed is when
+  // the ticket was created. An older backend does not send it.
+  const created = formatWhen(item.createdAt);
   const content = (
     <>
       <KindBadge kind={item.kind} />
       <span className="min-w-0 flex-[1_1_14rem] break-words text-sm text-foreground">
         {item.title}
       </span>
-      {item.ticket ? <span className="font-mono text-xs text-zinc-400">#{item.ticket}</span> : null}
+      {created ? (
+        <time
+          dateTime={item.createdAt}
+          className="text-xs tabular-nums text-zinc-400"
+          title={`Created ${created}`}
+        >
+          {created}
+        </time>
+      ) : null}
       <span className="text-xs text-muted-foreground">{STATUS_TEXT[item.status]}</span>
       {item.verdict && item.verdict !== item.status ? (
         <span className="text-xs text-muted-foreground">
           · {VERDICT_TEXT[item.verdict] ?? item.verdict}
         </span>
+      ) : null}
+      {onOpen ? (
+        <ArrowUpRight
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-zinc-500 transition-colors group-hover:text-foreground group-focus-visible:text-foreground"
+        />
       ) : null}
     </>
   );
@@ -332,7 +350,7 @@ function TrackedTicketRow({
         aria-label={`Open ticket: ${item.title}`}
         className={cn(
           TRACKED_ROW_CLASS,
-          "w-full cursor-pointer text-left transition-colors hover:bg-zinc-800/40 focus-visible:bg-zinc-800/40 focus-hairline",
+          "group w-full cursor-pointer text-left transition-colors hover:bg-zinc-800/40 focus-visible:bg-zinc-800/40 focus-hairline",
         )}
       >
         {content}
@@ -352,8 +370,9 @@ export function TrackedTickets({
   return (
     <section className="space-y-3" aria-labelledby="self-improvement-tracked">
       <SettingsSectionHeader title="Tracked tickets" headingId="self-improvement-tracked">
-        Every problem with a ticket, and where its fix stands. Select one to open it on the board.
-        Move a ticket to Done when its fix merges; delete it to ignore that problem from now on.
+        Every problem with a ticket, when it was filed, and where its fix stands. Select one to open
+        it on the board. Move a ticket to Done when its fix merges; delete it to ignore that problem
+        from now on.
       </SettingsSectionHeader>
       <div className={SETTINGS_CARD_CLASS}>
         {items.length === 0 ? (

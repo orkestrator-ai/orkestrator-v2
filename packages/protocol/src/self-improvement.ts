@@ -203,6 +203,11 @@ export interface SelfImprovementTrackedItem {
   verdict: string | null;
   baseline: number | null;
   unit: string;
+  /**
+   * When the problem was first tracked: for a ticket a run filed, when the
+   * ticket was created. Absent from an older backend.
+   */
+  createdAt?: string;
   updatedAt: string;
 }
 

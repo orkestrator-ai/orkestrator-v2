@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type {
   SelfImprovementRunStart,
   SelfImprovementRunSummary,
@@ -68,6 +68,7 @@ function status(overrides: Partial<SelfImprovementStatus> = {}): SelfImprovement
         verdict: "tracking",
         baseline: 0.25,
         unit: "of conversations",
+        createdAt: "2026-11-02T14:30:00.000Z",
         updatedAt: "2026-11-09T09:04:00.000Z",
       },
       {
@@ -262,6 +263,27 @@ describe("Settings → Self-improvement", () => {
         selfImprovement: { projectId: "p1", conversationReview: false, dailyRun: true },
       }),
     );
+  });
+
+  test("a tracked ticket shows when it was created instead of its ticket id", async () => {
+    render(fakeApi(status()));
+    const row = await screen.findByRole("button", {
+      name: "Open ticket: Agents keep reaching for npm",
+    });
+    const created = new Date("2026-11-02T14:30:00.000Z").toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    const time = within(row).getByText(created);
+    expect(time.tagName).toBe("TIME");
+    expect(time.getAttribute("dateTime")).toBe("2026-11-02T14:30:00.000Z");
+    expect(within(row).queryByText("#418")).toBe(null);
+    // An older backend sends no creation time: the row shows neither.
+    const older = screen.getByRole("button", {
+      name: "Open ticket: local-server bridge.exited (codex): SIGKILL",
+    });
+    expect(older.querySelector("time")).toBe(null);
+    expect(within(older).queryByText("#412")).toBe(null);
   });
 
   test("a tracked ticket opens on the board of the project that holds it", async () => {

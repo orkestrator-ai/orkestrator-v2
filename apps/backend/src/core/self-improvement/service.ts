@@ -222,6 +222,7 @@ export class SelfImprovementService {
         verdict: entry.observations.at(-1)?.verdict ?? null,
         baseline: entry.baseline?.value ?? null,
         unit: entry.baseline?.unit ?? "",
+        createdAt: entry.createdAt,
         updatedAt: entry.updatedAt,
       }));
     const themes = Object.values(loadThemes(insightsDir(this.stateDir)).themes)

@@ -152,6 +152,8 @@ describe("starting a run", () => {
         // The board that holds the ticket, so Settings opens it there even
         // after the receiving project changes.
         projectId: "p1",
+        // When it was first tracked, which Settings shows as the ticket's creation.
+        createdAt: new Date(NOW).toISOString(),
       }),
     ]);
     expect(h.board.tickets.size).toBe(1);

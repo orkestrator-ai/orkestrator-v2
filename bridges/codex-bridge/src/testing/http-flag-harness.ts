@@ -21,7 +21,7 @@ interface StepResult {
   body: unknown;
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<StepResult[]> {
   const results: StepResult[] = [];
   const bridgeToken = capturedCodexBridgeToken;
   if (!bridgeToken) {
@@ -73,6 +73,10 @@ async function main(): Promise<void> {
   }
 
   await record("health", await app.request("/global/health"));
+  if (process.env.FAKE_CODEX_SCRIPT === "account-read-fails") {
+    await record("auth", await request("/global/auth"));
+    return results;
+  }
   await record("models", await request("/global/models"));
 
   const created = await record(
@@ -129,6 +133,10 @@ async function main(): Promise<void> {
 
   await record("close", await request(`/session/${sessionId}/close`, { method: "POST" }));
 
+  return results;
+}
+
+function printResults(results: StepResult[]): void {
   const parentPid = parseParentPid(process.env[PARENT_PID_ENV]);
   process.stdout.write(`${JSON.stringify({ engine: "app-server", parentPid, results })}\n`);
   process.exit(0);
@@ -143,9 +151,11 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   });
 }
 
-main().catch((error: unknown) => {
-  process.stdout.write(
-    `${JSON.stringify({ error: error instanceof Error ? error.message : String(error) })}\n`,
-  );
-  process.exit(1);
-});
+main()
+  .then(printResults)
+  .catch((error: unknown) => {
+    process.stdout.write(
+      `${JSON.stringify({ error: error instanceof Error ? error.message : String(error) })}\n`,
+    );
+    process.exit(1);
+  });

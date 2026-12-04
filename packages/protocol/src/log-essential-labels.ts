@@ -22,6 +22,15 @@ const ERROR_NAMES = new Set([
   "AbortError",
   "TimeoutError",
   "SystemError",
+  // The Codex bridge's app-server and engine errors (`bridges/codex-bridge/src/app-server/errors.ts`).
+  "AppServerRpcError",
+  "AppServerTimeoutError",
+  "AppServerProcessExitError",
+  "AppServerProtocolError",
+  "AppServerUnavailableError",
+  "AppServerCircuitOpenError",
+  "EngineProcessExitError",
+  "EngineUnsupportedError",
 ]);
 const ERROR_CODES = new Set([
   "EACCES",
@@ -157,6 +166,66 @@ const CLAUDE_API_ERRORS = new Set([
   "max_output_tokens",
   "cloud_credential_error",
 ]);
+const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+// Kept in sync with the Codex bridge's registered paths by index-route-errors.test.ts.
+export const CODEX_ROUTE_TEMPLATES: ReadonlySet<string> = new Set([
+  "/*",
+  "/change-evidence",
+  "/change-evidence/ack",
+  "/change-evidence/body",
+  "/debug/log-policy",
+  "/event/subscribe",
+  "/global/auth",
+  "/global/auth-check",
+  "/global/auth/login",
+  "/global/auth/login/cancel",
+  "/global/auth/logout",
+  "/global/health",
+  "/global/mcp/reload",
+  "/global/models",
+  "/session/*",
+  "/session/:id/abort",
+  "/session/:id/activity",
+  "/session/:id/approvals",
+  "/session/:id/approvals/:approvalId",
+  "/session/:id/approvals/:approvalId/hold",
+  "/session/:id/close",
+  "/session/:id/commands",
+  "/session/:id/commands/refresh",
+  "/session/:id/compact",
+  "/session/:id/config",
+  "/session/:id/dispatch",
+  "/session/:id/fork",
+  "/session/:id/human-prompts",
+  "/session/:id/interactions",
+  "/session/:id/interactions/:interactionId",
+  "/session/:id/interactions/:interactionId/hold",
+  "/session/:id/mcp",
+  "/session/:id/mcp/:name/:action",
+  "/session/:id/messages",
+  "/session/:id/prompt",
+  "/session/:id/review",
+  "/session/:id/rewind-messages",
+  "/session/:id/runtime-health",
+  "/session/:id/status",
+  "/session/:id/steer",
+  "/session/:id/steer/dispatch",
+  "/session/:id/structured-output",
+  "/session/:id/title",
+  "/session/:id/transcript",
+  "/session/:id/transcript/detail",
+  "/session/:id/transcript/output",
+  "/session/:id/transcript/page",
+  "/session/:id/usage",
+  "/session/create",
+  "/session/list",
+  "/session/list/:threadId/archive",
+  "/session/list/:threadId/unarchive",
+  "/session/resume",
+  "/sessions/*",
+  "/sessions/activity",
+]);
+
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SOURCE = new RegExp(
   `^(?:claude|codex|opencode|cursor|grok|acp|pi|antigravity):${UUID}$`,
@@ -274,6 +343,13 @@ export function isEssentialLabel(
   ) {
     if (field === "provider") return value === "claude" || value === "codex";
     if (field === "reason") return (AUTO_SWITCH_REASONS as readonly string[]).includes(value);
+  }
+  if (
+    area === "bridge.codex" &&
+    (event === "http.request-failed" || event === "http.engine-failed")
+  ) {
+    if (field === "method") return HTTP_METHODS.has(value);
+    if (field === "route") return CODEX_ROUTE_TEMPLATES.has(value);
   }
   if (area === "bridge.claude" && event === "query.failed") {
     if (field === "subtype") return CLAUDE_RESULT_SUBTYPES.has(value);

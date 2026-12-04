@@ -8,6 +8,7 @@
  * Pure: no I/O. Thresholds are starting points, exported so tests and the guide
  * name them; change them here when the loop proves one too noisy or too quiet.
  */
+import { CODEX_ROUTE_TEMPLATES, isEssentialLabel } from "@orkestrator/protocol/log-essential";
 import { hostRestartedAfter, nextBackendStart } from "../host-boot.js";
 import type { BundleData, EssentialEntry, FieldValue, HealthRow } from "./bundle.js";
 
@@ -398,6 +399,9 @@ function collectEssential(
     const site = throttled ? label(entry.fields.site) : null;
     if (throttled && !site) continue;
     const event = site ?? entry.event;
+    const codexRouteFailure =
+      entry.area === "bridge.codex" &&
+      (event === "http.request-failed" || event === "http.engine-failed");
 
     const provider =
       providerOf(entry.fields.source) ??
@@ -405,7 +409,12 @@ function collectEssential(
     let signature: string;
     let title: string;
     let weight = 1;
-    if (key === "renderer-errors:error.recorded") {
+    if (codexRouteFailure) {
+      // The release ledger tracks all Codex route 500s under this signature.
+      // The original event and the new labels explain each occurrence.
+      signature = "bridge.codex:http.request-failed:codex";
+      title = "Codex bridge HTTP request failed";
+    } else if (key === "renderer-errors:error.recorded") {
       const parts = [entry.fields.errorClass, entry.fields.boundary, entry.fields.fingerprint]
         .map(label)
         .map((part) => part ?? "unknown");
@@ -434,7 +443,9 @@ function collectEssential(
       }
       continue;
     }
-    const category = essentialCategory(`${entry.area}:${event}`, entry.level, throttled);
+    const category = codexRouteFailure
+      ? "error"
+      : essentialCategory(`${entry.area}:${event}`, entry.level, throttled);
     const builder = signals.get(signature, () => [
       signature,
       category,
@@ -458,6 +469,18 @@ function collectEssential(
     for (const field of EVIDENCE_COUNT_FIELDS) {
       const value = label(entry.fields[field]);
       if (value) builder.add(`${field}.${value}`, weight);
+    }
+    if (codexRouteFailure) {
+      const route = entry.fields.route;
+      if (typeof route === "string" && CODEX_ROUTE_TEMPLATES.has(route))
+        builder.add(`route.${route}`, weight);
+      const errorName = entry.fields["error.name"];
+      if (
+        typeof errorName === "string" &&
+        isEssentialLabel(entry.area, event, "error.name", errorName)
+      )
+        builder.add(`error.name.${errorName}`, weight);
+      builder.add(`event.${event}`, weight);
     }
     if (typeof entry.fields.crashReport === "boolean") {
       builder.add(`crashReport.${entry.fields.crashReport}`, weight);

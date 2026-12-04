@@ -55,6 +55,7 @@ import { AppServerRuntime, SESSION_CLOSING_ERROR } from "./app-server-runtime.js
 import { AppServerEngine, type AppServerEngineOptions } from "./engine/app-server-engine.js";
 import { codexAppServerConfigOverrides, codexCoordinatorSkillExtraRoots } from "./codex-config.js";
 import { APPROVAL_DECISIONS, isApprovalDecision } from "./app-server/approvals.js";
+import { isCodexEngineFailure } from "./app-server/errors.js";
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { parseInteractionAnswer, type InteractionAnswer } from "./app-server/interactions.js";
 import type { ParkedHoldResponse } from "./app-server-runtime-approvals.js";
@@ -203,6 +204,11 @@ export const app = new Hono();
  * Hono's default handler prints the whole error, and an `AppServerRpcError`
  * carries app-server's `data` verbatim. Log only the redacted stack string,
  * preserving diagnostic frames without inspecting attached error data.
+ *
+ * Both branches answer the same 500: the backend reads a prompt's 500 as an
+ * ambiguous dispatch and a 503 as "not processed", and an app-server timeout or
+ * exit cannot prove the turn did not start. Both events reach the essential log
+ * with the registered route or middleware pattern.
  */
 app.onError((error, c) => {
   if (error instanceof PolicyWideningRefusedError) {
@@ -213,11 +219,15 @@ app.onError((error, c) => {
     const response = (error as { getResponse(): Response }).getResponse();
     return c.newResponse(response.body, response);
   }
-  log.error("http.request-failed", {
+  const fields = {
     method: c.req.method,
-    path: c.req.path,
-    error: formatLogError(error),
-  });
+    route: c.req.routePath,
+  };
+  if (isCodexEngineFailure(error)) {
+    log.warn("http.engine-failed", { ...fields, error: formatLogError(error, { stack: false }) });
+  } else {
+    log.error("http.request-failed", { ...fields, error: formatLogError(error) });
+  }
   return c.text("Internal Server Error", 500);
 });
 export const MAX_CODEX_TRANSCRIPT_RESPONSE_BYTES = 16 * 1024 * 1024;

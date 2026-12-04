@@ -243,6 +243,13 @@ const handlers = {
       platformOs: "linux",
     });
   },
+  "account/read": (id) => {
+    if (process.env.FAKE_CODEX_SCRIPT === "account-read-fails") {
+      fail(id, -32000, "scripted account read failure");
+    } else {
+      fail(id, -32601, "unknown method account/read");
+    }
+  },
   "thread/start": (id, params) => {
     const threadId = nextThreadId();
     threads.set(threadId, null);

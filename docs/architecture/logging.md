@@ -519,7 +519,8 @@ defined. Each definition lists its fields, and only those are written:
 A field's kind is `number`, `boolean` or `label`. Strings pass only the explicit
 sets or field-specific classifiers in `log-essential-labels.ts`: known providers,
 lease reasons, built-in error names, common OS error codes, syscalls and signals;
-version numbers, timestamps, and provider-prefixed environment UUIDs. Unknown names
+version numbers, timestamps, provider-prefixed environment UUIDs, and the Codex
+bridge's own error class names and route templates. Unknown names
 and token-shaped strings are dropped even when they look like identifiers. `null`
 fits any kind. There is deliberately no kind for an object or for text. A value that does
 not fit is dropped and counted in `droppedFields`. `ESSENTIAL_ERROR_FIELDS` declares
@@ -554,6 +555,8 @@ along. The `source` a relay adds is kept only as a known provider plus an enviro
 | `bridge.pi` | `session.resume-fell-back` | error | A saved conversation could not be reopened, so a new one started. |
 | `bridge.claude` | `prompt.send-failed` | `status`, error | The prompt route returned an error for a fault the turn had yet to report. |
 | `bridge.cursor` | `session.resume-fell-back` | error | The same. |
+| `bridge.codex` | `http.engine-failed` | `method`, `route`, error | A Codex bridge route answered 500 after an app-server timeout, exit, unavailability or RPC failure. The warning contributes to the existing Codex HTTP failure rate in the self-improvement ledger. |
+| `bridge.codex` | `http.request-failed` | `method`, `route`, error | A Codex bridge route threw on a bridge fault and answered 500. Both failure events keep exact registered route templates or middleware patterns, and the digest counts routes and error classes as evidence under the same signature. |
 | `bridge.claude` | `query.failed` | `subtype`, `isError`, `reason`, `apiStatus`, `startupFailure` | A Claude turn ended on an error result the bridge cannot put down to the account or the service. `subtype` is the SDK's result subtype and `reason` its API error code (both allowlisted), so a digest can tell an invalid request from a CLI that never started. A refused login, an account on hold or a failing API logs `query.provider-refused` at `warn` instead, and a used-up plan `query.usage-limited` (`bridges/claude-bridge/src/services/claude-api-errors.ts`). |
 | `storage` | `migration.failed` | `fromVersion`, `toVersion`, `step`, error | The database did not reach this build's schema. |
 | `storage` | `snapshot.failed` | `retryAt`, error | The hourly database snapshot failed. |

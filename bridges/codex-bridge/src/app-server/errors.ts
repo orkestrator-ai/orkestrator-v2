@@ -8,7 +8,11 @@
  * duplicate command executions and file edits.
  */
 import type { ProviderFailureReason } from "@orkestrator/protocol/provider-failures";
-import type { EngineError, EngineGeneration } from "../engine/types.js";
+import {
+  EngineProcessExitError,
+  type EngineError,
+  type EngineGeneration,
+} from "../engine/types.js";
 
 /** app-server's documented "ingress queue full, safe to retry" code. */
 export const APP_SERVER_OVERLOAD_CODE = -32001;
@@ -152,6 +156,38 @@ export function classifyDispatchFailure(error: unknown): DispatchFailureClass {
 /** True when the *same* request id may be re-sent without reconciliation. */
 export function isSafeToRetryImmediately(error: unknown): boolean {
   return error instanceof AppServerRpcError && error.isOverload();
+}
+
+/**
+ * JSON-RPC codes that say the bridge itself asked for something malformed or
+ * unknown. A route that fails on one of these has a contract bug on our side.
+ */
+const REQUEST_CONTRACT_CODES: ReadonlySet<number> = new Set([
+  JSON_RPC_INVALID_REQUEST,
+  JSON_RPC_METHOD_NOT_FOUND,
+  JSON_RPC_INVALID_PARAMS,
+]);
+
+/**
+ * Whether a route failure came from the Codex app-server rather than from the
+ * bridge: the child timed out, exited or restarted with the request in flight,
+ * was not accepting requests (starting, draining, circuit open, ownership
+ * unavailable), or answered with its own error (a server error, an overload, a
+ * refused account refresh). The supervisor already records and recovers those,
+ * and the caller polls again, so the route reports them as a warning.
+ *
+ * A protocol violation, a request the bridge built wrongly
+ * (`REQUEST_CONTRACT_CODES`) and any other thrown value stay bridge faults.
+ */
+export function isCodexEngineFailure(error: unknown): boolean {
+  if (error instanceof AppServerRpcError) return !REQUEST_CONTRACT_CODES.has(error.code);
+  return (
+    error instanceof AppServerTimeoutError ||
+    error instanceof AppServerProcessExitError ||
+    error instanceof AppServerUnavailableError ||
+    error instanceof AppServerCircuitOpenError ||
+    error instanceof EngineProcessExitError
+  );
 }
 
 /** True for the paginated-history response that needs a metadata cross-check. */

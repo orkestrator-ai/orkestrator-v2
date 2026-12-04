@@ -11,6 +11,10 @@ import {
 } from "@orkestrator/protocol/logger";
 import { installEssentialLog } from "@orkestrator/protocol/node/essential-log";
 import { relayBridgeOutput } from "./bridge-output-redaction.js";
+import { parseBundleFiles } from "./self-improvement/bundle.js";
+import { buildDigest, emptyLedger } from "./self-improvement/ledger.js";
+import { extractSignals } from "./self-improvement/signals.js";
+import { bundleFiles, DAY, HOUR } from "./self-improvement/testing/fixtures.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -119,4 +123,106 @@ test("recognized child errors cannot persist arbitrary label-shaped strings with
   expect(text).toContain('"error.code":"ENOENT"');
   expect(text).toContain('"error.syscall":"open"');
   expect(text.split("\n").filter((line) => line.includes('"event":"turn.failed"'))).toHaveLength(4);
+});
+
+test("relayed Codex 500s retain safe route evidence and count against the existing release ledger", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "orkestrator-essential-relay-"));
+  temporaryDirectories.push(directory);
+  configureLogger({ sink: () => {} });
+  const essential = installEssentialLog({ dataDir: directory, owner: "desktop" });
+  const now = Date.parse("2026-12-04T12:00:00Z");
+  const occurrence = new Date(now - HOUR).toISOString();
+  const source = "codex:6e0a6a7e-1111-4e95-817f-084f44d18e8f";
+  try {
+    for (const route of [
+      "/session/:id/messages",
+      "/session/private-session/messages",
+      "/private-route/:id",
+    ]) {
+      relayBridgeOutput(
+        "stdout",
+        source,
+        JSON.stringify({
+          orklog: 1,
+          ts: occurrence,
+          area: "bridge.codex",
+          event: "http.request-failed",
+          level: "error",
+          fields: { method: "GET", route, error: { name: "AppServerProtocolError" } },
+        }),
+      );
+    }
+    relayBridgeOutput(
+      "stdout",
+      source,
+      JSON.stringify({
+        orklog: 1,
+        ts: occurrence,
+        area: "bridge.codex",
+        event: "http.engine-failed",
+        level: "warn",
+        fields: { method: "GET", route: "/global/auth", error: { name: "AppServerRpcError" } },
+      }),
+    );
+  } finally {
+    await essential.stop();
+  }
+
+  const text = await readFile(path.join(essential.directory, "essential.jsonl"), "utf8");
+  expect(text).not.toContain("private-session");
+  expect(text).not.toContain("private-route");
+  const codexLines = text.split("\n").filter((line) => line.includes('"area":"bridge.codex"'));
+  expect(codexLines).toHaveLength(4);
+
+  const appVersion = "2.41.0";
+  const files = new Map(
+    bundleFiles({
+      createdAt: now,
+      appVersion,
+      essential: [
+        {
+          at: now - 2 * DAY,
+          area: "backend",
+          event: "starting",
+          level: "info",
+          fields: { version: appVersion },
+        },
+      ],
+    }).map((file) => [file.name, Buffer.from(file.contents)]),
+  );
+  const logFile = "logs/essential/essential.jsonl";
+  files.set(logFile, Buffer.from(files.get(logFile)!.toString() + codexLines.join("\n")));
+  const bundle = parseBundleFiles(files, "a".repeat(64));
+  const signature = "bridge.codex:http.request-failed:codex";
+  const ledger = emptyLedger();
+  ledger.entries[signature] = {
+    signature,
+    source: "essential-log",
+    status: "fixed",
+    title: "Codex bridge HTTP request failed",
+    fixedIn: appVersion,
+    createdAt: new Date(now - 3 * DAY).toISOString(),
+    updatedAt: new Date(now - 2 * DAY).toISOString(),
+    baseline: { digestId: "baseline", at: "", value: 2, unit: "per day", kind: "rate" },
+    observations: [],
+  };
+  const digest = buildDigest(bundle, extractSignals(bundle), null, ledger, new Date(now));
+  expect(digest.signals.filter((signal) => signal.signature.startsWith("bridge.codex:"))).toEqual([
+    expect.objectContaining({
+      signature,
+      count: 4,
+      evidence: {
+        level: "error",
+        "event.http.request-failed": 3,
+        "event.http.engine-failed": 1,
+        "route./session/:id/messages": 1,
+        "route./global/auth": 1,
+        "error.name.AppServerProtocolError": 3,
+        "error.name.AppServerRpcError": 1,
+      },
+    }),
+  ]);
+  expect(digest.judgements).toEqual([
+    expect.objectContaining({ signature, postFixValue: 2, postFixHours: 48, verdict: "unchanged" }),
+  ]);
 });

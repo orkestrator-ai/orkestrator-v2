@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CompressionStream as NodeCompressionStream } from "node:stream/web";
 import { gunzipSync } from "node:zlib";
-import { HTTPException } from "hono/http-exception";
 import {
   AUTH_SECRET_CANARIES,
   CANARY_LOGIN_URL,
@@ -16,7 +15,6 @@ import {
   expectOnlyLoginSecrets,
   expectSignInShape,
 } from "../../../tests/helpers/auth-secret-canaries.js";
-import { AppServerRpcError } from "./app-server/errors.js";
 import type { CodexCommandCatalogue } from "./commands/codex-command-catalogue.js";
 import { normalizeSkillsList } from "./commands/skill-inventory.js";
 
@@ -231,71 +229,6 @@ describe("sign-in routes carry no credential", () => {
       },
     );
     expect(methods).toEqual(["device-code", "browser", "browser"]);
-  });
-
-  test("a failed account read redacts its message and excludes app-server's error data", async () => {
-    await withRuntimeMethod(
-      "readAuthStatus",
-      async () => {
-        throw new AppServerRpcError("account/read", {
-          code: -32000,
-          message: `refresh failed for Bearer ${AUTH_SECRET_CANARIES.accessToken} (${AUTH_SECRET_CANARIES.openAiApiKey}) at ${CANARY_LOGIN_URL}`,
-          data: { refreshToken: AUTH_SECRET_CANARIES.refreshToken, authUrl: CANARY_LOGIN_URL },
-        });
-      },
-      async () => {
-        const { result: response, output } = await captureOutput(async () => {
-          const failed = await app.request("/global/auth");
-          return { status: failed.status, body: await failed.text() };
-        });
-        expect(response).toEqual({ status: 500, body: "Internal Server Error" });
-        expect(output).toContain("[bridge.codex] http.request-failed method=GET path=/global/auth");
-        expect(output).toContain("error.name=AppServerRpcError");
-        expectNothingSecretLogged(output, "Codex auth failure");
-      },
-    );
-  });
-
-  test("unexpected route errors retain redacted stack frames", async () => {
-    await withRuntimeMethod(
-      "readAuthStatus",
-      async function unexpectedAccountRead() {
-        throw new Error(
-          `account read failed: ${CANARY_LOGIN_URL} Bearer ${AUTH_SECRET_CANARIES.accessToken}`,
-          { cause: { refreshToken: AUTH_SECRET_CANARIES.refreshToken } },
-        );
-      },
-      async () => {
-        const { result: response, output } = await captureOutput(async () => {
-          const failed = await app.request("/global/auth");
-          return { status: failed.status, body: await failed.text() };
-        });
-        expect(response).toEqual({ status: 500, body: "Internal Server Error" });
-        expect(output).toContain("account read failed:");
-        expect(output).toContain("at unexpectedAccountRead");
-        expectNothingSecretLogged(output, "Codex unexpected route failure");
-      },
-    );
-  });
-
-  test("HTTPException preserves its response without logging its secret cause", async () => {
-    await withRuntimeMethod(
-      "readAuthStatus",
-      async () => {
-        throw new HTTPException(409, {
-          res: new Response("Account unavailable", { headers: { "Retry-After": "3" } }),
-          cause: new Error(CANARY_LOGIN_URL),
-        });
-      },
-      async () => {
-        const { result: response, output } = await captureOutput(() => app.request("/global/auth"));
-        expect(response.status).toBe(409);
-        expect(response.headers.get("Retry-After")).toBe("3");
-        expect(await response.text()).toBe("Account unavailable");
-        expect(output).toBe("");
-        expectNothingSecretLogged(output, "Codex HTTPException");
-      },
-    );
   });
 
   test("the MCP inventory lists each server's tools in a stable order (#2062)", async () => {

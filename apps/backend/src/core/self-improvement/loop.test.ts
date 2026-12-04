@@ -87,7 +87,8 @@ describe("a self-improvement run", () => {
     expect(steps).toEqual(["board", "digesting", "filing"]);
     expect(summary.created.map((item) => item.signature)).toEqual([KILLS, DISK]);
     const ticket = board.ticketFor(KILLS);
-    expect(ticket.title).toBe("local-server bridge.exited (codex): SIGKILL");
+    expect(ticket.title).toBe("Local server: bridge exited (codex, SIGKILL)");
+    expect(ticket.description).toContain("SIGKILL means the process was killed outright");
     expect(ticket.labels).toEqual(["improvement"]);
     expect(board.labels).toEqual(new Set(["insight", "improvement"]));
     expect(ticket.description).not.toContain(ENV);
@@ -157,7 +158,7 @@ describe("a self-improvement run", () => {
     expect(board.tickets.size).toBe(1);
   });
 
-  test("files at most a few tickets a day and links to an open ticket with the same title", async () => {
+  test("files at most a few tickets a day and links to an open ticket with the signal's own title", async () => {
     const { board, loop } = setup();
     const many: EssentialLine[] = [starting(NOW - 5 * DAY, "2.30.0")];
     for (const code of ["EIO", "ENOSPC", "EACCES", "EPERM", "ENOENT", "EBUSY"]) {
@@ -191,6 +192,21 @@ describe("a self-improvement run", () => {
 
     expect((await loop(bundle, NOW + HOUR)).created).toEqual([]);
     expect((await loop(bundle, NOW + DAY + HOUR)).created).toHaveLength(MAX_NEW_TICKETS);
+  });
+
+  test("an open ticket with the readable title is linked to", async () => {
+    const { board, loop } = setup();
+    board.tickets.set("9", {
+      id: "9",
+      title: "Storage: snapshot failed (ENOSPC)",
+      status: "backlog",
+      comments: [],
+      description: "",
+      criteria: "",
+      labels: [],
+    });
+    const summary = await loop(BEFORE, NOW - 6 * DAY);
+    expect(summary.linked).toEqual([{ ticket: "9", signature: DISK }]);
   });
 
   test("an open ticket of the other source with the same title is not linked to", async () => {

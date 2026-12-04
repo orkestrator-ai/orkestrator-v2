@@ -464,7 +464,7 @@ describe("a run on a command node", () => {
     const first = await run(NOW);
     expect(first.created.map((item) => item.signature)).toContain(DISK);
     const ticket = board.ticketFor(DISK);
-    expect(ticket.description).toContain("machines=VPS");
+    expect(ticket.description).toContain("on VPS.");
     const digestFile = path.join(stateDir, "digests", `${first.digestId}.json`);
     const digest = JSON.parse(readFileSync(digestFile, "utf8")) as {
       machines?: Array<{ name: string; appVersion: string }>;

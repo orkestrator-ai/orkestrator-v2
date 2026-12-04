@@ -106,9 +106,11 @@ service around it is in `service.ts`. Its steps are those the page shows
    - **Insights:** a theme seen in two conversations, or in one that blocked
      the work. At most 2 in any 24 hours.
 
-   An open ticket with the same title is linked rather than duplicated. The
-   `improvement` and `insight` labels are created the first time they are
-   needed.
+   An open ticket with the same title is linked rather than duplicated (for a
+   diagnostics signal, either its readable title or the signal's own title,
+   which older tickets carry). The `improvement` and `insight`
+   labels are created the first time they are needed. What a diagnostics
+   ticket says is described in [Diagnostics tickets](#diagnostics-tickets).
 6. Saves the digest and the run's summary.
 
 The ledger is saved after the board is read and after every board change, so
@@ -121,6 +123,31 @@ One run happens at a time. A run that fails records a fixed reason for the
 step it was on ("Could not export this machine's diagnostics."), never the
 error text. A leaf that fails does not fail the run: the run goes on without
 it and lists it in its summary.
+
+### Diagnostics tickets
+
+A diagnostics signal names a log event or a measurement
+(`bridge.claude:prompt.processing-failed:claude`), which means nothing to a
+reader who does not know the code. The ticket (`diagnostics-ticket.ts`, with
+the wording in `explain.ts`) therefore explains it:
+
+- **Title.** Readable: the part of the app, the event in words, and the
+  platform and failure kind (`Claude bridge: prompt processing failed
+  (claude)`). Signals the digest measures itself keep their own sentence.
+- **Summary.** The kind of problem and how often it was seen, when last and
+  on which machines.
+- **Problem.** What happened in plain words, and why it matters to someone
+  using the app. A logged event's meaning is the event's sentence in the
+  [log vocabulary](logging.md#vocabulary), so a new event is explained as
+  soon as it is declared. A signal, error or exit code (`SIGKILL`, `ENOSPC`,
+  `code-1`) is spelled out. Crashes, memory, CPU, stalls, recurring jobs and
+  the database figures have their own explanations.
+- **Context.** Background on the part of the app involved, what the app
+  recorded, the figures with each evidence field as a sentence, the
+  signature the ledger tracks, and where to start: a `git grep` for the
+  event, the relevant doc, and a reminder to reproduce before fixing (the
+  diagnostics hold no messages or stacks).
+- **Notes** and the acceptance criterion: how the next runs check the fix.
 
 ## Leaf nodes
 
@@ -353,7 +380,7 @@ fix, the run waits for the next release before judging it.
 | Settings and status shapes, models and limits | `packages/protocol/src/self-improvement.ts` |
 | Commands `get_self_improvement_status`, `run_self_improvement` | `system` domain (`access: admin`), `packages/protocol/src/contract/domains/system/commands.ts`; handlers in `apps/backend/src/core/commands/registry-self-improvement.ts` |
 | Public actions `self-improvement.status`, `self-improvement.run` | `apps/backend/src/core/public-api/actions-self-improvement.ts`; CLI in `packages/cli/src/client/commands/self-improvement.ts` |
-| Service and run | `apps/backend/src/core/self-improvement/` (`service.ts`, `loop.ts`, `signals.ts`, `ledger.ts`, `bundle.ts`, `report.ts`, `insights/`) |
+| Service and run | `apps/backend/src/core/self-improvement/` (`service.ts`, `loop.ts`, `signals.ts`, `ledger.ts`, `bundle.ts`, `report.ts`, `diagnostics-ticket.ts`, `explain.ts`, `insights/`) |
 | Leaf nodes | `leaves.ts` (both sides' answers and parsing) and `fleet.ts` (merging signals); the commands `collect_self_improvement_diagnostics` and `collect_self_improvement_conversations` (`system` domain, `access: internal`), and the command node's list of leaves (`selfImprovementFleet`) in `commands/registry-self-improvement.ts` |
 | Settings page | `apps/web/src/components/settings/SelfImprovementSettings.tsx`, `SelfImprovementLists.tsx` |
 | Run progress | `apps/backend/src/core/self-improvement/progress.ts`; the stage list and its window in `apps/web/src/components/settings/SelfImprovementProgress.tsx`, with the wording and liveness rules in `apps/web/src/lib/self-improvement-progress.ts` |

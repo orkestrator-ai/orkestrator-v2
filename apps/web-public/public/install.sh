@@ -3,7 +3,7 @@ set -euo pipefail
 
 # The release this script runs: the newest Stable release when the site was last
 # deployed. `mise run release:pin-installer` stamps it after each Stable release.
-PINNED_RELEASE="2.36.1"
+PINNED_RELEASE="2.40.0"
 
 # Beta and Unstable users pick their own, as an npm tag or a version:
 #   curl -fsSL https://orkestrator.dev/install.sh | ORKESTRATOR_INSTALL_VERSION=alpha bash

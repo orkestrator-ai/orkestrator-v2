@@ -51,6 +51,57 @@ export function releaseNotesUrl(release: Pick<ReleaseSummary, "tag">): string {
 
 export const RELEASES: readonly ReleaseSummary[] = [
   {
+    version: "2.40.0",
+    tag: "v2.40.0",
+    date: "2026-12-04",
+    channel: "stable",
+    intro: "The first Stable release since 2.36.1, bringing a month of Beta changes to everyone.",
+    new: [
+      "Antigravity joins the agent platforms you can chat with, and OpenCode 2 is now the only OpenCode line.",
+      "A Cmd/Ctrl-K command palette, searchable Settings and an Agent Capabilities page for skills, plugins, MCP servers and commands across agents and machines.",
+      "Another machine's workspace opens directly in your window, and its work keeps running when you switch between machines.",
+      "Linear boards with drag ordering, attachments and a Build button, and per-project scheduling.",
+      "Agents can use an API key, token or password you approve without ever seeing its value.",
+      "Build pipeline stages can hand slow checks to the pipeline, and review tries to fix failures that already happen on the base branch.",
+    ],
+    improved: [
+      "Every bundled agent moves to a newer release, including Claude Code 2.1.335, Codex 0.173.0, OpenCode 2.4.4 and Pi 1.8.0.",
+      "A simpler sidebar with one repository list, machine tiles and new sort orders.",
+      "A build pipeline merges and resolves conflicts before it opens a pull request.",
+      "Native sessions start much faster, and the backend stays responsive over long sessions.",
+      "Signing in again carries a refused Claude turn on without you resending it.",
+    ],
+    fixed: [
+      "A message you typed while a tab's opening prompt was waiting is no longer cleared.",
+      "Transcripts keep your reading position through restarts and machine switches.",
+      "Terminals stay responsive under load and keep their history during output bursts.",
+    ],
+  },
+  {
+    version: "2.40.0-beta",
+    tag: "v2.40.0-beta",
+    date: "2026-12-03",
+    channel: "beta",
+    intro: "Changes since 2.39.16-beta.",
+    new: [
+      "Every bundled agent moves to a newer release: Claude Code 2.1.335, Codex 0.173.0, OpenCode 2.4.4, Grok Build 1.0.100, Pi 1.8.0, Cursor 1.5.3 and Antigravity 1.5.23.",
+      "A validation command waiting for capacity in Review has a Run button that starts it straight away.",
+      "A pipeline built from a ticket shows an Open ticket button in its notes tab.",
+      "Linear ticket comments can be posted with Cmd/Ctrl+Enter.",
+    ],
+    improved: [
+      "Review tries to fix failures that already happen on the base branch by default, and a fix counts only with passing evidence.",
+      "A request to use a credential raises a needs-your-input alert with a sound and desktop notification.",
+    ],
+    fixed: [
+      "A message you typed while a tab's opening prompt was waiting is no longer cleared when that prompt is accepted.",
+      "The workspace menu in the Files panel opens anywhere below the file list.",
+      "Deleting an environment shown from another machine names that machine in the confirmation.",
+      "A build started from a GitHub issue retries its completion comment instead of losing it.",
+      "System sleeps are no longer reported as stalls.",
+    ],
+  },
+  {
     version: "2.39.16-beta",
     tag: "v2.39.16-beta",
     date: "2026-12-02",
@@ -111,47 +162,6 @@ export const RELEASES: readonly ReleaseSummary[] = [
       "Dragging a card on the Linear board keeps scrolling at the edge while the pointer is over a gap between cards.",
       "A project you have just opened no longer closes when an older list of environments arrives late.",
       "Installing a project's system packages in a restricted container tries again when Debian's package archive cannot be reached.",
-    ],
-  },
-  {
-    version: "2.39.13-beta",
-    tag: "v2.39.13-beta",
-    date: "2026-11-24",
-    channel: "beta",
-    intro: "Changes since 2.39.12-beta.",
-    new: [
-      "The Linear tab shows the files attached to an issue and lets you download them. A build started from a Linear issue downloads its files into the environment before the agent starts.",
-    ],
-    improved: [
-      "A prompt you send to a coordinator appears in the conversation straight away, while Orkestrator checks the project before sending it.",
-    ],
-    fixed: [
-      "A coordinator prompt stays visible while it is being sent, and a send you stop puts your draft back in the composer.",
-    ],
-  },
-  {
-    version: "2.39.12-beta",
-    tag: "v2.39.12-beta",
-    date: "2026-11-23",
-    channel: "beta",
-    intro: "Changes since 2.39.11-beta.",
-    new: [
-      "Antigravity joins the agent platforms you can chat with in an environment.",
-      "Build pipeline stages can hand slow checks to the pipeline, so long test suites finish instead of being cut off by the stage's time limit.",
-      "Dropping a folder onto the files panel copies the whole folder.",
-    ],
-    improved: [
-      "Address Findings in Multi Review also fixes failed validation.",
-      "Review marks a failing test as pre-existing when it also fails on the branch your work started from.",
-      "A build pipeline never opens a pull request that conflicts with its base branch; it merges and resolves the conflicts first.",
-      "An environment created with an opening prompt shows its agent tab straight away while setup runs.",
-      "Cmd/Ctrl+Enter submits the Design workspace dialog.",
-    ],
-    fixed: [
-      "Claude sessions no longer refuse every prompt after you sign in to GitHub again while background work is running.",
-      "Agent results with a stray closing bracket are repaired instead of refused.",
-      "Repository headings in the sidebar line up with their environment rows.",
-      "Health reports tell a computer restart apart from a backend crash, and record why the backend stopped unexpectedly.",
     ],
   },
 ];

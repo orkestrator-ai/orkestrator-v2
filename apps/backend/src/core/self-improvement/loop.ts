@@ -47,9 +47,7 @@ import {
   applyLedgerChange,
   buildDigest,
   type DigestMachine,
-  type DigestRecord,
   type DigestSignal,
-  IMPROVED_RATIO,
   type Judgement,
   type LedgerChange,
   type LedgerEntry,
@@ -58,6 +56,7 @@ import {
   saveDigest,
   saveLedger,
 } from "./ledger.js";
+import { ticketFor } from "./diagnostics-ticket.js";
 import { renderDigest } from "./report.js";
 import { extractSignals, versionTimeline, UNKNOWN_VERSION } from "./signals.js";
 
@@ -168,39 +167,6 @@ function shortHash(value: string): string {
 
 function formatValue(value: number | null, unit: string): string {
   return value === null ? "–" : `${value} ${unit}`.trim();
-}
-
-/** The ticket text for a new diagnostics signal: what the digest saw, and the target a later run checks. */
-export function ticketFor(
-  signal: DigestSignal,
-  digest: DigestRecord,
-): { title: string; description: string; criteria: string } {
-  const versions = Object.entries(signal.versions)
-    .map(([version, slice]) => `${version}: ${slice.value ?? slice.count}`)
-    .join(", ");
-  const evidence = Object.entries(signal.evidence)
-    .map(([key, value]) => `${key}=${value}`)
-    .join(", ");
-  const target = `at most ${Math.round(signal.measure.value * IMPROVED_RATIO * 1000) / 1000} ${signal.measure.unit}`;
-  const description = [
-    `Found by self-improvement (Settings → Self-improvement) in digest ${digest.id}, from the app's own diagnostics on app ${digest.bundle.appVersion}.`,
-    "",
-    "## Problem",
-    `${signal.title}.`,
-    "",
-    "## Context",
-    `- Signature: \`${signal.signature}\` (${signal.category}, from the ${signal.source}).`,
-    `- Measure: ${formatValue(signal.measure.value, signal.measure.unit)} over a ${digest.window.days}-day window; ${signal.count} occurrence(s) on ${signal.activeDays} day(s), last ${signal.lastAt ?? "unknown"}.`,
-    versions ? `- By app version: ${versions}.` : null,
-    evidence ? `- Evidence: ${evidence}.` : null,
-    "- The digest says where and how often, not why: the app's event log holds no messages or stacks. Reproduce it before changing code (docs/development/testing-guide.md, Reproduce before fixing).",
-    "",
-    "When this ticket is done, the next self-improvement run marks the signal fixed, and later runs check the target below on the newer app versions. They comment here with the result.",
-  ]
-    .filter((line) => line !== null)
-    .join("\n");
-  const criteria = `On the release that carries the fix, \`${signal.signature}\` is ${target} over at least a day of use (self-improvement checks this).`;
-  return { title: signal.title.slice(0, 140), description, criteria };
 }
 
 function verdictComment(judgement: Judgement, outcome: string): string {
@@ -554,7 +520,12 @@ export async function runLoop(options: LoopOptions): Promise<LoopSummary> {
     const text = textFor(signal);
     const label = isInsight(signal) ? INSIGHT_LABEL : IMPROVEMENT_LABEL;
     const otherLabel = isInsight(signal) ? IMPROVEMENT_LABEL : INSIGHT_LABEL;
-    const existing = openTitles.get(text.title)?.find((ticket) => {
+    // A diagnostics ticket filed before titles were made readable carries the signal's own title.
+    const sameTitle = [
+      ...(openTitles.get(text.title) ?? []),
+      ...(signal.title !== text.title ? (openTitles.get(signal.title) ?? []) : []),
+    ];
+    const existing = sameTitle.find((ticket) => {
       const names = ticket.labels?.map(ticketLabelKey) ?? [];
       return names.includes(ticketLabelKey(label)) || !names.includes(ticketLabelKey(otherLabel));
     })?.id;

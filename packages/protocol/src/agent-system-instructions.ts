@@ -13,8 +13,8 @@
  *   provider's bridge and are passed to `agentSystemInstructions`.
  *
  * Read-only coordinator sessions do not receive the general block: its rules
- * ask the agent to write a file or publish a visual, which a coordinator
- * delegates to a worker.
+ * ask the agent to write a file, publish a visual or start containers, which
+ * a coordinator delegates to a worker.
  *
  * The repository's own AGENTS.md is a third block. Every provider reads it,
  * coordinators included: natively where the provider loads it (OpenCode, Pi,
@@ -37,6 +37,31 @@ export const AGENT_IMAGE_PREVIEW_INSTRUCTION =
 /** Orkestrator shows files in the working directory; it opens no remote document service. */
 export const AGENT_DOCUMENT_INSTRUCTION =
   "When the user asks for a document (a report, design doc, plan, analysis, guide, or other writing to keep), prefer writing it as a Markdown file in a `docs/` folder at the root of the working directory, and tell the user the file's path. Project instructions (such as AGENTS.md or CLAUDE.md), local skills, and the user's own request take priority over this default when they say where or how to write documents.";
+
+/**
+ * The Docker label an agent puts on every throwaway container, volume and
+ * network it creates, with one id per session as its value, so that cleanup
+ * can remove exactly what the session started. Distinct from the
+ * `orkestrator-owner` family Orkestrator itself puts on environment
+ * containers, which agents must never touch.
+ */
+export const AGENT_DOCKER_SESSION_LABEL = "orkestrator.agent-session";
+
+/**
+ * A local environment and the user's other sessions share the host's Docker
+ * daemon. Self-improvement theme `insight:shared-docker-host-hygiene`: one
+ * agent ran `docker volume prune`, deleting volumes other sessions owned, and
+ * another left two Postgres containers running after it finished. The prune
+ * commands are named one by one because "broad cleanup" alone did not stop
+ * that; the label gives the agent a precise alternative to pruning.
+ */
+export const AGENT_SHARED_DOCKER_INSTRUCTION = [
+  "Any Docker daemon you can reach is shared with the user's other sessions and with Orkestrator's own environments.",
+  "Never run `docker system prune`, `docker volume prune`, `docker container prune`, `docker network prune`, `docker image prune` or `docker builder prune`, with or without filters, and never stop or remove a container, volume or network you did not create in this session, however unused it looks: it may hold another session's database or the user's data.",
+  `Label everything you start: choose one random id when you first need Docker and pass \`--label ${AGENT_DOCKER_SESSION_LABEL}=<id>\` to every \`docker run\`, \`docker create\`, \`docker volume create\` and \`docker network create\`, and start a throwaway Compose stack under its own project name (\`docker compose -p <id>-<name> up\`).`,
+  `Before you finish, remove what you started unless the user asked you to keep it: \`docker ps -aq --filter label=${AGENT_DOCKER_SESSION_LABEL}=<id>\` piped to \`docker rm -f\`, the same filter with \`docker volume ls -q\` and \`docker network ls -q\`, and \`docker compose -p <id>-<name> down -v\` for each stack.`,
+  "Leave a stack you found already running, such as one the environment's setup started, as it is. If you keep anything running, tell the user what and how to stop it.",
+].join(" ");
 
 /**
  * The fields of each chart kind, beside the common `schemaVersion`, `kind`,
@@ -73,6 +98,7 @@ export const GENERAL_AGENT_INSTRUCTIONS: readonly string[] = [
   AGENT_VISUAL_OUTPUT_INSTRUCTION,
   AGENT_IMAGE_PREVIEW_INSTRUCTION,
   AGENT_DOCUMENT_INSTRUCTION,
+  AGENT_SHARED_DOCKER_INSTRUCTION,
 ];
 
 /**

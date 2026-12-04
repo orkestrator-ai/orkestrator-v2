@@ -100,6 +100,36 @@ Not covered: `orkestrator exec` through the public CLI, whose worker removes
 every `ORKESTRATOR_*` variable from the command's environment by design, and
 container environments, which need none of this.
 
+## Docker is shared by every session
+
+`COMPOSE_PROJECT_NAME` keeps two environments' stacks apart, but it does not
+stop an agent from touching the daemon as a whole. The self-improvement theme
+`insight:shared-docker-host-hygiene` (2026-11-17) recorded both failure modes:
+an agent ran `docker volume prune`, which deletes every unused volume on the
+host, including other sessions' stopped databases, and another finished with
+two Postgres containers still running.
+
+Orkestrator cannot tell an agent's throwaway container from one the user or
+another session needs, so the fix is an instruction every agent receives:
+`AGENT_SHARED_DOCKER_INSTRUCTION`, part of the general block in
+`packages/protocol/src/agent-system-instructions.ts` that every provider gets
+through its own channel in every project (see
+[agent-engines.md](agent-engines.md#orkestrators-agent-instructions)). It
+tells the agent:
+
+- never to run any `docker … prune` command, with or without filters, nor stop
+  or remove a container, volume or network it did not create in the session;
+- to label every container, volume and network it creates with
+  `orkestrator.agent-session=<id>`, one random id per session, and to start a
+  throwaway Compose stack under its own `-p` project name;
+- to remove exactly those (`--filter label=…`, `docker compose -p … down -v`)
+  before finishing, unless the user asked to keep them, and to leave a stack
+  it found already running alone.
+
+The label is deliberately outside the `orkestrator-owner` family Orkestrator
+puts on environment containers, so an agent's cleanup filter can never select
+them. Container environments have no Docker daemon and are unaffected.
+
 ## Provisioning before review validation
 
 Review preparation's discovery prompt

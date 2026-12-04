@@ -4,8 +4,10 @@ import { STATIC_PRESENTATION_POLICY } from "./rich-content-policy.js";
 import {
   AGENT_CHART_FENCE_EXAMPLE,
   AGENT_CHART_SPEC_SHAPES,
+  AGENT_DOCKER_SESSION_LABEL,
   AGENT_DOCUMENT_INSTRUCTION,
   AGENT_IMAGE_PREVIEW_INSTRUCTION,
+  AGENT_SHARED_DOCKER_INSTRUCTION,
   AGENT_VISUAL_OUTPUT_INSTRUCTION,
   GENERAL_AGENT_INSTRUCTIONS,
   agentSystemInstructions,
@@ -93,5 +95,25 @@ describe("agentSystemInstructions", () => {
     expect(AGENT_IMAGE_PREVIEW_INSTRUCTION).toContain("absolute path");
     expect(AGENT_IMAGE_PREVIEW_INSTRUCTION).toContain("/tmp");
     expect(AGENT_IMAGE_PREVIEW_INSTRUCTION).toContain("Project-home checkouts");
+  });
+
+  test("tells every provider not to prune a shared Docker daemon", () => {
+    expect(GENERAL_AGENT_INSTRUCTIONS).toContain(AGENT_SHARED_DOCKER_INSTRUCTION);
+    for (const kind of ["system", "volume", "container", "network", "image", "builder"])
+      expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain(`\`docker ${kind} prune\``);
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("Never run");
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("you did not create in this session");
+  });
+
+  test("gives the agent a session label to create and clean up by", () => {
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain(`--label ${AGENT_DOCKER_SESSION_LABEL}=<id>`);
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain(
+      `--filter label=${AGENT_DOCKER_SESSION_LABEL}=<id>`,
+    );
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("Before you finish");
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("down -v");
+    // Orkestrator's own environment containers carry the `orkestrator-owner`
+    // family; an agent's label must never select them.
+    expect(AGENT_DOCKER_SESSION_LABEL.startsWith("orkestrator-")).toBe(false);
   });
 });

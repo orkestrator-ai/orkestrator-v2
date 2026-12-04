@@ -5,7 +5,9 @@ import path from "node:path";
 import type { NativeAgentRuntimeProvider } from "../agent-provider-contract.js";
 import {
   latestExchangeIsLoginRefusal,
+  loginRefusalExchange,
   NativeAgentSignInResends,
+  SIGN_IN_CONTINUE_PROMPT,
   signInResendRequestId,
 } from "./sign-in-resend.js";
 import type { DispatchNativeAgentPromptInput } from "./service-shared.js";
@@ -22,6 +24,17 @@ const PROVIDER_SESSION = "claude-session";
 const refusedRows = [
   { id: "user-1", role: "user", content: "Fix the build" },
   { id: "assistant-1", role: "assistant", content: NOTICE },
+];
+
+const API_401 =
+  'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}';
+
+/** A turn that ran tools before its login failed part-way. */
+const interruptedRows = [
+  { id: "user-1", role: "user", content: "Fix the build" },
+  { id: "assistant-1", role: "assistant", content: "Reading the failing test." },
+  { id: "assistant-2", role: "assistant", content: "Editing the config." },
+  { id: "assistant-3", role: "assistant", content: API_401 },
 ];
 
 const INPUT: DispatchNativeAgentPromptInput = {
@@ -166,6 +179,34 @@ describe("latestExchangeIsLoginRefusal", () => {
   });
 });
 
+describe("loginRefusalExchange", () => {
+  test("a refusal answering the prompt directly means the turn never ran", () => {
+    expect(loginRefusalExchange(refusedRows)).toBe("refused");
+    expect(
+      loginRefusalExchange([
+        { role: "user", content: "x" },
+        { role: "system", content: "Model changed" },
+        { role: "assistant", content: NOTICE },
+      ]),
+    ).toBe("refused");
+  });
+
+  test("work before the refusal means the turn was interrupted part-way", () => {
+    expect(loginRefusalExchange(interruptedRows)).toBe("interrupted");
+    // A long turn's prompt is older than the rows read: still interrupted.
+    expect(loginRefusalExchange(interruptedRows.slice(1))).toBe("interrupted");
+  });
+
+  test("nothing when the user spoke since, the reply is not a refusal, or nothing precedes it", () => {
+    expect(loginRefusalExchange([...interruptedRows, { role: "user", content: "stop" }])).toBe(
+      null,
+    );
+    expect(loginRefusalExchange(interruptedRows.slice(0, 3))).toBe(null);
+    expect(loginRefusalExchange([{ role: "assistant", content: API_401 }])).toBe(null);
+    expect(loginRefusalExchange([])).toBe(null);
+  });
+});
+
 describe("holding a refused prompt", () => {
   test("records it durably when the turn ends in the notice", async () => {
     await withResends(async ({ resends, session, settle }) => {
@@ -209,6 +250,137 @@ describe("holding a refused prompt", () => {
       ).resolves.toEqual({ pending: true });
     });
   });
+
+  test("a client asking while the turn-end edge records it still hears it is held", async () => {
+    await withResends(async ({ resends, storage, session, settle, setMessageReader }) => {
+      resends.remember(await session(), INPUT, "Fix the build", { literalPrompt: true });
+      const release = Promise.withResolvers<void>();
+      setMessageReader(async () => {
+        await release.promise;
+        return refusedRows;
+      });
+      resends.noteTurnEnded(await session());
+      // The client reads the session before the edge records the hold, and
+      // the edge finishes (taking the candidate) before the client settles.
+      const read = storage.getNativeAgentSession.bind(storage);
+      const getSession = spyOn(storage, "getNativeAgentSession").mockImplementationOnce(
+        async (key) => {
+          const before = await read(key);
+          release.resolve();
+          await settle();
+          return before;
+        },
+      );
+      try {
+        await expect(
+          resends.status({
+            environmentId: ENVIRONMENT,
+            agent: "claude",
+            logicalSessionKey: LOGICAL,
+          }),
+        ).resolves.toEqual({ pending: true });
+        expect((await session()).signInResend?.requestId).toBe("request-1");
+      } finally {
+        release.resolve();
+        getSession.mockRestore();
+      }
+    });
+  });
+
+  test("a client asking during the turn-end edge's own check joins it", async () => {
+    await withResends(async ({ resends, session, settle, setMessageReader }) => {
+      resends.remember(await session(), INPUT, "Fix the build", { literalPrompt: true });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let probes = 0;
+      setMessageReader(async () => {
+        probes += 1;
+        entered.resolve();
+        await release.promise;
+        return refusedRows;
+      });
+      try {
+        resends.noteTurnEnded(await session());
+        await entered.promise;
+        const answer = resends.status({
+          environmentId: ENVIRONMENT,
+          agent: "claude",
+          logicalSessionKey: LOGICAL,
+        });
+        release.resolve();
+        await expect(answer).resolves.toEqual({ pending: true });
+        await settle();
+        expect(probes).toBe(1);
+      } finally {
+        release.resolve();
+      }
+    });
+  });
+
+  test("holds a turn whose login failed part-way through it", async () => {
+    await withResends(async ({ resends, session, settle, setRows }) => {
+      setRows(interruptedRows.slice(1));
+      resends.remember(await session(), INPUT, "Fix the build", { literalPrompt: true });
+      resends.noteTurnEnded(await session());
+      await settle();
+      expect((await session()).signInResend?.requestId).toBe("request-1");
+    });
+  });
+
+  test.each([
+    { olderRefused: true, overlap: true },
+    { olderRefused: true, overlap: false },
+    { olderRefused: false, overlap: false },
+  ])(
+    "an older check returning refusal=$olderRefused cannot consume the next request (overlap=$overlap)",
+    async ({ olderRefused, overlap }) => {
+      await withResends(
+        async ({ resends, storage, session, settle, dispatch, setMessageReader }) => {
+          const entered = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          const newer = { ...INPUT, requestId: "request-2", prompt: "Fix the lint errors" };
+          const read = mock(async () => [
+            { role: "user", content: newer.prompt },
+            { role: "assistant", content: NOTICE },
+          ]).mockImplementationOnce(async () => {
+            entered.resolve();
+            await release.promise;
+            return olderRefused ? refusedRows : [];
+          });
+          setMessageReader(read);
+          try {
+            resends.remember(await session(), INPUT, INPUT.prompt, { literalPrompt: true });
+            resends.noteTurnEnded(await session());
+            await entered.promise;
+            const olderCheck = settle();
+            await storage.dispatchNativeAgentPromptOnce(
+              KEY,
+              newer.requestId,
+              async () => undefined,
+            );
+            const newerSession = await session();
+            resends.remember(newerSession, newer, newer.prompt, { literalPrompt: true });
+            if (overlap) resends.noteTurnEnded(newerSession);
+            release.resolve();
+            await olderCheck;
+            if (!overlap) resends.noteTurnEnded(newerSession);
+            await settle();
+            expect(read).toHaveBeenCalledTimes(2);
+            expect((await session()).signInResend?.requestId).toBe(newer.requestId);
+            await expect(resends.resendHeldPrompts()).resolves.toBe(1);
+            await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+            expect(dispatch).toHaveBeenCalledTimes(1);
+            expect(dispatch).toHaveBeenCalledWith(
+              expect.objectContaining({ prompt: newer.prompt, signInResendOf: newer.requestId }),
+            );
+          } finally {
+            release.resolve();
+            await settle();
+          }
+        },
+      );
+    },
+  );
 
   test("never holds a command, a non-Claude or non-interactive session, or an image", async () => {
     await withResends(async ({ resends, session, settle }) => {
@@ -305,6 +477,26 @@ describe("sending it again after a sign-in", () => {
       // A second sign-in finds nothing, so one refusal is sent at most once.
       await expect(resends.resendHeldPrompts()).resolves.toBe(0);
       expect(dispatch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test("an interrupted turn is continued, not repeated", async () => {
+    await withResends(async ({ resends, dispatch, session, settle, setRows }) => {
+      setRows(interruptedRows);
+      await hold(resends, session, settle);
+      await expect(resends.resendHeldPrompts()).resolves.toBe(1);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const sent = dispatch.mock.calls[0]![0];
+      expect(sent).toMatchObject({
+        prompt: SIGN_IN_CONTINUE_PROMPT,
+        requestId: signInResendRequestId("request-1"),
+        signInResendOf: "request-1",
+        model: "claude-sonnet",
+        mode: "build",
+      });
+      // The attachments already reached the conversation with the first send.
+      expect(sent.attachments).toBeUndefined();
+      expect((await session()).signInResend).toBeUndefined();
     });
   });
 

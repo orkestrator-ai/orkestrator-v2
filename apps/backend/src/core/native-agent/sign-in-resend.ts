@@ -17,6 +17,12 @@
  *    whose refusal is still the session's last word is taken, exactly once
  *    under the session lease, and dispatched.
  *
+ * What goes out depends on how the turn ended (`loginRefusalExchange`). A turn
+ * Claude refused outright never ran, so the same prompt is sent again. A turn
+ * whose login failed part-way (the 401 form) already did some of the work, so
+ * repeating the prompt would redo it: the session is asked to continue instead
+ * (`SIGN_IN_CONTINUE_PROMPT`), with the same controls.
+ *
  * At-most-once holds because the resend is an ordinary journaled dispatch whose
  * request id is derived from the refused one: the refused id is already
  * journaled and would be answered as a duplicate, while a fixed derivation means
@@ -50,6 +56,14 @@ const MAX_CANDIDATE_CHARACTERS = 1_000_000;
 /** The notice and the prompt it answers are always the newest rows. */
 const REFUSAL_PROBE_MESSAGES = 8;
 
+/**
+ * Sent instead of the original prompt when the login failed part-way through
+ * the turn: the conversation already holds the request and the work done so
+ * far, and only the rest is missing.
+ */
+export const SIGN_IN_CONTINUE_PROMPT =
+  "The Claude login expired part-way through your previous turn, and it has now been renewed. Continue the previous request from where you stopped. Do not repeat steps that already completed.";
+
 /** The derived identity of the one resend a refused request may produce. */
 export function signInResendRequestId(refusedRequestId: string): string {
   return `${refusedRequestId}:after-sign-in`;
@@ -79,20 +93,38 @@ function rowText(row: Record<string, unknown>): string {
 }
 
 /**
- * Whether the newest exchange in `rows` is Claude's login refusal answering
- * the newest user message. Once anything follows it, the moment has passed.
+ * How the newest exchange ended, when it ended in Claude's login refusal.
+ *
+ * - `refused`: the refusal answers the newest user message directly, so the
+ *   turn never ran and the prompt can simply be sent again.
+ * - `interrupted`: the turn did work first (assistant rows precede the
+ *   refusal, or the prompt is older than the rows read), so it is continued.
+ *
+ * `null` when the newest assistant row is not a refusal, when anything the
+ * user sent follows it, or when there is nothing before it at all.
  */
-export function latestExchangeIsLoginRefusal(rows: readonly unknown[]): boolean {
+export function loginRefusalExchange(rows: readonly unknown[]): "refused" | "interrupted" | null {
   const records = rows.filter(
     (row): row is Record<string, unknown> => typeof row === "object" && row !== null,
   );
   const lastUser = records.findLastIndex((row) => row.role === "user");
   const lastAssistant = records.findLastIndex((row) => row.role === "assistant");
-  return (
-    lastUser >= 0 &&
-    lastAssistant > lastUser &&
-    isClaudeLoginRefusalText(rowText(records[lastAssistant]!))
-  );
+  if (lastAssistant < 0 || lastUser > lastAssistant) return null;
+  if (!isClaudeLoginRefusalText(rowText(records[lastAssistant]!))) return null;
+  const workedFirst = records
+    .slice(lastUser + 1, lastAssistant)
+    .some((row) => row.role === "assistant");
+  if (workedFirst) return "interrupted";
+  return lastUser >= 0 ? "refused" : null;
+}
+
+/**
+ * Whether the newest exchange in `rows` ended in Claude's login refusal,
+ * either before the turn ran or part-way through it. Once anything follows
+ * it, the moment has passed.
+ */
+export function latestExchangeIsLoginRefusal(rows: readonly unknown[]): boolean {
+  return loginRefusalExchange(rows) !== null;
 }
 
 function sessionIdentity(session: PersistedNativeAgentSession): EnsureNativeAgentSessionInput {
@@ -106,6 +138,15 @@ function sessionIdentity(session: PersistedNativeAgentSession): EnsureNativeAgen
 export class NativeAgentSignInResends {
   /** Insertion ordered, so the first key is the oldest. */
   private readonly candidates = new Map<string, PersistedNativeAgentSignInResend>();
+  /**
+   * One settle per candidate at a time. The turn-end edge and a client's
+   * `status` both settle the same candidate, usually at the same moment (the
+   * refusal reaching the transcript is what makes the client ask). Without
+   * this, whichever arrived second found the candidate already taken and
+   * answered `false`, so the card asked the user to resend a prompt the
+   * backend was about to send itself.
+   */
+  private readonly settling = new WeakMap<PersistedNativeAgentSignInResend, Promise<boolean>>();
 
   constructor(private readonly host: NativeAgentSignInResendsHost) {}
 
@@ -158,7 +199,7 @@ export class NativeAgentSignInResends {
   noteTurnEnded(session: PersistedNativeAgentSession): void {
     if (!this.candidates.has(session.key)) return;
     this.host.trackScan(
-      this.settleCandidate(session).then(
+      this.settle(session).then(
         () => undefined,
         (error: unknown) => {
           log.warn("sign-in.check-failed", { error: formatLogError(error, { message: false }) });
@@ -182,7 +223,32 @@ export class NativeAgentSignInResends {
     if (!session) return { pending: false };
     const held = sessionSignInResend(session);
     if (held) return { pending: this.heldIsCurrent(session, held) };
-    return { pending: await this.settleCandidate(session).catch(() => false) };
+    if (await this.settle(session).catch(() => false)) return { pending: true };
+    // The turn-end edge may have recorded it between the read above and the
+    // settle, taking the candidate with it: the durable record is the answer.
+    const latest = await this.host.storage.getNativeAgentSession(key);
+    const recorded = latest ? sessionSignInResend(latest) : undefined;
+    return { pending: Boolean(latest && recorded && this.heldIsCurrent(latest, recorded)) };
+  }
+
+  /** Joins only the check for the candidate this snapshot can settle. */
+  private settle(session: PersistedNativeAgentSession): Promise<boolean> {
+    const candidate = this.candidates.get(session.key);
+    if (!candidate) return Promise.resolve(false);
+    if (!this.heldIsCurrent(session, candidate)) {
+      // The journal write that accepts a request can land just after this read.
+      if (session.dispatchedRequestIds?.includes(candidate.requestId)) {
+        this.candidates.delete(session.key);
+      }
+      return Promise.resolve(false);
+    }
+    const running = this.settling.get(candidate);
+    if (running) return running;
+    const task = this.settleCandidate(session, candidate).finally(() => {
+      this.settling.delete(candidate);
+    });
+    this.settling.set(candidate, task);
+    return task;
   }
 
   private heldIsCurrent(
@@ -205,29 +271,22 @@ export class NativeAgentSignInResends {
     return config.global.useHostClaudeCredentials !== false;
   }
 
-  private async settleCandidate(session: PersistedNativeAgentSession): Promise<boolean> {
-    const candidate = this.candidates.get(session.key);
-    if (!candidate) return false;
-    if (
-      candidate.providerSessionId !== session.providerSessionId ||
-      session.dispatchedRequestIds?.at(-1) !== candidate.requestId
-    ) {
-      // The journal write that accepts a request can land just after this read.
-      if (!session.dispatchedRequestIds?.includes(candidate.requestId)) return false;
-      this.candidates.delete(session.key);
-      return false;
-    }
+  private async settleCandidate(
+    session: PersistedNativeAgentSession,
+    candidate: PersistedNativeAgentSignInResend,
+  ): Promise<boolean> {
     const provider = await this.host.observeProvider(sessionIdentity(session));
     if (!provider) return false;
     const rows = await provider.messages(session.providerSessionId, {
       limit: REFUSAL_PROBE_MESSAGES,
     });
-    if (!latestExchangeIsLoginRefusal(rows) || !(await this.signInCanReach(session))) {
-      this.candidates.delete(session.key);
-      return false;
+    let recorded = false;
+    if (latestExchangeIsLoginRefusal(rows) && (await this.signInCanReach(session))) {
+      recorded = await this.host.storage.recordNativeAgentSignInResend(session.key, candidate);
     }
-    const recorded = await this.host.storage.recordNativeAgentSignInResend(session.key, candidate);
-    this.candidates.delete(session.key);
+    if (this.candidates.get(session.key) === candidate) {
+      this.candidates.delete(session.key);
+    }
     return recorded;
   }
 
@@ -248,7 +307,7 @@ export class NativeAgentSignInResends {
     // A refusal whose turn-end edge has not run yet has only its candidate.
     for (const key of Array.from(this.candidates.keys())) {
       const session = await this.host.storage.getNativeAgentSession(key);
-      if (session) await this.settleCandidate(session).catch(() => false);
+      if (session) await this.settle(session).catch(() => false);
     }
     const sessions = await this.host.storage.listNativeAgentSessions();
     let dispatched = 0;
@@ -286,7 +345,8 @@ export class NativeAgentSignInResends {
     const rows = await provider.messages(session.providerSessionId, {
       limit: REFUSAL_PROBE_MESSAGES,
     });
-    if (!latestExchangeIsLoginRefusal(rows)) return superseded();
+    const exchange = loginRefusalExchange(rows);
+    if (!exchange) return superseded();
     // Never over a message the user has started writing since.
     const draftKey = `${session.agent}:${session.environmentId}:${encodeURIComponent(session.logicalSessionKey)}`;
     if (composeDraftHoldsQueue((await this.host.storage.getComposeDraft(draftKey))?.value)) {
@@ -294,16 +354,19 @@ export class NativeAgentSignInResends {
     }
     const taken = await this.host.storage.takeNativeAgentSignInResend(session.key, held.requestId);
     if (!taken) return false;
+    // A turn that already did some of the work is continued, not repeated; its
+    // attachments are in the conversation already.
+    const continued = exchange === "interrupted";
     await this.host.dispatch({
       ...identity,
       origin: session.origin,
       interactionPolicy: session.interactionPolicy,
-      prompt: taken.prompt,
+      prompt: continued ? SIGN_IN_CONTINUE_PROMPT : taken.prompt,
       allowProviderCommands: false,
       requestId: signInResendRequestId(taken.requestId),
       signInResendOf: taken.requestId,
       requireProviderSessionId: taken.providerSessionId,
-      ...(taken.attachments?.length ? { attachments: taken.attachments } : {}),
+      ...(!continued && taken.attachments?.length ? { attachments: taken.attachments } : {}),
       ...(taken.model ? { model: taken.model } : {}),
       ...(taken.reasoningEffort ? { reasoningEffort: taken.reasoningEffort } : {}),
       ...(taken.mode ? { mode: taken.mode } : {}),

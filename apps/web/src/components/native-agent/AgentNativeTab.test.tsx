@@ -673,7 +673,9 @@ describe("AgentNativeTab", () => {
       const tabId = "tab-backend-holds-prompt";
       renderInAppCommandScope(<AgentNativeTab tabId={tabId} data={identity("claude")} isActive />);
 
-      expect(await screen.findByText(/Your message is sent again once you sign in\./)).toBeTruthy();
+      expect(
+        await screen.findByText(/Once you sign in, Claude continues automatically/),
+      ).toBeTruthy();
       expect(getNativeAgentSignInResendMock).toHaveBeenCalledWith({
         environmentId: "env-1",
         agent: "claude",
@@ -689,7 +691,7 @@ describe("AgentNativeTab", () => {
         completedAt: new Date().toISOString(),
       };
       expect(
-        await screen.findByText("Signed in. Sending your message again…", undefined, {
+        await screen.findByText("Signed in. Continuing automatically…", undefined, {
           timeout: 4_000,
         }),
       ).toBeTruthy();
@@ -719,7 +721,9 @@ describe("AgentNativeTab", () => {
       expect(
         await screen.findByText(/After signing in, return here and resend your message/),
       ).toBeTruthy();
-      expect(screen.queryByText(/Your message is sent again once you sign in/) === null).toBe(true);
+      expect(screen.queryByText(/Once you sign in, Claude continues automatically/) === null).toBe(
+        true,
+      );
     });
   });
 

@@ -2105,11 +2105,13 @@ change.
 
 ### Human-only checklist
 
-Check each open task, and each **Needs verification** item or open question
-that names a run, against every line below. Read the task's whole text
-(Problem, Context, Investigation, Decisions) and the file's Current state, not
-only its title or status line. One yes makes the task, or that part of it,
-human-only, whatever its status line says:
+Read each open task's full Problem, Context, Investigation and Decisions and
+the file's Current state. Include each **Needs verification** item or open
+question that names a run. Classify the action that remains. If it only waits
+for a release, a configured CI or other automated run, a recurrence or a date,
+it is `blocked` regardless of the runner's host requirements. Apply every line
+below to any remaining work, including arranging or performing a manual run.
+One yes makes that work human-only regardless of its status line.
 
 1. **An OS or architecture the fleet lacks.** Windows (including Git for
    Windows and WSL), arm64 Linux or an arm64-only image run, an Intel Mac or
@@ -2149,9 +2151,7 @@ human-only, whatever its status line says:
 
 Work an agent can start and finish in an isolated worktree on one headless
 Linux node (rootless Docker) or a macOS node, with loopback fake models,
-throwaway profiles, headless browsers or the iOS simulator, is not
-human-only. A task that only waits for a release, a CI run, a recurrence or a
-date is `blocked`, not human-only.
+throwaway profiles, headless browsers or the iOS simulator, is agent work.
 
 Before finishing a pass:
 
@@ -2160,31 +2160,41 @@ Before finishing a pass:
   split as [`docs/README.md`](docs/README.md#human-only-work) describes. When
   you cannot tell, treat it as human-only and say in the checklist item which
   line it met.
-- **Sweep for missed items.** Search the files in scope for the checklist's
-  words, for example
-  `rg -n -i 'windows|wsl|arm64|aarch64|intel mac|ios device|signed build|two (real )?machines|leaf|tailnet|ssh|rootful|docker desktop|sudo|apparmor|sysctl|keychain|secret service|display|monitor|window manager|physical|sleep|reboot|billed|paid|real login|production|user.s (decision|install|data)|approval|publish|release|upstream' docs/todo/<area>/`,
-  and settle every hit: moved to the checklist, or kept with a one-line reason
-  in your report.
+- **Sweep for missed items.** Search the files in scope for terms that point
+  to a human requirement, for example
+  `rg -n -i '\b(windows|wsl|arm64|aarch64|intel mac|physical ios device|signed build|two (real )?machines|tailnet|rootful|docker desktop|sudo|apparmor|sysctl|keychain|secret service|display setup|(set up|setting up|configure) (a |the )?display|window manager|physical monitor|desktop session|physical access|paid model turns|billed provider login|user.s (decision|real install|real data)|maintainer action|needs approval|cut a release|file an upstream report)\b' docs/todo/<area>/`.
+  Review the matches in context and group them by open task. Report each
+  candidate task once, with the checklist item it moved to or a one-line
+  reason it stayed. Skip matches that refer only to closed work or background
+  context. The full checklist still applies to every open task in scope.
 
 ### Stay inside the ticket's scope
 
 - **Change a to-do's standing only when the ticket or your own edit requires
   it.** Change Status, Needs you, Criticality or rank, or retire, merge,
   renumber or move a file, only when the ticket names that file and that
-  change, or when it follows from your own edit to the file's tasks: you
-  finished or moved its last open task (retire it), a move changed who can
-  act (Status and Needs you), or a move changed its most serious remaining
-  work (re-rate it), as [`docs/README.md`](docs/README.md#maintaining-the-folders)
-  requires.
+  change or when an authorized edit to the file's tasks requires it under
+  [`docs/README.md`](docs/README.md#maintaining-the-folders). Finishing or
+  moving the last open task can require retirement. Narrowing or unblocking a
+  task, including by recording verification evidence, can change Status and
+  Needs you. A change to the most serious remaining work can require a new
+  rating.
+- **Renumber ranks after an authorized index change.** An in-scope row
+  insertion, removal or move authorizes renumbering the affected folder index
+  to `1..n` in the resulting row order. Any further change to relative order
+  or Criticality needs its own authorization under the scope rule.
 - **Never act on your own judgement of a file's state.** Do not retire a
   file, mark a task done or obsolete, or re-rate a file because it looks
   finished, stale or less important. Report the evidence (a merged pull
   request, a commit, a check you ran) as a finding and leave the file as it
   is, unless the ticket asks you to act on it.
-- **Report every change to a file's standing.** List each file whose Status,
-  Needs you, Criticality, rank or existence you changed, with the ticket line
-  or task move that required it. A verifier treats a change missing from that
-  list, or with no such cause, as out of scope.
+- **Report every change to a file's standing.** Report mechanical rank shifts
+  once per affected index and name the authorized row change that caused them.
+  For all other changes to Status, Needs you, Criticality, rank or existence,
+  list each affected file and the ticket line or authorized task edit that
+  directly required it. Cite a recorded result when it changes who can act.
+  A verifier treats an unreported change or a change without an authorized
+  cause as out of scope.
 
 ## Orkestrator
 

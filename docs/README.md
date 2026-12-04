@@ -278,16 +278,16 @@ profiles, the iOS simulator or two dev profiles on one host. Typical reasons:
   site or cutting a release, filing an upstream report, firewall or network
   changes or destructive cleanup on nodes).
 
-A task whose own text says it needs one of these (for example "needs a
-Windows host", "needs a host where the user may use the rootful daemon",
-"needs the deploy and the next Stable release") is human-only, whatever its
-status line says. The root `AGENTS.md` turns these reasons into the
+A remaining action that requires one of these is human-only, whatever its
+status line says. For example, arranging a Windows host or a manual run on a
+rootful Docker node can require the user. A task that only waits for a
+release or a configured automated run is `blocked` regardless of the runner's
+host requirements. The root `AGENTS.md` turns these reasons into the
 [human-only checklist](../AGENTS.md#human-only-checklist) every sorting pass
-applies to each open task, with a sweep for missed items, and limits what a
-pass may change ([Stay inside the ticket's scope](../AGENTS.md#stay-inside-the-tickets-scope)):
-a file's Status, rating, rank or existence changes only when the ticket asks
-or the pass's own task edits require it. A task that only waits for a release or a CI run to happen,
-with agent work to do afterwards, is `blocked`.
+applies to each open task, with a sweep for missed items. Its
+[scope rule](../AGENTS.md#stay-inside-the-tickets-scope) covers standing
+changes required by the ticket or authorized task edits, and rank renumbering
+after an authorized change to the index rows.
 
 An upstream report is the one outward action with its own home: its text is
 a file in [`upstream-issues/`](#upstream-issues), and the checklist carries a

@@ -10,7 +10,7 @@
  */
 import type { DigestRecord, DigestSignal } from "./ledger.js";
 import { IMPROVED_RATIO } from "./ledger.js";
-import { explainSignal } from "./explain.js";
+import { diagnosticLiteral, explainSignal } from "./explain.js";
 import type { SignalCategory } from "./signals.js";
 
 const CATEGORY_NOUN: Readonly<Record<SignalCategory, string>> = {
@@ -40,6 +40,10 @@ function rounded(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+function formatWindow(days: number): string {
+  return days < 1 ? plural(rounded(days * 24), "hour") : plural(rounded(days), "day");
+}
+
 export function ticketFor(
   signal: DigestSignal,
   digest: DigestRecord,
@@ -52,10 +56,12 @@ export function ticketFor(
   const target = `at most ${Math.round(signal.measure.value * IMPROVED_RATIO * 1000) / 1000} ${signal.measure.unit}`;
   const last = day(signal.lastAt);
   const first = day(signal.firstAt);
+  const window = formatWindow(digest.window.days);
+  const signature = diagnosticLiteral(signal.signature);
   const howOften =
     signal.measure.kind === "rate"
-      ? `Seen ${plural(signal.count, "time")} on ${plural(signal.activeDays, "day")} over the last ${rounded(digest.window.days)} days (about ${formatValue(signal.measure.value, signal.measure.unit)})${last ? `, most recently on ${last}` : ""}${machines ? `, on ${machines}` : ""}.`
-      : `At worst ${formatValue(signal.measure.value, signal.measure.unit)}, seen ${plural(signal.count, "time")} over the last ${rounded(digest.window.days)} days${machines ? `, on ${machines}` : ""}.`;
+      ? `Seen ${plural(signal.count, "time")} on ${plural(signal.activeDays, "day")} over the last ${window} (about ${formatValue(signal.measure.value, signal.measure.unit)})${last ? `, most recently on ${last}` : ""}${machines ? `, on ${machines}` : ""}.`
+      : `At worst ${formatValue(signal.measure.value, signal.measure.unit)}, seen ${plural(signal.count, "time")} over the last ${window}${machines ? `, on ${machines}` : ""}.`;
 
   const description = [
     `${CATEGORY_NOUN[signal.category]} in the app's own diagnostics. ${howOften}`,
@@ -75,9 +81,10 @@ export function ticketFor(
     "### How often and where",
     `- ${howOften}`,
     first && first !== last ? `- First seen on ${first}.` : null,
+    signal.lastAt ? `- Last observed at ${signal.lastAt}.` : null,
     versions ? `- By app version: ${versions}.` : null,
     ...explanation.details.map((line) => `- ${line}`),
-    `- Signature: \`${signal.signature}\` (${signal.category}, from the ${signal.source}). Self-improvement tracks the problem by this name.`,
+    `- Signature: ${signature} (${signal.category}, from the ${signal.source}). Self-improvement tracks the problem by this name.`,
     "",
     "### Where to start",
     ...explanation.lookFirst.map((line) => `- ${line}`),
@@ -88,6 +95,6 @@ export function ticketFor(
   ]
     .filter((line) => line !== null)
     .join("\n");
-  const criteria = `On the release that carries the fix, \`${signal.signature}\` is ${target} over at least a day of use (self-improvement checks this).`;
+  const criteria = `On the release that carries the fix, ${signature} is ${target} over at least a day of use (self-improvement checks this).`;
   return { title: explanation.title.slice(0, 140), description, criteria };
 }

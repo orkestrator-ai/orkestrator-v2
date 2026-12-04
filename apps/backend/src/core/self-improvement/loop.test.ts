@@ -103,6 +103,29 @@ describe("a self-improvement run", () => {
     expect(board.tickets.size).toBe(2);
   });
 
+  test("drafts an unregistered area and files it alongside the other candidates", async () => {
+    const { board, loop } = setup();
+    const signature = "constructor:operation.failed";
+    const bundle = {
+      ...BEFORE,
+      essential: [
+        ...BEFORE.essential!,
+        ...repeat(NOW - 13 * DAY + HOUR, 42, DAY / 6, {
+          level: "error",
+          area: "constructor",
+          event: "operation.failed",
+        }),
+      ],
+    };
+    const draft = await loop(bundle, NOW - 6 * DAY, true);
+    expect(draft.wouldCreate.map((item) => item.signature)).toEqual([signature, KILLS, DISK]);
+    const filed = await loop(bundle, NOW - 6 * DAY);
+    expect(filed.created.map((item) => item.signature)).toEqual([signature, KILLS, DISK]);
+    expect(board.ticketFor(signature).description).toContain(
+      "no description in the log vocabulary",
+    );
+  });
+
   test("a done ticket is watched on newer versions, then confirmed or sent back", async () => {
     const { board, loop, stateDir } = setup();
     await loop(BEFORE, NOW - 6 * DAY);

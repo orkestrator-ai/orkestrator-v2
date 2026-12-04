@@ -156,6 +156,21 @@ const HEALTH_DOC =
 const STORAGE_DOC =
   "docs/architecture/storage.md describes the stores, their leases and transactions.";
 
+/** Keep archive identifiers literal even when they contain Markdown punctuation. */
+export function diagnosticLiteral(value: string): string {
+  const text = value.replace(/\s+/g, " ").trim();
+  let longestRun = 0;
+  for (const [run] of text.matchAll(/`+/g)) longestRun = Math.max(longestRun, run.length);
+  if (longestRun === 0) return `\`${text}\``;
+  const delimiter = "`".repeat(longestRun + 1);
+  return `${delimiter} ${text} ${delimiter}`;
+}
+
+/** Derived signatures normally use labels. Recheck them before rendering a command. */
+function labelSearch(label: string, directory: string): string {
+  return /^[A-Za-z0-9._-]+$/.test(label) ? ` (\`git grep -nF -e '${label}' -- ${directory}\`)` : "";
+}
+
 function derived(signal: Pick<Signal, "signature" | "source">): Derived | null {
   const [head = "", second = "", ...rest] = signal.signature.split(":");
   const name = rest.join(":");
@@ -204,9 +219,11 @@ function derived(signal: Pick<Signal, "signature" | "source">): Derived | null {
   }
   if (head === "backend" && second === "event-loop-stalls") {
     return {
-      what: "The backend's event loop (the single thread that answers every request from the window, the bridges and the CLI) was blocked by long-running synchronous work, so every other request waited until it finished.",
+      what: "The backend's event-loop timer ran late. While the event loop is stalled, requests from the window, agent bridges and CLI can slow down or time out.",
+      impact: "The window, terminals and agent sessions can stop responding during a stall.",
       lookFirst: [
-        "The essential log's `event-loop` `stalled` lines name what ran during each stall (SQLite calls, commands, recurring jobs); docs/architecture/logging.md, “What ran during a stall”, explains them.",
+        "Look for `event-loop` `stalled` entries near the reported time. The essential log can contain entries for stalls of 10 seconds or more. Shorter stalls may appear in the full application log if Save logs to disk was on and warning entries were enabled.",
+        "Check any recorded context for possible causes, including long synchronous work such as SQLite calls. See “What ran during a stall” in docs/architecture/logging.md.",
       ],
     };
   }
@@ -215,17 +232,17 @@ function derived(signal: Pick<Signal, "signature" | "source">): Derived | null {
     const outcome = rest.at(-1);
     if (outcome === "failed") {
       return {
-        what: `The backend's recurring job \`${kind}\` (work it runs on a timer, such as maintenance or activity checks) failed on some of its runs.`,
+        what: `The backend's recurring job ${diagnosticLiteral(kind)} (work it runs on a timer, such as maintenance or activity checks) failed on some of its runs.`,
         lookFirst: [
-          `Find where the \`${kind}\` job is registered (\`git grep -n '${kind}' -- apps/backend/src\`) and what it throws.`,
+          `Find where the job is registered${labelSearch(kind, "apps/backend/src")} and what it throws.`,
         ],
       };
     }
     if (outcome === "busy") {
       return {
-        what: `The backend's recurring job \`${kind}\` keeps the backend busy for a large share of every hour, which leaves less time for everything else.`,
+        what: `The backend's recurring job ${diagnosticLiteral(kind)} keeps the backend busy for a large share of every hour, which leaves less time for everything else.`,
         lookFirst: [
-          `Find where the \`${kind}\` job is registered (\`git grep -n '${kind}' -- apps/backend/src\`) and whether it can skip unchanged work or run less often.`,
+          `Find where the job is registered${labelSearch(kind, "apps/backend/src")} and whether it can skip unchanged work or run less often.`,
         ],
       };
     }
@@ -245,12 +262,12 @@ function derived(signal: Pick<Signal, "signature" | "source">): Derived | null {
       ...rest,
     ];
     return {
-      what: `A desktop window's interface (the renderer) hit an error of class \`${errorClass}\`, caught by \`${boundary}\`. Every occurrence has the same fingerprint (\`${fingerprint}\`), so it is one recurring failure rather than many different ones.`,
+      what: `A desktop window's interface (the renderer) hit an error of class ${diagnosticLiteral(errorClass)}, caught by ${diagnosticLiteral(boundary)}. Every occurrence has the same fingerprint (${diagnosticLiteral(fingerprint)}), so it is one recurring failure rather than many different ones.`,
       impact:
         "Depending on where it is caught, part of the window stops working or shows an error panel until it is reloaded.",
       lookFirst: [
         "docs/architecture/logging.md, “Renderer failures in the essential log”, explains the class, boundary and fingerprint.",
-        `Find the boundary in the renderer (\`git grep -n '${boundary}' -- apps/web/src\`).`,
+        `Find the boundary in the renderer${labelSearch(boundary, "apps/web/src")}.`,
       ],
     };
   }
@@ -270,7 +287,7 @@ function derived(signal: Pick<Signal, "signature" | "source">): Derived | null {
         impact:
           "The change that was waiting did not happen, so a save, a status update or a background job was lost or failed.",
         lookFirst: [
-          `Find who holds the \`${name}\` lease for a long time (\`git grep -n '${name}' -- apps/backend/src/core/storage\`).`,
+          `Find who holds the lease for a long time${labelSearch(name, "apps/backend/src/core/storage")}.`,
           STORAGE_DOC,
         ],
       };
@@ -329,8 +346,7 @@ const CODE_MEANINGS: Readonly<Record<string, string>> = {
 };
 
 function meaningOf(code: string): string | null {
-  const known = CODE_MEANINGS[code];
-  if (known) return known;
+  if (Object.hasOwn(CODE_MEANINGS, code)) return CODE_MEANINGS[code]!;
   const exit = /^code-(\d+)$/.exec(code);
   if (exit) {
     return `code-${exit[1]} means the process exited by itself with exit code ${exit[1]}${exit[1] === "0" ? " (it thought it had finished normally)" : " (a failure)"}.`;
@@ -401,7 +417,9 @@ export function explainEvidence(evidence: Signal["evidence"]): string[] {
         lines.push(`The longest-lived process ran for ${duration(number)} before it ended.`);
         break;
       case "oomKills":
-        lines.push(`The process was killed for running out of memory ${times(number)}.`);
+        lines.push(
+          `The backend's Linux control group (cgroup) recorded up to ${number} out-of-memory ${number === 1 ? "kill" : "kills"} during a single affected run.`,
+        );
         break;
       case "staleForMs":
         lines.push(`The state was stale for up to ${duration(number)}.`);
@@ -492,11 +510,8 @@ function loggedEvent(signal: Pick<Signal, "title">): LoggedEvent | null {
   };
 }
 
-function eventDescription(spec: LogAreaSpec | undefined, event: string): string | null {
-  const entry = spec?.events[event];
-  if (!entry) return null;
-  return typeof entry === "string" ? entry : entry.description;
-}
+// Same grammar as the area and event names checked by log-vocabulary.test.ts.
+const LOG_NAME = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*$/;
 
 export function explainSignal(signal: Signal): SignalExplanation {
   const details = explainEvidence(signal.evidence);
@@ -520,13 +535,10 @@ export function explainSignal(signal: Signal): SignalExplanation {
   }
 
   const logged = signal.source === "essential-log" ? loggedEvent(signal) : null;
-  const vocabulary = LOG_VOCABULARY as Readonly<Record<string, LogAreaSpec>>;
-  const spec = logged ? vocabulary[logged.area] : undefined;
-  const description = logged ? eventDescription(spec, logged.event) : null;
   if (!logged) {
     return {
       title: signal.title,
-      what: `${signal.title}.`,
+      what: `${signal.source === "essential-log" ? diagnosticLiteral(signal.title) : signal.title}.`,
       impact: CATEGORY_IMPACT[signal.category],
       background: backgroundFor(signal.signature.split(":")[0]!),
       recorded: [`Recorded in the app's ${sourceName(signal.source)}.`],
@@ -535,6 +547,13 @@ export function explainSignal(signal: Signal): SignalExplanation {
     };
   }
 
+  const vocabulary: Readonly<Record<string, LogAreaSpec>> = LOG_VOCABULARY;
+  const spec = Object.hasOwn(vocabulary, logged.area) ? vocabulary[logged.area] : undefined;
+  const eventSpec =
+    spec && Object.hasOwn(spec.events, logged.event) ? spec.events[logged.event] : undefined;
+  const description = typeof eventSpec === "string" ? eventSpec : eventSpec?.description;
+  const areaText = diagnosticLiteral(logged.area);
+  const eventText = diagnosticLiteral(logged.event);
   const named = areaName(spec);
   const extras = [logged.provider, logged.qualifier].filter(Boolean).join(", ");
   const title = capitalise(
@@ -543,13 +562,13 @@ export function explainSignal(signal: Signal): SignalExplanation {
   const where = named
     ? `It happened in the ${named}.`
     : spec
-      ? `It happened in the \`${logged.area}\` part of the app: ${firstSentence(spec.description)}`
+      ? `It happened in the ${areaText} part of the app: ${firstSentence(spec.description)}`
       : "";
   const meaning = logged.qualifier ? meaningOf(logged.qualifier) : null;
   const what = [
     description
       ? firstSentence(description)
-      : `The app logged the event \`${logged.event}\` in its \`${logged.area}\` area.`,
+      : `The app logged the event ${eventText} in its ${areaText} area.`,
     where,
     logged.provider ? `The agent platform involved was ${logged.provider}.` : null,
     logged.qualifier
@@ -560,7 +579,7 @@ export function explainSignal(signal: Signal): SignalExplanation {
     .join(" ");
 
   const recorded = [
-    `Log event \`${logged.event}\` in the \`${logged.area}\` area${typeof signal.evidence.level === "string" ? `, at ${signal.evidence.level} level` : ""}.`,
+    `Log event ${eventText} in the ${areaText} area${typeof signal.evidence.level === "string" ? `, at ${signal.evidence.level} level` : ""}.`,
   ];
   if (spec) recorded.push(`The \`${logged.area}\` area covers: ${spec.description}`);
   if (!description) {
@@ -576,6 +595,21 @@ export function explainSignal(signal: Signal): SignalExplanation {
     );
   }
 
+  const lookFirst: string[] = [];
+  if (LOG_NAME.test(logged.event)) {
+    lookFirst.push(
+      `Find where the event is written with \`git grep -nF -e '"${logged.event}"' -- apps bridges packages\`.`,
+    );
+  }
+  if (eventSpec !== undefined) {
+    lookFirst.push(
+      `Find the declaration in \`packages/protocol/src/log-vocabulary/\` under the \`${logged.area}\` area.`,
+    );
+  }
+  lookFirst.push(
+    "The saved diagnostics keep no error messages or stack traces. On an affected machine with Settings → Save logs to disk enabled, check the full application log around the times above (docs/architecture/logging.md).",
+  );
+
   return {
     title: title.length <= 140 ? title : signal.title,
     what,
@@ -583,10 +617,7 @@ export function explainSignal(signal: Signal): SignalExplanation {
     background: backgroundFor(logged.area),
     recorded,
     details,
-    lookFirst: [
-      `Find where the event is written: \`git grep -n '"${logged.event}"' -- apps bridges packages\`. Its declaration is in \`packages/protocol/src/log-vocabulary/\` under the \`${logged.area}\` area.`,
-      "The saved diagnostics keep no error messages or stack traces, by design. On an affected machine with Settings → Save logs to disk turned on, the full application log has the message around the times above (docs/architecture/logging.md).",
-    ],
+    lookFirst,
   };
 }
 

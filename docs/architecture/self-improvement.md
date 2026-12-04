@@ -134,8 +134,9 @@ the wording in `explain.ts`) therefore explains it:
 - **Title.** Readable: the part of the app, the event in words, and the
   platform and failure kind (`Claude bridge: prompt processing failed
   (claude)`). Signals the digest measures itself keep their own sentence.
-- **Summary.** The kind of problem and how often it was seen, when last and
-  on which machines.
+- **Summary.** The kind of problem, how often it was seen, and on which
+  machines. Rate summaries also show the latest date. Windows shorter than a
+  day are shown in hours.
 - **Problem.** What happened in plain words, and why it matters to someone
   using the app. A logged event's meaning is the event's sentence in the
   [log vocabulary](logging.md#vocabulary), so a new event is explained as
@@ -143,10 +144,12 @@ the wording in `explain.ts`) therefore explains it:
   `code-1`) is spelled out. Crashes, memory, CPU, stalls, recurring jobs and
   the database figures have their own explanations.
 - **Context.** Background on the part of the app involved, what the app
-  recorded, the figures with each evidence field as a sentence, the
-  signature the ledger tracks, and where to start: a `git grep` for the
-  event, the relevant doc, and a reminder to reproduce before fixing (the
-  diagnostics hold no messages or stacks).
+  recorded, the full timestamp of the latest observation, and the signature
+  the ledger tracks. Investigation guidance includes a literal `git grep`
+  for log event names that follow the vocabulary grammar and a vocabulary
+  pointer when the event is declared. The ticket points to relevant docs and
+  asks readers to reproduce before fixing. The diagnostics hold no messages
+  or stacks.
 - **Notes** and the acceptance criterion: how the next runs check the fix.
 
 ## Leaf nodes

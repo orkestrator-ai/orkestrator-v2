@@ -204,8 +204,8 @@ export interface SelfImprovementTrackedItem {
   baseline: number | null;
   unit: string;
   /**
-   * When the problem was first tracked: for a ticket a run filed, when the
-   * ticket was created. Absent from an older backend.
+   * When the Kanban ticket was created. Absent when the ticket cannot be
+   * resolved or when an older backend omits the field.
    */
   createdAt?: string;
   updatedAt: string;

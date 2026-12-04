@@ -5,6 +5,7 @@ import type {
   SelfImprovementTrackedItem,
 } from "@orkestrator/protocol/self-improvement";
 import { ArrowUpRight } from "lucide-react";
+import { useId } from "react";
 import { cn } from "@/lib/utils";
 import { SETTINGS_CARD_CLASS, SettingsSectionHeader } from "./SettingsPageLayout";
 
@@ -309,8 +310,7 @@ function TrackedTicketRow({
   item: SelfImprovementTrackedItem;
   onOpen: (() => void) | null;
 }) {
-  // When the problem was first tracked, which for a ticket a run filed is when
-  // the ticket was created. An older backend does not send it.
+  const createdId = useId();
   const created = formatWhen(item.createdAt);
   const content = (
     <>
@@ -320,10 +320,12 @@ function TrackedTicketRow({
       </span>
       {created ? (
         <time
+          id={createdId}
           dateTime={item.createdAt}
           className="text-xs tabular-nums text-zinc-400"
           title={`Created ${created}`}
         >
+          <span className="sr-only">Created </span>
           {created}
         </time>
       ) : null}
@@ -348,6 +350,7 @@ function TrackedTicketRow({
         type="button"
         onClick={onOpen}
         aria-label={`Open ticket: ${item.title}`}
+        aria-describedby={created ? createdId : undefined}
         className={cn(
           TRACKED_ROW_CLASS,
           "group w-full cursor-pointer text-left transition-colors hover:bg-zinc-800/40 focus-visible:bg-zinc-800/40 focus-hairline",

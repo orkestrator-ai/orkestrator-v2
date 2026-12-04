@@ -70,6 +70,7 @@ export interface SelfImprovementDeps {
   /** A diagnostics bundle archive of this backend, as `buildDiagnosticsBundle` builds it. */
   exportBundle(): Promise<Buffer>;
   board(projectId: string): Board;
+  ticketCreatedAt(ticketId: string): string | undefined;
   /**
    * On a command node: this machine and its connected leaf nodes, whose
    * diagnostics and conversations a run reads too. Null, or no leaves, on any
@@ -212,19 +213,22 @@ export class SelfImprovementService {
     const tracked: SelfImprovementTrackedItem[] = Object.values(ledger.entries)
       .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
       .slice(0, MAX_TRACKED)
-      .map((entry) => ({
-        signature: entry.signature,
-        title: entry.title,
-        kind: entry.source === "insights" ? "insight" : "diagnostics",
-        status: entry.status,
-        ticket: entry.ticket ?? null,
-        ...(entry.projectId ? { projectId: entry.projectId } : {}),
-        verdict: entry.observations.at(-1)?.verdict ?? null,
-        baseline: entry.baseline?.value ?? null,
-        unit: entry.baseline?.unit ?? "",
-        createdAt: entry.createdAt,
-        updatedAt: entry.updatedAt,
-      }));
+      .map((entry) => {
+        const createdAt = entry.ticket ? this.deps.ticketCreatedAt(entry.ticket) : undefined;
+        return {
+          signature: entry.signature,
+          title: entry.title,
+          kind: entry.source === "insights" ? "insight" : "diagnostics",
+          status: entry.status,
+          ticket: entry.ticket ?? null,
+          ...(entry.projectId ? { projectId: entry.projectId } : {}),
+          verdict: entry.observations.at(-1)?.verdict ?? null,
+          baseline: entry.baseline?.value ?? null,
+          unit: entry.baseline?.unit ?? "",
+          ...(createdAt ? { createdAt } : {}),
+          updatedAt: entry.updatedAt,
+        };
+      });
     const themes = Object.values(loadThemes(insightsDir(this.stateDir)).themes)
       .sort((left, right) => right.updatedAt - left.updatedAt)
       .slice(0, MAX_THEMES)

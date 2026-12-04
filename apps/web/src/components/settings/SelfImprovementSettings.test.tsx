@@ -267,12 +267,13 @@ describe("Settings → Self-improvement", () => {
 
   test("a tracked ticket shows when it was created instead of its ticket id", async () => {
     render(fakeApi(status()));
-    const row = await screen.findByRole("button", {
-      name: "Open ticket: Agents keep reaching for npm",
-    });
     const created = new Date("2026-11-02T14:30:00.000Z").toLocaleString(undefined, {
       dateStyle: "medium",
       timeStyle: "short",
+    });
+    const row = await screen.findByRole("button", {
+      name: "Open ticket: Agents keep reaching for npm",
+      description: `Created ${created}`,
     });
     const time = within(row).getByText(created);
     expect(time.tagName).toBe("TIME");
@@ -281,6 +282,7 @@ describe("Settings → Self-improvement", () => {
     // An older backend sends no creation time: the row shows neither.
     const older = screen.getByRole("button", {
       name: "Open ticket: local-server bridge.exited (codex): SIGKILL",
+      description: "",
     });
     expect(older.querySelector("time")).toBe(null);
     expect(within(older).queryByText("#412")).toBe(null);

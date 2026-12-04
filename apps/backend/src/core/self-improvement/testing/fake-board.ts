@@ -5,6 +5,7 @@
 import type { Board, BoardTicket } from "../loop.js";
 
 export interface FakeTicket extends BoardTicket {
+  createdAt?: string;
   description: string;
   criteria: string;
   comments: string[];
@@ -29,6 +30,7 @@ export class FakeBoard implements Board {
   constructor(
     readonly projectId = "p1",
     firstId = 100,
+    private readonly now = () => new Date(),
   ) {
     this.nextId = firstId;
   }
@@ -55,6 +57,7 @@ export class FakeBoard implements Board {
       id,
       title: input.title,
       status: "backlog",
+      createdAt: this.now().toISOString(),
       description: input.description,
       criteria: input.criteria,
       comments: [],

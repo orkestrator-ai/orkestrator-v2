@@ -65,10 +65,10 @@ conversations for an insight), a run judges each fix. A fix that worked is
 the run comments with the numbers and **moves the ticket back to the
 backlog**.
 
-The page also lists the last run's results, every tracked ticket with when it
-was filed (when the problem was first tracked) and where its fix stands, and
-the conversation themes. Selecting a tracked ticket closes Settings and opens
-it on the board of the project that holds it.
+The page also lists the last run's results, the tracked tickets and where
+their fixes stand, and the conversation themes. Each tracked ticket shows the
+creation date from its board record when available. Selecting a tracked ticket
+closes Settings and opens it on the board of the project that holds it.
 
 From a terminal, with a default CLI connection
 ([public-cli.md](public-cli.md#selecting-a-backend)):

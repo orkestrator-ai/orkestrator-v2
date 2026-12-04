@@ -54,7 +54,8 @@ interface Harness {
 
 function harness(overrides: Partial<SelfImprovementDeps> = {}): Harness {
   const { dir, remove } = temporaryDirectory("self-improvement-service-");
-  const board = new FakeBoard();
+  const clock = { now: NOW };
+  const board = new FakeBoard("p1", 100, () => new Date(clock.now));
   const state: Harness = {
     service: undefined as never,
     board,
@@ -63,7 +64,7 @@ function harness(overrides: Partial<SelfImprovementDeps> = {}): Harness {
       enabled: true,
       settings: { projectId: "p1", conversationReview: false, dailyRun: false },
     },
-    clock: { now: NOW },
+    clock,
     exportCalls: 0,
     failExport: false,
   };
@@ -81,6 +82,7 @@ function harness(overrides: Partial<SelfImprovementDeps> = {}): Harness {
       });
     },
     board: () => board,
+    ticketCreatedAt: (ticketId) => board.tickets.get(ticketId)?.createdAt,
     claudeLaunch: async () => {
       throw new Error("not used: the conversation review is off");
     },
@@ -152,11 +154,39 @@ describe("starting a run", () => {
         // The board that holds the ticket, so Settings opens it there even
         // after the receiving project changes.
         projectId: "p1",
-        // When it was first tracked, which Settings shows as the ticket's creation.
         createdAt: new Date(NOW).toISOString(),
       }),
     ]);
     expect(h.board.tickets.size).toBe(1);
+  });
+
+  test("reports a linked ticket's original creation time and omits it after deletion", async () => {
+    const h = harness();
+    const createdAt = new Date(NOW - 7 * DAY).toISOString();
+    const ticket = "7";
+    const signature = "storage:snapshot.failed:ENOSPC";
+    h.board.tickets.set(ticket, {
+      id: ticket,
+      title: "storage snapshot.failed: ENOSPC",
+      status: "in-progress",
+      createdAt,
+      comments: [],
+      description: "",
+      criteria: "",
+      labels: [],
+    });
+
+    expect((await h.service.run({ trigger: "manual" })).started).toBe(true);
+    await settle(h.service);
+
+    const status = await h.service.status();
+    expect(status.lastRun?.linked).toEqual([{ ticket, signature }]);
+    expect(status.tracked).toEqual([expect.objectContaining({ ticket, signature, createdAt })]);
+
+    h.board.tickets.delete(ticket);
+    const afterDeletion = await h.service.status();
+    expect(afterDeletion.tracked[0]).toMatchObject({ ticket, signature });
+    expect(afterDeletion.tracked[0]).not.toHaveProperty("createdAt");
   });
 
   test("reports which stage a run is on while it works, then drops the progress", async () => {

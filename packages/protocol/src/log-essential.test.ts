@@ -449,6 +449,8 @@ describe("bridge.codex http.request-failed", () => {
     for (const route of [
       "/session/0f8fad5b-d9cb-469f-a165-70867728950e/messages",
       "/session/thread9/status",
+      "/session/private-session/messages",
+      "/unregistered/:id/messages",
       "session/:id",
       SECRET,
     ]) {
@@ -465,6 +467,28 @@ describe("bridge.codex http.request-failed", () => {
         TS,
       ),
     ).toBeNull();
+  });
+
+  test("keeps only declared fields for an app-server warning", () => {
+    const error = Object.assign(new Error(SECRET), { name: "AppServerRpcError" });
+    expect(
+      projectEssentialRecord(
+        record("bridge.codex", "http.engine-failed", "warn", {
+          method: "GET",
+          route: "/global/auth",
+          path: SECRET,
+          error: formatLogError(error),
+        }),
+        TS,
+      ),
+    ).toEqual({
+      orklog: 1,
+      ts: TS,
+      area: "bridge.codex",
+      level: "warn",
+      event: "http.engine-failed",
+      fields: { method: "GET", route: "/global/auth", "error.name": "AppServerRpcError" },
+    });
   });
 });
 

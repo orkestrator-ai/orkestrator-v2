@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { CompressionStream as NodeCompressionStream } from "node:stream/web";
+import { CODEX_ROUTE_TEMPLATES } from "@orkestrator/protocol/log-essential";
 import { HTTPException } from "hono/http-exception";
 import {
   AUTH_SECRET_CANARIES,
@@ -111,6 +112,21 @@ describe("engine failures", () => {
 });
 
 describe("route failures", () => {
+  test("the essential log allowlist matches the registered routes and middleware", () => {
+    expect(new Set(app.routes.map((route) => route.path))).toEqual(CODEX_ROUTE_TEMPLATES);
+  });
+
+  test("failure during session restore middleware records its pattern", async () => {
+    const { status, body, output } = await failingRequest(
+      "whenSessionsRestored",
+      new Error("session restore failed"),
+      "/session/private-session/messages",
+    );
+    expect({ status, body }).toEqual({ status: 500, body: "Internal Server Error" });
+    expect(output).toContain('http.request-failed method=GET route="/session/*"');
+    expect(output).not.toContain("private-session");
+  });
+
   test("a failed account read is a warning, keeps the 500, and logs no secret or error data", async () => {
     const { status, body, output } = await failingRequest(
       "readAuthStatus",
@@ -122,9 +138,7 @@ describe("route failures", () => {
       "/global/auth",
     );
     expect({ status, body }).toEqual({ status: 500, body: "Internal Server Error" });
-    expect(output).toContain(
-      "[bridge.codex] http.engine-failed method=GET route=/global/auth path=/global/auth",
-    );
+    expect(output).toContain("[bridge.codex] http.engine-failed method=GET route=/global/auth");
     expect(output).toContain("error.name=AppServerRpcError");
     expect(output).not.toContain("http.request-failed");
     expectNothingSecretLogged(output, "Codex auth failure");
@@ -148,9 +162,7 @@ describe("route failures", () => {
       "/global/models",
     );
     expect(status).toBe(500);
-    expect(output).toContain(
-      "[bridge.codex] http.request-failed method=GET route=/global/models path=/global/models",
-    );
+    expect(output).toContain("[bridge.codex] http.request-failed method=GET route=/global/models");
   });
 
   test("unexpected route errors stay errors and retain redacted stack frames", async () => {

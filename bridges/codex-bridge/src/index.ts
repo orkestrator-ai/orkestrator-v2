@@ -207,9 +207,8 @@ export const app = new Hono();
  *
  * Both branches answer the same 500: the backend reads a prompt's 500 as an
  * ambiguous dispatch and a 503 as "not processed", and an app-server timeout or
- * exit cannot prove the turn did not start. Only the log level differs. `route`
- * is the registered template (`/session/:id/messages`), never a session id, so
- * the essential log can keep it.
+ * exit cannot prove the turn did not start. Both events reach the essential log
+ * with the registered route or middleware pattern.
  */
 app.onError((error, c) => {
   if (error instanceof PolicyWideningRefusedError) {
@@ -223,7 +222,6 @@ app.onError((error, c) => {
   const fields = {
     method: c.req.method,
     route: c.req.routePath,
-    path: c.req.path,
   };
   if (isCodexEngineFailure(error)) {
     log.warn("http.engine-failed", { ...fields, error: formatLogError(error, { stack: false }) });

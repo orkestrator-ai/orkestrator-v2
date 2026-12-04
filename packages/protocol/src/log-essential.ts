@@ -8,6 +8,8 @@ import {
 } from "./log-vocabulary/index.js";
 import type { LogLevel, LogRecord, LogWireValue } from "./logger.js";
 
+export { CODEX_ROUTE_TEMPLATES, isEssentialLabel } from "./log-essential-labels.js";
+
 /**
  * Decides what the always-on essential log may hold; `node/essential-log.ts`
  * writes it. Browser-safe and dependency-free apart from the vocabulary.

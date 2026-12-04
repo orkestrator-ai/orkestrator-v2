@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, test, expect } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { projectEssentialRecord } from "@orkestrator/protocol/log-essential";
+import { parseLogRecordLine } from "@orkestrator/protocol/logger";
 import { bridgeDiagnosticPayloads } from "@orkestrator/protocol/testing/bridge-diagnostic-lines";
 import { UNMAPPED_PID } from "@orkestrator/protocol/testing/fake-pids";
 
@@ -78,14 +80,18 @@ async function run(env: Record<string, string>) {
   // The result is the last JSON line; bridge diagnostics (`[bridge-diagnostics] ...`,
   // printed when ORKESTRATOR_BRIDGE_DEBUG is set) can share stdout with it.
   const lines = stdout.trim().split("\n");
-  const line = lines.findLast((entry) => entry.startsWith("{"));
+  const line = lines.findLast((entry) => entry.startsWith("{") && !parseLogRecordLine(entry));
   if (!line) {
     // Exit 0 with no result is the bridge's own SIGTERM/SIGINT or parent-exit
     // drain: something outside the test stopped the harness. The harness says
     // which signal on stderr.
     throw new Error(`harness produced no output (exit ${code}):\n${stderr.slice(0, 3_000)}`);
   }
-  return { ...(JSON.parse(line) as HarnessOutput), diagnostics: bridgeDiagnosticPayloads(lines) };
+  return {
+    ...(JSON.parse(line) as HarnessOutput),
+    diagnostics: bridgeDiagnosticPayloads(lines),
+    logs: [...lines, ...stderr.split("\n")].flatMap((line) => parseLogRecordLine(line) ?? []),
+  };
 }
 
 function step(output: HarnessOutput, name: string): StepResult {
@@ -165,6 +171,30 @@ describe("app-server engine over HTTP", () => {
     });
 
     expect(step(output, "close").body).toMatchObject({ closed: true, retained: true });
+  }, 60_000);
+
+  test("an account/read RPC rejection reaches the HTTP route and survives error-only logging", async () => {
+    const output = await run({
+      CODEX_BRIDGE_HTTP_HARNESS_READY_TIMEOUT_MS: "15000",
+      FAKE_CODEX_SCRIPT: "account-read-fails",
+      ORKESTRATOR_BRIDGE_LOG_RELAY: "1",
+      ORKESTRATOR_LOG_FORMAT: "json",
+      ORKESTRATOR_LOG_LEVEL: "error",
+    });
+    expect(step(output, "auth")).toEqual({
+      step: "auth",
+      status: 500,
+      body: "Internal Server Error",
+    });
+    const warning = output.logs.find((record) => record.event === "http.engine-failed");
+    expect(warning).toBeDefined();
+    expect(warning?.essentialOnly).toBe(true);
+    expect(projectEssentialRecord(warning!, warning!.ts)?.fields).toEqual({
+      method: "GET",
+      route: "/global/auth",
+      "error.name": "AppServerRpcError",
+      "error.code": -32000,
+    });
   }, 60_000);
 
   test("a version-mismatched binary still starts, and health reports what it found", async () => {

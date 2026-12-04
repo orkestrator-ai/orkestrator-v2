@@ -42,6 +42,7 @@ Code loads them automatically when it reads a file there, other agents may not.
 | The `/goal` loop (`native-agent/goal*`, `report_goal`) | [`docs/architecture/goals.md`](docs/architecture/goals.md) |
 | Suborks (`native-agent/subork*`, `agent-tools-subork*`, `control-mcp/coordinator-suborks.ts`, `coordinator/subork-actions.ts`, `ask_agents`) | [`docs/architecture/suborks.md`](docs/architecture/suborks.md) |
 | Unified federation plan work items (`plans/unified/`): starting one, updating its status | [`plans/unified/0000-index.md`](plans/unified/0000-index.md#how-to-use-this-board) |
+| To-dos (`docs/todo/`): sorting or classifying them, moving work to the manual-test checklist, changing a file's status, rating or existence | [`docs/README.md`](docs/README.md#todo), then [Sorting to-dos](#sorting-to-dos) below |
 
 ## Show every visual change as an image in the transcript
 
@@ -2092,6 +2093,98 @@ not exist. The guard stage's `retired-todo-citations` check fails when a code
 comment cites `to-do NNNN` for a to-do with no file, unless it is marked
 retired; repoint it to the pull request that did the work
 ([linting.md](docs/development/linting.md#retired-to-do-citations)).
+
+## Sorting to-dos
+
+These rules apply to every pass that sorts, classifies or audits to-dos under
+`docs/todo/` (moving human-only work to the manual-test checklist, setting
+Status and Needs you) and to every worker acting on a to-do. The folder,
+status and checklist rules are in [`docs/README.md`](docs/README.md#todo);
+this section adds the checklist each pass applies and limits what a pass may
+change.
+
+### Human-only checklist
+
+Check each open task, and each **Needs verification** item or open question
+that names a run, against every line below. Read the task's whole text
+(Problem, Context, Investigation, Decisions) and the file's Current state, not
+only its title or status line. One yes makes the task, or that part of it,
+human-only, whatever its status line says:
+
+1. **An OS or architecture the fleet lacks.** Windows (including Git for
+   Windows and WSL), arm64 Linux or an arm64-only image run, an Intel Mac or
+   another macOS version than the nodes run, a physical iOS device, a signed
+   or notarised build.
+2. **More than one machine.** Two real machines, a command node and a leaf,
+   SSH between hosts, a tailnet, or federation across hosts. Two `dev:test`
+   profiles on one host are agent work.
+3. **Privileged host or daemon setup.** Rootful Docker, or a host where the
+   rootful daemon may be used; Docker Desktop; root or `sudo` on a node;
+   installing system packages there (`passt`, `vpnkit`, Xvfb); kernel,
+   `sysctl` or AppArmor settings; firewall or network changes on a node; real
+   DNS or certificates.
+4. **The OS credential store.** Creating, reading, unlocking or deleting a
+   macOS Keychain item (`security`, the login keychain), the Linux secret
+   service, or answering a keychain or macOS privacy prompt.
+5. **A real display or desktop session.** Setting up a display, window
+   manager or desktop session on a node; a physical monitor, several displays
+   or HiDPI scaling; a native window, menu, Dock, tray, notification or
+   clipboard check a person has to look at. Running headless Chromium,
+   headless Electron or a display already installed for agents (see
+   [Electron specs and their display](docs/development/agent-testing.md#electron-specs-and-their-display))
+   is agent work.
+6. **Physical access.** Sleep and wake, closing a lid, power loss or reboot of
+   a node, unplugging a cable or switching networks, a USB device, or a person
+   speaking, listening or watching.
+7. **Real accounts or money.** A real or billed provider login, paid model
+   turns, or the user's GitHub, npm, Apple or other accounts.
+8. **The user's real install or data.** The production app, its data
+   directory, stores, logs or Keychain items, or the state of the user's own
+   machines.
+9. **A decision or outward action reserved to the user.** Wording such as
+   "user's decision", "product call", "scope call", "needs approval" or
+   "maintainer action"; publishing, cutting a release, deploying the site,
+   GitHub settings or rulesets, filing an upstream report, or destructive
+   cleanup on nodes.
+
+Work an agent can start and finish in an isolated worktree on one headless
+Linux node (rootless Docker) or a macOS node, with loopback fake models,
+throwaway profiles, headless browsers or the iOS simulator, is not
+human-only. A task that only waits for a release, a CI run, a recurrence or a
+date is `blocked`, not human-only.
+
+Before finishing a pass:
+
+- **Never leave a task unclassified.** Each open task in scope ends up agent
+  work, `blocked`, or human-only. A task that meets a line only in part is
+  split as [`docs/README.md`](docs/README.md#human-only-work) describes. When
+  you cannot tell, treat it as human-only and say in the checklist item which
+  line it met.
+- **Sweep for missed items.** Search the files in scope for the checklist's
+  words, for example
+  `rg -n -i 'windows|wsl|arm64|aarch64|intel mac|ios device|signed build|two (real )?machines|leaf|tailnet|ssh|rootful|docker desktop|sudo|apparmor|sysctl|keychain|secret service|display|monitor|window manager|physical|sleep|reboot|billed|paid|real login|production|user.s (decision|install|data)|approval|publish|release|upstream' docs/todo/<area>/`,
+  and settle every hit: moved to the checklist, or kept with a one-line reason
+  in your report.
+
+### Stay inside the ticket's scope
+
+- **Change a to-do's standing only when the ticket or your own edit requires
+  it.** Change Status, Needs you, Criticality or rank, or retire, merge,
+  renumber or move a file, only when the ticket names that file and that
+  change, or when it follows from your own edit to the file's tasks: you
+  finished or moved its last open task (retire it), a move changed who can
+  act (Status and Needs you), or a move changed its most serious remaining
+  work (re-rate it), as [`docs/README.md`](docs/README.md#maintaining-the-folders)
+  requires.
+- **Never act on your own judgement of a file's state.** Do not retire a
+  file, mark a task done or obsolete, or re-rate a file because it looks
+  finished, stale or less important. Report the evidence (a merged pull
+  request, a commit, a check you ran) as a finding and leave the file as it
+  is, unless the ticket asks you to act on it.
+- **Report every change to a file's standing.** List each file whose Status,
+  Needs you, Criticality, rank or existence you changed, with the ticket line
+  or task move that required it. A verifier treats a change missing from that
+  list, or with no such cause, as out of scope.
 
 ## Orkestrator
 

@@ -268,6 +268,10 @@ profiles, the iOS simulator or two dev profiles on one host. Typical reasons:
 - hardware or accounts the fleet lacks (a physical iOS device, a signed build,
   Windows, arm64, a rootful Docker node, real DNS or certificates), two real
   machines or a tailnet;
+- privileged setup on a node (root or `sudo`, system packages, kernel or
+  AppArmor settings), the OS credential store (a macOS Keychain item, the
+  Linux secret service), setting up a display or desktop session, or physical
+  access to a machine (sleep, reboot, cables, devices);
 - a decision the file reserves to the user or maintainer ("user's decision",
   "product call", "scope call", "needs approval", "maintainer action");
 - an outward action (GitHub settings or rulesets, publishing, deploying the
@@ -277,7 +281,12 @@ profiles, the iOS simulator or two dev profiles on one host. Typical reasons:
 A task whose own text says it needs one of these (for example "needs a
 Windows host", "needs a host where the user may use the rootful daemon",
 "needs the deploy and the next Stable release") is human-only, whatever its
-status line says. A task that only waits for a release or a CI run to happen,
+status line says. The root `AGENTS.md` turns these reasons into the
+[human-only checklist](../AGENTS.md#human-only-checklist) every sorting pass
+applies to each open task, with a sweep for missed items, and limits what a
+pass may change ([Stay inside the ticket's scope](../AGENTS.md#stay-inside-the-tickets-scope)):
+a file's Status, rating, rank or existence changes only when the ticket asks
+or the pass's own task edits require it. A task that only waits for a release or a CI run to happen,
 with agent work to do afterwards, is `blocked`.
 
 An upstream report is the one outward action with its own home: its text is

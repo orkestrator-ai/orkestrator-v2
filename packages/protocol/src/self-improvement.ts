@@ -203,6 +203,11 @@ export interface SelfImprovementTrackedItem {
   verdict: string | null;
   baseline: number | null;
   unit: string;
+  /**
+   * When the Kanban ticket was created. Absent when the ticket cannot be
+   * resolved or when an older backend omits the field.
+   */
+  createdAt?: string;
   updatedAt: string;
 }
 

@@ -161,6 +161,7 @@ export function createSelfImprovementService(context: CommandContext): SelfImpro
     },
     exportBundle: () => selfImprovementBundle(context),
     board: (projectId) => kanbanBoard(context, projectId),
+    ticketCreatedAt: (ticketId) => context.storage.kanban.getKanbanTaskCreatedAt(ticketId),
     fleet: () => selfImprovementFleet(context),
     // The data directory's single-writer guard, as scheduled jobs use it.
     isWriter: () => context.registryWriterLease?.isHeld() ?? true,

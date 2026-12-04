@@ -37,6 +37,8 @@ describe("the self-improvement board over Kanban storage", () => {
       expect(await board.create(input)).toBe(id);
       const task = await storage.kanban.getKanbanTask(id);
       expect(task).toMatchObject({ projectId: "p1", status: "backlog", labels: ["insight"] });
+      expect(storage.kanban.getKanbanTaskCreatedAt(other.id)).toBe(other.createdAt);
+      expect(storage.kanban.getKanbanTaskCreatedAt("missing")).toBeUndefined();
       expect(task?.acceptanceCriteria).toContain("No reminders needed.");
 
       await storage.kanban.updateKanbanTask(id, { status: "done" }, "p1");

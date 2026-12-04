@@ -165,6 +165,12 @@ export class KanbanRepository {
     return task ? normalizeKanbanTask(task) : null;
   }
 
+  getKanbanTaskCreatedAt(taskId: string): string | undefined {
+    const task = this.context.loadStoreRow(this.files.kanbanFile(), taskId) as
+      Pick<KanbanTask, "createdAt"> | undefined;
+    return typeof task?.createdAt === "string" ? task.createdAt : undefined;
+  }
+
   async addKanbanTask(
     projectId: string,
     title: string,
@@ -1588,6 +1594,7 @@ export type KanbanStorage = Pick<
   KanbanRepository,
   | "getKanbanTasks"
   | "getKanbanTask"
+  | "getKanbanTaskCreatedAt"
   | "addKanbanTask"
   | "findKanbanTaskByRequestId"
   | "updateKanbanTask"

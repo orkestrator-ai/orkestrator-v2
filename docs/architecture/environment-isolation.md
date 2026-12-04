@@ -105,30 +105,44 @@ container environments, which need none of this.
 `COMPOSE_PROJECT_NAME` keeps two environments' stacks apart, but it does not
 stop an agent from touching the daemon as a whole. The self-improvement theme
 `insight:shared-docker-host-hygiene` (2026-11-17) recorded both failure modes:
-an agent ran `docker volume prune`, which deletes every unused volume on the
-host, including other sessions' stopped databases, and another finished with
-two Postgres containers still running.
+an agent ran `docker volume prune` and another finished with two Postgres
+containers still running. The incident did not establish which volumes were
+deleted. By default, volume prune targets anonymous volumes with no container
+references. With `--all` it also targets unreferenced named volumes. A stopped
+container still references its volumes.
 
-Orkestrator cannot tell an agent's throwaway container from one the user or
-another session needs, so the fix is an instruction every agent receives:
-`AGENT_SHARED_DOCKER_INSTRUCTION`, part of the general block in
-`packages/protocol/src/agent-system-instructions.ts` that every provider gets
-through its own channel in every project (see
-[agent-engines.md](agent-engines.md#orkestrators-agent-instructions)). It
-tells the agent:
+The shared policy lives in `AGENT_SHARED_DOCKER_INSTRUCTION`, part of the
+general instruction block in `packages/protocol/src/agent-system-instructions.ts`.
+Providers use their own delivery channels in every project. Grok sessions
+created before the update need a fresh session to receive the policy. See
+[Orkestrator's agent instructions](agent-engines.md#orkestrators-agent-instructions).
 
-- never to run any `docker … prune` command, with or without filters, nor stop
-  or remove a container, volume or network it did not create in the session;
-- to label every container, volume and network it creates with
-  `orkestrator.agent-session=<id>`, one random id per session, and to start a
-  throwaway Compose stack under its own `-p` project name;
-- to remove exactly those (`--filter label=…`, `docker compose -p … down -v`)
-  before finishing, unless the user asked to keep them, and to leave a stack
-  it found already running alone.
+- Every Docker prune command and alias is prohibited, including Buildx and
+  filtered invocations. Leave other sessions' resources and pre-existing
+  stacks alone.
+- Generate a collision-resistant id per session, for example with
+  `openssl rand -hex 16`. Label resources created by the session
+  `orkestrator.agent-session=<id>`. Use a unique Compose project name and
+  apply the label to services and new named volumes and networks. Declare
+  intentionally reused volumes and networks external.
+- Before finishing, list resources by the exact label and remove only those
+  you created, unless the user asked to keep them. Pass each container id to
+  `docker rm -f -v` to remove its anonymous volumes too, then run plain
+  `docker compose down` with the same project and configuration. Remove
+  session-created named volumes and networks explicitly. Skip empty lists,
+  check for leftovers, and report what remains.
 
 The label is deliberately outside the `orkestrator-owner` family Orkestrator
 puts on environment containers, so an agent's cleanup filter can never select
 them. Container environments have no Docker daemon and are unaffected.
+
+The opt-in cleanup smoke check starts and stops a disposable rootless daemon.
+It runs the documented commands against PostgreSQL containers, Compose
+resources and unrelated fixtures.
+
+```bash
+mise run test:logged -- --name agent-docker-cleanup -- bun scripts/verify-agent-docker-cleanup.ts
+```
 
 ## Provisioning before review validation
 

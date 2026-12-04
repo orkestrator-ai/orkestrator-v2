@@ -444,8 +444,9 @@ agent-run `mise run test` suites.
 - Docker is shared the same way. Never run `docker system prune`,
   `docker volume prune` or any other `docker … prune`, and never remove a
   container, volume or network you did not create. Label throwaway ones with
-  `--label orkestrator.agent-session=<id>` (one random id per session) and
-  remove exactly those before finishing; every agent gets the same rule
+  `--label orkestrator.agent-session=<id>` (generate one id per session with
+  `openssl rand -hex 16` or equivalent) and remove exactly those before
+  finishing. Every agent gets the same rule
   ([environment-isolation.md](docs/architecture/environment-isolation.md#docker-is-shared-by-every-session)).
 - A fake child process in a test gets a pid above every platform's `pid_max`
   (`fakePid(n)` from `@orkestrator/protocol/testing/fake-pids`), never a

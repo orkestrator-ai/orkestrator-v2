@@ -99,19 +99,28 @@ describe("agentSystemInstructions", () => {
 
   test("tells every provider not to prune a shared Docker daemon", () => {
     expect(GENERAL_AGENT_INSTRUCTIONS).toContain(AGENT_SHARED_DOCKER_INSTRUCTION);
-    for (const kind of ["system", "volume", "container", "network", "image", "builder"])
+    for (const kind of ["system", "volume", "container", "network", "image", "builder", "buildx"])
       expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain(`\`docker ${kind} prune\``);
-    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("Never run");
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain(
+      "Never run any Docker prune command or alias",
+    );
     expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("you did not create in this session");
   });
 
   test("gives the agent a session label to create and clean up by", () => {
-    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain(`--label ${AGENT_DOCKER_SESSION_LABEL}=<id>`);
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("openssl rand -hex 16");
     expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain(
-      `--filter label=${AGENT_DOCKER_SESSION_LABEL}=<id>`,
+      `--label "${AGENT_DOCKER_SESSION_LABEL}=$session_id"`,
     );
-    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("Before you finish");
-    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("down -v");
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain(
+      `--filter "label=${AGENT_DOCKER_SESSION_LABEL}=$session_id"`,
+    );
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("Label each service");
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("docker rm -f -v");
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("docker volume rm");
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("docker network rm");
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain('docker compose -p "$project" down`');
+    expect(AGENT_SHARED_DOCKER_INSTRUCTION).toContain("Skip removal when a list is empty");
     // Orkestrator's own environment containers carry the `orkestrator-owner`
     // family; an agent's label must never select them.
     expect(AGENT_DOCKER_SESSION_LABEL.startsWith("orkestrator-")).toBe(false);

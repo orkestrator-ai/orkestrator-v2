@@ -4,6 +4,7 @@ import os from "node:os";
 import { resolve } from "node:path";
 
 import { commandBindingRevision } from "@orkestrator/protocol/agent-command-catalogue";
+import { AGENT_SHARED_DOCKER_INSTRUCTION } from "@orkestrator/protocol/agent-system-instructions";
 import { MCP_CONFIG_REPORTING_VERSION } from "@orkestrator/protocol/mcp-management";
 import {
   BRIDGE_STARTUP_TIMEOUT_MS,
@@ -182,7 +183,7 @@ describe("ACP bridge", () => {
       expect(calls.filter((call) => call.method === "session/load")).toHaveLength(0);
     });
 
-    test("retains a deferred session created before configuration fails and reloads it on retry", async () => {
+    test("retries a deferred Grok session with rules sent only at creation", async () => {
       const directory = await temporaryDirectory();
       const requests = resolve(directory, "requests.jsonl");
       await deferred.agentEnv({
@@ -233,8 +234,12 @@ describe("ACP bridge", () => {
       const calls = (await fs.readFile(requests, "utf8"))
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line) as { method: string });
+        .map((line) => JSON.parse(line) as { method: string; meta?: { rules?: string } });
       expect(calls.map((call) => call.method)).toEqual(["session/new", "session/load"]);
+      expect(calls[0]?.meta?.rules).toContain(AGENT_SHARED_DOCKER_INSTRUCTION);
+      // Grok keeps creation-time rules. An older conversation must be replaced
+      // with a fresh session to pick up the updated shared Docker policy.
+      expect(calls[1]?.meta?.rules).toBeUndefined();
     });
 
     for (const readOnly of [false, true]) {

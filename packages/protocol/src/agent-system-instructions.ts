@@ -13,8 +13,8 @@
  *   provider's bridge and are passed to `agentSystemInstructions`.
  *
  * Read-only coordinator sessions do not receive the general block: its rules
- * ask the agent to write a file or publish a visual, which a coordinator
- * delegates to a worker.
+ * ask the agent to write a file, publish a visual or start containers, which
+ * a coordinator delegates to a worker.
  *
  * The repository's own AGENTS.md is a third block. Every provider reads it,
  * coordinators included: natively where the provider loads it (OpenCode, Pi,
@@ -37,6 +37,31 @@ export const AGENT_IMAGE_PREVIEW_INSTRUCTION =
 /** Orkestrator shows files in the working directory; it opens no remote document service. */
 export const AGENT_DOCUMENT_INSTRUCTION =
   "When the user asks for a document (a report, design doc, plan, analysis, guide, or other writing to keep), prefer writing it as a Markdown file in a `docs/` folder at the root of the working directory, and tell the user the file's path. Project instructions (such as AGENTS.md or CLAUDE.md), local skills, and the user's own request take priority over this default when they say where or how to write documents.";
+
+/**
+ * The Docker label an agent puts on every throwaway container, volume and
+ * network it creates, with one id per session as its value, so that cleanup
+ * can remove exactly what the session started. Distinct from the
+ * `orkestrator-owner` family Orkestrator itself puts on environment
+ * containers, which agents must never touch.
+ */
+export const AGENT_DOCKER_SESSION_LABEL = "orkestrator.agent-session";
+
+/**
+ * A local environment and the user's other sessions share the host's Docker
+ * daemon. Self-improvement theme `insight:shared-docker-host-hygiene`: one
+ * agent ran `docker volume prune`, putting other sessions' unreferenced volumes
+ * at risk, and another left two Postgres containers running after it finished.
+ */
+export const AGENT_SHARED_DOCKER_INSTRUCTION = [
+  "Any Docker daemon you can reach is shared with the user's other sessions and with Orkestrator's own environments.",
+  "Never run any Docker prune command or alias, with or without filters. This includes `docker system prune`, `docker volume prune`, `docker container prune`, `docker network prune`, `docker image prune`, `docker builder prune` and `docker buildx prune`. Never stop or remove a container, volume or network you did not create in this session.",
+  `Generate one collision-resistant id per session (for example, with \`openssl rand -hex 16\`). Save it as \`session_id\` and reuse it. Pass \`--label "${AGENT_DOCKER_SESSION_LABEL}=$session_id"\` when creating throwaway containers, named volumes and networks. Keep a record of what you create. Do not borrow anonymous volumes from other containers.`,
+  `For a throwaway Compose stack, record a unique project name such as \`$session_id-db\` and use it with \`docker compose -p "$project" up\`. Label each service and each new named volume and network in the Compose configuration with \`${AGENT_DOCKER_SESSION_LABEL}=$session_id\` (substitute the id). Verify the resolved configuration creates project-scoped resources. Declare any intentionally reused volumes or networks external and leave them alone.`,
+  `Before you finish, unless the user asked to keep the resources, list your containers with \`docker ps -aq --filter "label=${AGENT_DOCKER_SESSION_LABEL}=$session_id"\`. For each returned id you created, pass it as the argument to \`docker rm -f -v "$container_id"\` to also remove its anonymous volumes. This includes Compose containers. Once the service containers are gone, run \`docker compose -p "$project" down\` with the same configuration for each project you started. Never add \`--volumes\` or \`-v\` to Compose down. Explicit volume names can refer to data outside that project.`,
+  `Use \`docker volume ls -q --filter "label=${AGENT_DOCKER_SESSION_LABEL}=$session_id"\` and \`docker network ls -q --filter "label=${AGENT_DOCKER_SESSION_LABEL}=$session_id"\`. For each matching resource you created, pass its name or id to \`docker volume rm "$volume_name"\` or \`docker network rm "$network_id"\`, respectively. Skip removal when a list is empty, repeat the lists to verify cleanup, and report anything that failed to come down.`,
+  "Leave a stack you found already running, such as one the environment's setup started, as it is. If you keep anything running, tell the user what and how to stop it.",
+].join(" ");
 
 /**
  * The fields of each chart kind, beside the common `schemaVersion`, `kind`,
@@ -73,6 +98,7 @@ export const GENERAL_AGENT_INSTRUCTIONS: readonly string[] = [
   AGENT_VISUAL_OUTPUT_INSTRUCTION,
   AGENT_IMAGE_PREVIEW_INSTRUCTION,
   AGENT_DOCUMENT_INSTRUCTION,
+  AGENT_SHARED_DOCKER_INSTRUCTION,
 ];
 
 /**

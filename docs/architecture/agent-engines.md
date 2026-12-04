@@ -474,17 +474,22 @@ bridges keep running. Backend stores are rows in `orkestrator.sqlite`
 ## Orkestrator's agent instructions
 
 Every provider receives the same system-level instructions about Orkestrator
-itself: how images render in the transcript, and where requested documents
-go. They live in one place, `GENERAL_AGENT_INSTRUCTIONS`
+itself: how to choose a visual, how images render in the transcript, where
+requested documents go, and how to use a Docker daemon shared with other
+sessions (no `prune`; label what the session starts and remove it before
+finishing, see
+[environment-isolation.md](environment-isolation.md#docker-is-shared-by-every-session)).
+They live in one place, `GENERAL_AGENT_INSTRUCTIONS`
 (`packages/protocol/src/agent-system-instructions.ts`), and each provider gets
 them through the most native channel it has. A rule that only one provider
 needs (Claude's read-before-edit rule, its background-command limit, its
 claude.ai connector note) is passed to `agentSystemInstructions` by that
 provider alone, after the general block. Add a new rule to the general block
 unless it truly concerns one provider. A read-only coordinator gets none of
-it on any provider: both rules ask the agent to write a file, which a
-coordinator delegates. Cursor and Grok run every read-only session under the
-coordinator policy, so a read-only review there gets none either.
+it on any provider: its rules ask the agent to write a file, publish a visual
+or start containers, which a coordinator delegates. Cursor and Grok run every
+read-only session under the coordinator policy, so a read-only review there
+gets none either.
 
 | Provider | Channel | Where |
 | --- | --- | --- |
@@ -492,7 +497,7 @@ coordinator policy, so a read-only review there gets none either.
 | Codex | `developerInstructions` on every `thread/start`, `thread/resume` and `thread/fork`. That parameter replaces the configured `developer_instructions`, so the engine reads them back (`config/read`, with the project layer only when the thread loads project resources) and keeps them after Orkestrator's | `AppServerEngine.developerInstructions` |
 | OpenCode | A durable instruction entry on the session (`PUT /api/experimental/session/:id/instructions/entries/orkestrator`), written at create and resume; OpenCode 2's prompt has no `system` field | `opencode2/instructions.ts` |
 | Pi | `appendSystemPromptOverride`, after any `APPEND_SYSTEM.md`, followed by the connected MCP servers' own instructions (Pi's SDK has no MCP client, so the bridge's client collects them) | `piAppendedInstructions` |
-| Grok | `_meta.rules` on `session/new`, appended to Grok's system prompt and kept with the session, so a `session/load` in a new process still has them (both verified live on 1.0.70). The `--rules` flag is ignored under `agent stdio` (also verified live). Another ACP agent gets them as standard `systemPrompt` (`append`) on `session/new` and `session/load` when its `initialize` advertises `sessionCapabilities.systemPrompt` (ACP SDK 2.5.0+); Grok 1.0.88 does not | `sessionInstructions`, `sessionInstructionsCarrier` |
+| Grok | `_meta.rules` on `session/new`, appended to Grok's system prompt and kept with the session, so a `session/load` in a new process retains the original rules (both verified live on 1.0.70). Start a fresh Grok session after upgrading to pick up changed rules, including the shared Docker policy. The `--rules` flag is ignored under `agent stdio` (also verified live). Another ACP agent gets them as standard `systemPrompt` (`append`) on `session/new` and `session/load` when its `initialize` advertises `sessionCapabilities.systemPrompt` (ACP SDK 2.5.0+); Grok 1.0.88 does not | `sessionInstructions`, `sessionInstructionsCarrier` |
 | Cursor | A system-instructions frame after the user's text on every prompt: the SDK's `systemPrompt` replaces Cursor's whole prompt and is enabled per account. History reload strips the frame | `cursorPromptText` |
 
 ### The repository's AGENTS.md

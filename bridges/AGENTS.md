@@ -368,8 +368,8 @@ When touching command discovery or dispatch:
 
 ## Orkestrator's agent instructions
 
-What Orkestrator tells every agent about itself (image previews, where
-documents go) is `GENERAL_AGENT_INSTRUCTIONS` in
+What Orkestrator tells every agent about itself (visuals, image previews,
+where documents go, shared-Docker hygiene) is `GENERAL_AGENT_INSTRUCTIONS` in
 `packages/protocol/src/agent-system-instructions.ts`, and every bridge
 delivers it through its own channel
 ([agent-engines.md](../docs/architecture/agent-engines.md#orkestrators-agent-instructions)).

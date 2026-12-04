@@ -84,7 +84,7 @@ export function ticketFor(
     "- The diagnostics say what happened, where and how often, not why. Reproduce it before changing code (docs/development/testing-guide.md, Reproduce before fixing).",
     "",
     "## Notes",
-    "When this ticket is done, the next self-improvement run marks the signal fixed, and later runs check the target below on the newer app versions. They comment here with the result.",
+    "When this ticket is done, the next self-improvement run marks the signal fixed, and later runs check the acceptance criterion on the newer app versions. They comment here with the result.",
   ]
     .filter((line) => line !== null)
     .join("\n");

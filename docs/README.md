@@ -268,17 +268,26 @@ profiles, the iOS simulator or two dev profiles on one host. Typical reasons:
 - hardware or accounts the fleet lacks (a physical iOS device, a signed build,
   Windows, arm64, a rootful Docker node, real DNS or certificates), two real
   machines or a tailnet;
+- privileged setup on a node (root or `sudo`, system packages, kernel or
+  AppArmor settings), the OS credential store (a macOS Keychain item, the
+  Linux secret service), setting up a display or desktop session, or physical
+  access to a machine (sleep, reboot, cables, devices);
 - a decision the file reserves to the user or maintainer ("user's decision",
   "product call", "scope call", "needs approval", "maintainer action");
 - an outward action (GitHub settings or rulesets, publishing, deploying the
   site or cutting a release, filing an upstream report, firewall or network
   changes or destructive cleanup on nodes).
 
-A task whose own text says it needs one of these (for example "needs a
-Windows host", "needs a host where the user may use the rootful daemon",
-"needs the deploy and the next Stable release") is human-only, whatever its
-status line says. A task that only waits for a release or a CI run to happen,
-with agent work to do afterwards, is `blocked`.
+A remaining action that requires one of these is human-only, whatever its
+status line says. For example, arranging a Windows host or a manual run on a
+rootful Docker node can require the user. A task that only waits for a
+release or a configured automated run is `blocked` regardless of the runner's
+host requirements. The root `AGENTS.md` turns these reasons into the
+[human-only checklist](../AGENTS.md#human-only-checklist) every sorting pass
+applies to each open task, with a sweep for missed items. Its
+[scope rule](../AGENTS.md#stay-inside-the-tickets-scope) covers standing
+changes required by the ticket or authorized task edits, and rank renumbering
+after an authorized change to the index rows.
 
 An upstream report is the one outward action with its own home: its text is
 a file in [`upstream-issues/`](#upstream-issues), and the checklist carries a

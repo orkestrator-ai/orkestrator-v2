@@ -20,9 +20,10 @@ interface ClaudeAuthRecoveryCardProps {
    */
   placement?: "transcript" | "pinned";
   /**
-   * The backend holds the refused message and sends it again when this
-   * machine's login is renewed, whichever client renews it. Without it the card
-   * asks the user to resend it.
+   * The backend holds the refused message and, when this machine's login is
+   * renewed by any client, sends it again (or, for a turn the login failed
+   * part-way through, asks Claude to continue it). Without it the card asks
+   * the user to resend it.
    */
   resendsAfterSignIn?: boolean;
 }
@@ -149,7 +150,7 @@ export function ClaudeAuthRecoveryCard({
             ? `Each machine keeps its own Claude login, and ${machineName}'s needs signing in again.`
             : "Claude needs you to sign in again."}{" "}
           {automaticResend
-            ? "Your message is sent again once you sign in."
+            ? "Once you sign in, Claude continues automatically."
             : "After signing in, return here and resend your message."}
         </p>
 
@@ -157,7 +158,7 @@ export function ClaudeAuthRecoveryCard({
           <p role="status" className="mt-3 flex items-center gap-2 text-xs text-success">
             <Check aria-hidden="true" className="size-3.5" />
             {automaticResend
-              ? "Signed in. Sending your message again…"
+              ? "Signed in. Continuing automatically…"
               : "Signed in. Resend your message to continue."}
           </p>
         ) : signingIn ? (

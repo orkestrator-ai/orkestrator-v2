@@ -261,7 +261,12 @@ logged in · Please run /login` reply is the latest exchange or Claude reports
 link-and-code panel and resumes a sign-in already running. When the card
 answers `Not logged in`, a successful sign-in sends the refused prompt again,
 from whichever client signs in and whether or not the tab is open. Claude ran
-nothing for that prompt, so sending it again cannot repeat work. The backend owns
+nothing for that prompt, so sending it again cannot repeat work. A turn whose
+login failed part-way (Claude's `Failed to authenticate. API Error: 401 …`
+reply after it had already worked) is not repeated: the sign-in asks the
+session to continue from where it stopped (`SIGN_IN_CONTINUE_PROMPT`) under the
+same controls, and also when the prompt is older than the rows the check reads.
+The backend owns
 this (`native-agent/sign-in-resend.ts`): it remembers each accepted plain prompt
 in memory, exactly as sent, because Claude's transcript stores an attached image
 as inline data rather than its path, and records it durably on the session
@@ -270,7 +275,9 @@ clears it in the same write. The sign-in sends it once, under a request id deriv
 from the refused one, only while the notice is still the latest exchange and the
 draft is empty. An ambiguous resend parks for the user like any other dispatch. The
 card promises the resend only when `get_native_agent_sign_in_resend` says the
-backend holds the prompt, and otherwise asks the user to resend, as it does after a
+backend holds the prompt (that read joins a turn-end check already running for
+the session, so asking at the moment the refusal lands cannot answer a false
+"no"), and otherwise asks the user to resend, as it does after a
 backend restart lost the memory, for a terminal sign-in (the backend does not see
 one) and for a container with its own login. Its compact form,
 `ClaudeAccountSignInAction`, is the **Sign in to Claude** action on the Agent

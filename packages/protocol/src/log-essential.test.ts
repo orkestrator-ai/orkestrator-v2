@@ -430,6 +430,44 @@ describe("bridge.claude query.failed", () => {
   });
 });
 
+describe("bridge.codex http.request-failed", () => {
+  test("keeps the method, the route template and the error class, never the concrete path", () => {
+    const error = Object.assign(new Error(SECRET), { name: "AppServerProtocolError" });
+    const entry = (route: string, method = "GET") =>
+      record("bridge.codex", "http.request-failed", "error", {
+        method,
+        route,
+        path: "/session/0f8fad5b-d9cb-469f-a165-70867728950e/messages",
+        error: formatLogError(error),
+      });
+
+    expect(projectEssentialRecord(entry("/session/:id/messages"), TS)?.fields).toEqual({
+      method: "GET",
+      route: "/session/:id/messages",
+      "error.name": "AppServerProtocolError",
+    });
+    for (const route of [
+      "/session/0f8fad5b-d9cb-469f-a165-70867728950e/messages",
+      "/session/thread9/status",
+      "session/:id",
+      SECRET,
+    ]) {
+      expect(projectEssentialRecord(entry(route), TS)?.fields?.route).toBeUndefined();
+    }
+    expect(projectEssentialRecord(entry("/session/*", "BREW"), TS)?.fields).toEqual({
+      route: "/session/*",
+      "error.name": "AppServerProtocolError",
+      droppedFields: 1,
+    });
+    expect(
+      projectEssentialRecord(
+        record("bridge.codex", "http.request-failed", "warn", { route: "/global/auth" }),
+        TS,
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("renderer error entries", () => {
   const fields = {
     errorClass: "TypeError",

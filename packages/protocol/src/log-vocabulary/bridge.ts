@@ -240,7 +240,15 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
         "Stopping the Codex engine failed during shutdown; the bridge exits anyway.",
       "generation.recovery-failed":
         "Recovering sessions after an app-server generation change failed.",
-      "http.request-failed": "An HTTP route threw; it answered 500.",
+      "http.engine-failed":
+        "An HTTP route failed because the Codex app-server timed out, exited, was unavailable or answered with its own error; it answered 500 and the caller retries. `route` is the route template.",
+      "http.request-failed": {
+        description:
+          "An HTTP route threw on a bridge fault; it answered 500. `route` is the route template, never a session id.",
+        essential: true,
+        minLevel: "error",
+        fields: { method: "label", route: "label", ...ESSENTIAL_ERROR_FIELDS },
+      },
       "idle-sweep.failed": "An idle sweep failed; the next one retries.",
       "interaction.present-failed": "Presenting an interaction threw; it is cancelled.",
       "interaction.resolved-callback-failed": "An interaction resolved callback threw.",

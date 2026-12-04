@@ -22,6 +22,15 @@ const ERROR_NAMES = new Set([
   "AbortError",
   "TimeoutError",
   "SystemError",
+  // The Codex bridge's app-server and engine errors (`bridges/codex-bridge/src/app-server/errors.ts`).
+  "AppServerRpcError",
+  "AppServerTimeoutError",
+  "AppServerProcessExitError",
+  "AppServerProtocolError",
+  "AppServerUnavailableError",
+  "AppServerCircuitOpenError",
+  "EngineProcessExitError",
+  "EngineUnsupportedError",
 ]);
 const ERROR_CODES = new Set([
   "EACCES",
@@ -157,6 +166,14 @@ const CLAUDE_API_ERRORS = new Set([
   "max_output_tokens",
   "cloud_credential_error",
 ]);
+const HTTP_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+/**
+ * A Hono route template as a bridge registers it (`/session/:id/messages`,
+ * `/session/*`): lowercase literal segments, named parameters and wildcards.
+ * No segment may hold a digit, so a concrete path with a session id never fits.
+ */
+const ROUTE_TEMPLATE =
+  /^(?:\*|(?:\/(?:[a-z]{1,32}(?:-[a-z]{1,32}){0,4}|:[a-zA-Z]{1,32}|\*)){1,8})$/;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SOURCE = new RegExp(
   `^(?:claude|codex|opencode|cursor|grok|acp|pi|antigravity):${UUID}$`,
@@ -274,6 +291,10 @@ export function isEssentialLabel(
   ) {
     if (field === "provider") return value === "claude" || value === "codex";
     if (field === "reason") return (AUTO_SWITCH_REASONS as readonly string[]).includes(value);
+  }
+  if (area === "bridge.codex" && event === "http.request-failed") {
+    if (field === "method") return HTTP_METHODS.has(value);
+    if (field === "route") return ROUTE_TEMPLATE.test(value);
   }
   if (area === "bridge.claude" && event === "query.failed") {
     if (field === "subtype") return CLAUDE_RESULT_SUBTYPES.has(value);

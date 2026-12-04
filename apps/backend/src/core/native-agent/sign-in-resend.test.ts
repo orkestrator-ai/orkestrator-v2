@@ -327,6 +327,61 @@ describe("holding a refused prompt", () => {
     });
   });
 
+  test.each([
+    { olderRefused: true, overlap: true },
+    { olderRefused: true, overlap: false },
+    { olderRefused: false, overlap: false },
+  ])(
+    "an older check returning refusal=$olderRefused cannot consume the next request (overlap=$overlap)",
+    async ({ olderRefused, overlap }) => {
+      await withResends(
+        async ({ resends, storage, session, settle, dispatch, setMessageReader }) => {
+          const entered = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          const newer = { ...INPUT, requestId: "request-2", prompt: "Fix the lint errors" };
+          const read = mock(async () => [
+            { role: "user", content: newer.prompt },
+            { role: "assistant", content: NOTICE },
+          ]).mockImplementationOnce(async () => {
+            entered.resolve();
+            await release.promise;
+            return olderRefused ? refusedRows : [];
+          });
+          setMessageReader(read);
+          try {
+            resends.remember(await session(), INPUT, INPUT.prompt, { literalPrompt: true });
+            resends.noteTurnEnded(await session());
+            await entered.promise;
+            const olderCheck = settle();
+            await storage.dispatchNativeAgentPromptOnce(
+              KEY,
+              newer.requestId,
+              async () => undefined,
+            );
+            const newerSession = await session();
+            resends.remember(newerSession, newer, newer.prompt, { literalPrompt: true });
+            if (overlap) resends.noteTurnEnded(newerSession);
+            release.resolve();
+            await olderCheck;
+            if (!overlap) resends.noteTurnEnded(newerSession);
+            await settle();
+            expect(read).toHaveBeenCalledTimes(2);
+            expect((await session()).signInResend?.requestId).toBe(newer.requestId);
+            await expect(resends.resendHeldPrompts()).resolves.toBe(1);
+            await expect(resends.resendHeldPrompts()).resolves.toBe(0);
+            expect(dispatch).toHaveBeenCalledTimes(1);
+            expect(dispatch).toHaveBeenCalledWith(
+              expect.objectContaining({ prompt: newer.prompt, signInResendOf: newer.requestId }),
+            );
+          } finally {
+            release.resolve();
+            await settle();
+          }
+        },
+      );
+    },
+  );
+
   test("never holds a command, a non-Claude or non-interactive session, or an image", async () => {
     await withResends(async ({ resends, session, settle }) => {
       const base = await session();

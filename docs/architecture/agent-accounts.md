@@ -275,9 +275,9 @@ clears it in the same write. The sign-in sends it once, under a request id deriv
 from the refused one, only while the notice is still the latest exchange and the
 draft is empty. An ambiguous resend parks for the user like any other dispatch. The
 card promises the resend only when `get_native_agent_sign_in_resend` says the
-backend holds the prompt (that read joins a turn-end check already running for
-the session, so asking at the moment the refusal lands cannot answer a false
-"no"), and otherwise asks the user to resend, as it does after a
+backend holds the prompt (that read joins a turn-end check for the same
+candidate, so asking as the refusal lands cannot answer a false "no"), and
+otherwise asks the user to resend, as it does after a
 backend restart lost the memory, for a terminal sign-in (the backend does not see
 one) and for a container with its own login. Its compact form,
 `ClaudeAccountSignInAction`, is the **Sign in to Claude** action on the Agent

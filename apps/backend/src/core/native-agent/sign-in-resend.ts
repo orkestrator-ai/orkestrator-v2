@@ -139,14 +139,14 @@ export class NativeAgentSignInResends {
   /** Insertion ordered, so the first key is the oldest. */
   private readonly candidates = new Map<string, PersistedNativeAgentSignInResend>();
   /**
-   * One settle per session at a time. The turn-end edge and a client's
+   * One settle per candidate at a time. The turn-end edge and a client's
    * `status` both settle the same candidate, usually at the same moment (the
    * refusal reaching the transcript is what makes the client ask). Without
    * this, whichever arrived second found the candidate already taken and
    * answered `false`, so the card asked the user to resend a prompt the
    * backend was about to send itself.
    */
-  private readonly settling = new Map<string, Promise<boolean>>();
+  private readonly settling = new WeakMap<PersistedNativeAgentSignInResend, Promise<boolean>>();
 
   constructor(private readonly host: NativeAgentSignInResendsHost) {}
 
@@ -231,15 +231,23 @@ export class NativeAgentSignInResends {
     return { pending: Boolean(latest && recorded && this.heldIsCurrent(latest, recorded)) };
   }
 
-  /** Joins a settle already running for this session rather than racing it. */
+  /** Joins only the check for the candidate this snapshot can settle. */
   private settle(session: PersistedNativeAgentSession): Promise<boolean> {
-    const running = this.settling.get(session.key);
+    const candidate = this.candidates.get(session.key);
+    if (!candidate) return Promise.resolve(false);
+    if (!this.heldIsCurrent(session, candidate)) {
+      // The journal write that accepts a request can land just after this read.
+      if (session.dispatchedRequestIds?.includes(candidate.requestId)) {
+        this.candidates.delete(session.key);
+      }
+      return Promise.resolve(false);
+    }
+    const running = this.settling.get(candidate);
     if (running) return running;
-    if (!this.candidates.has(session.key)) return Promise.resolve(false);
-    const task = this.settleCandidate(session).finally(() => {
-      if (this.settling.get(session.key) === task) this.settling.delete(session.key);
+    const task = this.settleCandidate(session, candidate).finally(() => {
+      this.settling.delete(candidate);
     });
-    this.settling.set(session.key, task);
+    this.settling.set(candidate, task);
     return task;
   }
 
@@ -263,29 +271,22 @@ export class NativeAgentSignInResends {
     return config.global.useHostClaudeCredentials !== false;
   }
 
-  private async settleCandidate(session: PersistedNativeAgentSession): Promise<boolean> {
-    const candidate = this.candidates.get(session.key);
-    if (!candidate) return false;
-    if (
-      candidate.providerSessionId !== session.providerSessionId ||
-      session.dispatchedRequestIds?.at(-1) !== candidate.requestId
-    ) {
-      // The journal write that accepts a request can land just after this read.
-      if (!session.dispatchedRequestIds?.includes(candidate.requestId)) return false;
-      this.candidates.delete(session.key);
-      return false;
-    }
+  private async settleCandidate(
+    session: PersistedNativeAgentSession,
+    candidate: PersistedNativeAgentSignInResend,
+  ): Promise<boolean> {
     const provider = await this.host.observeProvider(sessionIdentity(session));
     if (!provider) return false;
     const rows = await provider.messages(session.providerSessionId, {
       limit: REFUSAL_PROBE_MESSAGES,
     });
-    if (!latestExchangeIsLoginRefusal(rows) || !(await this.signInCanReach(session))) {
-      this.candidates.delete(session.key);
-      return false;
+    let recorded = false;
+    if (latestExchangeIsLoginRefusal(rows) && (await this.signInCanReach(session))) {
+      recorded = await this.host.storage.recordNativeAgentSignInResend(session.key, candidate);
     }
-    const recorded = await this.host.storage.recordNativeAgentSignInResend(session.key, candidate);
-    this.candidates.delete(session.key);
+    if (this.candidates.get(session.key) === candidate) {
+      this.candidates.delete(session.key);
+    }
     return recorded;
   }
 

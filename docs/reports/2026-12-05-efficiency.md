@@ -1,6 +1,7 @@
 # Efficiency review: runtime, startup and validation cost
 
 Date: 2026-12-05. Checked against `main` at `6c04a7431` (release 2.40.0).
+Work items: [`plans/efficiency/0000-index.md`](../../plans/efficiency/0000-index.md).
 
 This is the second whole-repository efficiency review. The first
 (`git show 413bd6219:docs/reports/2026-10-27-efficiency.md`) was turned into
@@ -88,7 +89,9 @@ confused with the earlier report's `ST-1`, `TX-1`, `BR-1`, `WEB-1`, `GW-1`,
 `BG-1` and `DK-1`, which are cited here as "earlier ST-1" and so on.
 
 **Tracked** names the to-do that already covers a finding. Most findings are
-not tracked anywhere; this report does not create to-dos for them.
+not tracked anywhere. This report creates no to-dos; the work items in
+[`plans/efficiency/`](../../plans/efficiency/0000-index.md) assign every finding
+to an item.
 
 ## Executive summary
 
@@ -1183,40 +1186,44 @@ Checked during this review and found efficient:
 
 ## Suggested roadmap
 
-Grouped so that related fixes share one pipeline, since every pipeline pays
-the full validation.
+The findings are broken into 18 work items in
+[`plans/efficiency/`](../../plans/efficiency/0000-index.md). That board is the
+live plan: it holds each item's status, dependencies, checklist and
+decisions, and maps every finding to exactly one item (V-1 to two). Related
+fixes share an item, since every pipeline pays the full validation.
 
 ### Phase 1: small, local, high value
 
-1. **Event-loop stalls (backend).** S-1, S-11, S-12, S-13, L-10, D-5, L-3,
-   G-4's depth memo.
-2. **Bridges, small fixes.** B-3, B-4, B-5, B-8, B-10, B-14.
-3. **Shell re-renders.** R-1, R-2, R-5, R-6, R-8, R-9, R-10, R-11, U-4, U-6,
-   U-10.
-4. **Validation plan and tooling.** V-1's root allowance, V-2, V-8, V-9,
-   V-10, V-11, M-1.
+| Item | Findings |
+| --- | --- |
+| [1001](../../plans/efficiency/1001-backend-event-loop-stalls.md) Backend event-loop stalls | S-1, S-11, S-12, S-13, L-3, L-10, D-5 |
+| [1002](../../plans/efficiency/1002-backend-process-spawns-and-idle-sweeps.md) Backend process spawns and idle loops | S-6, S-9, S-14, S-15, L-6, L-9, G-5 |
+| [1003](../../plans/efficiency/1003-bridges-small-fixes.md) Bridges, small fixes | B-3, B-4, B-5, B-8, B-9, B-10, B-12, B-13, B-14 |
+| [1004](../../plans/efficiency/1004-shell-rerenders-and-polls.md) Shell re-renders and polls | R-1, R-2, R-5, R-6, R-8 to R-12, U-4, U-6, U-9, U-10 |
+| [1005](../../plans/efficiency/1005-validation-plan-and-tooling.md) Validation plan and tooling | V-1 (root allowance), V-2, V-8 to V-11, M-1 |
 
 ### Phase 2: medium projects
 
-5. **Row-level store writes.** S-2, S-3, S-4, S-10 (reads), L-4, L-8.
-6. **Container read and start path.** T-1, T-3, T-4, D-1, D-6, D-7, D-8, with
-   a benchmark of the real start path first.
-7. **Startup bundle.** U-2 with a size budget in the guard, D-12.
-8. **Transcript row identity.** U-1, U-5, U-7, U-8, R-3.
-9. **Pipeline and observer reads.** L-1, T-2, T-5, T-6, T-7, T-9.
-10. **Cursor and Claude bridge writes.** B-1, B-2, B-6, B-7, B-11.
-11. **CI.** V-3, V-4, V-5, V-6.
+| Item | Findings |
+| --- | --- |
+| [2001](../../plans/efficiency/2001-row-level-store-writes.md) Row-level store writes | S-2, S-3, S-4, S-10, L-4, L-8 |
+| [2002](../../plans/efficiency/2002-container-read-and-start-path.md) Container read and start path | T-1, T-3, T-4, D-1, D-6, D-7, D-8, D-11 |
+| [2003](../../plans/efficiency/2003-startup-bundle-and-cli-load.md) Startup bundle and CLI load | U-2, D-12, D-13 |
+| [2004](../../plans/efficiency/2004-transcript-row-identity.md) Transcript row identity | U-1, U-5, U-7, U-8, R-3 |
+| [2005](../../plans/efficiency/2005-pipeline-and-observer-reads.md) Pipeline and observer reads | L-1, T-2, T-5 to T-9 |
+| [2006](../../plans/efficiency/2006-bridge-write-paths.md) Bridge write paths | B-1, B-2, B-6, B-7, B-11 |
+| [2007](../../plans/efficiency/2007-ci-caches-and-job-gating.md) CI caches and job gating | V-3, V-4, V-5, V-6 |
+| [2008](../../plans/efficiency/2008-gateway-and-terminal-per-frame-work.md) Gateway and terminal per-frame work | G-2, G-4, G-7 to G-10, U-11 |
+| [2009](../../plans/efficiency/2009-multi-machine-relay-and-projections.md) Multi-machine relay and projections | G-1, G-3, G-6, G-11, R-4, R-7 |
 
 ### Phase 3: structural, measure first
 
-12. **Launch.** D-2, D-3, D-4, D-9, D-10: an end-to-end launch-time
-    measurement, then overlap the window with backend start.
-13. **React Compiler decision.** U-3: enable in annotation mode and measure,
-    or document the rules as lint-only.
-14. **Relay compression and terminal stream filter.** G-1, G-2, G-3.
-15. **Idle tmux tabs and scope scans.** L-2, L-5, L-7, S-5, S-7, S-8.
-16. **Test concurrency.** V-1's pressure-gate experiment and V-7's root
-    split.
+| Item | Findings |
+| --- | --- |
+| [3001](../../plans/efficiency/3001-launch-path.md) Launch path | D-2, D-3, D-4, D-9, D-10 |
+| [3002](../../plans/efficiency/3002-react-compiler-decision.md) React Compiler decision | U-3 |
+| [3003](../../plans/efficiency/3003-idle-tabs-container-prs-and-scope-scans.md) Idle tabs, container PRs and scope scans | L-2, L-5, L-7, S-5, S-7, S-8 |
+| [3004](../../plans/efficiency/3004-test-concurrency.md) Test concurrency | V-1 (pressure gate), V-7 |
 
 ## Measuring before changing
 

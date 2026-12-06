@@ -1,6 +1,6 @@
 /**
- * Efficiency D-7 (maintainer sign-off 2026-12-06): flush the Claude config
- * and its parent directory, with a warning on failure.
+ * Efficiency D-7 (maintainer sign-off 2026-12-06): flush only the Claude
+ * config file, with a warning on failure.
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -15,10 +15,10 @@ const configBlock = entrypoint.slice(
 );
 
 describe("entrypoint config flush", () => {
-  test("scopes sync to the config file followed by its parent", () => {
+  test("scopes sync to the one config file", () => {
     expect(entrypoint.split("\n").filter((line) => /^\s*sync\s*$/.test(line))).toEqual([]);
     expect(configBlock.split("\n").filter((line) => /^sync\b/.test(line))).toEqual([
-      'sync -- "$HOME/.claude.json" "$HOME" || echo "Warning: could not flush $HOME/.claude.json and its directory" >&2',
+      'sync -- "$HOME/.claude.json" || echo "Warning: could not flush $HOME/.claude.json" >&2',
     ]);
   });
 
@@ -57,15 +57,13 @@ describe("entrypoint config flush", () => {
       });
       expect(result.status).toBe(0);
       expect(result.stdout).toEndWith("booted\n");
-      expect(readFileSync(path.join(home, "sync-args"), "utf8")).toBe(`--\n${config}\n${home}\n`);
+      expect(readFileSync(path.join(home, "sync-args"), "utf8")).toBe(`--\n${config}\n`);
       const synced = readFileSync(path.join(home, "synced-config"), "utf8");
       expect(synced).toBe(readFileSync(config, "utf8"));
       expect(JSON.parse(synced)).toMatchObject(
         mode === "replace" ? { oauthAccount: "fixture" } : { hasCompletedOnboarding: true },
       );
-      expect(result.stderr).toBe(
-        mode === "warn" ? `Warning: could not flush ${config} and its directory\n` : "",
-      );
+      expect(result.stderr).toBe(mode === "warn" ? `Warning: could not flush ${config}\n` : "");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { parseSync, Visitor } from "oxc-parser";
 import { SHIPPED_FUSE_STATES } from "../../../scripts/packaged-security";
 
 async function readJson<T>(relativePath: string): Promise<T> {
@@ -13,6 +14,53 @@ async function readResource(relativePath: string): Promise<Buffer> {
 
 function expectPngSignature(bytes: Buffer): void {
   expect([...bytes.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+}
+
+function expectLocalBackendAfterPermissionGate(source: string): void {
+  const { program, errors } = parseSync("main.ts", source, { preserveParens: false });
+  if (errors.length) throw new Error(errors[0]!.message);
+  const startup = program.body.find(
+    (node) => node.type === "FunctionDeclaration" && node.id?.name === "startApplication",
+  );
+  if (startup?.type !== "FunctionDeclaration" || !startup.body) {
+    throw new Error("Expected a startApplication function body");
+  }
+  const body = startup.body;
+  const settled = body.body.find((node) => {
+    if (node.type !== "ExpressionStatement" || node.expression.type !== "AwaitExpression") {
+      return false;
+    }
+    const argument = node.expression.argument;
+    const member = argument.type === "ChainExpression" ? argument.expression : argument;
+    return (
+      member.type === "MemberExpression" &&
+      member.object.type === "Identifier" &&
+      member.object.name === "permissionGate" &&
+      !member.computed &&
+      member.property.type === "Identifier" &&
+      member.property.name === "settled"
+    );
+  });
+  if (!settled) throw new Error("Expected startApplication to await the permission gate");
+
+  const permissionGateStarts: number[] = [];
+  const backendStarts: number[] = [];
+  new Visitor({
+    CallExpression(node) {
+      if (node.start < body.start || node.end > body.end || node.callee.type !== "Identifier") {
+        return;
+      }
+      if (node.callee.name === "startMacOsPermissionGate") permissionGateStarts.push(node.start);
+      if (node.callee.name === "startLocal") backendStarts.push(node.start);
+    },
+  }).visit(program);
+  expect(permissionGateStarts.some((start) => start < settled.start)).toBe(true);
+  expect(backendStarts.length).toBeGreaterThan(0);
+  for (const start of backendStarts) {
+    expect(start, "startLocal() must follow the permission gate await").toBeGreaterThanOrEqual(
+      settled.end,
+    );
+  }
 }
 
 /**
@@ -253,13 +301,41 @@ describe("Electron packaging configuration", () => {
     expect(desktopMain).toContain("createMacOsPermissionSplashWindow");
     expect(desktopMain).toContain("peekPersistedActiveConnectionId");
     expect(desktopMain).toContain("runtimeFlavor");
-    const permissionGateStart = desktopMain.indexOf("startMacOsPermissionGate({");
+    expectLocalBackendAfterPermissionGate(desktopMain);
+    // Ordering of the Local start relative to the startup window and its readiness
+    // wait, for the current startup shape (`const localStart = startLocal()`).
     const permissionGateSettled = desktopMain.indexOf("await permissionGate?.settled");
-    expect(permissionGateStart).toBeGreaterThan(-1);
-    expect(permissionGateSettled).toBeGreaterThan(permissionGateStart);
-    expect(desktopMain.indexOf("backend = await startLocal()")).toBeGreaterThan(
-      permissionGateSettled,
-    );
+    expect(permissionGateSettled).toBeGreaterThan(-1);
+    const localStart = desktopMain.indexOf("const localStart = startLocal()");
+    const startupWindow = desktopMain.indexOf("const startupWindow = trackStartupWindow(");
+    const localReady = desktopMain.indexOf("const client = await localStart");
+    expect(localStart).toBeGreaterThan(permissionGateSettled);
+    expect(startupWindow).toBeGreaterThan(localStart);
+    expect(localReady).toBeGreaterThan(startupWindow);
+  });
+
+  test("ignores a comment about starting Local before the permission gate settles", () => {
+    expectLocalBackendAfterPermissionGate(`
+      async function startApplication() {
+        const permissionGate = startMacOsPermissionGate({});
+        // Wait for the gate before calling startLocal().
+        await permissionGate?.settled;
+        const localStart = startLocal();
+      }
+    `);
+  });
+
+  test("rejects starting Local after a commented await but before the actual wait", () => {
+    expect(() =>
+      expectLocalBackendAfterPermissionGate(`
+        async function startApplication() {
+          const permissionGate = startMacOsPermissionGate({});
+          // await permissionGate?.settled;
+          const localStart = startLocal();
+          await permissionGate?.settled;
+        }
+      `),
+    ).toThrow("startLocal() must follow the permission gate await");
   });
 
   test("opts signing and notarization back in only for release packages", async () => {

@@ -154,14 +154,22 @@ test("replayed end/start lets a surviving tab rearm its original subscription", 
   try {
     await flushMicrotasks();
     expect(tab.confirmed()).toBe(true);
+    // The arming ring.
+    expect(wakes).toBe(1);
     reactor.handle(h.environment.containerId!, "die");
     reactor.handle(h.environment.containerId!, "start");
     await reactor.idle();
     expect(tab.confirmed()).toBe(false);
+    // The end event withdraws confirmation, which wakes the tab so it stops
+    // trusting the ring (efficiency plan 3003, `withdrawConfirmation`).
+    expect(wakes).toBe(2);
     await flushMicrotasks();
     expect(tab.confirmed()).toBe(true);
-    onSignal();
+    // The re-arm rings once, and a later ring still reaches the original
+    // subscription.
     expect(wakes).toBe(3);
+    onSignal();
+    expect(wakes).toBe(4);
   } finally {
     tab.release();
     hooks.shutdownAll();

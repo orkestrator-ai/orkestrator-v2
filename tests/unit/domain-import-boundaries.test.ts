@@ -41,12 +41,17 @@ const domains = [
   },
   { name: "credentials", privateLeaves: ["vault.js"], exceptions: [] },
   {
-    name: "linear-files",
-    privateLeaves: ["service.js"],
-    exceptions: ["authorization.js", "tool.js"],
+    name: "linear",
+    privateLeaves: ["files-service.js", "client.js", "write-relay.js"],
+    exceptions: ["files-authorization.js", "files-tool.js"],
   },
   { name: "push", privateLeaves: ["push-hub.js"], exceptions: [] },
   { name: "rich-interactions", privateLeaves: ["store.js"], exceptions: [] },
+  {
+    name: "host-model-catalog",
+    privateLeaves: ["refresh.js", "seed.js", "pi-seeding.js"],
+    exceptions: ["pi-probes.js", "seeds.js"],
+  },
 ];
 
 interface LintReport {

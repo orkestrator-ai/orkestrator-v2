@@ -44,6 +44,7 @@ describe("development source hint producer", () => {
         line: 12,
         component: "SaveButton",
         verified: false,
+        placement: "target",
       },
       // The duplicate path on the section is not repeated.
       {
@@ -51,6 +52,7 @@ describe("development source hint producer", () => {
         path: "apps/web/src/Settings.tsx",
         line: 4,
         verified: false,
+        placement: "ancestor",
       },
     ]);
     // The convention's attributes are not page evidence attributes.
@@ -60,7 +62,29 @@ describe("development source hint producer", () => {
   test("defaults to the workspace root and names the convention as producer", () => {
     const harness = page(`<button id="save" data-orkestrator-source="src/Save.tsx">Save</button>`);
     expect(selectedEvidence(harness, "#save").sourceHints).toEqual([
-      { producer: "data-orkestrator-source", path: "src/Save.tsx", verified: false },
+      {
+        producer: "data-orkestrator-source",
+        path: "src/Save.tsx",
+        verified: false,
+        placement: "target",
+      },
+    ]);
+  });
+
+  test("an unstamped target inherits only ancestor placement", () => {
+    const harness = page(`
+      <main data-orkestrator-source="src/Layout.tsx:3" data-orkestrator-component="Layout">
+        <button id="save">Save</button>
+      </main>`);
+    expect(selectedEvidence(harness, "#save").sourceHints).toEqual([
+      {
+        producer: "data-orkestrator-source",
+        path: "src/Layout.tsx",
+        line: 3,
+        component: "Layout",
+        verified: false,
+        placement: "ancestor",
+      },
     ]);
   });
 
@@ -107,8 +131,18 @@ describe("development source hint producer", () => {
     }
     const hints = selectedEvidence(page(html), "#save").sourceHints;
     expect(hints).toEqual([
-      { producer: "data-orkestrator-source", path: "src/Save.tsx", verified: false },
-      { producer: "data-orkestrator-source", path: "src/Depth15.tsx", verified: false },
+      {
+        producer: "data-orkestrator-source",
+        path: "src/Save.tsx",
+        verified: false,
+        placement: "target",
+      },
+      {
+        producer: "data-orkestrator-source",
+        path: "src/Depth15.tsx",
+        verified: false,
+        placement: "ancestor",
+      },
     ]);
   });
 
@@ -129,12 +163,18 @@ describe("source hint parsing in main", () => {
         { producer: "x".repeat(101), path: "src/D.tsx", verified: false },
         { producer: "p", path: "src/A.tsx", verified: false },
         "not a hint",
-        { producer: "p", path: "src/E.tsx", component: "E", verified: false },
+        { producer: "p", path: "src/E.tsx", component: "E", verified: false, placement: "target" },
       ]),
     ).toEqual([
       { producer: "p", path: "src/A.tsx", line: 3, verified: false },
-      { producer: "p", path: "src/E.tsx", component: "E", verified: false },
+      { producer: "p", path: "src/E.tsx", component: "E", verified: false, placement: "target" },
     ]);
+    // An unknown placement is dropped, never guessed.
+    expect(
+      parseSourceHints([
+        { producer: "p", path: "src/G.tsx", verified: false, placement: "inside" },
+      ]),
+    ).toEqual([{ producer: "p", path: "src/G.tsx", verified: false }]);
   });
 
   test("the page's hints survive the runtime status parse, unverified", () => {
@@ -150,7 +190,13 @@ describe("source hint parsing in main", () => {
     expect(parsed.kind).toBe("selected");
     if (parsed.kind !== "selected") return;
     expect(parsed.selection.evidence?.sourceHints).toEqual([
-      { producer: "data-orkestrator-source", path: "src/Save.tsx", line: 9, verified: false },
+      {
+        producer: "data-orkestrator-source",
+        path: "src/Save.tsx",
+        line: 9,
+        verified: false,
+        placement: "target",
+      },
     ]);
   });
 

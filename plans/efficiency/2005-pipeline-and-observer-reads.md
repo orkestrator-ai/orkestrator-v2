@@ -83,7 +83,7 @@ repeat hashing, sizing or ledger reads within one read.
    - Back off while a turn runs with nothing pending: fewer passes. Con: slows the pipeline's reaction to a finished turn unless a hint wakes it.
 3. **T-9, sealing inside a long turn.** This changes the on-disk shape of the pipeline transcript.
    - Bounded refresh only (recommended): removes the whole read; the tail rewrite stays.
-   - Also seal at row boundaries inside a turn (needs maintainer sign-off): bounds the rewrite. Con: recovery code must accept more, smaller sealed chunks.
+   - Also seal at row boundaries inside a turn (needed maintainer sign-off; **not taken, maintainer, 2026-12-06: kept as is**): bounds the rewrite. Con: recovery code must accept more, smaller sealed chunks.
 
 ## Done when
 
@@ -281,13 +281,18 @@ The replacement boxes describe the behavior covered by tests.
   did before (60 and 40). The bridges serve no conditional side-route read,
   so removing those needs a bridge change outside this item.
 
-### Open: T-9 sealing inside a turn (needs maintainer sign-off)
+### T-9 sealing inside a turn: kept as is (maintainer, 2026-12-06)
 
 Decision 3's second option, sealing the transcript tail at row boundaries
 inside a long turn, was not built. It would bound the tail rewrite (20 chunk
 writes, 4.69 MB and 40 fsyncs per 20 moving passes in workload `n`, unchanged
 by this item), but it changes what is durable when, and recovery would have
-to accept more, smaller sealed chunks. It stays open for the maintainer.
+to accept more, smaller sealed chunks. On 2026-12-06 the maintainer decided
+to keep it as is: no sealing inside a turn is built, and the pipeline
+transcript store keeps its current chunking (an active turn rewrites only its
+unsealed tail chunk). The decision was recorded
+by the efficiency sign-offs pipeline (branch
+`efficiency-signoffs-4e59ade519b4-r1`), which changed no sealing code.
 
 ### Notes for review
 
@@ -331,3 +336,5 @@ to accept more, smaller sealed chunks. It stays open for the maintainer.
 - 2026-12-06: acceptance review; struck the T-2 Work box, the harness-counter
   Test box and the side-route Done-when box as partial, with narrowed ticked
   boxes for the parts that are done.
+- 2026-12-06: recorded the maintainer's decision to keep T-9 as is (no
+  sealing inside a turn); no code change.

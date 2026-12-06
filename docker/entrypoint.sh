@@ -1415,9 +1415,13 @@ EOF
         echo "Created minimal .claude.json"
     fi
 fi
+# END CLAUDE JSON IMPORT (used by claude-container-config.test.ts)
 
-# Sync filesystem to ensure config is written before any process reads it
-sync
+# Flush the Claude config's contents and inode (efficiency D-7, maintainer
+# sign-off 2026-12-06). This leaves the parent directory unflushed, so a host
+# crash can still lose a newly created or renamed file's directory entry.
+# Container readers see the write without a flush, so failure only warns.
+sync -- "$HOME/.claude.json" || echo "Warning: could not flush $HOME/.claude.json" >&2
 
 log_progress "Claude Code configuration ready"
 

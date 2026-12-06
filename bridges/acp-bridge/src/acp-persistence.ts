@@ -1,3 +1,4 @@
+import { parseCapabilityPluginBindings } from "@orkestrator/protocol/node/capability-session-plugin";
 import { promises as fs } from "node:fs";
 import { RuntimeHealthRecorder } from "@orkestrator/protocol/runtime-health";
 import {
@@ -377,6 +378,13 @@ export async function loadPersistedState(): Promise<void> {
       !Array.isArray(candidate.messages)
     )
       continue;
+    const bindings = parseCapabilityPluginBindings(candidate.capabilityPlugins);
+    if (
+      candidate.capabilityPlugins !== undefined &&
+      (!Array.isArray(candidate.capabilityPlugins) ||
+        bindings.length !== candidate.capabilityPlugins.length)
+    )
+      continue;
     const messages = candidate.messages
       .flatMap((message) => {
         const normalized = normalizeBridgeMessage(message);
@@ -399,6 +407,7 @@ export async function loadPersistedState(): Promise<void> {
         ? { clientSessionKey: candidate.clientSessionKey.slice(0, 512) }
         : {}),
       acpSessionId: candidate.acpSessionId.slice(0, 512),
+      ...(provider === "grok" && bindings.length ? { capabilityPlugins: bindings } : {}),
       status: healed || candidate.status === "idle" ? "idle" : "error",
       ...(!healed && typeof candidate.error === "string"
         ? { error: candidate.error.slice(0, 4_000) }

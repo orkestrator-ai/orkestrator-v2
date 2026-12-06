@@ -116,7 +116,7 @@ function retireWorkflowAgentHookTasks(turn: TurnState, task: BackgroundTaskSnaps
 }
 
 /** `task_started`, `task_progress` and `task_updated`: one run of a task changing state. */
-export function handleTaskEdge(turn: TurnState, message: SDKMessage): void | "stop" {
+export async function handleTaskEdge(turn: TurnState, message: SDKMessage): Promise<void | "stop"> {
   const { session } = turn;
   const taskMessage = message as TaskSystemMessage;
   if (!taskMessage.task_id) return;
@@ -127,21 +127,32 @@ export function handleTaskEdge(turn: TurnState, message: SDKMessage): void | "st
   )
     return "stop";
   const parsed = persistedBackgroundTaskMessage({ message });
-  const stored = session.backgroundTasks?.[taskMessage.task_id];
-  const parked = session.claudeRuntime?.tasks.settling.get(taskMessage.task_id);
-  const knownRun = stored ?? parked;
+  const taskId = taskMessage.task_id;
+  const knownRun =
+    session.backgroundTasks?.[taskId] ?? session.claudeRuntime?.tasks.settling.get(taskId);
   const resumedRun =
-    knownRun !== undefined && parsed !== undefined && isTaskRelaunch(parsed, knownRun);
+    parsed !== undefined && knownRun !== undefined && isTaskRelaunch(parsed, knownRun);
   if (!resumedRun && parsed && ignoreWorkflowTaskEdge(parsed, knownRun)) return "stop";
+  const terminalPatch =
+    taskMessage.patch?.status !== undefined &&
+    !LIVE_BACKGROUND_TASK_STATUSES.has(taskMessage.patch.status);
+  const toolUseId =
+    taskMessage.tool_use_id ??
+    (resumedRun
+      ? undefined
+      : (session.backgroundTasks?.[taskId] ?? (terminalPatch ? knownRun : undefined))?.toolUseId);
+  const shellFields =
+    toolUseId && session.shellCommands?.has(toolUseId)
+      ? await takeShellTaskFields(session, toolUseId)
+      : {};
+  const stored = session.backgroundTasks?.[taskId];
+  const parked = session.claudeRuntime?.tasks.settling.get(taskId);
   const correlated = takeProvisionalBackgroundTask(session, taskMessage.tool_use_id);
   if (resumedRun) {
     // Both the parked snapshot and any requested stop belong to the old run.
     takeSettlingBackgroundTask(session, taskMessage.task_id);
     session.claudeRuntime?.tasks.stopRequested.delete(taskMessage.task_id);
   }
-  const terminalPatch =
-    taskMessage.patch?.status !== undefined &&
-    !LIVE_BACKGROUND_TASK_STATUSES.has(taskMessage.patch.status);
   const previous = resumedRun
     ? {
         ...knownRun,
@@ -189,11 +200,7 @@ export function handleTaskEdge(turn: TurnState, message: SDKMessage): void | "st
     ...carriedTaskMetadata(previous),
     ...(parsed ? taskMessageMetadata(parsed, previous) : {}),
   });
-  Object.assign(
-    task,
-    takeShellTaskFields(session, task.toolUseId),
-    task.error ? { error: task.error } : {},
-  );
+  Object.assign(task, shellFields, task.error ? { error: task.error } : {});
   inheritBackgroundTaskHookRun(previous, task);
   session.backgroundTasks = boundBackgroundTaskHistory({
     ...session.backgroundTasks,
@@ -232,7 +239,10 @@ export function handleTaskEdge(turn: TurnState, message: SDKMessage): void | "st
 }
 
 /** `task_notification`: the terminal edge of a task. */
-export function handleTaskNotification(turn: TurnState, message: SDKMessage): void | "stop" {
+export async function handleTaskNotification(
+  turn: TurnState,
+  message: SDKMessage,
+): Promise<void | "stop"> {
   const { session } = turn;
   const taskMessage = message as TaskSystemMessage;
   if (!taskMessage.task_id) return;
@@ -249,6 +259,11 @@ export function handleTaskNotification(turn: TurnState, message: SDKMessage): vo
     session.backgroundTasks?.[notification.task_id] ??
     session.claudeRuntime?.tasks.settling.get(notification.task_id);
   if (ignoreWorkflowTaskEdge(notification, stored)) return "stop";
+  const toolUseId = notification.tool_use_id ?? stored?.toolUseId;
+  const shellFields =
+    toolUseId && session.shellCommands?.has(toolUseId)
+      ? await takeShellTaskFields(session, toolUseId)
+      : {};
   // The ending of a task this bridge stopped re-enters nothing: the CLI
   // queues its notification for the next prompt rather than starting a turn
   // (`ClaudeRuntimeTasks.stopRequested`), so no continuation is owed for it.
@@ -315,11 +330,7 @@ export function handleTaskNotification(turn: TurnState, message: SDKMessage): vo
     ...taskMessageMetadata(notification, previous),
     ...(orphanScan === "cleanup" ? { endReason: "resume_cleanup" as const } : {}),
   });
-  Object.assign(
-    task,
-    takeShellTaskFields(session, task.toolUseId),
-    task.error ? { error: task.error } : {},
-  );
+  Object.assign(task, shellFields, task.error ? { error: task.error } : {});
   session.backgroundTasks = boundBackgroundTaskHistory({
     ...session.backgroundTasks,
     [task.id]: task,

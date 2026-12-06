@@ -7,6 +7,9 @@ import { keyInformation } from "./key-information-test-fixture";
 import { PipelineReviewTab } from "./PipelineReviewTab";
 import { TEST_STRUCTURED_REVIEW_REPORT } from "./structured-review-test-fixture";
 import { REVIEW_BLOCKED_ERROR_PREFIX } from "@orkestrator/protocol/structured-review";
+import { FakeNodeClient } from "@/test/render-in-node-scope";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import { PIPELINE_SIGN_IN_POLL_MS } from "./PipelineSignInCard";
 import { formatObservedAt } from "@/lib/view-freshness";
 import {
   CREATED,
@@ -721,7 +724,13 @@ describe("a pipeline a restart rewound", () => {
     pipeline.sessions.splice(
       3,
       0,
-      session("review", "failed-review", 1, { ...superseded, reviewerOutcome: "failed" }),
+      session("review", "failed-review", 1, {
+        ...superseded,
+        reviewerOutcome: "failed",
+        agent: "codex",
+        status: "error",
+        error: "Codex's login was refused.",
+      }),
       session("review", "retry-review", 2, { ...superseded, reviewerOutcome: "completed" }),
     );
     pipeline.currentSessionIndex = pipeline.sessions.length - 1;
@@ -733,6 +742,7 @@ describe("a pipeline a restart rewound", () => {
       await waitFor(() =>
         expect(pipelineStore().getState().viewedSessionIds.get(pipeline.id)).toBe(`${key}-session`),
       );
+      expect(within(inspector()).queryByRole("region", { name: "Sign in to Codex" })).toBeFalsy();
     }
   });
 
@@ -1045,5 +1055,195 @@ describe("Notes node labels and selection", () => {
     );
     expect(graphNode("Notes").getAttribute("data-flow-state")).toBe("complete");
     expect(graphNode("Build").getAttribute("aria-selected")).toBe("true");
+  });
+});
+
+describe("sign-in recovery in the pipeline inspector", () => {
+  const retryLabel = "Retry reviewer";
+  const firstFailure = "Codex's first login was refused.";
+  const secondFailure = "Codex's second login was refused.";
+  const code = "FIXTURE-DEVICE-CODE";
+  const signInLabel = "Sign in to Codex";
+  const region = () => within(inspector()).getByRole("region", { name: signInLabel });
+
+  function reviewFailures(second: "failed" | "running" = "failed") {
+    return build({
+      phase: "reviewing",
+      currentSessionIndex: 1,
+      reviewers: [{ agent: "codex" }, { agent: "codex" }],
+      reviewFanout: {
+        reviewers: [
+          {
+            id: "r1",
+            agent: "codex",
+            model: "gpt",
+            status: "failed",
+            sessionKey: "review-one",
+            error: firstFailure,
+          },
+          { id: "r2", agent: "codex", model: "gpt", status: second, sessionKey: "review-two" },
+        ],
+      },
+      sessions: [
+        session("review", "review-one", 10, {
+          label: "Review 1",
+          reviewPassId: "r1",
+          status: "error",
+          agent: "codex",
+        }),
+        session("review", "review-two", 11, {
+          label: "Review 2",
+          reviewPassId: "r1",
+          agent: "codex",
+          status: second === "failed" ? "error" : "running",
+          ...(second === "failed" ? { error: secondFailure } : {}),
+        }),
+      ],
+    });
+  }
+
+  test("uses the failed reviewer's live error while the peer is still running", async () => {
+    retryReviewerMock.mockClear();
+    const pipeline = reviewFailures("running");
+    renderPipelineTab(pipeline);
+    selectNode("Reviewer 1");
+    expect(within(region()).getByText(firstFailure)).toBeTruthy();
+    fireEvent.click(within(region()).getByRole("button", { name: retryLabel }));
+    await waitFor(() => expect(retryReviewerMock).toHaveBeenCalledWith(pipeline.id, "r1"));
+    selectNode("Reviewer 2");
+    expect(within(inspector()).queryByRole("region", { name: signInLabel })).toBeFalsy();
+  });
+
+  test("switching reviewers drops the device code and fences an in-flight auth poll", async () => {
+    retryReviewerMock.mockClear();
+    const response = Promise.withResolvers<{ state: string }>();
+    const authClient = buildChatScope().client as FakeNodeClient;
+    authClient.respond("begin_native_agent_sign_in", { code });
+    authClient.respond("get_native_agent_auth_status", () =>
+      authClient.calls("get_native_agent_auth_status").length === 1
+        ? { state: "needs-auth" }
+        : response.promise,
+    );
+    const timer = installControlledTimeout(PIPELINE_SIGN_IN_POLL_MS);
+    try {
+      const pipeline = reviewFailures();
+      const { unmount } = renderPipelineTab(pipeline);
+      selectNode("Reviewer 1");
+      fireEvent.click(within(region()).getByRole("button", { name: signInLabel }));
+      await within(region()).findByText(code);
+      await act(async () => {
+        expect(timer.advance()).toBe(1);
+      });
+      await act(async () => {
+        expect(timer.advance()).toBe(1);
+      });
+      expect(authClient.calls("get_native_agent_auth_status")).toHaveLength(2);
+
+      selectNode("Reviewer 2");
+      expect(within(region()).queryByText(code)).toBeFalsy();
+      expect(within(region()).getByText(secondFailure)).toBeTruthy();
+      await act(async () => response.resolve({ state: "signed-in" }));
+      expect(retryReviewerMock).not.toHaveBeenCalled();
+      fireEvent.click(within(region()).getByRole("button", { name: retryLabel }));
+      await waitFor(() => expect(retryReviewerMock).toHaveBeenCalledWith(pipeline.id, "r2"));
+      unmount();
+      timer.assertDrained();
+    } finally {
+      response.resolve({ state: "signed-in" });
+      timer.restore();
+    }
+  });
+
+  test("stage retry shares the pending guard and keeps errors visible for another attempt", async () => {
+    const pipeline = build({
+      phase: "failed",
+      error: firstFailure,
+      failureContext: { phase: "building", kind: "prompt-dispatch", sessionId: "build-session" },
+      sessions: [session("build", "build", 0, { status: "error" })],
+    });
+    const firstRetry = Promise.withResolvers<typeof pipeline>();
+    const backend = buildChatScope().client as FakeNodeClient;
+    backend.respond("retry_build_pipeline_stage", () =>
+      backend.calls("retry_build_pipeline_stage").length === 1
+        ? firstRetry.promise
+        : { ...pipeline, phase: "building", error: undefined, backendRevision: 3 },
+    );
+    renderPipelineTab(pipeline);
+    selectNode("Build");
+    const label = "Retry failed step";
+    const header = within(inspector()).getAllByRole("button", { name: label })[0]!;
+    fireEvent.click(header);
+    for (const button of within(inspector()).getAllByRole("button", { name: label })) {
+      expect(button.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(button);
+    }
+    expect(backend.calls("retry_build_pipeline_stage")).toHaveLength(1);
+    await act(async () => firstRetry.resolve({ ...pipeline, backendRevision: 2 }));
+    const cardRetry = within(region()).getByRole("button", { name: label });
+    expect(cardRetry.hasAttribute("disabled")).toBe(false);
+
+    // Rejection from the card itself stays in the card and frees the button.
+    backend.respond("retry_build_pipeline_stage", () => {
+      throw new Error("Backend refused this retry");
+    });
+    fireEvent.click(cardRetry);
+    expect((await within(region()).findByRole("alert")).textContent).toContain(
+      "Backend refused this retry",
+    );
+    backend.respond("retry_build_pipeline_stage", {
+      ...pipeline,
+      phase: "building",
+      error: undefined,
+      backendRevision: 3,
+    });
+    fireEvent.click(within(region()).getByRole("button", { name: label }));
+    await waitFor(() => expect(backend.calls("retry_build_pipeline_stage")).toHaveLength(3));
+  });
+
+  test("a confirmed login during a pending control leaves the reviewer retry available", async () => {
+    retryReviewerMock.mockClear();
+    const pipeline = reviewFailures();
+    const paused = Promise.withResolvers<typeof pipeline>();
+    const authClient = buildChatScope().client as FakeNodeClient;
+    authClient.respond("pause_build_pipeline", () => paused.promise);
+    authClient.respond("begin_native_agent_sign_in", { code });
+    authClient.respond("get_native_agent_auth_status", () =>
+      authClient.calls("get_native_agent_auth_status").length === 1
+        ? { state: "signed-out" }
+        : { state: "signed-in" },
+    );
+    const timer = installControlledTimeout(PIPELINE_SIGN_IN_POLL_MS);
+    try {
+      renderPipelineTab(pipeline);
+      selectNode("Reviewer 1");
+      fireEvent.click(within(region()).getByRole("button", { name: signInLabel }));
+      await within(region()).findByText(code);
+      fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+      expect(
+        within(region()).getByRole("button", { name: retryLabel }).hasAttribute("disabled"),
+      ).toBe(true);
+      await act(async () => {
+        expect(timer.advance()).toBe(1);
+      });
+      await act(async () => {
+        expect(timer.advance()).toBe(1);
+      });
+      expect(within(region()).getByRole("alert").textContent).toContain("Another pipeline control");
+      expect(retryReviewerMock).not.toHaveBeenCalled();
+      await act(async () =>
+        paused.resolve({
+          ...pipeline,
+          phase: "paused",
+          pausedFromPhase: "reviewing",
+          backendRevision: 2,
+        }),
+      );
+      fireEvent.click(within(region()).getByRole("button", { name: retryLabel }));
+      await waitFor(() => expect(retryReviewerMock).toHaveBeenCalledWith(pipeline.id, "r1"));
+      timer.assertDrained();
+    } finally {
+      paused.resolve(pipeline);
+      timer.restore();
+    }
   });
 });

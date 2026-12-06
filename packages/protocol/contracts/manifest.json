@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1101,
-    "defined": 1101,
+    "commands": 1102,
+    "defined": 1102,
     "untyped": 0,
     "events": 48
   },
@@ -9735,6 +9735,15 @@
       "argsDigest": "sha256:13bd324dfb12cbd7de3c08bb669688c5c5478f66f26fbeb24a3c52b1e1322fe2",
       "resultDigest": "sha256:2c9b9cbeba9e45354d13a8323e68ef01977b18865b94a11596c8776cbb9b3750"
     },
+    "web_annotation_component_groups": {
+      "domain": "web-annotations",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:0635a236be6c3b3957ff16890d48693f96f1b01f13fc4d8ef26a2ed08a15bb1d",
+      "resultDigest": "sha256:5590d7be4586f6a2acf9cda5a2122187f24bd570aa15ac48bb3ce67cffb02eb7"
+    },
     "web_annotation_create": {
       "domain": "web-annotations",
       "since": 1,
@@ -9875,8 +9884,8 @@
       "since": 1,
       "access": "workspace",
       "read": false,
-      "critical": ["retargetOf", "textOnly"],
-      "argsDigest": "sha256:c4b71942bb370221946b14381ecb19aa29c557ef71ab5a8b5d1c976adcf98652",
+      "critical": ["retargetOf", "sharedComponent", "textOnly"],
+      "argsDigest": "sha256:062bfed3ff84cce52fabdcc83068cbe3b7141d0611ea9bfaeb52e201fa9a4c8b",
       "resultDigest": "sha256:449e90b2c7f051ce5a06a416c6b0f89667c99296a5686cd7007ef221c18c0c64"
     },
     "web_annotation_request_recover": {
@@ -9975,7 +9984,7 @@
       "access": "workspace",
       "read": false,
       "critical": [],
-      "argsDigest": "sha256:37acca3d2290467addba4d71fe045a5e17b0792bf2a7b56e41958a5936d4991d",
+      "argsDigest": "sha256:0da9ba7a18976e90451b45fa51db601ef531ae8fcee27a8fdec45d20f091fb67",
       "resultDigest": "sha256:5f9fad80b060832df96d5dac3c0ff56581edb2e5f5fc4d6382f16fd951930623"
     },
     "web_annotations_metrics": {

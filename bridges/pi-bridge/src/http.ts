@@ -1,3 +1,4 @@
+import { parseCapabilityPluginBindings } from "@orkestrator/protocol/node/capability-session-plugin";
 import { BRIDGE_LOG_POLICY_ROUTE } from "@orkestrator/protocol/log-policy";
 import { applyBridgeLogPolicy } from "@orkestrator/protocol/node/bridge-log-policy";
 import { humanPromptObservation } from "@orkestrator/protocol/human-prompts";
@@ -132,7 +133,9 @@ import {
 import { boundTranscript, boundTranscriptForRead, chargeTranscript } from "./transcript.js";
 import {
   capabilityEvidenceBody,
-  capabilitySessionSkillPaths,
+  capabilitySessionResourcePaths,
+  capabilitySkillsNeedRebuild,
+  type CapabilityResourcePaths,
   parseCapabilityPlugins,
 } from "./capability-skills.js";
 import {
@@ -525,6 +528,8 @@ async function routeGlobal(
       }
       await setSessionReadOnly(state, body.readOnly);
     }
+    await seedCapabilityResources(state, body);
+    assertSessionOpen(state);
     // A new tab lists its templates and skills before the first turn. The
     // read never attaches or runs extension code; the first catalogue read
     // waits for it (bounded), so starting it here only warms that read.
@@ -805,6 +810,8 @@ async function routeSession(
     // to correct it.
     assertSessionOpen(state);
     const body = await readJson(request);
+    assertSessionOpen(state);
+    await seedCapabilityResources(state, body);
     assertSessionOpen(state);
     const previousAgentMcp = state.agentMcp;
     storeAgentMcp(state, body.agentMcp);
@@ -1446,6 +1453,48 @@ async function handlePrompt(
   }
 }
 
+async function readCapabilityResources(
+  body: Record<string, unknown>,
+): Promise<CapabilityResourcePaths> {
+  const bindings = parseCapabilityPluginBindings(body.capabilityPluginBindings);
+  if (
+    body.capabilityPluginBindings !== undefined &&
+    (!Array.isArray(body.capabilityPluginBindings) ||
+      bindings.length !== body.capabilityPluginBindings.length)
+  ) {
+    throw new HttpError(400, "Invalid session capability bindings");
+  }
+  return capabilitySessionResourcePaths(
+    parseCapabilityPlugins(body.capabilityPlugins),
+    process.env,
+    bindings,
+  ).catch(() => {
+    throw new HttpError(409, "Pi session capabilities could not be verified");
+  });
+}
+
+async function seedCapabilityResources(
+  state: SessionState,
+  body: Record<string, unknown>,
+): Promise<void> {
+  const canSeed = () =>
+    !state.session &&
+    !state.attaching &&
+    !state.promptClaim &&
+    !state.dispatching &&
+    state.readOnly !== true &&
+    state.policy?.id !== "coordinator-read-only";
+  if (body.capabilityPluginBindings === undefined || !canSeed()) return;
+  const resources = await readCapabilityResources(body);
+  if (canSeed() && !isSessionClosed(state)) setCapabilityResources(state, resources);
+}
+
+function setCapabilityResources(state: SessionState, resources: CapabilityResourcePaths): void {
+  state.capabilitySkillPaths = resources.skills;
+  state.capabilityPromptPaths = resources.prompts;
+  state.capabilityTemplates = resources.templates;
+}
+
 async function handleAdmittedPrompt(
   request: IncomingMessage,
   response: ServerResponse,
@@ -1489,6 +1538,13 @@ async function handleAdmittedPrompt(
       "Pi is still reloading its commands",
     ).catch(() => undefined);
   }
+  if (body.readOnly !== undefined && typeof body.readOnly !== "boolean")
+    throw new HttpError(400, "readOnly must be a boolean");
+  const readOnly = body.readOnly ?? state.readOnly === true;
+  const resources =
+    readOnly || state.policy?.id === "coordinator-read-only"
+      ? { skills: [], prompts: [] }
+      : await readCapabilityResources(body);
   // Closed while the body was read or the reload was waited out.
   assertSessionOpen(state);
   if (requestId && state.promptJournal.has(requestId)) {
@@ -1556,6 +1612,12 @@ async function handleAdmittedPrompt(
   // queue with the live run, and its state events rehydrate `/queue` even when
   // the renderer that submitted it is no longer mounted.
   if (state.status === "running" && !state.dispatching && !state.compacting && state.session) {
+    if (readOnly !== (state.readOnly === true) || capabilitySkillsNeedRebuild(state, resources)) {
+      throw new HttpError(
+        409,
+        "Send this Pi follow-up when the session is idle to change its capabilities or read-only setting",
+      );
+    }
     const session = state.session;
     const expectedRunId = piRunId(state);
     if (selection?.kind === "extension") {
@@ -1667,8 +1729,6 @@ async function handleAdmittedPrompt(
     throw new HttpError(409, "Pi is reloading its commands; retry shortly");
   }
 
-  if (body.readOnly !== undefined && typeof body.readOnly !== "boolean")
-    throw new HttpError(400, "readOnly must be a boolean");
   const workflowResult = parseWorkflowResultTurn(
     body.workflowResultTool,
     body.workflowResultKey,
@@ -1712,11 +1772,7 @@ async function handleAdmittedPrompt(
     files = await resolvePromptFiles(attachments, workingDirectory);
     stopIfCancelled();
     if (typeof body.readOnly === "boolean") await setSessionReadOnly(state, body.readOnly);
-    // The skills this session's launch delivered to it alone. Every prompt of
-    // such a session names them; one that names none holds none.
-    state.capabilitySkillPaths = await capabilitySessionSkillPaths(
-      parseCapabilityPlugins(body.capabilityPlugins),
-    );
+    setCapabilityResources(state, resources);
     stopIfCancelled();
     applyComposerPatch(state, parseComposerPatch(body));
     // A rotated tab credential has to rebuild the SDK session before the turn

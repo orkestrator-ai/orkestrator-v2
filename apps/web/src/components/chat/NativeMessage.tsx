@@ -21,6 +21,8 @@ import { ClaudeAuthRecoveryCard } from "@/components/claude/ClaudeAuthRecoveryCa
 import { isClaudeAuthenticationFailureMessage } from "@/lib/claude-auth";
 import { OpenCodeAuthRecoveryAction } from "@/components/opencode/OpenCodeAuthRecoveryAction";
 import { openCodeCredentialFailureProvider } from "@/lib/opencode-auth";
+import { getNativeSourceMessageId } from "@/lib/chat/native-message-adapters";
+import { useHostOwnsSignIn } from "./transcript-sign-in-owner";
 import { formatElapsed } from "@/lib/format-elapsed";
 import { useLocalDay } from "@/lib/use-local-day";
 import { formatTranscriptTimestamp } from "@/lib/format-transcript-timestamp";
@@ -143,7 +145,11 @@ export const NativeMessage = memo(function NativeMessage({
   const isError = message.id.startsWith(ERROR_MESSAGE_PREFIX);
   const isSystem = message.role === "system" || message.id.startsWith(SYSTEM_MESSAGE_PREFIX);
   const isPeerMail = message.id.startsWith(PEER_MAIL_MESSAGE_PREFIX);
-  const isClaudeAuthError = platform === "claude" && isClaudeAuthenticationFailureMessage(message);
+  // A host that shows the sign-in itself (a pipeline step) keeps rows from
+  // adding another; the failure explanation still renders.
+  const hostOwnsSignIn = useHostOwnsSignIn(getNativeSourceMessageId(message.id));
+  const isClaudeAuthError =
+    !hostOwnsSignIn && platform === "claude" && isClaudeAuthenticationFailureMessage(message);
   const openCodeAuthProvider =
     platform === "opencode" ? openCodeCredentialFailureProvider(message) : undefined;
   const isContinuation =
@@ -246,7 +252,7 @@ export const NativeMessage = memo(function NativeMessage({
         occurredAt={message.createdAt}
         timestampLabel={formatTranscriptTimestamp(message.createdAt, localDay)}
         signIn={
-          openCodeAuthProvider ? (
+          openCodeAuthProvider && !hostOwnsSignIn ? (
             <OpenCodeAuthRecoveryAction
               providerId={openCodeAuthProvider}
               containerId={containerId}

@@ -1,3 +1,4 @@
+import { grokSessionPluginBindings, sameGrokSessionPlugins } from "./grok-session-plugins.js";
 import { assertExecutionPolicyNotWidened } from "@orkestrator/protocol/execution-policy-narrowing";
 import {
   admitNodeBridgeRequest,
@@ -281,6 +282,7 @@ export async function route(
     // an agent under the permissive policy and immediately replace it.
     const state = await createSession(clientSessionKey, clientSignal, {
       ...spawnOptions,
+      capabilityPlugins: grokSessionPluginBindings(body.capabilityPluginBindings, provider),
       model: spawnOptions.modelId,
       effort: spawnOptions.reasoningId,
       ...(typeof createReadOnly === "boolean" ? { readOnly: createReadOnly } : {}),
@@ -685,6 +687,11 @@ export async function route(
     return json(response, 200, { structuredOutput: state.structured.get(requestId) ?? null });
   }
   if (action === "fork" && request.method === "POST") {
+    if (state.capabilityPlugins?.length) {
+      return json(response, 409, {
+        error: "Grok sessions with private capabilities cannot be forked",
+      });
+    }
     const body = await readJson(request);
     const upToMessageId =
       typeof body.upToMessageId === "string" ? body.upToMessageId.trim() : undefined;
@@ -791,6 +798,17 @@ export async function route(
     }
     if (state.status === "running" || state.dispatching) {
       return json(response, 409, { error: "Session is already running" });
+    }
+    if (
+      action === "prompt" &&
+      !sameGrokSessionPlugins(
+        state.capabilityPlugins,
+        grokSessionPluginBindings(body.capabilityPluginBindings, provider),
+      )
+    ) {
+      return json(response, 409, {
+        error: "Start a new Grok session to change its private capabilities",
+      });
     }
     // This turn runs under the policy held now, which makes it live.
     state.policyPending = false;

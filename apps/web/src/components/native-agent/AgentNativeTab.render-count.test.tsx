@@ -41,6 +41,7 @@ import type { Environment } from "@/types";
 import { tabInitialPromptRequestId } from "@/lib/tab-initial-prompt";
 import type { AgentNativeTabProps } from "./adapter";
 import { appCommandStore } from "@/test/app-command-store";
+import { reportRenderCapture, resetRenderProbe } from "@/test/react-render-probe";
 import { useAsyncUtilHangWatchdog } from "@/test/async-util-hang-watchdog";
 
 const realBackendSnapshot = { ...realBackend };
@@ -463,6 +464,26 @@ test("another environment in the project does not render the tab", async () => {
   });
 
   expect(commits).toBe(0);
+});
+
+test("a field the tab reads, among ten environments, renders the tab once", async () => {
+  appCommandStore(environmentStore).setState({
+    environments: Array.from({ length: 10 }, (_, index) =>
+      environment(index === 0 ? {} : { id: `env-${index + 1}`, order: index }),
+    ),
+  });
+  await renderTab(OWN_TAB, lockedTab);
+  expect(screen.getByText("Fixture row 39")).toBeTruthy();
+  resetRenderProbe();
+
+  await writeEnvironment({ worktreePath: "/workspace/one-moved" });
+  await settle();
+
+  // Efficiency 3002, capture 2 for the transcript components
+  // (plans/efficiency/3002-react-compiler-decision.md).
+  reportRenderCapture("environment-field-native-tab", { environments: 10, commits });
+  expect(commits).toBe(1);
+  expect(screen.getByText("Fixture row 39")).toBeTruthy();
 });
 
 test("the startup session's progress does not render the tab until it fails", async () => {

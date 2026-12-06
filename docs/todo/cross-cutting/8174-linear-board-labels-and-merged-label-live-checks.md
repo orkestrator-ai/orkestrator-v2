@@ -52,7 +52,7 @@ Linear workspace.
 
 **Problem.** The label lookup, creation and `issueAddLabel` calls have only
 run against a fake that mimics Linear's GraphQL answers
-(`apps/backend/src/core/linear-merged-label.test.ts`,
+(`apps/backend/src/core/linear/merged-label.test.ts`,
 `environments/delete-tickets.test.ts`). Field names (`isGroup`,
 `eqIgnoreCase`, `issueAddLabel`) were taken from Linear's published schema,
 not from a live call.
@@ -84,7 +84,7 @@ query change here.
 ### 3. An issue's files from the user's real workspace
 
 **Problem.** Downloading from `uploads.linear.app` and reading signed links
-have only run against fakes (`apps/backend/src/core/linear-files/*.test.ts`,
+have only run against fakes (`apps/backend/src/core/linear/files-*.test.ts`,
 `LinearIssueFiles.test.tsx`).
 
 **Context.** The key is sent to the file host as the API takes it, in the

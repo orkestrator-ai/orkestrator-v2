@@ -13,6 +13,7 @@ import type {
   ProviderExecutionMode,
   ProviderInteractiveSnapshot,
   ProviderSessionStateSnapshot,
+  ProviderPrepareDispatchOptions,
   ProviderSendOptions,
   ProviderSessionObservation,
   ProviderSessionRegistration,
@@ -245,6 +246,10 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
               ? {
                   title: label,
                   clientSessionKey,
+                  ...((this.agent === "pi" || this.agent === "grok") &&
+                  options.capabilityPlugins?.length
+                    ? { capabilityPluginBindings: options.capabilityPlugins }
+                    : {}),
                   model: options.model ?? this.connection.model,
                   reasoningEffort: options.effort ?? this.connection.effort,
                   mode,
@@ -279,10 +284,15 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   /** Best-effort bridge cold-start outside the at-most-once dispatch window. */
   async prepareDispatch(
     sessionId: string,
-    options: Pick<ProviderSendOptions, "agentMcp" | "readOnly" | "workflowResultTool"> = {},
+    options: ProviderPrepareDispatchOptions = {},
   ): Promise<void> {
     if (!servesSharedBridgeSurface(this.agent)) return;
-    const body = JSON.stringify({ agentMcp: bridgeAgentMcp(options.agentMcp, options.readOnly) });
+    const body = JSON.stringify({
+      agentMcp: bridgeAgentMcp(options.agentMcp, options.readOnly),
+      ...(this.agent === "pi" && options.capabilityPlugins?.length
+        ? { capabilityPluginBindings: options.capabilityPlugins }
+        : {}),
+    });
     const response = await bridgeFetch(
       this.connection,
       `/session/${encodeURIComponent(sessionId)}/attach`,

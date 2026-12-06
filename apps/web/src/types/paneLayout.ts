@@ -207,7 +207,8 @@ export interface BrowserTabData {
   annotationPanel?: BrowserAnnotationPanelState;
 }
 
-export type BrowserAnnotationScope = "page" | "all";
+/** `component`: shared-component groups (`operations.componentGroups`). */
+export type BrowserAnnotationScope = "page" | "all" | "component";
 export type BrowserAnnotationStateFilter = "open" | "resolved" | "all";
 
 export interface BrowserAnnotationPanelFilter {
@@ -217,6 +218,8 @@ export interface BrowserAnnotationPanelFilter {
   importedOnly?: boolean;
   /** Also list archived (read-only) threads. */
   includeArchived?: boolean;
+  /** The component group open in the Components scope. */
+  componentKey?: string;
 }
 
 export interface BrowserAnnotationPanelState {
@@ -255,7 +258,7 @@ export function sanitizeBrowserAnnotationPanelState(
   const filter = record.filter;
   if (filter && typeof filter === "object" && !Array.isArray(filter)) {
     const raw = filter as Record<string, unknown>;
-    const scope = raw.scope === "all" ? "all" : "page";
+    const scope = raw.scope === "all" || raw.scope === "component" ? raw.scope : "page";
     const state = raw.state === "resolved" || raw.state === "all" ? raw.state : "open";
     result.filter = {
       scope,
@@ -267,6 +270,11 @@ export function sanitizeBrowserAnnotationPanelState(
         : {}),
       ...(raw.importedOnly === true ? { importedOnly: true } : {}),
       ...(raw.includeArchived === true ? { includeArchived: true } : {}),
+      ...(scope === "component" &&
+      typeof raw.componentKey === "string" &&
+      /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u.test(raw.componentKey)
+        ? { componentKey: raw.componentKey }
+        : {}),
     };
   }
   return result;

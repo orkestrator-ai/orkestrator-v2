@@ -546,7 +546,7 @@ A list is kept current in three ways:
   (`AGENT_MODEL_CATALOG_MAX_AGE_MS`) is downloaded again through the host probe
   Settings uses. Startup's seeding read waits for it; every other read answers
   from the cache and refreshes behind it
-  (`refreshStaleHostModelCatalogs*` in `host-model-catalog-seed.ts`). It shares
+  (`refreshStaleHostModelCatalogs*` in `host-model-catalog/seed.ts`). It shares
   the first-use seed's single flight and 15-minute failure cooldown.
   `updatedAt` is the time the provider last confirmed the list: saving an
   unchanged list moves it forward, at most hourly.
@@ -1844,7 +1844,7 @@ in one environment at once without sharing anything.
 All three launch paths build the bridge's launcher record from one place,
 `apps/backend/src/core/acp-provider-launch.ts`: the host bridge
 (`commands/servers.ts`), the cold model-catalogue probe
-(`host-model-catalog-refresh.ts`) and the container launch
+(`host-model-catalog/refresh.ts`) and the container launch
 (`commands/registry-servers.ts`). Each bridge is started with a
 `--provider=<kind>` argument the bridge ignores, so the orphan reaper can tell
 a Grok bridge from an Antigravity one (`commandMatchesRecordedServer`); the

@@ -13,9 +13,14 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useWebAnnotationCache, useWebAnnotationScope } from "@/hooks/useWebAnnotations";
 import { loadWebAnnotationCapture } from "@/lib/web-annotations/assets";
+import {
+  automaticSharedComponent,
+  distinctPages,
+  type GroupSelectionOrigin,
+} from "@/lib/web-annotations/component-groups";
 import { annotationTitle, formatBytes, pageLabel, viewportLabel } from "./format";
 import { useAnnotationPanel } from "./panel-context";
-import { RequestComposer } from "./RequestComposer";
+import { RequestComposer, type SharedComponentOffer } from "./RequestComposer";
 
 function viewportText(capture: WebAnnotationCapture | undefined): string {
   const label = viewportLabel(capture?.geometry?.viewport);
@@ -108,13 +113,20 @@ export function batchEvidenceBudget(
  */
 export function BatchReviewTray({
   selection,
+  excluded,
+  onExcludedChange,
   limit,
   onDeselect,
   onClear,
   overflow,
+  groupOrigin = null,
 }: {
   selection: ReadonlyMap<string, WebAnnotationSummary>;
+  excluded: ReadonlySet<string>;
+  onExcludedChange: (excluded: Set<string>) => void;
   limit: number;
+  /** The component group the selection was filled from, if any. */
+  groupOrigin?: GroupSelectionOrigin | null;
   onDeselect: (annotationId: string) => void;
   onClear: () => void;
   /** Title of the item that could not be added because the batch is full. */
@@ -123,7 +135,6 @@ export function BatchReviewTray({
   const { environmentId, features } = useAnnotationPanel();
   const cache = useWebAnnotationCache(environmentId);
   const annotationScope = useWebAnnotationScope();
-  const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [outcomes, setOutcomes] = useState<Map<string, string>>(new Map());
   const [composer, setComposer] = useState<WebAnnotationRequestOperation | null>(null);
 
@@ -158,11 +169,25 @@ export function BatchReviewTray({
     WEB_ANNOTATION_LIMITS.briefAttachmentBytes - budget.imageBytes,
   );
   const textBytesLeft = Math.max(0, WEB_ANNOTATION_LIMITS.briefBytes - budget.textBytes);
+  const automatic = automaticSharedComponent(groupOrigin, included);
+  const sharedOffer: SharedComponentOffer | null =
+    features.componentGroups && included.length >= 2
+      ? {
+          automatic,
+          name: automatic ? groupOrigin!.name : null,
+          resetKey: `${included
+            .map((item) => item.id)
+            .sort()
+            .join("|")}\0${automatic?.key ?? ""}`,
+        }
+      : null;
+  const selectedPages = distinctPages(included);
 
   return (
     <section
       aria-label="Batch review"
-      className="space-y-1.5 border-t border-border/70 p-3 text-[11px]"
+      tabIndex={0}
+      className="max-h-[60%] min-h-0 shrink-0 space-y-1.5 overflow-y-auto border-t border-border/70 bg-background p-3 text-[11px]"
     >
       <div className="flex items-center justify-between">
         <span className="font-medium">
@@ -195,6 +220,16 @@ export function BatchReviewTray({
         {formatBytes(WEB_ANNOTATION_LIMITS.briefBytes)} ({formatBytes(textBytesLeft)} left). The
         exact brief size is checked when the request is prepared.
       </p>
+      {groupOrigin && (
+        <p
+          className={automatic ? "text-muted-foreground" : "text-amber-200"}
+          data-tray-component={automatic ? "grouped" : "mixed"}
+        >
+          {automatic
+            ? `One shared component: ${groupOrigin.name} · ${included.length} note${included.length === 1 ? "" : "s"} on ${selectedPages} of ${groupOrigin.eligiblePages} eligible page${groupOrigin.eligiblePages === 1 ? "" : "s"} selected (the group has ${groupOrigin.notes} notes on ${groupOrigin.pages} pages under these filters).`
+            : `This selection is no longer only ${groupOrigin.name} on two or more pages, so it is not framed as that component automatically.`}
+        </p>
+      )}
       {budget.overflowId && (
         <p role="alert" className="text-amber-200">
           “{annotationTitle(items.find((item) => item.id === budget.overflowId) ?? items[0]!)}”
@@ -254,7 +289,7 @@ export function BatchReviewTray({
                       const next = new Set(excluded);
                       if (event.target.checked) next.delete(item.id);
                       else next.add(item.id);
-                      setExcluded(next);
+                      onExcludedChange(next);
                     }}
                     aria-label={`Include “${annotationTitle(item)}” in this request`}
                   />
@@ -299,6 +334,7 @@ export function BatchReviewTray({
             desiredOutcome: outcomes.get(item.id),
           }))}
           initialOperation={composer}
+          sharedComponent={sharedOffer}
           onClose={() => setComposer(null)}
           onSent={() => {
             setComposer(null);

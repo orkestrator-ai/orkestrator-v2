@@ -18,26 +18,26 @@ import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
 import { ASYNC_HANDLER } from "./registry-async-decode.js";
 import { requireLinearApiKey } from "./validation.js";
-import { sanitizeLinearError, verifyLinearConnection, type LinearBoardFilter } from "../linear.js";
 import {
+  checkSignedLinearFile,
   createLinearIssue,
   deleteLinearIssue,
   getLinearBoardOptions,
   getLinearIssueBoard,
   getLinearIssueWithIds,
   getLinearTeam,
+  issueFilesAreOnBoard,
   issueIsOnBoard,
   linearIssueCreateId,
   linearKeyFingerprint,
   listLinearTeams,
-  requireLinearDeleteScope,
-  updateLinearIssue,
-} from "../linear-boards.js";
-import {
-  checkSignedLinearFile,
-  issueFilesAreOnBoard,
   readLinearIssueFiles,
-} from "../linear-files/index.js";
+  requireLinearDeleteScope,
+  sanitizeLinearError,
+  updateLinearIssue,
+  verifyLinearConnection,
+  type LinearBoardFilter,
+} from "../linear/index.js";
 import { linearBoardLinkKey, type LinearBoardLink } from "../storage/index.js";
 
 /**

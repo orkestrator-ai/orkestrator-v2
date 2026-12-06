@@ -165,6 +165,9 @@ describe("command gating", () => {
       expect(parseWebAnnotationError(error).detail?.code).toBe("read-only");
     }
     expect((await call(WEB_ANNOTATION_COMMANDS.list, { environmentId: ENV_A })).total).toBe(1);
+    expect(
+      await call(WEB_ANNOTATION_COMMANDS.componentGroups, { environmentId: ENV_A }),
+    ).toMatchObject({ groups: [], total: 0, nextCursor: null });
     await call(WEB_ANNOTATION_COMMANDS.draftSave, {
       environmentId: ENV_A,
       editorId: "ed-1",
@@ -208,6 +211,9 @@ describe("command gating", () => {
     // Persisted data is untouched and readable again after re-enabling.
     await call(WEB_ANNOTATION_COMMANDS.rolloutSet, { mode: "enabled" });
     expect((await call(WEB_ANNOTATION_COMMANDS.list, { environmentId: ENV_A })).total).toBe(1);
+    expect(
+      await call(WEB_ANNOTATION_COMMANDS.componentGroups, { environmentId: ENV_A }),
+    ).toMatchObject({ groups: [], total: 0, nextCursor: null });
   });
 });
 

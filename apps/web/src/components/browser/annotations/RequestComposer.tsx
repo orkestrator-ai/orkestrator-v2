@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { Loader2, Send, TriangleAlert } from "lucide-react";
 import {
@@ -10,6 +10,7 @@ import {
   type WebAnnotationPreparation,
   type WebAnnotationRequest,
   type WebAnnotationRequestOperation,
+  type WebAnnotationSharedComponent,
 } from "@orkestrator/protocol/web-annotations";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -65,6 +66,22 @@ const OPERATION_LABEL: Record<WebAnnotationRequestOperation, string> = {
 const HISTORICAL_CODES = new Set(["stale-capture", "legacy-evidence", "missing-evidence"]);
 
 /**
+ * The "one shared component" option for a request of two or more notes
+ * (`operations.componentGroups`). `automatic` is the group's source-hint
+ * framing while the selection still qualifies; the box starts ticked only
+ * then. Ticking it for any other batch is the user's own framing. A new
+ * `resetKey` (the selection changed) drops the user's earlier choice.
+ */
+export interface SharedComponentOffer {
+  automatic: Extract<WebAnnotationSharedComponent, { source: "source-hint" }> | null;
+  /** The group's page-declared name, shown next to the automatic framing. */
+  name: string | null;
+  resetKey: string;
+  /** Start ticked without an automatic framing (a retarget of a user-framed request). */
+  startChecked?: boolean;
+}
+
+/**
  * Destination + brief preview + send. Discuss and Request changes are
  * separate actions; the preview shows exactly which agent receives which
  * trusted instruction and evidence. Send reuses one client-generated request
@@ -76,6 +93,7 @@ export function RequestComposer({
   onClose,
   onSent,
   reference,
+  sharedComponent: sharedOffer = null,
 }: {
   items: ComposerItem[];
   initialOperation?: WebAnnotationRequestOperation | null;
@@ -87,6 +105,7 @@ export function RequestComposer({
    * `followUpOf`: a follow-up of a settled request with `items`.
    */
   reference?: { retargetOf?: string; followUpOf?: string; previousTabId?: string } | null;
+  sharedComponent?: SharedComponentOffer | null;
 }) {
   // This node's annotations (plan item 4001); the command node outside a node scope.
   const annotationScope = useScopesWithCommandFallback().scope;
@@ -98,7 +117,7 @@ export function RequestComposer({
   );
   const [textOnly, setTextOnly] = useState(false);
   const [historical, setHistorical] = useState<Set<string>>(new Set());
-  const [preparation, setPreparation] = useState<WebAnnotationPreparation | null>(null);
+  const [preview, setPreview] = useState<WebAnnotationPreparation | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -107,15 +126,58 @@ export function RequestComposer({
   // Stable until a send succeeds: a retry after a lost response re-sends it.
   const requestIdRef = useRef(newWebAnnotationOperationId("req"));
   const single = items.length === 1 ? items[0]!.annotation : null;
+  const [sharedChoice, setSharedChoice] = useState<{ for: string; checked: boolean } | null>(null);
+  const offer = features.componentGroups ? sharedOffer : null;
+  const sharedChecked = offer
+    ? sharedChoice?.for === offer.resetKey
+      ? sharedChoice.checked
+      : offer.automatic !== null || offer.startChecked === true
+    : false;
+  const sharedComponent: WebAnnotationSharedComponent | null =
+    offer && sharedChecked ? (offer.automatic ?? { source: "user" }) : null;
+
+  const draftKey = JSON.stringify([
+    environmentId,
+    destination?.destination,
+    instruction,
+    sharedComponent,
+    reference?.retargetOf,
+    reference?.followUpOf,
+    items.map(({ annotation, desiredOutcome }) => [
+      annotation.id,
+      annotation.contentRevision,
+      annotation.currentCaptureId,
+      desiredOutcome?.trim(),
+    ]),
+  ]);
+  const [previewFor, setPreviewFor] = useState(draftKey);
+  const draft = useRef({ key: draftKey, scope: annotationScope });
+  useLayoutEffect(() => {
+    draft.current = { key: draftKey, scope: annotationScope };
+    return () => {
+      // Also invalidate a response arriving after the composer unmounts.
+      draft.current = { key: "", scope: annotationScope };
+    };
+  }, [draftKey, annotationScope]);
+  const [sentPreview, setSentPreview] = useState<WebAnnotationPreparation | null>(null);
+  if (previewFor !== draftKey) {
+    setPreviewFor(draftKey);
+    setPreview(null);
+  }
+  // An ambiguous send must retry the exact same preparation and request id.
+  const preparation = sending || deliveryUnknown ? sentPreview : preview;
 
   const prepare = async (
     op: WebAnnotationRequestOperation,
     overrides: { textOnly?: boolean; historical?: Set<string> } = {},
   ) => {
+    if (preparing || sending || deliveryUnknown) return;
     if (!destination) {
       setError("Choose an agent session first.");
       return;
     }
+    const preparedDraft = draft.current;
+    setPreview(null);
     setOperation(op);
     setPreparing(true);
     setError(null);
@@ -141,28 +203,30 @@ export function RequestComposer({
               })),
           instruction,
           ...(useTextOnly ? { textOnly: true } : {}),
+          ...(sharedComponent ? { sharedComponent } : {}),
           ...(reference?.retargetOf ? { retargetOf: reference.retargetOf } : {}),
           ...(reference?.followUpOf ? { followUpOf: reference.followUpOf } : {}),
         },
         undefined,
         annotationScope,
       );
-      setPreparation(result);
+      if (draft.current !== preparedDraft) return;
+      setPreview(result);
       announce(
         result.sendable
           ? `${OPERATION_LABEL[op]} request ready to send to ${destinationName(result.destination)}`
           : "The request cannot be sent yet; see the listed problems",
       );
     } catch (prepareError) {
-      setPreparation(null);
-      setError(describeWebAnnotationError(prepareError));
+      if (draft.current === preparedDraft) setError(describeWebAnnotationError(prepareError));
     } finally {
       setPreparing(false);
     }
   };
 
   const send = async () => {
-    if (!preparation) return;
+    if (!preparation?.sendable || sending) return;
+    setSentPreview(preparation);
     setSending(true);
     setError(null);
     try {
@@ -182,7 +246,7 @@ export function RequestComposer({
       refreshWebAnnotations(
         environmentId,
         {
-          annotationIds: items.map((item) => item.annotation.id),
+          annotationIds: request.selections.map((item) => item.annotationId),
           requestIds: [request.id],
         },
         annotationScope,
@@ -195,7 +259,8 @@ export function RequestComposer({
       if (kind === "conflict" || /expired|invalid|mismatch|changed/i.test(message)) {
         // Specific mismatch; the draft (instruction, destination, items) stays.
         setInvalidated(message);
-        setPreparation(null);
+        setDeliveryUnknown(false);
+        setPreview(null);
       } else {
         // Outcome unknown: the retry below reuses the same request id.
         setDeliveryUnknown(true);
@@ -234,7 +299,6 @@ export function RequestComposer({
         value={destination}
         onChange={(option) => {
           setDestination(option);
-          setPreparation(null);
         }}
         fallback={reference?.retargetOf ? null : (single?.defaultDestination ?? null)}
         excludeTabId={reference?.previousTabId ?? null}
@@ -247,7 +311,6 @@ export function RequestComposer({
         value={instruction}
         onChange={(event) => {
           setInstruction(event.target.value.slice(0, WEB_ANNOTATION_LIMITS.instructionChars));
-          setPreparation(null);
         }}
         rows={2}
         aria-label="Overall instruction"
@@ -258,13 +321,33 @@ export function RequestComposer({
         }
         className="text-xs"
       />
+      {offer && (
+        <label className="flex items-start gap-1.5 text-[11px]" data-shared-component-option>
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={sharedChecked}
+            onChange={(event) => {
+              setSharedChoice({ for: offer.resetKey, checked: event.target.checked });
+            }}
+          />
+          <span>
+            Treat these notes as one shared component
+            {sharedChecked && offer.automatic && offer.name
+              ? ` (${offer.name}, named by the page's source hints)`
+              : ""}
+            . The agent is asked to make one change to it and check every page; you still review and
+            accept each note on its own.
+          </span>
+        </label>
+      )}
       <div className="flex flex-wrap gap-1.5">
         <Button
           type="button"
           size="sm"
           variant={operation === "discuss" ? "secondary" : "outline"}
           className="h-auto min-h-7 max-w-full whitespace-normal break-words px-2 py-1 text-left text-xs"
-          disabled={!features.dispatch || preparing || !destination}
+          disabled={!features.dispatch || preparing || sending || deliveryUnknown || !destination}
           onClick={() => void prepare("discuss")}
         >
           <span className="min-w-0 break-words">
@@ -277,7 +360,7 @@ export function RequestComposer({
           size="sm"
           variant={operation === "implement" ? "secondary" : "outline"}
           className="h-auto min-h-7 max-w-full whitespace-normal break-words px-2 py-1 text-left text-xs"
-          disabled={!features.dispatch || preparing || !destination}
+          disabled={!features.dispatch || preparing || sending || deliveryUnknown || !destination}
           onClick={() => void prepare("implement")}
         >
           <span className="min-w-0 break-words">Request changes from {destinationLabel}</span>
@@ -354,6 +437,15 @@ export function RequestComposer({
             <span className="font-medium">{destinationName(preparation.destination)}</span> (
             {preparation.destination.agent})
           </p>
+          {preparation.sharedComponent && (
+            <p data-preparation-shared-component={preparation.sharedComponent.source}>
+              Framed as one shared component
+              {preparation.sharedComponent.source === "source-hint"
+                ? " (from the page's source hints)"
+                : " (your choice)"}
+              .
+            </p>
+          )}
           <div>
             <p className="text-muted-foreground">Instruction the agent receives:</p>
             <p className="whitespace-pre-wrap break-words" data-trusted-instruction>

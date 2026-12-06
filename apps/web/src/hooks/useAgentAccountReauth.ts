@@ -127,7 +127,9 @@ export function useAgentAccountReauth(
         { reauthenticate: true },
         machine,
       );
-      if (epoch.current === version) await adopt(next);
+      if (epoch.current !== version) return;
+      await adopt(next);
+      if (epoch.current === version) return next.operationId;
     } catch (cause) {
       if (epoch.current === version) setError(messageOf(cause));
     } finally {

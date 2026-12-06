@@ -93,6 +93,7 @@ const ACCESS: Record<string, WebAnnotationCommandAccess> = {
   [c.assetGet]: "read",
   [c.migrationStatus]: "read",
   [c.resultDiff]: "read",
+  [c.componentGroups]: "read",
   [c.draftGet]: "draft",
   [c.draftSave]: "draft",
   [c.draftDelete]: "draft",

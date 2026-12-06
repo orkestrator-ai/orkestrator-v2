@@ -3506,7 +3506,7 @@ against the pointer (and `…/cli/alpha`, which may already be ahead) instead.
 ### Grok Build 2.0 (unified)
 
 Grok stays on the 1.x `cli/stable` line. The user decided that on 2026-12-03,
-until 2.0 was evaluated. The evaluation (2026-12-06, to-do 8342, retired)
+until 2.0 was evaluated. The evaluation (2026-12-06, to-do 8342, now retired)
 recommends staying. 1.x is still released together with 2.0, and 2.0 sends
 none of the stable ACP updates a move was expected to bring. It was a
 signed-out probe of 2.0.13 on macOS arm64, run in a throwaway `HOME` and

@@ -1036,8 +1036,9 @@ Unadopted today. Each line says what blocks it or what decision it needs.
   - Pi MCP servers that speak only the stateless `2026-07-28` revision:
     implemented during upgrade review. An explicit `protocol` in `mcp.json`
     pins negotiation. The HTTP loopback test covers discovery and tool calls.
-  - Grok Build 2.0 "unified": evaluation is
-    [8342](8342-evaluate-grok-build-2-unified.md).
+  - Grok Build 2.0 "unified": evaluated by 8342 (retired, 2026-12-06), which
+    recommends staying on 1.x; findings and what a move needs are in
+    [Grok Build 2.0 (unified)](../../development/upgrade-agents.md#grok-build-20-unified).
   - Cursor `onMcpAuthRequest` (`@internal`) and
     `configureCursorSdk({ local: { diagnosticLogs } })`: not adopted; the
     bounded diagnostics seam already covers stalls.

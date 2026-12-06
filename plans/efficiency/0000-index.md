@@ -152,7 +152,7 @@ second.
 | 3002 | [3002-react-compiler-decision.md](3002-react-compiler-decision.md) | not-started | 2004 | U-3 | Decide whether the React Compiler is applied in the build or its rules stay lint-only, with a measurement. |
 | 3003 | [3003-idle-tabs-container-prs-and-scope-scans.md](3003-idle-tabs-container-prs-and-scope-scans.md) | not-started | 1001 | L-2, L-5, L-7, S-5, S-7, S-8 | Relax the idle tmux tab poll, batch container PR reads, memoise operation volume, share Git scope reads, stamp-skip container captures. |
 | 3004 | [3004-test-concurrency.md](3004-test-concurrency.md) | not-started | 1005 | V-1 (pressure gate), V-7 | Run the two-concurrent-runs experiment the pressure gate waits on, and split the root test group into DOM and node invocations. |
-| 3005 | [3005-window-during-backend-start.md](3005-window-during-backend-start.md) | not-started | 3001 | D-4 (large part) | Create the first window while the Local backend starts and show its connecting state, split from 3001 after its measurement. |
+| 3005 | [3005-window-during-backend-start.md](3005-window-during-backend-start.md) | done | 3001 | D-4 (large part) | Create the first window while the Local backend starts and show its connecting state, split from 3001 after its measurement. |
 
 ## Finding to item
 

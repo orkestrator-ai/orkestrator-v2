@@ -1,7 +1,7 @@
 import { lazy, useState } from "react";
 import { GraphPlayIcon } from "@/components/icons/GraphPlayIcon";
 import { Button } from "@/components/ui/button";
-import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
+import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { openLaunchedGraphRun } from "./open-launched-run";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 
@@ -28,7 +28,6 @@ export function RunGraphButton({
   // The environment's node: the launched run opens in its pane layout (plan item 4007).
   const launchScope = useScopesWithCommandFallback().scope;
   const [open, setOpen] = useState(false);
-  const [used, setUsed] = useState(false);
   return (
     <>
       <Button
@@ -38,20 +37,13 @@ export function RunGraphButton({
         aria-label="Run graph…"
         title="Run graph…"
         disabled={!environmentId || !projectId}
-        onClick={() => {
-          setUsed(true);
-          setOpen(true);
-        }}
+        onClick={() => setOpen(true)}
       >
         <GraphPlayIcon className="size-4" />
         {showLabel && <span className="truncate text-xs">Run graph…</span>}
       </Button>
-      {used && environmentId && projectId && (
-        <LazyLoadBoundary
-          loadingFallback={
-            open ? <LazyDialogLoadingFallback label="Loading graph launch…" /> : null
-          }
-        >
+      {environmentId && projectId && (
+        <LazyDialogSlot open={open} label="Loading graph launch…">
           <GraphLaunchDialog
             open={open}
             onOpenChange={setOpen}
@@ -61,7 +53,7 @@ export function RunGraphButton({
               openLaunchedGraphRun({ result, environmentId, scope: launchScope })
             }
           />
-        </LazyLoadBoundary>
+        </LazyDialogSlot>
       )}
     </>
   );

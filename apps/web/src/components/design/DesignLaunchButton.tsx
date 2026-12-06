@@ -2,7 +2,7 @@ import { lazy, useState } from "react";
 import { Paintbrush } from "lucide-react";
 import type { CreatableTabType, CreateTabOptions } from "@/contexts/TerminalContext";
 import { Button } from "@/components/ui/button";
-import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
+import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 
 // Plan item 2003: the dialog loads on first open, not with the toolbar.
 const DesignWorkspaceDialog = lazy(async () => ({
@@ -28,10 +28,9 @@ export function DesignLaunchButton({
   tabCount?: number;
   createTab: ((type: CreatableTabType, options?: CreateTabOptions) => boolean) | null;
 }) {
+  // The slot mounts the dialog on first use so the toolbar does no design
+  // work until asked, then keeps it mounted so a draft brief survives closing.
   const [open, setOpen] = useState(false);
-  // Mount the dialog on first use so the toolbar does no design work until
-  // asked, then keep it mounted so a draft brief survives closing.
-  const [used, setUsed] = useState(false);
   return (
     <>
       <Button
@@ -41,26 +40,19 @@ export function DesignLaunchButton({
         aria-label="New design workspace"
         title="Design workspace"
         disabled={!environmentId}
-        onClick={() => {
-          setUsed(true);
-          setOpen(true);
-        }}
+        onClick={() => setOpen(true)}
       >
         <Paintbrush className="size-4" />
       </Button>
-      {environmentId && used && (
-        <LazyLoadBoundary
-          loadingFallback={
-            open ? <LazyDialogLoadingFallback label="Loading design workspaces…" /> : null
-          }
-        >
+      {environmentId && (
+        <LazyDialogSlot open={open} label="Loading design workspaces…">
           <DesignWorkspaceDialog
             open={open}
             onOpenChange={setOpen}
             environmentId={environmentId}
             createTab={createTab}
           />
-        </LazyLoadBoundary>
+        </LazyDialogSlot>
       )}
     </>
   );

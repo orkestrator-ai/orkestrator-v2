@@ -54,7 +54,13 @@ class FakeIntersectionObserver {
   report(target: Element, isIntersecting: boolean): void {
     if (!this.targets.has(target)) throw new Error("not observed");
     this.callback(
-      [{ target, isIntersecting } as IntersectionObserverEntry],
+      [
+        {
+          target,
+          isIntersecting,
+          intersectionRect: new DOMRect(0, 0, 1, 1),
+        } as IntersectionObserverEntry,
+      ],
       this as unknown as IntersectionObserver,
     );
   }

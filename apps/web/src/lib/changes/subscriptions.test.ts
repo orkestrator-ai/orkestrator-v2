@@ -6,10 +6,11 @@ import {
   type ChangeProjection,
   type ChangeProjectionEvent,
   type ChangeViewResult,
+  type CanonicalToolPresentation,
 } from "@orkestrator/protocol/change-resources";
 import { invoke } from "@/lib/native/backend";
 import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
-import { useChangeProjection } from "@/hooks/useChangeProjection";
+import { useChangeProjection, useToolChangePresentation } from "@/hooks/useChangeProjection";
 import { changeProjectionStore } from "@/stores/changeProjectionStore";
 import {
   environmentProjectionFixture,
@@ -360,5 +361,225 @@ describe("change projection subscriptions", () => {
     emit({ kind: "projection", projection: projection(3) });
     await settle();
     expect(reads).toBe(after);
+  });
+
+  describe("tool rows a change event names (plan item 2004, R-3)", () => {
+    const scope = { environmentId: "env-1", provider: "codex", conversationId: "s" };
+    const effectKey = (operationId: string) => `tool-effect/operation/${operationId}/live`;
+    const presentationOf = (operationId: string, revision = 1): CanonicalToolPresentation => ({
+      schemaVersion: 1,
+      operationId,
+      attemptId: "attempt-1",
+      revision,
+      toolKind: "file-edit",
+      lifecycle: { phase: "succeeded", executionOccurrence: "started" },
+      changes: [{ role: "effect", resourceKey: effectKey(operationId), prominence: "primary" }],
+    });
+    let requested: string[][];
+
+    beforeEach(() => {
+      requested = [];
+      invokeMock.mockImplementation(async (command: string, args: { callIds?: string[] }) => {
+        if (command === "changes_get_tool_presentations") {
+          const callIds = args.callIds ?? [];
+          requested.push(callIds);
+          return {
+            presentations: Object.fromEntries(
+              callIds.map((callId) => [callId, presentationOf(`op-${callId}`)]),
+            ),
+            projections: {},
+          };
+        }
+        return { kind: "unchanged", ownerGeneration: "gen-1", revision: 0 };
+      });
+    });
+
+    async function mountRows(callIds: string[]) {
+      const releases = callIds.map((callId) => subscribeToolPresentation(scope, callId));
+      await settle();
+      requested = [];
+      return () => releases.forEach((release) => release());
+    }
+
+    test("an event for one operation re-requests only the row presenting it", async () => {
+      const release = await mountRows(["a", "b", "c"]);
+      emit({
+        kind: "projection",
+        projection: projection(2, { resourceKey: effectKey("op-b") }),
+      });
+      await settle();
+      expect(requested).toEqual([["b"]]);
+      release();
+    });
+
+    test("an event for a resource no tool presents re-requests no attributed row", async () => {
+      const release = await mountRows(["a", "b"]);
+      emit({ kind: "projection", projection: projection(2) });
+      await settle();
+      expect(requested).toEqual([]);
+      release();
+    });
+
+    test("an unrelated projection retries the failed final effect refresh for an attributed row", async () => {
+      const key = "env-1\0codex\0s\0a";
+      const store = appCommandStore(changeProjectionStore);
+      const payload: CanonicalToolPresentation = {
+        ...presentationOf("op-a"),
+        changes: [
+          {
+            role: "payload",
+            resourceKey: "tool-payload/operation/op-a/live",
+            prominence: "primary",
+          },
+        ],
+      };
+      invokeMock.mockResolvedValueOnce({ presentations: { a: payload }, projections: {} });
+      const release = await mountRows(["a"]);
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(payload.changes);
+      invokeMock
+        .mockRejectedValueOnce(new Error("Temporary transport failure"))
+        .mockRejectedValueOnce(new Error("Follow-up also failed"));
+
+      emit({ kind: "projection", projection: projection(2, { resourceKey: effectKey("op-a") }) });
+      await settle();
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(payload.changes);
+
+      const refreshed = presentationOf("op-a", 2);
+      invokeMock.mockResolvedValueOnce({ presentations: { a: refreshed }, projections: {} });
+      emit({ kind: "projection", projection: projection(3, { resourceKey: effectKey("op-b") }) });
+      await settle();
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(refreshed.changes);
+
+      emit({ kind: "projection", projection: projection(4, { resourceKey: effectKey("op-b") }) });
+      await settle();
+      expect(requested).toEqual([]);
+      release();
+    });
+
+    test("a failed matching refresh gets one follow-up after an unrelated event during the request", async () => {
+      const key = "env-1\0codex\0s\0a";
+      const store = appCommandStore(changeProjectionStore);
+      const payload: CanonicalToolPresentation = {
+        ...presentationOf("op-a"),
+        changes: [
+          {
+            role: "payload",
+            resourceKey: "tool-payload/operation/op-a/live",
+            prominence: "primary",
+          },
+        ],
+      };
+      invokeMock.mockResolvedValueOnce({ presentations: { a: payload }, projections: {} });
+      const release = await mountRows(["a"]);
+      const refreshed = presentationOf("op-a", 2);
+      let rejectMatching!: (error: Error) => void;
+      invokeMock
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectMatching = reject;
+            }),
+        )
+        .mockResolvedValueOnce({ presentations: { a: refreshed }, projections: {} });
+
+      emit({ kind: "projection", projection: projection(2, { resourceKey: effectKey("op-a") }) });
+      await settle();
+      const requestsBefore = invokeMock.mock.calls.length;
+      emit({ kind: "projection", projection: projection(3, { resourceKey: effectKey("op-c") }) });
+      await settle();
+      expect(invokeMock.mock.calls).toHaveLength(requestsBefore);
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(payload.changes);
+
+      rejectMatching(new Error("Temporary transport failure"));
+      await settle();
+      expect(invokeMock.mock.calls).toHaveLength(requestsBefore + 1);
+      expect(invokeMock.mock.calls.at(-1)?.[1]).toMatchObject({ callIds: ["a"] });
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(refreshed.changes);
+      release();
+    });
+
+    test("a projection refreshes a row whose initial presentation is still pending", async () => {
+      let resolveInitial!: (answer: unknown) => void;
+      invokeMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInitial = resolve;
+          }),
+      );
+      const release = await mountRows(["a"]);
+      const key = "env-1\0codex\0s\0a";
+      const store = appCommandStore(changeProjectionStore);
+      try {
+        expect(store.getState().toolPresentations.has(key)).toBe(false);
+        emit({ kind: "projection", projection: projection(2) });
+        await settle();
+        expect(requested).toEqual([["a"]]);
+        expect(store.getState().toolPresentations.get(key)?.operationId).toBe("op-a");
+      } finally {
+        resolveInitial({ presentations: { a: presentationOf("op-a") }, projections: {} });
+        await settle();
+        release();
+      }
+    });
+
+    test("an equal-revision reply keeps the held entry's identity", async () => {
+      const release = await mountRows(["a"]);
+      const key = "env-1\0codex\0s\0a";
+      const store = appCommandStore(changeProjectionStore);
+      const before = store.getState().toolPresentations.get(key);
+      const stateBefore = store.getState();
+      expect(before?.operationId).toBe("op-a");
+      // An event naming its operation re-requests the row; the reply decodes
+      // an equal copy at the same revision.
+      emit({
+        kind: "projection",
+        projection: projection(2, { resourceKey: effectKey("op-a") }),
+      });
+      await settle();
+      expect(requested).toEqual([["a"]]);
+      expect(store.getState().toolPresentations.get(key)).toBe(before!);
+      expect(store.getState().toolPresentations).toBe(stateBefore.toolPresentations);
+      release();
+    });
+
+    test("a tool row renders for its own projection, not another resource's", async () => {
+      let renders = 0;
+      const hook = renderHookInAppCommandScope(() => {
+        renders++;
+        return useToolChangePresentation(scope, "a");
+      });
+      await act(settle);
+      expect(hook.result.current.presentation?.operationId).toBe("op-a");
+      const store = appCommandStore(changeProjectionStore).getState();
+      const before = renders;
+      act(() => store.applyProjection(projection(7)));
+      expect(renders).toBe(before);
+      act(() => store.applyProjection(projection(8, { resourceKey: effectKey("op-a") })));
+      expect(renders).toBe(before + 1);
+      expect(hook.result.current.projections[0]?.projection?.revision).toBe(8);
+      hook.unmount();
+    });
+
+    test("a newer revision still replaces the entry", () => {
+      const store = appCommandStore(changeProjectionStore).getState();
+      store.applyToolPresentations([["k", presentationOf("op-a", 1) as never]]);
+      const first = appCommandStore(changeProjectionStore).getState().toolPresentations.get("k");
+      store.applyToolPresentations([["k", presentationOf("op-a", 2) as never]]);
+      const second = appCommandStore(changeProjectionStore).getState().toolPresentations.get("k");
+      expect(second).not.toBe(first);
+      expect(second?.revision).toBe(2);
+    });
+
+    test("an equal projection keeps the held object; a changed one at the same revision replaces it", () => {
+      const store = appCommandStore(changeProjectionStore);
+      store.getState().applyProjection(projection(4));
+      const held4 = held();
+      const projectionsBefore = store.getState().projections;
+      store.getState().applyProjection(structuredClone(projection(4)));
+      expect(held()).toBe(held4!);
+      expect(store.getState().projections).toBe(projectionsBefore);
+      store.getState().applyProjection(projection(4, { measurementId: "m-other" }));
+      expect(held()?.measurementId).toBe("m-other");
+    });
   });
 });

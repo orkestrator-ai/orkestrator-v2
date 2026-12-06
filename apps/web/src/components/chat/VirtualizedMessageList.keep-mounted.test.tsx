@@ -476,7 +476,13 @@ describe("VirtualizedMessageList render priority", () => {
       observe(target: Element) {
         observed.set(target, (isIntersecting) =>
           this.callback(
-            [{ target, isIntersecting } as IntersectionObserverEntry],
+            [
+              {
+                target,
+                isIntersecting,
+                intersectionRect: new DOMRect(0, 0, 1, 1),
+              } as IntersectionObserverEntry,
+            ],
             this as unknown as IntersectionObserver,
           ),
         );

@@ -376,30 +376,49 @@ export function presentPeerMailCarrierRow(
   return rows;
 }
 
-/** Per source row: reparsing every carrier on each new line would also rebuild its tile. */
+/**
+ * Per source row: reparsing every carrier on each new line would also rebuild
+ * its tile. Weakly keyed, so bounded by the rows the store retains; a replaced
+ * source row misses.
+ */
 const presentedPeerMailRows = new WeakMap<NativeMessage, NativeMessage[] | null>();
+
+/** {@link presentPeerMailCarrierRow}, cached per source row object. */
+export function presentedPeerMailRowsOf(message: NativeMessage): NativeMessage[] | null {
+  if (message.role !== "user") return null;
+  let rows = presentedPeerMailRows.get(message);
+  if (rows === undefined) {
+    rows = presentPeerMailCarrierRow(message);
+    presentedPeerMailRows.set(message, rows);
+  }
+  return rows;
+}
 
 /**
  * Normalized transcript rows with each stored mail row presented as
- * {@link presentPeerMailCarrierRow} does. Rows are keyed on their id, so a
- * delivery echoed twice is one tile.
+ * {@link presentPeerMailCarrierRow} does, and every other row passed to
+ * `presentOther`. Rows are keyed on their id, so a delivery echoed twice is
+ * one tile.
  */
-export function presentPeerMailRows(messages: readonly NativeMessage[]): NativeMessage[] {
+export function presentPeerMailRows(
+  messages: readonly NativeMessage[],
+  presentOther: (message: NativeMessage) => NativeMessage = (message) => message,
+): NativeMessage[] {
   const shownMailIds = new Set<string>();
-  return messages.flatMap((message) => {
-    if (message.role !== "user") return [message];
-    let rows = presentedPeerMailRows.get(message);
-    if (rows === undefined) {
-      rows = presentPeerMailCarrierRow(message);
-      presentedPeerMailRows.set(message, rows);
+  const result: NativeMessage[] = [];
+  for (const message of messages) {
+    const rows = presentedPeerMailRowsOf(message);
+    if (!rows) {
+      result.push(presentOther(message));
+      continue;
     }
-    if (!rows) return [message];
-    return rows.filter((row) => {
-      if (shownMailIds.has(row.id)) return false;
+    for (const row of rows) {
+      if (shownMailIds.has(row.id)) continue;
       shownMailIds.add(row.id);
-      return true;
-    });
-  });
+      result.push(row);
+    }
+  }
+  return result;
 }
 
 /** The first carrier in a provider row; see {@link createPeerMailNativeMessagesFromCarrier}. */

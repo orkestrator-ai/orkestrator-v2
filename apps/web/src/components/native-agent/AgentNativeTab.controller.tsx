@@ -149,22 +149,22 @@ import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-pr
 import { attachAddressFindingsPromptEvidence } from "@/lib/chat/address-findings-prompt-evidence";
 import { findMultiReviewAddressFindingsReport } from "@/lib/multi-review-address-findings-tab";
 import {
-  applyClaudeBackgroundTaskStates,
   childBackgroundTasksByParent,
   normalizeNativeMessages,
   rowlessBackgroundTaskMessages,
   withResumeCleanupNotices,
 } from "@/lib/chat/native-message-adapters";
+import { createClaudeBackgroundTaskDecorator } from "@/lib/chat/claude-background-task-states";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
-import { isPeerMailCarrierContent } from "@orkestrator/protocol/agent-mail";
 import { hideMachineOutputText } from "@orkestrator/protocol/structured-review-transcript";
 import {
-  presentPeerMailCarrierRow,
+  presentPeerMailRows,
   createOptimisticNativeMessage,
   isClientOnlyNativeMessage,
   TURN_STOPPED_BY_USER,
 } from "@/lib/chat/client-only-messages";
 import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
+import { TranscriptRowIdentity } from "@/lib/chat/row-identity";
 import { withAccountSwitchRows } from "@/lib/chat/account-switch-rows";
 import { usePendingAccountSwitchRows } from "./usePendingAccountSwitchRows";
 import { resolveCatalogModelLabel } from "@/lib/chat/model-label";
@@ -319,6 +319,11 @@ const log = createLogger("web.native-agent");
 /** Stable identity so the transcript decoration memo cannot churn. */
 const EMPTY_BACKGROUND_TASKS: Record<string, never> = {};
 const EMPTY_PROJECTION_MESSAGES: NativeMessage[] = [];
+
+/** A goal turn's tile, or the row with a `/subork` carrier read back to the person's words. */
+function presentCarrierRow(message: NativeMessage): NativeMessage {
+  return createGoalTurnNativeMessage(message) ?? withSuborkRequestText(message);
+}
 const EMPTY_DISMISSED_NOTICE_IDS: string[] = [];
 /** How long a send made before the first session-state read may wait for it. */
 const HELD_SUBMIT_TIMEOUT_MS = 15_000;
@@ -839,6 +844,7 @@ export function SharedNativeAgentController({
   // (agent-engines.md, "Sub-agent card states").
   const claudeTurnSettled = projection?.turn.phase === "idle" || projection?.turn.phase === "error";
   const claudeTurnStartedAt = projection?.turn.startedAt;
+  const [decorateClaudeTasks] = useState(createClaudeBackgroundTaskDecorator);
   const decoratedMessages = useMemo(() => {
     // How the last turn ended (a provider error, a stop) arrives with session
     // state on the progressive path, beside the transcript rather than in it.
@@ -847,7 +853,7 @@ export function SharedNativeAgentController({
       projection?.terminalMessages,
     );
     return platform === "claude"
-      ? applyClaudeBackgroundTaskStates(source, claudeBackgroundTasksById, {
+      ? decorateClaudeTasks(source, claudeBackgroundTasksById, {
           turnSettled: claudeTurnSettled,
           turnStartedAt: claudeTurnStartedAt,
         })
@@ -856,21 +862,17 @@ export function SharedNativeAgentController({
     claudeBackgroundTasksById,
     claudeTurnSettled,
     claudeTurnStartedAt,
+    decorateClaudeTasks,
     platform,
     projection?.messages,
     projection?.terminalMessages,
   ]);
+  // One injected prompt can carry several batched messages; each one becomes
+  // its own mail tile. A goal turn is the loop's text, never something the
+  // user typed. Each presentation is cached on its source row, so a settled
+  // row keeps its object while the live row streams (plan item 2004).
   const normalizedMessages = useMemo(
-    () =>
-      normalizeNativeMessages(decoratedMessages).flatMap((message) => {
-        // One injected prompt can carry several batched messages; each one
-        // becomes its own mail tile.
-        if (message.role === "user" && isPeerMailCarrierContent(message.content)) {
-          return presentPeerMailCarrierRow(message) ?? [message];
-        }
-        // A goal turn is the loop's text, never something the user typed.
-        return [createGoalTurnNativeMessage(message) ?? withSuborkRequestText(message)];
-      }),
+    () => presentPeerMailRows(normalizeNativeMessages(decoratedMessages), presentCarrierRow),
     [decoratedMessages],
   );
   // Tabs persisted before the presentation flag existed still carry this
@@ -908,15 +910,20 @@ export function SharedNativeAgentController({
    *
    * Memoized rather than rebuilt per render: this is read once per submit, and
    * a streaming turn re-renders on every projection frame, where an unmemoized
-   * pass over the whole transcript is pure cost.
+   * pass over the whole transcript is pure cost. The same pass answers whether
+   * any of them is the user's (plan item 2004, U-7).
    */
-  const visibleAuthoritativeMessageIds = useMemo(() => {
+  const authoritativeTranscript = useMemo(() => {
     const ids = new Set<string>();
+    let hasUserMessage = false;
     for (const message of normalizedMessages) {
-      if (!isClientOnlyNativeMessage(message)) ids.add(message.id);
+      if (isClientOnlyNativeMessage(message)) continue;
+      ids.add(message.id);
+      if (message.role === "user") hasUserMessage = true;
     }
-    return ids;
+    return { ids, hasUserMessage };
   }, [normalizedMessages]);
+  const visibleAuthoritativeMessageIds = authoritativeTranscript.ids;
   const projectedSessionId = projection?.sessionId;
   const reconciledPrompts = useMemo(
     () => reconcileOptimisticPrompts(optimisticPrompts, normalizedMessages, projectedSessionId),
@@ -956,9 +963,7 @@ export function SharedNativeAgentController({
     backendOwned: backendOwnsStartupPrompt,
     tabInitialPrompt: initialPrompt,
     hasAuthoritativeMessages: visibleAuthoritativeMessageIds.size > 0,
-    hasAuthoritativeUserMessage: normalizedMessages.some(
-      (message) => message.role === "user" && !isClientOnlyNativeMessage(message),
-    ),
+    hasAuthoritativeUserMessage: authoritativeTranscript.hasUserMessage,
     sendFailed: sendError !== null,
     launchFailed: startupAgentFailed && !pendingAgentLaunch,
   };
@@ -1036,17 +1041,15 @@ export function SharedNativeAgentController({
   ]);
   // Raw rendered IDs are for placement. The normalized authoritative IDs
   // above are for echo detection and can advance while preflight is running.
-  const visibleDisplayMessageIds = useMemo(
-    () =>
-      displayMessages
-        .filter(
-          (message) =>
-            message.id !== startupPromptPreviewMessageId(sessionKey) &&
-            (beforeSend !== undefined || message.id !== `optimistic-native:${sessionKey}`),
-        )
-        .map((message) => message.id),
-    [beforeSend, displayMessages, sessionKey],
-  );
+  const visibleDisplayMessageIds = useMemo(() => {
+    const previewId = startupPromptPreviewMessageId(sessionKey);
+    const optimisticId = beforeSend === undefined ? `optimistic-native:${sessionKey}` : null;
+    const ids: string[] = [];
+    for (const message of displayMessages) {
+      if (message.id !== previewId && message.id !== optimisticId) ids.push(message.id);
+    }
+    return ids;
+  }, [beforeSend, displayMessages, sessionKey]);
   /*
    * The transcript as last committed, for a submit that has waited on its
    * pre-send check: rows that arrived meanwhile (mail, another window's prompt)
@@ -1125,6 +1128,11 @@ export function SharedNativeAgentController({
     hasEnvironmentRecord &&
     (projection?.capabilities ?? adapter.capabilities).actions?.goal === true;
   const sessionGoal = goalsAvailable ? projection?.goal : undefined;
+  // Goal status and sub-agent batch rows are rebuilt from session state the
+  // backend decodes afresh on every poll. Keeping each one's object while its
+  // content is equal lets the passes below (pinning, artifact merge) treat it
+  // as the settled row it is and skip it (plan item 2004, U-7).
+  const [sessionRowIdentity] = useState(() => new TranscriptRowIdentity<NativeMessage>());
   const transcriptMessages = useMemo(() => {
     // Tasks Claude cleaned up on resume get one line in place of their rows.
     const withNotices = withResumeCleanupNotices(
@@ -1142,8 +1150,11 @@ export function SharedNativeAgentController({
     const withGoal = sessionGoal
       ? withGoalStatusRows(withRules, sessionGoal, { canLoadEarlier })
       : withRules;
-    return withSuborkGroupRows(withGoal, projection?.suborks, { canLoadEarlier });
+    return sessionRowIdentity.stabilize(
+      withSuborkGroupRows(withGoal, projection?.suborks, { canLoadEarlier }),
+    );
   }, [
+    sessionRowIdentity,
     backgroundTaskRows,
     displayMessages,
     projection?.backgroundTasks,
@@ -1186,17 +1197,25 @@ export function SharedNativeAgentController({
     [richTranscriptScope],
   );
   const canLoadEarlierHistory = projection?.messageWindow?.canLoadEarlier === true;
+  // Rows built from session state decoded afresh on every poll (sub-agent
+  // batches, goal status, rowless tasks, the ledger notice) have no stable
+  // source object; this keeps each one's object while its content is equal.
+  // Rows are matched by id and reused only when equal, so it needs no reset.
+  const [rowIdentity] = useState(() => new TranscriptRowIdentity<NativeMessage>());
   const messages = useMemo(() => {
     const pinned = pinNativeAgentParts(transcriptMessages, displayMessages);
     const withEvidence = addressFindingsReport
       ? attachAddressFindingsPromptEvidence(pinned, addressFindingsReport)
       : pinned;
-    return artifactPlacements.stabilize(
-      mergeArtifactPublications(withEvidence, artifactPublications, {
-        canLoadEarlier: canLoadEarlierHistory,
-      }),
+    return rowIdentity.stabilize(
+      artifactPlacements.stabilize(
+        mergeArtifactPublications(withEvidence, artifactPublications, {
+          canLoadEarlier: canLoadEarlierHistory,
+        }),
+      ),
     );
   }, [
+    rowIdentity,
     artifactPlacements,
     artifactPublications,
     canLoadEarlierHistory,

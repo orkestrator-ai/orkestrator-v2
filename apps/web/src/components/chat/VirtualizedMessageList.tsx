@@ -381,6 +381,10 @@ function TranscriptRow({
     const element = ref.current;
     return element ? tracker.observe(rowKey, element) : undefined;
   }, [rowKey, tracker]);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element) tracker.rowIndexChanged(element);
+  }, [index, tracker]);
   // A live arrival clips the row's content while it grows in, which would crop
   // the glow: the jumped-to row is shown at full size at once instead.
   useLiveArrivalEntrance(ref, arrivals, rowKey, highlight !== null);
@@ -423,45 +427,6 @@ export function VirtualizedMessageList<TMessage>({
   annotation,
 }: VirtualizedMessageListProps<TMessage>) {
   const rootRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root || !onVisibleEnd) return;
-    let frame: number | null = null;
-    const measure = () => {
-      frame = null;
-      const viewport = root.querySelector("[data-virtuoso-scroller]")?.getBoundingClientRect();
-      if (!viewport || viewport.height <= 0) return;
-      let end = -1;
-      for (const row of root.querySelectorAll<HTMLElement>("[data-chat-message-index]")) {
-        const rect = row.getBoundingClientRect();
-        if (rect.top < viewport.bottom && rect.bottom > viewport.top) {
-          end = Math.max(end, Number(row.dataset.chatMessageIndex));
-        }
-      }
-      if (end >= 0) onVisibleEnd(end);
-    };
-    const schedule = () => {
-      if (frame === null) frame = requestAnimationFrame(measure);
-    };
-    root.addEventListener("scroll", schedule, true);
-    const observer = new ResizeObserver(schedule);
-    observer.observe(root);
-    const observeRows = () => {
-      observer.disconnect();
-      observer.observe(root);
-      for (const row of root.querySelectorAll("[data-chat-message-index]")) observer.observe(row);
-      schedule();
-    };
-    const mutations = new MutationObserver(observeRows);
-    mutations.observe(root, { childList: true, subtree: true });
-    observeRows();
-    return () => {
-      root.removeEventListener("scroll", schedule, true);
-      observer.disconnect();
-      mutations.disconnect();
-      if (frame !== null) cancelAnimationFrame(frame);
-    };
-  }, [messages, onVisibleEnd]);
   const findInstanceId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const matchHighlightName = `agent-chat-find-match-${findInstanceId}`;
   const currentHighlightName = `agent-chat-find-current-${findInstanceId}`;
@@ -612,6 +577,21 @@ export function VirtualizedMessageList<TMessage>({
   // in Virtuoso's overscan request idle prefetch rather than visible work.
   const [tracker] = useState(() => new TranscriptRowVisibilityTracker());
   useEffect(() => () => tracker.dispose(), [tracker]);
+  useLayoutEffect(() => {
+    if (!onVisibleEnd) return;
+    const report = () => {
+      let end = -1;
+      for (const row of tracker.getIntersectingRows()) {
+        const index = Number(row.getAttribute("data-chat-message-index"));
+        if (Number.isSafeInteger(index) && index < messages.length) end = Math.max(end, index);
+      }
+      if (end >= 0) onVisibleEnd(end);
+    };
+    // A history prepend shifts the visible rows' local indices without
+    // changing their intersection or Virtuoso's absolute rendered range.
+    report();
+    return tracker.subscribeToIntersections(report);
+  }, [firstItemIndex, messages.length, onVisibleEnd, tracker]);
 
   // The row holding the reader's selection or focus: kept mounted (bounded)
   // and, for a selection, a reason to pause auto-follow.

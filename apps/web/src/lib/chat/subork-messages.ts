@@ -14,9 +14,25 @@ import {
 import { SUBORK_GROUP_MESSAGE_PREFIX } from "./client-only-messages";
 import type { NativeMessage } from "./native-message-types";
 
+/**
+ * Per source row, the presented row: the tab presents every row on each
+ * projection update, and a rebuilt row would render again (plan item 2004).
+ * Weakly keyed, so bounded by the rows the projection store retains; a
+ * replaced source row misses.
+ */
+const suborkRequestRows = new WeakMap<NativeMessage, NativeMessage>();
+
 /** The person's own words for a row that is a `/subork` carrier; otherwise the row itself. */
 export function withSuborkRequestText<T extends NativeMessage>(message: T): T {
   if (message.role !== "user") return message;
+  const cached = suborkRequestRows.get(message);
+  if (cached) return cached as T;
+  const row = presentSuborkRequest(message);
+  suborkRequestRows.set(message, row);
+  return row;
+}
+
+function presentSuborkRequest<T extends NativeMessage>(message: T): T {
   const firstText = message.parts.find((part) => part.type === "text");
   const carrier = isSuborkRequestCarrier(message.content)
     ? message.content

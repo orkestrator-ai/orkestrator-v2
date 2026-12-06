@@ -315,6 +315,10 @@ export class RichInteractionStore {
     return result;
   }
 
+  receiptRevision(): number | null {
+    return this.options.database().storeRevision(RICH_INTERACTION_RECEIPTS_STORE);
+  }
+
   /** Reads outside a write transaction (each row read sees committed state). */
   read<T>(work: (tx: RichInteractionTx) => T): T {
     return work(new RichInteractionTx(this.options.database()));

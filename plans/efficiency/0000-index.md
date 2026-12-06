@@ -121,7 +121,7 @@ second.
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
-| 1001 | [1001-backend-event-loop-stalls.md](1001-backend-event-loop-stalls.md) | not-started | — | S-1, S-11, S-12, S-13, L-3, L-10, D-5 | Yield during a warm host capture; take the tmux sweep and terminal-history prune off the awaited start path; stop always-on ledger writes and 5 s sweeps. |
+| 1001 | [1001-backend-event-loop-stalls.md](1001-backend-event-loop-stalls.md) | in-progress: every box done except S-11, which awaits maintainer sign-off | — | S-1, S-11, S-12, S-13, L-3, L-10, D-5 | Yield during a warm host capture; take the tmux sweep and terminal-history prune off the awaited start path; use indexed overlap seeks, retain row caches and avoid full idle sweeps. |
 | 1002 | [1002-backend-process-spawns-and-idle-sweeps.md](1002-backend-process-spawns-and-idle-sweeps.md) | not-started | — | S-6, S-9, S-14, S-15, L-6, L-9, G-5 | Memoise the diff baseline check, stop content edits re-walking the tree, bound PR-monitor git spawns, remember a missing `lsof`, back off two idle loops. |
 | 1003 | [1003-bridges-small-fixes.md](1003-bridges-small-fixes.md) | not-started | — | B-3, B-4, B-5, B-8, B-9, B-10, B-12, B-13, B-14 | Codex sub-agent cards, unused resume history and token-first routes; ACP usage updates and chunk appends; Cursor list and persist; Pi tool card. |
 | 1004 | [1004-shell-rerenders-and-polls.md](1004-shell-rerenders-and-polls.md) | done | — | R-1, R-2, R-5, R-6, R-8, R-9, R-10, R-11, R-12, U-4, U-6, U-9, U-10 | Stop the root and sidebar re-rendering on every environment change; narrow broad subscriptions; gate three ungated polls; memoise message parts, file tree nodes and diff lines. |

@@ -60,10 +60,10 @@ drive the per-tab tmux loop, so L-2 is on top of that figure.
 - [x] The harness shows fewer spawns per idle minute for a signalled idle tab, and the same liveness answers.
 - [x] A tmux session that ends while its tab is idle is detected through the hook within the old 2.5 s bound; with the hook unavailable the loop falls back to the old cadence.
 - [x] Mail presence reports a doorbell-confirmed idle tab as present, and a tab whose container died as absent (the `docker events` follower already reports that).
-- [x] A container PR poll with several open PRs issues one read.
+- [x] A container PR poll with several open PRs issues one batch read for status and check rollups. A cold permission or required-check cache can add a separate read.
 - [x] One evidence pull late in a long thread costs the same order of work as one early in it; the published volume equals the full recomputation on a property test over random turn sequences.
 - [x] Scopes share revision and filter reads. Tree comparisons observe current attributes, configuration and history even with unchanged tip OIDs.
-- [x] A container capture with unchanged files reads none of them, and a file whose content changed with the same size is still detected (the stamp includes mtime and the helper falls back to hashing when the stamp is unreliable).
+- [x] A container capture skips content reads for settled regular files whose stamps match. Symlinks and a due full verification read content, and a same-size change is still detected when it moves the stamp.
 
 ## Invariants to keep
 

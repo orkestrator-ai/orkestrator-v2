@@ -154,14 +154,17 @@ test("replayed end/start lets a surviving tab rearm its original subscription", 
   try {
     await flushMicrotasks();
     expect(tab.confirmed()).toBe(true);
+    expect(wakes).toBe(1); // Initial probe.
     reactor.handle(h.environment.containerId!, "die");
     reactor.handle(h.environment.containerId!, "start");
     await reactor.idle();
+    expect(wakes).toBe(2); // Revocation wakes the tab to reconcile.
     expect(tab.confirmed()).toBe(false);
     await flushMicrotasks();
     expect(tab.confirmed()).toBe(true);
+    expect(wakes).toBe(3); // Replacement probe.
     onSignal();
-    expect(wakes).toBe(3);
+    expect(wakes).toBe(4);
   } finally {
     tab.release();
     hooks.shutdownAll();

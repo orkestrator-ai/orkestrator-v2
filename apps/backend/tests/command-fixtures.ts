@@ -601,7 +601,6 @@ export async function createCommandFixtures() {
           listLinearRevocations: mock(async () => []),
           mergeLinearRevocations: mock(() => 0),
           mergeLinearBoardLinks: mock(() => 0),
-          // No merged-label writes queued (`linear-merged-label.ts`).
           listLinearMergedLabels: mock(async () => []),
         },
         loadConfig: mock(async () => config),

@@ -31,7 +31,12 @@ afterEach(() => {
  * The scopes spawn Git with this process's environment, so the file ignores the
  * system config and uses an empty global config of its own.
  */
-const HERMETIC_GIT_ENV = ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"];
+const HERMETIC_GIT_ENV = [
+  "GIT_CONFIG",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+];
 const GIT_CONFIG_INJECTION = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/;
 let savedGitEnv: Record<string, string | undefined> = {};
 let gitConfigDir = "";

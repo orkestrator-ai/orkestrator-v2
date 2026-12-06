@@ -41,7 +41,7 @@ function seedKey(agent: AgentPlatform, projectId?: string): string {
  * bumps. Owned by `LocalServerRuntime` as `catalogSeeds`, so a second backend
  * in one process neither joins this one's download, which writes this
  * backend's storage, nor waits out its cooldown
- * (docs/architecture/backend-runtime.md). `host-model-catalog-seed.ts` runs
+ * (docs/architecture/backend-runtime.md). `seed.ts` runs
  * the download itself.
  */
 export class HostCatalogSeeds {

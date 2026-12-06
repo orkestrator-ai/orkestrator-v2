@@ -19,7 +19,7 @@
 // surface. Routing them through this file would close a runtime import cycle.
 // Each is imported directly by the files listed:
 // - `accounts.ts`, `machines.ts` and `session.ts` reach the command layer
-//   (`commands/servers.ts`, `host-model-catalog-refresh.ts`,
+//   (`commands/servers.ts`, `host-model-catalog/refresh.ts`,
 //   `commands/environment.ts`, …), which imports this file. They are for
 //   `commands/registry-accounts.ts` and `commands/registry-projects.ts`, the
 //   composition root `core/index.ts`, `session-title-service.ts` (a dynamic

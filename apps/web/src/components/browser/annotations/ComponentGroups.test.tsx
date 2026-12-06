@@ -153,7 +153,9 @@ describe("component groups (to-do 8339, retired)", () => {
     expect(within(groups).getAllByRole("listitem")).toHaveLength(
       WEB_ANNOTATION_COMPONENT_LIMITS.groupPageItems,
     );
-    expect(within(groups).queryByRole("button", { name: /Open component Button/ })).toBeNull();
+    expect(within(groups).queryByRole("button", { name: /Open component Button/ }) === null).toBe(
+      true,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Next page of components" }));
     expect(await screen.findByRole("button", { name: /Open component Button/ })).toBeTruthy();
     fireEvent.change(screen.getByRole("combobox", { name: "Pages" }), { target: { value: "all" } });
@@ -273,8 +275,10 @@ describe("component groups (to-do 8339, retired)", () => {
       );
     }
     expect(
-      screen.getByRole("region", { name: "Batch review" }).querySelector("[data-tray-component]"),
-    ).toBeNull();
+      screen
+        .getByRole("region", { name: "Batch review" })
+        .querySelector("[data-tray-component]") === null,
+    ).toBe(true);
   });
 
   test("destination and import filters apply in both Components views", async () => {
@@ -303,9 +307,9 @@ describe("component groups (to-do 8339, retired)", () => {
     await screen.findByRole("button", { name: /Open component Button: 3 notes on 3 pages/ });
     const list = await openGroup();
     await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(3));
-    expect(within(list).queryByRole("button", { name: "Open note: hidden" })).toBeNull();
+    expect(within(list).queryByRole("button", { name: "Open note: hidden" }) === null).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Select group" }));
-    expect(screen.queryByRole("checkbox", { name: /Include “unavailable”/ })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /Include “unavailable”/ }) === null).toBe(true);
     fireEvent.change(destination, { target: { value: fixtureDestination.tabId } });
     await waitFor(() =>
       expect(
@@ -344,7 +348,7 @@ describe("component groups (to-do 8339, retired)", () => {
     await waitFor(() =>
       expect(backend.callsOf("web_annotation_component_groups").length).toBeGreaterThan(0),
     );
-    expect(screen.queryByRole("button", { name: /Shared component: Button/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Shared component: Button/ }) === null).toBe(true);
     backend.failures.delete("web_annotation_component_groups");
     act(() => bus.emit(NATIVE_EVENT_STREAM_CONNECTED_EVENT, {}));
     expect(await screen.findByRole("button", { name: /also noted on 1 other page/ })).toBeTruthy();
@@ -392,7 +396,7 @@ describe("component groups (to-do 8339, retired)", () => {
       screen.getByText(/A request takes 20 notes on 20 pages of 21 eligible pages/),
     ).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: /Include “newest-duplicate”/ })).toBeTruthy();
-    expect(screen.queryByRole("checkbox", { name: /Include “page-20”/ })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /Include “page-20”/ }) === null).toBe(true);
     backend.fail("web_annotations_list", new Error("Network offline"));
     fireEvent.click(screen.getByRole("button", { name: "Next page of component notes" }));
     await screen.findByText("Network offline");
@@ -424,7 +428,9 @@ describe("component groups (to-do 8339, retired)", () => {
     expect(within(tray).getByRole("checkbox", { name: /Include “only-on-b”/ })).toBeTruthy();
     expect(within(tray).getByRole("checkbox", { name: /Include “only-on-c”/ })).toBeTruthy();
     expect(within(tray).getByRole("checkbox", { name: /Include “recent-20”/ })).toBeTruthy();
-    expect(within(tray).queryByRole("checkbox", { name: /Include “recent-0”/ })).toBeNull();
+    expect(within(tray).queryByRole("checkbox", { name: /Include “recent-0”/ }) === null).toBe(
+      true,
+    );
   });
 
   test("replacing a selection with a group drops unrelated notes; adding one back is the user's framing", async () => {

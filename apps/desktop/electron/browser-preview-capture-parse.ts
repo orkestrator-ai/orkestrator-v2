@@ -237,6 +237,9 @@ export function parseSourceHints(value: unknown): WebAnnotationSourceHint[] | un
       ...(entry.line === undefined ? {} : { line: entry.line }),
       ...(entry.component === undefined ? {} : { component: entry.component }),
       verified: false,
+      ...(entry.placement === "target" || entry.placement === "ancestor"
+        ? { placement: entry.placement }
+        : {}),
     };
     if (!isWebAnnotationSourceHint(hint) || !isSafeRelativePath(hint.path)) continue;
     if (hints.some((existing) => existing.path === hint.path)) continue;

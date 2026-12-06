@@ -120,6 +120,8 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "textOnly",
     "followUpOf",
     "retargetOf",
+    // Added with to-do 8339.
+    "sharedComponent",
   ],
   web_annotation_request_send: ["environmentId", "preparationId", "requestId", "bodyHash"],
   web_annotation_request_get: ["environmentId", "requestId"],
@@ -145,6 +147,8 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "unstableRegions",
   ],
   web_annotation_result_diff: ["environmentId", "captureId"],
+  // Added with to-do 8339 (no former Zod schema).
+  web_annotation_component_groups: ["environmentId", "filter", "key", "select", "cursor", "limit"],
   web_annotations_migrate: ["environmentId"],
   web_annotations_migration_status: ["environmentId"],
   web_annotation_archive: [
@@ -228,13 +232,13 @@ describe("web-annotations definitions", () => {
     expect(ALL.every((def) => def.access === "admin" || def.access === "workspace")).toBe(true);
   });
 
-  it("marks the result guard, text-only and retarget critical", () => {
+  it("marks the result guard, text-only, retarget and shared-component framing critical", () => {
     const critical = Object.fromEntries(
       ALL.filter((def) => def.critical.length > 0).map((def) => [def.name, def.critical]),
     );
     expect(critical).toEqual({
       web_annotation_resolve: ["expectedResultRevision"],
-      web_annotation_request_prepare: ["textOnly", "retargetOf"],
+      web_annotation_request_prepare: ["textOnly", "retargetOf", "sharedComponent"],
     });
   });
 
@@ -352,5 +356,47 @@ describe("web-annotations client", () => {
     await expect(bad.client.api().run("web_annotation_create", createArgs)).rejects.toThrow(
       "Invalid result from web_annotation_create",
     );
+  });
+});
+
+describe("shared-component grouping (to-do 8339)", () => {
+  const prepare = WEB_ANNOTATIONS_COMMANDS.find(
+    (def) => def.name === "web_annotation_request_prepare",
+  )!;
+  const groups = WEB_ANNOTATIONS_COMMANDS.find(
+    (def) => def.name === "web_annotation_component_groups",
+  )!;
+  const base = {
+    environmentId: "env-a",
+    operation: "implement",
+    destination: fixtureDestination,
+    annotations: [{ annotationId: "a1", expectedContentRevision: 1, expectedCaptureId: "c1" }],
+    instruction: "",
+  };
+
+  it("accepts both framings and refuses a malformed one", () => {
+    for (const sharedComponent of [{ source: "user" }, { source: "source-hint", key: "c-1" }]) {
+      expect(decodeCommandArgs(prepare, { ...base, sharedComponent })._tag).toBe("Success");
+    }
+    for (const sharedComponent of [
+      { source: "source-hint" },
+      { source: "source-hint", key: "../x" },
+      { source: "guess" },
+    ]) {
+      expect(decodeCommandArgs(prepare, { ...base, sharedComponent })._tag).toBe("Failure");
+    }
+  });
+
+  it("bounds the group read and the list's component key", () => {
+    expect(decodeCommandArgs(groups, { environmentId: "env-a" })._tag).toBe("Success");
+    expect(
+      decodeCommandArgs(groups, { environmentId: "env-a", key: "c-1", select: true })._tag,
+    ).toBe("Success");
+    expect(decodeCommandArgs(groups, { environmentId: "env-a", limit: 201 })._tag).toBe("Failure");
+    expect(decodeCommandArgs(groups, { environmentId: "env-a", key: "../x" })._tag).toBe("Failure");
+    const list = WEB_ANNOTATIONS_COMMANDS.find((def) => def.name === "web_annotations_list")!;
+    expect(
+      decodeCommandArgs(list, { environmentId: "env-a", filter: { componentKey: "c-1" } })._tag,
+    ).toBe("Success");
   });
 });

@@ -32,6 +32,7 @@ import type {
 } from "@orkestrator/protocol/web-annotations";
 import type { WebAnnotationResultReportInput } from "@orkestrator/protocol/web-annotations-validation";
 import type { WebAnnotationResultDiff } from "@orkestrator/protocol/web-annotations-diff";
+import type { SharedComponentFraming } from "./component-groups.js";
 
 // ---------------------------------------------------------------------------
 // Brief compilation (pure; deterministic for identical input)
@@ -73,6 +74,8 @@ export interface WebAnnotationThreadSummary {
 }
 
 /** Link from a follow-up request to the request (and result) it continues. */
+export type { SharedComponentFraming } from "./component-groups.js";
+
 export interface BriefFollowUp {
   requestId: string;
   state: WebAnnotationRequestState;
@@ -103,6 +106,11 @@ export interface CompileBriefInput {
   capabilities: BriefDestinationCapabilities;
   /** Set when this request follows up on a settled earlier request. */
   followUp?: BriefFollowUp | null;
+  /**
+   * The user asked that the selected notes be treated as one shared
+   * component (to-do 8339), already checked against the selection.
+   */
+  sharedComponent?: SharedComponentFraming | null;
 }
 
 export interface CompiledBrief {

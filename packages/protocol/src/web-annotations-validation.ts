@@ -335,7 +335,10 @@ export function isWebAnnotationSourceHint(value: unknown): value is WebAnnotatio
     isBoundedString(value.path, 1_000) &&
     (value.line === undefined || isNonNegativeInteger(value.line, 10_000_000)) &&
     (value.component === undefined || isBoundedString(value.component, 200)) &&
-    typeof value.verified === "boolean"
+    typeof value.verified === "boolean" &&
+    (value.placement === undefined ||
+      value.placement === "target" ||
+      value.placement === "ancestor")
   );
 }
 

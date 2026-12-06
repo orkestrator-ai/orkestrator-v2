@@ -1138,7 +1138,9 @@ export function browserPreviewAnchorKit(frameKitFactory: () => BrowserPreviewFra
    * Development source hints from the documented `data-orkestrator-source`
    * convention, nearest element first. Never reads framework internals. The
    * page declares these, so they are candidates: `verified` is always false
-   * here and only the backend's workspace check may set it. A frame document
+   * here and only the backend's workspace check may set it. `placement`
+   * records whether the hint was on the selected element itself, which is
+   * what component grouping requires (to-do 8339). A frame document
    * declares its own producer and root, so the walk stays in the element's
    * document.
    */
@@ -1157,6 +1159,7 @@ export function browserPreviewAnchorKit(frameKitFactory: () => BrowserPreviewFra
       line?: number;
       component?: string;
       verified: false;
+      placement: "target" | "ancestor";
     }> = [];
     let current: Element | null = element;
     for (let depth = 0; current && depth < SOURCE_HINT_DEPTH; depth += 1) {
@@ -1176,6 +1179,9 @@ export function browserPreviewAnchorKit(frameKitFactory: () => BrowserPreviewFra
           ...(line > 0 ? { line } : {}),
           ...(component ? { component } : {}),
           verified: false,
+          // From the traversal depth, before path deduplication: only a
+          // hint stamped on the selected element itself is `target`.
+          placement: depth === 0 ? "target" : "ancestor",
         });
         if (hints.length >= MAX_SOURCE_HINTS) break;
       }

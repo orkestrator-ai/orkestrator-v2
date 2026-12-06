@@ -16,6 +16,13 @@
 import type { AgentInteractionKind, AgentInteractionState } from "./agent-interactions.js";
 import type { AgentPlatform } from "./agent-platforms.js";
 import type { WebAnnotationResultDiff } from "./web-annotations-diff.js";
+import type {
+  WebAnnotationComponent,
+  WebAnnotationComponentGroupsInput,
+  WebAnnotationComponentGroupsResult,
+  WebAnnotationSharedComponent,
+  WebAnnotationSourceHintPlacement,
+} from "./web-annotations-components.js";
 
 export const WEB_ANNOTATION_CONTRACT_VERSION = 1 as const;
 export const WEB_ANNOTATION_SCHEMA_VERSION = 1 as const;
@@ -49,6 +56,21 @@ export {
   type WebAnnotationRolloutSettings,
   type WebAnnotationRolloutSnapshot,
 } from "./web-annotations-operations.js";
+export {
+  WEB_ANNOTATION_COMPONENT_LIMITS,
+  WEB_ANNOTATION_SOURCE_HINT_PLACEMENTS,
+  isWebAnnotationSharedComponent,
+  pickWebAnnotationComponentSelection,
+  webAnnotationComponentGroupQualifies,
+  type WebAnnotationComponent,
+  type WebAnnotationComponentGroup,
+  type WebAnnotationComponentGroupFilter,
+  type WebAnnotationComponentGroupSelection,
+  type WebAnnotationComponentGroupsInput,
+  type WebAnnotationComponentGroupsResult,
+  type WebAnnotationSharedComponent,
+  type WebAnnotationSourceHintPlacement,
+} from "./web-annotations-components.js";
 import type {
   WebAnnotationMetricsSnapshot,
   WebAnnotationRolloutMode,
@@ -376,6 +398,12 @@ export interface WebAnnotationSourceHint {
   line?: number;
   component?: string;
   verified: boolean;
+  /**
+   * Whether the capture found this hint on the selected element itself
+   * (`target`) or on an ancestor. Absent from older captures and peers:
+   * unknown placement never qualifies a note for a component group.
+   */
+  placement?: WebAnnotationSourceHintPlacement;
 }
 
 /**
@@ -410,6 +438,9 @@ export function webAnnotationSourceHintFields(
     ...(hint.line === undefined ? {} : { line: hint.line }),
     ...(hint.component === undefined ? {} : { component: hint.component }),
     verified: hint.verified,
+    ...(hint.placement === "target" || hint.placement === "ancestor"
+      ? { placement: hint.placement }
+      : {}),
   };
 }
 
@@ -732,6 +763,12 @@ export interface WebAnnotation {
   continuationId?: string | null;
   /** The archived thread this one continues. */
   continuedFromId?: string | null;
+  /**
+   * The shared component the current capture names (to-do 8339), set on
+   * create and capture replace from a direct, named, verified nearest hint.
+   * Absent: the note is in no component group. Page-declared: untrusted.
+   */
+  component?: WebAnnotationComponent;
 }
 
 export type WebAnnotationSummary = WebAnnotation & {
@@ -1007,6 +1044,8 @@ export interface WebAnnotationRequest {
   retargetOf?: string;
   /** The request that replaced this one after a retarget. */
   retargetedTo?: string;
+  /** The user asked that these notes be treated as one shared component. */
+  sharedComponent?: WebAnnotationSharedComponent;
 }
 
 /**
@@ -1217,6 +1256,13 @@ export interface WebAnnotationCapabilities {
      * unstable-region mask.
      */
     resultDiffs?: boolean;
+    /**
+     * Shared-component grouping (to-do 8339): `component` on annotations,
+     * the list's `componentKey` filter, `web_annotation_component_groups` and
+     * `sharedComponent` on request preparation. Advertised with `read`.
+     * Absent or false: no grouping UI and no shared-component flag.
+     */
+    componentGroups?: boolean;
   };
   /** Capture target kinds a client may submit (never `legacy-unresolved`). */
   targets: WebAnnotationTargetKind[];
@@ -1280,6 +1326,7 @@ export const WEB_ANNOTATION_COMMANDS = Object.freeze({
   rollout: "web_annotations_rollout",
   rolloutSet: "web_annotations_rollout_set",
   metrics: "web_annotations_metrics",
+  componentGroups: "web_annotation_component_groups",
 } as const);
 
 export type WebAnnotationCommand =
@@ -1295,6 +1342,8 @@ export interface WebAnnotationListInput {
     importedOnly?: boolean;
     /** Include archived (read-only) threads. Default false. */
     includeArchived?: boolean;
+    /** Only notes with this component key (`operations.componentGroups`). */
+    componentKey?: string;
   };
   cursor?: string;
   limit?: number;
@@ -1422,6 +1471,12 @@ export interface WebAnnotationPrepareInput {
    * in the same commit. An empty `annotations` list reuses its selections.
    */
   retargetOf?: string;
+  /**
+   * Treat the selected notes as one shared component
+   * (`operations.componentGroups`). `source-hint` is checked against every
+   * selected note's current capture; a mismatch refuses the preparation.
+   */
+  sharedComponent?: WebAnnotationSharedComponent;
 }
 
 export type WebAnnotationPreparationIssueCode =
@@ -1466,6 +1521,7 @@ export interface WebAnnotationPreparation {
   sendable: boolean;
   followUpOf?: string;
   retargetOf?: string;
+  sharedComponent?: WebAnnotationSharedComponent;
 }
 
 export interface WebAnnotationSendInput {
@@ -1765,6 +1821,7 @@ export interface WebAnnotationCommandArgs {
   web_annotations_rollout: Record<string, never>;
   web_annotations_rollout_set: { mode: WebAnnotationRolloutMode };
   web_annotations_metrics: Record<string, never>;
+  web_annotation_component_groups: WebAnnotationComponentGroupsInput;
 }
 
 export interface WebAnnotationCommandResults {
@@ -1811,6 +1868,7 @@ export interface WebAnnotationCommandResults {
   web_annotations_rollout: WebAnnotationRolloutSnapshot;
   web_annotations_rollout_set: WebAnnotationRolloutSnapshot;
   web_annotations_metrics: WebAnnotationMetricsSnapshot;
+  web_annotation_component_groups: WebAnnotationComponentGroupsResult;
 }
 
 // ---------------------------------------------------------------------------

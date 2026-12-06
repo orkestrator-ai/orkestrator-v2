@@ -189,6 +189,9 @@ function requestSummary(request: WebAnnotationRequest, latestResult: WebAnnotati
     instruction: request.instruction,
     readOnly: request.readOnly,
     textOnly: request.textOnly,
+    // The user's framing as one shared component (to-do 8339); its path and
+    // name are in the brief's evidence block, never here.
+    sharedComponent: request.sharedComponent ?? null,
     selections: request.selections.map((selection) => ({
       reference: selection.reference,
       annotationId: selection.annotationId,

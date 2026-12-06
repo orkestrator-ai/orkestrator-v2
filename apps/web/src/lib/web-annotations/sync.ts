@@ -48,7 +48,7 @@ import {
   classifyWebAnnotationError,
   describeWebAnnotationError,
   fetchWebAnnotationCapabilities,
-  isTransientWebAnnotationError,
+  isWebAnnotationCursorError,
   webAnnotationCommand,
   webAnnotationErrorDetail,
   type WebAnnotationCommandName,
@@ -239,11 +239,10 @@ class EnvironmentSync {
       this.onHint(payload as WebAnnotationChangeHint),
     );
     const reconnect = listen(this.node.scope, NATIVE_EVENT_STREAM_CONNECTED_EVENT, () => {
-      this.node.store
-        .getState()
-        .update(this.environmentId, (cache) =>
-          cache.capabilityStatus === "available" ? {} : { capabilityStatus: "unknown" },
-        );
+      this.node.store.getState().update(this.environmentId, (cache) => ({
+        connection: cache.connection + 1,
+        ...(cache.capabilityStatus === "available" ? {} : { capabilityStatus: "unknown" }),
+      }));
       this.phase = this.phase === "stopped" ? "stopped" : "loading";
       this.schedule({ full: true });
     });
@@ -470,12 +469,13 @@ class EnvironmentSync {
           // duplicating entries, then tell the view to restart there.
           // Only a rejected cursor restarts; a transport failure keeps the
           // page the user is on and surfaces as connection state.
-          if (!query.cursor || isTransientWebAnnotationError(error)) throw error;
+          const stale = Boolean(query.cursor) && isWebAnnotationCursorError(error);
+          if (!stale && !query.filter.componentKey) throw error;
           const firstPage: ListQuery = { ...query, cursor: null };
-          const refreshed = await this.fetchList(listQueryKey(firstPage), firstPage, epoch, {
-            install: true,
-          });
-          if (!this.current(epoch)) return null;
+          const refreshed = stale
+            ? await this.fetchList(listQueryKey(firstPage), firstPage, epoch, { install: true })
+            : null;
+          if (!this.current(epoch) || !this.listQueries.has(key)) return null;
           this.node.store.getState().update(this.environmentId, (cache) => {
             const lists = new Map(cache.lists);
             const current = lists.get(key);
@@ -486,7 +486,7 @@ class EnvironmentSync {
               nextCursor: current?.nextCursor ?? null,
               revision: current?.revision ?? -1,
               status: "error",
-              error: "stale-cursor",
+              error: stale ? "stale-cursor" : describeWebAnnotationError(error),
             });
             return { lists };
           });

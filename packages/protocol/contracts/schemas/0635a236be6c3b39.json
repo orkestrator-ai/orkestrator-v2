@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:0635a236be6c3b3957ff16890d48693f96f1b01f13fc4d8ef26a2ed08a15bb1d",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "cursor": {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        "environmentId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+          "type": "string"
+        },
+        "filter": {
+          "additionalProperties": true,
+          "properties": {
+            "destinationTabId": {
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "type": "string"
+            },
+            "importedOnly": {
+              "type": "boolean"
+            },
+            "includeArchived": {
+              "type": "boolean"
+            },
+            "includeHidden": {
+              "type": "boolean"
+            },
+            "state": {
+              "enum": ["open", "resolved", "all"],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "key": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+          "type": "string"
+        },
+        "limit": {
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "select": {
+          "type": "boolean"
+        }
+      },
+      "required": ["environmentId"],
+      "type": "object"
+    }
+  }
+}

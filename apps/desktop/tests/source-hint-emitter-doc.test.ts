@@ -119,6 +119,7 @@ const App = Settings;`,
         line: 2,
         component: "SaveButton",
         verified: false,
+        placement: "target" as const,
       },
       // The div's nearer Settings.tsx hint wins over the section's.
       {
@@ -127,6 +128,7 @@ const App = Settings;`,
         line: 4,
         component: "Settings",
         verified: false,
+        placement: "ancestor" as const,
       },
     ];
     expect(evidence.sourceHints).toEqual(candidates);
@@ -210,6 +212,7 @@ const App = Settings;`,
         line: 2,
         component: "Settings",
         verified: false,
+        placement: "target",
       },
     ]);
   });
@@ -221,7 +224,13 @@ const App = Settings;`,
     ]) {
       const App = component(await emit(source, "src/App.tsx"));
       expect(capture(renderToStaticMarkup(createElement(App)), "#save").sourceHints).toEqual([
-        { producer: "data-orkestrator-source", path: "src/App.tsx", line: 1, verified: false },
+        {
+          producer: "data-orkestrator-source",
+          path: "src/App.tsx",
+          line: 1,
+          verified: false,
+          placement: "target",
+        },
       ]);
     }
   });

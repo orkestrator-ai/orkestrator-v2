@@ -3,6 +3,7 @@ import type { BrowserPreviewCaptureMode } from "@orkestrator/protocol/browser-pr
 import type {
   WebAnnotation,
   WebAnnotationAnchorResolution,
+  WebAnnotationComponentGroupFilter,
   WebAnnotationPageIdentity,
 } from "@orkestrator/protocol/web-annotations";
 import type { WebAnnotationFeatureFlags } from "@/lib/web-annotations/client";
@@ -51,6 +52,10 @@ export interface AnnotationPanelContextValue {
   ) => Promise<ShowOnPageResult>;
   /** Latest live anchor results for pins on the current page. */
   pinResults: ReadonlyMap<string, WebAnnotationAnchorResolution>;
+  /** The list filter's cross-page part, which component groups are read with. */
+  componentFilter: WebAnnotationComponentGroupFilter;
+  /** Show a component group in the Components scope (from a chip). */
+  openComponentGroup: (key: string) => void;
 }
 
 export const AnnotationPanelContext = createContext<AnnotationPanelContextValue | null>(null);

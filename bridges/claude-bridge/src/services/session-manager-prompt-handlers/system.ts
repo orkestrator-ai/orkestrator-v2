@@ -124,7 +124,10 @@ export const THINKING_TOKENS_EMIT_INTERVAL_MS = 500;
  * returns a promise; `"stop"` skips the tail for a frame that says nothing
  * about this turn.
  */
-type SystemSubtypeHandler = (turn: TurnState, message: SDKMessage) => void | "stop" | Promise<void>;
+type SystemSubtypeHandler = (
+  turn: TurnState,
+  message: SDKMessage,
+) => void | "stop" | Promise<void | "stop">;
 
 /** `commands_changed`: the CLI replaced its command inventory. */
 function handleCommandsChanged(turn: TurnState, message: SDKMessage): void {
@@ -361,12 +364,11 @@ export async function handleSystemMessage(turn: TurnState, message: SDKMessage):
   });
 
   const subtype = sysMsg.subtype;
-  const outcome =
+  const handled =
     typeof subtype === "string" && Object.hasOwn(SYSTEM_SUBTYPE_HANDLERS, subtype)
       ? SYSTEM_SUBTYPE_HANDLERS[subtype]!(turn, message)
       : undefined;
-  if (outcome === "stop") return;
-  if (outcome) await outcome;
+  if ((handled instanceof Promise ? await handled : handled) === "stop") return;
   finishTurnInputIfSettled(turn);
 
   // System subtypes with no branch above are diagnostics, not transcript

@@ -770,6 +770,7 @@ describe("web gateway terminal input and WebSocket", () => {
       baseUrl: "http://localhost:4319",
       terminalTransport: "websocket",
       terminalWebSocketFactory: createSocket,
+      eventReconnectNow: () => 0,
     });
 
     const stopFirst = api.listen("terminal-output-session-1", () => undefined);

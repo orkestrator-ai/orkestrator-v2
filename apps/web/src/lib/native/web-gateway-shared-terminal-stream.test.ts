@@ -89,6 +89,7 @@ async function bearerClientCarriesEveryTerminal(
   const api = createBrowserGatewayApi({
     baseUrl: "https://workstation.tailnet.ts.net",
     token: "direct-token-123456",
+    eventReconnectNow: () => 0,
   });
   const payloads = { a: [] as unknown[], b: [] as unknown[], c: [] as unknown[] };
   const stopA = api.listen("terminal-output-a", (payload) => payloads.a.push(payload));

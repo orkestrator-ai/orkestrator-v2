@@ -948,7 +948,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
    * within `TERMINAL_STREAM_IDENTITY_WAIT_MS` of the open, before the id, may
    * be racing a current gateway's first frame: replacing the stream then would
    * cost every terminal on it a snapshot read the in-place change avoids. Such
-   * a change waits up to that long; the id's arrival or the timer refreshes.
+   * a change waits only until that window ends; the id's arrival or the
+   * timer refreshes.
    * Once the window has passed without an id, the stream is an older
    * backend's and changes replace it at once.
    *
@@ -961,17 +962,19 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       !sharedTerminalConnection ||
       !sharedTerminalConnectionOpen ||
       sharedTerminalStreamId ||
-      sharedTerminalOpenedAt === null ||
-      livenessNow() - sharedTerminalOpenedAt >= TERMINAL_STREAM_IDENTITY_WAIT_MS
+      sharedTerminalOpenedAt === null
     ) {
       return false;
     }
+    const remainingMs = sharedTerminalOpenedAt + TERMINAL_STREAM_IDENTITY_WAIT_MS - livenessNow();
+    if (remainingMs <= 0) return false;
+
     sharedTerminalIdentityTimer = setTimeout(() => {
       sharedTerminalIdentityTimer = null;
       // No id in time: the stream's backend predates the in-place change.
       sharedTerminalOpenedAt = null;
       refreshSharedTerminalConnection();
-    }, TERMINAL_STREAM_IDENTITY_WAIT_MS);
+    }, remainingMs);
     sharedTerminalIdentityTimer.unref?.();
     return true;
   };

@@ -737,14 +737,13 @@ the stream, and refuses a list that is empty or leaves the
 `terminal-output-` namespace. The change takes effect before the answer, and
 an added terminal reads its snapshot only after the answer, so it misses
 nothing. The terminals already on the stream keep their connection and read
-nothing (efficiency finding G-2). A filter change within one second of the
-open, before the id has arrived, waits up to one second for it; the timer is
-armed only for such a change, so a stream whose filter never changes
-schedules nothing. Once that second has passed without an id, the peer is
-legacy. The renderer reopens the stream if the peer lacks the id or a filter
-update fails, is refused, or goes unanswered for four seconds. The replacement
-uses the current subscriptions and tells previously connected terminals to
-re-read their snapshots (version-compatibility.md, Register).
+nothing (efficiency finding G-2). If a filter change arrives before the id,
+it waits only until one second after the stream opened. Only a change that
+needs to wait arms the timer. With no id after that deadline, a filter change
+reopens the stream immediately. A failed, refused, or unanswered filter update
+also triggers a reopen, with a four-second timeout for the answer. The
+replacement uses the current subscriptions and tells previously connected
+terminals to re-read their snapshots (version-compatibility.md, Register).
 
 A real headless Chromium showed this on 2026-11-13 (`17d28238c`,
 `bearer-terminal-stream-live.spec.ts`,

@@ -60,7 +60,7 @@ process.on("SIGTERM", () => void server.close().then(() => process.exit(0)));
 `;
 
 let workspace = "";
-let vite: ReturnType<typeof Bun.spawn> | null = null;
+let vite: Bun.Subprocess<"ignore", "pipe", "pipe"> | null = null;
 let origin = "";
 let browser: Browser | null = null;
 let harness: ServiceHarness | null = null;
@@ -70,6 +70,7 @@ async function startVite(): Promise<string> {
   const { BABEL_ENV: _babelEnv, ...inherited } = process.env;
   vite = Bun.spawn([process.execPath, path.join(workspace, "annotation-vite/serve.mjs")], {
     cwd: path.join(workspace, "annotation-vite"),
+    stdin: "ignore",
     // Babel reads an unset NODE_ENV as development, as a developer's shell leaves it.
     env: { ...inherited, NODE_ENV: "development" },
     stdout: "pipe",
@@ -89,9 +90,7 @@ async function startVite(): Promise<string> {
       return ready[1]!;
     }
   }
-  throw new Error(
-    `Vite did not start: ${output}\n${await new Response(vite.stderr as ReadableStream).text()}`,
-  );
+  throw new Error(`Vite did not start: ${output}\n${await new Response(vite.stderr).text()}`);
 }
 
 /** What the desktop captures for `selector` on `route`, parsed as the desktop parses it. */
@@ -167,7 +166,7 @@ describeWithChromium("shared components from a real Vite dev server (to-do 8339)
     const profileSave = await capturedHints(VITE_APP.profileRoute, VITE_APP.selector);
     const settingsRaw = await capturedHints("/", VITE_APP.rawSelector);
     const profileRaw = await capturedHints(VITE_APP.profileRoute, VITE_APP.rawSelector);
-    const unverified = (hint: object) => ({ ...hint, verified: false });
+    const unverified = <T extends object>(hint: T) => ({ ...hint, verified: false });
     expect(settingsSave).toEqual(VITE_APP.candidates.map(unverified));
     expect(profileSave).toEqual([VITE_APP.candidates[0], VITE_APP.profileAncestor].map(unverified));
     // The injected widget carries only its host's hint, as an ancestor.

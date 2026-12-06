@@ -119,7 +119,7 @@ const App = Settings;`,
         line: 2,
         component: "SaveButton",
         verified: false,
-        placement: "target",
+        placement: "target" as const,
       },
       // The div's nearer Settings.tsx hint wins over the section's.
       {
@@ -128,7 +128,7 @@ const App = Settings;`,
         line: 4,
         component: "Settings",
         verified: false,
-        placement: "ancestor",
+        placement: "ancestor" as const,
       },
     ];
     expect(evidence.sourceHints).toEqual(candidates);

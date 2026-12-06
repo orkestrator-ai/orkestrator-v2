@@ -58,7 +58,7 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * when a change shrinks the graph, and never raise it to admit a feature
  * module that could load on demand.
  */
-const STARTUP_BUDGET = { modules: 1063, sourceBytes: 9_680_000 };
+const STARTUP_BUDGET = { modules: 1_050, sourceBytes: 8_760_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

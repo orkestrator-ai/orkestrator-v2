@@ -19,7 +19,7 @@ import {
   type PortalLayoutUpdate,
   type RepositoryEnvironmentOrderUpdate,
 } from "@orkestrator/protocol/portal-layout";
-import { FederationProvider, useFederation } from "@/components/federation/FederationProvider";
+import { FederationProvider, usePortalSelfId } from "@/components/federation/FederationProvider";
 import { MachineTiles } from "@/components/federation/MachineTiles";
 import { RepositoryEnvironmentList } from "@/components/federation/RepositoryEnvironmentList";
 import { useRemoteMachineViews } from "@/components/federation/useMachineViews";
@@ -486,11 +486,8 @@ function install() {
 function SidebarColumn() {
   const remote = useRemoteMachineViews();
   const layout = usePortalLayout();
-  const { portalState } = useFederation();
-  const machines = useMemo(
-    () => orderMachines(remote, layout, portalState.selfId),
-    [layout, portalState.selfId, remote],
-  );
+  const selfId = usePortalSelfId();
+  const machines = useMemo(() => orderMachines(remote, layout, selfId), [layout, selfId, remote]);
   const machineFilter = useMachineViewStore((value) => value.machineFilter);
   const ordering = useMachineViewStore((value) => value.environmentOrdering);
   const reveal = useRevealMachineProject();

@@ -42,12 +42,14 @@ than one machine.
 ## Work
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
-- [x] **Transcript baseline.** Run a real relayed transcript read against the pinned before and after commits using the same deterministic transcript. Record identity and compressed wire bytes and check that the decoded responses match.
-- [x] **Initial measurements.** Record the client-hop bytes for a relayed event stream and a transcript-sized file read on two `dev:test` profiles. The file read is a surrogate for the transcript workload.
+- [x] **Baseline.** With two `dev:test` profiles on one host (a command node and a leaf), record the response bytes on the client side of a relayed transcript read and a relayed event stream, before changing anything. Done as the two boxes below; see Notes, "Checklist wording changes".
+  - [x] **Transcript baseline.** Run a real relayed transcript read against the pinned before and after commits using the same deterministic transcript. Record identity and compressed wire bytes and check that the decoded responses match.
+  - [x] **Initial measurements.** Record the client-hop bytes for a relayed event stream and a transcript-sized file read on two `dev:test` profiles. The file read is a surrogate for the transcript workload.
 - [x] **G-1, buffered responses.** Compress on the command-node-to-client hop with `prepareCompressedBody`, honouring the client's `accept-encoding`.
 - [x] **G-1, streams.** Wrap relayed SSE in the gzip writer with a sync flush per frame, inside the existing 8-slot streaming gzip limit; a stream that cannot get a slot goes out as identity.
 - [x] **G-1, leaf hop.** Send `accept-encoding: identity` to the leaf when that hop is a LAN or tailnet address, so the leaf does not compress bytes the command node immediately decodes. See Decisions.
-- [x] **G-6.** Validate the full invoke before applying the command allowlist, then forward its bytes without a copy.
+- [ ] ~~**G-6.** Read `command` with the bounded prefix extraction the multiplexer already has, and forward the body bytes without a parse and copy.~~ Struck 2026-12-06; see Notes, "Checklist wording changes".
+- [x] **G-6, as revised.** Validate the full invoke before applying the command allowlist, then forward its bytes without a copy.
 - [x] **G-11.** Splice the raw payload text into the wrapper for the ring where the event is forwarded unchanged.
 - [x] **G-3.** Carry the project (or environment) in the mail announcement, or do one batched read; keep a per-project fingerprint so an unchanged project is not re-serialised.
 - [x] **R-4.** Read only the node the event names (`nodeIds`), keep the previous object for a node whose content is equal, and split the federation context so a consumer of one slice does not re-render for another.
@@ -181,6 +183,28 @@ test leaf now sends the real gateway's head.
 Relay compression between two real machines over a WAN link was not run (it
 needs two machines). It stays under "Needs live evidence or user approval".
 
+### Checklist wording changes (2026-12-06)
+
+- **G-6, original box struck.** The box asked to read `command` with the
+  multiplexer's bounded prefix extraction and to forward the body without a
+  parse. Review of this item (P2, "Validate complete invoke JSON before
+  forwarding") showed that a prefix read lets the command node forward
+  malformed or duplicate-key JSON that the leaf then rejects, after the relay
+  has already admitted it. That conflicts with this item's invariant "The
+  command node rejects malformed invoke JSON before contacting the leaf". The
+  parse is kept: `relayedInvokeCommand` runs `JSON.parse` on the
+  size-bounded body, which is how the leaf reads it. The copy is gone: a valid
+  body is forwarded as a view over the original buffer. The struck box stays
+  in the checklist; the revised box records what was built.
+- **Baseline, split into two boxes.** The original Baseline box asked for
+  client-side bytes of a relayed transcript read and a relayed event stream
+  "before changing anything". The first run measured the event stream and a
+  transcript-sized `read_local_file` surrogate; the real transcript read was
+  measured in a later round. The two runs are listed as sub-boxes of the
+  restored original. In both, the before figures come from builds of the
+  pinned commit `cd59fada5`, which predates every change in this item, not
+  from a run taken before the code was edited.
+
 ### What changed, by finding
 
 - **G-1, buffered.** `relayHttp` takes a per-response `RelayClientEncoder`
@@ -230,11 +254,17 @@ needs two machines). It stays under "Needs live evidence or user approval".
   scope (`useFederationScope`); consumers select slices (`usePortalSelfId`,
   `usePortalNode`, `usePortalNodes`, `usePortalState`). Every consumer
   outside item 1004's files was moved off the whole-state
-  `useFederation()`, except three Settings-only ones (`SettingsPage`,
-  `ProviderMcpSettings`, `useSettingsModelCatalog`). Those mount only while
-  Settings is open, and their tests spy on `useFederation()`. 1004's
+  `useFederation()`. Settings' scope banner and section frame read
+  `useFederationScope()`, and `ProviderMcpSettings` and
+  `useSettingsModelCatalog` read only the edited machine with
+  `usePortalNode`, so another node's change does not re-render them. 1004's
   `AgentInfoButton`, `AppDialogHost` and `HierarchicalSidebar` still call
-  the compatible `useFederation()`.
+  the compatible `useFederation()`: the ticket for this item forbids
+  editing item 1004's files while 1004 runs. Moving them is a follow-up,
+  Kanban ticket "Efficiency follow-up: move item 1004's three federation
+  consumers to the portal selector hooks" (2026-12-06), to run after 1004
+  merges. The test fixture `test/RepositoryEnvironmentListFixture.tsx` reads
+  `usePortalSelfId()`.
 - **R-7.** The machine views are shared projections keyed by their inputs'
   identity (`sharedProjection` in `useMachineViews.ts`): one per node
   summary, one per scope overlay, the bound machine, the remote list and the
@@ -246,7 +276,8 @@ needs two machines). It stays under "Needs live evidence or user approval".
 1. **G-1 leaf hop:** `identity` for a LAN or tailnet leaf, compressed on
    the client hop (the recommended option).
 2. **R-4 context split:** selector hooks over the existing portal store,
-   with the provider supplying only the scope (the recommended option). The
+   with the provider supplying only the scope (the recommended option).
+   Every consumer outside item 1004's files uses them. The
    R-7 projections are module-level shared memos rather than computed in
    the provider. The provider is mounted from `App.tsx`, an item 1004 file,
    and tests render it without a node scope, so a projection there would
@@ -297,6 +328,10 @@ needs two machines). It stays under "Needs live evidence or user approval".
   - an unchanged node publishes nothing;
   - a reconnect or an unknown node reads everything;
   - five `useMachineViews` consumers share one build of each projection.
+- Settings (`SettingsPage.test.tsx`, `SettingsPage.search.test.tsx`,
+  `useSettingsModelCatalog.test.tsx`, `ProviderMcpSettings.test.tsx`) mock
+  `useFederationScope` and `usePortalNode`, the hooks those consumers now
+  read.
 
 ## Work log
 
@@ -316,3 +351,9 @@ needs two machines). It stays under "Needs live evidence or user approval".
   deliveries per route and build. Added regression coverage for cache
   variation, preview 304s, buffer accounting and idle release, HTTP 413,
   scoped portal reconciliation, and benchmark input and snapshot validation.
+- 2026-12-06: moved the three remaining Settings consumers (`SettingsPage`,
+  `ProviderMcpSettings`, `useSettingsModelCatalog`) and the sidebar test
+  fixture to the selector hooks, and opened a Kanban follow-up for item
+  1004's three call sites.
+  Restored the original G-6 box as struck with its reason, and the original
+  Baseline box over its two measurement runs.

@@ -36,10 +36,9 @@ interface Backend {
 }
 
 function install(global: Partial<GlobalConfig>, storedKeys: string[]): Backend {
-  spyOn(federation, "useFederation").mockReturnValue({
+  spyOn(federation, "useFederationScope").mockReturnValue({
     enabled: false,
     bound: null,
-    portalState: initialPortal,
   } as never);
   spyOn(commandNode, "useCommandNode").mockReturnValue({
     nodeId: "bk_desk" as BackendId,
@@ -422,7 +421,6 @@ function installRemote() {
       listeners.delete(listener);
     };
   });
-  const mockFederation = spyOn(federation, "useFederation");
   // The machine list reads the portal through its selector hooks.
   const mockScope = spyOn(federation, "useFederationScope");
   const mockSelfId = spyOn(federation, "usePortalSelfId");
@@ -449,7 +447,6 @@ function installRemote() {
         colorToken: "teal",
       },
     };
-    mockFederation.mockReturnValue({ ...scope, portalState: portal } as never);
     mockScope.mockReturnValue(scope as never);
     mockSelfId.mockReturnValue(portal.selfId);
     mockNodes.mockReturnValue(nodes);

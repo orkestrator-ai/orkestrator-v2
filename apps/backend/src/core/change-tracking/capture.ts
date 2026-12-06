@@ -797,10 +797,46 @@ export interface CaptureRequest {
   statCache?: ReadonlyMap<string, StatCacheEntry>;
   limits?: Partial<CaptureLimits>;
   signal?: AbortSignal;
+  /**
+   * Longest the read loop runs before letting timers and I/O in, in ms
+   * (default {@link CAPTURE_YIELD_INTERVAL_MS}). Tests pass `Infinity` to
+   * compare a pass that never yields.
+   */
+  yieldIntervalMs?: number;
+}
+
+/**
+ * Longest a capture's read loop holds the event loop. A warm host capture is
+ * a chain of synchronous system calls whose awaits settle as microtasks, so
+ * without a macrotask yield a 13,822-file checkout held the backend's only
+ * thread for about a second (efficiency report S-1).
+ */
+export const CAPTURE_YIELD_INTERVAL_MS = 4;
+
+/**
+ * Returns a function that yields to the event loop (`setImmediate`) once at
+ * least `intervalMs` has passed since the last yield, and resolves at once
+ * otherwise. The clock is read once per call, far cheaper than the
+ * `openat`/`fstat` calls each file already costs.
+ */
+export function eventLoopYielder(
+  intervalMs: number,
+  now: () => number = () => performance.now(),
+): () => Promise<void> {
+  let since = now();
+  return async () => {
+    if (now() - since < intervalMs) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    since = now();
+  };
 }
 
 export async function captureWorktree(request: CaptureRequest): Promise<CaptureResult> {
   const limits = { ...DEFAULT_CAPTURE_LIMITS, ...request.limits };
+  // Yielding changes only when other work runs, never what this pass reads or
+  // decides: byte-budget accounting stays sequential, and the inventory
+  // recheck after the loop remains the consistency decision.
+  const yieldToEventLoop = eventLoopYielder(request.yieldIntervalMs ?? CAPTURE_YIELD_INTERVAL_MS);
   const startedAt = new Date().toISOString();
   const signal = request.signal ?? new AbortController().signal;
   const unavailable = (reason: string): CaptureResult => ({
@@ -916,6 +952,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
         request.statCache,
       );
       for (const record of described) {
+        await yieldToEventLoop();
         if (signal.aborted) return unavailable("capture-timeout");
         if (record.kind === "missing") continue;
         if (record.kind === "omitted") {
@@ -992,6 +1029,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
           batchSizes,
         );
         for (const record of fetched) {
+          await yieldToEventLoop();
           if (record.kind === "missing") continue;
           if (record.kind === "omitted") {
             omitted.push({

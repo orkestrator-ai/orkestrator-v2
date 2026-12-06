@@ -496,6 +496,15 @@ export class TerminalHistory {
       Array.from(this.sessions.values(), (session) => session.historyId),
     );
     if (activeHistoryId) activeHistoryIds.add(activeHistoryId);
+    // The startup prune runs while the gateway already serves (efficiency
+    // D-5), so a session may start after the snapshot above: ask again just
+    // before removing anything. Sessions are few; this is a short loop.
+    const active = (historyId: string): boolean => {
+      if (activeHistoryIds.has(historyId)) return true;
+      for (const session of this.sessions.values())
+        if (session.historyId === historyId) return true;
+      return false;
+    };
     let total = 0;
     let retainedDirectories = 0;
     let scanLimitReached = false;
@@ -519,7 +528,7 @@ export class TerminalHistory {
         const historyDirectory = path.join(root, entry.name);
         const manifest = await loadJson<Manifest>(path.join(historyDirectory, "manifest.json"));
         if (!manifest || manifest.formatVersion !== 1 || manifest.historyId !== entry.name) {
-          if (!activeHistoryIds.has(entry.name)) {
+          if (!active(entry.name)) {
             await fs.rm(historyDirectory, { recursive: true, force: true });
             this.forgetHistoryConfiguration(entry.name);
           }
@@ -532,7 +541,7 @@ export class TerminalHistory {
           metadataBytes + manifest.segments.reduce((sum, segment) => sum + segment.bytes, 0);
         if (
           manifest.completed &&
-          !activeHistoryIds.has(manifest.historyId) &&
+          !active(manifest.historyId) &&
           now - manifest.updatedAt > this.completedMaxAgeMs
         ) {
           await fs.rm(historyDirectory, { recursive: true, force: true });
@@ -561,6 +570,7 @@ export class TerminalHistory {
     let directoriesToRemove = Math.max(0, retainedDirectories - this.maxDirectories);
     for (const candidate of candidates) {
       if (directoriesToRemove <= 0 && total <= this.globalBytes) break;
+      if (active(candidate.historyId)) continue;
       await fs.rm(candidate.directory, { recursive: true, force: true });
       this.historyIoTails.delete(candidate.historyId);
       this.forgetHistoryConfiguration(candidate.historyId);
@@ -602,6 +612,11 @@ export class TerminalHistory {
       this.initiallyPrunedRoots.delete(root);
       return;
     }
+    // The backend starts this prune without awaiting it (efficiency D-5).
+    // Marking the root here means the first session does not queue a second
+    // full scan behind it; that session's directory is protected by the
+    // live-session check in pruneHistoryRoot.
+    this.initiallyPrunedRoots.add(root);
     await this.scheduleRootPrune(root);
   }
 

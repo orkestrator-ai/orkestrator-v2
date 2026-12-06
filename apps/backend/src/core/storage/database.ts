@@ -1245,6 +1245,8 @@ export class StorageDatabase {
         "SELECT position, value FROM store_rows WHERE store = ? AND collection = ? AND key = ?",
       );
       const written = new Set<string>();
+      // Each written row's final state, to carry a cached store forward.
+      const nextRows = new Map<string, StoreRow | null>();
       const markers = new Set<string>();
       for (const { collection = "", key, value } of rows) {
         let existing: { position: number; value: string } | null;
@@ -1261,6 +1263,7 @@ export class StorageDatabase {
             .query("DELETE FROM store_rows WHERE store = ? AND collection = ? AND key = ?")
             .run(store, collection, key);
           written.add(id);
+          nextRows.set(id, null);
           continue;
         }
         const serialized = JSON.stringify(value);
@@ -1275,6 +1278,8 @@ export class StorageDatabase {
               .get(store, collection) as { next: number }
           ).next;
         const owner = layout.kind === "record" ? layout.owner?.(value) : undefined;
+        // Bound as SQLite stores it, so a cached row matches a fetched one.
+        const boundOwner = owner == null ? null : normalizeSqliteText(owner);
         this.db
           .query(
             `INSERT INTO store_rows (store, collection, key, position, owner, value)
@@ -1282,8 +1287,9 @@ export class StorageDatabase {
              ON CONFLICT (store, collection, key) DO UPDATE SET
                owner = excluded.owner, value = excluded.value`,
           )
-          .run(store, collection, key, position, owner ?? null, serialized);
+          .run(store, collection, key, position, boundOwner, serialized);
         written.add(id);
+        nextRows.set(id, { collection, key, position, value: serialized, owner: boundOwner });
         if (collection) markers.add(collection);
       }
       let document = header.document;
@@ -1299,12 +1305,25 @@ export class StorageDatabase {
         const total = trackedRowBytes(this.db, store)! + Buffer.byteLength(document ?? "", "utf8");
         if (total > before && total > options.maxBytes) throw new StoreTooLargeError(store, total);
       }
+      const revision = header.revision + 1;
       this.db
         .query("UPDATE stores SET revision = ?, document = ?, updated_at = ? WHERE name = ?")
-        .run(header.revision + 1, document, Date.now(), store);
-      // Publish invalidation only after commit. Keyed reads can select their
-      // own rows; a whole-store reader rebuilds the cache on demand.
-      this.setCache(store, null);
+        .run(revision, document, Date.now(), store);
+      // As updateStoreRow does: carry a cached store forward with the written
+      // rows replaced, so the next whole-store reader does not refetch every
+      // row (efficiency S-13). A copied map, because a rollback restores the
+      // pending cache; row values are shared references. Without a cache at
+      // the committed revision, a whole-store reader rebuilds it on demand.
+      if (known) {
+        const cachedRows = new Map(known.rows);
+        for (const [id, row] of nextRows) {
+          if (row) cachedRows.set(id, row);
+          else cachedRows.delete(id);
+        }
+        this.setCache(store, { ...known, revision, document, rows: cachedRows });
+      } else {
+        this.setCache(store, null);
+      }
       return true;
     }, store);
   }

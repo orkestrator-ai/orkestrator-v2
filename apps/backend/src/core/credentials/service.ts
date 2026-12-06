@@ -24,11 +24,18 @@ import {
   type CredentialRunInput,
 } from "./operations.js";
 import { publicRecord } from "./records.js";
+import { nextCredentialSweepAt } from "./sweep-schedule.js";
 
 const log = createLogger("credentials");
 
-/** Default expiry sweep period. Every use checks expiry itself. */
+/**
+ * How often the sweep polls while it has work with no due time (cleanups,
+ * running operations); expiries arm it for their own time. Every use checks
+ * expiry itself.
+ */
 const SWEEP_INTERVAL_MS = 5_000;
+/** `setTimeout`'s largest delay; a later due time re-arms when this fires. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 /** Settled requests a tab snapshot still shows (declined, expired, …). */
 const RECENT_SETTLED_MS = 10 * 60_000;
 
@@ -46,10 +53,16 @@ export class CredentialService {
   readonly connections: CredentialConnections;
   readonly access: CredentialAccess;
   readonly operations: CredentialOperations;
-  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** Armed only while something is outstanding (efficiency L-10). */
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the armed timer fires, on the context's clock. */
+  private sweepDueAt: number | null = null;
   private readonly sweepIntervalMs: number;
+  private started = false;
   private stopped = false;
   private recoversDeadOwners = false;
+  private rescheduleQueued = false;
+  private unsubscribeCommits: (() => void) | null = null;
 
   constructor(options: CredentialServiceOptions) {
     this.context = new CredentialContext(options);
@@ -63,6 +76,7 @@ export class CredentialService {
       cancel(grantIds);
     };
     this.access.onGrantsEnded = cancel;
+    this.operations.onRunningStarted = () => this.queueReschedule();
     this.sweepIntervalMs = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
   }
 
@@ -70,13 +84,22 @@ export class CredentialService {
     return this.context.vaultStatus;
   }
 
-  /** Starts the periodic expiry sweep. */
+  /**
+   * Starts the expiry sweep: one pass now, then a timer armed for the next
+   * time anything is due (`nextCredentialSweepAt`), and none while nothing is
+   * outstanding. Each committed credential write schedules again.
+   */
   start(): void {
-    this.sweep();
-    if (this.sweepIntervalMs > 0 && !this.stopped && !this.sweepTimer) {
-      this.sweepTimer = setInterval(() => this.sweep(), this.sweepIntervalMs);
-      this.sweepTimer.unref?.();
+    if (!this.stopped && this.sweepIntervalMs > 0 && !this.started) {
+      this.started = true;
+      this.unsubscribeCommits = this.context.records.onCommit(() => this.queueReschedule());
     }
+    this.sweep();
+  }
+
+  /** When the sweep timer fires, on the context's clock, or null when none is armed. */
+  get nextSweepAt(): number | null {
+    return this.sweepTimer ? this.sweepDueAt : null;
   }
 
   /**
@@ -93,8 +116,9 @@ export class CredentialService {
   /** The explicit stop (invariant 15): timers, waiters and running work. */
   stop(): void {
     this.stopped = true;
-    if (this.sweepTimer) clearInterval(this.sweepTimer);
-    this.sweepTimer = null;
+    this.unsubscribeCommits?.();
+    this.unsubscribeCommits = null;
+    this.clearSweepTimer();
     this.context.wakeAll();
     this.operations.stop();
   }
@@ -110,12 +134,72 @@ export class CredentialService {
         this.recoversDeadOwners
           ? this.operations.reconcileStartup()
           : this.operations.cleanMaterializations(),
-      ]).catch((error: unknown) => {
-        log.warn("sweep.failed", { error: formatLogError(error) });
-      });
+      ])
+        .catch((error: unknown) => {
+          log.warn("sweep.failed", { error: formatLogError(error) });
+        })
+        .finally(() => this.reschedule());
     } catch (error) {
       log.warn("sweep.failed", { error: formatLogError(error) });
     }
+    this.reschedule();
+  }
+
+  /** After a commit: reschedule once the writing code (and any enclosing transaction) is done. */
+  private queueReschedule(): void {
+    if (this.rescheduleQueued) return;
+    this.rescheduleQueued = true;
+    queueMicrotask(() => {
+      this.rescheduleQueued = false;
+      this.reschedule();
+    });
+  }
+
+  /**
+   * Arms the timer for the next due time, keeping an armed timer that fires
+   * no later: re-arming on every write would push a polling pass back
+   * forever. Clears it when nothing is outstanding.
+   */
+  private reschedule(): void {
+    if (!this.started || this.stopped) return;
+    const now = this.context.now();
+    let due: number | null;
+    try {
+      due = nextCredentialSweepAt(this.context.records, {
+        now,
+        monotonic: this.context.monotonic(),
+        bootId: this.context.bootId,
+        intervalMs: this.sweepIntervalMs,
+        running: this.operations.hasRunning,
+        recoversDeadOwners: this.recoversDeadOwners,
+      });
+    } catch (error) {
+      // The records could not be read: look again after one interval.
+      log.warn("sweep.failed", { error: formatLogError(error) });
+      due = now + this.sweepIntervalMs;
+    }
+    if (due === null) {
+      this.clearSweepTimer();
+      return;
+    }
+    if (this.sweepTimer && this.sweepDueAt !== null && this.sweepDueAt <= due) return;
+    this.clearSweepTimer();
+    this.sweepDueAt = due;
+    this.sweepTimer = setTimeout(
+      () => {
+        this.sweepTimer = null;
+        this.sweepDueAt = null;
+        this.sweep();
+      },
+      Math.min(MAX_TIMER_DELAY_MS, Math.max(0, due - now)),
+    );
+    this.sweepTimer.unref?.();
+  }
+
+  private clearSweepTimer(): void {
+    if (this.sweepTimer) clearTimeout(this.sweepTimer);
+    this.sweepTimer = null;
+    this.sweepDueAt = null;
   }
 
   // --- Agent side ---------------------------------------------------------------

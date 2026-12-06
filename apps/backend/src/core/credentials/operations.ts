@@ -113,6 +113,8 @@ function findReplay(
 
 export class CredentialOperations {
   private readonly running = new Map<string, { cancel(options?: { hard?: boolean }): void }>();
+  /** Set by the facade: an operation started here, so the sweep polls for remote cancels. */
+  onRunningStarted: () => void = () => undefined;
   private stopped = false;
   private recovery: Promise<void> | undefined;
   private cleanupCursor = 0;
@@ -625,6 +627,7 @@ export class CredentialOperations {
       return;
     }
     this.running.set(operation.id, { cancel: handle.cancel });
+    this.onRunningStarted();
     void handle.started
       .then((started) => {
         if (started && grant.source.kind === "connection")
@@ -793,6 +796,7 @@ export class CredentialOperations {
       this.dispatch(operation, agent);
       dispatched = true;
       this.running.set(operation.id, { cancel: () => controller.abort() });
+      this.onRunningStarted();
       const outcome = await sendCredentialHttpRequest(
         prepared,
         headers,
@@ -918,6 +922,11 @@ export class CredentialOperations {
   }
 
   /** Another backend can revoke a grant or cancel its reservation in the shared database. */
+  /** Whether this process is running any operation; the sweep polls while it is. */
+  get hasRunning(): boolean {
+    return this.running.size > 0;
+  }
+
   reconcileRunning(): void {
     for (const [id, entry] of this.running) {
       const operation = this.context.records.getOperation(id);

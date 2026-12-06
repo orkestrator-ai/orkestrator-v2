@@ -17,7 +17,12 @@ import { ChangeEvidenceRecorder } from "@orkestrator/protocol/node/change-tracki
 import { ChangeEvidenceSpool } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
 import { environmentChangeResourceKey } from "@orkestrator/protocol/change-resources";
 import type { DiffStatsTarget } from "../diff-stats-service.js";
-import { ChangeLedger, type EvidenceRow, type MeasurementFileRecord } from "./change-ledger.js";
+import {
+  ChangeLedger,
+  type EvidenceRow,
+  type MeasurementFileRecord,
+  type ToolWindowRow,
+} from "./change-ledger.js";
 import { LedgerRetirement } from "./ledger-retirement.js";
 import { openChangeLedgerDatabase } from "./ledger-schema.js";
 import { MEASUREMENTS_KEPT_PER_OWNER } from "./measurement-service.js";
@@ -699,5 +704,98 @@ describe("retention scale regressions", () => {
     expect(batch.next).toBeGreaterThan(0);
     expect(batch.next).toBeLessThanOrEqual(256);
     expect(evidenceCount(h, "owner-130000")).toBe(1);
+  });
+});
+
+describe("closing a tool window (efficiency S-12)", () => {
+  const window = (
+    id: string,
+    worktreeId: string,
+    openedSeq: number,
+    closedSeq: number | null,
+  ): ToolWindowRow => ({
+    window_id: id,
+    operation_id: `op-${id}`,
+    turn_id: null,
+    worktree_id: worktreeId,
+    before_snapshot_id: null,
+    after_snapshot_id: null,
+    before_quality: "exact",
+    after_quality: "exact",
+    overlap: "none-observed",
+    overlap_group: null,
+    lifecycle: closedSeq === null ? "open" : "closed",
+    opened_seq: openedSeq,
+    closed_seq: closedSeq,
+    opened_at: "2026-12-05T00:00:00.000Z",
+    closed_at: closedSeq === null ? null : "2026-12-05T00:00:00.000Z",
+    reason: null,
+  });
+
+  function ledgerWithWindows() {
+    const directory = mkdtempSync(join(tmpdir(), "ork-ct-windows-"));
+    directories.push(directory);
+    const database = openChangeLedgerDatabase(directory);
+    const ledger = new ChangeLedger(() => database);
+    new LedgerRetirement(ledger).ensureIndexes();
+    ledger.transaction(() => {
+      // Windows the worktree closed long ago: the old query visited each one.
+      for (let index = 0; index < 50; index++)
+        ledger.insertWindow(window(`old-${index}`, "wt", index * 2, index * 2 + 1));
+      ledger.insertWindow(window("closed-before", "wt", 100, 104));
+      ledger.insertWindow(window("closed-during", "wt", 103, 107));
+      ledger.insertWindow(window("closing", "wt", 105, null));
+      ledger.insertWindow(window("still-open", "wt", 106, null));
+      ledger.insertWindow(window("opened-after", "wt", 120, null));
+      ledger.insertWindow(window("other-worktree", "wt-2", 105, null));
+    });
+    return { database, ledger };
+  }
+
+  test("seeks the worktree's open and recently closed windows by index", () => {
+    const { database, ledger } = ledgerWithWindows();
+    try {
+      const query = spyOn(database.db, "query");
+      let sql: string;
+      try {
+        ledger.overlappingWindows("wt", "closing", 105, 110);
+        sql = String(query.mock.calls.at(-1)![0]);
+      } finally {
+        query.mockRestore();
+      }
+      const plan = (
+        database.db.query(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{ detail: string }>
+      ).map((row) => row.detail);
+      const searches = plan.filter((detail) => detail.startsWith("SEARCH change_tool_windows"));
+      expect(searches).toEqual([
+        expect.stringContaining(
+          "USING INDEX change_tool_windows_worktree_closed (worktree_id=? AND closed_seq=?)",
+        ),
+        expect.stringContaining(
+          "USING INDEX change_tool_windows_worktree_closed (worktree_id=? AND closed_seq>?)",
+        ),
+      ]);
+      expect(walks(sql, plan)).toEqual([]);
+    } finally {
+      database.close();
+    }
+  });
+
+  test("returns exactly the windows the single OR form returned", () => {
+    const { database, ledger } = ledgerWithWindows();
+    try {
+      const ids = (rows: ToolWindowRow[]) => rows.map((row) => row.window_id).sort();
+      const before = database.db
+        .query(
+          `SELECT * FROM change_tool_windows WHERE worktree_id = ?1 AND window_id != ?2
+             AND opened_seq <= ?4 AND (closed_seq IS NULL OR closed_seq >= ?3)`,
+        )
+        .all("wt", "closing", 105, 110) as ToolWindowRow[];
+      const after = ledger.overlappingWindows("wt", "closing", 105, 110);
+      expect(ids(after)).toEqual(["closed-during", "still-open"]);
+      expect(ids(after)).toEqual(ids(before));
+    } finally {
+      database.close();
+    }
   });
 });

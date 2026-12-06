@@ -129,8 +129,11 @@ them.
 4. The renderer keeps the idempotency key of a deliberate action until its
    outcome is known (lost responses, double clicks and reconnects reuse it);
    a new deliberate action gets a new key.
-5. Delivery runs after the commit; a sweep (`RichInteractionService.start`,
-   every 5 s and at startup) pages `pending` and `queued` receipts separately.
+5. Delivery runs after the commit; a sweep (`RichInteractionService.start`)
+   pages `pending` and `queued` receipts separately, at startup and then
+   every 5 s only while a receipt is still outstanding. With nothing pending
+   or queued no timer exists; a delivery that leaves its receipt outstanding
+   arms it again.
    A backend restart between commit and dispatch resumes delivery. An item
    removed from the session queue is reported as failed. After five
    failed enqueue attempts a follow-up becomes `unknown` and is never resent

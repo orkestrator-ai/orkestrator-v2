@@ -56,7 +56,7 @@ backend is ready.
 
 - [x] A window created before the backend is ready shows the connecting state and mounts the workspace once the connection initialises.
 - [x] A backend that fails to start still shows the existing failure path in that window.
-- [ ] `mise run test:agent:electron` passes.
+- [x] `mise run test:agent:electron` passes.
 
 ## Invariants to keep
 
@@ -135,8 +135,10 @@ on the ready line.
 ### Measurements
 
 All on mini (macOS), throwaway `dev:test` profiles `eff3005-base` (a
-worktree at this branch's base, 643275169) and `eff3005-after` (this
-branch), fake models only, via
+worktree at this branch's first commit, 938b62cf2, which adds only the
+`workspace-mounted` mark to the base 643275169, so the baseline can measure
+time to a mounted workspace) and `eff3005-after` (this branch), fake models
+only, via
 `bun apps/desktop/scripts/measure-launch.ts --profile <p> --runs <n> --mode <warm|cold> --label <l> -- --headless --agent-platforms claude`
 with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Medians of five launches; times
 in ms from process start.
@@ -177,7 +179,8 @@ The live log of an after launch shows the order:
 - `connection-initialised`, then `first-window-bound`;
 - the workspace document's `checking`, `ready` and `mounted`.
 
-Raw files: `output/launch-timings/` in each checkout (git-ignored).
+Raw files: `output/launch-timings/` in this branch's worktree (git-ignored),
+with the base runs under `output/launch-timings/base/`.
 
 ### Decisions
 
@@ -234,6 +237,14 @@ Raw files: `output/launch-timings/` in each checkout (git-ignored).
 - Screenshots of the two startup states, rendered from the real renderer
   bundle with a stand-in `window.orkestrator` answering "starting" and
   "failed", are in the PR.
+- `mise run test:agent:electron`, at c3eb0a5ef, passed on beelink (Linux,
+  2026-12-06): 86 passed, 6 skipped, 0 failed, 0 flaky, in 1416 s. It ran
+  under `xvfb-run` with a private openbox and `dbus-run-session`, because on
+  mini the Electron specs would open windows on the signed-in desktop.
+- `mise run typecheck` fails on `main` in `cursor-bridge#typecheck` (protocol's
+  `Promise.withResolvers` against that bridge's ES2022 `lib`). This branch
+  does not touch either file, and the desktop, web, protocol and backend
+  typechecks pass. A Kanban ticket tracks the failure.
 
 ### Branch name
 

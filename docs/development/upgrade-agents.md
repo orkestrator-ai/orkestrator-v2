@@ -3818,6 +3818,57 @@ Classify every result as an authoritative pin, generated artifact, lockfile,
 compatibility comment, or intentionally independent test fixture. This avoids
 both stale production pins and meaningless mechanical fixture churn.
 
+### Image checks at the 2026-12-03 pins
+
+The 2026-12-03 upgrade (#2629) could not build the image or run the
+final-image smoke, because its session was refused the Docker socket. Both
+were run afterwards, on 2026-12-06, on beelink (Linux x86_64, Docker 29.9.2),
+at `main` `5124c9a58`, without credentials and with fake engines only:
+
+- **Image build: passed.** `mise run docker:build:dev` built
+  `orkestrator-v2:dev-7fabb319e3db` (image id `sha256:54b133357b8c…`, amd64).
+  Use the development image on a shared host: `mise run docker:build` retags
+  `orkestrator-v2:latest`.
+- **Final-image smoke: passed.**
+  `bash docker/tests/final-image-smoke.sh orkestrator-v2:dev-7fabb319e3db`
+  (26 s). Every agent reported its new pin: `claude` 2.1.335, `codex`
+  0.173.0, `opencode2` 2.4.4, `grok` 1.0.100 and `pi` 1.8.0, with
+  `playwright` 1.65.1, `bun` 1.4.4 and `node` 24.22.3. Codex's code-mode
+  host was present beside it. All five bridges answered `/global/health` and
+  shipped only `dist`. The firewall set checks, Chromium as `node` and the
+  root boundary smoke passed.
+- **Docker fixture suite: one failure, not caused by the pins.**
+  `mise run test:agent:docker:isolated` runs `test:agent:docker` on two
+  disposable profiles. It rebuilt the same image from cache, and its own smoke
+  and image qualification (`claude-config-filter-docker.test.ts`) passed. It
+  then exited 1 after 603 s: 26 passed, 8 skipped and 1 failed.
+  - The eight skipped cases are opt-in. They need a live login, a billed
+    switch or a fake-review switch: the real Cursor and Pi cells, Grok login
+    renewal, live Claude approval stop, live terminal Claude signal, both
+    Multi Review read-only canaries, and the live annotation agent.
+  - The Cursor and Pi cells passed on the new pins (Cursor SDK 1.5.3 and
+    Pi 1.8.0 bridges).
+  - The failing case was `container-files-wiring.spec.ts` ("container Files
+    panel follows changes across switch, hidden document, reload and two
+    windows"). It passed alone (`mise run test:agent:docker --
+    container-files-wiring.spec.ts --workers=1`, 2 of 2).
+  - It failed again when run after `container-fake-engines.spec.ts`. It
+    also failed that way at #2629's parent `574501285`, whose image carried
+    the old pins (`claude` 2.1.326, `codex` 0.169.0, `opencode2` 2.3.1,
+    `grok` 1.0.88, `pi` 1.5.2).
+  - Cause: the fake-engine cells leave the fixture container unread. When
+    the Files spec opens that container, its unread toast appears over the
+    Files panel's Changes tab, and the pointer hovering it keeps it open.
+    The fix is tracked as
+    [8348](../todo/containers-and-environments/8348-docker-fixture-files-panel-unread-toast-order.md).
+
+The images, profiles, containers, volumes and networks these runs created
+were removed afterwards.
+
+Still not run at these pins: the Codex Docker checks
+(`verify:codex:network-approval`, `verify:codex:network-card`) and OpenCode's
+`verify:opencode2:container`, listed under their providers above.
+
 ## Rollback
 
 An agent upgrade should be one reviewable change per provider.

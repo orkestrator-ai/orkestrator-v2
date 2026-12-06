@@ -24,17 +24,21 @@ import {
 } from "@orkestrator/protocol/backend-profile";
 import {
   GATEWAY_EVENT_CURSOR_PARAM,
+  GATEWAY_INCLUDE_EVENTS_EXACT_PARAM,
   GATEWAY_KEEPALIVE_EVENT,
   GATEWAY_KEEPALIVE_EVENTS_PARAM,
   GATEWAY_RELAYED_EVENTS_PARAM,
   GATEWAY_STREAM_CONNECT_TIMEOUT_MS,
   GATEWAY_STREAM_SILENCE_LIMIT_MS,
+  GATEWAY_TERMINAL_STREAM_EVENT,
   GatewayEventStreamState,
   isGatewayTransportEvent,
   NATIVE_EVENT_STREAM_CONNECTED_EVENT,
   parseGatewayEventData,
   readSseStream,
+  SET_TERMINAL_STREAM_EVENTS_COMMAND,
   type GatewayRelayedEventsMode,
+  type SetTerminalStreamEventsResult,
 } from "@orkestrator/protocol/gateway-event-stream";
 import { isPerNodeRelayedEvent } from "@orkestrator/protocol/node-events";
 import { PUSH_STREAM_STATE_EVENT, type PushStreamState } from "@orkestrator/protocol/push-events";
@@ -75,6 +79,10 @@ export const TERMINAL_OUTPUT_EVENT_PREFIX = "terminal-output-";
 const EVENT_SOURCE_CLOSED = 2;
 /** How long a shared-stream filter narrowing waits for its siblings. */
 const TERMINAL_FILTER_NARROW_DELAY_MS = 50;
+/** Give a current gateway's first frame time to arrive before legacy fallback. */
+export const TERMINAL_STREAM_IDENTITY_WAIT_MS = 1_000;
+/** An unanswered mutation leaves the live stream's filter unknown. */
+export const TERMINAL_FILTER_UPDATE_TIMEOUT_MS = 4_000;
 /** Chromium refuses a `keepalive` request body beyond 64 KiB. */
 const KEEPALIVE_MAX_BODY_BYTES = 64 * 1024;
 /** A hello read gives up after this long; the next connection reads again. */
@@ -462,6 +470,18 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
    * this is what tells it to latch readiness instead of waiting forever.
    */
   let sharedTerminalConnectionOpen = false;
+  /**
+   * The id the open shared stream announced in its first frame, from a
+   * backend that can change its filter in place (`set_terminal_stream_events`,
+   * G-2). `null` until then, and always from an older backend, whose filter
+   * changes still replace the stream.
+   */
+  let sharedTerminalStreamId: string | null = null;
+  let sharedTerminalIdentityTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The last revision sent for this connection's filter; restarts per connection. */
+  let sharedTerminalFilterRevision = 0;
+  /** The in-place filter change in flight, if any; one at a time per connection. */
+  let sharedTerminalFilterUpdate: { cancel(): void } | null = null;
   let bearerToken = options.credential?.trim() || undefined;
   const baseUrl = options.baseUrl === null ? undefined : normalizedBaseUrl(options.baseUrl);
   if (options.baseUrl !== null && !baseUrl) {
@@ -551,7 +571,12 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     if (terminalEvents) {
       const included =
         typeof terminalEvents === "string" ? terminalEvents : terminalEvents.join(",");
-      if (included) params.set("includeEvents", included);
+      if (included) {
+        params.set("includeEvents", included);
+        // Terminal names are exact, so the gateway can match them with a set
+        // lookup rather than a prefix scan per event (G-2).
+        params.set(GATEWAY_INCLUDE_EVENTS_EXACT_PARAM, "1");
+      }
     }
     if (!terminalEvents && since) params.set(GATEWAY_EVENT_CURSOR_PARAM, since);
     // Relayed node events have their own stream; the main stream never carries
@@ -604,7 +629,13 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
    */
   const dispatchMessage = (data: string, options: { terminalFallback?: boolean } = {}) => {
     const parsed = parseGatewayEventData(data);
-    if (!parsed || isGatewayTransportEvent(parsed.event)) return;
+    if (parsed) dispatchParsedMessage(parsed, options);
+  };
+  const dispatchParsedMessage = (
+    parsed: { event: string; payload: unknown },
+    options: { terminalFallback?: boolean } = {},
+  ) => {
+    if (isGatewayTransportEvent(parsed.event)) return;
     if (options.terminalFallback && !terminalEventStreams.get(parsed.event)?.fallbackActive) return;
     deliver(parsed.event, parsed.payload);
   };
@@ -882,11 +913,23 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     dispatchMessage(JSON.stringify({ event: stream.event, payload: { desynced: true } }));
   };
 
+  const clearSharedTerminalIdentityTimer = () => {
+    if (!sharedTerminalIdentityTimer) return;
+    clearTimeout(sharedTerminalIdentityTimer);
+    sharedTerminalIdentityTimer = null;
+  };
+
   const closeSharedTerminalConnection = () => {
     sharedTerminalConnection?.close();
     sharedTerminalConnection = null;
     sharedTerminalSubscribedEvents = null;
     sharedTerminalConnectionOpen = false;
+    sharedTerminalStreamId = null;
+    clearSharedTerminalIdentityTimer();
+    sharedTerminalFilterRevision = 0;
+    const update = sharedTerminalFilterUpdate;
+    sharedTerminalFilterUpdate = null;
+    update?.cancel();
   };
 
   const clearSharedTerminalReconnectTimer = () => {
@@ -921,7 +964,10 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
    *
    * Share one filtered stream for every terminal this client currently
    * consumes, whichever transport carries it (`openSharedTerminalConnection`
-   * picks). Changing the filter reconnects this one stream; opening
+   * picks). A backend that announced the stream's id changes the filter on
+   * the open stream (`set_terminal_stream_events`, G-2), so the terminals it
+   * already carries are not disturbed. Against an older backend, or when that
+   * change fails, changing the filter reconnects this one stream; opening
    * the replacement emits a scoped desync notice for terminals that were
    * already connected, causing their authoritative snapshot reconciliation to
    * cover the brief subscription gap.
@@ -962,6 +1008,11 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       );
       const events = streams.map((stream) => stream.event).sort();
 
+      // While a mutation is pending, the gateway may already be serving its
+      // new filter. Resolve readiness from the acknowledgement before
+      // considering further changes, including a return to the old filter.
+      if (events.length > 0 && sharedTerminalFilterUpdate) return;
+
       // A live socket already carrying exactly this filter needs no work. The
       // null check matters: a fatal error clears the source but leaves the
       // event list, and that retry has to be able to rebuild.
@@ -979,11 +1030,26 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
         if (sharedTerminalConnectionOpen) {
           for (const event of events) {
             const stream = terminalEventStreams.get(event);
-            if (stream && !stream.closed && !stream.readyResolved) {
+            if (stream && !stream.closed && stream.fallbackActive && !stream.readyResolved) {
               announceTerminalStreamOpen(stream);
             }
           }
         }
+        return;
+      }
+
+      if (events.length > 0 && sharedTerminalIdentityTimer) return;
+
+      // The open stream can change its filter in place: no terminal it already
+      // carries loses a frame, so none of them reads a snapshot. An empty
+      // filter still closes the stream below.
+      if (
+        sharedTerminalConnection &&
+        sharedTerminalConnectionOpen &&
+        sharedTerminalStreamId &&
+        events.length > 0
+      ) {
+        updateSharedTerminalFilterInPlace(sharedTerminalConnection, sharedTerminalStreamId, events);
         return;
       }
 
@@ -1006,13 +1072,10 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
         // Replacing the socket is not a failure, but its uptime ends here: the
         // replacement's health counts only from its own open, so time spent
         // connecting it cannot pass as a healthy interval.
-        sharedTerminalConnection.close();
+        closeSharedTerminalConnection();
         sharedTerminalBackoff.disconnected();
       }
-      sharedTerminalConnection = null;
-      sharedTerminalSubscribedEvents = null;
       sharedTerminalSocketStreams = new Set();
-      sharedTerminalConnectionOpen = false;
       if (events.length === 0) {
         // A later terminal starts a fresh connection, not the tail of an old
         // outage.
@@ -1026,6 +1089,11 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
           if (sharedTerminalConnection !== connection) return;
           sharedTerminalConnectionOpen = true;
           sharedTerminalBackoff.connected();
+          sharedTerminalIdentityTimer = setTimeout(() => {
+            sharedTerminalIdentityTimer = null;
+            refreshSharedTerminalConnection();
+          }, TERMINAL_STREAM_IDENTITY_WAIT_MS);
+          sharedTerminalIdentityTimer.unref?.();
           for (const event of subscribedEvents) {
             const stream = terminalEventStreams.get(event);
             if (stream && !stream.closed && stream.fallbackActive) {
@@ -1034,9 +1102,19 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
           }
         },
         onMessage: (data) => {
-          if (sharedTerminalConnection === connection) {
-            dispatchMessage(data, { terminalFallback: true });
+          if (sharedTerminalConnection !== connection) return;
+          const parsed = parseGatewayEventData(data);
+          if (!parsed) return;
+          if (parsed.event === GATEWAY_TERMINAL_STREAM_EVENT) {
+            const streamId = (parsed.payload as { streamId?: unknown } | null)?.streamId;
+            if (typeof streamId === "string" && streamId) {
+              sharedTerminalStreamId = streamId;
+              clearSharedTerminalIdentityTimer();
+              refreshSharedTerminalConnection();
+            }
+            return;
           }
+          dispatchParsedMessage(parsed, { terminalFallback: true });
         },
         onError: () => {
           if (sharedTerminalConnection !== connection) return;
@@ -1051,6 +1129,72 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       sharedTerminalSubscribedEvents = events;
       sharedTerminalSocketStreams = new Set(streams);
     });
+  };
+
+  /**
+   * Replaces the open shared stream's filter with `events` without closing it.
+   * One change is in flight at a time; whatever the filter should be by the
+   * time it is answered is sent next, because the answer always refreshes.
+   *
+   * A terminal the change adds is announced only once the gateway has applied
+   * it: from then on every frame for it reaches this stream, and its snapshot
+   * read, which waits for that announcement, covers everything before. A
+   * terminal that was on another transport (its WebSocket channel failed) is
+   * told it reconnected, so it re-reads the snapshot for its gap.
+   *
+   * A refused, stale or failed change closes the stream. The gateway may have
+   * applied the mutation, so the last acknowledged filter is no longer safe.
+   */
+  const updateSharedTerminalFilterInPlace = (
+    connection: SharedTerminalConnection,
+    streamId: string,
+    events: string[],
+  ) => {
+    if (sharedTerminalFilterUpdate) return;
+    const controller = new AbortController();
+    const deadline = setTimeout(() => {
+      controller.abort();
+      settle(null);
+    }, TERMINAL_FILTER_UPDATE_TIMEOUT_MS);
+    deadline.unref?.();
+    const update = {
+      cancel() {
+        clearTimeout(deadline);
+        controller.abort();
+      },
+    };
+    sharedTerminalFilterUpdate = update;
+    sharedTerminalFilterRevision += 1;
+    const settle = (result: SetTerminalStreamEventsResult | null) => {
+      // A replaced or closed connection's answer says nothing about its successor.
+      if (sharedTerminalFilterUpdate !== update || sharedTerminalConnection !== connection) return;
+      clearTimeout(deadline);
+      sharedTerminalFilterUpdate = null;
+      if (result?.status === "applied") {
+        const previous = new Set(sharedTerminalSubscribedEvents);
+        sharedTerminalSubscribedEvents = events;
+        const carried = new Set<TerminalEventStream>();
+        for (const event of events) {
+          const stream = terminalEventStreams.get(event);
+          if (!stream || stream.closed || !stream.fallbackActive) continue;
+          carried.add(stream);
+          if (!previous.has(event) || !stream.readyResolved) announceTerminalStreamOpen(stream);
+        }
+        sharedTerminalSocketStreams = carried;
+      } else {
+        closeSharedTerminalConnection();
+        sharedTerminalBackoff.disconnected();
+      }
+      refreshSharedTerminalConnection();
+    };
+    invokeImmediately<SetTerminalStreamEventsResult>(
+      SET_TERMINAL_STREAM_EVENTS_COMMAND,
+      { streamId, revision: sharedTerminalFilterRevision, events },
+      controller.signal,
+    ).then(
+      (result) => settle(result ?? null),
+      () => settle(null),
+    );
   };
 
   /**
@@ -1158,11 +1302,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       clearTimeout(sharedTerminalNarrowTimer);
       sharedTerminalNarrowTimer = null;
     }
-    sharedTerminalConnection?.close();
-    sharedTerminalConnection = null;
-    sharedTerminalSubscribedEvents = null;
+    closeSharedTerminalConnection();
     sharedTerminalSocketStreams = new Set();
-    sharedTerminalConnectionOpen = false;
   };
 
   /**

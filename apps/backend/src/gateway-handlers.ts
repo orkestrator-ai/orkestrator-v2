@@ -7,8 +7,12 @@ import type { GatewayProxy } from "./gateway-proxy.js";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { parseGatewayCursor } from "./gateway-event-replay.js";
 import {
+  GATEWAY_INCLUDE_EVENTS_EXACT_PARAM,
   GATEWAY_KEEPALIVE_EVENT,
   GATEWAY_KEEPALIVE_EVENTS_PARAM,
+  GATEWAY_TERMINAL_STREAM_EVENT,
+  SET_TERMINAL_STREAM_EVENTS_COMMAND,
+  type SetTerminalStreamEventsResult,
 } from "@orkestrator/protocol/gateway-event-stream";
 import { isPerNodeRelayedEvent } from "@orkestrator/protocol/node-events";
 import { gatewayRequestCredential } from "./gateway-sessions.js";
@@ -50,7 +54,7 @@ import { mcpFailure } from "@orkestrator/protocol/mcp-management";
 import { parseTerminalInputRequest } from "@orkestrator/protocol/terminal-input-batcher";
 import { parseTerminalLifecycleCommand } from "@orkestrator/protocol/terminal-input-sequencer";
 import * as Result from "effect/Result";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   PUSH_SET_SUBSCRIPTIONS_COMMAND,
   type PushSetSubscriptionsResult,
@@ -163,6 +167,10 @@ export class GatewayHandlers {
         ? (args as Record<string, unknown>)
         : {};
     const startedAt = Date.now();
+    if (command === SET_TERMINAL_STREAM_EVENTS_COMMAND) {
+      this.handleSetTerminalStreamEvents(request, response, safeArgs, requestBytes, startedAt);
+      return;
+    }
     if (command === PUSH_SET_SUBSCRIPTIONS_COMMAND && this.ctx.backend.push) {
       await this.handlePushSetSubscriptions(request, response, safeArgs, requestBytes, startedAt, {
         // A workspace grant cannot use the relay, so it cannot subscribe to
@@ -343,8 +351,17 @@ export class GatewayHandlers {
       state.prefixes === null &&
       state.includedPrefixes?.every((prefix) => prefix.startsWith(DROPPABLE_EVENT_PREFIX)) &&
       state.excludedPrefixes?.some((prefix) => DROPPABLE_EVENT_PREFIX.startsWith(prefix));
-    if (isTerminalOnly && url.searchParams.get("includeEventsExact") === "1") {
+    if (isTerminalOnly && url.searchParams.get(GATEWAY_INCLUDE_EVENTS_EXACT_PARAM) === "1") {
       state.terminalEventNames = new Set(state.includedPrefixes);
+    }
+    // A terminal-only stream's filter can be replaced in place
+    // (`set_terminal_stream_events`), by the credential that opened it.
+    if (isTerminalOnly) {
+      state.terminalStream = {
+        id: randomUUID(),
+        owner: pushCredentialOwner(gatewayRequestCredential(request)),
+        revision: 0,
+      };
     }
     // A stream asking only for per-node relayed events resumes against their
     // ring, with its own cursor. A main stream's window never holds them.
@@ -385,6 +402,11 @@ export class GatewayHandlers {
         // Terminal streams use their own revisioned snapshot protocol. They are
         // deliberately absent from the authoritative gateway replay sequence.
         state.handshake = null;
+        // First, so the client can change the filter as soon as it can. An
+        // older client drops it as a transport frame it has no listener for.
+        this.events.writeControlFrame(client, GATEWAY_TERMINAL_STREAM_EVENT, null, {
+          streamId: state.terminalStream!.id,
+        });
       } else {
         state.tracksReplayCursor = true;
         this.events.initializeEventReplay(client, state, parseGatewayCursor(rawCursor));
@@ -502,6 +524,33 @@ export class GatewayHandlers {
       );
       serializedJsonResponse(response, 400, body);
     }
+  }
+
+  /**
+   * `set_terminal_stream_events`, answered here like `push_set_subscriptions`:
+   * only the gateway holds the stream and knows which credential opened it.
+   */
+  private handleSetTerminalStreamEvents(
+    request: IncomingMessage,
+    response: ServerResponse,
+    args: Record<string, unknown>,
+    requestBytes: number,
+    startedAt: number,
+  ): void {
+    this.ctx.traffic.noteInvoke(SET_TERMINAL_STREAM_EVENTS_COMMAND);
+    const result: SetTerminalStreamEventsResult = this.events.setTerminalStreamEvents(
+      pushCredentialOwner(gatewayRequestCredential(request)),
+      args,
+    );
+    const body = Buffer.from(JSON.stringify({ result }));
+    this.ctx.metrics.recordInvoke(
+      SET_TERMINAL_STREAM_EVENTS_COMMAND,
+      requestBytes,
+      body.byteLength,
+      Math.max(0, Date.now() - startedAt),
+      true,
+    );
+    serializedJsonResponse(response, 200, body);
   }
 
   handleMetrics(request: IncomingMessage, response: ServerResponse): void {

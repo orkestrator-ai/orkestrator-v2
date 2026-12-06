@@ -4,6 +4,7 @@ import {
   formatNativeSessionPushKey,
   formatToolOutputPushKey,
   type PushStamp,
+  formatPushFrame,
 } from "@orkestrator/protocol/push-events";
 import { ManualClock, flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 import {
@@ -244,7 +245,7 @@ describe("BackendPush tool-output", () => {
     const stream = push.openConnection("owner", {
       write: (event, payload) => {
         frames.push({ event, payload });
-        return true;
+        return Buffer.byteLength(formatPushFrame(event, payload));
       },
       backpressured: () => false,
     });

@@ -14,6 +14,7 @@ import {
   type PushResyncPayload,
   type PushSetSubscriptionsArgs,
   type PushSetSubscriptionsResult,
+  formatPushFrame,
 } from "@orkestrator/protocol/push-events";
 import { ManualClock, flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 
@@ -116,7 +117,7 @@ function harness(options: { maxSubscriptions?: number } = {}) {
     const streamId = leafHub.openConnection("command-node", {
       write: (event, payload) => {
         controller.upstreamFrame(NODE, event, payload);
-        return true;
+        return Buffer.byteLength(formatPushFrame(event, payload));
       },
       backpressured: () => false,
     });
@@ -129,7 +130,7 @@ function harness(options: { maxSubscriptions?: number } = {}) {
     const streamId = hub.openConnection(OWNER, {
       write: (event, payload) => {
         written.push({ event, payload });
-        return true;
+        return Buffer.byteLength(formatPushFrame(event, payload));
       },
       backpressured: () => false,
     });

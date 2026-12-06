@@ -9,6 +9,7 @@ import {
   getPushMetricsCommand,
   getRecurringWorkDiagnosticsCommand,
   pushSetSubscriptionsCommand,
+  setTerminalStreamEventsCommand,
   getSystemUsageCommand,
   planDiagnosticsBundleCommand,
   planDiagnosticsBundleWithContainerLogsCommand,
@@ -148,6 +149,15 @@ export function registerSystemCommands(
    * polling cadence.
    */
   register(pushSetSubscriptionsCommand, () => ({
+    status: "refused" as const,
+    reason: "unavailable" as const,
+  }));
+  /**
+   * Like the push subscribe command, a terminal stream's filter is changed by
+   * the gateway that holds the stream (`gateway-handlers.ts`). A caller that
+   * reaches the registry has no stream here.
+   */
+  register(setTerminalStreamEventsCommand, () => ({
     status: "refused" as const,
     reason: "unavailable" as const,
   }));

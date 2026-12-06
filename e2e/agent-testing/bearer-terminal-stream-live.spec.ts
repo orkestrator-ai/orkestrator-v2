@@ -73,7 +73,7 @@ declare global {
     bearerClient: {
       report(): BearerReport;
       timeInvokes(count: number, parallel: number, gapMs: number): Promise<number[]>;
-      addTerminal(session: string): void;
+      addTerminal(session: string): Promise<void>;
       dispose(): void;
     };
   }
@@ -221,8 +221,9 @@ test("a bearer client holds one terminal stream while /invoke stays prompt", asy
               report.outputChunks[session]! += 1;
             }),
           );
+          return api.eventStreamReady(`terminal-output-${session}`);
         };
-        for (const session of sessionIds) addTerminal(session);
+        await Promise.all(sessionIds.map(addTerminal));
         window.bearerClient = {
           report: () => report,
           addTerminal,
@@ -314,8 +315,8 @@ test("a bearer client holds one terminal stream while /invoke stays prompt", asy
       ).length,
     };
 
-    // One more terminal: the filter changes, so the stream is rebuilt once and
-    // each terminal it already carried is told to re-read its snapshot.
+    // One more terminal widens the existing stream. Wait for its filter
+    // acknowledgement before emitting the output that proves delivery.
     const { sessionId: extra } = await invoke<{ sessionId: string }>(
       "create_local_terminal_session",
       { environmentId: environment.id, cols: 100, rows: 30, terminalKey: "bearer-extra" },
@@ -324,34 +325,23 @@ test("a bearer client holds one terminal stream while /invoke stays prompt", asy
     sessions.push(extra);
     const streamsBefore = link.requests.filter((request) => request.kind === "terminal-stream");
     const desyncsBefore = finalReport.desyncs;
-    const reopenFrom = Date.now();
+    const widenFrom = Date.now();
     await page.evaluate((session) => window.bearerClient.addTerminal(session), extra);
-    await expect
-      .poll(
-        () =>
-          link.requests.filter(
-            (request) => request.kind === "terminal-stream" && request.status === 200,
-          ).length,
-      )
-      .toBe(streamsBefore.length + 1);
     await invoke("local_terminal_write", { sessionId: extra, data: "echo bearer-extra-ready\n" });
     await expect
       .poll(
         async () => (await page.evaluate(() => window.bearerClient.report())).outputBytes[extra],
       )
       .toBeGreaterThan(0);
-    await page.waitForTimeout(1_000);
-    const reopenTo = Date.now();
-    const settledFrom = reopenTo - 500;
+    const widenTo = Date.now();
     const terminalStreams = link.requests.filter((request) => request.kind === "terminal-stream");
-    const reopenReport = await page.evaluate(() => window.bearerClient.report());
-    const settledOpen = openAt(terminalStreams, settledFrom, reopenTo);
-    evidence.reopen = {
+    const widenedReport = await page.evaluate(() => window.bearerClient.report());
+    const openDuringWiden = openAt(terminalStreams, widenFrom, widenTo);
+    evidence.widen = {
       streamsOpenedForTheNewTerminal: terminalStreams.length - streamsBefore.length,
-      openDuringReopen: openAt(terminalStreams, reopenFrom, reopenTo),
-      openAfterReopen: settledOpen,
-      desyncsToEarlierTerminals: reopenReport.desyncs - desyncsBefore,
-      reopenMs: reopenTo - reopenFrom,
+      openDuringWiden,
+      desyncsToEarlierTerminals: widenedReport.desyncs - desyncsBefore,
+      widenAndDeliverMs: widenTo - widenFrom,
     };
 
     // Control: one bearer stream per terminal, as before GW-3, on a fresh link.
@@ -414,13 +404,10 @@ test("a bearer client holds one terminal stream while /invoke stays prompt", asy
         INVOKE_BUDGET_MS,
       );
     }
-    expect(terminalStreams.length - streamsBefore.length, "the stream was not rebuilt once").toBe(
-      1,
-    );
-    expect(settledOpen.max, "the old terminal stream stayed open").toBe(1);
-    expect(reopenReport.desyncs - desyncsBefore, "earlier terminals were not told to re-read").toBe(
-      TERMINALS,
-    );
+    expect(terminalStreams.length - streamsBefore.length, "widening opened another stream").toBe(0);
+    expect(openDuringWiden.min, "the shared terminal stream closed during widening").toBe(1);
+    expect(openDuringWiden.max, "more than one terminal stream was open").toBe(1);
+    expect(widenedReport.desyncs - desyncsBefore, "widening desynced earlier terminals").toBe(0);
     expect(controlResult.opened.every((code) => code === 200)).toBe(true);
     // Six streams fill the browser's connections to this origin.
     expect(controlResult.answered, "the control /invoke was not held by six streams").toBe(false);

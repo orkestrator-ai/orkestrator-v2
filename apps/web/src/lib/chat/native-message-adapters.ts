@@ -1,4 +1,4 @@
-import type { ClaudeBackgroundTask, ClaudeMessage, ClaudeMessagePart } from "@/lib/claude-types";
+import type { ClaudeMessage, ClaudeMessagePart } from "@/lib/claude-types";
 import type {
   NativeAgentActivityPart,
   NativeAgentGroupPart,
@@ -12,10 +12,24 @@ import type {
   NativeTaskGroupPart,
   NativeToolGroupPart,
 } from "./native-message-types";
+import { isBackgroundCapableShellTool } from "@orkestrator/protocol/native-agent";
 import {
-  isBackgroundCapableShellTool,
-  recoverBackgroundTaskLaunchId,
-} from "@orkestrator/protocol/native-agent";
+  backgroundTaskDetails,
+  isBackgroundTaskActionTool,
+  isLiveBackgroundTask,
+  isResumeCleanupTask,
+  isTaskTool,
+  isWorkflowLaunch,
+} from "./background-task-records";
+
+export {
+  isBackgroundTaskActionTool,
+  isBackgroundTaskStopTool,
+  isTaskTool,
+  type ClaudeBackgroundTaskState,
+  type ClaudeBackgroundTaskStateOptions,
+} from "./background-task-records";
+export { applyClaudeBackgroundTaskStates } from "./claude-background-task-states";
 import { createNativeAgentSettleAnchors } from "./native-agent-pinning";
 import { parseLocalFilePathFromUrl } from "./file-url";
 import {
@@ -26,7 +40,6 @@ import { parsePromptTranscriptReferences } from "./transcript-annotations";
 import { parseRichInteractionPrompt } from "@orkestrator/protocol/rich-interactions";
 import { agentMailToolCall } from "./agent-mail-tool-call";
 import { dedupeArtifactPublications } from "./artifact-publication-dedupe";
-import { DerivedRowCache } from "./row-identity";
 
 interface AttachmentTag {
   type: string;
@@ -186,19 +199,6 @@ function parseNativeUserContent(
       })),
     ],
   };
-}
-
-/**
- * True for a tool whose call launches a subagent.
- *
- * Exported because the renderer routes a promoted launch on the same answer:
- * a subagent card renders the group's captured child tools, a background-task
- * card has none to render. Two copies of this list would let those decisions
- * disagree and silently drop a child's captured activity.
- */
-export function isTaskTool(toolName?: string): boolean {
-  const normalized = toolName?.trim().toLowerCase();
-  return normalized === "task" || normalized === "agent" || normalized === "spawn_subagent";
 }
 
 function isToolActivity(part: NativeMessagePart): boolean {
@@ -984,544 +984,6 @@ export function normalizeClaudeMessages(messages: ClaudeMessage[]): NativeMessag
   return messages.map(normalizeClaudeMessage);
 }
 
-function backgroundTaskAgentState(
-  status: ClaudeBackgroundTask["status"],
-): NonNullable<ClaudeMessagePart["agentState"]> {
-  switch (status) {
-    case "pending":
-    case "running":
-    case "paused":
-      return "active";
-    case "completed":
-      return "finished";
-    case "failed":
-    case "killed":
-      return "failed";
-  }
-}
-
-function stringArgument(
-  args: Record<string, unknown> | undefined,
-  ...keys: string[]
-): string | undefined {
-  if (!args) return undefined;
-  for (const key of keys) {
-    const value = args[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return undefined;
-}
-
-function normalizeToolName(toolName?: string): string | undefined {
-  return typeof toolName === "string" ? toolName.trim().toLowerCase() : undefined;
-}
-
-/*
- * Providers spell these tools in either casing convention, exactly as the task
- * todo tools do (`todo-tool.ts`). The argument lookups already accept both
- * `task_id` and `taskId`, so the tool-name check must not be the strict half.
- */
-const BACKGROUND_TASK_STOP_TOOL_NAMES = new Set(["taskstop", "task_stop"]);
-const BACKGROUND_TASK_ACTION_TOOL_NAMES = new Set([
-  ...BACKGROUND_TASK_STOP_TOOL_NAMES,
-  "taskoutput",
-  "task_output",
-]);
-
-/** True for the tool that stops a background task, in any supported spelling. */
-export function isBackgroundTaskStopTool(toolName?: string): boolean {
-  const normalized = normalizeToolName(toolName);
-  return normalized !== undefined && BACKGROUND_TASK_STOP_TOOL_NAMES.has(normalized);
-}
-
-/** True for any tool that acts on an existing background task by id. */
-export function isBackgroundTaskActionTool(toolName?: string): boolean {
-  const normalized = normalizeToolName(toolName);
-  return normalized !== undefined && BACKGROUND_TASK_ACTION_TOOL_NAMES.has(normalized);
-}
-
-/**
- * The id of the background task this row launched, if it launched one.
- *
- * `backgroundTaskId` is the projection's recovery, performed before the result
- * moved behind a detail reference — which is every projected row, so it is the
- * path that actually fires in the app. The output scan still matters for
- * optimistic and bridge-direct messages that carry their result inline.
- */
-function backgroundTaskIdFromLaunchOutput(
-  part: Pick<ClaudeMessagePart, "backgroundTaskId" | "toolArgs" | "toolName" | "toolOutput">,
-): string | undefined {
-  if (part.backgroundTaskId) return part.backgroundTaskId;
-  return recoverBackgroundTaskLaunchId(part);
-}
-
-function isWorkflowLaunch(
-  toolName: string | undefined,
-  task: Pick<NativeBackgroundTask, "kind"> | undefined,
-): boolean {
-  return task?.kind === "workflow" && normalizeToolName(toolName) === "workflow";
-}
-
-/**
- * True for a tool row that owns a background task.
- *
- * An explicit `run_in_background` argument is the common case. A shell row
- * whose result named a task id is the other one: Claude backgrounds a running
- * command on Ctrl+B and on a foreground timeout, and neither can change the
- * arguments the command was launched with, so the argument alone would leave
- * both unlabelled and uncontrollable.
- */
-function isBackgroundTaskLaunch(
-  part: ClaudeMessagePart,
-  recoveredId: string | undefined,
-  task: ClaudeBackgroundTaskState | undefined,
-): boolean {
-  if (part.type !== "tool-invocation") return false;
-  return (
-    isWorkflowLaunch(part.toolName, task) ||
-    part.toolArgs?.run_in_background === true ||
-    (recoveredId !== undefined && isBackgroundCapableShellTool(part.toolName))
-  );
-}
-
-function sameBackgroundTask(
-  left: ClaudeMessagePart["backgroundTask"],
-  right: ClaudeMessagePart["backgroundTask"],
-): boolean {
-  return (
-    left?.id === right?.id &&
-    left?.description === right?.description &&
-    left?.status === right?.status &&
-    left?.startedAt === right?.startedAt &&
-    left?.settledAt === right?.settledAt &&
-    BACKGROUND_TASK_DETAIL_KEYS.every((key) => key === "usage" || left?.[key] === right?.[key]) &&
-    left?.usage?.totalTokens === right?.usage?.totalTokens &&
-    left?.usage?.toolUses === right?.usage?.toolUses &&
-    left?.usage?.durationMs === right?.usage?.durationMs
-  );
-}
-
-/**
- * Join Claude's authoritative background-task lifecycle onto the Task/Agent
- * or background command that launched it, plus later task action rows, and
- * state the lifecycle of every subagent the transcript launched.
- *
- * A background tool_result means "launched successfully", not "the task
- * finished". SDK events use `tool_use_id` as the stable launch correlation;
- * persisted Bash results provide a durable task-id fallback after restart.
- */
-function settledAtField(settledAt: string | undefined): { settledAt?: string } {
-  return settledAt ? { settledAt } : {};
-}
-
-function startedAtField(startedAt: string | undefined): { startedAt?: string } {
-  return startedAt ? { startedAt } : {};
-}
-
-type BackgroundTaskDetails = Pick<
-  NativeBackgroundTask,
-  | "error"
-  | "summary"
-  | "outputFile"
-  | "usage"
-  | "agentRole"
-  | "kind"
-  | "durationMs"
-  | "cancellable"
-  | "parentTaskId"
-  | "prompt"
-  | "command"
-  | "outputTail"
-  | "workflowName"
-  | "lastToolName"
-  | "progressSummary"
-  | "pausedMs"
-  | "endReason"
-  | "workflowAgents"
-  | "workflowAgentsOmitted"
-  | "workflowAgentCounts"
->;
-
-const BACKGROUND_TASK_DETAIL_KEYS = [
-  "error",
-  "summary",
-  "outputFile",
-  "usage",
-  "agentRole",
-  "kind",
-  "parentTaskId",
-  "prompt",
-  "command",
-  "outputTail",
-  "workflowName",
-  "lastToolName",
-  "progressSummary",
-  "pausedMs",
-  "endReason",
-  "workflowAgents",
-  "workflowAgentsOmitted",
-  "workflowAgentCounts",
-] as const satisfies ReadonlyArray<keyof BackgroundTaskDetails>;
-
-/** What the task's record says beyond its lifecycle, carrying only fields it has. */
-function backgroundTaskDetails(task: BackgroundTaskDetails | undefined): BackgroundTaskDetails {
-  if (!task) return {};
-  const details: Record<string, unknown> = {};
-  for (const key of BACKGROUND_TASK_DETAIL_KEYS) {
-    if (task[key]) details[key] = task[key];
-  }
-  // Falsy but meaningful: `cancellable: false` hides the stop control, and a
-  // settled task can take 0 ms. Absent stays absent.
-  if (typeof task.cancellable === "boolean") details.cancellable = task.cancellable;
-  if (typeof task.durationMs === "number" && Number.isFinite(task.durationMs)) {
-    details.durationMs = Math.max(0, task.durationMs);
-  }
-  return details as BackgroundTaskDetails;
-}
-
-function backgroundTaskStartedAt(
-  task: { startedAt?: number | string } | undefined,
-): string | undefined {
-  if (!task || task.startedAt === undefined) return undefined;
-  const epoch = typeof task.startedAt === "number" ? task.startedAt : Date.parse(task.startedAt);
-  if (!Number.isFinite(epoch)) return undefined;
-  /*
-   * A finite epoch can still sit outside the range `Date` represents — a bridge
-   * reporting nanoseconds is enough — and `toISOString` throws there rather than
-   * returning anything. This runs inside the decoration memo on the render path,
-   * so an unguarded throw would take the whole transcript down to lose one
-   * timer. Same guard `backgroundTaskSettledAt` uses below.
-   */
-  const date = new Date(epoch);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
-}
-
-/**
- * The backend's terminal edge for one task, whichever shape reported it.
- *
- * The projection carries an ISO `settledAt`; the bridge's own record carries an
- * epoch `endedAt`, which some callers still pass through directly. Only a
- * terminal task has a position: a live one belongs at the bottom, and a stale
- * edge left on a revived task would drag it back up the transcript.
- */
-function backgroundTaskSettledAt(
-  task:
-    | {
-        status?: ClaudeBackgroundTask["status"];
-        endedAt?: number;
-        settledAt?: string;
-      }
-    | undefined,
-): string | undefined {
-  if (!task || !task.status) return undefined;
-  if (task.status === "pending" || task.status === "running" || task.status === "paused") {
-    return undefined;
-  }
-  if (task.settledAt) return task.settledAt;
-  if (typeof task.endedAt !== "number" || !Number.isFinite(task.endedAt)) return undefined;
-  const endedAt = new Date(task.endedAt);
-  return Number.isFinite(endedAt.getTime()) ? endedAt.toISOString() : undefined;
-}
-
-/**
- * What this decoration reads off a task record, whichever shape supplied it.
- *
- * Two shapes reach it — the bridge's own `ClaudeBackgroundTask` and the
- * projection's summary — and they agree on every field named here while
- * disagreeing elsewhere: `startedAt` is epoch milliseconds on one and an ISO
- * string on the other. Naming what is used keeps that disagreement out of a
- * function that touches neither.
- */
-export interface ClaudeBackgroundTaskState {
-  id: string;
-  toolUseId?: string;
-  description?: string;
-  status: ClaudeBackgroundTask["status"];
-  /** Launch edge, in bridge epoch milliseconds or projection ISO form. */
-  startedAt?: number | string;
-  /** Terminal edge as the bridge records it, in epoch milliseconds. */
-  endedAt?: number;
-  /** Terminal edge as the projection carries it; see `settledAt` there. */
-  settledAt?: string;
-  error?: string;
-  summary?: string;
-  outputFile?: string;
-  usage?: NativeBackgroundTask["usage"];
-  /** Projection only; see the protocol summary's `agentRole`. */
-  agentRole?: string;
-  kind?: NativeBackgroundTask["kind"];
-  /** See the protocol summary's `durationMs`. */
-  durationMs?: number;
-  /** See the protocol summary's `cancellable`. */
-  cancellable?: boolean;
-  parentTaskId?: string;
-  prompt?: string;
-  command?: string;
-  outputTail?: string;
-  workflowName?: string;
-  lastToolName?: string;
-  progressSummary?: string;
-  pausedMs?: number;
-  endReason?: NativeBackgroundTask["endReason"];
-  workflowAgents?: NativeBackgroundTask["workflowAgents"];
-  workflowAgentsOmitted?: number;
-  workflowAgentCounts?: NativeBackgroundTask["workflowAgentCounts"];
-}
-
-export interface ClaudeBackgroundTaskStateOptions {
-  /**
-   * The session's turn has stopped (idle, or ended on an error), as its
-   * authoritative snapshot reports it. Only launches in that turn can use
-   * its liveness; older launches need a live, linked parent agent task.
-   * Absent while the snapshot is unknown.
-   */
-  turnSettled?: boolean;
-  /** Snapshot turn start; also identifies older rows in a paged transcript. */
-  turnStartedAt?: number;
-}
-
-/**
- * A decorated row per source row, so a row whose task state did not change
- * keeps the object it had while the snapshot is decoded afresh each poll.
- */
-const backgroundTaskDecoratedRows = new DerivedRowCache<NativeMessage>();
-
-export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
-  messages: TMessage[],
-  backgroundTasks: Record<string, ClaudeBackgroundTaskState>,
-  options: ClaudeBackgroundTaskStateOptions = {},
-): TMessage[] {
-  const tasksById = new Map<string, ClaudeBackgroundTaskState>();
-  const tasksByToolUseId = new Map<string, ClaudeBackgroundTaskState>();
-  const cleanupTaskIds = new Set<string>();
-  const cleanupToolUseIds = new Set<string>();
-  for (const task of Object.values(backgroundTasks)) {
-    // Its launch row already shows how it really ended; the resume scan's
-    // stop would relabel it, under the scan's text instead of its own name.
-    if (isResumeCleanupTask(task)) {
-      cleanupTaskIds.add(task.id);
-      if (task.toolUseId) cleanupToolUseIds.add(task.toolUseId);
-      continue;
-    }
-    tasksById.set(task.id, task);
-    if (task.toolUseId) tasksByToolUseId.set(task.toolUseId, task);
-  }
-  const latestUserIndex = messages.findLastIndex((message) => message.role === "user");
-  const agentLaunches = new Map<
-    string,
-    { message: NativeMessage; index: number; part: NativeMessagePart }
-  >();
-  messages.forEach((message, index) => {
-    for (const part of message.parts) {
-      if (part.toolUseId && isTaskTool(part.toolName)) {
-        agentLaunches.set(part.toolUseId, { message, index, part });
-      }
-    }
-  });
-  const launchCanRun = (
-    message: NativeMessage,
-    messageIndex: number,
-    part: NativeMessagePart,
-  ): boolean => {
-    // A child of a background agent can outlive the foreground turn, but an
-    // unrelated task (especially a shell) says nothing about this launch.
-    // Follow foreground parents too. Bound the walk so corrupt/cyclic parent
-    // edges cannot hang the renderer.
-    for (let remaining = agentLaunches.size; part.parentTaskUseId; remaining -= 1) {
-      const parent = tasksByToolUseId.get(part.parentTaskUseId);
-      if (parent) return parent.kind !== "shell" && isLiveBackgroundTask(parent.status);
-      const launch = agentLaunches.get(part.parentTaskUseId);
-      if (
-        !launch ||
-        remaining === 0 ||
-        launch.part.toolState === "success" ||
-        launch.part.toolState === "failure" ||
-        (launch.part.agentState !== undefined && launch.part.agentState !== "active")
-      )
-        return false;
-      message = launch.message;
-      messageIndex = launch.index;
-      part = launch.part;
-    }
-    if (options.turnSettled || messageIndex < latestUserIndex) return false;
-    const launchedAt = Date.parse(part.createdAt ?? message.createdAt ?? "");
-    return (
-      options.turnStartedAt === undefined ||
-      !Number.isFinite(launchedAt) ||
-      launchedAt >= options.turnStartedAt
-    );
-  };
-  const isCleanupLaunch = (part: NativeMessagePart, recoveredId: string | undefined): boolean =>
-    (part.toolUseId !== undefined && cleanupToolUseIds.has(part.toolUseId)) ||
-    (recoveredId !== undefined && cleanupTaskIds.has(recoveredId));
-
-  /*
-   * Transcript replay does not persist SDK task lifecycle edges on every
-   * Claude version. Recover the durable task-id → launch-description join from
-   * the Bash tool result so stopped rows remain named after a bridge restart.
-   */
-  const launchesByTaskId = new Map<
-    string,
-    BackgroundTaskDetails & {
-      id: string;
-      description?: string;
-      status?: ClaudeBackgroundTask["status"];
-      startedAt?: string;
-      settledAt?: string;
-    }
-  >();
-  let hasSubagentLaunch = false;
-  for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.type !== "tool-invocation") continue;
-      if (isTaskTool(part.toolName) && part.agentState === undefined) {
-        hasSubagentLaunch = true;
-      }
-      const recoveredId = backgroundTaskIdFromLaunchOutput(part);
-      // Recovery must not turn a historical shell launch back into a task card
-      // after the resume scan has excluded its lifecycle above.
-      if (isCleanupLaunch(part, recoveredId)) continue;
-      const authoritative =
-        (part.toolUseId ? tasksByToolUseId.get(part.toolUseId) : undefined) ??
-        (recoveredId ? tasksById.get(recoveredId) : undefined);
-      const taskId = authoritative?.id ?? recoveredId;
-      if (!taskId) continue;
-      launchesByTaskId.set(taskId, {
-        id: taskId,
-        description: authoritative?.description ?? stringArgument(part.toolArgs, "description"),
-        status: authoritative?.status,
-        startedAt: backgroundTaskStartedAt(authoritative) ?? part.createdAt,
-        settledAt: backgroundTaskSettledAt(authoritative),
-        ...backgroundTaskDetails(authoritative),
-      });
-    }
-  }
-
-  /*
-   * Nothing to join and no child to describe: no authoritative snapshot, no
-   * launch recoverable from the transcript, and no subagent awaiting a
-   * lifecycle. Bail before the rewrite so the common case (a session that
-   * delegates nothing) stays allocation-free — this memo recomputes on every
-   * streamed message update.
-   */
-  if (tasksById.size === 0 && launchesByTaskId.size === 0 && !hasSubagentLaunch) {
-    return messages;
-  }
-
-  let messagesChanged = false;
-  const nextMessages = messages.map((message, messageIndex) => {
-    let partsChanged = false;
-    const parts = message.parts.map((part) => {
-      if (part.type !== "tool-invocation") return part;
-
-      const isAgentTool = isTaskTool(part.toolName);
-      const recoveredId = backgroundTaskIdFromLaunchOutput(part);
-      if (!isAgentTool && isCleanupLaunch(part, recoveredId)) return part;
-      const authoritativeLaunch =
-        (part.toolUseId ? tasksByToolUseId.get(part.toolUseId) : undefined) ??
-        (recoveredId ? tasksById.get(recoveredId) : undefined);
-
-      let agentState = part.agentState;
-      let backgroundTask = part.backgroundTask;
-      if (isAgentTool && authoritativeLaunch) {
-        agentState = backgroundTaskAgentState(authoritativeLaunch.status);
-        backgroundTask = {
-          id: authoritativeLaunch.id,
-          description:
-            authoritativeLaunch.description ?? stringArgument(part.toolArgs, "description"),
-          status: authoritativeLaunch.status,
-          ...startedAtField(backgroundTaskStartedAt(authoritativeLaunch) ?? part.createdAt),
-          ...settledAtField(backgroundTaskSettledAt(authoritativeLaunch)),
-          ...backgroundTaskDetails(authoritativeLaunch),
-        };
-      } else if (isAgentTool && agentState === undefined) {
-        /*
-         * A foreground subagent has no background-task record, so its own tool
-         * result is the whole lifecycle. Stating it explicitly is what promotes
-         * the row to the shared agent card: the grouper deliberately refuses to
-         * infer a child from a task-shaped tool name alone, since other
-         * providers use those names for ordinary foreground work. A launch
-         * still waiting on its result is only live while a turn could be
-         * running it.
-         */
-        agentState =
-          part.toolState === "failure"
-            ? "failed"
-            : part.toolState === "success"
-              ? "finished"
-              : launchCanRun(message, messageIndex, part)
-                ? "active"
-                : "ended";
-      }
-
-      if (!isAgentTool && isBackgroundTaskLaunch(part, recoveredId, authoritativeLaunch)) {
-        const launch =
-          authoritativeLaunch ??
-          (recoveredId ? tasksById.get(recoveredId) : undefined) ??
-          (recoveredId ? launchesByTaskId.get(recoveredId) : undefined);
-        if (launch) {
-          backgroundTask = {
-            id: launch.id,
-            description: launch.description ?? stringArgument(part.toolArgs, "description"),
-            status: launch.status,
-            ...startedAtField(backgroundTaskStartedAt(launch) ?? part.createdAt),
-            ...settledAtField(backgroundTaskSettledAt(launch)),
-            ...backgroundTaskDetails(launch),
-          };
-          /*
-           * The launch row's own result says the command was *accepted*, so it
-           * reads "success" for the task's entire life. State the child's
-           * lifecycle separately, as an agent launch does — this is what keeps
-           * a running task pinned instead of scrolling away as finished work.
-           */
-          if (launch.status) {
-            agentState = backgroundTaskAgentState(launch.status);
-          }
-        }
-      } else if (isBackgroundTaskActionTool(part.toolName)) {
-        const taskId = stringArgument(part.toolArgs, "task_id", "taskId");
-        const task = taskId ? (tasksById.get(taskId) ?? launchesByTaskId.get(taskId)) : undefined;
-        /*
-         * Only decorate a row whose task we actually resolved. An id with no
-         * launch and no snapshot behind it adds nothing the renderer cannot
-         * read straight off `toolArgs`, and decorating it would churn a new
-         * part object on every pass.
-         */
-        if (taskId && task) {
-          backgroundTask = {
-            id: taskId,
-            description: task.description,
-            status: task.status,
-            ...startedAtField(backgroundTaskStartedAt(task)),
-            ...settledAtField(backgroundTaskSettledAt(task)),
-            ...backgroundTaskDetails(task),
-          };
-        }
-      }
-
-      if (
-        part.agentState === agentState &&
-        sameBackgroundTask(part.backgroundTask, backgroundTask)
-      ) {
-        return part;
-      }
-
-      partsChanged = true;
-      return {
-        ...part,
-        ...(agentState === undefined ? {} : { agentState }),
-        ...(backgroundTask === undefined ? {} : { backgroundTask }),
-      };
-    });
-
-    if (!partsChanged) return message;
-    messagesChanged = true;
-    return backgroundTaskDecoratedRows.keep(message, { ...message, parts }) as TMessage;
-  });
-
-  return messagesChanged ? nextMessages : messages;
-}
-
 function collectBackgroundTaskIds(parts: readonly NativeMessagePart[], ids: Set<string>): void {
   for (const part of parts) {
     if (part.type === "task-group") {
@@ -1678,10 +1140,6 @@ function createBackgroundTaskMessage(
 
 const EMPTY_ROWLESS_TASKS: NativeMessage[] = [];
 
-function isLiveBackgroundTask(status: NativeBackgroundTaskStatus): boolean {
-  return status === "running" || status === "pending" || status === "paused";
-}
-
 /**
  * Transcript rows for the snapshot tasks the transcript itself cannot show.
  *
@@ -1763,14 +1221,6 @@ export function rowlessBackgroundTaskMessages(
       task.settledAt ?? messages.at(-1)?.createdAt ?? task.startedAt ?? new Date(0).toISOString(),
     ),
   );
-}
-
-/**
- * Whether the provider settled this task while resuming, from an earlier
- * process this session never saw it run in.
- */
-function isResumeCleanupTask(task: Pick<BackgroundTaskSnapshot, "endReason">): boolean {
-  return task.endReason === "resume-cleanup";
 }
 
 /**

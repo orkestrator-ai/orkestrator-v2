@@ -3,7 +3,7 @@ id: 2004
 title: "Transcript row identity and per-update passes"
 phase: 2
 plan: "U-1, U-5, U-7, U-8, R-3"
-status: in-progress
+status: done
 depends_on: [1004]
 blocked_by: ""
 owner: "pipeline df7fc0cc5836"
@@ -44,7 +44,7 @@ derived from an unchanged source row keeps its object identity, so
 - [x] **U-1, source-keyed caches.** Cache the peer-mail, goal-turn and sub-agent presentations in a `WeakMap` keyed on the source row object. Use the existing cached `presentPeerMailRows` in the native tab.
 - [x] **U-1, decorating stages.** Make the four decorating stages (background tasks, pinned agent parts, artifact publication merge, sub-agent request text) return the previous output object when the source row and the decoration inputs are identical.
 - [x] **U-5.** Derive the visible end from observed row intersections and drop the per-mutation re-observe and measure.
-- [ ] **U-7.** Fold adjacent passes over the transcript, and split settled rows from the live tail so settled rows are processed once. Do this after U-1 so the baseline separates the two effects.
+- [x] **U-7.** Fold adjacent passes over the transcript, and split settled rows from the live tail so settled rows are processed once. Do this after U-1 so the baseline separates the two effects.
 - [x] **U-8.** Add a bounded parsed-markdown lane to `rich-render-cache` (byte and count bounds), keyed on the settled text and render options.
 - [x] **R-3.** Reconcile only the tool rows whose presentation references the event's resource key (or debounce the reconcile); skip store replacement when the reply's revision equals the stored one; select only the hook's own projections with `useShallow`.
 
@@ -153,10 +153,32 @@ No box was struck.
   - The authoritative-ids pass and the has-user check are one memoised pass.
   - The display-ids filter and map are one loop.
   - Mail, goal and `/subork` presentation are one pass, cached per row.
-  - 2026-12-06 review: the folds and identity reuse are in place. Background
-    task decoration and pinned-part extraction still process settled rows on
-    live updates. Skipping that work and measuring it separately from U-1
-    remain open.
+  - 2026-12-06 review: the folds and identity reuse were in place, but
+    background-task decoration and pinned-part extraction still processed
+    settled rows on live updates. The rework below closes that.
+- **U-7 (settled rows split from the live tail).**
+  - Background-task decoration moved to `lib/chat/claude-background-task-states.ts`
+    (with its shared helpers in the leaf `background-task-records.ts`, both
+    re-exported from `native-message-adapters.ts`, which drops from 2,061 to
+    about 1,500 lines). What a row's own parts say about tasks (its tool
+    parts, whether each is a sub-agent launch, the task id recovered from its
+    launch output) is read once per source row object. Each pass resolves only
+    the outside inputs each tool part reads (its task records, whether the
+    resume scan cleaned it up, whether a pending launch could still run) and
+    reuses the row's previous result when they are equal to last pass's.
+    Rows with no tool part are skipped.
+  - `pinNativeAgentParts` caches each source row's extraction with the settle
+    stamps it resolved and the anchors they got. It reuses the extraction while
+    every stamp still resolves to the same anchor (a new row with an earlier
+    clock can move one) and builds the retained row once.
+  - Goal status and sub-agent batch rows, rebuilt from session state decoded
+    afresh on every poll, pass through a second per-tab `TranscriptRowIdentity`
+    before pinning, so they count as settled too.
+  - Bounds: both new caches are `WeakMap`s keyed on the source row, bounded by
+    the rows the projection store retains; a replaced row (`revisedMessages`)
+    is a new key and is processed afresh. The comments beside them say so.
+  - `lib/chat/transcript-pass-counters.ts` holds three content-free integer
+    counters of per-row work; the fixture reads them.
 - **U-8.** `ParsedMarkdownCache` in `rich-render-cache.ts`: an LRU of parsed
   markdown element trees keyed on the settled text and the identity of the
   plugin and component options. Bounds: 256 entries and 8 MiB, with an
@@ -207,6 +229,19 @@ Other findings, from their tests:
 | R-3 | Equal-revision reply | entry replaced | identity kept |
 | R-3 | Tool row renders for another resource's projection | 1 | 0 |
 
+U-7, the settled/live split, measured separately from U-1 with the same
+fixture and command, by the counters in `transcript-pass-counters.ts` over
+the ten batches. "Before" is `b56257b5c` (the folds and U-1 identity in place)
+with the same counters added at the per-row loops; "after" is this change.
+
+| Measure (10 batches) | Before (`b56257b5c`) | After |
+| --- | --- | --- |
+| Rows read for task facts | 80 (8 rows every batch) | 10 (the live row) |
+| Rows decorated with background-task state | 80 | 0 |
+| Rows walked for pinned agent cards | 100 (10 rows every batch) | 10 (the live row) |
+| Settled-row renders | 0 | 0 |
+| Live-row renders | 10 | 10 |
+
 ### Behaviour notes
 
 - The native tab now uses the shared peer-mail presenter, which strips system
@@ -241,8 +276,13 @@ Other findings, from their tests:
   (about 3.00 MiB heap growth after 25 evictions). Each of the larger dense
   parses exceeded the per-entry estimate limit and was skipped. This was an
   isolated parser probe.
-- The item remains in progress for the remaining U-7 settled-row processing
-  work.
+- U-7 rework (2026-12-06): web typecheck, `bun fmt --check` and oxlint on
+  the touched files, the new `claude-background-task-states.test.ts`, the
+  fixture with its U-7 assertions, and every test under `src/lib/chat`,
+  `src/components/native-agent` and `src/components/chat` (3,622 tests across
+  216 files, all passing). `mise run guards` reported only the two problems
+  already triaged as unrelated (`TicketSyncStrip.tsx` baseline,
+  `AgentInfoButton.test.tsx`), in files this item does not touch.
 
 ## Work log
 
@@ -251,3 +291,6 @@ Other findings, from their tests:
 - 2026-12-06: U-1 (`bdcbedc72`), U-5 and U-8 (`04624b22c`), R-3
   (`7774ab05e`), U-7 folds and the unit identity tests (`592ecd7c2`), typing
   fix (`f372debc9`). Recorded the after figures.
+- 2026-12-06: U-7 settled/live split: background-task decoration and pinned
+  extraction skip unchanged settled rows; session-state rows are stabilised
+  before pinning. Recorded the U-7 before and after counters. Status done.

@@ -1,3 +1,4 @@
+import { transcriptPassCounters } from "./transcript-pass-counters";
 import type {
   NativeAgentActivityPart,
   NativeAgentGroupPart,
@@ -353,6 +354,55 @@ function extractPinnedAgentParts(
   return { retainedParts, activeParts, settledParts };
 }
 
+interface RowAgentPartExtraction {
+  extraction: AgentPartExtraction;
+  /**
+   * Every settle stamp the extraction resolved, with the anchor it got: the
+   * only input it read from outside the row.
+   */
+  resolved: Array<readonly [settledAt: string | undefined, anchor: string | undefined]>;
+  /** The row left once its cards are lifted out, built on first use. */
+  retained?: NativeMessage;
+}
+
+/**
+ * Each source row's extraction, so a settled row's parts are walked once
+ * rather than on every projection update (plan item 2004, U-7). Reused only
+ * while every settle stamp it resolved still resolves to the same anchor; a
+ * new row with an earlier clock can move one. Weakly keyed on the row object,
+ * so bounded by the rows the projection store retains, and a replaced row
+ * (a `revisedMessages` copy) is a new key.
+ */
+const rowAgentPartExtractions = new WeakMap<NativeMessage, RowAgentPartExtraction>();
+
+function extractRowAgentParts(
+  message: NativeMessage,
+  anchors: NativeAgentSettleAnchors,
+): RowAgentPartExtraction {
+  const previous = rowAgentPartExtractions.get(message);
+  if (
+    previous &&
+    previous.resolved.every(([settledAt, anchor]) => anchors.resolve(settledAt) === anchor)
+  ) {
+    return previous;
+  }
+  transcriptPassCounters.pinRowsExtracted += 1;
+  const resolved: RowAgentPartExtraction["resolved"] = [];
+  const recording: NativeAgentSettleAnchors = {
+    resolve(settledAt) {
+      const anchor = anchors.resolve(settledAt);
+      resolved.push([settledAt, anchor]);
+      return anchor;
+    },
+  };
+  const entry = {
+    extraction: extractPinnedAgentParts(message.parts, recording, message.id),
+    resolved,
+  };
+  rowAgentPartExtractions.set(message, entry);
+  return entry;
+}
+
 /**
  * Rows this module builds, per source row and row id: the extracted parts are
  * copied on every pass, so without this each pinned card and each row a card
@@ -463,11 +513,8 @@ export function pinNativeAgentParts(
   const anchors = createNativeAgentSettleAnchors(anchorTimeline);
 
   for (const message of messages) {
-    const { retainedParts, activeParts, settledParts } = extractPinnedAgentParts(
-      message.parts,
-      anchors,
-      message.id,
-    );
+    const extracted = extractRowAgentParts(message, anchors);
+    const { activeParts, settledParts } = extracted.extraction;
 
     if (activeParts.length === 0 && settledParts.length === 0) {
       renderedMessages.push(message);
@@ -478,7 +525,10 @@ export function pinNativeAgentParts(
       continue;
     }
 
-    const retainedMessage = pinningRowCache.keep(message, { ...message, parts: retainedParts });
+    const retainedMessage = (extracted.retained ??= pinningRowCache.keep(message, {
+      ...message,
+      parts: extracted.extraction.retainedParts,
+    }));
     if (hasRenderableContent(retainedMessage)) {
       renderedMessages.push(retainedMessage);
       renderedSlots.push({

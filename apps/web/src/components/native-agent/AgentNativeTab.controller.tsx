@@ -1126,6 +1126,11 @@ export function SharedNativeAgentController({
     hasEnvironmentRecord &&
     (projection?.capabilities ?? adapter.capabilities).actions?.goal === true;
   const sessionGoal = goalsAvailable ? projection?.goal : undefined;
+  // Goal status and sub-agent batch rows are rebuilt from session state the
+  // backend decodes afresh on every poll. Keeping each one's object while its
+  // content is equal lets the passes below (pinning, artifact merge) treat it
+  // as the settled row it is and skip it (plan item 2004, U-7).
+  const [sessionRowIdentity] = useState(() => new TranscriptRowIdentity<NativeMessage>());
   const transcriptMessages = useMemo(() => {
     // Tasks Claude cleaned up on resume get one line in place of their rows.
     const withNotices = withResumeCleanupNotices(
@@ -1143,8 +1148,11 @@ export function SharedNativeAgentController({
     const withGoal = sessionGoal
       ? withGoalStatusRows(withRules, sessionGoal, { canLoadEarlier })
       : withRules;
-    return withSuborkGroupRows(withGoal, projection?.suborks, { canLoadEarlier });
+    return sessionRowIdentity.stabilize(
+      withSuborkGroupRows(withGoal, projection?.suborks, { canLoadEarlier }),
+    );
   }, [
+    sessionRowIdentity,
     backgroundTaskRows,
     displayMessages,
     projection?.backgroundTasks,

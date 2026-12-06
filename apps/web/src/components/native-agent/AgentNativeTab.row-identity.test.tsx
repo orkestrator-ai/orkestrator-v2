@@ -48,6 +48,10 @@ import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { nativeComposeStore } from "@/stores/nativeComposeStore";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { appCommandStore } from "@/test/app-command-store";
+import {
+  resetTranscriptPassCounters,
+  transcriptPassCounters,
+} from "@/lib/chat/transcript-pass-counters";
 
 const realBackendSnapshot = { ...realBackend };
 const realPaneLayoutPersistenceSnapshot = { ...realPaneLayoutPersistence };
@@ -459,6 +463,7 @@ test("a streaming turn keeps every settled derived row's object", async () => {
   const objectsBefore = new Map(settledKeys.map((key) => [key, rowObjects.get(key)!.length]));
   const liveRendersBefore = rowRenders.get(liveKey) ?? 0;
   commits = 0;
+  resetTranscriptPassCounters();
 
   const batches = 10;
   for (let batch = 1; batch <= batches; batch++) {
@@ -486,6 +491,7 @@ test("a streaming turn keeps every settled derived row's object", async () => {
         ),
         liveRowRenders: liveRenders,
         rerendered,
+        ...transcriptPassCounters,
       })}\n`,
     );
   }
@@ -495,6 +501,12 @@ test("a streaming turn keeps every settled derived row's object", async () => {
   expect(rowObjects.get(liveKey)!.at(-1)!.content).toBe(`Summary:${" token".repeat(batches)}`);
   // No settled row renders, and each keeps the object it had.
   expect(rerendered).toEqual([]);
+  // Settled rows are split from the live tail (U-7): only the live row, a new
+  // object each batch, is read for task facts and walked for pinned cards,
+  // and no settled row is decorated again.
+  expect(transcriptPassCounters.taskRowsScanned).toBe(batches);
+  expect(transcriptPassCounters.taskRowsDecorated).toBe(0);
+  expect(transcriptPassCounters.pinRowsExtracted).toBe(batches);
   for (const key of settledKeys) expect(rowObjects.get(key)!.at(-1)).toBe(before.get(key));
 });
 

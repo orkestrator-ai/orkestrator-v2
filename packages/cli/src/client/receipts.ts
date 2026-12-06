@@ -104,8 +104,9 @@ export class LocalReceiptStore {
     const text = `${JSON.stringify(receipt)}\n`;
     if (Buffer.byteLength(text) > MAX_RECEIPT_BYTES) return;
     const file = this.file(receipt.installationId, receipt.action, receipt.requestId, receipt.node);
-    // Use a dedicated directory so acquiring the lock never scans the receipts.
-    const acquire = createProcessOwnerLock(path.join(path.dirname(file), ".locks"), "receipts");
+    // Keep lock metadata out of the installation's receipt directory.
+    const lockDirectory = path.join(this.root, ".locks", safeSegment(receipt.installationId));
+    const acquire = createProcessOwnerLock(lockDirectory, "receipts");
     const deadline = performance.now() + RECEIPT_LOCK_TIMEOUT_MS;
     let release = acquire();
     while (!release) {

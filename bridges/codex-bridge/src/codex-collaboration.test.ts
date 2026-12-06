@@ -1004,6 +1004,23 @@ describe("Codex subagent timeline reconciliation", () => {
     expect(currentParts.get(key)).toBe(settled);
   });
 
+  test("a changed tool argument replaces the card even when its signature matches", () => {
+    const timeline: string[] = [];
+    const currentParts = new Map<string, TranscriptSubagentPart>();
+    const fingerprints = new Map<string, string>();
+    const card = (cmd: string) =>
+      makeAgent("agent-1", {
+        subagentActions: [{ type: "tool-invocation", content: "", toolArgs: { cmd } }],
+      });
+    const first = card("old");
+    const updated = card("new");
+
+    expect(codexSubagentCardSignature(first)).toBe(codexSubagentCardSignature(updated));
+    reconcileCodexSubagentTimeline([first], timeline, currentParts, fingerprints);
+    reconcileCodexSubagentTimeline([updated], timeline, currentParts, fingerprints);
+    expect(currentParts.get("subagent:id:agent-1")).toBe(updated);
+  });
+
   test("the card signature ignores action text it does not need", () => {
     const longOutput = "x".repeat(64 * 1024);
     const card = makeAgent("agent-1", {

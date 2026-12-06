@@ -756,7 +756,6 @@ export let persistenceTail = Promise.resolve();
 export let persistenceScheduled = false;
 export let shuttingDown = false;
 export let catalogCache: NativeAgentComposerState | null = null;
-export let catalogProbe: Promise<NativeAgentComposerState> | null = null;
 /**
  * Runtime facts that describe the agent binary rather than one session: every
  * child of this bridge is the same executable with the same configuration, so
@@ -1909,8 +1908,4 @@ export function setPersistenceTail(value: Promise<void>): void {
 
 export function setShuttingDown(value: boolean): void {
   shuttingDown = value;
-}
-
-export function setCatalogProbe(value: Promise<NativeAgentComposerState> | null): void {
-  catalogProbe = value;
 }

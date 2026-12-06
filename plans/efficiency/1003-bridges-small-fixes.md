@@ -45,7 +45,7 @@ reads, and stop doing whole-history work per chunk. Read
 ## Work
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
-- [x] **B-3.** In `reconcileCodexSubagentTimeline`, return before `currentParts.set(key, part)` when the fingerprint matches. Replace the whole-card `JSON.stringify` fingerprint with a cheap signature (state, action count, last action id and length).
+- [x] **B-3.** In `reconcileCodexSubagentTimeline`, keep the stored part when the compact signature and exact card comparison both match. Compare every action without serializing the full card.
 - [x] **B-5.** Send `excludeTurns: true` on `thread/resume` and on fork, and remove `extractTurns` if nothing reads its result. First confirm the pinned app-server honours the flag (generated `ThreadResumeParams.ts:38-44`); see Decisions.
 - [x] **B-14.** Compare the transcript token first and build status only on a mismatch.
 - [x] **B-4.** Route `usage_update` and `state_update` through `markStateChanged` and `scheduleStreamingPersist`.
@@ -155,16 +155,12 @@ weakens how soon that record reaches disk, so it waits for the maintainer.
 
 ### What each fix does (2026-12-06)
 
-- **B-3.** The reconcile returns before storing the probe's fresh part when
-  the signature matches, so the stored object (compared by reference when
-  published) is unchanged, the row revision stays and no `message.patched` is
-  emitted. The fingerprint is `codexSubagentCardSignature`: the card's scalar
-  fields, its action count, and per action its kind, tool name, state, title,
-  and content, output and error *lengths*, never the text. It covers every
-  action rather than only the last one the box names: a parallel call in the
-  middle can finish while the last action stays the same, and a last-action
-  signature would leave that card stale. It is still one pass with no output
-  text.
+- **B-3.** The reconcile keeps the published object after matching both the
+  compact signature and the full card. The signature covers every action's
+  state and text lengths, including parallel calls in the middle. The exact
+  comparison catches equal-length output changes and changed arguments without
+  serializing the card. A stable card keeps its revision and emits no
+  `message.patched`.
 - **B-5.** `thread/resume` and `thread/fork` send `excludeTurns: true`; the
   resume no longer calls `extractTurns`, and the unused `includeTurns` option
   of `ResumeThreadOptions` is gone. `extractTurns` stays because
@@ -188,22 +184,23 @@ weakens how soon that record reaches disk, so it waits for the maintainer.
   flushes it.
 - **B-8.** One module-level `BoundedTextAppender` (reserve-notice policy)
   handles the pending message text, the child message part and the compaction
-  summary. A buffer at its cap now ends with the same truncation notice the
-  other ACP text appends use, where before it was cut silently.
+  summary. The byte check treats a split surrogate pair as one code point.
+  A truncated buffer ends with the standard notice, and later discarded
+  chunks leave the row revision, persistence and read-side budget alone.
 - **B-9.** Antigravity's `GET /global/models` reuses the last successful,
   non-empty list for 30 s (`ANTIGRAVITY_MODEL_REUSE_MS`). A new sign-in counter
   (`acpSignInEpoch`) moves on every recorded sign-in refusal and on a success
   that clears one, and ends the reuse. Bound: one process-wide entry, not per
   session, so a session close does not free it (it is not session state).
-  After a sign-out from a terminal, the list can be stale for up to 30 s until
-  a session request records the refusal.
-- **B-10.** The picker screen reads the agent records once per request
-  (`readAgentRecords`: `agents.list` in pages of 2,000, at most 5 pages, ids
-  left unread fall back to their own lookup) and checks each listed agent
-  against that index. A failed index read keeps every row, as a failed lookup
-  kept its row before. The SDK's own `Agent.list` that produces the page is a
-  separate, unchanged read, so a request now reads the file twice rather than
-  1 + N times.
+  The probe captures the epoch with its result before teardown. If the epoch
+  changes before the probe finishes, discovery retries once with a fresh
+  probe. After a sign-out from a terminal, the list can be stale for up to
+  30 s until a session request records the refusal.
+- **B-10.** The picker asks the SDK for one workspace-scoped page of up to
+  2,000 agents. The same request captures the raw records returned to the SDK
+  and uses them to screen warm-ups. The SDK still projects and orders the
+  picker rows. The bridge moves archived rows to the end when requested and
+  keeps rows whose initial-run record cannot be read.
 - **B-13.** The tool card's title, bounded arguments and todo list are
   rendered once per call (`renderToolInput`) and kept beside the call's
   remembered input, reused while the SDK passes the same arguments object (the
@@ -252,3 +249,11 @@ changes"). Each test below counts the work the fix removes.
   - Pi (`translate.test.ts`): repeated updates read the arguments once (a
     counting getter); a reused call id renders the new title; custom tools
     with odd partial results or non-object arguments still give a plain card.
+
+- 2026-12-06: addressed Multi Review findings. Regressions cover equal-length
+  child output and changed tool arguments, refusal during catalogue teardown,
+  cache expiry and clock rollback, exact-cap surrogate pairs, and transcript
+  reads after discarded chunks. The real Cursor SDK picker test counts one
+  physical read with over 10,000 foreign records and more than 2,000 workspace
+  records. It covers the workspace cap and archive and warm-up filtering
+  through the single-read path that replaced pagination and per-agent fallback.

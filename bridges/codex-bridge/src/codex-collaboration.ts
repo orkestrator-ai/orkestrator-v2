@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { TranscriptActionPart, TranscriptSubagentPart } from "./subagent-transcript.js";
 
 export type CodexCollabAgentStatus =
@@ -540,8 +541,8 @@ interface SubagentSignaturePart {
  * and, per action, its kind, state and lengths rather than its text. A card is
  * re-probed every two seconds while a child runs, and stringifying every
  * action's output (up to 256 KiB each) for a comparison that almost always
- * matches was the probe's main cost. Child actions are recorded whole by the
- * rollout, so an action that changes changes its state or a length.
+ * matches was the probe's main cost. Matching signatures still need an exact
+ * comparison, since two actions can have different output of the same size.
  */
 export function codexSubagentCardSignature(part: SubagentSignaturePart): string {
   const actions = part.subagentActions ?? [];
@@ -596,7 +597,8 @@ export function reconcileCodexSubagentTimeline<T extends { subagentId?: string }
     const key = timelineKeyForSubagent(part, index, occurrences);
     activeKeys.add(key);
     const fingerprint = codexSubagentCardSignature(part as SubagentSignaturePart);
-    if (fingerprints.get(key) === fingerprint && currentParts.has(key)) return;
+    const previous = currentParts.get(key);
+    if (fingerprints.get(key) === fingerprint && isDeepStrictEqual(previous, part)) return;
     currentParts.set(key, part);
     fingerprints.set(key, fingerprint);
     const previousIndex = timelineOrder.indexOf(key);

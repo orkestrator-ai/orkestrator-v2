@@ -420,15 +420,28 @@ function writeSessionMessagePart(
     const before = chunkAppender.byteLength(part.content, part);
     chunkAppender.saturated.delete(part);
     part.content = truncateUtf8(text, MAX_TOOL_OUTPUT_BYTES);
-    state.uncheckedTranscriptBytes += Math.max(0, Buffer.byteLength(part.content) - before);
-  } else {
-    part.content = chunkAppender.append(part.content, text, MAX_TOOL_OUTPUT_BYTES, part).value;
-    // The chunk's own bytes: an upper bound on the growth, never the whole text.
-    state.uncheckedTranscriptBytes += Buffer.byteLength(text);
+    state.uncheckedTranscriptBytes += Math.max(1, Buffer.byteLength(part.content) - before);
+  } else if (!appendTranscriptChunk(state, part, text)) {
+    return;
   }
   notePartMutation(state, part);
   markTranscriptChanged(state);
   scheduleStreamingPersist();
+}
+
+function appendTranscriptChunk(
+  state: SessionState,
+  part: BridgeTextPart | BridgeCompactionPart,
+  addition: string,
+): boolean {
+  if (!addition || chunkAppender.saturated.has(part)) return false;
+  const before = chunkAppender.byteLength(part.content, part);
+  const { value } = chunkAppender.append(part.content, addition, MAX_TOOL_OUTPUT_BYTES, part);
+  if (value === part.content) return false;
+  part.content = value;
+  // A cut can shrink the text. Still mark it dirty so a reader remeasures it.
+  state.uncheckedTranscriptBytes += Math.max(1, chunkAppender.byteLength(value, part) - before);
+  return true;
 }
 
 /** A streamed message is normally the row's last part, so search from the end. */
@@ -545,8 +558,9 @@ export function applyAcpCompactionUpdate(
 ): void {
   const compactionId = boundedId(update.compactionId);
   if (!compactionId) return;
-  let found = findCompactionPart(state, compactionId);
-  if (!found) {
+  const existing = findCompactionPart(state, compactionId);
+  let part = existing;
+  if (!part) {
     // The first report fixes where the compaction sits in the timeline.
     const owner = currentAssistantMessage(state);
     if (owner.parts.length >= MAX_PARTS_PER_MESSAGE) {
@@ -554,7 +568,7 @@ export function applyAcpCompactionUpdate(
       state.transcriptTruncated = true;
       return;
     }
-    const part: BridgeCompactionPart = {
+    part = {
       type: "compaction",
       content: "",
       toolState: "pending",
@@ -564,14 +578,12 @@ export function applyAcpCompactionUpdate(
       createdAt: new Date().toISOString(),
     };
     owner.parts.push(part);
-    found = part;
   }
-  const part = found;
   if (chunk) {
-    const addition = contentText(update.content);
-    part.content = chunkAppender.append(part.content, addition, MAX_TOOL_OUTPUT_BYTES, part).value;
-    // The chunk's own bytes: an upper bound on the growth, never the whole text.
-    state.uncheckedTranscriptBytes += Buffer.byteLength(addition);
+    if (!appendTranscriptChunk(state, part, contentText(update.content))) {
+      if (existing) return;
+      state.uncheckedTranscriptBytes += 1;
+    }
   } else {
     const before =
       chunkAppender.byteLength(part.content, part) + Buffer.byteLength(part.toolError ?? "");
@@ -579,7 +591,7 @@ export function applyAcpCompactionUpdate(
     if ("summary" in update) chunkAppender.saturated.delete(part);
     applyCompactionPatch(part, update);
     const after = Buffer.byteLength(part.content) + Buffer.byteLength(part.toolError ?? "");
-    state.uncheckedTranscriptBytes += Math.max(0, after - before);
+    state.uncheckedTranscriptBytes += Math.max(1, after - before);
   }
   notePartMutation(state, part);
   markTranscriptChanged(state);

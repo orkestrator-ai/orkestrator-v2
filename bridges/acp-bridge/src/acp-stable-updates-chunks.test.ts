@@ -18,7 +18,12 @@ import {
   type SessionState,
 } from "./acp-context.js";
 import { emptySessionConfig } from "./acp-persistence.js";
-import { applyAcpCompactionUpdate, applyAcpSessionMessage } from "./acp-stable-updates.js";
+import { boundTranscriptForRead } from "./acp-public.js";
+import {
+  applyAcpCompactionUpdate,
+  applyAcpSessionMessage,
+  applyAcpSubagentUpdate,
+} from "./acp-stable-updates.js";
 import { ACP_TRUNCATION_NOTICE } from "./acp-transcript.js";
 
 let nextId = 0;
@@ -144,6 +149,50 @@ describe("stable ACP chunk appends", () => {
     expect(spies.total()).toBeLessThanOrEqual(CHUNK.length * chunks * 4);
     expect(state.acpSessionMessages?.get("m1")?.pending).toBe(CHUNK.repeat(chunks));
   });
+
+  test("a pending message retains a split emoji that exactly fills its cap", () => {
+    const state = runningState();
+    const prefix = "x".repeat(64 * 1024 - 4);
+    for (const text of [prefix + "\uD83D", "\uDE00"]) {
+      applyAcpSessionMessage(state, { messageId: "m1", content: { type: "text", text } }, true);
+    }
+    expect(state.acpSessionMessages?.get("m1")?.pending).toBe(prefix + "😀");
+  });
+
+  test.each(["summary", "linked message"] as const)(
+    "discarded %s chunks leave the row and read-side measurement alone",
+    (kind) => {
+      const state = runningState();
+      if (kind === "linked message") {
+        applyAcpSubagentUpdate(state, { sessionId: "child" });
+        applyAcpSessionMessage(state, { messageId: "m1", senderSessionId: "child" }, false);
+      }
+      const append = (text: string) => {
+        const content = { type: "text", text };
+        if (kind === "summary") {
+          applyAcpCompactionUpdate(state, { compactionId: "c1", content }, true);
+        } else {
+          applyAcpSessionMessage(state, { messageId: "m1", content }, true);
+        }
+      };
+      append("x".repeat(MAX_TOOL_OUTPUT_BYTES + 1));
+      const parts = () => state.messages.flatMap((message) => message.parts);
+      const content = () =>
+        parts().find((part) => part.content.endsWith(ACP_TRUNCATION_NOTICE))?.content;
+      const retained = content();
+      expect(retained).toBeDefined();
+      boundTranscriptForRead(state);
+      const revision = state.revision;
+
+      append("discarded");
+      expect(state.uncheckedTranscriptBytes).toBe(0);
+      spies = encodedBytes();
+      boundTranscriptForRead(state);
+      expect(spies.total()).toBe(0);
+      expect(state.revision).toBe(revision);
+      expect(content()).toBe(retained);
+    },
+  );
 
   test("a summary over its cap ends with the notice, and a summary patch starts it again", () => {
     const state = runningState();

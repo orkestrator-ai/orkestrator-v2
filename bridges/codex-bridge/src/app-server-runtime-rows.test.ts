@@ -485,6 +485,10 @@ describe("sub-agent probes while the parent is quiet", () => {
   }
 
   test("probes over an unchanged card publish nothing; a changed card still publishes", async () => {
+    const output = (text: string) => ({
+      type: "response_item",
+      payload: { type: "function_call_output", call_id: "call-exec-1", output: text },
+    });
     const childRecords: unknown[] = [
       {
         type: "session_meta",
@@ -499,6 +503,7 @@ describe("sub-agent probes while the parent is quiet", () => {
           arguments: JSON.stringify({ cmd: "echo lint" }),
         },
       },
+      output("old"),
     ];
     writeRollout("thread-1", [
       { type: "session_meta", payload: { id: "thread-1", cwd: "/tmp/ws" } },
@@ -509,6 +514,7 @@ describe("sub-agent probes while the parent is quiet", () => {
       message.parts.some((part) => part.subagentId === "child-1"),
     )!;
     expect((await childCard(h, sessionId))?.subagentName).toBe("Ada");
+    expect((await childCard(h, sessionId))?.subagentActions?.[0]?.toolOutput).toBe("old");
     const revision = row.revision;
     const before = h.events.length;
 
@@ -525,23 +531,20 @@ describe("sub-agent probes while the parent is quiet", () => {
     expect(patchesFor(h, row.id, before)).toEqual([]);
     expect(row.revision).toBe(revision);
 
-    writeRollout("child-1", [
-      ...childRecords,
-      {
-        type: "response_item",
-        payload: {
-          type: "function_call",
-          name: "exec_command",
-          call_id: "call-exec-2",
-          arguments: JSON.stringify({ cmd: "echo test" }),
-        },
-      },
-    ]);
+    writeRollout("child-1", [...childRecords, output("new")]);
     await waitUntil(
-      async () => (await childCard(h, sessionId))?.subagentActions?.length === 2,
-      "the changed child card was never republished",
+      async () => (await childCard(h, sessionId))?.subagentActions?.[0]?.toolOutput === "new",
+      "the equal-length change was never republished",
       5_000,
     );
+    expect((await childCard(h, sessionId))?.subagentActions).toHaveLength(1);
+    const changedAt = probedAt();
+    await waitUntil(
+      async () => probedAt() > changedAt,
+      "the updated card was not re-probed",
+      5_000,
+    );
+    await h.drain();
     expect(patchesFor(h, row.id, before)).toHaveLength(1);
     expect(row.revision).toBe(revision! + 1);
   });

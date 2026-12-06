@@ -26,6 +26,7 @@ import { restoreSessionCost } from "./acp-usage-cost.js";
 import { acpSignInEpoch } from "./acp-credentials.js";
 import {
   AcpProcess,
+  HttpError,
   MAX_MESSAGE_TEXT_BYTES,
   MAX_MESSAGES,
   MAX_PARTS_PER_MESSAGE,
@@ -44,12 +45,10 @@ import {
   MAX_TOOL_TITLE_BYTES,
   RPC_TIMEOUT_MS,
   catalogCache,
-  catalogProbe,
   clientSessionKeys,
   isObject,
   provider,
   rememberCatalog,
-  setCatalogProbe,
   sessions,
   stateFile,
   workingDirectory,
@@ -107,11 +106,18 @@ async function antigravityModels(
     return reusable.models;
   }
   reusableAntigravityModels = undefined;
-  const { models } = await probeCatalog(signal);
-  if (models.length > 0) {
-    reusableAntigravityModels = { models, listedAt: Date.now(), signInEpoch: acpSignInEpoch() };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const {
+      composer: { models },
+      signInEpoch,
+    } = await probeCatalog(signal);
+    if (signInEpoch !== acpSignInEpoch()) continue;
+    if (models.length > 0) {
+      reusableAntigravityModels = { models, listedAt: Date.now(), signInEpoch };
+    }
+    return models;
   }
-  return models;
+  throw new HttpError(503, "Antigravity sign-in state changed during model discovery");
 }
 
 export async function listNormalizedModels(
@@ -125,15 +131,22 @@ export async function listNormalizedModels(
   if (live.length > 0) return live;
   try {
     const probed = await probeCatalog(signal);
-    return probed.models;
+    return probed.composer.models;
   } catch {
     return [];
   }
 }
 
-export async function probeCatalog(signal?: AbortSignal): Promise<NativeAgentComposerState> {
+interface CatalogProbeResult {
+  composer: NativeAgentComposerState;
+  signInEpoch: number;
+}
+
+let catalogProbe: Promise<CatalogProbeResult> | undefined;
+
+async function probeCatalog(signal?: AbortSignal): Promise<CatalogProbeResult> {
   if (provider !== "antigravity" && catalogCache && catalogCache.models.length > 0)
-    return catalogCache;
+    return { composer: catalogCache, signInEpoch: acpSignInEpoch() };
   if (catalogProbe) return catalogProbe;
   const operation = (async () => {
     let child: AcpProcess | undefined;
@@ -155,14 +168,19 @@ export async function probeCatalog(signal?: AbortSignal): Promise<NativeAgentCom
       if (isObject(created) && typeof created.sessionId === "string") {
         child.notify("session/cancel", { sessionId: created.sessionId });
       }
-      return sessionConfig.composer;
+      // The RPC has recorded its sign-in outcome. Preserve that epoch across
+      // teardown, which can overlap another child's sign-in response.
+      return { composer: sessionConfig.composer, signInEpoch: acpSignInEpoch() };
     } finally {
       await child?.close();
-      setCatalogProbe(null);
     }
   })();
-  setCatalogProbe(operation);
-  return operation;
+  catalogProbe = operation;
+  try {
+    return await operation;
+  } finally {
+    catalogProbe = undefined;
+  }
 }
 
 /**

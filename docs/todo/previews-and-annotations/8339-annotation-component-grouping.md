@@ -20,22 +20,20 @@ one request change the component once.
 ### Tasks
 
 1. **Derive a component key for each note** in the backend, from the note's
-   own verified, named source hint captured directly on the target. Status: open.
+   own verified, named source hint captured directly on the target. Status: done.
 2. **Store and serve the key and the groups**: annotation field, list filter,
-   a groups read command, a capability and the contract entries. Status: open
-   (depends on 1).
+   a groups read command, a capability and the contract entries. Status: done.
 3. **Show groups in the annotation panel**: a Components scope, a chip on
-   grouped notes, and selecting a group into the batch tray. Status: open
-   (depends on 2).
+   grouped notes, and selecting a group into the batch tray. Status: done.
 4. **Send one request for a group and review it per page**: the
    shared-component flag, its brief, per-page review and per-note
-   resolution. Status: open (depends on 2).
+   resolution. Status: done.
 5. **Qualify it**: unit, renderer and real-stack coverage with no billed
-   turns; the live agent run goes to the checklist. Status: open (depends on
-   3 and 4).
+   turns; the live agent run goes to the checklist. Status: done (the live
+   run is the checklist item "8339 (retired) task 5").
 6. **Close the checklist item** "0047 (retired) task 7" in
    [7568](../manual-test/7568-manual-test-checklist.md) once tasks 1 to 5
-   are done. Status: open (depends on 5).
+   are done. Status: done (2026-12-06).
 
 ### 1. Derive a component key for each note
 
@@ -553,9 +551,75 @@ Keep the existing request limit. Prioritise one eligible note per page,
 and show the filtered group's wider coverage in the panel. The agent
 brief and result card use the selection that can actually be reviewed.
 
+### Build, 2026-12-06: the user's answers
+
+On 2026-12-06 the user chose every recommended option: the key is the
+nearest hint's verified path plus component name when captured on the
+target; no automatic group for notes without qualifying hints, with
+"treat as one shared component" for any batch (`source: "user"`); a group is
+two or more notes on two or more pages; `component` is stored on the
+annotation at commit with no backfill; a new read command plus a list
+`componentKey` filter; a Components scope and a chip; no stored exclusion
+(untick in the tray); over twenty eligible notes, distinct pages first, then
+latest activity; acceptance stays per note; qualification is unit, renderer
+and real-stack emitter runs with no billed turn, the live run going to the
+checklist.
+
+### Task 2. Protocol additions
+
+Chose a separate protocol module (`web-annotations-components.ts`, exported
+as `@orkestrator/protocol/web-annotations-components` and re-exported from
+`web-annotations`) for the component types, limits, qualification and
+preselection helpers. The alternative, adding them to `web-annotations.ts`,
+would have pushed that file past the 2000-line limit. The preselection is in
+the protocol so the backend and the renderer's test backend use one rule.
+`sharedComponent` is a critical prepare field, so an older backend refuses it
+rather than silently sending an unframed request.
+
+### Task 3. Group reads in the renderer
+
+Chose a revision-keyed read hook (`useWebAnnotationComponentGroups`) over
+adding groups to the synced cache. Groups are a derived read; refetching when
+the synced revision or generation moves keeps them current after any change
+(including from another client) without a second sync protocol. Identical
+reads (several chips of one group) share one request per revision. A group's
+members reuse the ordinary list registration with `componentKey`.
+
+### Task 3. Chip wording
+
+The chip's visible label is "Button · also on 2 other pages", because the
+longer "Shared component: Button, also noted on 2 other pages" truncated in
+the default panel width; the long form is its accessible name.
+
+### Task 4. Retarget and follow-up framing
+
+A retarget keeps the old request's framing (ticked, and still checked by the
+backend against the reused selections). A follow-up does not inherit it,
+because its notes are a subset the backend chose and may no longer qualify;
+the user can tick the box again.
+
+### Task 4. Per-page review placement
+
+The per-page list sits on the request card of every selected note's thread,
+above the ordinary result review. It names each note's page, outcome and
+capture, with "Open page" and "Review note"; it has no accept button, so
+acceptance stays per note.
+
+### Task 5. Real-stack run without a window
+
+Node mbp3 runs Electron specs only with visible windows (the headless mode is
+Linux-only), and test windows must stay hidden there. So the real-stack run
+is a headless integration test
+(`apps/desktop/tests/source-hint-component-groups.integration.test.ts`): the
+real Vite dev server and emitter, real Chromium, the desktop's own anchor
+script and capture parser, and the real backend service (save, group,
+restart, prepare). The Electron spec's source-hint expectations were updated
+for `placement` but not run here; the panel itself is covered by the
+component suite (`e2e/AnnotationComponentGroups.spec.ts`).
+
 ## Current state
 
-Nothing is built. Source hints, batches, per-note results and per-note
+Built on 2026-12-06 (tasks 1 to 6). Formerly: nothing is built. Source hints, batches, per-note results and per-note
 resolution already exist, so the build is mostly a key, a view and a
 request flag. Rated Low in the folder index: it is an optional extension and
 nothing breaks without it, although the user asked for it to be built.

@@ -375,7 +375,7 @@ builds, bridges and agent CLIs would outlive whatever stopped them.
   `chmod`, `/tmp`, signals, tmux. `tests/private-tmpdir.ts:35` hard-codes
   `/private/tmp`.
 - **CI.** Two Windows jobs already exist: `claude-hook-only-windows`
-  (`ci.yml:208`) and the Windows leg of `native-application-menu.yml`.
+  (`ci.yml`, run only when its inputs change) and the Windows leg of `native-application-menu.yml`.
 
 **Preferred approaches.**
 

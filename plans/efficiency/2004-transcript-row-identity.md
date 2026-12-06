@@ -222,6 +222,9 @@ Other findings, from their tests:
 
 ### Validation
 
+- Run on this branch (2026-12-06): web typecheck, `bun fmt --check` and
+  oxlint on the touched files, the 50 owning test files (1,291 tests, all
+  passing) and `mise run test:browser` (passed, 922 s).
 - Not run here: the `dev:test` frontend cycle with a fake model (stream a
   turn, scroll away and back, switch environment mid-turn, reload). No visual
   change is intended. Review preparation should run it.

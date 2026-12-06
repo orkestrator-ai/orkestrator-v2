@@ -21,7 +21,8 @@ to-do 0022's task analysis (retired 2026-11-11).
 ## Task analysis
 
 Analysed 2026-10-27 against `main` at `863b5782`; task 3 narrowed and task 5
-done 2026-12-03 against `main` at `7bf5f8ae`.
+done 2026-12-03 against `main` at `7bf5f8ae`; task 3 updated 2026-12-06 by
+efficiency item 2002, against `main` at `cd59fada5`.
 
 ### Tasks
 
@@ -237,6 +238,29 @@ Measured on omarchy-hp at `7bf5f8ae` (task 5) and in the weekly CI run
     - Pros: the strictest reading.
     - Cons: every host misses, including CI x64 at 3.15 s, so the target stops informing decisions.
 
+**Update (2026-12-06, efficiency item
+[2002](../../../plans/efficiency/2002-container-read-and-start-path.md)).**
+Task 3 stays open; neither change below sets the target.
+
+- **Gateway boot (D-6).** The firewall now loads the GitHub ranges and the
+  domain addresses with one `ipset restore` each instead of one `ipset add`
+  process per entry, and runs its readiness probes together. In the image on
+  beelink, 303 policy-2 entries load in 24 ms instead of 199 ms and 608
+  policy-3 entries in 18 ms instead of 397 ms. The overlap option above
+  (start the gateway before the runtime's storage and create) was not taken:
+  2002's Decision 3 takes the in-script change first. Fresh to ready was not
+  re-measured on the reference host; the next omarchy-hp or CI run shows
+  the gateway step's new share.
+- **Benchmark coverage (D-1).** `container-benchmarks.test.ts` has a new
+  `start_environment` case: the real start command (`startEnvironmentOnce`)
+  on a warm restart, from the command to its last post-ready step, with the
+  operation's phases, the Docker calls and each call's duration
+  (`results.startEnvironment`). On beelink it measured 2.5 to 2.7 s and 16
+  calls after 2002's start-path changes (18 before). That figure includes
+  the storage marker helper (about 0.53 s) and the post-ready steps the
+  older warm-start figure leaves out, so it is not comparable with the
+  ≤ 2 s warm-start target.
+
 ### 4. Record the CI numbers, arm64 included
 
 **Problem.** 0022 says Linux arm64 has never been measured, but four CI runs measured it.
@@ -340,6 +364,9 @@ difference.
   boot (task 3).
 - The CI figures for both architectures and the reference-host runs are in
   `container-qualification.md`.
+- Since efficiency item 2002 (2026-12-06) the gateway firewall loads its
+  sets with `ipset restore`, and the benchmark also reports the whole start
+  command (`startEnvironment`), not only gateway to ready.
 
 ## Outstanding work
 
@@ -505,6 +532,17 @@ Not offered as an option.
   ran the harness.
 - The CI "readiness polls" item under Needs verification is answered (one
   exec on both architectures) and was removed.
+
+### Task 3: gateway and benchmark changes recorded, target unchanged (2026-12-06)
+
+Done by efficiency item 2002, which names this task under its to-dos.
+
+- Recorded what 2002 changed in the gateway boot and in the harness, with
+  the beelink figures, under task 3. Status, Needs you and rating are
+  unchanged: the fresh-to-ready target decision still needs a reference-host
+  or CI run with the batched firewall, which 2002 did not make.
+- Did not take the overlap option: it changes the start operation's
+  ordering, and 2002's Decision 3 recommends the in-script change first.
 
 ## Constraints and rationale
 

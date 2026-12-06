@@ -484,6 +484,68 @@ describe("sub-agent probes while the parent is quiet", () => {
     return { h, sessionId };
   }
 
+  test("probes over an unchanged card publish nothing; a changed card still publishes", async () => {
+    const childRecords: unknown[] = [
+      {
+        type: "session_meta",
+        payload: { id: "child-1", cwd: "/tmp/ws", agent_nickname: "Ada", agent_role: "explorer" },
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "exec_command",
+          call_id: "call-exec-1",
+          arguments: JSON.stringify({ cmd: "echo lint" }),
+        },
+      },
+    ];
+    writeRollout("thread-1", [
+      { type: "session_meta", payload: { id: "thread-1", cwd: "/tmp/ws" } },
+    ]);
+    writeRollout("child-1", childRecords);
+    const { h, sessionId } = await turnWithPendingChild(20);
+    const row = (await assistantRows(h, sessionId)).find((message) =>
+      message.parts.some((part) => part.subagentId === "child-1"),
+    )!;
+    expect((await childCard(h, sessionId))?.subagentName).toBe("Ada");
+    const revision = row.revision;
+    const before = h.events.length;
+
+    // Let the timer re-probe the unchanged child at least twice.
+    const probedAt = () =>
+      (h.runtime as unknown as { threadState: Map<string, ThreadRuntimeState> }).threadState.get(
+        "thread-1",
+      )!.render.subagentProbedAt;
+    for (let probe = 0; probe < 2; probe++) {
+      const last = probedAt();
+      await waitUntil(async () => probedAt() > last, "the child card was not re-probed", 5_000);
+      await h.drain();
+    }
+    expect(patchesFor(h, row.id, before)).toEqual([]);
+    expect(row.revision).toBe(revision);
+
+    writeRollout("child-1", [
+      ...childRecords,
+      {
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          name: "exec_command",
+          call_id: "call-exec-2",
+          arguments: JSON.stringify({ cmd: "echo test" }),
+        },
+      },
+    ]);
+    await waitUntil(
+      async () => (await childCard(h, sessionId))?.subagentActions?.length === 2,
+      "the changed child card was never republished",
+      5_000,
+    );
+    expect(patchesFor(h, row.id, before)).toHaveLength(1);
+    expect(row.revision).toBe(revision! + 1);
+  });
+
   test("repeated publishes keep the existing probe timer", async () => {
     const { h } = await turnWithPendingChild();
     const timer = probeTimer(h);
@@ -589,6 +651,36 @@ describe("revised rows before the live window", () => {
     ).registry;
     registry.bumpContentEpoch(registry.getSession(sessionId));
     expect((await read(window)).value.revisedMessages).toBeUndefined();
+  });
+});
+
+describe("transcript reads", () => {
+  test("an unchanged read builds no status and scans no journal", async () => {
+    const { h, sessionId } = await startTurn();
+    response(h, 1);
+    await h.drain();
+    const app = new Hono();
+    registerCodexTranscriptRoutes(app, h.runtime);
+    const read = async (params: Record<string, string>): Promise<any> =>
+      (await app.request(`/session/${sessionId}/transcript?${new URLSearchParams(params)}`)).json();
+    const first = await read({ version: "2" });
+    const internals = h.runtime as unknown as {
+      context: { journal: { latestForSession(id: string): unknown } };
+    };
+    const status = spyOn(h.runtime, "getStatus");
+    const journal = spyOn(internals.context.journal, "latestForSession");
+    try {
+      expect(await read({ version: "2", knownToken: first.token })).toEqual({
+        version: 2,
+        status: "unchanged",
+        token: first.token,
+      });
+      expect(status).not.toHaveBeenCalled();
+      expect(journal).not.toHaveBeenCalled();
+    } finally {
+      status.mockRestore();
+      journal.mockRestore();
+    }
   });
 });
 

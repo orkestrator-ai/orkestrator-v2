@@ -2,6 +2,7 @@
 import {
   Cursor,
   JsonlLocalAgentStore,
+  type LocalAgentDocument,
   createAgentPlatform,
   getDefaultSdkStateRoot,
   type AgentOptions,
@@ -95,10 +96,59 @@ export function resetCursorSandboxBootstrapForTests(): void {
  * Read failures propagate; they are not evidence that a session is unused.
  */
 export async function hasUnusedInitialRun(agentId: string): Promise<boolean> {
-  const agent = await cursorLocalAgentStore.agents.get({ agentId });
+  return agentHasUnusedInitialRun(await cursorLocalAgentStore.agents.get({ agentId }));
+}
+
+/** Agent records read per page while the picker indexes the store. */
+const AGENT_INDEX_PAGE = 2_000;
+/** Pages the picker reads before falling back to one lookup per agent. */
+const AGENT_INDEX_MAX_PAGES = 5;
+
+/**
+ * Agent records for `agentIds`, read from the store once rather than once per
+ * id.
+ *
+ * The JSONL store re-reads and re-parses the whole `agents.ndjson` on every
+ * `agents.get`, so screening a picker page of N agents one id at a time read
+ * the file N times. Listing reads it once per page, and the page is large
+ * enough that a workspace's store normally fits in one. `lookup` answers
+ * `null` for an id the store was read through without finding, and
+ * `undefined` for one left unread when the page bound was reached, which the
+ * caller then looks up on its own. A failed list propagates: it is not
+ * evidence about any agent.
+ */
+export async function readAgentRecords(
+  agentIds: readonly string[],
+): Promise<(agentId: string) => LocalAgentDocument | null | undefined> {
+  const wanted = new Set(agentIds);
+  const found = new Map<string, LocalAgentDocument>();
+  let cursor: string | undefined;
+  let complete = false;
+  for (let page = 0; page < AGENT_INDEX_MAX_PAGES && found.size < wanted.size; page += 1) {
+    const result = await cursorLocalAgentStore.agents.list({
+      filter: { limit: AGENT_INDEX_PAGE, ...(cursor ? { cursor } : {}) },
+    });
+    for (const agent of result.items) {
+      if (wanted.has(agent.agentId)) found.set(agent.agentId, agent);
+    }
+    cursor = result.nextCursor;
+    if (!cursor) {
+      complete = true;
+      break;
+    }
+  }
+  return (agentId) => found.get(agentId) ?? (complete ? null : undefined);
+}
+
+/**
+ * {@link hasUnusedInitialRun} for a record the caller already read. `null`
+ * means the store has no such agent.
+ */
+export async function agentHasUnusedInitialRun(agent: LocalAgentDocument | null): Promise<boolean> {
   if (!agent || agent.status !== "idle" || !agent.activeRunId || agent.latestCheckpoint) {
     return false;
   }
+  const agentId = agent.agentId;
   const run = await cursorLocalAgentStore.runs.get({ agentId, runId: agent.activeRunId });
   return Boolean(
     run &&

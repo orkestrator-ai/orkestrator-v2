@@ -3,13 +3,13 @@ id: 1003
 title: "Bridges: small fixes"
 phase: 1
 plan: "B-3, B-4, B-5, B-8, B-9, B-10, B-12, B-13, B-14"
-status: not-started
+status: in-progress
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline db043bd4"
+branch: "bridge-fixes-4ba4a06f66d1-r1"
 pr: ""
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # 1003 · Bridges: small fixes
@@ -44,26 +44,26 @@ reads, and stop doing whole-history work per chunk. Read
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **B-3.** In `reconcileCodexSubagentTimeline`, return before `currentParts.set(key, part)` when the fingerprint matches. Replace the whole-card `JSON.stringify` fingerprint with a cheap signature (state, action count, last action id and length).
-- [ ] **B-5.** Send `excludeTurns: true` on `thread/resume` and on fork, and remove `extractTurns` if nothing reads its result. First confirm the pinned app-server honours the flag (generated `ThreadResumeParams.ts:38-44`); see Decisions.
-- [ ] **B-14.** Compare the transcript token first and build status only on a mismatch.
-- [ ] **B-4.** Route `usage_update` and `state_update` through `markStateChanged` and `scheduleStreamingPersist`.
-- [ ] **B-8.** Use `BoundedTextAppender` for `session_message_chunk` and `compaction_summary_chunk`; check the last row before searching from the start.
-- [ ] **B-9.** Reuse the model list for a short window, invalidated when sign-in state changes.
-- [ ] **B-10.** Read `agents.ndjson` once per request and index it by id.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **B-3.** In `reconcileCodexSubagentTimeline`, return before `currentParts.set(key, part)` when the fingerprint matches. Replace the whole-card `JSON.stringify` fingerprint with a cheap signature (state, action count, last action id and length).
+- [x] **B-5.** Send `excludeTurns: true` on `thread/resume` and on fork, and remove `extractTurns` if nothing reads its result. First confirm the pinned app-server honours the flag (generated `ThreadResumeParams.ts:38-44`); see Decisions.
+- [x] **B-14.** Compare the transcript token first and build status only on a mismatch.
+- [x] **B-4.** Route `usage_update` and `state_update` through `markStateChanged` and `scheduleStreamingPersist`.
+- [x] **B-8.** Use `BoundedTextAppender` for `session_message_chunk` and `compaction_summary_chunk`; check the last row before searching from the start.
+- [x] **B-9.** Reuse the model list for a short window, invalidated when sign-in state changes.
+- [x] **B-10.** Read `agents.ndjson` once per request and index it by id.
 - [ ] **B-12.** Put a short trailing delay on the command-change persist trigger. See Decisions.
-- [ ] **B-13.** Cache the tool card's title and argument rendering per call id.
+- [x] **B-13.** Cache the tool card's title and argument rendering per call id.
 
 ## Tests
 
-- [ ] Codex: two probes over an unchanged sub-agent card emit no `message.patched` and leave the row revision where it was; a changed card still publishes.
-- [ ] Codex: a resume sends `excludeTurns: true`, and the transcript still hydrates from the rollout.
-- [ ] Codex: an unchanged transcript read does not build status or scan the journal.
-- [ ] ACP: a usage update moves the state revision only, and a burst of them produces at most one whole-state write a second.
-- [ ] ACP: appending N chunks encodes O(N) bytes in total (count through a spy on the appender).
-- [ ] Cursor: `/session/list` with many agents reads the file once.
-- [ ] Pi: repeated `tool_execution_update` for one call renders its title and arguments once, and a custom tool still degrades to a plain card.
+- [x] Codex: two probes over an unchanged sub-agent card emit no `message.patched` and leave the row revision where it was; a changed card still publishes.
+- [x] Codex: a resume sends `excludeTurns: true`, and the transcript still hydrates from the rollout.
+- [x] Codex: an unchanged transcript read does not build status or scan the journal.
+- [x] ACP: a usage update moves the state revision only, and a burst of them produces at most one whole-state write a second.
+- [x] ACP: appending N chunks encodes O(N) bytes in total (count through a spy on the appender).
+- [x] Cursor: `/session/list` with many agents reads the file once.
+- [x] Pi: repeated `tool_execution_update` for one call renders its title and arguments once, and a custom tool still degrades to a plain card.
 
 ## Invariants to keep
 
@@ -103,4 +103,152 @@ streams only.
 
 ## Notes
 
+### Status (2026-12-06)
+
+Every box is done except **B-12**, which is deliberately left open: its only
+option needs maintainer sign-off (Decision 2), so the change was not made.
+The item stays `in-progress` until that decision is taken. If the maintainer
+chooses "leave as is", strike the B-12 box with that dated decision and set the
+item `done`; if they choose the delay, a follow-up makes it.
+
+### Open decision: B-12 (needs maintainer sign-off)
+
+Re-checked 2026-12-06: `bridges/cursor-bridge/src/command-changes.ts:127`
+still calls `schedulePersist()` directly when a measured shell command changes
+files, and `schedulePersist` (`persistence.ts:206`) queues a whole-state
+re-encode and fsync with no delay. The finding stands. Options are in
+Decision 2; the recommended one (a short trailing delay on that trigger only)
+weakens how soon that record reaches disk, so it waits for the maintainer.
+
+### Drift found when re-opening the sites (2026-12-06, against `cd59fada5`)
+
+- **B-3.** `reconcileCodexSubagentTimeline` is still at
+  `codex-collaboration.ts:517-546`. Its caller in `render-turn.ts` is now at
+  `:878-884` (`:484-500` is now the loader's part mapping), and
+  `app-server-runtime-rows.ts:393-415` is now `scheduleSubagentProbe`. A
+  second whole-card `JSON.stringify` fingerprint the report did not cite is in
+  `trackedAgainRenderState` (`app-server-runtime-rows.ts:247`); it now uses the
+  same signature.
+- **B-5.** `resumeThread` is at `app-server-engine.ts:2085-2108`,
+  `forkThread` at `:2149-2174`, `extractTurns` at `:2746`. Callers as cited;
+  `app-server-runtime-sessions.ts:200` was the one passing `includeTurns: true`.
+- **B-14.** The route read is at `transcript-routes.ts:70-73`; `getStatus` is
+  at `app-server-runtime-sessions.ts:1549` (`:1457-1482` is now
+  `getCachedMessages`), and the journal sort is its `latestForSession` call.
+- **B-4.** `acp-context.ts:1815-1852` no longer holds the usage path (it is
+  vendor MCP code). The real site is the usage branch of `applySessionUpdate`
+  (`acp-session.ts:2041-2055`) and `recordTurnUsage` (about `:2576-2668`).
+  `acp-state-revision.ts` and `acp-persist-writer.ts:231-293` match.
+- **B-8.** `writeSessionMessagePart` is at about `acp-stable-updates.ts:366-396`
+  and the compaction append at about `:533-536`. Rows were already searched
+  newest first; the search from index 0 was over the *parts* of a row, which
+  now search from the last part backwards.
+- **B-9.** `acp-persistence.ts:83-130` and `acp-http.ts:231-234` match.
+- **B-10.** `agent-session.ts:950-1022` matches. The per-agent read is
+  `hasUnusedInitialRun` (`sdk-runtime.ts:97`), one `agents.get` per listed
+  agent, each a whole re-read of `agents.ndjson` in the SDK's JSONL store,
+  plus a `runs.get` for the few that pass the agent-level screen.
+- **B-12.** As cited; see above.
+- **B-13.** `translate.ts:457-541` (`applyToolExecution`), `:1183-1192`
+  (`chargeToolPart`), `tool-rendering.ts:95-145` (`renderToolCall`) and
+  `:317-340` (`boundArguments`) match.
+
+### What each fix does (2026-12-06)
+
+- **B-3.** The reconcile returns before storing the probe's fresh part when
+  the signature matches, so the stored object (compared by reference when
+  published) is unchanged, the row revision stays and no `message.patched` is
+  emitted. The fingerprint is `codexSubagentCardSignature`: the card's scalar
+  fields, its action count, and per action its kind, tool name, state, title,
+  and content, output and error *lengths*, never the text. It covers every
+  action rather than only the last one the box names: a parallel call in the
+  middle can finish while the last action stays the same, and a last-action
+  signature would leave that card stale. It is still one pass with no output
+  text.
+- **B-5.** `thread/resume` and `thread/fork` send `excludeTurns: true`; the
+  resume no longer calls `extractTurns`, and the unused `includeTurns` option
+  of `ResumeThreadOptions` is gone. `extractTurns` stays because
+  `readThread(includeTurns)` still uses it. Decision 1 case: the pinned
+  app-server is codex 0.173.0 (`app-server/generated/protocol-manifest.json`),
+  and the generated `ThreadResumeParams.ts:37-44` and `ThreadForkParams.ts:36-43`
+  both document `excludeTurns` ("return only thread metadata ... without
+  populating `thread.turns`"), so this is the documented case. No code read a
+  resume's `thread.turns`; every `.turns` reader uses `thread/read`. Not
+  checked against a real provider (needs the user's approval).
+- **B-14.** A new `getTranscriptStamp(sessionId)` returns only the token's
+  counters (title as `getStatus` reports it, engine generation, message
+  revision, content epoch). Every transcript route uses it instead of
+  `getStatus`, so none builds status or reads the dispatch journal, whether or
+  not the token matches. It never touches liveness.
+- **B-4.** `usage_update` and `state_update` call `recordTurnUsage` with
+  `"state-streaming"`: `markStateChanged` plus `scheduleStreamingPersist`. The
+  once-per-turn carriers (prompt result, vendor `turn_completed` and
+  `response_completed`) keep the session revision and prompt write. Usage from
+  those two updates can now take up to a second to reach disk; shutdown still
+  flushes it.
+- **B-8.** One module-level `BoundedTextAppender` (reserve-notice policy)
+  handles the pending message text, the child message part and the compaction
+  summary. A buffer at its cap now ends with the same truncation notice the
+  other ACP text appends use, where before it was cut silently.
+- **B-9.** Antigravity's `GET /global/models` reuses the last successful,
+  non-empty list for 30 s (`ANTIGRAVITY_MODEL_REUSE_MS`). A new sign-in counter
+  (`acpSignInEpoch`) moves on every recorded sign-in refusal and on a success
+  that clears one, and ends the reuse. Bound: one process-wide entry, not per
+  session, so a session close does not free it (it is not session state).
+  After a sign-out from a terminal, the list can be stale for up to 30 s until
+  a session request records the refusal.
+- **B-10.** The picker screen reads the agent records once per request
+  (`readAgentRecords`: `agents.list` in pages of 2,000, at most 5 pages, ids
+  left unread fall back to their own lookup) and checks each listed agent
+  against that index. A failed index read keeps every row, as a failed lookup
+  kept its row before. The SDK's own `Agent.list` that produces the page is a
+  separate, unchanged read, so a request now reads the file twice rather than
+  1 + N times.
+- **B-13.** The tool card's title, bounded arguments and todo list are
+  rendered once per call (`renderToolInput`) and kept beside the call's
+  remembered input, reused while the SDK passes the same arguments object (the
+  pinned Pi SDK passes the same object on start and every update). The cache
+  lives in the existing `toolInputs` entry, so it shares its 256-call bound and
+  is freed when the call settles or is interrupted, the turn resets, or the
+  session's rendered history resets.
+
+### Measurement
+
+None required: every box here is a Phase 1 small fix whose mechanism is
+plain (`docs/development/efficiency-harness.md`, "Rules for efficiency
+changes"). Each test below counts the work the fix removes.
+
 ## Work log
+
+- 2026-12-06: build pipeline `db043bd4`. Implemented B-3, B-4, B-5, B-8,
+  B-9, B-10, B-13 and B-14 with the tests below; B-12 left open for the
+  maintainer.
+  - Codex (`app-server-runtime-rows.test.ts`): "probes over an unchanged card
+    publish nothing; a changed card still publishes" (fails with 80 extra
+    patches on the old reconcile); "transcript reads > an unchanged read
+    builds no status and scans no journal". `codex-collaboration.test.ts`:
+    "an unchanged card keeps the part already stored; a changed one replaces
+    it", "the card signature ignores action text it does not need".
+    `engine/app-server-engine.test.ts`: "resume and fork ask app-server to
+    leave the turn history out" (replaces "resume returns reconstructed
+    turns"). `app-server-runtime-sessions.test.ts`: "a resume asks for no turn
+    history and still hydrates from the rollout". The fake app-server returns
+    `turns: []` on a resume that sends `excludeTurns`.
+  - ACP: `acp-state-revision.test.ts` "usage_update and state_update move the
+    state revision only"; `acp-persist-writer.test.ts` "a burst of usage
+    updates shares one streaming write, not one whole-state write each" (50
+    updates, one 1 s timer, no 25 ms write); new
+    `acp-stable-updates-chunks.test.ts` (1,000 and 600 chunks encode at most
+    4x the appended bytes, counted through spies on the appender and
+    `Buffer`; the cap notice); `acp-antigravity-sign-in.test.ts` "listings in
+    a row share one probe child". The existing "model discovery does not
+    reuse a catalogue after the current login fails" now records the refusal
+    through a session request first, since a listing alone is now reused.
+    All six new tests fail on the old code.
+  - Cursor (`initial-run.test.ts`, real JSONL store): "the picker reads the
+    agent records once however many agents it lists" (41 agents: one
+    `agents.list`, no `agents.get`; fails on the old code with zero lists),
+    "a picker whose agent index cannot be read offers every row".
+  - Pi (`translate.test.ts`): repeated updates read the arguments once (a
+    counting getter); a reused call id renders the new title; custom tools
+    with odd partial results or non-object arguments still give a plain card.

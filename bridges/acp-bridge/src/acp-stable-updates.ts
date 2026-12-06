@@ -31,7 +31,13 @@ import {
   type JsonObject,
   type SessionState,
 } from "./acp-context.js";
-import { boundedString, contentText, truncateUtf8 } from "./acp-transcript.js";
+import { BoundedTextAppender } from "@orkestrator/protocol/node/bridge-transcript-text";
+import {
+  ACP_TRUNCATION_NOTICE,
+  boundedString,
+  contentText,
+  truncateUtf8,
+} from "./acp-transcript.js";
 import {
   applyAcpPlanUpdate,
   commitToolPartMutation,
@@ -57,6 +63,20 @@ export const MAX_ACP_SESSION_MESSAGE_VIEWS = 256;
 /** Text a message holds before it is tied to a card, per message. */
 const MAX_PENDING_SESSION_MESSAGE_BYTES = 64 * 1024;
 const MAX_ID_BYTES = MAX_TOOL_ID_BYTES - ACP_SUBAGENT_TOOL_PREFIX.length - 1;
+
+/**
+ * Appends `session_message_chunk` and `compaction_summary_chunk` text. Each
+ * owner (a pending message view, a child-message part, a compaction part)
+ * remembers its buffer's byte length, so a chunk costs its own bytes rather
+ * than re-encoding everything before it, and a buffer at its cap costs one
+ * lookup per later chunk. Its own saturation set, because a replacement
+ * (`session_message`, a compaction `summary` patch) starts the buffer again
+ * and clears it. Bounds: one weak memo entry per live owner.
+ */
+const chunkAppender = new BoundedTextAppender({
+  notice: ACP_TRUNCATION_NOTICE,
+  policy: "reserve-notice",
+});
 
 /** The stable kinds this module applies, all of which change the transcript. */
 export const STABLE_TRANSCRIPT_UPDATE_KINDS = [
@@ -351,15 +371,23 @@ export function applyAcpSessionMessage(
     }
   }
   if (!view.toolUseId) {
-    view.pending = truncateUtf8(
-      replacement !== undefined ? replacement + appended : view.pending + appended,
-      MAX_PENDING_SESSION_MESSAGE_BYTES,
-    );
+    if (replacement !== undefined) {
+      chunkAppender.saturated.delete(view);
+      view.pending = truncateUtf8(replacement + appended, MAX_PENDING_SESSION_MESSAGE_BYTES);
+    } else {
+      view.pending = chunkAppender.append(
+        view.pending,
+        appended,
+        MAX_PENDING_SESSION_MESSAGE_BYTES,
+        view,
+      ).value;
+    }
     return;
   }
   const text = replacement !== undefined ? replacement : view.pending + appended;
   const replace = replacement !== undefined;
   view.pending = "";
+  chunkAppender.saturated.delete(view);
   if (!replace && !text) return;
   writeSessionMessagePart(state, view.toolUseId, messageId, text, replace);
 }
@@ -375,11 +403,7 @@ function writeSessionMessagePart(
   const card = findToolPart(state, toolUseId);
   if (!card) return;
   const sourcePartId = `session-message:${messageId}`;
-  let part = card.owner.parts.find(
-    (candidate): candidate is BridgeTextPart =>
-      candidate.type === "text" && candidate.sourcePartId === sourcePartId,
-  );
-  const before = part ? Buffer.byteLength(part.content) : 0;
+  let part = sessionMessagePart(card.owner, sourcePartId);
   if (!part) {
     if (!roomForChildText(state, card.owner, toolUseId)) return;
     part = {
@@ -392,11 +416,31 @@ function writeSessionMessagePart(
     };
     card.owner.parts.push(part);
   }
-  part.content = truncateUtf8(replace ? text : part.content + text, MAX_TOOL_OUTPUT_BYTES);
-  state.uncheckedTranscriptBytes += Math.max(0, Buffer.byteLength(part.content) - before);
+  if (replace) {
+    const before = chunkAppender.byteLength(part.content, part);
+    chunkAppender.saturated.delete(part);
+    part.content = truncateUtf8(text, MAX_TOOL_OUTPUT_BYTES);
+    state.uncheckedTranscriptBytes += Math.max(0, Buffer.byteLength(part.content) - before);
+  } else {
+    part.content = chunkAppender.append(part.content, text, MAX_TOOL_OUTPUT_BYTES, part).value;
+    // The chunk's own bytes: an upper bound on the growth, never the whole text.
+    state.uncheckedTranscriptBytes += Buffer.byteLength(text);
+  }
   notePartMutation(state, part);
   markTranscriptChanged(state);
   scheduleStreamingPersist();
+}
+
+/** A streamed message is normally the row's last part, so search from the end. */
+function sessionMessagePart(
+  owner: BridgeMessage,
+  sourcePartId: string,
+): BridgeTextPart | undefined {
+  for (let index = owner.parts.length - 1; index >= 0; index -= 1) {
+    const candidate = owner.parts[index]!;
+    if (candidate.type === "text" && candidate.sourcePartId === sourcePartId) return candidate;
+  }
+  return undefined;
 }
 
 /** A child's messages share its card's nested-part bound; past it they are dropped. */
@@ -523,14 +567,20 @@ export function applyAcpCompactionUpdate(
     found = part;
   }
   const part = found;
-  const before = Buffer.byteLength(part.content) + Buffer.byteLength(part.toolError ?? "");
   if (chunk) {
-    part.content = truncateUtf8(part.content + contentText(update.content), MAX_TOOL_OUTPUT_BYTES);
+    const addition = contentText(update.content);
+    part.content = chunkAppender.append(part.content, addition, MAX_TOOL_OUTPUT_BYTES, part).value;
+    // The chunk's own bytes: an upper bound on the growth, never the whole text.
+    state.uncheckedTranscriptBytes += Buffer.byteLength(addition);
   } else {
+    const before =
+      chunkAppender.byteLength(part.content, part) + Buffer.byteLength(part.toolError ?? "");
+    // A `summary` replaces the text, so its cap starts again.
+    if ("summary" in update) chunkAppender.saturated.delete(part);
     applyCompactionPatch(part, update);
+    const after = Buffer.byteLength(part.content) + Buffer.byteLength(part.toolError ?? "");
+    state.uncheckedTranscriptBytes += Math.max(0, after - before);
   }
-  const after = Buffer.byteLength(part.content) + Buffer.byteLength(part.toolError ?? "");
-  state.uncheckedTranscriptBytes += Math.max(0, after - before);
   notePartMutation(state, part);
   markTranscriptChanged(state);
   scheduleStreamingPersist();
@@ -562,8 +612,12 @@ function findCompactionPart(
   state: SessionState,
   compactionId: string,
 ): BridgeCompactionPart | undefined {
+  // Newest row first, and within a row from its last part: a streaming
+  // summary's part is normally the last one.
   for (let row = state.messages.length - 1; row >= 0; row -= 1) {
-    for (const part of state.messages[row]!.parts) {
+    const parts = state.messages[row]!.parts;
+    for (let index = parts.length - 1; index >= 0; index -= 1) {
+      const part = parts[index]!;
       if (part.type === "compaction" && part.compactionId === compactionId) return part;
     }
   }

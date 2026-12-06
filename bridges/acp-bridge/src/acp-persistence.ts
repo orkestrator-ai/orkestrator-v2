@@ -23,6 +23,7 @@ import {
 } from "./session-config.js";
 import { parsePersistedAcpTurnUsage } from "./usage.js";
 import { restoreSessionCost } from "./acp-usage-cost.js";
+import { acpSignInEpoch } from "./acp-credentials.js";
 import {
   AcpProcess,
   MAX_MESSAGE_TEXT_BYTES,
@@ -80,10 +81,43 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("bridge.acp");
 
+/**
+ * How long an Antigravity model list is reused. Its catalogue depends on the
+ * account, so it comes from a probe child rather than the shared catalogue,
+ * and a probe is a whole agent start and teardown; a picker that asks several
+ * times in a row reuses one answer instead (efficiency 1003, B-9). A change in
+ * the recorded sign-in state (`acpSignInEpoch`) ends the reuse at once.
+ */
+export const ANTIGRAVITY_MODEL_REUSE_MS = 30_000;
+/** At most one entry: the last successful, non-empty listing. */
+let reusableAntigravityModels:
+  { models: NativeAgentComposerState["models"]; listedAt: number; signInEpoch: number } | undefined;
+
+async function antigravityModels(
+  signal?: AbortSignal,
+): Promise<NativeAgentComposerState["models"]> {
+  const reusable = reusableAntigravityModels;
+  const age = Date.now() - (reusable?.listedAt ?? 0);
+  if (
+    reusable &&
+    reusable.signInEpoch === acpSignInEpoch() &&
+    age >= 0 &&
+    age < ANTIGRAVITY_MODEL_REUSE_MS
+  ) {
+    return reusable.models;
+  }
+  reusableAntigravityModels = undefined;
+  const { models } = await probeCatalog(signal);
+  if (models.length > 0) {
+    reusableAntigravityModels = { models, listedAt: Date.now(), signInEpoch: acpSignInEpoch() };
+  }
+  return models;
+}
+
 export async function listNormalizedModels(
   signal?: AbortSignal,
 ): Promise<NativeAgentComposerState["models"]> {
-  if (provider === "antigravity") return (await probeCatalog(signal)).models;
+  if (provider === "antigravity") return antigravityModels(signal);
   const live = mergeComposerCatalog(provider, [
     ...(catalogCache ? [catalogCache] : []),
     ...[...sessions.values()].map((state) => state.sessionConfig.composer),

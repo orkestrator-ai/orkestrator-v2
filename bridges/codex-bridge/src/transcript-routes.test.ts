@@ -79,10 +79,10 @@ function harness(initial: Partial<FakeSession> = {}) {
     messageRevision: 1,
     ...initial,
   };
-  const touches: Array<boolean | undefined> = [];
+  const stampReads: string[] = [];
   const runtime: CodexTranscriptRuntime = {
-    getStatus: (sessionId, touch) => {
-      touches.push(touch);
+    getTranscriptStamp: (sessionId) => {
+      stampReads.push(sessionId);
       return sessionId === "session-1"
         ? {
             title: "Codex session",
@@ -104,7 +104,7 @@ function harness(initial: Partial<FakeSession> = {}) {
     expect(response.status).toBe(200);
     return response.json();
   };
-  return { app, session, touches, read };
+  return { app, session, stampReads, read };
 }
 
 const transcript = (params: Record<string, string> = {}) =>
@@ -145,8 +145,8 @@ describe("Codex v2 transcript summaries", () => {
     expect(v2.value.messages[1].parts[0].detail.fields).toEqual(["toolOutput"]);
   });
 
-  test("answers unchanged for its own token without touching liveness", async () => {
-    const { read, touches } = harness({ messages: [toolMessage("tool", bigOutput)] });
+  test("answers unchanged for its own token from the stamp alone", async () => {
+    const { read, stampReads } = harness({ messages: [toolMessage("tool", bigOutput)] });
     const first = await read(transcript({ version: "2" }));
     expect(await read(transcript({ version: "2", knownToken: first.token }))).toEqual({
       version: 2,
@@ -162,7 +162,8 @@ describe("Codex v2 transcript summaries", () => {
     });
     await read(detail("bd1.x"));
     await read(page({ cursor: "bp1.x" }));
-    expect(touches.every((touch) => touch === false)).toBe(true);
+    // Liveness is untouched by construction: the seam has no status read.
+    expect(stampReads.every((id) => id === "session-1")).toBe(true);
   });
 });
 
@@ -316,7 +317,7 @@ function codexContractAdapter(): BridgeTranscriptContractAdapter<BridgeSession> 
 
   function runtimeOver(registry: ThreadRegistry): CodexTranscriptRuntime {
     return {
-      getStatus: (sessionId) => {
+      getTranscriptStamp: (sessionId) => {
         const session = registry.getSession(sessionId);
         return session
           ? {

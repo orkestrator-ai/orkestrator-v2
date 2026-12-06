@@ -2098,12 +2098,14 @@ export class AppServerEngine implements CodexEngine {
         extra,
         instructions,
       ),
+      // No caller reads the resumed history: transcripts hydrate from the
+      // rollout, and turn ids come from `thread/read`. Without this flag
+      // app-server serialises every turn of the thread into the response.
+      excludeTurns: true,
     });
     this.assertPermissionProfile(response.activePermissionProfile, options.config);
     const thread = this.bindThread(response.thread, options.config, response.model);
     await this.assertNoToolHistory(thread.id ?? threadId, options.config, true);
-    // app-server reconstructs turn history on resume by default.
-    thread.turns = this.extractTurns(response.thread);
     return thread;
   }
 
@@ -2170,6 +2172,8 @@ export class AppServerEngine implements CodexEngine {
         extra,
         instructions,
       ),
+      // The fork's transcript hydrates from its rollout, as a resume's does.
+      excludeTurns: true,
     });
     this.assertPermissionProfile(response.activePermissionProfile, config);
     return this.bindThread(response.thread, config, response.model);

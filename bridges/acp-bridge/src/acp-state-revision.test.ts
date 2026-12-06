@@ -489,6 +489,20 @@ describe("state revision harness", () => {
       }),
     ).rejects.toThrow(/silent error: the state read changed but its revision did not move/);
   });
+
+  test("usage_update and state_update move the state revision only", async () => {
+    const { state } = fixture("revision-usage-state-only");
+    const send = (update: JsonObject) =>
+      applySessionUpdate(state, { sessionId: VENDOR_SESSION, update });
+    const transcriptBefore = acpTranscriptRevision(state);
+    const stateBefore = stateRevisions.peek(state.id);
+    send({ sessionUpdate: "usage_update", used: 120, size: 2_000 });
+    send({ sessionUpdate: "state_update", usage: { inputTokens: 10, outputTokens: 5 } });
+    expect(stateRevisions.peek(state.id)).not.toBe(stateBefore);
+    expect(acpTranscriptRevision(state)).toBe(transcriptBefore);
+    expect(state.usage?.turn.contextWindow).toBe(2_000);
+    expect(state.usage?.turn.inputTokens).toBe(10);
+  });
 });
 
 describe("conditional status read", () => {

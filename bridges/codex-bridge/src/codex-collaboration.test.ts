@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { TranscriptSubagentPart } from "./subagent-transcript.js";
 import {
   applyCodexCollabStateToSubagentParts,
+  codexSubagentCardSignature,
   getCodexSpawnedAgentIdsInOrder,
   isCodexCollabToolCallItem,
   normalizeCodexCollabToolCallItem,
@@ -979,6 +980,43 @@ describe("Codex subagent timeline reconciliation", () => {
     });
     reconcileCodexSubagentTimeline([updated], timeline, currentParts, fingerprints);
     expect(timeline).toEqual(["item:spawn", "item:parent-update", key]);
+  });
+
+  test("an unchanged card keeps the part already stored; a changed one replaces it", () => {
+    const timeline: string[] = [];
+    const currentParts = new Map<string, TranscriptSubagentPart>();
+    const fingerprints = new Map<string, string>();
+    const key = "subagent:id:agent-1";
+    const actions = (state: "running" | "success") => [
+      { type: "tool-invocation" as const, content: "", toolName: "exec", toolState: state },
+      { type: "text" as const, content: "still working" },
+    ];
+    const first = makeAgent("agent-1", { subagentActions: actions("running") });
+
+    reconcileCodexSubagentTimeline([first], timeline, currentParts, fingerprints);
+    // A probe builds a fresh but equal copy each time.
+    reconcileCodexSubagentTimeline([structuredClone(first)], timeline, currentParts, fingerprints);
+    expect(currentParts.get(key)).toBe(first);
+
+    // A middle action settling changes the card though the tail did not move.
+    const settled = makeAgent("agent-1", { subagentActions: actions("success") });
+    reconcileCodexSubagentTimeline([settled], timeline, currentParts, fingerprints);
+    expect(currentParts.get(key)).toBe(settled);
+  });
+
+  test("the card signature ignores action text it does not need", () => {
+    const longOutput = "x".repeat(64 * 1024);
+    const card = makeAgent("agent-1", {
+      subagentActions: [
+        { type: "tool-invocation", content: "", toolName: "exec", toolOutput: longOutput },
+      ],
+    });
+    const signature = codexSubagentCardSignature(card);
+    expect(signature.length).toBeLessThan(200);
+    expect(signature).not.toContain(longOutput.slice(0, 32));
+    expect(
+      codexSubagentCardSignature(makeAgent("agent-1", { ...card, subagentName: "Ada" })),
+    ).not.toBe(signature);
   });
 
   test("keeps identities stable across reordering and removes missing agents", () => {

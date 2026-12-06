@@ -55,7 +55,8 @@ The backend learns a session moved without reading it (8102 task 2, D7;
   `state.revision += 1`: `markSessionChanged` (state, and possibly the
   transcript), `markTranscriptChanged` (rows, chunks, tool cards, trims only)
   or `markStateChanged` (parked requests cleared, policy, read-only, runtime
-  notices: sites that never moved `revision`). Each bumps and publishes a
+  notices, ACP `usage_update`/`state_update` usage: state the transcript never
+  shows, so the combined `revision` stays put). Each bumps and publishes a
   `session.changed` frame on `GET /event/subscribe?observe=1`
   synchronously, so it is safe inside an ACP listener. When unsure, use
   `markSessionChanged`: an extra bump costs a read, a missing one push latency.

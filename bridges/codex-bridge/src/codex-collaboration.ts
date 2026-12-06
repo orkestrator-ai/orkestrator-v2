@@ -509,10 +509,79 @@ function timelineKeyForSubagent(
   return `${CODEX_TIMELINE_SUBAGENT_PREFIX}${identity}${occurrence > 0 ? `:${occurrence}` : ""}`;
 }
 
+interface SubagentSignatureAction {
+  type?: string;
+  content?: string;
+  toolName?: string;
+  toolState?: string;
+  toolTitle?: string;
+  toolOutput?: string;
+  toolError?: string;
+  moderation?: unknown;
+}
+
+interface SubagentSignaturePart {
+  content?: string;
+  toolState?: string;
+  subagentId?: string;
+  subagentName?: string;
+  subagentRole?: string;
+  subagentPrompt?: string;
+  subagentActions?: readonly SubagentSignatureAction[];
+  subagentActionCount?: number;
+  subagentModelId?: string;
+  subagentReasoningEffort?: string;
+  createdAt?: string;
+  toolDurationMs?: number;
+}
+
+/**
+ * A cheap signature of a sub-agent card's visible snapshot: its scalar fields
+ * and, per action, its kind, state and lengths rather than its text. A card is
+ * re-probed every two seconds while a child runs, and stringifying every
+ * action's output (up to 256 KiB each) for a comparison that almost always
+ * matches was the probe's main cost. Child actions are recorded whole by the
+ * rollout, so an action that changes changes its state or a length.
+ */
+export function codexSubagentCardSignature(part: SubagentSignaturePart): string {
+  const actions = part.subagentActions ?? [];
+  const fields: unknown[] = [
+    part.toolState,
+    part.content,
+    part.subagentId,
+    part.subagentName,
+    part.subagentRole,
+    part.subagentPrompt?.length,
+    part.subagentModelId,
+    part.subagentReasoningEffort,
+    part.createdAt,
+    part.toolDurationMs,
+    part.subagentActionCount,
+    actions.length,
+  ];
+  for (const action of actions) {
+    fields.push(
+      action.type,
+      action.toolName,
+      action.toolState,
+      action.toolTitle,
+      action.content?.length,
+      action.toolOutput?.length,
+      action.toolError?.length,
+      action.moderation === undefined ? 0 : 1,
+    );
+  }
+  return JSON.stringify(fields);
+}
+
 /**
  * Keep one row per agent and move it to the end of the unified turn timeline
  * only when its visible snapshot changes. Stable agent identities prevent
  * removal or transcript reordering from swapping the meaning of timeline keys.
+ *
+ * An unchanged card keeps the part object already stored: published parts are
+ * compared by reference, so storing the probe's fresh copy would move the
+ * row's revision and republish the row with nothing new in it.
  */
 export function reconcileCodexSubagentTimeline<T extends { subagentId?: string }>(
   parts: T[],
@@ -526,10 +595,9 @@ export function reconcileCodexSubagentTimeline<T extends { subagentId?: string }
   parts.forEach((part, index) => {
     const key = timelineKeyForSubagent(part, index, occurrences);
     activeKeys.add(key);
-    const fingerprint = JSON.stringify(part);
+    const fingerprint = codexSubagentCardSignature(part as SubagentSignaturePart);
+    if (fingerprints.get(key) === fingerprint && currentParts.has(key)) return;
     currentParts.set(key, part);
-
-    if (fingerprints.get(key) === fingerprint) return;
     fingerprints.set(key, fingerprint);
     const previousIndex = timelineOrder.indexOf(key);
     if (previousIndex >= 0) timelineOrder.splice(previousIndex, 1);

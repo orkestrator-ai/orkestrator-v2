@@ -273,7 +273,8 @@ const handlers = {
     threads.set(threadId, null);
     const thread = threadObject(threadId, {
       path: subagents?.pathOf(threadId) ?? null,
-      turns: restartTurns(threadId),
+      // `excludeTurns` leaves `thread.turns` empty, as app-server documents.
+      turns: params?.excludeTurns === true ? [] : restartTurns(threadId),
     });
     respond(id, {
       thread,

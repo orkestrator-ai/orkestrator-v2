@@ -206,3 +206,28 @@ test("shutdown flushes a late tool update from child teardown before the streami
     timer.mockRestore();
   }
 });
+
+test("a burst of usage updates shares one streaming write, not one whole-state write each", async () => {
+  sessions.clear();
+  const { applySessionUpdate } = await import("./acp-session.js");
+  const state = runningState("usage-burst");
+  const tail = context.persistenceTail;
+  const timer = spyOn(globalThis, "setTimeout");
+  try {
+    for (let used = 1; used <= 50; used += 1) {
+      applySessionUpdate(state, {
+        sessionId: state.acpSessionId,
+        update: { sessionUpdate: "usage_update", used, size: 1_000 },
+      });
+    }
+    expect(state.usage?.turn.contextUsedTokens).toBe(50);
+    // One one-second streaming timer, and no 25 ms whole-state write queued.
+    expect(timer.mock.calls.filter((call) => call[1] === 1000)).toHaveLength(1);
+    expect(context.persistenceScheduled).toBe(false);
+    expect(context.persistenceTail).toBe(tail);
+  } finally {
+    timer.mockRestore();
+    await writer.flushStreamingPersist();
+  }
+  expect((await read()).sessions[0].usage.turn.contextUsedTokens).toBe(50);
+});

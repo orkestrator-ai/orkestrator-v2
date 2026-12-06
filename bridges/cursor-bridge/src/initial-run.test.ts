@@ -272,6 +272,43 @@ test("the picker stops offering a warm agent that was replaced before its first 
   expect((await listResumableSessions()).map((entry) => entry.id)).toEqual([replacement.agentId]);
 });
 
+test("the picker reads the agent records once however many agents it lists", async () => {
+  const state = session();
+  const warm = await ensureAgent(state);
+  await detachAgent(state);
+  const ids = Array.from({ length: 40 }, (_unused, index) => `listed-many-${index}`);
+  for (const agentId of ids) {
+    await store.agents.create({
+      agent: { agentId, cwd: root, status: "idle", createdAt: 1, updatedAt: 1 },
+    });
+  }
+  listedAgents = [...ids, warm.agentId].map(listedAgent);
+  const get = spyOn(store.agents, "get");
+  const list = spyOn(store.agents, "list");
+  try {
+    // The unused warm-up is still screened out; every other row is offered.
+    expect((await listResumableSessions()).map((entry) => entry.id)).toEqual(ids);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(get).not.toHaveBeenCalled();
+  } finally {
+    get.mockRestore();
+    list.mockRestore();
+  }
+});
+
+test("a picker whose agent index cannot be read offers every row", async () => {
+  const state = session();
+  const warm = await ensureAgent(state);
+  await detachAgent(state);
+  listedAgents = [listedAgent(warm.agentId)];
+  const list = spyOn(store.agents, "list").mockRejectedValue(new Error("Store unavailable"));
+  try {
+    expect((await listResumableSessions()).map((entry) => entry.id)).toEqual([warm.agentId]);
+  } finally {
+    list.mockRestore();
+  }
+});
+
 test("a picker row whose reservation cannot be read is still offered", async () => {
   const state = session();
   const first = await ensureAgent(state);

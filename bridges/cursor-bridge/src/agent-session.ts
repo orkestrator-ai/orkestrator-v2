@@ -64,9 +64,11 @@ import {
   type AgentMcpConnection,
 } from "./mcp.js";
 import {
+  agentHasUnusedInitialRun,
   cursorLocalAgentStore,
   hasUnusedInitialRun,
   prewarmCursorWorkspace,
+  readAgentRecords,
 } from "./sdk-runtime.js";
 import {
   beginAssistantTurn,
@@ -960,12 +962,22 @@ const RESUME_SCREEN_CONCURRENCY = 8;
  * evidence that there is nothing behind it.
  */
 async function withoutUnusedWarmUps(items: SDKAgentInfo[]): Promise<SDKAgentInfo[]> {
+  if (items.length === 0) return items;
+  // One read of the agent records for the whole page, not one per row: the
+  // JSONL store re-parses `agents.ndjson` on every lookup. A failed read keeps
+  // every row, as a failed lookup of one row keeps that row.
+  const lookup = await readAgentRecords(items.map((item) => item.agentId)).catch(() => undefined);
+  if (!lookup) return items;
   const empty = Array.from({ length: items.length }, () => false);
   let next = 0;
   const screen = async (): Promise<void> => {
     while (next < items.length) {
       const index = next++;
-      empty[index] = await hasUnusedInitialRun(items[index]!.agentId).catch(() => false);
+      const agentId = items[index]!.agentId;
+      const record = lookup(agentId);
+      empty[index] = await (
+        record === undefined ? hasUnusedInitialRun(agentId) : agentHasUnusedInitialRun(record)
+      ).catch(() => false);
     }
   };
   await Promise.all(

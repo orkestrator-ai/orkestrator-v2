@@ -3,13 +3,15 @@
  * commands, its output and its reconnect re-read all go to that node's client,
  * so input is ordered by that node's transport and never by another's.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { ReactNode } from "react";
 import { NodeScopeProvider, WindowScopeProvider } from "@/lib/node-scope/providers";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { WindowScope } from "@/lib/node-scope/window-scope";
+import { createBrowserNodeClient } from "@/lib/node-scope/browser-node-client";
+import { createNodeTransport } from "@/lib/native/node-transport";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { useTerminal } from "./useTerminal";
 
@@ -144,4 +146,112 @@ test("a replaying terminal on node B re-reads when B's connection comes back", a
 
   await waitFor(() => expect(reads()).toBeGreaterThan(before));
   unmount();
+});
+
+test("adding a terminal through the browser stream keeps the existing snapshot acknowledged", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalEventSource = globalThis.EventSource;
+  const encoder = new TextEncoder();
+  const filters: string[][] = [];
+  let terminalStreamCount = 0;
+  globalThis.EventSource = undefined as unknown as typeof EventSource;
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/hello")) return new Response(null, { status: 404 });
+    if (url.pathname.endsWith("/events")) {
+      const events = url.searchParams.get("includeEvents");
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            if (!events) return;
+            terminalStreamCount += 1;
+            controller.enqueue(
+              encoder.encode(
+                'data: {"event":"gateway.terminal-stream","payload":{"streamId":"shared"}}\n\n',
+              ),
+            );
+          },
+        }),
+      );
+    }
+    if (!url.pathname.endsWith("/invoke")) throw new Error(`Unexpected request ${url.pathname}`);
+    const call = JSON.parse(String(init?.body)) as {
+      command: string;
+      args: Record<string, unknown>;
+    };
+    switch (call.command) {
+      case "get_terminal_session":
+        return Response.json({ result: { id: call.args.sessionId, running: true } });
+      case "get_terminal_output_snapshot":
+        return Response.json({
+          result: { output: "screen", revision: 1, generation: 1, truncated: false },
+        });
+      case "set_terminal_stream_events":
+        filters.push(call.args.events as string[]);
+        return Response.json({ result: { status: "applied" } });
+      default:
+        return Response.json({ result: null });
+    }
+  }) as typeof fetch;
+  windowScope = new WindowScope();
+  const options = { baseUrl: "https://terminal.example", credential: "test-token" };
+  const transport = createNodeTransport(options);
+  // The browser transport consumes snapshot acknowledgements locally for SSE.
+  const invoke = spyOn(transport, "invoke");
+  const client = createBrowserNodeClient({
+    nodeId: NODE_B,
+    transport: options,
+    createTransport: () => transport,
+  });
+  const scope = windowScope.open({ role: "leaf", client });
+  const mount = (existingSessionId: string) =>
+    renderHook(
+      () =>
+        useTerminal({
+          containerId: null,
+          environmentId: "env-1",
+          isLocal: true,
+          existingSessionId,
+          attachExistingOnly: true,
+          persistSession: true,
+          replayOutputBuffer: true,
+        }),
+      { wrapper: inScope(scope) },
+    );
+  const snapshots = (sessionId: string) =>
+    invoke.mock.calls
+      .filter(
+        ([command, args]) =>
+          args?.sessionId === sessionId &&
+          [
+            "get_terminal_state_snapshot",
+            "get_terminal_output_snapshot",
+            "terminal_snapshot_applied",
+          ].includes(command),
+      )
+      .map(([command]) => command);
+  const expected = [
+    "get_terminal_state_snapshot",
+    "get_terminal_output_snapshot",
+    "terminal_snapshot_applied",
+  ];
+  const a = mount("pty-a");
+  const b = mount("pty-b");
+  try {
+    await act(() => a.result.current.connect());
+    expect(a.result.current.isConnected).toBe(true);
+    expect(snapshots("pty-a")).toEqual(expected);
+    await act(() => b.result.current.connect());
+    expect(b.result.current.isConnected).toBe(true);
+    expect(snapshots("pty-b")).toEqual(expected);
+    expect(snapshots("pty-a")).toEqual(expected);
+    expect(filters).toEqual([["terminal-output-pty-a", "terminal-output-pty-b"]]);
+    expect(terminalStreamCount).toBe(1);
+  } finally {
+    b.unmount();
+    a.unmount();
+    windowScope.dispose();
+    globalThis.fetch = originalFetch;
+    globalThis.EventSource = originalEventSource;
+  }
 });

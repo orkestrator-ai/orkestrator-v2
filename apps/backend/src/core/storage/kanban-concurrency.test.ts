@@ -247,8 +247,14 @@ describe("StorageService Kanban mutation serialization", () => {
       const taskImageId = withTaskImage.images[0]!.id;
       const internals = storageInternals(storage).context;
       const originalSaveJson = internals.saveJson.bind(internals);
+      const originalUpdateStoreRows = internals.updateStoreRows.bind(internals);
 
+      // A ticket write commits its row (`updateStoreRows`); the deleted
+      // ticket's delivery sidecar is a whole save (`saveJson`). Fail both.
       internals.saveJson = async () => {
+        throw new Error("injected Kanban save failure");
+      };
+      internals.updateStoreRows = () => {
         throw new Error("injected Kanban save failure");
       };
       try {
@@ -260,6 +266,7 @@ describe("StorageService Kanban mutation serialization", () => {
         );
       } finally {
         internals.saveJson = originalSaveJson;
+        internals.updateStoreRows = originalUpdateStoreRows;
       }
 
       const tasks = await storage.kanban.getKanbanTasks("project-1");

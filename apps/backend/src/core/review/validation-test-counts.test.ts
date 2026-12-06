@@ -52,6 +52,17 @@ describe("counting the tests a validation command ran", () => {
     ).toEqual(["./b.test.ts"]);
   });
 
+  test("reads Bun's GitHub Actions group headers as file headers", () => {
+    const result = scan("bun test ./a.test.ts --parallel=1", [
+      [1, "::group::a.test.ts:\n(pass) pass\n::endgroup::\n 1 pass\nRan 1 test across 1 file.\n"],
+    ]);
+    expect(result).toEqual({ testsRun: 1, missingFiles: [], sawNoTests: false });
+    expect(
+      scan("bun test ./b.test.ts", [[1, "::group::a.test.ts:\nRan 2 tests across 1 file.\n"]])
+        .missingFiles,
+    ).toEqual(["./b.test.ts"]);
+  });
+
   test("notices a runner saying it found nothing", () => {
     expect(
       scan("bun test ./apps/x.test.ts", [

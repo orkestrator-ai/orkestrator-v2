@@ -15,6 +15,7 @@ import {
   type PushResyncPayload,
   type PushSetSubscriptionsArgs,
   type PushSetSubscriptionsResult,
+  formatPushFrame,
 } from "@orkestrator/protocol/push-events";
 
 import { NodePushSubscriptionController } from "../src/core/nodes/node-push-subscriptions.js";
@@ -58,7 +59,7 @@ function fakeLeaf(controller: NodePushSubscriptionController) {
   const streamId = hub.openConnection("command-node-credential", {
     write: (event, payload) => {
       controller.upstreamFrame(NODE, event, payload);
-      return true;
+      return Buffer.byteLength(formatPushFrame(event, payload));
     },
     backpressured: () => false,
   });
@@ -273,7 +274,7 @@ describe("gateway push for relayed nodes", () => {
     const replacement = leaf.hub.openConnection("command-node-credential", {
       write: (event, payload) => {
         controller.upstreamFrame(NODE, event, payload);
-        return true;
+        return Buffer.byteLength(formatPushFrame(event, payload));
       },
       backpressured: () => false,
     });

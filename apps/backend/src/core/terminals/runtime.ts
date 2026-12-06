@@ -53,7 +53,8 @@ export type TerminalOutputBuffer = {
   length: number;
 };
 
-export type TerminalOutputDelta = { revision: number; text: string };
+/** `bytes` is `text`'s UTF-8 length, measured once when the delta is kept (G-10). */
+export type TerminalOutputDelta = { revision: number; text: string; bytes: number };
 
 type TerminalActivityCompletionState = {
   id: string;
@@ -353,8 +354,13 @@ export class TerminalRuntime {
   }
 
   appendOutput(sessionId: string, data: string | Buffer): number {
-    this.ensureOutputGeneration(sessionId);
     const text = Buffer.isBuffer(data) ? data.toString("utf8") : data;
+    return this.appendOutputText(sessionId, text, Buffer.byteLength(text, "utf8"));
+  }
+
+  /** `bytes` is `text`'s UTF-8 length, measured once by the caller (G-10). */
+  private appendOutputText(sessionId: string, text: string, bytes: number): number {
+    this.ensureOutputGeneration(sessionId);
     if (!text) return this.outputRevisions.get(sessionId) ?? 0;
     let buffer = this.outputBuffers.get(sessionId);
     if (!buffer) {
@@ -406,30 +412,33 @@ export class TerminalRuntime {
       deltas = [];
       this.outputDeltas.set(sessionId, deltas);
     }
-    deltas.push({ revision, text });
-    let deltaBytes = (this.outputDeltaBytes.get(sessionId) ?? 0) + Buffer.byteLength(text, "utf8");
+    deltas.push({ revision, text, bytes });
+    let deltaBytes = (this.outputDeltaBytes.get(sessionId) ?? 0) + bytes;
     while (
       deltas.length > MAX_TERMINAL_OUTPUT_DELTAS ||
       deltaBytes > MAX_TERMINAL_OUTPUT_DELTA_BYTES
     ) {
       const removed = deltas.shift();
       if (!removed) break;
-      deltaBytes -= Buffer.byteLength(removed.text, "utf8");
+      deltaBytes -= removed.bytes;
     }
     this.outputDeltaBytes.set(sessionId, deltaBytes);
     return revision;
   }
 
+  /**
+   * One PTY chunk: decoded and measured once, then retained, archived and
+   * emitted with that text and length (G-10). The length is of the decoded
+   * text, as every bound always counted it, not of the raw bytes: a chunk
+   * that ends inside a character decodes to a replacement character.
+   */
   emitOutput(sessionId: string, data: string | Buffer, emit: BackendEmit): void {
-    const revision = this.appendOutput(sessionId, data);
+    const text = Buffer.isBuffer(data) ? data.toString("utf8") : data;
+    const bytes = Buffer.byteLength(text, "utf8");
+    const revision = this.appendOutputText(sessionId, text, bytes);
     const generation = this.outputGenerations.get(sessionId) ?? 1;
-    this.history.append(
-      sessionId,
-      Buffer.isBuffer(data) ? data.toString("utf8") : data,
-      revision,
-      generation,
-    );
-    emit(terminalOutputEvents.at(sessionId), terminalOutputPayload(data, revision, generation));
+    this.history.append(sessionId, text, revision, generation, bytes);
+    emit(terminalOutputEvents.at(sessionId), terminalOutputPayload(text, revision, generation));
   }
 
   resetOutput(sessionId: string): void {
@@ -951,8 +960,13 @@ export class TerminalRuntime {
 
   private scheduleOutputActivity(id: string, context: CommandContext): void {
     if (!this.activityArmed.has(id) || !this.trackedEnvironmentId(id)) return;
+    // Every chunk restarts the settle window; restarting the pending timer
+    // costs less than replacing it (G-10). A timer that fired has left the map.
     const existingTimer = this.activityTimers.get(id);
-    if (existingTimer) clearTimeout(existingTimer);
+    if (existingTimer) {
+      existingTimer.refresh();
+      return;
+    }
     const timer = setTimeout(
       () => this.persistActivity(id, context, "completed"),
       TERMINAL_ACTIVITY_SETTLE_MS,

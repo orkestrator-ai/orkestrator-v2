@@ -643,12 +643,16 @@ async function runCommandBytes(
     commandInvocations.set(command, (commandInvocations.get(command) ?? 0) + 1);
   }
   const observers = commandObservers.get(command);
-  let finishDuration: (() => void) | undefined;
-  if (observers?.size) {
-    const startedAt = performance.now();
-    const duration = new Promise<number>((resolve) => {
-      finishDuration = () => resolve(performance.now() - startedAt);
-    });
+  // Built by hand rather than with Promise.withResolvers (ES2024): the bridges
+  // that import this module typecheck against an ES2022 lib.
+  let resolveDuration: ((durationMs: number) => void) | undefined;
+  const duration = observers?.size
+    ? new Promise<number>((resolve) => {
+        resolveDuration = resolve;
+      })
+    : undefined;
+  const startedAt = duration ? performance.now() : 0;
+  if (observers && duration) {
     for (const observer of observers) observer(args, duration);
   }
   // The one boundary every `runCommand` spawn crosses, so each process is
@@ -709,7 +713,7 @@ async function runCommandBytes(
     }
     throw error;
   } finally {
-    finishDuration?.();
+    resolveDuration?.(performance.now() - startedAt);
   }
 }
 

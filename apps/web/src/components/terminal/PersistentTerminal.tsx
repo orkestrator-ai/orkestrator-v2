@@ -41,6 +41,7 @@ import {
   ROOT_TERMINAL_USER,
   resolveTerminalBackgroundColor,
 } from "@/constants/terminal";
+import { serializeLegacyTerminalBuffer } from "./legacy-terminal-buffer";
 import {
   stripAnsi,
   tabTypeToSessionType,
@@ -87,7 +88,6 @@ const BUFFER_SIZE_THRESHOLD = 0.5;
 // replacement-session output to bridge a slow storage read, but never retain an
 // unbounded second copy of a noisy terminal while that read is hung.
 const MAX_PENDING_DURABLE_REPLAY_BYTES = 1024 * 1024;
-const LEGACY_TERMINAL_BUFFER_MAX_BYTES = 500 * 1024;
 const TERMINAL_BOOTSTRAP_DELAY_MS = 300;
 const TERMINAL_BOOTSTRAP_MAX_ATTEMPTS = 3;
 // A connection can fail while the desktop event stream or backend process is
@@ -119,25 +119,6 @@ function fitToLaidOutPane(fitAddon: { fit: () => void }, wrapper: HTMLElement | 
   if (!hasLayoutBox(wrapper)) return false;
   fitAddon.fit();
   return true;
-}
-
-function serializeLegacyTerminalBuffer(
-  serialize: (options?: { scrollback?: number }) => string,
-  configuredScrollback: unknown,
-): string {
-  let scrollback =
-    typeof configuredScrollback === "number" && Number.isFinite(configuredScrollback)
-      ? Math.max(0, Math.floor(configuredScrollback))
-      : DEFAULT_TERMINAL_SCROLLBACK;
-  let output = serialize();
-  while (new TextEncoder().encode(output).byteLength > LEGACY_TERMINAL_BUFFER_MAX_BYTES) {
-    if (scrollback === 0) {
-      throw new Error("Current terminal screen exceeds the legacy buffer limit");
-    }
-    scrollback = Math.floor(scrollback / 2);
-    output = serialize({ scrollback });
-  }
-  return output;
 }
 
 type ReplayMetadata = {

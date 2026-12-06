@@ -1,69 +1,15 @@
 // Session Manager Service
 // Handles session state and interacts with Claude Agent SDK
 
-import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  ImageBlockParam,
-  TextBlockParam,
-  ContentBlockParam,
-} from "@anthropic-ai/sdk/resources/messages/messages";
-import type {
-  ModelInfo,
-  SessionState,
-  NormalizedMessage,
-  NormalizedPart,
-  ToolDiffMetadata,
-  QuestionInfo,
-  QuestionRequest,
-  PlanApprovalRequest,
-  PromptOptions,
-  SessionInitData,
-  McpServerRuntimeStatus,
-  PluginRuntimeStatus,
-  SdkMessageBase,
-  SdkResultMessage,
-  SdkSystemMessage,
-  TaskListSnapshot,
-  MessagePatchEventData,
-  SessionUsageSnapshot,
-  BackgroundTaskSnapshot,
-  SessionRateLimitWindow,
-  StopBackgroundTaskResult,
-} from "../types/index.js";
-import { isSdkResultMessage } from "../types/index.js";
+import type { SessionState } from "../types/index.js";
 import { assertExecutionPolicyNotWidened } from "@orkestrator/protocol/execution-policy-narrowing";
-import { TaskRegistry, isTaskListTool } from "@orkestrator/protocol/task-list";
-import { AGENT_INTERACTION_DEFAULT_TIMEOUT_MS } from "@orkestrator/protocol/agent-interactions";
-import { isRootAssistantRecord, normalizeBackendModelId } from "@orkestrator/protocol/model-id";
 import {
-  structuredOutputFailure,
-  type StructuredOutputResult,
-} from "@orkestrator/protocol/structured-output";
-import { eventEmitter } from "./event-emitter.js";
-import {
-  deleteSessionPreferences,
-  MAX_DISPATCHED_REQUEST_IDS,
   readSessionPreferences,
   sessionPreferencesUnavailable,
-  updateSessionPreferences,
   type SessionPreferences,
 } from "./session-preferences.js";
-import { runtimeEnvironmentForAgentQuery } from "./runtime-env.js";
-import { debugLog, isDebugLoggingEnabled } from "./logger.js";
-import { applyDiffBudget, applyToolResultBudget } from "./part-budget.js";
-import { getMcpRuntimeConfig } from "./mcp-config.js";
-import { getPluginsForSdk } from "./plugin-config.js";
-import type { McpToolMetadata } from "../types/mcp.js";
-import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { constants, existsSync, type Stats } from "node:fs";
-import { lstat, open, readFile, realpath } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import * as core from "./session-manager-core.js";
-import * as persistence from "./session-manager-persistence.js";
 import { createSession, sessionIdForClientKey, sessions } from "./session-manager-core.js";
 import { ensurePersistedSession } from "./session-manager-persistence.js";
 /**

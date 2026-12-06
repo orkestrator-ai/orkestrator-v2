@@ -6,6 +6,7 @@ import {
   type PushChangedPayload,
   type PushStamp,
   type WorkflowPushKey,
+  formatPushFrame,
 } from "@orkestrator/protocol/push-events";
 import { NATIVE_AGENT_ACTIVITY_EVENT } from "@orkestrator/protocol/native-agent-observation";
 import { ManualClock, flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
@@ -273,7 +274,7 @@ describe("BackendPush workflow topic end to end", () => {
           if (event === PUSH_CHANGED_EVENT) {
             frames.push({ viewer, payload: payload as PushChangedPayload });
           }
-          return true;
+          return Buffer.byteLength(formatPushFrame(event, payload));
         },
         backpressured: () => false,
       });

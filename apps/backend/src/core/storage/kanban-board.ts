@@ -21,6 +21,28 @@ import { fs, nowIso, type KanbanTask } from "./shared.js";
 
 const log = createLogger("storage");
 
+/** The fields of a ticket that a column's order and a label's spelling are decided against. */
+export type KanbanTicketFacts = Pick<
+  KanbanTask,
+  "id" | "projectId" | "status" | "order" | "labels"
+>;
+
+function ticketFacts(
+  { id, projectId, status }: Pick<KanbanTicketFacts, "id" | "projectId" | "status">,
+  order: unknown,
+  labels: unknown,
+): KanbanTicketFacts {
+  return {
+    id,
+    projectId,
+    status,
+    order: typeof order === "number" && Number.isFinite(order) ? order : -1,
+    ...(Array.isArray(labels)
+      ? { labels: labels.filter((label): label is string => typeof label === "string") }
+      : {}),
+  };
+}
+
 /**
  * A stored row as current content. Every stored row has sections (rows
  * written before them were given theirs once, `upgradeKanbanTaskRecords`).
@@ -74,10 +96,116 @@ export class KanbanBoardStore {
     return this.context.loadJson<KanbanTask[]>(this.files.kanbanFile(), () => []);
   }
 
+  /**
+   * One ticket's row as stored, a fresh copy the caller may change, or null.
+   * Reads that row alone. A store held whole as a document (a legacy board
+   * with a repeated id) answers its first ticket with that id, as a whole
+   * read's `find` did.
+   */
+  task(taskId: string): KanbanTask | null {
+    const stored = this.context.loadStoreRow(this.files.kanbanFile(), taskId) as
+      KanbanTask | undefined;
+    return stored && stored.id === taskId ? stored : null;
+  }
+
+  /** The first ticket with this id in the specified project. */
+  projectTask(projectId: string, taskId: string): KanbanTask | null {
+    const task = this.task(taskId);
+    if (task?.projectId === projectId) return task;
+    if (this.usesWholeBoard()) {
+      return this.projectRows(projectId).find((task) => task.id === taskId) ?? null;
+    }
+    return null;
+  }
+
+  /** A document or buffered board can contain multiple occurrences of one id. */
+  usesWholeBoard(): boolean {
+    const file = this.files.kanbanFile();
+    return this.context.atomicScopeBuffers(file) || this.context.storeHeldAsDocument(file);
+  }
+
+  /**
+   * One project's rows as stored, fresh copies, in stored order. Indexed, so
+   * it reads one board without parsing every project's. For what a column or
+   * a label spelling is decided against.
+   */
+  projectRows(projectId: string): KanbanTask[] {
+    return this.context
+      .loadStoreRowsByOwner<KanbanTask>(this.files.kanbanFile(), projectId)
+      .filter((task) => task.projectId === projectId);
+  }
+
+  /**
+   * What a column's next order and a label's spelling are decided against:
+   * each of one project's tickets' id, status, order and labels. Read by
+   * SQLite from the project's rows without decoding them here, so a column
+   * move or a create parses only its own ticket (efficiency 2001, S-2). A
+   * board held whole, or buffered by an atomic scope, reads its rows instead.
+   */
+  projectTicketFacts(projectId: string): KanbanTicketFacts[] {
+    const fields = this.context.loadStoreRowFieldsByOwner(
+      this.files.kanbanFile(),
+      projectId,
+      ["id", "projectId", "status"],
+      ["order", "labels"],
+    );
+    if (!fields) {
+      return this.projectRows(projectId).map((task) => ticketFacts(task, task.order, task.labels));
+    }
+    const facts: KanbanTicketFacts[] = [];
+    for (const row of fields) {
+      if (row.projectId !== projectId || typeof row.id !== "string") continue;
+      facts.push(
+        ticketFacts(
+          { id: row.id, projectId, status: row.status as KanbanTask["status"] },
+          typeof row.order === "string" ? (JSON.parse(row.order) as unknown) : undefined,
+          typeof row.labels === "string" ? (JSON.parse(row.labels) as unknown) : undefined,
+        ),
+      );
+    }
+    return facts;
+  }
+
+  /**
+   * The first ticket of a project's board linked to an environment, in board
+   * order. Selects by link fields and loads the body in one SQLite snapshot.
+   * A board held whole, or buffered by an atomic scope, reads its rows instead.
+   */
+  taskForEnvironment(projectId: string, environmentId: string): KanbanTask | null {
+    return this.context.database.readSnapshot(() => {
+      const fields = this.context.loadStoreRowFieldsByOwner(this.files.kanbanFile(), projectId, [
+        "id",
+        "projectId",
+        "environmentId",
+      ]);
+      if (!fields) {
+        return (
+          this.projectRows(projectId).find(
+            (row) => row.environmentId === environmentId && typeof row.id === "string",
+          ) ?? null
+        );
+      }
+      const match = fields.find(
+        (row) =>
+          row.projectId === projectId &&
+          row.environmentId === environmentId &&
+          typeof row.id === "string",
+      );
+      if (typeof match?.id !== "string") return null;
+      const task = this.task(match.id);
+      return task?.projectId === projectId && task.environmentId === environmentId ? task : null;
+    });
+  }
+
+  /** The board's committed revision, read without loading it; null before its first write. */
+  revision(): number | null {
+    const store = this.context.storeForFile(this.files.kanbanFile());
+    return store ? this.context.database.storeRevision(store) : null;
+  }
+
   /** One project's rows, normalized; indexed, so it reads one board without parsing every project's. */
   projectTasks(projectId: string): KanbanTask[] {
-    const tasks = this.context.loadStoreRowsByOwner<KanbanTask>(this.files.kanbanFile(), projectId);
-    return tasks.filter((task) => task.projectId === projectId).map(normalizeKanbanTask);
+    return this.projectRows(projectId).map(normalizeKanbanTask);
   }
 
   /** The sync store, minted (not yet saved) when there is none. */
@@ -91,18 +219,29 @@ export class KanbanBoardStore {
   }
 
   /**
-   * Saves the board with each change stamped for sync (`kanban-sync.ts`),
-   * in one commit with the sync store. Call inside the Kanban lease. Each
-   * change names a ticket's row before (null when created) and the row being
-   * saved (null when deleted). A leaf's outbox that is full refuses the write.
-   * A change to the ticket's content or state also refreshes its `updatedAt`
-   * (`touchTicket`); a move within its column does not.
+   * Saves the changed tickets with each change stamped for sync
+   * (`kanban-sync.ts`), in one commit with the sync store. Call inside the
+   * Kanban lease. Each change names a ticket's row before (null when created)
+   * and the row being saved (null when deleted). A leaf's outbox that is full
+   * refuses the write. A change to the ticket's content or state also
+   * refreshes its `updatedAt` (`touchTicket`); a move within its column does
+   * not.
+   *
+   * Only the changed tickets' rows are written (efficiency 2001, S-2): the
+   * other rows of the board are neither parsed nor serialized. A created
+   * ticket's row goes last, as a pushed item did. A board that cannot take a
+   * row write (held whole as a document, absent, or inside an atomic scope)
+   * is read and saved whole instead, with the changes applied to it by id.
    */
   async commit(
-    tasks: KanbanTask[],
     changes: ReadonlyArray<{ before: KanbanTask | null; stored: KanbanTask | null }>,
     loaded?: { store: KanbanSyncStore; fresh: boolean },
   ): Promise<void> {
+    for (const { before, stored } of changes) {
+      if (before && stored && before.id !== stored.id) {
+        throw new Error("Kanban task ID cannot change");
+      }
+    }
     const { store, fresh } = loaded ?? (await this.loadSyncStore());
     const sequence = store.nextSeq;
     const now = nowIso();
@@ -130,6 +269,35 @@ export class KanbanBoardStore {
       if (controllers.length) queued = true;
     }
     const syncChanged = fresh || queued || store.nextSeq !== sequence || loaded !== undefined;
+    const rows = changes.map((change) => ({
+      key: (change.stored ?? change.before)!.id,
+      value: change.stored ?? undefined,
+    }));
+    // One transaction: the rows and the sync document commit together or
+    // not at all. `updateStoreRows` writes nothing when it answers false.
+    const committed = this.context.database.transaction(() => {
+      if (!this.context.updateStoreRows(this.files.kanbanFile(), rows, { archive: "leave" })) {
+        return false;
+      }
+      if (syncChanged) this.context.saveJsonNow(this.files.kanbanSyncFile(), store);
+      return true;
+    });
+    if (committed) return;
+    const tasks = await this.loadTasks();
+    for (const change of changes) {
+      const id = (change.stored ?? change.before)!.id;
+      const index = tasks.findIndex((task) => task.id === id);
+      if (!change.stored) {
+        // A board held whole may repeat an id; deleting removes every copy.
+        for (let at = tasks.length - 1; at >= 0; at -= 1) {
+          if (tasks[at]!.id === id) tasks.splice(at, 1);
+        }
+      } else if (index < 0) {
+        tasks.push(change.stored);
+      } else {
+        tasks[index] = change.stored;
+      }
+    }
     await this.context.atomically(async () => {
       await this.context.saveJson(this.files.kanbanFile(), tasks);
       if (syncChanged) await this.context.saveJson(this.files.kanbanSyncFile(), store);

@@ -356,6 +356,25 @@ describe("PromptQueueDrainer", () => {
     }
   });
 
+  test("reports how many tmux queues still hold work, for the drain cadence", async () => {
+    const context = await harness();
+    try {
+      // Nothing queued: the backend slows the drain to its safety pass.
+      await expect(context.drainer.drainAll()).resolves.toBe(0);
+      await enqueue(context.storage, [
+        { id: "m-1", text: "First queued prompt", attachments: [] },
+        { id: "m-2", text: "Second queued prompt", attachments: [] },
+      ]);
+      // Counted before the pass drains it, so the next pass comes soon.
+      await expect(context.drainer.drainAll()).resolves.toBe(1);
+      await expect(context.drainer.drainAll()).resolves.toBe(1);
+      await expect(context.drainer.drainAll()).resolves.toBe(0);
+      expect(context.submits()).toHaveLength(2);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test("reconstructs a missing tmux manager session after restart with no renderer", async () => {
     const context = await harness();
     try {

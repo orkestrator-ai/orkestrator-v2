@@ -656,6 +656,12 @@ export type GatewayEventClient = {
   /** Exact output names for a terminal-only stream that opted into exact matching. */
   terminalEventNames?: ReadonlySet<string>;
   /**
+   * A terminal-only stream's identity for `set_terminal_stream_events`, which
+   * replaces its filter in place (G-2): the id announced in its first frame,
+   * a digest of the credential that opened it, and the last applied revision.
+   */
+  terminalStream?: { id: string; owner: string; revision: number } | null;
+  /**
    * Carries only per-node relayed events. Its cursor and replay window are the
    * relayed ring's, so nothing about it touches the main sequence.
    */

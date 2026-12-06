@@ -19,6 +19,9 @@
  *   changed; the Git processes each scan's scope refresh spawns are counted,
  *   with the scan's context as the service hands it over
  *   (`scanAttributesClean`).
+ * - `treeScopes`: the same with only the tree-mode `committed-net` demanded.
+ *   Once the first scan has stamped its reads, a scan with nothing changed
+ *   spawns no Git process at all for it.
  *
  * No provider is called, no port is bound, and nothing outside the temporary
  * directories is written but the report. The Git scopes read Git's global
@@ -187,14 +190,21 @@ async function scanned(h: Harness, base: string): Promise<void> {
   await h.service.gitScopes.idle();
 }
 
-async function gitScopes(h: Harness): Promise<{ scopes: string[]; gitPerScan: number[] }> {
+type GitScope = Parameters<typeof gitScopeResourceKey>[0];
+
+async function gitScopes(
+  h: Harness,
+  scopes: readonly GitScope[],
+): Promise<{ scopes: string[]; gitPerScan: number[] }> {
   const base = git(h.repo, "rev-parse", "HEAD").trim();
   writeFileSync(join(h.repo, "a.txt"), "one\ncommitted\n");
   git(h.repo, "commit", "-qam", "worker commit");
   writeFileSync(join(h.repo, "a.txt"), "one\ncommitted\nuncommitted\n");
   await scanned(h, base);
-  const scopes = ["uncommitted-net", "staged", "committed-net"] as const;
   for (const scope of scopes) await h.service.ensureResource(gitScopeResourceKey(scope, "env-1"));
+  // Stamps are trusted only for files older than the settle margin
+  // (`git-scope-stamps.ts`); the setup above has just written several.
+  await Bun.sleep(120);
   const gitPerScan: number[] = [];
   for (let scan = 0; scan < 3; scan++) {
     const detailed = await getLocalGitStatusDetailed(h.repo, base, true, createGitFetchScheduler());
@@ -213,9 +223,11 @@ async function gitScopes(h: Harness): Promise<{ scopes: string[]; gitPerScan: nu
 
 const pullHarness = createHarness();
 const scopeHarness = createHarness();
+const treeHarness = createHarness();
 try {
   const pulls = await evidencePulls(pullHarness);
-  const scopes = await gitScopes(scopeHarness);
+  const scopes = await gitScopes(scopeHarness, ["uncommitted-net", "staged", "committed-net"]);
+  const treeScopes = await gitScopes(treeHarness, ["committed-net"]);
   const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1] ?? 0;
   const report = {
     turns: TURNS,
@@ -231,6 +243,7 @@ try {
       },
     },
     gitScopes: scopes,
+    treeScopes,
   };
   const text = `${JSON.stringify(report, null, 2)}\n`;
   if (OUT) writeFileSync(OUT, text);
@@ -238,4 +251,5 @@ try {
 } finally {
   pullHarness.cleanup();
   scopeHarness.cleanup();
+  treeHarness.cleanup();
 }

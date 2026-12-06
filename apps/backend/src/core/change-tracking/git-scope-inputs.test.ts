@@ -51,7 +51,7 @@ async function local(repo: string): Promise<string | null> {
 async function container(repo: string, path = process.env.PATH): Promise<string | null> {
   const result = await runCommandBuffer(
     "node",
-    ["-e", CONTAINER_INPUTS_SCRIPT, "--", repo, "[]", ...SAFE_GIT_CONFIG],
+    ["-e", CONTAINER_INPUTS_SCRIPT, "--", repo, "[]", "", ...SAFE_GIT_CONFIG],
     { env: { ...process.env, PATH: path, GIT_CONFIG_NOSYSTEM: "1" }, timeoutMs: 5_000 },
   ).then(
     (r) => ({ ok: true, stdout: r.stdout.toString("utf8") }),

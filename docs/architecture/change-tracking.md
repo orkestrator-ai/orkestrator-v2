@@ -58,8 +58,26 @@ scan finds the same commits, fingerprint and scan base. The scan must also
 report no changed attributes and must be complete. A merge base is kept by
 its tips and fingerprint. Tree comparisons and merge bases are checked again
 at least every ten minutes. An unreadable fingerprint forces a measurement.
-Three demanded scopes (`uncommitted-net`, `staged`, `committed-net`) use six
-Git processes per unchanged scan, down from ten before sharing.
+
+A scan with a tree-mode scope demanded also stamps where its shared reads
+came from (`git-scope-stamps.ts`): the type, size, mtime, ctime, inode and
+device of `HEAD` and every loose ref the resolved refs go through,
+`packed-refs`, the index, every configuration file Git reads or would read
+(the origins `git config --show-origin` names, the standard locations and
+include targets), the attribute and history files above, the root
+`.gitattributes` and the attribute files above measured paths. The next scan
+stats those paths (one `docker exec` of a stat-only helper in a container)
+and, if every stamp matches, reuses the revisions, configuration and
+fingerprint without running Git. Stamps are kept only when every file's
+ctime predates the read by more than a timestamp tick (two seconds for a
+whole-second ctime), so a write that raced the read is never trusted. An
+include the stamps cannot follow (`~user`, `%(prefix)`) or `attr.tree`
+disables them, and reuse lasts at most ten minutes. Untracked attribute
+files elsewhere in the worktree are not stamped: they cannot change the
+answer for paths the scope measured. A warm scan with only tree-mode scopes
+demanded runs no Git process; with `uncommitted-net` and `staged` also
+demanded it runs their two diffs and the untracked listing, three in all,
+down from ten before sharing.
 
 A view reads a resource once and then follows its events, so reads say nothing
 about whether it is still open. The first scan past the window therefore does

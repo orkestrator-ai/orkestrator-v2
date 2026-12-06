@@ -56,6 +56,7 @@ import {
   type GitScanContext,
   readGitDiffInputs,
 } from "./git-scope-inputs.js";
+import { type GitReadStamps, probeStamps } from "./git-scope-stamps.js";
 import type { ChangeMeasurementService } from "./measurement-service.js";
 import type { ChangeProjectionService } from "./projection-service.js";
 import type { WorktreeRegistry, WorktreeTarget } from "./worktree-owner.js";
@@ -112,10 +113,14 @@ const BATCH_REF = /^[^\s\x00-\x1f\x7f^~:?*[\\]+$/;
  * S-7): the revisions (`HEAD` and the pull request's base, in one `git
  * cat-file` run), the diff inputs (configuration, filter drivers and the
  * input fingerprint, in one read) and the pull request's base branch. Each
- * is read once per scan, by whichever scope asks first.
+ * is read once per scan, by whichever scope asks first. A scan whose stamps
+ * match the previous scan's reuses those reads without running Git
+ * ({@link ScanReads}).
  */
 export class GitScanShare {
   private readonly memo = new Map<string, Promise<unknown>>();
+  /** Before any of the scan's reads: a file changed after this is not trusted. */
+  readonly startedAt = Date.now();
 
   constructor(
     /** A pull-request scope is among the scan's demanded scopes: resolve its base with HEAD. */
@@ -147,6 +152,28 @@ interface TreeComparison {
   baselineVersion: string;
   at: number;
 }
+
+/**
+ * One environment's last full scan reads (efficiency plan 3003, S-7): the
+ * revisions and diff inputs, with stamps of every file they came from
+ * (`git-scope-stamps.ts`). A later scan with the same checkout, Git version,
+ * refs and attribute paths whose stamps all match reuses them and runs no Git.
+ */
+interface ScanReads {
+  key: string;
+  attributePaths: ReadonlySet<string>;
+  revisions: Map<string, string | null>;
+  inputs: { config: string; fingerprint: string };
+  stamps: GitReadStamps;
+  at: number;
+}
+
+/**
+ * Environments whose last scan reads are kept. Each entry holds at most
+ * `MAX_STAMP_BYTES` of paths, so this bounds the memo to a few tens of MiB
+ * in the worst case; a typical entry is a few dozen paths.
+ */
+const SCAN_READS_LIMIT = 64;
 
 /** Bounds of the per-resource memos below; a forgotten entry only costs a recompute. */
 const TREE_MEMO_LIMIT = 512;
@@ -278,9 +305,13 @@ export class GitScopeService {
   private readonly treeComparisons = new Map<string, TreeComparison>();
   /** `merge-base` answers by tips and diff-input fingerprint. */
   private readonly mergeBases = new Map<string, { mergeBase: string; at: number }>();
+  /** Each environment's last stamped scan reads, by environment. */
+  private readonly scanReads = new Map<string, ScanReads>();
   private stopped = false;
   /** Tree-mode refreshes a scan answered without running Git. */
   skippedTreeScans = 0;
+  /** Scans whose revisions and diff inputs came from unchanged stamps. */
+  reusedScanReads = 0;
 
   constructor(
     private readonly deps: {
@@ -404,6 +435,7 @@ export class GitScopeService {
 
   forget(environmentId: string): void {
     this.demanded.delete(environmentId);
+    this.scanReads.delete(environmentId);
     for (const scope of GIT_SCOPES)
       if (scope !== "commit")
         this.treeComparisons.delete(gitScopeResourceKey(scope, environmentId));
@@ -494,10 +526,10 @@ export class GitScopeService {
     return answers;
   }
 
-  private remember<T>(memo: Map<string, T>, key: string, value: T): void {
+  private remember<T>(memo: Map<string, T>, key: string, value: T, limit = TREE_MEMO_LIMIT): void {
     memo.delete(key);
     memo.set(key, value);
-    while (memo.size > TREE_MEMO_LIMIT) memo.delete(memo.keys().next().value!);
+    while (memo.size > limit) memo.delete(memo.keys().next().value!);
   }
 
   private async compute(
@@ -517,12 +549,53 @@ export class GitScopeService {
       share ? share.once(key, read) : read();
     const baseBranch = () =>
       once("pr-base-branch", async () => (await this.deps.prBaseBranch?.(environmentId)) ?? null);
+    const refs = () =>
+      once("refs", async () => {
+        const branch = share?.pullRequest ? await baseBranch() : null;
+        return ["HEAD", ...(branch ? [`origin/${branch}`, branch] : [])];
+      });
+    const extra = async () => [
+      await installedGitVersion(),
+      identity?.worktreeId ?? "",
+      identity?.incarnation ?? "",
+    ];
+    const fingerprinted =
+      scope === "pull-request" ||
+      share?.pullRequest === true ||
+      (!!share?.scan && share.treeScopes);
+    // A scan with tree-mode scopes may reuse the previous scan's reads; a
+    // read of one scope always asks Git (see the file comment).
+    const stamped = share?.scan && (share.treeScopes || share.pullRequest) ? share : null;
+    const readsKey = async () =>
+      JSON.stringify([
+        target.kind === "local" ? target.worktreePath : [target.containerId, target.root ?? ""],
+        ...(await extra()),
+        ...(await refs()),
+      ]);
+    // The previous scan's reads, when every file they came from is unchanged.
+    const warm = () =>
+      once("warm", async (): Promise<ScanReads | null> => {
+        if (!stamped) return null;
+        const reads = this.scanReads.get(environmentId);
+        if (
+          !reads ||
+          reads.key !== (await readsKey()) ||
+          Date.now() - reads.at >= TREE_COMPARISON_MAX_REUSE_MS ||
+          ![...stamped.attributePaths].every((path) => reads.attributePaths.has(path))
+        )
+          return null;
+        const current = await probeStamps(target, reads.stamps.paths);
+        if (!current || current.some((value, index) => value !== reads.stamps.values[index]))
+          return null;
+        this.reusedScanReads += 1;
+        return reads;
+      });
     const revisions = share
       ? () =>
-          once("revisions", async () => {
-            const branch = share.pullRequest ? await baseBranch() : null;
-            return this.resolveMany(git, ["HEAD", ...(branch ? [`origin/${branch}`, branch] : [])]);
-          })
+          once(
+            "revisions",
+            async () => (await warm())?.revisions ?? this.resolveMany(git, await refs()),
+          )
       : null;
     const resolveRef = async (ref: string) => {
       const known = await revisions?.();
@@ -532,18 +605,38 @@ export class GitScopeService {
     // tree comparison depends on: one read, shared by the scan's scopes.
     const diffInputs = async () =>
       once("inputs", async () => {
+        const reused = await warm();
+        if (reused) return { ...reused.inputs };
+        // Resolved first, so the stamps taken after the inputs cover them.
+        const known = stamped ? await revisions!() : null;
         const inputs = await readGitDiffInputs(
           target,
           git,
-          [await installedGitVersion(), identity?.worktreeId ?? "", identity?.incarnation ?? ""],
-          scope === "pull-request" ||
-            share?.pullRequest === true ||
-            (!!share?.scan && share.treeScopes),
+          await extra(),
+          fingerprinted,
           [...(share?.attributePaths ?? [])].sort(),
+          stamped ? { refs: await refs(), startedAt: stamped.startedAt } : undefined,
         );
         if (inputs.unsafeInput) throw new CaptureError("capture-file-unsupported");
         if (inputs.config === null) throw new CaptureError("capture-file-unavailable");
-        return { ...inputs, config: inputs.config };
+        if (stamped && known && inputs.fingerprint && inputs.stamps) {
+          this.remember(
+            this.scanReads,
+            environmentId,
+            {
+              key: await readsKey(),
+              attributePaths: new Set(stamped.attributePaths),
+              revisions: known,
+              inputs: { config: inputs.config, fingerprint: inputs.fingerprint },
+              stamps: inputs.stamps,
+              at: stamped.startedAt,
+            },
+            SCAN_READS_LIMIT,
+          );
+        } else if (stamped) {
+          this.scanReads.delete(environmentId);
+        }
+        return { config: inputs.config, fingerprint: inputs.fingerprint };
       });
     // Only a scan reuses: a read always asks Git (see the file comment).
     const reuse = share?.scan ?? null;

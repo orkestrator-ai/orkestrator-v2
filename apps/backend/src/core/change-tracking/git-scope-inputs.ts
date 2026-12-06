@@ -13,15 +13,30 @@
  * The host reads the files directly and the container helper gathers both Git
  * reads and the file stamps in one exec. An unavailable fingerprint disables
  * the tree-diff skip.
+ *
+ * Asked for stamps (a scan with a tree-mode scope), the read also lists every
+ * file the configuration, the fingerprint and the scan's refs came from, with
+ * their stat stamps, so the next scan can reuse all of it without running Git
+ * (`git-scope-stamps.ts`).
  */
 
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { opendir, open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { runCommandBuffer } from "../shell.js";
 import { SAFE_GIT_CONFIG } from "./capture.js";
+import {
+  type GitReadStamps,
+  localStamp,
+  MAX_STAMP_PATHS,
+  refCandidates,
+  STAMP_JS,
+  stampsSettled,
+  stampsWithinBounds,
+  SYSTEM_CONFIG_FILES,
+} from "./git-scope-stamps.js";
 import type { GitRunner } from "./git-scopes.js";
 import type { WorktreeTarget } from "./worktree-owner.js";
 
@@ -32,6 +47,19 @@ export interface GitDiffInputs {
   fingerprint: string | null;
   /** Git itself could block opening a detected non-regular input. */
   unsafeInput?: true;
+  /**
+   * Stamps of every file the configuration, the fingerprint and the
+   * requested refs came from, when requested and settled (`git-scope-stamps.ts`).
+   */
+  stamps?: GitReadStamps;
+}
+
+/** Ask {@link readGitDiffInputs} for stamps covering these refs as well. */
+export interface GitStampRequest {
+  /** The revisions the scan resolved (`HEAD`, the pull request's base). */
+  refs: readonly string[];
+  /** When the scan's first Git read started, on this host's clock. */
+  startedAt: number;
 }
 
 const MAX_HASHED_INPUT_BYTES = 4 * 1024 * 1024;
@@ -47,6 +75,10 @@ const SYSTEM_ATTRIBUTE_FILES = [
 ];
 const UNSAFE_INPUT = "non-regular";
 const INPUTS_MARKER = "\0--orkestrator-diff-inputs--\0";
+const STAMPS_MARKER = "\0--orkestrator-diff-stamps--\0";
+const CONFIG_ARGS = ["config", "-z", "--list", "--show-origin"];
+const INCLUDE_KEY = /^(include\.path|includeif\..+\.path)$/i;
+const MAX_REF_DEPTH = 4;
 const ATTRIBUTE_ARGS = [
   "ls-files",
   "-z",
@@ -72,21 +104,30 @@ const ALTERNATE_INPUT_ENV = [
  * One container exec, with a config read and an attribute inventory. Git's
  * filesystem metadata is read directly, including linked-worktree metadata.
  * The config is emitted first so filter neutralization survives a failed probe.
+ * With a refs argument it then prints the stamps of every source file, with
+ * its own clock at start, after a second marker.
  */
 export const CONTAINER_INPUTS_SCRIPT = String.raw`
 const fs = require("node:fs");
-const { join, resolve } = require("node:path");
+const { dirname, join, resolve } = require("node:path");
 const { createHash } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
-const [, root, extraPaths, ...options] = process.argv;
+${STAMP_JS}
+const startedAt = Date.now();
+const [, root, extraPaths, refsArg, ...options] = process.argv;
 const hash = createHash("sha256");
 const git = (args) => execFileSync("git", [...options, ...args], {
   cwd: root, timeout: ${PROBE_TIMEOUT_MS}, maxBuffer: ${MAX_HASHED_INPUT_BYTES},
 });
-const config = git(["config", "-z", "--list"]);
+// Each record is an origin, then its key and value.
+const listed = git(${JSON.stringify(CONFIG_ARGS)}).toString().split("\0");
+const records = [];
+for (let i = 0; i + 1 < listed.length; i += 2) records.push([listed[i], listed[i + 1]]);
+const config = records.map(([, entry]) => entry + "\0").join("");
 process.stdout.write(config);
 process.stdout.write(${JSON.stringify(INPUTS_MARKER)});
 const unsafe = new Error();
+const stamped = new Set();
 let remaining = ${MAX_TOTAL_HASHED_BYTES};
 function read(path) {
   let fd;
@@ -119,19 +160,22 @@ function read(path) {
   }
 }
 function stamp(path) {
+  stamped.add(path);
   const bytes = read(path);
   hash.update(JSON.stringify([path, bytes && createHash("sha256").update(bytes).digest("hex")]));
   return bytes;
 }
+let gitDir;
+let commonDir;
 try {
   if (${JSON.stringify(ALTERNATE_INPUT_ENV)}.some((name) => process.env[name])) throw new Error();
   const dotGit = join(root, ".git");
-  const gitDir = fs.statSync(dotGit).isDirectory() ? dotGit :
+  gitDir = fs.statSync(dotGit).isDirectory() ? dotGit :
     resolve(root, /^gitdir: (.+)$/m.exec(read(dotGit).toString())[1].trim());
-  const commonDir = resolve(gitDir, read(join(gitDir, "commondir"))?.toString().trim() || ".");
+  commonDir = resolve(gitDir, read(join(gitDir, "commondir"))?.toString().trim() || ".");
   if (fs.existsSync(join(commonDir, "reftable"))) throw new Error();
-  const configured = config.toString().split("\0").filter((record) =>
-    record.split("\n", 1)[0].toLowerCase() === "core.attributesfile").at(-1)?.split("\n").slice(1).join("\n");
+  const configured = records.map(([, entry]) => entry).filter((entry) =>
+    entry.split("\n", 1)[0].toLowerCase() === "core.attributesfile").at(-1)?.split("\n").slice(1).join("\n");
   if (configured && (/^~[^/]/.test(configured) || configured.startsWith("%(prefix)"))) throw new Error();
   const attributes = configured ? resolve(root, configured.replace(/^~\//, process.env.HOME + "/")) :
     join(process.env.XDG_CONFIG_HOME || join(process.env.HOME, ".config"), "git", "attributes");
@@ -144,6 +188,7 @@ try {
   // Read ref names as well as bytes. Directory order is irrelevant.
   const refs = [];
   function collect(dir) {
+    stamped.add(dir);
     if (!fs.existsSync(dir)) return;
     const handle = fs.opendirSync(dir);
     try {
@@ -166,7 +211,7 @@ try {
   const files = new Set(JSON.parse(extraPaths));
   for (const record of paths) {
     const file = record.replace(/^[0-7]{6} [0-9a-f]{40,64} [0-3]\t/, "");
-    if (file.includes("\uFFFD") || file.split("/").includes("..")) throw new Error();
+    if (file.includes("�") || file.split("/").includes("..")) throw new Error();
     files.add(file);
   }
   for (const file of files) stamp(join(root, file));
@@ -175,6 +220,62 @@ try {
   if (error === unsafe) process.stdout.write(${JSON.stringify(UNSAFE_INPUT)});
   // Mark incomplete fingerprints without printing repository data to stderr.
   process.exitCode = 1;
+}
+// Stamps for the next scan's reuse (git-scope-stamps.ts). Without them the
+// next scan reads again, so any doubt here leaves them out.
+if (refsArg && !process.exitCode) {
+  try {
+    const paths = new Set(stamped);
+    const home = process.env.HOME || "";
+    const xdg = process.env.XDG_CONFIG_HOME || join(home, ".config");
+    for (const file of [
+      join(root, ".gitattributes"), join(root, ".git"), join(gitDir, "commondir"), join(gitDir, "index"),
+      join(commonDir, "config"), join(gitDir, "config.worktree"), join(commonDir, "config.worktree"),
+      join(home, ".gitconfig"), join(xdg, "git", "config"), ...${JSON.stringify(SYSTEM_CONFIG_FILES)},
+      process.env.GIT_CONFIG_GLOBAL, process.env.GIT_CONFIG_SYSTEM,
+    ]) if (file) paths.add(resolve(root, file));
+    for (const [origin, entry] of records) {
+      const key = entry.split("\n", 1)[0];
+      const value = entry.slice(key.length + 1);
+      if (key.toLowerCase() === "attr.tree") throw new Error();
+      const include = ${INCLUDE_KEY}.test(key);
+      if (origin === "command line:" && !include) continue;
+      if (!origin.startsWith("file:")) throw new Error();
+      const file = resolve(root, origin.slice(5));
+      paths.add(file);
+      if (!include) continue;
+      if (value.startsWith("~/")) paths.add(join(home, value.slice(2)));
+      else if (value.startsWith("~") || value.includes("%(")) throw new Error();
+      else paths.add(resolve(dirname(file), value));
+    }
+    const refTarget = (path) => {
+      let fd;
+      try { fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK); } catch { return null; }
+      try {
+        const info = fs.fstatSync(fd);
+        if (!info.isFile() || info.size > 4096) return null;
+        const bytes = Buffer.alloc(info.size);
+        const count = fs.readSync(fd, bytes, 0, bytes.length);
+        return /^ref: (\S+)\s*$/.exec(bytes.subarray(0, count).toString())?.[1] ?? null;
+      } finally { fs.closeSync(fd); }
+    };
+    const candidates = (name) => name === "HEAD" ? ["HEAD"] : [name, "refs/" + name,
+      "refs/tags/" + name, "refs/heads/" + name, "refs/remotes/" + name, "refs/remotes/" + name + "/HEAD"];
+    const follow = (name, depth) => {
+      if (depth > ${MAX_REF_DEPTH}) throw new Error();
+      for (const rel of candidates(name)) for (const dir of new Set([gitDir, commonDir])) {
+        const file = join(dir, rel);
+        paths.add(file);
+        const target = refTarget(file);
+        if (target) follow(target, depth + 1);
+      }
+    };
+    for (const name of JSON.parse(refsArg)) follow(String(name), 0);
+    const list = [...paths];
+    if (list.length > ${MAX_STAMP_PATHS}) throw new Error();
+    const values = list.map((file) => stampOf(fs, file));
+    process.stdout.write(${JSON.stringify(STAMPS_MARKER)} + JSON.stringify({ startedAt, paths: list, values }));
+  } catch {}
 }
 `;
 
@@ -244,13 +345,21 @@ async function readInput(
   }
 }
 
+interface LocalInputs {
+  digest: string;
+  gitDir: string;
+  commonDir: string;
+  /** Every file and directory the digest read. */
+  stamped: Set<string>;
+}
+
 async function localInputs(
   worktreePath: string,
   config: string,
   git: GitRunner,
   signal: AbortSignal,
   extraPaths: readonly string[],
-): Promise<string> {
+): Promise<LocalInputs> {
   if (ALTERNATE_INPUT_ENV.some((name) => process.env[name]))
     throw new Error("alternate Git inputs");
   const budget = { remaining: MAX_TOTAL_HASHED_BYTES };
@@ -283,7 +392,9 @@ async function localInputs(
       : resolve(worktreePath, configured)
     : join(xdg, "git", "attributes");
   const hash = createHash("sha256");
+  const stamped = new Set<string>();
   const stamp = async (path: string) => {
+    stamped.add(path);
     const bytes = await readInput(path, signal, budget);
     hash.update(JSON.stringify([path, bytes && createHash("sha256").update(bytes).digest("hex")]));
     return bytes;
@@ -302,6 +413,7 @@ async function localInputs(
   const refs: string[] = [];
   const collect = async (dir: string) => {
     signal.throwIfAborted();
+    stamped.add(dir);
     const handle = await opendir(dir).catch((error) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
@@ -338,7 +450,7 @@ async function localInputs(
     files.add(path);
   }
   for (const path of files) await stamp(join(worktreePath, path));
-  return hash.digest("hex");
+  return { digest: hash.digest("hex"), gitDir, commonDir, stamped };
 }
 
 async function boundedLocalInputs(
@@ -346,13 +458,14 @@ async function boundedLocalInputs(
   config: string,
   git: GitRunner,
   extraPaths: readonly string[],
-) {
+): Promise<LocalInputs | typeof nonRegularInput | null> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      localInputs(worktreePath, config, git, controller.signal, extraPaths).catch((error) =>
-        error === nonRegularInput ? nonRegularInput : null,
+      localInputs(worktreePath, config, git, controller.signal, extraPaths).catch(
+        (error): typeof nonRegularInput | null =>
+          error === nonRegularInput ? nonRegularInput : null,
       ),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => {
@@ -366,27 +479,159 @@ async function boundedLocalInputs(
   }
 }
 
-/** Reads the configuration and the diff-input fingerprint for one checkout. Never throws. */
+/** `git config -z --list --show-origin` output as plain `--list` output and its records. */
+export function splitConfigOrigins(output: string): {
+  config: string;
+  /** Origin (`file:<path>`, `command line:`, …) and `key\nvalue`, in Git's order. */
+  records: Array<[string, string]>;
+} {
+  const parts = output.split("\0");
+  const records: Array<[string, string]> = [];
+  for (let index = 0; index + 1 < parts.length; index += 2)
+    records.push([parts[index]!, parts[index + 1]!]);
+  return { config: records.map(([, entry]) => `${entry}\0`).join(""), records };
+}
+
+/**
+ * The configuration files Git reads or would read if they appeared, with
+ * every include target. Null for a configuration a stamp cannot follow (an
+ * include it cannot resolve, `attr.tree`, a non-file origin).
+ */
+function configStampPaths(
+  records: ReadonlyArray<[string, string]>,
+  root: string,
+  gitDir: string,
+  commonDir: string,
+): string[] | null {
+  const home = process.env.HOME || homedir();
+  const xdg = process.env.XDG_CONFIG_HOME || join(home, ".config");
+  const paths = [
+    // Ancestor attributes are stamped through `extraPaths`; the root's
+    // applies to every path, including one at the top level.
+    join(root, ".gitattributes"),
+    join(root, ".git"),
+    join(gitDir, "commondir"),
+    join(gitDir, "index"),
+    join(commonDir, "config"),
+    join(gitDir, "config.worktree"),
+    join(commonDir, "config.worktree"),
+    join(home, ".gitconfig"),
+    join(xdg, "git", "config"),
+    ...SYSTEM_CONFIG_FILES,
+    ...[process.env.GIT_CONFIG_GLOBAL, process.env.GIT_CONFIG_SYSTEM]
+      .filter((file): file is string => !!file)
+      .map((file) => resolve(root, file)),
+  ];
+  for (const [origin, entry] of records) {
+    const newline = entry.indexOf("\n");
+    const key = newline === -1 ? entry : entry.slice(0, newline);
+    const value = newline === -1 ? "" : entry.slice(newline + 1);
+    if (key.toLowerCase() === "attr.tree") return null;
+    const include = INCLUDE_KEY.test(key);
+    if (origin === "command line:" && !include) continue;
+    if (!origin.startsWith("file:")) return null;
+    const file = resolve(root, origin.slice("file:".length));
+    paths.push(file);
+    if (!include) continue;
+    if (value.startsWith("~/")) paths.push(join(home, value.slice(2)));
+    else if (value.startsWith("~") || value.includes("%(")) return null;
+    else paths.push(resolve(dirname(file), value));
+  }
+  return paths;
+}
+
+/** The symbolic target of a loose ref file (`ref: refs/heads/main`), if it is one. */
+async function refTarget(path: string): Promise<string | null> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch(() => null);
+  if (!file) return null;
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > 4096) return null;
+    const bytes = Buffer.alloc(info.size);
+    const { bytesRead } = await file.read(bytes, 0, bytes.length);
+    return /^ref: (\S+)\s*$/.exec(bytes.subarray(0, bytesRead).toString())?.[1] ?? null;
+  } finally {
+    await file.close();
+  }
+}
+
+/** Every loose ref file `refs` resolve through, following symbolic refs. Null past the depth bound. */
+async function refStampPaths(
+  refs: readonly string[],
+  gitDir: string,
+  commonDir: string,
+): Promise<string[] | null> {
+  const paths: string[] = [];
+  const follow = async (name: string, depth: number): Promise<boolean> => {
+    if (depth > MAX_REF_DEPTH) return false;
+    for (const relative of refCandidates(name)) {
+      for (const dir of new Set([gitDir, commonDir])) {
+        const file = join(dir, relative);
+        paths.push(file);
+        const target = await refTarget(file);
+        if (target && !(await follow(target, depth + 1))) return false;
+      }
+    }
+    return true;
+  };
+  for (const ref of refs) if (!(await follow(ref, 0))) return null;
+  return paths;
+}
+
+/** Stamps of `paths`, or none when they are out of bounds, unreadable or not yet settled. */
+async function localStamps(
+  paths: Iterable<string>,
+  startedAt: number,
+): Promise<GitReadStamps | undefined> {
+  const list = [...new Set(paths)];
+  if (!stampsWithinBounds(list)) return undefined;
+  const values = await Promise.all(list.map(localStamp)).catch(() => null);
+  return values && stampsSettled(values, startedAt) ? { paths: list, values } : undefined;
+}
+
+/**
+ * Reads the configuration and the diff-input fingerprint for one checkout,
+ * with stamps of their sources when `stamp` asks for them. Never throws.
+ */
 export async function readGitDiffInputs(
   target: WorktreeTarget,
   git: GitRunner,
   extra: readonly string[],
   fingerprint = true,
   extraPaths: readonly string[] = [],
+  stamp?: GitStampRequest,
 ): Promise<GitDiffInputs> {
   if (!fingerprint || target.kind === "local") {
-    const config = await git(["config", "-z", "--list"], undefined, {
+    const listed = await git(CONFIG_ARGS, undefined, {
       timeoutMs: PROBE_TIMEOUT_MS,
       maxOutputBytes: MAX_HASHED_INPUT_BYTES,
     }).catch(() => null);
-    if (config === null || !fingerprint || target.kind !== "local")
-      return { config, fingerprint: null };
+    if (listed === null) return { config: null, fingerprint: null };
+    const { config, records } = splitConfigOrigins(listed);
+    if (!fingerprint || target.kind !== "local") return { config, fingerprint: null };
     const files = await boundedLocalInputs(target.worktreePath, config, git, extraPaths);
-    return {
-      config,
-      fingerprint: typeof files === "string" ? digest([...extra, config, files]) : null,
-      ...(files === nonRegularInput ? { unsafeInput: true } : {}),
-    };
+    if (files === null || files instanceof Error) {
+      return {
+        config,
+        fingerprint: null,
+        ...(files === nonRegularInput ? { unsafeInput: true } : {}),
+      };
+    }
+    const inputs: GitDiffInputs = { config, fingerprint: digest([...extra, config, files.digest]) };
+    if (!stamp) return inputs;
+    const configPaths = configStampPaths(
+      records,
+      target.worktreePath,
+      files.gitDir,
+      files.commonDir,
+    );
+    const refPaths =
+      configPaths && (await refStampPaths(stamp.refs, files.gitDir, files.commonDir));
+    const stamps =
+      configPaths && refPaths
+        ? await localStamps([...files.stamped, ...configPaths, ...refPaths], stamp.startedAt)
+        : undefined;
+    return stamps ? { ...inputs, stamps } : inputs;
   }
   const output = await runCommandBuffer(
     "docker",
@@ -401,9 +646,13 @@ export async function readGitDiffInputs(
       "--",
       target.root ?? "/workspace",
       JSON.stringify(extraPaths),
+      stamp ? JSON.stringify(stamp.refs) : "",
       ...SAFE_GIT_CONFIG,
     ],
-    { timeoutMs: PROBE_TIMEOUT_MS, maxOutputBytes: MAX_HASHED_INPUT_BYTES + 1024 },
+    {
+      timeoutMs: PROBE_TIMEOUT_MS,
+      maxOutputBytes: MAX_HASHED_INPUT_BYTES + MAX_STAMP_PATHS * 512 + 1024,
+    },
   ).then(
     (result) => ({ ok: true, stdout: result.stdout.toString("utf8") }),
     (error: { stdout?: unknown }) => ({
@@ -411,26 +660,66 @@ export async function readGitDiffInputs(
       stdout: typeof error?.stdout === "string" ? error.stdout : "",
     }),
   );
-  return parseContainerGitDiffInputs(output.stdout, output.ok, extra);
+  return parseContainerGitDiffInputs(
+    output.stdout,
+    output.ok,
+    extra,
+    stamp ? { startedAt: stamp.startedAt, returnedAt: Date.now() } : undefined,
+  );
 }
 
 /**
  * {@link CONTAINER_INPUTS_SCRIPT}'s output. A failed run keeps whatever
  * configuration it printed, for the filter drivers, but has no fingerprint.
+ * Stamps are kept only when settled: the helper reports its own clock at
+ * start, which is moved back by the host's time from `startedAt` to
+ * `returnedAt` so a write the host's earlier reads may have missed counts.
  */
 export function parseContainerGitDiffInputs(
   output: string,
   ok: boolean,
   extra: readonly string[],
+  clock?: { startedAt: number; returnedAt: number },
 ): GitDiffInputs {
-  const marker = output.indexOf(INPUTS_MARKER);
+  const stampsAt = output.indexOf(STAMPS_MARKER);
+  const body = stampsAt === -1 ? output : output.slice(0, stampsAt);
+  const marker = body.indexOf(INPUTS_MARKER);
   if (marker === -1) return { config: null, fingerprint: null };
-  const probe = output.slice(marker + INPUTS_MARKER.length);
-  return {
-    config: output.slice(0, marker),
+  const probe = body.slice(marker + INPUTS_MARKER.length);
+  const fingerprint = ok && /^[0-9a-f]{64}$/.test(probe) ? digest([...extra, body]) : null;
+  const inputs: GitDiffInputs = {
+    config: body.slice(0, marker),
     ...(probe === UNSAFE_INPUT ? { unsafeInput: true } : {}),
-    fingerprint: ok && /^[0-9a-f]{64}$/.test(probe) ? digest([...extra, output]) : null,
+    fingerprint,
   };
+  if (!fingerprint || !clock || stampsAt === -1) return inputs;
+  const stamps = parseContainerStamps(output.slice(stampsAt + STAMPS_MARKER.length));
+  if (!stamps) return inputs;
+  const readStartedAt = stamps.startedAt - Math.max(0, clock.returnedAt - clock.startedAt);
+  return stampsSettled(stamps.values, readStartedAt)
+    ? { ...inputs, stamps: { paths: stamps.paths, values: stamps.values } }
+    : inputs;
+}
+
+function parseContainerStamps(
+  json: string,
+): { startedAt: number; paths: string[]; values: string[] } | null {
+  try {
+    const parsed = JSON.parse(json) as { startedAt?: unknown; paths?: unknown; values?: unknown };
+    const { startedAt, paths, values } = parsed;
+    if (
+      typeof startedAt !== "number" ||
+      !Array.isArray(paths) ||
+      !Array.isArray(values) ||
+      paths.length !== values.length ||
+      ![...paths, ...values].every((item) => typeof item === "string") ||
+      !stampsWithinBounds(paths as string[])
+    )
+      return null;
+    return { startedAt, paths: paths as string[], values: values as string[] };
+  } catch {
+    return null;
+  }
 }
 
 /** A path whose basename is `.gitattributes`. */

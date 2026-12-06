@@ -162,6 +162,28 @@ counted three Git children per warm scan with only `committed-net`
 demanded, and six with all three scopes demanded. The scope refresh also
 picked up an ignored attributes change and degraded promptly on a FIFO.
 
+**Git scopes, rework round 3 (2026-12-06, stamped scan reads):**
+verification found that an unchanged scan with `committed-net` demanded
+still ran `git cat-file`, `git config` and the `git ls-files` attribute
+inventory, so the S-7 Tests box was ticked for partial work. A scan now
+reuses the previous scan's revisions and diff inputs when the stat stamps of
+every file they came from are unchanged (`git-scope-stamps.ts`).
+`long-thread-volume.ts --turns 400`:
+
+| Demanded scopes | Git processes per unchanged scan (3 scans) |
+| --- | --- |
+| `committed-net` only, before this round | 4, then 3 per warm scan (`cat-file`, `config`, `ls-files`), as `git-scopes-scan-share.test.ts` asserted at `2b59ac39b` |
+| `committed-net` only, after | 4, 0, 0 |
+| all three, before this round | 6, 5, 5 (the rework's figures) |
+| all three, after | 7, 3, 3 (only `staged` and `uncommitted-net`: 2 diffs and the untracked listing) |
+
+The first scan of each run is the seeding read (and the first after a
+demand read always measures). In a container the warm check is one
+`docker exec` of a stat-only Node helper with no Git child: checked against
+a throwaway container of the worktree's dev image, which also showed a
+commit and a new root `.gitattributes` changing the stamps. Evidence-pull
+medians were unchanged: 107 statements early and late.
+
 **Idle tmux tabs, re-measured at the rework (2026-12-06, after the review
 fixes in `dad02f780`):** `recurring-baseline.ts` gave the same figures as the
 table above (local 39.8, container without a doorbell 59.8, container with a
@@ -214,8 +236,19 @@ full hash every 10 minutes is the safety read the S-8 decision chose.
   Reuse still requires a complete scan that resolved its base and reported
   no attribute changes. Unavailable fingerprints force a measurement.
   Tree comparisons and merge bases are checked again at least every ten
-  minutes. With three demanded scopes, a warm scan uses six Git children
-  including the attribute inventory.
+  minutes. The scan's revisions and diff inputs are reused, with no Git
+  process, when the stat stamps (type, size, mtime, ctime, inode, device) of
+  every file they came from match the previous scan's
+  (`git-scope-stamps.ts`): `HEAD` and every loose ref its refs resolve
+  through, `packed-refs`, the index, every configuration file Git reads or
+  would read (from `git config --show-origin`, with include targets), the
+  attribute and history files, the root `.gitattributes` and the ancestors of
+  measured paths. Stamps are kept only when every file's ctime predates the
+  read by more than a timestamp tick (two seconds for a whole-second ctime),
+  and an include a stamp cannot follow, or `attr.tree`, disables them. The
+  reuse lasts at most ten minutes. On the host the check is a `stat` per
+  path; in a container it is one `docker exec` of a stat-only helper. A
+  warm scan with only tree-mode scopes demanded runs no Git process.
 - **S-8.** The stamp skip applies on every image, with a full hash every
   10 minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) and coarse timestamps never
   trusted (a read settles only if its mtime has a sub-second part).
@@ -284,3 +317,10 @@ full hash every 10 minutes is the safety read the S-8 decision chose.
   keyed on the diff-input fingerprint described under Decisions taken, and
   the three boxes carry their original wording. Re-measured the Git-scope
   and tmux figures above.
+- 2026-12-06 (rework round 3): verification found the S-7 Tests box ticked
+  for partial work (an unchanged scan still spawned `git config` and the
+  attribute inventory). Added stamped scan reads (`git-scope-stamps.ts`),
+  so a warm scan spawns no Git process for tree-mode scopes;
+  `git-scopes-scan-share.test.ts` now asserts an empty spawn list, and
+  `git-scope-stamps.test.ts` covers the host and container helpers.
+  Figures are under Git scopes, rework round 3.

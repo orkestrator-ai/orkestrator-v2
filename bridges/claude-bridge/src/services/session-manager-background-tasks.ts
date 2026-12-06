@@ -399,7 +399,10 @@ function backgroundTaskByToolUseId(
   session: SessionState,
   toolUseId: string,
 ): BackgroundTaskSnapshot | undefined {
-  return Object.values(session.backgroundTasks ?? {}).find((task) => task.toolUseId === toolUseId);
+  const provisionalId = provisionalBackgroundTaskId(toolUseId);
+  return Object.values(session.backgroundTasks ?? {}).find(
+    (task) => task.toolUseId === toolUseId && task.id !== provisionalId,
+  );
 }
 
 function patchBackgroundTask(
@@ -590,10 +593,9 @@ export function recordBackgroundTaskLaunch(
   const provisionalId = launch.toolUseId
     ? provisionalBackgroundTaskId(launch.toolUseId)
     : undefined;
+  const confirmed = launch.id !== provisionalId;
   const provisional =
-    provisionalId && provisionalId !== launch.id
-      ? session.backgroundTasks?.[provisionalId]
-      : undefined;
+    provisionalId && confirmed ? session.backgroundTasks?.[provisionalId] : undefined;
   const parked = options?.newRun ? takeSettlingBackgroundTask(session, launch.id) : undefined;
   const stored = session.backgroundTasks?.[launch.id] ?? provisional ?? parked?.task;
   const restarted =
@@ -616,7 +618,7 @@ export function recordBackgroundTaskLaunch(
     : stored;
   const status = restarted ? "running" : (previous?.status ?? "running");
   const nextTasks = { ...session.backgroundTasks };
-  if (provisionalId && provisionalId !== launch.id) {
+  if (provisionalId && confirmed) {
     delete nextTasks[provisionalId];
     releaseBackgroundTask(session, provisionalId);
   }
@@ -640,7 +642,7 @@ export function recordBackgroundTaskLaunch(
       usage: previous?.usage,
       subagentType: launch.subagentType ?? previous?.subagentType,
       ...carriedTaskMetadata(previous),
-      ...takeShellTaskFields(session, launch.toolUseId),
+      ...(confirmed ? takeShellTaskFields(session, launch.toolUseId) : {}),
     },
   });
   const task = session.backgroundTasks[launch.id]!;

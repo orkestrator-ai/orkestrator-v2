@@ -2266,7 +2266,6 @@ describe("background task reducer", () => {
           { signal: new AbortController().signal },
         );
         await settleSessionPreferenceWritesForTesting();
-        if (failFirst) await blockClaudeConfigDir(home);
 
         const input = (call.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
         expect((await input.next()).done).toBe(false);
@@ -2294,6 +2293,10 @@ describe("background task reducer", () => {
             ],
           },
         });
+        await call.consumed();
+        await settleSessionPreferenceWritesForTesting();
+        expect((await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails).toBeUndefined();
+        if (failFirst) await blockClaudeConfigDir(home);
         call.push({
           type: "user",
           message: {

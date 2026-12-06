@@ -209,6 +209,46 @@ export class SessionsRepository {
     return this.context.serialize(this.files.paneLayoutsFile(), "pane layout storage", operation);
   }
 
+  /**
+   * One environment's pane-layout read-modify-write, in one transaction over
+   * that environment's row alone (efficiency 2001, S-4): no other
+   * environment's layout is parsed or serialized. Call inside
+   * {@link enqueuePaneLayoutMutation}; every pane-layout write holds that
+   * lease. `mutate` gets the stored layout (undefined when absent, or when its
+   * row cannot be read, which the write then replaces, as a whole read that
+   * treated an unreadable store as empty did) and calls `save` with the layout
+   * to commit; returning without calling it writes nothing. The revision
+   * compare-and-swap and the container-generation guard belong in `mutate`, so
+   * they are checked against the row this transaction commits over. A saved
+   * layout is announced after the commit.
+   */
+  private updatePaneLayoutRow<T>(
+    environmentId: string,
+    mutate: (
+      previous: PersistedPaneLayout | undefined,
+      save: (layout: PersistedPaneLayout) => PersistedPaneLayout,
+    ) => T,
+  ): T {
+    let saved = false;
+    const result = this.context.updateStoreRow(
+      this.files.paneLayoutsFile(),
+      environmentId,
+      (current) => {
+        let next: PersistedPaneLayout | undefined;
+        const save = (layout: PersistedPaneLayout) => (next = layout);
+        const result = mutate(
+          isRecord(current) ? (current as PersistedPaneLayout) : undefined,
+          save,
+        );
+        saved = next !== undefined;
+        return next === undefined ? { result } : { result, value: next };
+      },
+      { unreadableRow: "replace" },
+    );
+    if (saved) this.context.changes.announce("pane-layout", environmentId);
+    return result;
+  }
+
   private usageHistoryStoreInstance: UsageHistoryStore | null = null;
 
   /**
@@ -307,46 +347,43 @@ export class SessionsRepository {
    */
   async removeMultiReviewTabs(environmentId: string, workflowId: string): Promise<string[]> {
     return this.enqueuePaneLayoutMutation(async () => {
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[environmentId];
-      if (!previous) return [];
-      const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
-      const removed: string[] = [];
-      for (const leaf of paneLayoutLeaves(root)) {
-        const retained = leaf.tabs.filter((tab) => {
-          const tabId = typeof tab.id === "string" ? tab.id : "";
-          const reviewData = isRecord(tab.multiReviewTabData) ? tab.multiReviewTabData : undefined;
-          const fixTabPrefix = `multi-review-fix:${workflowId}`;
-          const owned =
-            reviewData?.workflowId === workflowId ||
-            tabId === fixTabPrefix ||
-            tabId.startsWith(`${fixTabPrefix}:`) ||
-            tabId.startsWith(`multi-review-review:${workflowId}:`);
-          if (owned && tabId) removed.push(tabId);
-          return !owned;
-        });
-        if (retained.length === leaf.tabs.length) continue;
-        leaf.tabs = retained;
-        if (!retained.some((tab) => tab.id === leaf.activeTabId)) {
-          const fallbackId = retained.at(-1)?.id;
-          leaf.activeTabId = typeof fallbackId === "string" ? fallbackId : null;
+      return this.updatePaneLayoutRow(environmentId, (previous, save) => {
+        if (!previous) return [];
+        const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
+        const removed: string[] = [];
+        for (const leaf of paneLayoutLeaves(root)) {
+          const retained = leaf.tabs.filter((tab) => {
+            const tabId = typeof tab.id === "string" ? tab.id : "";
+            const reviewData = isRecord(tab.multiReviewTabData)
+              ? tab.multiReviewTabData
+              : undefined;
+            const fixTabPrefix = `multi-review-fix:${workflowId}`;
+            const owned =
+              reviewData?.workflowId === workflowId ||
+              tabId === fixTabPrefix ||
+              tabId.startsWith(`${fixTabPrefix}:`) ||
+              tabId.startsWith(`multi-review-review:${workflowId}:`);
+            if (owned && tabId) removed.push(tabId);
+            return !owned;
+          });
+          if (retained.length === leaf.tabs.length) continue;
+          leaf.tabs = retained;
+          if (!retained.some((tab) => tab.id === leaf.activeTabId)) {
+            const fallbackId = retained.at(-1)?.id;
+            leaf.activeTabId = typeof fallbackId === "string" ? fallbackId : null;
+          }
         }
-      }
-      if (removed.length === 0) return [];
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        root,
-        updatedAt: nowIso(),
-        revision: previous.revision + 1,
-      };
-      assertPaneLayoutRootWithinBounds(saved.root);
-      layouts[environmentId] = saved;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", environmentId);
-      return removed;
+        if (removed.length === 0) return [];
+        const saved: PersistedPaneLayout = {
+          ...previous,
+          root,
+          updatedAt: nowIso(),
+          revision: previous.revision + 1,
+        };
+        assertPaneLayoutRootWithinBounds(saved.root);
+        save(saved);
+        return removed;
+      });
     });
   }
 
@@ -390,44 +427,39 @@ export class SessionsRepository {
       if (!environment) {
         throw new Error(`Environment not found: ${environmentId}`);
       }
-      // The CAS token alone does not make this write current: a renderer holding
-      // a layout from a previous container generation can still read the latest
-      // revision and overwrite the live tree with dead tabs. Without this guard
-      // the invariant applyPaneLayoutIntent enforces is bypassable by pointing
-      // the same renderer at save_pane_layout instead.
-      assertPaneLayoutGeneration(environment, layout.containerId, "write");
-
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[environmentId];
-      previousRoot = previous?.root;
-      const currentRevision = previous?.revision ?? 0;
-      if (currentRevision !== expectedRevision) {
-        throw paneLayoutRevisionConflict(expectedRevision, currentRevision);
-      }
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        version: layout.version,
-        environmentId,
-        containerId: layout.containerId,
-        activePaneId: layout.activePaneId,
-        root:
-          previous?.containerId === layout.containerId
-            ? preserveBackendTabMetadata(layout.root, previous.root)
-            : layout.root,
-        updatedAt: nowIso(),
-        revision: currentRevision + 1,
-      };
-      assertPaneLayoutRootWithinBounds(saved.root);
-      layouts[environmentId] = saved;
-      // Selection changes make this a high-churn record. Keep one current
-      // recovery snapshot without rotating five near-identical historical
-      // backups for every focus change.
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", environmentId);
-      return saved;
+      // One transaction over this environment's row: the generation guard and
+      // the revision compare-and-swap are checked against the row it commits
+      // over, and no other environment's layout is read or rewritten.
+      return this.updatePaneLayoutRow(environmentId, (previous, save) => {
+        // The CAS token alone does not make this write current: a renderer holding
+        // a layout from a previous container generation can still read the latest
+        // revision and overwrite the live tree with dead tabs. Without this guard
+        // the invariant applyPaneLayoutIntent enforces is bypassable by pointing
+        // the same renderer at save_pane_layout instead.
+        assertPaneLayoutGeneration(environment, layout.containerId, "write");
+        previousRoot = previous?.root;
+        const currentRevision = previous?.revision ?? 0;
+        if (currentRevision !== expectedRevision) {
+          throw paneLayoutRevisionConflict(expectedRevision, currentRevision);
+        }
+        const saved: PersistedPaneLayout = {
+          ...previous,
+          version: layout.version,
+          environmentId,
+          containerId: layout.containerId,
+          activePaneId: layout.activePaneId,
+          root:
+            previous?.containerId === layout.containerId
+              ? preserveBackendTabMetadata(layout.root, previous.root)
+              : layout.root,
+          updatedAt: nowIso(),
+          revision: currentRevision + 1,
+        };
+        assertPaneLayoutRootWithinBounds(saved.root);
+        // Selection changes make this a high-churn record: one row write, the
+        // other environments' layouts untouched.
+        return save(saved);
+      });
     });
     await this.pruneDroppedAgentHandoffs(environmentId, previousRoot, saved.root);
     return saved;
@@ -470,29 +502,24 @@ export class SessionsRepository {
     handoffId: string,
   ): Promise<boolean> {
     return this.enqueuePaneLayoutMutation(async () => {
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[environmentId];
-      if (!previous) return false;
-      const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
-      const tab = paneLayoutLeaves(root)
-        .flatMap((leaf) => leaf.tabs)
-        .find((candidate) => candidate.id === tabId);
-      if (!tab || tab.agentHandoffId !== handoffId || tab.consumedAgentHandoffId === handoffId) {
-        return false;
-      }
-      tab.consumedAgentHandoffId = handoffId;
-      layouts[environmentId] = {
-        ...previous,
-        root: root as PersistedPaneLayout["root"],
-        updatedAt: nowIso(),
-        revision: (previous.revision ?? 0) + 1,
-      };
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", environmentId);
-      return true;
+      return this.updatePaneLayoutRow(environmentId, (previous, save) => {
+        if (!previous) return false;
+        const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
+        const tab = paneLayoutLeaves(root)
+          .flatMap((leaf) => leaf.tabs)
+          .find((candidate) => candidate.id === tabId);
+        if (!tab || tab.agentHandoffId !== handoffId || tab.consumedAgentHandoffId === handoffId) {
+          return false;
+        }
+        tab.consumedAgentHandoffId = handoffId;
+        save({
+          ...previous,
+          root: root as PersistedPaneLayout["root"],
+          updatedAt: nowIso(),
+          revision: (previous.revision ?? 0) + 1,
+        });
+        return true;
+      });
     });
   }
 
@@ -517,57 +544,51 @@ export class SessionsRepository {
       if (!environment) {
         throw new Error(`Environment not found: ${environmentId}`);
       }
-      // Both sides of the three-way merge come from the untrusted renderer. A
-      // current `desired` with a dead `base` still merges against `previous`,
-      // which resurrects the tabs that ancestor carried.
-      assertPaneLayoutGeneration(environment, desired.containerId, "intent");
-      assertPaneLayoutGeneration(environment, base.containerId, "intent");
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[environmentId];
-      previousRoot = previous?.root;
-      const sameGeneration =
-        previous &&
-        previous.version === desired.version &&
-        previous.containerId === desired.containerId;
-      let next = sameGeneration
-        ? mergePersistedPaneLayouts(
-            base,
-            desired,
-            {
-              version: previous.version,
-              containerId: previous.containerId,
-              activePaneId: previous.activePaneId,
-              root: previous.root,
-            } as PaneLayoutMergeInput,
-            { selectionIntent },
-          )
-        : desired;
-      if (isEnvironmentSetupSettled(environment)) {
-        next = suppressLateSetupTabAdditions(next, previous, base);
-      }
-      if (sameGeneration)
-        next = {
+      return this.updatePaneLayoutRow(environmentId, (previous, save) => {
+        // Both sides of the three-way merge come from the untrusted renderer. A
+        // current `desired` with a dead `base` still merges against `previous`,
+        // which resurrects the tabs that ancestor carried.
+        assertPaneLayoutGeneration(environment, desired.containerId, "intent");
+        assertPaneLayoutGeneration(environment, base.containerId, "intent");
+        previousRoot = previous?.root;
+        const sameGeneration =
+          previous &&
+          previous.version === desired.version &&
+          previous.containerId === desired.containerId;
+        let next = sameGeneration
+          ? mergePersistedPaneLayouts(
+              base,
+              desired,
+              {
+                version: previous.version,
+                containerId: previous.containerId,
+                activePaneId: previous.activePaneId,
+                root: previous.root,
+              } as PaneLayoutMergeInput,
+              { selectionIntent },
+            )
+          : desired;
+        if (isEnvironmentSetupSettled(environment)) {
+          next = suppressLateSetupTabAdditions(next, previous, base);
+        }
+        if (sameGeneration)
+          next = {
+            ...next,
+            root: preserveBackendTabMetadata(
+              next.root,
+              previous.root,
+            ) as PaneLayoutMergeInput["root"],
+          };
+        assertPaneLayoutRootWithinBounds(next.root);
+        const saved: PersistedPaneLayout = {
+          ...previous,
           ...next,
-          root: preserveBackendTabMetadata(
-            next.root,
-            previous.root,
-          ) as PaneLayoutMergeInput["root"],
+          environmentId,
+          updatedAt: nowIso(),
+          revision: (previous?.revision ?? 0) + 1,
         };
-      assertPaneLayoutRootWithinBounds(next.root);
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        ...next,
-        environmentId,
-        updatedAt: nowIso(),
-        revision: (previous?.revision ?? 0) + 1,
-      };
-      layouts[environmentId] = saved;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", environmentId);
-      return saved;
+        return save(saved);
+      });
     });
     await this.pruneDroppedAgentHandoffs(environmentId, previousRoot, saved.root);
     return saved;
@@ -588,94 +609,94 @@ export class SessionsRepository {
     return this.enqueuePaneLayoutMutation(async () => {
       const environment = await this.repos.projects.getEnvironment(input.environmentId);
       if (!environment) throw new Error(`Environment not found: ${input.environmentId}`);
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[input.environmentId];
-      const root = previous
-        ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
-        : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
+      return this.updatePaneLayoutRow(input.environmentId, (previous, save) => {
+        const root = previous
+          ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
+          : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
 
-      type Leaf = {
-        kind: "leaf";
-        id: string;
-        tabs: Array<Record<string, unknown>>;
-        activeTabId: string | null;
-      };
-      const leaves: Leaf[] = [];
-      const visit = (node: unknown): void => {
-        if (!node || typeof node !== "object" || Array.isArray(node)) return;
-        const record = node as Record<string, unknown>;
-        if (record.kind === "leaf" && typeof record.id === "string" && Array.isArray(record.tabs)) {
-          leaves.push(record as unknown as Leaf);
-          return;
-        }
-        if (record.kind === "split" && Array.isArray(record.children)) {
-          for (const child of record.children) visit(child);
-        }
-      };
-      visit(root);
-      if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
-      const existing = leaves.find((leaf) =>
-        leaf.tabs.some((tab) => {
-          const build = tab.buildTabData;
-          return (
-            tab.type === "claude-build" &&
-            build !== null &&
-            typeof build === "object" &&
-            !Array.isArray(build) &&
-            (build as Record<string, unknown>).taskId === input.taskId
-          );
-        }),
-      );
-      const target =
-        existing ?? leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? leaves[0]!;
-      const existingTab = existing?.tabs.find((tab) => {
-        const build = tab.buildTabData as Record<string, unknown> | undefined;
-        return tab.type === "claude-build" && build?.taskId === input.taskId;
-      });
-      const tabId =
-        typeof existingTab?.id === "string" && existingTab.id.length > 0
-          ? existingTab.id
-          : `build-${input.pipelineId}`;
-      const buildTabData = {
-        environmentId: input.environmentId,
-        pipelineId: input.pipelineId,
-        taskId: input.taskId,
-        isLocal: input.isLocal,
-      };
-      if (existingTab) {
-        existingTab.id = tabId;
-        existingTab.buildTabData = buildTabData;
-      } else {
-        target.tabs.push({
-          id: tabId,
-          type: "claude-build",
-          buildTabData,
+        type Leaf = {
+          kind: "leaf";
+          id: string;
+          tabs: Array<Record<string, unknown>>;
+          activeTabId: string | null;
+        };
+        const leaves: Leaf[] = [];
+        const visit = (node: unknown): void => {
+          if (!node || typeof node !== "object" || Array.isArray(node)) return;
+          const record = node as Record<string, unknown>;
+          if (
+            record.kind === "leaf" &&
+            typeof record.id === "string" &&
+            Array.isArray(record.tabs)
+          ) {
+            leaves.push(record as unknown as Leaf);
+            return;
+          }
+          if (record.kind === "split" && Array.isArray(record.children)) {
+            for (const child of record.children) visit(child);
+          }
+        };
+        visit(root);
+        if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
+        const existing = leaves.find((leaf) =>
+          leaf.tabs.some((tab) => {
+            const build = tab.buildTabData;
+            return (
+              tab.type === "claude-build" &&
+              build !== null &&
+              typeof build === "object" &&
+              !Array.isArray(build) &&
+              (build as Record<string, unknown>).taskId === input.taskId
+            );
+          }),
+        );
+        const target =
+          existing ?? leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? leaves[0]!;
+        const existingTab = existing?.tabs.find((tab) => {
+          const build = tab.buildTabData as Record<string, unknown> | undefined;
+          return tab.type === "claude-build" && build?.taskId === input.taskId;
         });
-      }
-      const focusedLeaf = leaves.find((leaf) => leaf.id === previous?.activePaneId);
-      const takesFocus =
-        input.activate !== "setup-handoff" ||
-        (selectedTabIsSetupHandoffSource(target) &&
-          (!focusedLeaf || focusedLeaf === target || selectedTabIsSetupHandoffSource(focusedLeaf)));
-      if (takesFocus) target.activeTabId = tabId;
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        version: PANE_LAYOUT_VERSION,
-        environmentId: input.environmentId,
-        containerId: environment.containerId,
-        activePaneId: takesFocus ? target.id : (previous?.activePaneId ?? target.id),
-        root,
-        updatedAt: nowIso(),
-        revision: (previous?.revision ?? 0) + 1,
-      };
-      assertPaneLayoutRootWithinBounds(saved.root);
-      layouts[input.environmentId] = saved;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", input.environmentId);
-      return saved;
+        const tabId =
+          typeof existingTab?.id === "string" && existingTab.id.length > 0
+            ? existingTab.id
+            : `build-${input.pipelineId}`;
+        const buildTabData = {
+          environmentId: input.environmentId,
+          pipelineId: input.pipelineId,
+          taskId: input.taskId,
+          isLocal: input.isLocal,
+        };
+        if (existingTab) {
+          existingTab.id = tabId;
+          existingTab.buildTabData = buildTabData;
+        } else {
+          target.tabs.push({
+            id: tabId,
+            type: "claude-build",
+            buildTabData,
+          });
+        }
+        const focusedLeaf = leaves.find((leaf) => leaf.id === previous?.activePaneId);
+        const takesFocus =
+          input.activate !== "setup-handoff" ||
+          (selectedTabIsSetupHandoffSource(target) &&
+            (!focusedLeaf ||
+              focusedLeaf === target ||
+              selectedTabIsSetupHandoffSource(focusedLeaf)));
+        if (takesFocus) target.activeTabId = tabId;
+        const saved: PersistedPaneLayout = {
+          ...previous,
+          version: PANE_LAYOUT_VERSION,
+          environmentId: input.environmentId,
+          containerId: environment.containerId,
+          activePaneId: takesFocus ? target.id : (previous?.activePaneId ?? target.id),
+          root,
+          updatedAt: nowIso(),
+          revision: (previous?.revision ?? 0) + 1,
+        };
+        assertPaneLayoutRootWithinBounds(saved.root);
+        return save(saved);
+      });
     });
   }
 
@@ -698,103 +719,97 @@ export class SessionsRepository {
     return this.enqueuePaneLayoutMutation(async () => {
       const environment = await this.repos.projects.getEnvironment(input.environmentId);
       if (!environment) return null;
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[input.environmentId];
-      if (!previous) return null;
-      const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
-      const leaves = paneLayoutLeaves(root);
-      if (leaves.length === 0) return null;
+      return this.updatePaneLayoutRow(input.environmentId, (previous, save) => {
+        if (!previous) return null;
+        const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
+        const leaves = paneLayoutLeaves(root);
+        if (leaves.length === 0) return null;
 
-      const isNotesTab = (tab: Record<string, unknown>): boolean => {
-        const data = tab.keyInformationTabData;
-        return (
-          tab.type === "key-information" &&
-          isRecord(data) &&
-          data.pipelineId === input.pipelineId &&
-          data.view === "notes"
-        );
-      };
-      const existingLeaf = leaves.find((leaf) => leaf.tabs.some(isNotesTab));
-      const existingTab = existingLeaf?.tabs.find(isNotesTab);
-      // Replaying an already published completion cannot overwrite a newer
-      // user selection. Older completion attempts cannot regress its identity.
-      const publishedRevision = isRecord(existingTab?.keyInformationTabData)
-        ? existingTab.keyInformationTabData.completionRevision
-        : undefined;
-      if (
-        input.completionRevision !== undefined &&
-        isRecord(existingTab?.keyInformationTabData) &&
-        existingTab.keyInformationTabData.completionPublished === true &&
-        typeof publishedRevision === "number" &&
-        publishedRevision >= input.completionRevision
-      )
-        return null;
-      let target = existingLeaf;
-      let tabId = typeof existingTab?.id === "string" ? existingTab.id : undefined;
-      if (!target || !tabId) {
-        const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
-        // A full layout keeps the pipeline tab, where the Notes step is selected.
-        if (tabCount >= MAX_TABS_PER_ENVIRONMENT) return null;
-        target =
-          leaves.find((leaf) =>
-            leaf.tabs.some((tab) => {
-              const build = tab.buildTabData;
-              return (
-                tab.type === "claude-build" &&
-                isRecord(build) &&
-                build.pipelineId === input.pipelineId
-              );
-            }),
-          ) ??
-          leaves.find((leaf) => leaf.id === previous.activePaneId) ??
-          leaves[0]!;
-        tabId = keyInformationTabId(input.environmentId, input.pipelineId, "notes");
-        target.tabs.push({
-          id: tabId,
-          type: "key-information",
-          keyInformationTabData: {
-            environmentId: input.environmentId,
-            pipelineId: input.pipelineId,
-            view: "notes",
-            completionPublished: true,
-            ...(input.completionRevision === undefined
-              ? {}
-              : { completionRevision: input.completionRevision }),
-          },
-        });
-      }
-      // Mark reused manual tabs too: only this backend completion path publishes
-      // the focus handoff. Ordinary renderer openings carry no such marker.
-      if (existingTab && isRecord(existingTab.keyInformationTabData)) {
-        existingTab.keyInformationTabData.completionPublished = true;
-        if (input.completionRevision !== undefined) {
-          existingTab.keyInformationTabData.completionRevision = input.completionRevision;
+        const isNotesTab = (tab: Record<string, unknown>): boolean => {
+          const data = tab.keyInformationTabData;
+          return (
+            tab.type === "key-information" &&
+            isRecord(data) &&
+            data.pipelineId === input.pipelineId &&
+            data.view === "notes"
+          );
+        };
+        const existingLeaf = leaves.find((leaf) => leaf.tabs.some(isNotesTab));
+        const existingTab = existingLeaf?.tabs.find(isNotesTab);
+        // Replaying an already published completion cannot overwrite a newer
+        // user selection. Older completion attempts cannot regress its identity.
+        const publishedRevision = isRecord(existingTab?.keyInformationTabData)
+          ? existingTab.keyInformationTabData.completionRevision
+          : undefined;
+        if (
+          input.completionRevision !== undefined &&
+          isRecord(existingTab?.keyInformationTabData) &&
+          existingTab.keyInformationTabData.completionPublished === true &&
+          typeof publishedRevision === "number" &&
+          publishedRevision >= input.completionRevision
+        )
+          return null;
+        let target = existingLeaf;
+        let tabId = typeof existingTab?.id === "string" ? existingTab.id : undefined;
+        if (!target || !tabId) {
+          const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
+          // A full layout keeps the pipeline tab, where the Notes step is selected.
+          if (tabCount >= MAX_TABS_PER_ENVIRONMENT) return null;
+          target =
+            leaves.find((leaf) =>
+              leaf.tabs.some((tab) => {
+                const build = tab.buildTabData;
+                return (
+                  tab.type === "claude-build" &&
+                  isRecord(build) &&
+                  build.pipelineId === input.pipelineId
+                );
+              }),
+            ) ??
+            leaves.find((leaf) => leaf.id === previous.activePaneId) ??
+            leaves[0]!;
+          tabId = keyInformationTabId(input.environmentId, input.pipelineId, "notes");
+          target.tabs.push({
+            id: tabId,
+            type: "key-information",
+            keyInformationTabData: {
+              environmentId: input.environmentId,
+              pipelineId: input.pipelineId,
+              view: "notes",
+              completionPublished: true,
+              ...(input.completionRevision === undefined
+                ? {}
+                : { completionRevision: input.completionRevision }),
+            },
+          });
         }
-      }
-      target.activeTabId = tabId;
-      if (
-        previous.activePaneId === target.id &&
-        JSON.stringify(previous.root) === JSON.stringify(root)
-      ) {
-        return null;
-      }
+        // Mark reused manual tabs too: only this backend completion path publishes
+        // the focus handoff. Ordinary renderer openings carry no such marker.
+        if (existingTab && isRecord(existingTab.keyInformationTabData)) {
+          existingTab.keyInformationTabData.completionPublished = true;
+          if (input.completionRevision !== undefined) {
+            existingTab.keyInformationTabData.completionRevision = input.completionRevision;
+          }
+        }
+        target.activeTabId = tabId;
+        if (
+          previous.activePaneId === target.id &&
+          JSON.stringify(previous.root) === JSON.stringify(root)
+        ) {
+          return null;
+        }
 
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        environmentId: input.environmentId,
-        activePaneId: target.id,
-        root,
-        updatedAt: nowIso(),
-        revision: (previous.revision ?? 0) + 1,
-      };
-      assertPaneLayoutRootWithinBounds(saved.root);
-      layouts[input.environmentId] = saved;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", input.environmentId);
-      return saved;
+        const saved: PersistedPaneLayout = {
+          ...previous,
+          environmentId: input.environmentId,
+          activePaneId: target.id,
+          root,
+          updatedAt: nowIso(),
+          revision: (previous.revision ?? 0) + 1,
+        };
+        assertPaneLayoutRootWithinBounds(saved.root);
+        return save(saved);
+      });
     });
   }
 
@@ -811,80 +826,77 @@ export class SessionsRepository {
     return this.enqueuePaneLayoutMutation(async () => {
       const environment = await this.repos.projects.getEnvironment(environmentId);
       if (!environment) throw new Error(`Environment not found: ${environmentId}`);
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[environmentId];
-      const root = previous
-        ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
-        : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
-      const leaves = paneLayoutLeaves(root);
-      if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
+      return this.updatePaneLayoutRow(environmentId, (previous, save) => {
+        const root = previous
+          ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
+          : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
+        const leaves = paneLayoutLeaves(root);
+        if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
 
-      const existingLeaf = leaves.find((leaf) => leaf.tabs.some((tab) => tab.isSetupTab === true));
-      const existingTab = existingLeaf?.tabs.find((tab) => tab.isSetupTab === true);
-      const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
-      if (!existingTab && tabCount >= MAX_TABS_PER_ENVIRONMENT) {
-        // Setup still runs. A full layout only costs this view of its output.
-        if (previous) return previous;
-      }
+        const existingLeaf = leaves.find((leaf) =>
+          leaf.tabs.some((tab) => tab.isSetupTab === true),
+        );
+        const existingTab = existingLeaf?.tabs.find((tab) => tab.isSetupTab === true);
+        const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
+        if (!existingTab && tabCount >= MAX_TABS_PER_ENVIRONMENT) {
+          // Setup still runs. A full layout only costs this view of its output.
+          if (previous) return previous;
+        }
 
-      const target = existingLeaf ?? leaves[0]!;
-      // `default` may already name an ordinary terminal whose PTY is unrelated.
-      const defaultIdTaken = leaves.some((leaf) => leaf.tabs.some((tab) => tab.id === "default"));
-      const tab =
-        existingTab ??
-        ({
-          id: defaultIdTaken ? "setup-terminal" : "default",
-          type: "plain",
-          isSetupTab: true,
-        } as Record<string, unknown>);
-      target.tabs = [tab, ...target.tabs.filter((candidate) => candidate !== tab)];
+        const target = existingLeaf ?? leaves[0]!;
+        // `default` may already name an ordinary terminal whose PTY is unrelated.
+        const defaultIdTaken = leaves.some((leaf) => leaf.tabs.some((tab) => tab.id === "default"));
+        const tab =
+          existingTab ??
+          ({
+            id: defaultIdTaken ? "setup-terminal" : "default",
+            type: "plain",
+            isSetupTab: true,
+          } as Record<string, unknown>);
+        target.tabs = [tab, ...target.tabs.filter((candidate) => candidate !== tab)];
 
-      const focused = leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? target;
-      const selected = focused.tabs.find((candidate) => candidate.id === focused.activeTabId);
-      const selectedAgentData = selected?.nativeAgentData as
-        { sessionId?: string; platform?: string } | undefined;
-      // A startup tab locked to a platform carries the opening prompt, and it
-      // shows setup progress itself, so the setup terminal opens behind it. An
-      // unlocked startup tab (a prompt-less launch) still yields to setup.
-      const userChoseTab =
-        selected !== undefined &&
-        selected !== tab &&
-        selected.type !== "claude-build" &&
-        (selected.id !== STARTUP_AGENT_TAB_ID ||
-          !environment.pendingAgentLaunch ||
-          Boolean(selectedAgentData?.sessionId) ||
-          Boolean(selectedAgentData?.platform && environment.initialPrompt?.trim()));
-      if (!userChoseTab) target.activeTabId = tab.id as string;
+        const focused = leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? target;
+        const selected = focused.tabs.find((candidate) => candidate.id === focused.activeTabId);
+        const selectedAgentData = selected?.nativeAgentData as
+          { sessionId?: string; platform?: string } | undefined;
+        // A startup tab locked to a platform carries the opening prompt, and it
+        // shows setup progress itself, so the setup terminal opens behind it. An
+        // unlocked startup tab (a prompt-less launch) still yields to setup.
+        const userChoseTab =
+          selected !== undefined &&
+          selected !== tab &&
+          selected.type !== "claude-build" &&
+          (selected.id !== STARTUP_AGENT_TAB_ID ||
+            !environment.pendingAgentLaunch ||
+            Boolean(selectedAgentData?.sessionId) ||
+            Boolean(selectedAgentData?.platform && environment.initialPrompt?.trim()));
+        if (!userChoseTab) target.activeTabId = tab.id as string;
 
-      const containerId = environment.environmentType === "local" ? null : environment.containerId;
-      const activePaneId = userChoseTab ? (previous?.activePaneId ?? target.id) : target.id;
-      if (
-        previous &&
-        (previous.containerId ?? null) === (containerId ?? null) &&
-        previous.activePaneId === activePaneId &&
-        JSON.stringify(previous.root) === JSON.stringify(root)
-      ) {
-        return previous;
-      }
+        const containerId =
+          environment.environmentType === "local" ? null : environment.containerId;
+        const activePaneId = userChoseTab ? (previous?.activePaneId ?? target.id) : target.id;
+        if (
+          previous &&
+          (previous.containerId ?? null) === (containerId ?? null) &&
+          previous.activePaneId === activePaneId &&
+          JSON.stringify(previous.root) === JSON.stringify(root)
+        ) {
+          return previous;
+        }
 
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        version: PANE_LAYOUT_VERSION,
-        environmentId,
-        containerId,
-        activePaneId,
-        root,
-        updatedAt: nowIso(),
-        revision: (previous?.revision ?? 0) + 1,
-      };
-      assertPaneLayoutRootWithinBounds(saved.root);
-      layouts[environmentId] = saved;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", environmentId);
-      return saved;
+        const saved: PersistedPaneLayout = {
+          ...previous,
+          version: PANE_LAYOUT_VERSION,
+          environmentId,
+          containerId,
+          activePaneId,
+          root,
+          updatedAt: nowIso(),
+          revision: (previous?.revision ?? 0) + 1,
+        };
+        assertPaneLayoutRootWithinBounds(saved.root);
+        return save(saved);
+      });
     });
   }
 
@@ -911,84 +923,78 @@ export class SessionsRepository {
     return this.enqueuePaneLayoutMutation(async () => {
       const environment = await this.repos.projects.getEnvironment(input.environmentId);
       if (!environment) throw new Error(`Environment not found: ${input.environmentId}`);
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[input.environmentId];
-      const root = previous
-        ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
-        : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
-      const leaves = paneLayoutLeaves(root);
-      if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
+      return this.updatePaneLayoutRow(input.environmentId, (previous, save) => {
+        const root = previous
+          ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
+          : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
+        const leaves = paneLayoutLeaves(root);
+        if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
 
-      const existingLeaf = leaves.find((leaf) => leaf.tabs.some((tab) => tab.id === input.tabId));
-      const existingTab = existingLeaf?.tabs.find((tab) => tab.id === input.tabId);
-      if (existingTab && existingTab.type !== "agent-native") {
-        throw new Error(`Tab ID is already in use: ${input.tabId}`);
-      }
-      const existingPlatform = isRecord(existingTab?.nativeAgentData)
-        ? existingTab.nativeAgentData.platform
-        : undefined;
-      if (existingPlatform !== undefined && existingPlatform !== input.agent) {
-        throw new Error(`Tab belongs to a different agent platform: ${input.tabId}`);
-      }
-      if (!existingTab) {
-        const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
-        if (tabCount >= MAX_TABS_PER_ENVIRONMENT) {
-          throw new Error(
-            `Environment already has the maximum of ${MAX_TABS_PER_ENVIRONMENT} tabs`,
-          );
+        const existingLeaf = leaves.find((leaf) => leaf.tabs.some((tab) => tab.id === input.tabId));
+        const existingTab = existingLeaf?.tabs.find((tab) => tab.id === input.tabId);
+        if (existingTab && existingTab.type !== "agent-native") {
+          throw new Error(`Tab ID is already in use: ${input.tabId}`);
         }
-      }
+        const existingPlatform = isRecord(existingTab?.nativeAgentData)
+          ? existingTab.nativeAgentData.platform
+          : undefined;
+        if (existingPlatform !== undefined && existingPlatform !== input.agent) {
+          throw new Error(`Tab belongs to a different agent platform: ${input.tabId}`);
+        }
+        if (!existingTab) {
+          const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
+          if (tabCount >= MAX_TABS_PER_ENVIRONMENT) {
+            throw new Error(
+              `Environment already has the maximum of ${MAX_TABS_PER_ENVIRONMENT} tabs`,
+            );
+          }
+        }
 
-      const target =
-        existingLeaf ?? leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? leaves[0]!;
-      const previousNativeAgentData = isRecord(existingTab?.nativeAgentData)
-        ? existingTab.nativeAgentData
-        : {};
-      const nativeAgentData: Record<string, unknown> = {
-        ...previousNativeAgentData,
-        platform: input.agent,
-        environmentId: input.environmentId,
-        isLocal: environment.environmentType === "local",
-      };
-      if (environment.environmentType === "local") {
-        delete nativeAgentData.containerId;
-      } else if (environment.containerId) {
-        nativeAgentData.containerId = environment.containerId;
-      }
-      if (input.providerSessionId) nativeAgentData.sessionId = input.providerSessionId;
+        const target =
+          existingLeaf ?? leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? leaves[0]!;
+        const previousNativeAgentData = isRecord(existingTab?.nativeAgentData)
+          ? existingTab.nativeAgentData
+          : {};
+        const nativeAgentData: Record<string, unknown> = {
+          ...previousNativeAgentData,
+          platform: input.agent,
+          environmentId: input.environmentId,
+          isLocal: environment.environmentType === "local",
+        };
+        if (environment.environmentType === "local") {
+          delete nativeAgentData.containerId;
+        } else if (environment.containerId) {
+          nativeAgentData.containerId = environment.containerId;
+        }
+        if (input.providerSessionId) nativeAgentData.sessionId = input.providerSessionId;
 
-      const tab: Record<string, unknown> = {
-        ...existingTab,
-        id: input.tabId,
-        type: "agent-native",
-        nativeAgentData,
-        ...(input.title?.trim() ? { displayTitle: input.title.trim() } : {}),
-        ...(input.isReviewTab === true ? { isReviewTab: true } : {}),
-        ...(input.completionAction ? { jobCompletionAction: input.completionAction } : {}),
-      };
-      if (existingTab) Object.assign(existingTab, tab);
-      else target.tabs.push(tab);
-      const activateNewTab = input.activate === true && !existingTab;
-      if (!target.activeTabId || activateNewTab) target.activeTabId = input.tabId;
+        const tab: Record<string, unknown> = {
+          ...existingTab,
+          id: input.tabId,
+          type: "agent-native",
+          nativeAgentData,
+          ...(input.title?.trim() ? { displayTitle: input.title.trim() } : {}),
+          ...(input.isReviewTab === true ? { isReviewTab: true } : {}),
+          ...(input.completionAction ? { jobCompletionAction: input.completionAction } : {}),
+        };
+        if (existingTab) Object.assign(existingTab, tab);
+        else target.tabs.push(tab);
+        const activateNewTab = input.activate === true && !existingTab;
+        if (!target.activeTabId || activateNewTab) target.activeTabId = input.tabId;
 
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        version: PANE_LAYOUT_VERSION,
-        environmentId: input.environmentId,
-        containerId: environment.environmentType === "local" ? null : environment.containerId,
-        activePaneId: activateNewTab ? target.id : (previous?.activePaneId ?? target.id),
-        root,
-        updatedAt: nowIso(),
-        revision: (previous?.revision ?? 0) + 1,
-      };
-      assertPaneLayoutRootWithinBounds(saved.root);
-      layouts[input.environmentId] = saved;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", input.environmentId);
-      return saved;
+        const saved: PersistedPaneLayout = {
+          ...previous,
+          version: PANE_LAYOUT_VERSION,
+          environmentId: input.environmentId,
+          containerId: environment.environmentType === "local" ? null : environment.containerId,
+          activePaneId: activateNewTab ? target.id : (previous?.activePaneId ?? target.id),
+          root,
+          updatedAt: nowIso(),
+          revision: (previous?.revision ?? 0) + 1,
+        };
+        assertPaneLayoutRootWithinBounds(saved.root);
+        return save(saved);
+      });
     });
   }
 
@@ -1012,124 +1018,120 @@ export class SessionsRepository {
     return this.enqueuePaneLayoutMutation(async () => {
       const environment = await this.repos.projects.getEnvironment(input.environmentId);
       if (!environment) throw new Error(`Environment not found: ${input.environmentId}`);
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[input.environmentId];
-      const root = previous
-        ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
-        : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
-      const leaves = paneLayoutLeaves(root);
-      if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
+      return this.updatePaneLayoutRow(input.environmentId, (previous, save) => {
+        const root = previous
+          ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
+          : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
+        const leaves = paneLayoutLeaves(root);
+        if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
 
-      const existingLeaf = leaves.find((leaf) => leaf.tabs.some((tab) => tab.id === input.tabId));
-      const existingTab = existingLeaf?.tabs.find((tab) => tab.id === input.tabId);
-      // The post-bootstrap identity publish must lose a race with an explicit
-      // user close. Returning the current snapshot keeps the command result
-      // idempotent without recreating the tab the user removed.
-      if (input.requireExistingTab && !existingTab) {
-        throw new Error(`Terminal tab no longer exists: ${input.tabId}`);
-      }
-      if (input.existingOnly && !existingTab) {
-        if (!previous) throw new Error("Persisted pane layout disappeared during terminal launch");
-        return previous;
-      }
-      if (existingTab && existingTab.type !== input.type) {
-        throw new Error(`Tab ID is already in use: ${input.tabId}`);
-      }
-      if (!existingTab) {
-        const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
-        if (tabCount >= MAX_TABS_PER_ENVIRONMENT) {
-          throw new Error(
-            `Environment already has the maximum of ${MAX_TABS_PER_ENVIRONMENT} tabs`,
-          );
+        const existingLeaf = leaves.find((leaf) => leaf.tabs.some((tab) => tab.id === input.tabId));
+        const existingTab = existingLeaf?.tabs.find((tab) => tab.id === input.tabId);
+        // The post-bootstrap identity publish must lose a race with an explicit
+        // user close. Returning the current snapshot keeps the command result
+        // idempotent without recreating the tab the user removed.
+        if (input.requireExistingTab && !existingTab) {
+          throw new Error(`Terminal tab no longer exists: ${input.tabId}`);
         }
-      }
+        if (input.existingOnly && !existingTab) {
+          if (!previous)
+            throw new Error("Persisted pane layout disappeared during terminal launch");
+          return previous;
+        }
+        if (existingTab && existingTab.type !== input.type) {
+          throw new Error(`Tab ID is already in use: ${input.tabId}`);
+        }
+        if (!existingTab) {
+          const tabCount = countTabsTowardLimit(leaves.flatMap((leaf) => leaf.tabs));
+          if (tabCount >= MAX_TABS_PER_ENVIRONMENT) {
+            throw new Error(
+              `Environment already has the maximum of ${MAX_TABS_PER_ENVIRONMENT} tabs`,
+            );
+          }
+        }
 
-      const target =
-        existingLeaf ?? leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? leaves[0]!;
-      const tab: Record<string, unknown> = {
-        ...existingTab,
-        id: input.tabId,
-        type: input.type,
-        // The backend creates and bootstraps this tab's PTY. A renderer that
-        // sees the pane before launch completion must attach/retry only; it
-        // must never synthesize a second command from the tab type.
-        backendManagedTerminal: true,
-        ...(input.title?.trim() ? { displayTitle: input.title.trim() } : {}),
-      };
-      if (input.terminalSessionId === null) {
-        delete tab.backendTerminalSessionId;
-      } else if (input.terminalSessionId !== undefined) {
-        tab.backendTerminalSessionId = input.terminalSessionId;
-      }
-      delete tab.initialPrompt;
-      delete tab.initialCommands;
-      delete tab.initialAgentPlatform;
-      delete tab.initialAgentModel;
-      delete tab.initialReasoningEffort;
-      delete tab.initialConversationMode;
-      delete tab.initialFastMode;
-      if (input.type === "claude-tmux") {
-        tab.claudeTmuxData = {
-          environmentId: input.environmentId,
-          isLocal: environment.environmentType === "local",
-          ...(environment.environmentType === "local" || !environment.containerId
-            ? {}
-            : { containerId: environment.containerId }),
+        const target =
+          existingLeaf ?? leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? leaves[0]!;
+        const tab: Record<string, unknown> = {
+          ...existingTab,
+          id: input.tabId,
+          type: input.type,
+          // The backend creates and bootstraps this tab's PTY. A renderer that
+          // sees the pane before launch completion must attach/retry only; it
+          // must never synthesize a second command from the tab type.
+          backendManagedTerminal: true,
+          ...(input.title?.trim() ? { displayTitle: input.title.trim() } : {}),
         };
-      } else {
-        delete tab.claudeTmuxData;
-      }
-      delete tab.nativeAgentData;
-      if (existingTab) {
-        const existingIndex = target.tabs.findIndex((candidate) => candidate.id === input.tabId);
-        target.tabs[existingIndex] = tab;
-      } else {
-        target.tabs.push(tab);
-      }
-      const focusedTerminalLeaf = leaves.find((leaf) => leaf.id === previous?.activePaneId);
-      const activateTab =
-        input.activate === true ||
-        (input.activate === "setup-handoff" &&
-          !existingTab?.setupHandoffConsumed &&
-          selectedTabIsSetupHandoffSource(target) &&
-          (!focusedTerminalLeaf ||
-            focusedTerminalLeaf === target ||
-            selectedTabIsSetupHandoffSource(focusedTerminalLeaf)));
-      if (input.activate === "setup-handoff") tab.setupHandoffConsumed = true;
-      if (!target.activeTabId || activateTab) target.activeTabId = input.tabId;
+        if (input.terminalSessionId === null) {
+          delete tab.backendTerminalSessionId;
+        } else if (input.terminalSessionId !== undefined) {
+          tab.backendTerminalSessionId = input.terminalSessionId;
+        }
+        delete tab.initialPrompt;
+        delete tab.initialCommands;
+        delete tab.initialAgentPlatform;
+        delete tab.initialAgentModel;
+        delete tab.initialReasoningEffort;
+        delete tab.initialConversationMode;
+        delete tab.initialFastMode;
+        if (input.type === "claude-tmux") {
+          tab.claudeTmuxData = {
+            environmentId: input.environmentId,
+            isLocal: environment.environmentType === "local",
+            ...(environment.environmentType === "local" || !environment.containerId
+              ? {}
+              : { containerId: environment.containerId }),
+          };
+        } else {
+          delete tab.claudeTmuxData;
+        }
+        delete tab.nativeAgentData;
+        if (existingTab) {
+          const existingIndex = target.tabs.findIndex((candidate) => candidate.id === input.tabId);
+          target.tabs[existingIndex] = tab;
+        } else {
+          target.tabs.push(tab);
+        }
+        const focusedTerminalLeaf = leaves.find((leaf) => leaf.id === previous?.activePaneId);
+        const activateTab =
+          input.activate === true ||
+          (input.activate === "setup-handoff" &&
+            !existingTab?.setupHandoffConsumed &&
+            selectedTabIsSetupHandoffSource(target) &&
+            (!focusedTerminalLeaf ||
+              focusedTerminalLeaf === target ||
+              selectedTabIsSetupHandoffSource(focusedTerminalLeaf)));
+        if (input.activate === "setup-handoff") tab.setupHandoffConsumed = true;
+        if (!target.activeTabId || activateTab) target.activeTabId = input.tabId;
 
-      const containerId = environment.environmentType === "local" ? null : environment.containerId;
-      const activePaneId = activateTab ? target.id : (previous?.activePaneId ?? target.id);
-      // The startup reconciler calls this while setup is still running. Once
-      // the same tab has been published, a sweep must not manufacture a new
-      // layout revision or resource event every two seconds.
-      if (
-        previous &&
-        (previous.containerId ?? null) === (containerId ?? null) &&
-        (previous.activePaneId ?? target.id) === activePaneId &&
-        JSON.stringify(previous.root) === JSON.stringify(root)
-      ) {
-        return previous;
-      }
+        const containerId =
+          environment.environmentType === "local" ? null : environment.containerId;
+        const activePaneId = activateTab ? target.id : (previous?.activePaneId ?? target.id);
+        // The startup reconciler calls this while setup is still running. Once
+        // the same tab has been published, a sweep must not manufacture a new
+        // layout revision or resource event every two seconds.
+        if (
+          previous &&
+          (previous.containerId ?? null) === (containerId ?? null) &&
+          (previous.activePaneId ?? target.id) === activePaneId &&
+          JSON.stringify(previous.root) === JSON.stringify(root)
+        ) {
+          return previous;
+        }
 
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        version: PANE_LAYOUT_VERSION,
-        environmentId: input.environmentId,
-        containerId,
-        activePaneId,
-        root,
-        updatedAt: nowIso(),
-        revision: (previous?.revision ?? 0) + 1,
-      };
-      assertPaneLayoutRootWithinBounds(saved.root);
-      layouts[input.environmentId] = saved;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", input.environmentId);
-      return saved;
+        const saved: PersistedPaneLayout = {
+          ...previous,
+          version: PANE_LAYOUT_VERSION,
+          environmentId: input.environmentId,
+          containerId,
+          activePaneId,
+          root,
+          updatedAt: nowIso(),
+          revision: (previous?.revision ?? 0) + 1,
+        };
+        assertPaneLayoutRootWithinBounds(saved.root);
+        return save(saved);
+      });
     });
   }
 
@@ -1143,43 +1145,51 @@ export class SessionsRepository {
    */
   async clearBackendTerminalSessionIds(environmentId?: string): Promise<number> {
     return this.enqueuePaneLayoutMutation(async () => {
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const changedEnvironmentIds: string[] = [];
+      // One row transaction per layout: a backend restart clears every
+      // environment's, an environment restart only its own.
+      const keys = environmentId ? [environmentId] : await this.paneLayoutKeys();
       let cleared = 0;
-
-      for (const [layoutEnvironmentId, previous] of Object.entries(layouts)) {
-        if (environmentId && layoutEnvironmentId !== environmentId) continue;
-        const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
-        let changed = false;
-        for (const leaf of paneLayoutLeaves(root)) {
-          for (const tab of leaf.tabs) {
-            if (!("backendTerminalSessionId" in tab)) continue;
-            delete tab.backendTerminalSessionId;
-            cleared += 1;
-            changed = true;
+      for (const key of keys) {
+        cleared += this.updatePaneLayoutRow(key, (previous, save) => {
+          if (!previous) return 0;
+          const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
+          let count = 0;
+          for (const leaf of paneLayoutLeaves(root)) {
+            for (const tab of leaf.tabs) {
+              if (!("backendTerminalSessionId" in tab)) continue;
+              delete tab.backendTerminalSessionId;
+              count += 1;
+            }
           }
-        }
-        if (!changed) continue;
-        assertPaneLayoutRootWithinBounds(root);
-        layouts[layoutEnvironmentId] = {
-          ...previous,
-          root,
-          updatedAt: nowIso(),
-          revision: previous.revision + 1,
-        };
-        changedEnvironmentIds.push(layoutEnvironmentId);
-      }
-
-      if (changedEnvironmentIds.length === 0) return 0;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      for (const environmentId of changedEnvironmentIds) {
-        this.context.changes.announce("pane-layout", environmentId);
+          if (count === 0) return 0;
+          assertPaneLayoutRootWithinBounds(root);
+          save({
+            ...previous,
+            root: root as PersistedPaneLayout["root"],
+            updatedAt: nowIso(),
+            revision: previous.revision + 1,
+          });
+          return count;
+        });
       }
       return cleared;
     });
+  }
+
+  /** Every environment id with a stored layout, without parsing the layouts. */
+  private async paneLayoutKeys(): Promise<string[]> {
+    const serialized = this.context.loadStoreSerialized(this.files.paneLayoutsFile());
+    if (serialized === null) return [];
+    if (serialized?.mode === "rows") {
+      return [...serialized.rows].filter((row) => row.collection === "").map((row) => row.key);
+    }
+    // Buffered by an atomic scope or held whole as a document.
+    return Object.keys(
+      await this.context.loadJson<Record<string, unknown>>(
+        this.files.paneLayoutsFile(),
+        () => ({}),
+      ),
+    );
   }
 
   /**
@@ -1246,194 +1256,192 @@ export class SessionsRepository {
           input.launchGeneration !== (environment.startupLaunchGeneration ?? 0))
       )
         return null;
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
-        this.files.paneLayoutsFile(),
-        () => ({}),
-      );
-      const previous = layouts[input.environmentId];
-      const reservation = startupNativeReservation(previous, environment);
-      if (input.existingOnly && !previous) return null;
+      return this.updatePaneLayoutRow(input.environmentId, (previous, save) => {
+        const reservation = startupNativeReservation(previous, environment);
+        if (input.existingOnly && !previous) return null;
 
-      const root = previous
-        ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
-        : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
-      type Leaf = {
-        kind: "leaf";
-        id: string;
-        tabs: Array<Record<string, unknown>>;
-        activeTabId: string | null;
-      };
-      const leaves: Leaf[] = [];
-      const visit = (node: unknown): void => {
-        if (!node || typeof node !== "object" || Array.isArray(node)) return;
-        const record = node as Record<string, unknown>;
-        if (record.kind === "leaf" && typeof record.id === "string" && Array.isArray(record.tabs)) {
-          leaves.push(record as unknown as Leaf);
-          return;
+        const root = previous
+          ? (JSON.parse(JSON.stringify(previous.root)) as unknown)
+          : { kind: "leaf", id: "default", tabs: [], activeTabId: null };
+        type Leaf = {
+          kind: "leaf";
+          id: string;
+          tabs: Array<Record<string, unknown>>;
+          activeTabId: string | null;
+        };
+        const leaves: Leaf[] = [];
+        const visit = (node: unknown): void => {
+          if (!node || typeof node !== "object" || Array.isArray(node)) return;
+          const record = node as Record<string, unknown>;
+          if (
+            record.kind === "leaf" &&
+            typeof record.id === "string" &&
+            Array.isArray(record.tabs)
+          ) {
+            leaves.push(record as unknown as Leaf);
+            return;
+          }
+          if (record.kind === "split" && Array.isArray(record.children)) {
+            for (const child of record.children) visit(child);
+          }
+        };
+        visit(root);
+        if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
+
+        const existingLeaf = leaves.find((leaf) =>
+          leaf.tabs.some((tab) => tab.id === STARTUP_AGENT_TAB_ID),
+        );
+        // An explicit close is durable even while the opening dispatch is
+        // waiting for setup. Binding a session must leave that close in place.
+        if (input.launchGeneration !== undefined && reservation && !existingLeaf) {
+          return previous ?? null;
         }
-        if (record.kind === "split" && Array.isArray(record.children)) {
-          for (const child of record.children) visit(child);
+        if (input.existingOnly && !existingLeaf) return null;
+        const target =
+          existingLeaf ?? leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? leaves[0]!;
+        const existingIndex = target.tabs.findIndex((tab) => tab.id === STARTUP_AGENT_TAB_ID);
+        const existingTab = existingIndex >= 0 ? target.tabs[existingIndex]! : undefined;
+        if (input.upgradeOnly && existingTab?.type === "agent-native") return previous ?? null;
+
+        const previousNativeAgentData =
+          existingTab?.nativeAgentData &&
+          typeof existingTab.nativeAgentData === "object" &&
+          !Array.isArray(existingTab.nativeAgentData)
+            ? (existingTab.nativeAgentData as Record<string, unknown>)
+            : undefined;
+        const nativeAgentData: Record<string, unknown> = {
+          ...previousNativeAgentData,
+          environmentId: input.environmentId,
+        };
+        const previousProviderSessionId =
+          typeof previousNativeAgentData?.sessionId === "string"
+            ? previousNativeAgentData.sessionId
+            : undefined;
+        // A provider session, or an already-committed opening prompt, is what
+        // locks the tab. Until then the create-dialog agent is only a preselect
+        // on the unassigned composer. A stale platform left by an older build or
+        // a partial launch must not keep the tab locked after a prompt-less
+        // republish.
+        if (input.providerSessionId || input.lockPlatform) {
+          nativeAgentData.platform = input.agent;
+        } else if (previousProviderSessionId === undefined) {
+          delete nativeAgentData.platform;
         }
-      };
-      visit(root);
-      if (leaves.length === 0) throw new Error("Persisted pane layout has no leaf pane");
+        if (environment.environmentType === "local") {
+          nativeAgentData.isLocal = true;
+          // A worktree environment has no container, so a stale id carried over
+          // from a previous Docker incarnation must not survive the merge.
+          delete nativeAgentData.containerId;
+        } else {
+          nativeAgentData.isLocal = false;
+          if (environment.containerId) nativeAgentData.containerId = environment.containerId;
+          else delete nativeAgentData.containerId;
+        }
+        if (input.providerSessionId) nativeAgentData.sessionId = input.providerSessionId;
 
-      const existingLeaf = leaves.find((leaf) =>
-        leaf.tabs.some((tab) => tab.id === STARTUP_AGENT_TAB_ID),
-      );
-      // An explicit close is durable even while the opening dispatch is
-      // waiting for setup. Binding a session must leave that close in place.
-      if (input.launchGeneration !== undefined && reservation && !existingLeaf) {
-        return previous ?? null;
-      }
-      if (input.existingOnly && !existingLeaf) return null;
-      const target =
-        existingLeaf ?? leaves.find((leaf) => leaf.id === previous?.activePaneId) ?? leaves[0]!;
-      const existingIndex = target.tabs.findIndex((tab) => tab.id === STARTUP_AGENT_TAB_ID);
-      const existingTab = existingIndex >= 0 ? target.tabs[existingIndex]! : undefined;
-      if (input.upgradeOnly && existingTab?.type === "agent-native") return previous ?? null;
+        const tab: Record<string, unknown> = {
+          ...existingTab,
+          id: STARTUP_AGENT_TAB_ID,
+          type: "agent-native",
+          nativeAgentData,
+        };
+        if (input.initialAgentPlatform !== undefined) {
+          tab.initialAgentPlatform = input.initialAgentPlatform;
+        }
+        if (input.initialAgentModel !== undefined) tab.initialAgentModel = input.initialAgentModel;
+        if (input.initialReasoningEffort !== undefined) {
+          tab.initialReasoningEffort = input.initialReasoningEffort;
+        }
+        if (input.initialConversationMode !== undefined) {
+          tab.initialConversationMode = input.initialConversationMode;
+        }
+        if (input.initialFastMode !== undefined) tab.initialFastMode = input.initialFastMode;
+        // The tab is definitively a native agent surface now, so payloads that
+        // belong to the other tab kinds cannot apply. Everything else the tab
+        // carried is user state and is preserved by the spread above.
+        for (const foreign of [
+          "fileData",
+          "claudeTmuxData",
+          "buildTabData",
+          "loopedReviewTabData",
+          "multiReviewTabData",
+          "browserData",
+          "initialCommands",
+        ])
+          delete tab[foreign];
+        if (existingIndex >= 0) target.tabs[existingIndex] = tab;
+        else target.tabs.push(tab);
 
-      const previousNativeAgentData =
-        existingTab?.nativeAgentData &&
-        typeof existingTab.nativeAgentData === "object" &&
-        !Array.isArray(existingTab.nativeAgentData)
-          ? (existingTab.nativeAgentData as Record<string, unknown>)
+        // The handoff is driven by launch convergence, never by "setup is ready"
+        // on its own. Readiness stays true for the life of the environment and
+        // `isSetupTab` is never cleared, so a state-only condition would re-steal
+        // the selection on every two-second reconcile sweep — and every ten-second
+        // launch retry — for as long as the launch stays pending. Convergence is
+        // either the first provider-session bind (an opening prompt was sent) or
+        // the one-shot `activateOnSetupHandoff` publish that consumes a
+        // prompt-less launch. Both happen once, and the launch intent is consumed
+        // immediately afterwards.
+        const bindsNewProviderSession =
+          input.providerSessionId !== undefined &&
+          previousProviderSessionId !== input.providerSessionId;
+        const shouldHandoffAfterSetup =
+          !reservation && (bindsNewProviderSession || input.activateOnSetupHandoff === true);
+        // Resolved from the same leaf list as `target` so both reads see one
+        // parse of one tree, and a hit can be compared by reference.
+        const focusedLeaf = previous
+          ? leaves.find((leaf) => leaf.id === previous.activePaneId)
           : undefined;
-      const nativeAgentData: Record<string, unknown> = {
-        ...previousNativeAgentData,
-        environmentId: input.environmentId,
-      };
-      const previousProviderSessionId =
-        typeof previousNativeAgentData?.sessionId === "string"
-          ? previousNativeAgentData.sessionId
-          : undefined;
-      // A provider session, or an already-committed opening prompt, is what
-      // locks the tab. Until then the create-dialog agent is only a preselect
-      // on the unassigned composer. A stale platform left by an older build or
-      // a partial launch must not keep the tab locked after a prompt-less
-      // republish.
-      if (input.providerSessionId || input.lockPlatform) {
-        nativeAgentData.platform = input.agent;
-      } else if (previousProviderSessionId === undefined) {
-        delete nativeAgentData.platform;
-      }
-      if (environment.environmentType === "local") {
-        nativeAgentData.isLocal = true;
-        // A worktree environment has no container, so a stale id carried over
-        // from a previous Docker incarnation must not survive the merge.
-        delete nativeAgentData.containerId;
-      } else {
-        nativeAgentData.isLocal = false;
-        if (environment.containerId) nativeAgentData.containerId = environment.containerId;
-        else delete nativeAgentData.containerId;
-      }
-      if (input.providerSessionId) nativeAgentData.sessionId = input.providerSessionId;
+        // Both panes must consent: the startup agent's own pane is the one whose
+        // selection changes, and the focused pane is where the user is actually
+        // looking. Either one holding a deliberately chosen tab means this is no
+        // longer a setup handoff. `target.tabs` already holds the agent, so a
+        // pane with nothing selected still reads as a handoff source.
+        const selectionAllowsHandoff =
+          selectedTabIsSetupHandoffSource(target) &&
+          (!focusedLeaf || focusedLeaf === target || selectedTabIsSetupHandoffSource(focusedLeaf));
+        const shouldActivateStartupAgent =
+          !input.existingOnly &&
+          selectionAllowsHandoff &&
+          (existingIndex < 0 ||
+            (shouldHandoffAfterSetup && environmentIsReadyForSetupHandoff(environment)));
+        if (shouldActivateStartupAgent) target.activeTabId = STARTUP_AGENT_TAB_ID;
 
-      const tab: Record<string, unknown> = {
-        ...existingTab,
-        id: STARTUP_AGENT_TAB_ID,
-        type: "agent-native",
-        nativeAgentData,
-      };
-      if (input.initialAgentPlatform !== undefined) {
-        tab.initialAgentPlatform = input.initialAgentPlatform;
-      }
-      if (input.initialAgentModel !== undefined) tab.initialAgentModel = input.initialAgentModel;
-      if (input.initialReasoningEffort !== undefined) {
-        tab.initialReasoningEffort = input.initialReasoningEffort;
-      }
-      if (input.initialConversationMode !== undefined) {
-        tab.initialConversationMode = input.initialConversationMode;
-      }
-      if (input.initialFastMode !== undefined) tab.initialFastMode = input.initialFastMode;
-      // The tab is definitively a native agent surface now, so payloads that
-      // belong to the other tab kinds cannot apply. Everything else the tab
-      // carried is user state and is preserved by the spread above.
-      for (const foreign of [
-        "fileData",
-        "claudeTmuxData",
-        "buildTabData",
-        "loopedReviewTabData",
-        "multiReviewTabData",
-        "browserData",
-        "initialCommands",
-      ])
-        delete tab[foreign];
-      if (existingIndex >= 0) target.tabs[existingIndex] = tab;
-      else target.tabs.push(tab);
+        // Pane focus follows the tab handoff and nothing else. Unconditionally
+        // pointing it at the startup agent's pane moved the user's focus to that
+        // pane on every republish, and — because a mismatch also defeated the
+        // `unchanged` check below — did it on every sweep in a split layout.
+        const nextActivePaneId =
+          !previous || shouldActivateStartupAgent ? target.id : previous.activePaneId;
 
-      // The handoff is driven by launch convergence, never by "setup is ready"
-      // on its own. Readiness stays true for the life of the environment and
-      // `isSetupTab` is never cleared, so a state-only condition would re-steal
-      // the selection on every two-second reconcile sweep — and every ten-second
-      // launch retry — for as long as the launch stays pending. Convergence is
-      // either the first provider-session bind (an opening prompt was sent) or
-      // the one-shot `activateOnSetupHandoff` publish that consumes a
-      // prompt-less launch. Both happen once, and the launch intent is consumed
-      // immediately afterwards.
-      const bindsNewProviderSession =
-        input.providerSessionId !== undefined &&
-        previousProviderSessionId !== input.providerSessionId;
-      const shouldHandoffAfterSetup =
-        !reservation && (bindsNewProviderSession || input.activateOnSetupHandoff === true);
-      // Resolved from the same leaf list as `target` so both reads see one
-      // parse of one tree, and a hit can be compared by reference.
-      const focusedLeaf = previous
-        ? leaves.find((leaf) => leaf.id === previous.activePaneId)
-        : undefined;
-      // Both panes must consent: the startup agent's own pane is the one whose
-      // selection changes, and the focused pane is where the user is actually
-      // looking. Either one holding a deliberately chosen tab means this is no
-      // longer a setup handoff. `target.tabs` already holds the agent, so a
-      // pane with nothing selected still reads as a handoff source.
-      const selectionAllowsHandoff =
-        selectedTabIsSetupHandoffSource(target) &&
-        (!focusedLeaf || focusedLeaf === target || selectedTabIsSetupHandoffSource(focusedLeaf));
-      const shouldActivateStartupAgent =
-        !input.existingOnly &&
-        selectionAllowsHandoff &&
-        (existingIndex < 0 ||
-          (shouldHandoffAfterSetup && environmentIsReadyForSetupHandoff(environment)));
-      if (shouldActivateStartupAgent) target.activeTabId = STARTUP_AGENT_TAB_ID;
+        const unchanged =
+          previous &&
+          previous.containerId === environment.containerId &&
+          previous.activePaneId === nextActivePaneId &&
+          JSON.stringify(previous.root) === JSON.stringify(root);
+        const reserve = input.reserveEarly && !reservation;
+        if (unchanged && !reserve) return previous;
 
-      // Pane focus follows the tab handoff and nothing else. Unconditionally
-      // pointing it at the startup agent's pane moved the user's focus to that
-      // pane on every republish, and — because a mismatch also defeated the
-      // `unchanged` check below — did it on every sweep in a split layout.
-      const nextActivePaneId =
-        !previous || shouldActivateStartupAgent ? target.id : previous.activePaneId;
-
-      const unchanged =
-        previous &&
-        previous.containerId === environment.containerId &&
-        previous.activePaneId === nextActivePaneId &&
-        JSON.stringify(previous.root) === JSON.stringify(root);
-      const reserve = input.reserveEarly && !reservation;
-      if (unchanged && !reserve) return previous;
-
-      const saved: PersistedPaneLayout = {
-        ...previous,
-        version: PANE_LAYOUT_VERSION,
-        environmentId: input.environmentId,
-        containerId: environment.containerId,
-        activePaneId: nextActivePaneId,
-        root,
-        updatedAt: nowIso(),
-        revision: (previous?.revision ?? 0) + 1,
-        ...(reserve
-          ? {
-              startupNativeReservation: {
-                generation: environment.startupLaunchGeneration ?? 0,
-                agent: input.agent,
-              },
-            }
-          : {}),
-      };
-      assertPaneLayoutRootWithinBounds(saved.root);
-      layouts[input.environmentId] = saved;
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts, { backup: false });
-      this.context.changes.announce("pane-layout", input.environmentId);
-      return saved;
+        const saved: PersistedPaneLayout = {
+          ...previous,
+          version: PANE_LAYOUT_VERSION,
+          environmentId: input.environmentId,
+          containerId: environment.containerId,
+          activePaneId: nextActivePaneId,
+          root,
+          updatedAt: nowIso(),
+          revision: (previous?.revision ?? 0) + 1,
+          ...(reserve
+            ? {
+                startupNativeReservation: {
+                  generation: environment.startupLaunchGeneration ?? 0,
+                  agent: input.agent,
+                },
+              }
+            : {}),
+        };
+        assertPaneLayoutRootWithinBounds(saved.root);
+        return save(saved);
+      });
     });
   }
 }

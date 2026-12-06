@@ -679,6 +679,24 @@ export class StorageContext {
   }
 
   /**
+   * Scalar fields of the rows of an array/record store whose indexed owner is
+   * `owner`, extracted without parsing the rows; see
+   * {@link StorageDatabase.readStoreRowFieldsByOwner}. `undefined` when the
+   * caller must read the rows instead: the store is held whole as a document or
+   * absent, or an open atomic scope buffers a write to it.
+   */
+  loadStoreRowFieldsByOwner(
+    filePath: string,
+    owner: string,
+    fields: readonly string[],
+  ): Array<Record<string, unknown>> | undefined {
+    const store = this.storeForFile(filePath);
+    if (store === null) throw new Error("loadStoreRowFieldsByOwner requires a database store");
+    if (this.openAtomicScope()?.writes.has(store)) return undefined;
+    return this.database.readStoreRowFieldsByOwner(store, owner, fields) ?? undefined;
+  }
+
+  /**
    * The keys of a record store's rows whose indexed owner is `owner`, and the
    * rows that have no owner (key and serialized value), which the caller must
    * check itself: an owner extractor may not apply to every value, and a row an
@@ -699,22 +717,29 @@ export class StorageContext {
   }
 
   /**
-   * Several rows of a record store or of an envelope's collections, and an
-   * envelope's document, in one commit; see {@link StorageDatabase.updateStoreRows}.
-   * The other rows are neither parsed nor reserialized. `false`, writing
-   * nothing, when the caller must save the whole value instead: inside an
-   * atomic scope, while a retired JSON copy of the store remains (a whole-value
-   * sensitive save prunes it in the same commit), or when the store is absent
+   * Several rows of a record store, of a keyed array store or of an envelope's
+   * collections, and an envelope's document, in one commit; see
+   * {@link StorageDatabase.updateStoreRows}. The other rows are neither parsed
+   * nor reserialized. `false`, writing nothing, when the caller must save the
+   * whole value instead: inside an atomic scope, while a retired JSON copy of
+   * the store remains (a whole-value sensitive save prunes it in the same
+   * commit; `archive: "leave"` is for a caller whose whole-value save is a
+   * plain `saveJson`, which leaves the copy alone), or when the store is absent
    * or held whole as a document.
    */
   updateStoreRows(
     filePath: string,
     rows: ReadonlyArray<{ collection?: string; key: string; value: unknown }>,
-    options: { document?: (envelope: Record<string, unknown>) => void; maxBytes?: number } = {},
+    options: {
+      document?: (envelope: Record<string, unknown>) => void;
+      maxBytes?: number;
+      archive?: "leave";
+    } = {},
   ): boolean {
     const store = this.storeForFile(filePath);
     if (store === null) throw new Error("updateStoreRows requires a database store");
-    if (this.openAtomicScope() || hasLegacyJsonStore(this.dataDir, store)) return false;
+    if (this.openAtomicScope()) return false;
+    if (options.archive !== "leave" && hasLegacyJsonStore(this.dataDir, store)) return false;
     recurringWorkMetrics.work("storage-write");
     return this.database.updateStoreRows(store, rows, options);
   }
@@ -921,6 +946,16 @@ export class StorageContext {
       0o600,
       options.backup === false,
     );
+  }
+
+  /**
+   * {@link saveJson} for a database store, synchronously, so it can commit in
+   * one `StorageDatabase.transaction` with row writes to another store (a
+   * Kanban ticket's row and the sync document it stamps). The same lease rules
+   * as `saveJson` apply. Inside an atomic scope it is buffered like `saveJson`.
+   */
+  saveJsonNow(filePath: string, value: unknown): void {
+    if (!this.saveStore(filePath, value)) throw new Error("saveJsonNow requires a database store");
   }
 
   /** Writes a database store; `false` when `filePath` remains a file. */

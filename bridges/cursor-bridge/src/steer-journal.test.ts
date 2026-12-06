@@ -745,7 +745,7 @@ describe("steer route", () => {
       get status() {
         return status;
       },
-      supports: (feature: string) => feature === "stream",
+      supports: (feature: string) => feature === "stream" || feature === "wait",
       unsupportedReason: () => undefined,
       // Streams nothing until the run ends; recovery drains a generator.
       // oxlint-disable-next-line require-yield

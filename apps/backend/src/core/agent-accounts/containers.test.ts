@@ -1,3 +1,4 @@
+import { syncOpenCodeContainerLoginBeforeStart } from "../opencode2/container-server-lifecycle.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -16,6 +17,9 @@ import type { RegistryDependencies } from "../commands/registry-types.js";
 import { dockerOwnerNamespace } from "../containers/ownership.js";
 import { resetImageManifestCache } from "../containers/image.js";
 import { revokeProviderCredentials } from "../portable-input-status.js";
+import { ContainerLoginFileWatcher } from "../containers/login-file-watcher.js";
+import { FakeOpenCode2Server } from "../opencode2/fake-server.test-support.js";
+import { openCode2ServerKey } from "../opencode2/host-server-state.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import {
   activeAgentAccountInputRoots,
@@ -2394,6 +2398,64 @@ describe("syncContainerLogin for OpenCode and Pi", () => {
       ({ global: { enabledAgentPlatforms: ["claude", "codex", ...providers] } }) as never;
     for (const provider of providers) (context.credentialSources as Set<string>).add(provider);
   }
+
+  test("pre-start delivery refreshes an expired handoff after an idle watcher pass", async () => {
+    enable("opencode");
+    const server = new FakeOpenCode2Server();
+    const child = {};
+    const startupContext = {
+      ...context,
+      storage: Object.assign(Object.create(context.storage), {
+        readEnvironmentsSnapshot: context.storage.loadEnvironments,
+      }),
+      runtime: {
+        localServers: {
+          openCode2: {
+            live: () => [
+              [
+                "host",
+                {
+                  child,
+                  port: Number(new URL(server.baseUrl).port),
+                  password: "pw",
+                  directory: root,
+                },
+              ],
+            ],
+          },
+          process: (key: string) => (key === openCode2ServerKey("host") ? child : undefined),
+        },
+      },
+    } as unknown as CommandContext;
+    const watcher = new ContainerLoginFileWatcher(startupContext);
+    const expired = { type: "oauth", access: "expired", refresh: "host-refresh", expires: 1 };
+    try {
+      await write(opencodeAuth(), JSON.stringify({ openai: expired }));
+      server.credentials.push({
+        id: "credential",
+        integrationID: "openai",
+        active: true,
+        label: "test",
+        value: { ...expired, access: "renewed", expires: live(), methodID: "chatgpt-browser" },
+      });
+      environment.status = "stopped";
+      expect(await watcher.tick()).toEqual([]);
+      expect(JSON.parse(await fs.readFile(opencodeAuth(), "utf8")).openai).toEqual(expired);
+      environment.status = "running";
+      const fake = fakeRunners(null);
+      expect(
+        await syncOpenCodeContainerLoginBeforeStart(startupContext, "container-1", fake.runners),
+      ).toBe("applied");
+      expect(fake.calls.map((call) => call.kind)).toEqual(["pipe"]);
+      expect(JSON.parse(fake.calls[0]!.stdin!).logins.openai).toMatchObject({
+        access: "renewed",
+        refresh: "",
+      });
+    } finally {
+      watcher.stop();
+      server.stop();
+    }
+  });
 
   test("host login sync mirrors renewed OpenCode credentials into the running 2.x API", async () => {
     enable("opencode");

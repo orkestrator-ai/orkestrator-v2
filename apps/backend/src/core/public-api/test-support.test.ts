@@ -150,6 +150,7 @@ test("worktree cache gauges follow the tracked environment and leave diagnostics
     scanCacheWorktrees: 0,
     baselineCandidates: 0,
     baselineChecks: 0,
+    baselineMemos: 0,
   });
 
   harnesses.splice(harnesses.indexOf(harness), 1);

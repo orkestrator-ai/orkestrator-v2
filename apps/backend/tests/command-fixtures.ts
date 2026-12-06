@@ -548,6 +548,8 @@ export async function createCommandFixtures() {
     };
     const updates: Array<Record<string, unknown>> = [];
     const emitted: Array<{ event: string; payload: unknown }> = [];
+    let kanbanRevision = 0;
+    let pipelineRevision = 0;
     let desktopConnections = {
       activeConnectionId: "local",
       connections: [] as Array<Record<string, unknown>>,
@@ -571,6 +573,22 @@ export async function createCommandFixtures() {
             async (_pipelineId: string, operation: () => Promise<unknown>) => operation(),
           ),
           getKanbanTasks: mock(async () => []),
+          // The PR monitor's ticket lookup (`commands/pr-monitor.ts`) reads the
+          // ticket linked to an environment, as `StorageService` answers it,
+          // from whatever board `getKanbanTasks` holds, so a test that
+          // replaces that mock is still read through.
+          findKanbanTaskForEnvironment: mock(async (projectId: string, environmentId: string) => {
+            const tasks = await context.storage.kanban.getKanbanTasks(projectId);
+            return tasks.find((task) => task.environmentId === environmentId) ?? null;
+          }),
+          getKanbanTask: mock(async (taskId: string, projectId?: string) => {
+            const tasks = await context.storage.kanban.getKanbanTasks(projectId ?? "project-1");
+            return tasks.find((task) => task.id === taskId) ?? null;
+          }),
+          // This double does not track writes, so it never reports a revision
+          // as unchanged: every read is a new revision and the PR monitor
+          // never reuses a cached ticket lookup.
+          kanbanStoreRevision: mock(() => ++kanbanRevision),
           updateKanbanTask: mock(async () => undefined),
           addKanbanComment: mock(async () => undefined),
         },
@@ -583,6 +601,8 @@ export async function createCommandFixtures() {
           listLinearRevocations: mock(async () => []),
           mergeLinearRevocations: mock(() => 0),
           mergeLinearBoardLinks: mock(() => 0),
+          // No merged-label writes queued (`linear-merged-label.ts`).
+          listLinearMergedLabels: mock(async () => []),
         },
         loadConfig: mock(async () => config),
         // No added agent accounts: every launch uses the host login.
@@ -722,6 +742,17 @@ export async function createCommandFixtures() {
         deletePaneLayout: mock(async () => undefined),
         listBuildPipelines: mock(async () => []),
         listAllBuildPipelines: mock(async () => []),
+        // An environment's pipelines, as `StorageService` answers them, from
+        // whatever `listAllBuildPipelines` holds (the PR monitor's ticket
+        // fallback and the Linear merged label both read them).
+        listBuildPipelinesForEnvironment: mock(async (projectId: string, environmentId: string) =>
+          (await context.storage.listAllBuildPipelines()).filter(
+            (pipeline) =>
+              pipeline.projectId === projectId && pipeline.environmentId === environmentId,
+          ),
+        ),
+        // As `kanbanStoreRevision`: never unchanged, so no lookup is reused.
+        buildPipelineStoreRevision: mock(() => ++pipelineRevision),
         getAgentMailSummary: mock(async () => ({ revision: 0, mailboxes: [] })),
         listMultiReviewWorkflows: mock(async () => []),
         getProject: mock(async (projectId: string) => {

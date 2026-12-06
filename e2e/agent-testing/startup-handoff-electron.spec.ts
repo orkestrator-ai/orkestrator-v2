@@ -113,10 +113,12 @@ async function startVite(
     const instance = randomUUID();
     const url = `http://127.0.0.1:${port}`;
     // In the regression case, let the blocker receive the probe before Vite
-    // attempts to bind. The pipe gates the real command without a sleep.
-    const command = firstCollision ? "sh" : "bun";
-    const args = firstCollision ? ["-c", "read -r start && exec bun run dev"] : ["run", "dev"];
-    const vite = spawn(command, args, {
+    // attempts to bind. The pipe gates the real command without a sleep. The
+    // executable stays a literal so the Electron launch guard
+    // (tests/unit/electron-spec-environment.test.ts) can tell this Vite child
+    // from an Electron launch.
+    const script = firstCollision ? "read -r start && exec bun run dev" : "exec bun run dev";
+    const vite = spawn("sh", ["-c", script], {
       cwd: web,
       detached: true,
       stdio: [firstCollision ? "pipe" : "ignore", "pipe", "pipe"],

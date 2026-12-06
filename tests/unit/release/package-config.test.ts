@@ -257,9 +257,15 @@ describe("Electron packaging configuration", () => {
     const permissionGateSettled = desktopMain.indexOf("await permissionGate?.settled");
     expect(permissionGateStart).toBeGreaterThan(-1);
     expect(permissionGateSettled).toBeGreaterThan(permissionGateStart);
-    expect(desktopMain.indexOf("backend = await startLocal()")).toBeGreaterThan(
-      permissionGateSettled,
+    // The Local backend starts only once the permission gate has settled. The
+    // first window now opens while the backend starts (plan item 3005), so the
+    // start is `const localStart = startLocal()` rather than an awaited
+    // assignment; every call of `startLocal()` must come after the gate.
+    const backendStarts = [...desktopMain.matchAll(/\bstartLocal\(\)/g)].map(
+      (match) => match.index,
     );
+    expect(backendStarts.length).toBeGreaterThan(0);
+    for (const start of backendStarts) expect(start).toBeGreaterThan(permissionGateSettled);
   });
 
   test("opts signing and notarization back in only for release packages", async () => {

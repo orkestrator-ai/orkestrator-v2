@@ -233,6 +233,6 @@ Other findings, from their tests:
 
 - 2026-12-06: Re-checked every finding against `f5f7606ab`; built the
   baseline fixture and recorded the before figures.
-- 2026-12-06: U-1 (`e99b7b34c`), U-5 and U-8 (`d4d7fdd72`), R-3
-  (`21922b793`), U-7 folds and the unit identity tests (`a5a50b994`), typing
-  fix (`cd720a40c`). Recorded the after figures.
+- 2026-12-06: U-1 (`bdcbedc72`), U-5 and U-8 (`04624b22c`), R-3
+  (`7774ab05e`), U-7 folds and the unit identity tests (`592ecd7c2`), typing
+  fix (`f372debc9`). Recorded the after figures.

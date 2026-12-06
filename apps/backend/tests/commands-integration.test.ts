@@ -4158,7 +4158,7 @@ printf '%s' ${JSON.stringify(
     }
   });
 
-  test("launches managed local OpenCode without overriding inherited configuration", async () => {
+  test("launches managed local OpenCode with inherited permissions and automations disabled", async () => {
     const appRoot = await createTempDir("ork-electron-app-opencode-");
     const toolchainBinDir = await createTempDir("ork-electron-tools-opencode-");
     const worktreePath = await createTempDir("ork-electron-worktree-opencode-");
@@ -4174,9 +4174,8 @@ printf '%s' ${JSON.stringify(
 
     const commands = createCommandRegistry();
     const previousOpenCodeConfigContent = process.env.OPENCODE_CONFIG_CONTENT;
-    const userOpenCodeConfigContent = JSON.stringify({
-      permission: { bash: "deny", external_directory: "deny" },
-    });
+    const permission = { bash: "deny", external_directory: "deny" };
+    const userOpenCodeConfigContent = JSON.stringify({ permission, automations: true });
     process.env.OPENCODE_CONFIG_CONTENT = userOpenCodeConfigContent;
 
     try {
@@ -4200,8 +4199,7 @@ printf '%s' ${JSON.stringify(
       ).resolves.toBe(true);
       const launched = JSON.parse(await fs.readFile(markerPath, "utf8")) as Record<string, string>;
       expect(launched.args).toContain("serve --hostname 127.0.0.1 --port");
-      // The user's inline configuration reaches the server untouched.
-      expect(launched.configContent).toBe(userOpenCodeConfigContent);
+      expect(JSON.parse(launched.configContent!)).toEqual({ permission, automations: false });
       const dataDir = context.storage.getDataDir();
       expect(launched).toMatchObject({
         db: path.join(dataDir, "opencode2", "opencode.db"),

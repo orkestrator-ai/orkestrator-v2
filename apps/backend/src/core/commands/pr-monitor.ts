@@ -50,55 +50,131 @@ import {
 export type StoredKanbanTask = Awaited<ReturnType<KanbanStorage["getKanbanTasks"]>>[number];
 
 /**
+ * What one environment's task lookup found, and the Kanban and build-pipeline
+ * store revisions it was read at. While neither revision moves, the answer is
+ * still current and the next check reads nothing (efficiency 2001, S-3).
+ */
+interface TaskLookup {
+  projectId: string;
+  kanbanRevision: number | null;
+  pipelineRevision: number | null;
+  task: PrMonitorKanbanTask | null;
+}
+
+/** Lookups per storage instance, bounded: entries are cheap to rebuild. */
+const taskLookups = new WeakMap<StorageService, Map<string, TaskLookup>>();
+const MAX_TASK_LOOKUPS = 512;
+
+function lookupsFor(storage: StorageService): Map<string, TaskLookup> {
+  let lookups = taskLookups.get(storage);
+  if (!lookups) {
+    lookups = new Map();
+    taskLookups.set(storage, lookups);
+  }
+  return lookups;
+}
+
+function monitorTask(task: StoredKanbanTask): PrMonitorKanbanTask {
+  return {
+    taskId: task.id,
+    status: task.status,
+    prUrl: task.prUrl ?? null,
+    prState: task.prState ?? null,
+    prMergeCommented: task.prMergeCommented === true,
+    prMergeDoneUrl: task.prMergeDoneUrl ?? null,
+    hasCommentText: (text) => task.comments.some((comment) => comment.text === text),
+  };
+}
+
+/** A fresh copy of a remembered answer, so a caller cannot change the cache. */
+function copyTask(task: PrMonitorKanbanTask | null): PrMonitorKanbanTask | null {
+  return task ? { ...task } : null;
+}
+
+/**
  * Finds the kanban task linked to an environment: directly via the task's
  * `environmentId`, or through a persisted build pipeline for tasks launched by
  * the build flow (which associates the pipeline, not the task, with the
  * environment). Mirrors the renderer's `findTaskForEnvironment`.
+ *
+ * The answer is remembered with the Kanban and pipeline store revisions it was
+ * read at, and reused while both are unchanged: every ticket write moves the
+ * Kanban revision, so a PR state the monitor itself stored is seen on the next
+ * check. When either revision moves, reselect the first link in stored order
+ * from the project's link fields before reading the ticket body.
  */
 export async function findKanbanTaskForEnvironment(
   storage: StorageService,
   environmentId: string,
 ): Promise<PrMonitorKanbanTask | null> {
   const environment = await storage.getEnvironment(environmentId);
-  if (!environment) return null;
-  const tasks = await storage.kanban.getKanbanTasks(environment.projectId);
-  let task: StoredKanbanTask | undefined = tasks.find(
-    (candidate) => candidate.environmentId === environmentId,
-  );
-  if (!task) {
-    const pipelines = await storage.listBuildPipelines(environment.projectId);
-    for (const pipeline of pipelines) {
-      if (pipeline.environmentId !== environmentId) continue;
-      const snapshot = pipeline.snapshot as Record<string, unknown> | null | undefined;
-      if (typeof snapshot?.taskId !== "string" || !snapshot.taskId) continue;
-      const source = snapshot.source as Record<string, unknown> | undefined;
-      if (source !== undefined && source?.type !== "kanban") continue;
-      task = tasks.find((candidate) => candidate.id === snapshot.taskId);
-      if (task) break;
-      // The pipeline knows the task id but the task body is not in this
-      // project's board (or was pruned); operate on the id alone.
-      return {
-        taskId: snapshot.taskId,
-        status: null,
-        prUrl: null,
-        prState: null,
-        prMergeCommented: false,
-        prMergeDoneUrl: null,
-        hasCommentText: () => false,
-      };
-    }
+  const lookups = lookupsFor(storage);
+  if (!environment) {
+    lookups.delete(environmentId);
+    return null;
   }
-  if (!task) return null;
-  const located = task;
-  return {
-    taskId: located.id,
-    status: located.status,
-    prUrl: located.prUrl ?? null,
-    prState: located.prState ?? null,
-    prMergeCommented: located.prMergeCommented === true,
-    prMergeDoneUrl: located.prMergeDoneUrl ?? null,
-    hasCommentText: (text) => located.comments.some((comment) => comment.text === text),
-  };
+  const projectId = environment.projectId;
+  // Revisions are read before the content, so a write landing in between
+  // reads as a change on the next check rather than being missed.
+  const kanbanRevision = storage.kanban.kanbanStoreRevision();
+  const pipelineRevision = storage.buildPipelineStoreRevision();
+  const cached = lookups.get(environmentId);
+  if (
+    cached &&
+    cached.projectId === projectId &&
+    cached.kanbanRevision === kanbanRevision &&
+    cached.pipelineRevision === pipelineRevision
+  ) {
+    return copyTask(cached.task);
+  }
+
+  const direct = await storage.kanban.findKanbanTaskForEnvironment(projectId, environmentId);
+
+  let task: PrMonitorKanbanTask | null = direct ? monitorTask(direct) : null;
+  if (!task) task = await findPipelineTask(storage, projectId, environmentId);
+
+  lookups.delete(environmentId);
+  lookups.set(environmentId, {
+    projectId,
+    kanbanRevision,
+    pipelineRevision,
+    task,
+  });
+  while (lookups.size > MAX_TASK_LOOKUPS) {
+    lookups.delete(lookups.keys().next().value!);
+  }
+  return copyTask(task);
+}
+
+/** The task a build pipeline of this environment was launched for, oldest pipeline first. */
+async function findPipelineTask(
+  storage: StorageService,
+  projectId: string,
+  environmentId: string,
+): Promise<PrMonitorKanbanTask | null> {
+  const pipelines = (await storage.listBuildPipelinesForEnvironment(projectId, environmentId)).sort(
+    (left, right) => left.updatedAt.localeCompare(right.updatedAt),
+  );
+  for (const pipeline of pipelines) {
+    const snapshot = pipeline.snapshot as Record<string, unknown> | null | undefined;
+    if (typeof snapshot?.taskId !== "string" || !snapshot.taskId) continue;
+    const source = snapshot.source as Record<string, unknown> | undefined;
+    if (source !== undefined && source?.type !== "kanban") continue;
+    const task = await storage.kanban.getKanbanTask(snapshot.taskId, projectId);
+    if (task) return monitorTask(task);
+    // The pipeline knows the task id but the task body is not in this
+    // project's board (or was pruned); operate on the id alone.
+    return {
+      taskId: snapshot.taskId,
+      status: null,
+      prUrl: null,
+      prState: null,
+      prMergeCommented: false,
+      prMergeDoneUrl: null,
+      hasCommentText: () => false,
+    };
+  }
+  return null;
 }
 
 export interface PrMonitorDetectionRequest {

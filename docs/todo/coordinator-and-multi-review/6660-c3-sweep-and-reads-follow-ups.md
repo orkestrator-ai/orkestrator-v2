@@ -71,9 +71,17 @@ Reading the code again for the decision corrected the premise above: the wake pa
 
 C3 made the sweep's mailbox sync and owed-delegation reads run once per pass, made coordinator reads write nothing, and cut a delegation wake to two coordinator writes and one announcement. Its measurement, task-by-task outcome table and main-opening paths are preserved in C3: archived outcome (`git show 413bd6219:docs/reports/2026-11-06-coordinator-batches-outcome.md`).
 
+Since efficiency item 2001 (S-10, 2026-12-06) the readers on a 2 s timer, the activity sweep's coordinator-runtime pass (`native-agent/launch-activity-reconciler.ts`) and the agent mail directory sync (`storage/agent-mail-directory.ts`), read `readCoordinatorSnapshot` (`storage/coordinators.ts`): one deeply frozen decode of the workspaces and workflow records per committed store revision, so an unchanged store costs them one revision query however many finished records it holds. The 60 s sweep, commands and the panel's view still load the store and walk every record.
+
 ## Needs verification
 
 - Task 1 rests on a synthetic store and has not been measured at a real store's size; it waits on the user's count.
+
+## Assumptions and decisions
+
+### Coordinator reads on a timer (task 1, efficiency 2001)
+
+Efficiency item 2001 served only the 2 s readers from a revision-keyed snapshot and left workflows as one document, as its plan decided (a row collection needs a record upgrade and its own item). That removes the per-tick walk for those readers but not the walk on a store change, on the 60 s sweep or on a read through a command, which is what task 1 measures; task 1 keeps its status (blocked on 7568).
 
 ## Related
 

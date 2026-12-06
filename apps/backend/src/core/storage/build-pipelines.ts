@@ -508,6 +508,14 @@ export class BuildPipelinesRepository {
   }
 
   /**
+   * The store's committed revision, read without loading it. Every pipeline
+   * write moves it. Null before the first write.
+   */
+  buildPipelineStoreRevision(): number | null {
+    return this.context.database.storeRevision(this.buildPipelineStore());
+  }
+
+  /**
    * The records of one environment in one project. Only those are copied, so
    * a caller that asks for every agent tool request stays cheap when the
    * environment has none.

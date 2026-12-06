@@ -235,3 +235,43 @@ describe("ownedCachedValues", () => {
     expect(ownedCachedValues(rows, "o")).toBeNull();
   });
 });
+
+describe("readStoreRowFieldsByOwner", () => {
+  test("extracts one owner's fields in stored order without the other rows", async () => {
+    const { db, fetched } = connection(await dataDir());
+    expect(db.readStoreRowFieldsByOwner("items", "a", ["id"])).toBeNull();
+    db.writeStore("items", [
+      { id: "1", owner: "a", n: 3, tags: ["x", "y"], flag: false },
+      { id: "2", owner: "b", n: 9 },
+      { id: "3", owner: "a", n: 1, flag: true },
+    ]);
+    fetched();
+    expect(db.readStoreRowFieldsByOwner("items", "a", ["id", "n", "tags", "flag"])).toEqual([
+      { id: "1", n: 3, tags: '["x","y"]', flag: 0 },
+      { id: "3", n: 1, tags: null, flag: 1 },
+    ]);
+    // Only the extracted values were fetched, not the rows.
+    expect(fetched()).toBe("1".length + '["x","y"]'.length + "3".length);
+    expect(() => db.readStoreRowFieldsByOwner("items", "a", ["n') --"])).toThrow(
+      "Invalid row field",
+    );
+  });
+
+  test("skips a row that is not JSON and leaves a document store to the caller", async () => {
+    const { db } = connection(await dataDir());
+    db.writeStore("items", [
+      { id: "1", owner: "a", n: 3 },
+      { id: "2", owner: "a" },
+    ]);
+    db.db
+      .query("UPDATE store_rows SET value = '{ not json' WHERE store = 'items' AND key = '2'")
+      .run();
+    expect(db.readStoreRowFieldsByOwner("items", "a", ["id"])).toEqual([{ id: "1" }]);
+    db.writeStore("items", [
+      { id: "1", owner: "a" },
+      { id: "1", owner: "a" },
+    ]);
+    expect(db.readStoreHeader("items")?.mode).toBe("document");
+    expect(db.readStoreRowFieldsByOwner("items", "a", ["id"])).toBeNull();
+  });
+});

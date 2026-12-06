@@ -72,7 +72,7 @@ export class PromptQueueDrainer {
    * `submittedAt` is deliberately treated as ambiguous and parked for a human.
    */
   private readonly confirmedSubmissions = new Map<string, string>();
-  private sweep: Promise<void> | null = null;
+  private sweep: Promise<number> | null = null;
   private stopped = false;
 
   constructor(
@@ -96,9 +96,13 @@ export class PromptQueueDrainer {
    * Deliberately timer-free: the backend drives this from the activity sweep it
    * already runs, so tmux queues share one cadence with the native ones instead
    * of adding a third interval polling the same store.
+   *
+   * Resolves to the number of tmux queues still holding work it may retry on
+   * its own (messages or an in-flight prompt, no latched dispatch error), so
+   * the caller can slow down while there is none: a queue change wakes it.
    */
-  drainAll(): Promise<void> {
-    if (this.stopped) return Promise.resolve();
+  drainAll(): Promise<number> {
+    if (this.stopped) return Promise.resolve(0);
     recurringWorkMetrics.requested("tmux-queue-drain");
     if (this.sweep) {
       recurringWorkMetrics.coalesced("tmux-queue-drain");
@@ -237,25 +241,26 @@ export class PromptQueueDrainer {
     return status?.running && status.busy !== true ? "idle" : "working";
   }
 
-  private async runSweep(): Promise<void> {
+  private async runSweep(): Promise<number> {
     const now = Date.now();
     const queues = await this.storage.listAllPromptQueues();
-    if (this.stopped) return;
+    if (this.stopped) return 0;
+    const pending = queues.filter((queue) => {
+      const separator = queue.queueKey.indexOf("\0");
+      if (queue.queueKey.slice(0, separator) !== TMUX_AGENT) return false;
+      return (
+        (queue.messages.length > 0 || queue.inFlight !== undefined) &&
+        // A latched dispatch error is the user's to clear; retrying it here
+        // would spin on the same prompt and hide the error they must see.
+        queue.dispatchError === undefined
+      );
+    });
     await Promise.allSettled(
-      queues
-        .filter((queue) => {
-          const separator = queue.queueKey.indexOf("\0");
-          if (queue.queueKey.slice(0, separator) !== TMUX_AGENT) return false;
-          return (
-            (queue.messages.length > 0 || queue.inFlight !== undefined) &&
-            // A latched dispatch error is the user's to clear; retrying it here
-            // would spin on the same prompt and hide the error they must see.
-            queue.dispatchError === undefined &&
-            (this.queueRetryAt.get(queue.queueKey) ?? 0) <= now
-          );
-        })
+      pending
+        .filter((queue) => (this.queueRetryAt.get(queue.queueKey) ?? 0) <= now)
         .map((queue) => this.drainQueue(queue.queueKey)),
     );
+    return pending.length;
   }
 
   /** Drain one queue, collapsing concurrent requests onto the in-flight pass. */

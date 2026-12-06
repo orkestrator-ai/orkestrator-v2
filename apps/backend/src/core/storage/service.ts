@@ -1645,6 +1645,11 @@ export class StorageService {
     return this.repos.buildPipelines.listBuildPipelineWorkers(environmentId);
   }
 
+  /** The build pipeline store's committed revision, read without loading it. */
+  buildPipelineStoreRevision(): number | null {
+    return this.repos.buildPipelines.buildPipelineStoreRevision();
+  }
+
   listBuildPipelinesForEnvironment(
     projectId: string,
     environmentId: string,

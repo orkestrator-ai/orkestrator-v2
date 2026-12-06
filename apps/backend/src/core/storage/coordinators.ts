@@ -38,6 +38,9 @@ import {
 } from "../coordinator/index.js";
 import { assertValidPromptImages, mimeTypeForImageData } from "../prompt-attachments.js";
 import type { StorageContext } from "./context.js";
+import type { StorageDatabase } from "./database.js";
+import { deepFreeze } from "./frozen-snapshot.js";
+import { recurringWorkMetrics } from "../recurring/index.js";
 import type { StorageFiles } from "./files.js";
 import type { StorageRepositories } from "./repositories.js";
 import type { DraftsRepository } from "./drafts.js";
@@ -64,7 +67,24 @@ export function coordinatorAttachmentsRoot(dataDir: string): string {
   return path.join(dataDir, "coordinator-attachments");
 }
 
+/**
+ * The coordinator workspaces and workflow records at one store revision,
+ * deeply frozen and shared by read-only callers ({@link
+ * CoordinatorsRepository.readCoordinatorSnapshot}). Never mutate it.
+ */
+export interface CoordinatorReadSnapshot {
+  readonly revision: number | null;
+  readonly workspaces: readonly CoordinatorWorkspace[];
+  readonly workflows: readonly CoordinatorWorkflowAssociation[];
+}
+
 export class CoordinatorsRepository {
+  /** The current connection and revision's snapshot, including while it loads. */
+  private readSnapshot: {
+    database: StorageDatabase;
+    revision: number | null;
+    value: Promise<CoordinatorReadSnapshot>;
+  } | null = null;
   private workflowStoreStateCache: {
     revision: number;
     at: number;
@@ -431,6 +451,49 @@ export class CoordinatorsRepository {
 
   async listCoordinatorWorkspaces(): Promise<CoordinatorWorkspace[]> {
     return Object.values((await this.loadCoordinatorStore()).workspaces);
+  }
+
+  /**
+   * The workspaces and workflow records, decoded once per committed store
+   * revision and shared, deeply frozen, by read-only callers that run on a
+   * timer (the activity sweep every 2 s, the mail directory sync). An
+   * unchanged store costs one revision query. The revision is read before the
+   * store, so a write landing in between is read again on the next call.
+   * Inside an atomic scope that buffers this store, it reads the buffered
+   * value and keeps nothing. Read-modify-write paths keep their own load.
+   */
+  async readCoordinatorSnapshot(): Promise<CoordinatorReadSnapshot> {
+    const file = this.files.coordinatorsFile();
+    if (this.context.atomicScopeBuffers(file)) {
+      const store = await this.loadCoordinatorStore();
+      return deepFreeze({
+        revision: null,
+        workspaces: Object.values(store.workspaces),
+        workflows: store.workflows,
+      });
+    }
+    const database = this.context.database;
+    const revision = this.coordinatorStoreRevision();
+    const cached = this.readSnapshot;
+    if (cached?.database === database && cached.revision === revision) {
+      recurringWorkMetrics.work("storage-stat");
+      return cached.value;
+    }
+    const value = this.loadCoordinatorStore().then((store) =>
+      deepFreeze({
+        revision,
+        workspaces: Object.values(store.workspaces),
+        workflows: store.workflows,
+      }),
+    );
+    const entry = { database, revision, value };
+    this.readSnapshot = entry;
+    try {
+      return await value;
+    } catch (error) {
+      if (this.readSnapshot === entry) this.readSnapshot = null;
+      throw error;
+    }
   }
 
   async listCoordinatorWorkflowAssociations(
@@ -1543,6 +1606,7 @@ export type CoordinatorsStorage = Pick<
   | "listOpenCoordinatorDelegations"
   | "listUnwokenCoordinatorDelegations"
   | "coordinatorStoreRevision"
+  | "readCoordinatorSnapshot"
   | "readOpenCoordinatorDelegations"
   | "listOwedCoordinatorDelegationIds"
   | "closeCoordinatorDelegation"

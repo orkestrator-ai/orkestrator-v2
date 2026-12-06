@@ -32,7 +32,7 @@ import {
   TICKET_LABEL_LIMITS,
   type TicketLabelSummary,
 } from "@orkestrator/protocol/ticket-labels";
-import { KanbanBoardStore, normalizeKanbanTask } from "./kanban-board.js";
+import { KanbanBoardStore, normalizeKanbanTask, type KanbanTicketFacts } from "./kanban-board.js";
 import { forgetSyncProject } from "./kanban-sync.js";
 import {
   KanbanRemovedProjectStore,
@@ -91,7 +91,7 @@ export interface KanbanCriterionCheckInput {
 function boardLabels(
   labels: unknown,
   catalogue: ReadonlyArray<{ name: string }>,
-  tasks: readonly KanbanTask[],
+  tasks: ReadonlyArray<Pick<KanbanTask, "projectId" | "labels">>,
   projectId: string,
 ): string[] {
   const known = [
@@ -159,10 +159,32 @@ export class KanbanRepository {
     return this.board.projectTasks(projectId);
   }
 
-  async getKanbanTask(taskId: string): Promise<KanbanTask | null> {
-    const tasks = await this.board.loadTasks();
-    const task = tasks.find((candidate) => candidate.id === taskId);
+  /** One ticket by id: reads its row alone (efficiency 2001, S-2). */
+  async getKanbanTask(taskId: string, projectId?: string): Promise<KanbanTask | null> {
+    const task =
+      projectId === undefined ? this.board.task(taskId) : this.board.projectTask(projectId, taskId);
     return task ? normalizeKanbanTask(task) : null;
+  }
+
+  /**
+   * The ticket of a project linked to an environment by its `environmentId`,
+   * or null. Reads the link fields of that project's rows and then one row.
+   */
+  async findKanbanTaskForEnvironment(
+    projectId: string,
+    environmentId: string,
+  ): Promise<KanbanTask | null> {
+    const task = this.board.taskForEnvironment(projectId, environmentId);
+    return task ? normalizeKanbanTask(task) : null;
+  }
+
+  /**
+   * The Kanban store's committed revision, read without loading it. Every
+   * ticket write moves it, so a value read at an unchanged revision is still
+   * current. Null before the first write.
+   */
+  kanbanStoreRevision(): number | null {
+    return this.board.revision();
   }
 
   getKanbanTaskCreatedAt(taskId: string): string | undefined {
@@ -214,7 +236,8 @@ export class KanbanRepository {
     return this.board.enqueue(async () => {
       // Under the Kanban lease, which project removal's delete also takes.
       this.board.removal.assertAcceptsContent(projectId);
-      const tasks = await this.board.loadTasks();
+      // The board this ticket joins decides its order and its label spelling.
+      const tasks = this.board.projectTicketFacts(projectId);
       const labels =
         initial.labels === undefined
           ? []
@@ -222,7 +245,7 @@ export class KanbanRepository {
       const id = initial.requestId
         ? stableKanbanId(`ticket:${projectId}`, initial.requestId)
         : randomUUID();
-      const existing = tasks.find((candidate) => candidate.id === id);
+      const existing = this.board.task(id);
       if (existing) {
         if (
           existing.projectId !== projectId ||
@@ -270,8 +293,7 @@ export class KanbanRepository {
           ? { featureBuildRequestHash: initial.featureBuildRequestHash }
           : {}),
       };
-      tasks.push(task);
-      await this.board.commit(tasks, [{ before: null, stored: task }]);
+      await this.board.commit([{ before: null, stored: task }]);
       this.context.changes.announce("kanban", projectId);
       return task;
     });
@@ -291,11 +313,7 @@ export class KanbanRepository {
     requestId: string,
   ): Promise<KanbanTask | null> {
     const id = stableKanbanId(`ticket:${projectId}`, requestId);
-    const tasks = await this.board.loadTasks();
-    const task = tasks.find(
-      (candidate) => candidate.id === id && candidate.projectId === projectId,
-    );
-    return task ? normalizeKanbanTask(task) : null;
+    return this.getKanbanTask(id, projectId);
   }
 
   /**
@@ -315,7 +333,7 @@ export class KanbanRepository {
 
   async updateKanbanTask(
     taskId: string,
-    updates: Partial<Omit<KanbanTask, "sections" | "sectionsBasis" | "sync">> &
+    updates: Partial<Omit<KanbanTask, "id" | "sections" | "sectionsBasis" | "sync">> &
       KanbanTaskContentInput,
     expectedProjectId?: string,
     options: {
@@ -332,6 +350,11 @@ export class KanbanRepository {
       canMoveOnAdmission?: () => Promise<boolean>;
     } = {},
   ): Promise<KanbanTask> {
+    const { id: suppliedId, ...patch } = updates as typeof updates & { id?: unknown };
+    if (suppliedId !== undefined && suppliedId !== taskId) {
+      throw new Error("Kanban task ID cannot change");
+    }
+    updates = patch;
     const lifecycle = options.lifecycle === true;
     if (
       updates.status !== undefined &&
@@ -343,8 +366,7 @@ export class KanbanRepository {
       throw new Error("Kanban task pull request state is invalid");
     }
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const task = tasks.find((candidate) => candidate.id === taskId);
+      const task = this.board.task(taskId);
       if (!task || (expectedProjectId !== undefined && task.projectId !== expectedProjectId)) {
         throw new Error(`Kanban task not found: ${taskId}`);
       }
@@ -391,11 +413,16 @@ export class KanbanRepository {
         updates;
       // Sync bookkeeping is the stamp's alone, whatever a caller sends.
       const { sync: _sync, ...plain } = rest as typeof rest & { sync?: unknown };
+      // The project's board is read only for what is decided against it: a
+      // label's spelling and a new column's order. Any other edit reads and
+      // writes this ticket's row alone.
+      let board: KanbanTicketFacts[] | undefined;
+      const projectBoard = () => (board ??= this.board.projectTicketFacts(task.projectId));
       if (labels !== undefined) {
         const next = boardLabels(
           labels,
           this.labelCatalogue.list(task.projectId),
-          tasks,
+          projectBoard(),
           task.projectId,
         );
         if (next.length) task.labels = next;
@@ -418,7 +445,7 @@ export class KanbanRepository {
         task.order =
           Math.max(
             -1,
-            ...tasks
+            ...projectBoard()
               .filter(
                 (candidate) =>
                   candidate.projectId === task.projectId &&
@@ -441,7 +468,7 @@ export class KanbanRepository {
       } else if (updates.status !== undefined && updates.status !== oldStatus) {
         clearKanbanLifecycleOwnership(task);
       }
-      await this.board.commit(tasks, [{ before, stored: task }]);
+      await this.board.commit([{ before, stored: task }]);
       this.context.changes.announce("kanban", task.projectId);
       const updated = normalizeKanbanTask(task);
       const deliveryPolicy = updated.sections?.delivery?.policy;
@@ -464,10 +491,9 @@ export class KanbanRepository {
   ): Promise<KanbanTask | null> {
     if (checks.length === 0) return null;
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const index = tasks.findIndex((candidate) => candidate.id === taskId);
-      if (index < 0) return null;
-      const task = normalizeKanbanTask(tasks[index]!);
+      const stored = this.board.task(taskId);
+      if (!stored) return null;
+      const task = normalizeKanbanTask(stored);
       const criteria = task.sections?.acceptanceCriteria ?? [];
       let changed = false;
       const next = criteria.map((criterion) => {
@@ -481,10 +507,13 @@ export class KanbanRepository {
       if (!changed) return task;
       // Results live only in sections, never in the text mirrors, so the
       // basis stays valid and no other field changes.
-      tasks[index] = { ...task, sections: { ...task.sections, acceptanceCriteria: next } };
-      await this.board.commit(tasks, [{ before: task, stored: tasks[index]! }]);
+      const checked: KanbanTask = {
+        ...task,
+        sections: { ...task.sections, acceptanceCriteria: next },
+      };
+      await this.board.commit([{ before: task, stored: checked }]);
       this.context.changes.announce("kanban", task.projectId);
-      return tasks[index]!;
+      return checked;
     });
   }
 
@@ -499,29 +528,61 @@ export class KanbanRepository {
     closures?: readonly KanbanMergeClosure[],
   ): Promise<string[]> {
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const due = closures ?? pendingMergeClosures(tasks.map(normalizeKanbanTask));
+      // Named closures on a keyed board read only their ticket rows. On a
+      // whole board, share the same objects for lookup and ordering so each
+      // duplicate occurrence keeps its own column and order.
+      const all =
+        !closures || this.board.usesWholeBoard() ? await this.board.loadTasks() : undefined;
+      const due = closures ?? pendingMergeClosures(all!.map(normalizeKanbanTask));
       const changes: Array<{ before: KanbanTask; stored: KanbanTask }> = [];
-      const moved: string[] = [];
+      const moved = new Map<string, KanbanTask>();
+      // Each ticket read once, so a second closure for it sees the first's change.
+      const read = new Map<string, KanbanTask | null>();
+      const ticket = (taskId: string) => {
+        if (!read.has(taskId)) {
+          read.set(
+            taskId,
+            all
+              ? (all.find((candidate) => candidate.id === taskId) ?? null)
+              : this.board.task(taskId),
+          );
+        }
+        return read.get(taskId) ?? null;
+      };
+      const boards = new Map<string, KanbanTicketFacts[]>();
+      const projectBoard = (projectId: string) => {
+        let board = boards.get(projectId);
+        if (!board) {
+          board = all
+            ? all.filter((candidate) => candidate.projectId === projectId)
+            : this.board.projectTicketFacts(projectId);
+          boards.set(projectId, board);
+        }
+        return board;
+      };
       for (const { taskId, prUrl } of due) {
-        const task = tasks.find((candidate) => candidate.id === taskId);
+        const task = ticket(taskId);
         if (!task || !kanbanTaskAwaitsMergeClosure(task, prUrl)) continue;
         const before = normalizeKanbanTask(structuredClone(task));
         if (task.status !== "done") {
-          moved.push(task.id);
+          // Tickets this pass already moved count with their new column.
+          const board = projectBoard(task.projectId);
+          const column = all
+            ? board
+            : board.map((candidate) => moved.get(candidate.id) ?? candidate);
           task.order =
             Math.max(
               -1,
-              ...tasks
+              ...column
                 .filter(
                   (candidate) =>
-                    candidate.projectId === task.projectId &&
-                    candidate.status === "done" &&
-                    candidate.id !== taskId,
+                    candidate.projectId === task.projectId && candidate.status === "done",
                 )
-                .map((candidate) => candidate.order),
+                .map((candidate) => candidate.order)
+                .filter(Number.isFinite),
             ) + 1;
           task.status = "done";
+          moved.set(task.id, task);
           task.lifecycleStatus = "done";
           if (task.sync?.replica) task.lifecycleEcho = true;
         }
@@ -529,11 +590,11 @@ export class KanbanRepository {
         changes.push({ before, stored: task });
       }
       if (changes.length === 0) return [];
-      await this.board.commit(tasks, changes);
+      await this.board.commit(changes);
       for (const projectId of new Set(changes.map(({ stored }) => stored.projectId))) {
         this.context.changes.announce("kanban", projectId);
       }
-      return moved;
+      return Array.from(moved.keys());
     });
   }
 
@@ -554,8 +615,7 @@ export class KanbanRepository {
     prUrl: string,
   ): Promise<"moved" | "settled" | "deferred"> {
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const task = tasks.find((candidate) => candidate.id === taskId);
+      const task = this.board.task(taskId);
       if (!task || task.prClosedReturnUrl === prUrl) return "settled";
       // Left undecided while an unfinished build holds the column: the build
       // reads its own pull request's state when it ends, and the monitor's
@@ -565,13 +625,14 @@ export class KanbanRepository {
       const returns = kanbanTaskReturnsForClosedPullRequest(task, prUrl);
       task.prClosedReturnUrl = prUrl;
       if (!returns) {
-        await this.board.commit(tasks, [{ before, stored: task }]);
+        await this.board.commit([{ before, stored: task }]);
         return "settled";
       }
       task.order =
         Math.max(
           -1,
-          ...tasks
+          ...this.board
+            .projectTicketFacts(task.projectId)
             .filter(
               (candidate) =>
                 candidate.projectId === task.projectId &&
@@ -583,7 +644,7 @@ export class KanbanRepository {
       task.status = "backlog";
       task.lifecycleStatus = "backlog";
       if (task.sync?.replica) task.lifecycleEcho = true;
-      await this.board.commit(tasks, [{ before, stored: task }]);
+      await this.board.commit([{ before, stored: task }]);
       this.context.changes.announce("kanban", task.projectId);
       return "moved";
     });
@@ -602,8 +663,7 @@ export class KanbanRepository {
   ): Promise<KanbanTask> {
     const label = normalizeTicketLabelName(name);
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const task = tasks.find((candidate) => candidate.id === taskId);
+      const task = this.board.task(taskId);
       if (!task || (expectedProjectId !== undefined && task.projectId !== expectedProjectId)) {
         throw new Error(`Kanban task not found: ${taskId}`);
       }
@@ -619,13 +679,13 @@ export class KanbanRepository {
         ? boardLabels(
             [...current, label],
             this.labelCatalogue.list(task.projectId),
-            tasks,
+            this.board.projectTicketFacts(task.projectId),
             task.projectId,
           )
         : current.filter((candidate) => ticketLabelKey(candidate) !== key);
       if (next.length) task.labels = next;
       else delete task.labels;
-      await this.board.commit(tasks, [{ before, stored: task }]);
+      await this.board.commit([{ before, stored: task }]);
       this.context.changes.announce("kanban", task.projectId);
       return normalizeKanbanTask(task);
     });
@@ -687,8 +747,7 @@ export class KanbanRepository {
 
   private async removeKanbanTask(taskId: string, idleProjectId?: string): Promise<void> {
     await this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const task = tasks.find((candidate) => candidate.id === taskId);
+      const task = this.board.task(taskId);
       if (!task) throw new Error(`Kanban task not found: ${taskId}`);
       if (idleProjectId !== undefined) {
         if (task.projectId !== idleProjectId) throw new Error("Kanban ticket not found in project");
@@ -724,10 +783,7 @@ export class KanbanRepository {
         projectId: task.projectId,
         policy: effectiveDeliveryPolicy(normalizeKanbanTask(task).sections?.delivery?.policy),
       });
-      await this.board.commit(
-        tasks.filter((candidate) => candidate.id !== taskId),
-        [{ before: normalizeKanbanTask(task), stored: null }],
-      );
+      await this.board.commit([{ before: normalizeKanbanTask(task), stored: null }]);
       this.context.changes.announce("kanban", task.projectId);
       await this.board.removeImageFilesBestEffort(task.images.map((image) => image.id));
     });
@@ -901,8 +957,7 @@ export class KanbanRepository {
     requestId?: string,
   ): Promise<KanbanTask> {
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const task = tasks.find((candidate) => candidate.id === taskId);
+      const task = this.board.task(taskId);
       if (!task || (expectedProjectId !== undefined && task.projectId !== expectedProjectId)) {
         throw new Error(`Kanban task not found: ${taskId}`);
       }
@@ -919,7 +974,7 @@ export class KanbanRepository {
       }
       const before = normalizeKanbanTask(structuredClone(task));
       task.comments.push({ id, text, createdAt: nowIso() });
-      await this.board.commit(tasks, [{ before, stored: task }]);
+      await this.board.commit([{ before, stored: task }]);
       this.context.changes.announce("kanban", task.projectId);
       return normalizeKanbanTask(task);
     });
@@ -927,12 +982,11 @@ export class KanbanRepository {
 
   async deleteKanbanComment(taskId: string, commentId: string): Promise<KanbanTask> {
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const task = tasks.find((candidate) => candidate.id === taskId);
+      const task = this.board.task(taskId);
       if (!task) throw new Error(`Kanban task not found: ${taskId}`);
       const before = normalizeKanbanTask(structuredClone(task));
       task.comments = task.comments.filter((comment) => comment.id !== commentId);
-      await this.board.commit(tasks, [{ before, stored: task }]);
+      await this.board.commit([{ before, stored: task }]);
       this.context.changes.announce("kanban", task.projectId);
       return normalizeKanbanTask(task);
     });
@@ -966,8 +1020,7 @@ export class KanbanRepository {
     normalized = false,
   ): Promise<{ task: KanbanTask; image: KanbanImage }> {
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const task = tasks.find((candidate) => candidate.id === taskId);
+      const task = this.board.task(taskId);
       if (!task) throw new Error(`Kanban task not found: ${taskId}`);
 
       const imageId = requestId ? stableKanbanId(`image:${taskId}`, requestId) : randomUUID();
@@ -993,7 +1046,7 @@ export class KanbanRepository {
       const before = normalizeKanbanTask(structuredClone(task));
       task.images.push(image);
       try {
-        await this.board.commit(tasks, [{ before, stored: task }]);
+        await this.board.commit([{ before, stored: task }]);
       } catch (error) {
         await fs.rm(this.files.kanbanImageFile(image.id), { force: true });
         throw error;
@@ -1005,8 +1058,7 @@ export class KanbanRepository {
 
   async deleteKanbanImage(taskId: string, imageId: string): Promise<KanbanTask> {
     return this.board.enqueue(async () => {
-      const tasks = await this.board.loadTasks();
-      const task = tasks.find((candidate) => candidate.id === taskId);
+      const task = this.board.task(taskId);
       if (!task) throw new Error(`Kanban task not found: ${taskId}`);
       if (!isCanonicalUuid(imageId)) {
         throw new Error("Kanban image ID is invalid");
@@ -1016,7 +1068,7 @@ export class KanbanRepository {
       }
       const before = normalizeKanbanTask(structuredClone(task));
       task.images = task.images.filter((image) => image.id !== imageId);
-      await this.board.commit(tasks, [{ before, stored: task }]);
+      await this.board.commit([{ before, stored: task }]);
       this.context.changes.announce("kanban", task.projectId);
       await this.board.removeImageFilesBestEffort([imageId]);
       return normalizeKanbanTask(task);
@@ -1595,6 +1647,8 @@ export type KanbanStorage = Pick<
   | "getKanbanTasks"
   | "getKanbanTask"
   | "getKanbanTaskCreatedAt"
+  | "findKanbanTaskForEnvironment"
+  | "kanbanStoreRevision"
   | "addKanbanTask"
   | "findKanbanTaskByRequestId"
   | "updateKanbanTask"

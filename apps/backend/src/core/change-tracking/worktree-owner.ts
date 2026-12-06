@@ -192,7 +192,9 @@ export class WorktreeChangeOwner {
   ) {
     this.executor =
       identity.runtimeKind === "container"
-        ? new ContainerCaptureExecutor(identity.runtimeId, identity.canonicalRoot)
+        ? new ContainerCaptureExecutor(identity.runtimeId, identity.canonicalRoot, {
+            settleWindowMs: deps.statSettleWindowMs,
+          })
         : new HostCaptureExecutor(identity.canonicalRoot, deps.statSettleWindowMs);
   }
 

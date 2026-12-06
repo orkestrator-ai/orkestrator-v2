@@ -16,11 +16,13 @@ MacBook Pro `mbp3`, at the user's request; the suite itself ran at
 Linux real-display run of the whole Electron suite on beelink, under Xvfb
 with openbox, once the user had installed a disposable display there), and
 on 2026-12-02 against `main` at `1d7dbe8fa` (task 1's terminal resume case
-on a small screen, fixed in the spec and re-run on beelink).
+on a small screen, fixed in the spec and re-run on beelink), and on
+2026-12-06 against `main` at `5124c9a58` (task 1's terminal resume case
+re-run on macOS on `arktech-mini` with its window hidden).
 
 ### Tasks
 
-1. **A headless mode for agent-test Electron**: an agent run of `dev:test` on a Linux desktop puts a window on the user's live session. Status: open. The Linux real-display run of the whole Electron suite was done on beelink on 2026-11-28 under Xvfb with openbox: 81 passed, 6 skipped, 1 failed. A covered window paused its polls under Xvfb with openbox. The decision in 7568 remains conditional on a covered window reporting `visible` in the Windows run or the first scheduled CI runs under Xvfb without a window manager. On beelink, `terminal-input-resume-electron.spec.ts` failed at 1280x800 under Xvfb with and without openbox, and passed at 1920x1200 with openbox. Fixed 2026-12-02 in the spec (the user chose to fix the test): it now fits its window to the screen and picks a resize the window's minimum cannot undo, and it passed 13 of 13 runs at 1280x800 and 8 of 8 at 1920x1200 on beelink (Current state, "Terminal resume on a small screen"). macOS was not re-checked. Implementation done 2026-11-03; macOS qualified 2026-11-06; Linux re-checked on current `main` and the CI real-display run repaired 2026-11-11; the Windows check moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10; the macOS real-display run of the whole suite done on `mbp3` on 2026-11-15 (hidden, minimised and covered windows all pause there; one spec defect fixed, the rest filed by 8300 (retired 2026-11-17) as flakes 9938 to 9942 and 9949 and a named focus-loss failure).
+1. **A headless mode for agent-test Electron**: an agent run of `dev:test` on a Linux desktop puts a window on the user's live session. Status: open. The Linux real-display run of the whole Electron suite was done on beelink on 2026-11-28 under Xvfb with openbox: 81 passed, 6 skipped, 1 failed. A covered window paused its polls under Xvfb with openbox. The decision in 7568 remains conditional on a covered window reporting `visible` in the Windows run or the first scheduled CI runs under Xvfb without a window manager. On beelink, `terminal-input-resume-electron.spec.ts` failed at 1280x800 under Xvfb with and without openbox, and passed at 1920x1200 with openbox. Fixed 2026-12-02 in the spec (the user chose to fix the test): it now fits its window to the screen and picks a resize the window's minimum cannot undo, and it passed 13 of 13 runs at 1280x800 and 8 of 8 at 1920x1200 on beelink (Current state, "Terminal resume on a small screen"). Re-run on macOS on 2026-12-06 on `arktech-mini` with its window hidden: 10 of 10 passed at `a16fe76cc`. The first ten runs (9 of 10) hit flake 1320, a spec race with a startup dialog, which was reproduced and fixed (Current state, "Terminal resume on macOS"). Implementation done 2026-11-03; macOS qualified 2026-11-06; Linux re-checked on current `main` and the CI real-display run repaired 2026-11-11; the Windows check moved to [7568](../manual-test/7568-manual-test-checklist.md) on 2026-11-10; the macOS real-display run of the whole suite done on `mbp3` on 2026-11-15 (hidden, minimised and covered windows all pause there; one spec defect fixed, the rest filed by 8300 (retired 2026-11-17) as flakes 9938 to 9942 and 9949 and a named focus-loss failure).
 2. **Home terminal on a host without systemd OSC context**: qualify the repaired exact-line assertion outside beelink. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06, passed on macOS).
 3. **Audit other terminal snapshot line comparisons**: check for the same OSC-sensitive assertion elsewhere. Moved from 4741 (deleted 2026-11-06). Status: done (2026-11-06; every whole-line comparison already used visible text, so no spec changed).
 4. **Keep agent-test Electron off the macOS desktop**: on macOS `--headless` changed nothing, so every agent's profile opened a window (and a detached DevTools window) on the user's desktop. Status: done (2026-11-13: the browser smoke and the native-dialog checks passed on macOS with the window kept hidden; implementation done 2026-11-06; the checks that need a person watching the Mac's screen are in [7568](../manual-test/7568-manual-test-checklist.md) since 2026-11-11).
@@ -193,6 +195,45 @@ Mac.
     - Cons: the reported problem stays.
 
 ## Assumptions and decisions
+
+### Task 1: hide the terminal resume window on macOS (2026-12-06)
+
+The ticket asked for the spec to run "with the window hidden as the runner
+does by default". The runner hides windows by default for `dev:test`
+profiles on macOS, but this spec launches its own Electron, and it did not
+hide its window. Running it unchanged would have put ten windows and Dock
+icons on the Mac's desktop, which the ticket's standing constraints rule out.
+
+- **Set `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS=1` in the spec's launch on macOS, and assert no visible window or Dock icon (implemented).**
+  - Pros: the same mechanism `dev:test` and six other Electron specs use;
+    the window keeps its native size and paints (`paintWhenInitiallyHidden`,
+    no background throttling), so the native resize and the terminal grid
+    change are still real. The assertion fails the run if hiding stops
+    working, rather than putting windows on the desktop without a failure.
+  - Cons: the macOS run no longer covers a shown window. The 2026-11-15
+    whole-suite run on `mbp3`'s real display covered that case.
+- **Set the variable from the shell.**
+  - Pros: no spec change.
+  - Cons: does not work: `scrubProfileEnvironment` drops it as a
+    parent-profile variable.
+
+### Task 1: fix flake 1320 in `openEnvironment` rather than record it (2026-12-06)
+
+One of the first ten runs failed with flake 1320's symptom. The trace
+showed the cause, and a stand-in modal reproduced it on demand, so the fix
+went into the spec. `openEnvironment` now retries the expand click until
+the entry shows, within the same 60 s.
+
+- **Retry the expand until the environment entry is visible (implemented).**
+  - Pros: survives a dialog that opens at any point; the button is named
+    `Expand` only while the project is collapsed, so a retry cannot collapse
+    it; the 60 s budget and every assertion are unchanged.
+  - Cons: about 50 other call sites under `e2e/` keep the one-shot
+    pattern; a Kanban ticket tracks them.
+- **Wait for the startup dialogs to settle before opening the environment.**
+  - Pros: removes the race at its source.
+  - Cons: there is no signal that no dialog will open later, so the wait
+    would be a sleep.
 
 ### Task 1: the Linux run on beelink, and its display (2026-11-28)
 
@@ -1140,8 +1181,10 @@ So the fixed spec passed 8 of 8 runs at 1280x800 and 5 of 5 at 1920x1200,
 each in about 38 s. The last fixed row is the case the old code already
 handled: the window fits, and the target is the old 1160x820. On macOS the
 fit leaves the window alone when the work area is at least 1400x900, and
-the first resize still targets 1160x820. A confirming run on `mbp3`
-remains outstanding.
+the first resize still targets 1160x820. The confirming macOS run was made
+on `arktech-mini` on 2026-12-06 instead of `mbp3` (below, "Terminal resume
+on macOS"): the window fitted the 1920x960 work area untouched, and the
+resizes targeted 1160x820 then 920x740.
 
 The build pipeline re-ran the committed change on beelink the same day with
 the same command and `--repeat-each`, with openbox throughout: 3 of 3 passed
@@ -1158,6 +1201,47 @@ were 1040x680 then 801x600 DIPs at 1280x800, and 800x600 then 960x600
 DIPs at 1920x1200. The geometry unit test also covers both directions in
 a 919x639 DIP work area.
 
+### Terminal resume on macOS, 2026-12-06 (task 1)
+
+On `arktech-mini` (macOS 27.2, Apple silicon, one 1920x1080 display, work
+area 1920x960 DIPs; `/usr/bin/vim`, no `gh`), branch based on `main` at
+`5124c9a58`. Every run was the spec alone through the repository's runner,
+one worker, with the window hidden:
+
+```bash
+ORKESTRATOR_HOST_REACHABILITY_CHECK=off ORKESTRATOR_AGENT_TEST_RUN_ID=<run> \
+  mise run test:logged -- --name <run> -- \
+  mise run test:agent:electron terminal-input-resume-electron.spec.ts --repeat-each=10
+```
+
+The spec did not hide its window on macOS before this change. The runner
+scrubs an inherited `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS`
+(`scrubProfileEnvironment`), and the spec did not set it, so each run would
+have put a window and a Dock icon on the Mac's desktop. It now sets the
+variable on macOS, as `scope-proof-electron.spec.ts` and the packaged
+design specs do, and asserts that no window is visible and the Dock icon is
+hidden before the native resize (`a55a1aebd`).
+
+| Commit | Runs | Result | Notes |
+| --- | --- | --- | --- |
+| `a55a1aebd` (hidden window) | 1 | 1 passed (14.3 s) | Probe run |
+| `a55a1aebd` | 10 | 9 passed, 1 failed (run 7, 65.5 s) | Load average 11 to 21. The failure was flake 1320: the project stayed collapsed after a startup dialog |
+| `a16fe76cc` (1320 fix) | 10 | **10 passed**, 0 flaky (122.4 s; each 11.6 to 12.1 s) | Load average 7 to 10; `output/agent-testing/resume-mac-final-x10/electron/results.json` |
+
+Every passing run's `native-resize` annotations were the same: the window
+opened at 1400x900, which fits the 1920x960 work area, so the fit left it
+alone. The fenced resize targeted 1160x820 and the resumed one 920x740, and
+each produced a new terminal grid for the same session. The failure was at
+`openEnvironment`, before any resize. The trace showed the
+`Continue without GitHub CLI` dialog opening between the spec's
+expand-or-entry check and its `isVisible()` check on the expand button.
+The modal hid the sidebar from role queries, so the expand was skipped.
+A stand-in modal injected at that point reproduced it 2 of 2 on the old code
+and passed 2 of 2 on the fix. Flake
+[1320](../../tests/flaky-tests/electron-and-desktop/1320-terminal-resume-environment-entry-startup.md)
+has the trace, the reproduction and the fix, and is resolved. No Electron,
+Vite or backend process from these runs remained afterwards.
+
 ## Needs verification
 
 - The Electron specs under a real display on Linux ran in full on beelink on
@@ -1165,8 +1249,9 @@ a 919x639 DIP work area.
   beelink"). The one failing case, `terminal-input-resume-electron.spec.ts`,
   was fixed in the spec on 2026-12-02 and passed alone at 1280x800 and
   1920x1200 there (Current state, "Terminal resume on a small screen"); a
-  whole-suite run with it passing has not been made, and it has not been
-  re-run on macOS since the change (`mbp3`). On macOS
+  whole-suite run with it passing has not been made. On macOS it passed 10
+  of 10 runs alone on `arktech-mini` on 2026-12-06 with its window hidden
+  (Current state, "Terminal resume on macOS"). On macOS
   the whole suite ran on `mbp3` on 2026-11-15 (Current state).
   The design canvas spec is intermittent on beelink (flake
   [4250](../../tests/flaky-tests/design-canvas-and-artifacts/4250-design-electron-reachability-dialog-race.md)),

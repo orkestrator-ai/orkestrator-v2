@@ -1965,7 +1965,11 @@ away. The spec now fits its window to the work area and picks a resize the
 minimum cannot undo, and passed at 1280x800 and 1920x1200 with and without
 openbox and with `GDK_SCALE` set and unset (2181, "Terminal resume on a
 small screen"). Electron sizes are in DIPs, so a display scale inherited
-from the desktop session shrinks the screen a spec sees.
+from the desktop session shrinks the screen a spec sees. On macOS the spec
+keeps its window and Dock icon hidden
+(`ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS`) and fails if either is shown; it
+passed 10 of 10 runs that way on `arktech-mini` on 2026-12-06 (2181,
+"Terminal resume on macOS").
 
 With neither `DISPLAY` nor `WAYLAND_DISPLAY` the run stops before its first
 launch and says this (`electron-display-setup.ts`), rather than letting every

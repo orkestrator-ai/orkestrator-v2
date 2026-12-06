@@ -2742,7 +2742,7 @@ export class NativeAgentService {
 
   /**
    * How the push layer's observer of a session of this provider may be woken
-   * by the bridge's observe stream (to-do 8102 task 2): `revisions` when the
+   * by the bridge's observe stream (push-events.md, design D7): `revisions` when the
    * stream is live and announces every state and transcript change, so the
    * observer reads on its hints with a backstop, running or idle; `hints`
    * when it is live without revisions (an older Claude or Codex bridge), which

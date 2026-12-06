@@ -500,7 +500,7 @@ session.get("/:id", async (c) => {
     ...(sessionData.authNotice ? { authNotice: sessionData.authNotice } : {}),
   };
   // One revision for this body and the side routes the backend reads beside
-  // it (to-do 8102 task 2): a still-current `knownStateRevision` gets one
+  // it (push-events.md, design D7): a still-current `knownStateRevision` gets one
   // small `unchanged` answer and the backend skips the side routes.
   const answer = sessionStateRevisions.answer(
     id,

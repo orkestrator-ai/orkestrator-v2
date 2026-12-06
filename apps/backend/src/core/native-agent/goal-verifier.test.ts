@@ -18,9 +18,9 @@ import {
   toolContent,
   type FakeAgentScript,
   type FakeAgentTurn,
-} from "../graph-agent-test-support.js";
-import { GraphAgentProviders } from "../graph-agent-providers.js";
-import { graphEnvironmentFixture } from "../graph-run-test-support.js";
+} from "../graph/agent-test-support.js";
+import { GraphAgentProviders } from "../graph/agent-providers.js";
+import { graphEnvironmentFixture } from "../graph/run-test-support.js";
 import { resolveEnvironmentExecutionPolicy } from "./execution-policy.js";
 import {
   GoalCommandError,

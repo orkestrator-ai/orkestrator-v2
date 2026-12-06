@@ -649,7 +649,7 @@ describe("session detail route outcomes", () => {
           status: "running",
           phase: "running",
           engineGeneration: 3,
-          // The state revision (to-do 8102 task 2) rides on every full body.
+          // The state revision (push-events.md, design D7) rides on every full body.
           stateRevision: expect.stringMatching(/:\d+$/),
         });
       },

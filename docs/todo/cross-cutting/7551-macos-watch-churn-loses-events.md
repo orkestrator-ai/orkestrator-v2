@@ -81,7 +81,7 @@ Done on 2026-11-11 with the recommended option:
   folds every flag of one worktree into one hint and one Git read.
 - The helper's close after a watch's asynchronous error flags the other watches
   too, like any other close.
-- The graph project templates watch (`graph-project-templates.ts`) reloads on
+- The graph project templates watch (`graph/project-templates.ts`) reloads on
   a flag, as it does for any event.
 - Tests: `watch-host-program.test.ts` (who is flagged, once per flush, never on
   a refused start or a repeated close), `watch-host.test.ts` (the flag reaches
@@ -89,7 +89,7 @@ Done on 2026-11-11 with the recommended option:
   its own listener, the close after an error), `worktrees/watcher-lost-events.test.ts`
   (root, burst and metadata cases, one Git read per burst, a proof the lost
   events invalidated, none when nothing is left out), and
-  `graph-project-templates.test.ts` (the default watch reloads on a flag).
+  `graph/project-templates.test.ts` (the default watch reloads on a flag).
 - `scripts/benchmark-recursive-watch-stall.ts --host` runs every watch through
   the helper and adds `steadyLostFlags` and `steadyUncovered`: lost writes no
   flag arrived for within a second. Its reading on a healthy `fseventsd` is

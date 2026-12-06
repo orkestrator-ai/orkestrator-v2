@@ -1,6 +1,6 @@
 /**
- * Acceptance fixture for the push event layer (to-do 8102 task 7,
- * docs/architecture/push-events.md "Measured result").
+ * Acceptance fixture for the push event layer
+ * (docs/architecture/push-events.md, "Measured result").
  *
  * Everything between the bridge and the client is real: the real gateway on a
  * loopback port, the real `BackendPush` (hub and `native-session` topic), the
@@ -141,7 +141,7 @@ export function newestMarker(text: string): number {
 /**
  * How the fake bridge signals changes.
  *
- * - `cadence`: a bridge before to-do 8102 task 2. No observe stream (404) and
+ * - `cadence`: a bridge without state revisions (push-events.md, design D7). No observe stream (404) and
  *   no state revision, so the push observer reads at the old cadence.
  * - `revisions`: a bridge that advertises `"revisions": 1` on
  *   `GET /event/subscribe?observe=1` and sends a frame per change carrying

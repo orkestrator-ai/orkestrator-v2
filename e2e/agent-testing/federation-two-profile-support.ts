@@ -160,7 +160,7 @@ export function lagSummary(samples: readonly number[]): LagSummary {
 
 /**
  * One push frame (`push.changed` or `push.resync`) a page's stream carried,
- * for the relayed-push case (to-do 8102 task 8). Keys are session ids the
+ * for the relayed-push case (push-events.md, "Two profiles, one leaf"). Keys are session ids the
  * spec compares in memory; only counts and timings reach the summary.
  */
 export type PushFrameFacts =

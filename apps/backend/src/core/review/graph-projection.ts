@@ -65,8 +65,8 @@ import {
   safeParseStructuredReviewReport,
   type StructuredReviewReport,
 } from "@orkestrator/protocol/structured-review";
-import { graphReviewCoverageGapIds } from "../graph-agent-builtins.js";
-import { graphAgentSessionKey } from "../graph-agent-state.js";
+import { graphReviewCoverageGapIds } from "../graph/agent-builtins.js";
+import { graphAgentSessionKey } from "../graph/agent-state.js";
 import { multiReviewAddressFindingsIdentity } from "./address-findings-identity.js";
 import { parseMultiReviewAddressFindingsResult } from "@orkestrator/protocol/review-results";
 import {

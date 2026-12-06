@@ -13,17 +13,17 @@ import type {
   StartMultiReviewInput,
 } from "@orkestrator/protocol/multi-review";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
-import { GraphArtifactStore } from "../graph-artifacts.js";
-import { createGraphGateExecutor } from "../graph-node-gate.js";
-import { createGraphMergeExecutor } from "../graph-node-merge.js";
-import { FakeGraphExecutors } from "../graph-run-executor-test-support.js";
-import { GraphRunLaunchService } from "../graph-run-launch.js";
-import { GraphRunService } from "../graph-run-service.js";
-import { graphEnvironmentFixture } from "../graph-run-test-support.js";
+import { GraphArtifactStore } from "../graph/artifacts.js";
+import { createGraphGateExecutor } from "../graph/node-gate.js";
+import { createGraphMergeExecutor } from "../graph/node-merge.js";
+import { FakeGraphExecutors } from "../graph/run-executor-test-support.js";
+import { GraphRunLaunchService } from "../graph/run-launch.js";
+import { GraphRunService } from "../graph/run-service.js";
+import { graphEnvironmentFixture } from "../graph/run-test-support.js";
 import {
   createGraphTemplateFixture,
   type GraphTemplateFixture,
-} from "../graph-template-test-support.js";
+} from "../graph/template-test-support.js";
 import { RecordingEfficiencyObserver } from "./efficiency.js";
 import { MultiReviewGraphEngine } from "./graph-engine.js";
 import { MultiReviewService, type MultiReviewServiceOptions } from "./service.js";

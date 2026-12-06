@@ -63,7 +63,7 @@ import {
   registerWorkflowResultTools,
   type WorkflowResultService,
 } from "./workflows/index.js";
-import type { GraphActivationToolHost } from "./graph-agent-tools.js";
+import type { GraphActivationToolHost } from "./graph/index.js";
 import {
   authenticatePipelineWorkerMailCapability,
   type BuildPipelineKeyInformationHost,

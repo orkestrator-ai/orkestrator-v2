@@ -84,8 +84,9 @@ change exactly on a restart.
 
 ### 3. Get one green Container live qualification run on both architectures
 
-**Problem.** Several to-dos in this folder (6101, 6820, 7420, 7770, 0729,
-0870) wait on a green or complete run of this workflow.
+**Problem.** Several to-dos in this folder (6101, 6820, 7420, 7770) wait on
+a green or complete run of this workflow. 0729 and 0870 also did until they
+were retired on 2026-12-06.
 
 **Context.** The workflow is not a required check, so pull requests merge
 with it red; AGENTS.md asks for a green rerun or a recorded reason. The

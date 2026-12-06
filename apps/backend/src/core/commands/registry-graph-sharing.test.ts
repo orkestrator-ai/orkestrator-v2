@@ -12,7 +12,7 @@ import {
   createGraphTemplateFixture,
   sampleGraphTemplate,
   type GraphTemplateFixture,
-} from "../graph-template-test-support.js";
+} from "../graph/template-test-support.js";
 
 let fixture: GraphTemplateFixture;
 let context: CommandContext;

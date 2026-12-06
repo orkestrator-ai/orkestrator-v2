@@ -341,7 +341,7 @@ describe("GET /subscribe (SSE)", () => {
       const live = await readUntil(reader!, (b) => b.includes("observed-live"));
       expect(live).toContain("event: session.updated");
       expect(live).toContain(`id: ${eventEmitter.currentCursor}`);
-      // The session and its revisions only (to-do 8102 task 2). A session that
+      // The session and its revisions only (push-events.md, design D7). A session that
       // is not resident has no transcript revision to report.
       expect(live).toContain(
         `data: {"sessionId":"observed-live","stateRevision":"${sessionStateRevisions.peek("observed-live")}"}`,

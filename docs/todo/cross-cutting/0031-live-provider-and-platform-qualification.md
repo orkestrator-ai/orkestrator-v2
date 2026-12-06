@@ -223,7 +223,7 @@ the login ([credentials-and-models.md](../../development/credentials-and-models.
 
 | Provider | Host | Credential route | Last verified |
 | --- | --- | --- | --- |
-| Claude | beelink | host Claude login (Claude Max), passed as a process-scoped access token by `--credential-source claude` | valid on 2026-11-28 (8102 task 7 run, reported by the coordinator) |
+| Claude | beelink | host Claude login (Claude Max), passed as a process-scoped access token by `--credential-source claude` | valid on 2026-11-28 (8102 (retired) task 7 run, reported by the coordinator) |
 | Claude | omarchy-hp | host Claude login | expired 2026-11-27/28 and renewed by the user (reported by the coordinator); not re-checked by a run |
 | Claude | mbp3 | host Claude login (Keychain) | not verified (the credential diagnosis is a 7568 item, 0722 (retired) task 6) |
 | Claude | mini | host Claude login (Keychain) | not verified (its 2026-11-14 sandbox checks used a fixture-only API key) |

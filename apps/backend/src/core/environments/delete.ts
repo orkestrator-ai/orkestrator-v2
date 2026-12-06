@@ -18,8 +18,10 @@ import { environmentCleanupLedger } from "./cleanup-ledger.js";
 import { buildEnvironmentCleanupEntry, runEnvironmentCleanupStep } from "./cleanup.js";
 import { settleTicketsOfDeletedEnvironment } from "../build-pipeline/index.js";
 import { scheduleEnvironmentCleanupReconcile } from "./cleanup-reconciler.js";
-import { removeEnvironmentGraphArtifactFiles } from "../graph-artifacts.js";
-import { removeEnvironmentGraphBranchWorktrees } from "../graph-branch-worktrees.js";
+import {
+  removeEnvironmentGraphArtifactFiles,
+  removeEnvironmentGraphBranchWorktrees,
+} from "../graph/index.js";
 import { removeProjectHomeMailAttachments } from "../mail-attachments.js";
 import { seedFilesDir } from "../nodes/index.js";
 import { removeOpenCodeCommandChangeJournals } from "../change-tracking/index.js";

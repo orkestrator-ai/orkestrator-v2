@@ -39,13 +39,13 @@ import {
 } from "@orkestrator/protocol/graphs/template";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { registerControlReviewActions } from "../control-mcp/review-actions.js";
-import { computeGraphReadySet } from "../graph-run-ready-set.js";
-import { graphRunFixture } from "../graph-run-test-support.js";
-import { GraphRunView } from "../graph-run-view.js";
+import { computeGraphReadySet } from "../graph/run-ready-set.js";
+import { graphRunFixture } from "../graph/run-test-support.js";
+import { GraphRunView } from "../graph/run-view.js";
 import { callToolInProcess } from "../mcp-in-process.js";
 import { REVIEW_HANDLERS } from "../public-api/actions-reviews.js";
 import { ScheduledJobExecutor } from "../scheduled-jobs/executor.js";
-import { graphAgentResultKey } from "../graph-agent-state.js";
+import { graphAgentResultKey } from "../graph/agent-state.js";
 import {
   MULTI_REVIEW_GRAPH_NODES,
   projectMultiReviewGraphRun,

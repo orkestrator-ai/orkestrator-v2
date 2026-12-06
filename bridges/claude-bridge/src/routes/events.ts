@@ -31,7 +31,7 @@ interface SseFrame {
 /**
  * The only stream the bridge serves (`?observe=1`): each frame is the event
  * type, its cursor, the session it names and that session's state and
- * transcript revisions (to-do 8102 task 2), never the payload. The backend
+ * transcript revisions (push-events.md, design D7), never the payload. The backend
  * learns *that* a session changed, and which part, then reads it.
  *
  * Computed when the event is emitted, so the revisions are the ones the event
@@ -333,7 +333,7 @@ export function createEventsRouter(
             resetRequired,
             // Confirms observation mode; a backend refuses a bridge that does not.
             observe: true,
-            // Frames carry state and transcript revisions (to-do 8102 task 2).
+            // Frames carry state and transcript revisions (push-events.md, design D7).
             revisions: BRIDGE_STATE_REVISION_VERSION,
           }),
         });

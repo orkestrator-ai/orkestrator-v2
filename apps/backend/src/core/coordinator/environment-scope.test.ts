@@ -37,7 +37,7 @@ import { ControlMcpServer, readControlMcpDescriptor } from "../control-mcp/serve
 import { rpc } from "../control-mcp/server-test-support.js";
 import { coordinatorRoleCapabilities, type CoordinatorControlScope } from "../control-mcp/tools.js";
 import { createEnvironment, createProject, StorageService } from "../storage/service.js";
-import { graphRunFixture } from "../graph-run-test-support.js";
+import { graphRunFixture } from "../graph/run-test-support.js";
 import { coordinatorEnvironmentRefusals } from "./environment-refusals.js";
 
 // Real MCP dispatch and commands over real stores. Only the node link is

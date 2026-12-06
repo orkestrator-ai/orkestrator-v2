@@ -290,7 +290,7 @@ new.
     `agent-accounts/`, `workflows/`, `review/`, `build-pipeline/`,
     `native-agent/`, `recurring/`, `tmux/`, `terminals/`, `containers/`,
     `environments/`, `storage/`, `commands/`, `capabilities/`, `credentials/`,
-    `linear-files/`, `push/`, `rich-interactions/`) are
+    `linear-files/`, `push/`, `rich-interactions/`, `graph/`) are
     reached only
     through their
     `index.ts`, which re-exports by name (never `export *`); how a folder is laid out and how its exceptions are found is in [`backend-domain-folders.md`](backend-domain-folders.md). A new domain folder starts with an `index.ts`
@@ -353,6 +353,21 @@ new.
     `linear-files/authorization.ts`, because the Linear file service reaches
     the agent tools server again. `credentials/`, `push/` and
     `rich-interactions/` have none.
+
+    The `graph/` boundary has six exceptions, for eight importers that the
+    graph runtime reaches again at runtime (through the storage layer, the
+    coordinator, the capability registry and the Multi Review graph
+    projection), so routing them through `graph/index.ts` would close a
+    cycle: `storage/graph-runs.ts` imports `graph/run-errors.ts`,
+    `storage/graph-vocabulary-upgrade.ts` imports `graph/agent-state.ts`,
+    `coordinator/status-wakes.ts` imports `graph/run-coordinator-status.ts`,
+    `coordinator/graph-actions.ts` imports `graph/run-launch.ts`,
+    `capabilities/index.ts`, `capabilities/manifest-signing.ts` and
+    `capabilities/registry.ts` import `graph/template-signing.ts`, and
+    `review/graph-projection.ts` imports `graph/agent-builtins.ts` and
+    `graph/agent-state.ts`. `run-errors.ts` and `run-launch.ts` are still
+    re-exported from `graph/index.ts` for their other importers. Its
+    `tests/unit/**` pattern has no exception.
 
     The `terminals/` boundary has no exception in either override either.
     `terminals/index.ts` re-exports every module its production importers

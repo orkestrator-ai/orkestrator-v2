@@ -1,5 +1,5 @@
 /**
- * The state revision and the observe stream (to-do 8102 task 2, design D7).
+ * The state revision and the observe stream (push-events.md, design D7).
  *
  * The harness drives each mutation path the bridge's other suites drive and
  * fails when what the backend's state read gets (`/status` without its

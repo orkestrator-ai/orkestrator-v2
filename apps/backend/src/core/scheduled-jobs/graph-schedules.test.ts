@@ -21,7 +21,7 @@ import type {
   ScheduleGraphLaunch,
   ScheduleOwner,
 } from "@orkestrator/protocol/scheduled-jobs";
-import { GraphLaunchError } from "../graph-run-launch.js";
+import { GraphLaunchError } from "../graph/run-launch.js";
 import { StorageService } from "../storage/service.js";
 import { ScheduledJobExecutor } from "./executor.js";
 import { ScheduledJobService } from "./service.js";

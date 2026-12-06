@@ -3,8 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { GRAPH_LIBRARY_BOUNDS } from "@orkestrator/protocol/graphs/library";
-import { GraphTemplateError } from "../graph-template-errors.js";
-import { recordGraphTemplateChanges, sampleGraphTemplate } from "../graph-template-test-support.js";
+import { GraphTemplateError } from "../graph/template-errors.js";
+import { recordGraphTemplateChanges, sampleGraphTemplate } from "../graph/template-test-support.js";
 import { StorageService, createProject } from "./service.js";
 import { readStoredValue } from "./test-support.js";
 

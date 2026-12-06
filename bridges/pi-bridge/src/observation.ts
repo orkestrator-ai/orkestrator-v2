@@ -1,5 +1,5 @@
 /**
- * The change signal (to-do 8102 task 2, design D7): per-session state
+ * The change signal (push-events.md, design D7): per-session state
  * revisions and the backend observer's `GET /event/subscribe?observe=1`
  * stream.
  *

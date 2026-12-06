@@ -3,8 +3,8 @@ import { graphTemplateExample } from "@orkestrator/protocol/graphs/examples";
 import type { GraphMockWouldRun } from "@orkestrator/protocol/graphs/mock";
 import type { CommandContext } from "./context.js";
 import { createCommandRegistry } from "./registry.js";
-import type { GraphMockLaunchResult } from "../graph-mock-launch.js";
-import { graphMockWorld, phase2Examples, type GraphMockWorld } from "../graph-mock-test-support.js";
+import type { GraphMockLaunchResult } from "../graph/mock-launch.js";
+import { graphMockWorld, phase2Examples, type GraphMockWorld } from "../graph/mock-test-support.js";
 import type { GraphEffectRecord } from "../storage/graph-effects.js";
 
 const commands = createCommandRegistry();

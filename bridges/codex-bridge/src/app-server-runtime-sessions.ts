@@ -2000,7 +2000,7 @@ export class CodexRuntimeSessions {
 
   /**
    * The `/config` fields the backend's state read uses, for the state
-   * revision (to-do 8102 task 2): no touch, no disk read, and without
+   * revision (push-events.md, design D7): no touch, no disk read, and without
    * `durable`, which the state read never takes.
    */
   configSnapshot(sessionId: string): {

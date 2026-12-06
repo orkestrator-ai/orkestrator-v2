@@ -3,7 +3,7 @@
  * "Portable manifests").
  *
  * An export may be signed with this installation's graph-sharing Ed25519 key
- * (`graph-template-signing.ts`, item 405), and an import checks the signature
+ * (`graph/template-signing.ts`, item 405), and an import checks the signature
  * against the same trusted-key list graph bundles use, so one trust model
  * covers both. The signature covers the lockfile as written (format 2) and
  * the digest of the validated intent, so neither file can be edited without
@@ -26,7 +26,7 @@ import {
   graphSharingPublicKeyBytes,
 } from "@orkestrator/protocol/graphs/sharing";
 
-import { signGraphBundlePayload, verifyGraphBundleSignature } from "../graph-template-signing.js";
+import { signGraphBundlePayload, verifyGraphBundleSignature } from "../graph/template-signing.js";
 
 /** This installation's sharing keys, as the capability service sees them. */
 export interface ManifestSigningKeys {

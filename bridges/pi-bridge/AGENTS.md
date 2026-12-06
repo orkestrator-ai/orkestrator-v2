@@ -151,8 +151,8 @@ a cut in Pi's tree. Three rules hold it to what the reader picked:
 
 ## State revisions and the observe stream
 
-The backend learns that a session moved without reading it (to-do 8102 task
-2, design D7; `src/observation.ts`, `src/state-read.ts`):
+The backend learns that a session moved without reading it ([design D7](../../docs/architecture/push-events.md#d7-bridge-revisions-are-the-change-signal);
+`src/observation.ts`, `src/state-read.ts`):
 
 - **One state revision** (`stateRevision`, `<generation>:<counter>`) covers
   everything the backend's state read gets for a Pi session: the `/status`

@@ -207,7 +207,7 @@ its prompt can be reproduced:
 | --- | --- | --- |
 | Build pipeline | its Address Findings session opens (`build-pipeline/stage-prompts.ts`) | the session, `addressFindingsPreExistingFailures` (`excuse` or `repair`); Verify of the same round reads it there |
 | Multi Review | Address Findings is queued (manual, automatic, custom or restarted) or an unattended Address Findings request is created (`review/service.ts`) | backend workflow metadata for the Address request; every dispatch, retry and session replacement (`review/address-findings-dispatch.ts`) reads the recorded value, never the live setting |
-| Graph Address node (`address-findings`, `pipeline-address-findings`) | the activation is first dispatched (`graph-node-agent.ts`) | the activation, `addressFindingsPreExistingFailures` |
+| Graph Address node (`address-findings`, `pipeline-address-findings`) | the activation is first dispatched (`graph/node-agent.ts`) | the activation, `addressFindingsPreExistingFailures` |
 
 Multi Review keeps the renderer snapshot in its existing shape for both
 policies. The backend stores metadata only for `repair`. Graph activations
@@ -605,7 +605,7 @@ Verify keeps a read-only Git guard on every provider
   the stage with the paths or HEAD in the error. Nothing is reset; the worktree is
   the evidence.
 
-Graph runs' reviewer nodes keep their own guard (`graph-agent-guards.ts`), which
+Graph runs' reviewer nodes keep their own guard (`graph/agent-guards.ts`), which
 this does not change. Scope is Git's: ignored files, `.git` internals, paths
 outside the worktree and edits to a path that was already uncommitted are
 invisible. Review sessions and panel passes recorded before the guard existed
@@ -726,7 +726,7 @@ plan item 108) describes these rules: `multiReviewAutoFixDue`,
 `queueCleanReviewAutoPr`, `queueAutoPr` and `fixResultCompletes` in
 `review/auto-pr.ts` decide the route, and `review/steps.ts` holds
 each step's result kind and turn (`MULTI_REVIEW_STEP_TURNS`,
-`MULTI_REVIEW_INTERACTIVE_FIX`). `graph-builtin-templates.test.ts` pins the
+`MULTI_REVIEW_INTERACTIVE_FIX`). `graph/builtin-templates.test.ts` pins the
 template to them. The template cannot express an Address Findings run the user starts by hand
 after an `autoPr`-only launch; that stays an engine behaviour.
 

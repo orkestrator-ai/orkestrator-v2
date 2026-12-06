@@ -1,5 +1,5 @@
 /**
- * Shared-component grouping of web annotation notes (to-do 8339).
+ * Shared-component grouping of web annotation notes (to-do 8339, retired).
  *
  * A note joins a component group only through its own capture: the nearest
  * development source hint must have been stamped directly on the selected

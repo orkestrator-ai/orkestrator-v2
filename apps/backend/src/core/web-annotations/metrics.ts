@@ -85,7 +85,7 @@ export class WebAnnotationMetrics {
   }
 
   /**
-   * Shared-component requests sent (to-do 8339), by framing source and note
+   * Shared-component requests sent (to-do 8339, retired), by framing source and note
    * count bucket. Never a path or component name.
    */
   recordSharedComponentRequest(source: "source-hint" | "user", notes: number): void {

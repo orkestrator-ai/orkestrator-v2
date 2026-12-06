@@ -1,5 +1,5 @@
 /**
- * Shared-component grouping (to-do 8339): which captures give a note a
+ * Shared-component grouping (to-do 8339, retired): which captures give a note a
  * component key, how the key follows capture changes and quota, and how the
  * groups read, its filters, paging, lookups and the request preselection
  * agree with the list.

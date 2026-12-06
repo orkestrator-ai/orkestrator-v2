@@ -44,7 +44,7 @@ export const VITE_APP = {
   ],
   /**
    * A second page rendering the same `ViteSave`, for component grouping
-   * (to-do 8339): its stamped ancestor is `ViteProfile` instead.
+   * (to-do 8339, retired): its stamped ancestor is `ViteProfile` instead.
    */
   profileRoute: "/profile",
   profileAncestor: {

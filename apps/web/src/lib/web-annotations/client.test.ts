@@ -105,7 +105,7 @@ describe("web annotation client", () => {
     );
   });
 
-  test("component groups follow their own capability on every client that reads (to-do 8339)", () => {
+  test("component groups follow their own capability on every client that reads (to-do 8339, retired)", () => {
     // Older backends never name it, so the Components scope stays hidden.
     expect(webAnnotationFeatures(fixtureCapabilities(), true).componentGroups).toBe(false);
     const advertised = fixtureCapabilities({ componentGroups: true });

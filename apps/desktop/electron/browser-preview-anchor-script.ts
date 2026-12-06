@@ -1140,7 +1140,7 @@ export function browserPreviewAnchorKit(frameKitFactory: () => BrowserPreviewFra
    * page declares these, so they are candidates: `verified` is always false
    * here and only the backend's workspace check may set it. `placement`
    * records whether the hint was on the selected element itself, which is
-   * what component grouping requires (to-do 8339). A frame document
+   * what component grouping requires (to-do 8339, retired). A frame document
    * declares its own producer and root, so the walk stays in the element's
    * document.
    */

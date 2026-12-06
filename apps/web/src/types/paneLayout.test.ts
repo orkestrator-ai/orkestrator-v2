@@ -116,7 +116,7 @@ describe("pane layout runtime helpers", () => {
 });
 
 describe("annotation panel preferences", () => {
-  test("keep the Components scope and a bounded group key (to-do 8339)", () => {
+  test("keep the Components scope and a bounded group key (to-do 8339, retired)", () => {
     expect(
       sanitizeBrowserAnnotationPanelState({
         open: true,

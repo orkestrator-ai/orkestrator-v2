@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1101,
-    "defined": 1101,
+    "commands": 1102,
+    "defined": 1102,
     "untyped": 0,
     "events": 48
   },
@@ -9734,6 +9734,15 @@
       "critical": [],
       "argsDigest": "sha256:13bd324dfb12cbd7de3c08bb669688c5c5478f66f26fbeb24a3c52b1e1322fe2",
       "resultDigest": "sha256:2c9b9cbeba9e45354d13a8323e68ef01977b18865b94a11596c8776cbb9b3750"
+    },
+    "web_annotation_component_groups": {
+      "domain": "web-annotations",
+      "since": 1,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:0635a236be6c3b3957ff16890d48693f96f1b01f13fc4d8ef26a2ed08a15bb1d",
+      "resultDigest": "sha256:5590d7be4586f6a2acf9cda5a2122187f24bd570aa15ac48bb3ce67cffb02eb7"
     },
     "web_annotation_create": {
       "domain": "web-annotations",

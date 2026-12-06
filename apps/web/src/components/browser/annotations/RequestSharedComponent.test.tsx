@@ -135,7 +135,7 @@ function result(overrides: Partial<WebAnnotationResult> = {}): WebAnnotationResu
   };
 }
 
-describe("shared-component requests (to-do 8339)", () => {
+describe("shared-component requests (to-do 8339, retired)", () => {
   useAnnotationUiTestBudget();
   beforeEach(() => {
     resetWebAnnotationSyncForTests();

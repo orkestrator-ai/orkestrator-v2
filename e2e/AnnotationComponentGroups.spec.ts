@@ -1,5 +1,5 @@
 /**
- * Shared-component groups in the real annotation panel (to-do 8339), against
+ * Shared-component groups in the real annotation panel (to-do 8339, retired), against
  * the fixture's in-page backend: the Components scope, a group's notes and
  * selection, the tray's framing and the composer option, chips, and the
  * per-page review, kept inside the panel at desktop and narrow widths.

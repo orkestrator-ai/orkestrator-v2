@@ -120,7 +120,7 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "textOnly",
     "followUpOf",
     "retargetOf",
-    // Added with to-do 8339.
+    // Added with to-do 8339, retired.
     "sharedComponent",
   ],
   web_annotation_request_send: ["environmentId", "preparationId", "requestId", "bodyHash"],
@@ -147,7 +147,7 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "unstableRegions",
   ],
   web_annotation_result_diff: ["environmentId", "captureId"],
-  // Added with to-do 8339 (no former Zod schema).
+  // Added with to-do 8339, retired (no former Zod schema).
   web_annotation_component_groups: ["environmentId", "filter", "key", "select", "cursor", "limit"],
   web_annotations_migrate: ["environmentId"],
   web_annotations_migration_status: ["environmentId"],
@@ -359,7 +359,7 @@ describe("web-annotations client", () => {
   });
 });
 
-describe("shared-component grouping (to-do 8339)", () => {
+describe("shared-component grouping (to-do 8339, retired)", () => {
   const prepare = WEB_ANNOTATIONS_COMMANDS.find(
     (def) => def.name === "web_annotation_request_prepare",
   )!;

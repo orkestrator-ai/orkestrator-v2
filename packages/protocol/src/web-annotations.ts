@@ -764,7 +764,7 @@ export interface WebAnnotation {
   /** The archived thread this one continues. */
   continuedFromId?: string | null;
   /**
-   * The shared component the current capture names (to-do 8339), set on
+   * The shared component the current capture names (to-do 8339, retired), set on
    * create and capture replace from a direct, named, verified nearest hint.
    * Absent: the note is in no component group. Page-declared: untrusted.
    */
@@ -1257,7 +1257,7 @@ export interface WebAnnotationCapabilities {
      */
     resultDiffs?: boolean;
     /**
-     * Shared-component grouping (to-do 8339): `component` on annotations,
+     * Shared-component grouping (to-do 8339, retired): `component` on annotations,
      * the list's `componentKey` filter, `web_annotation_component_groups` and
      * `sharedComponent` on request preparation. Advertised with `read`.
      * Absent or false: no grouping UI and no shared-component flag.

@@ -108,7 +108,7 @@ export interface CompileBriefInput {
   followUp?: BriefFollowUp | null;
   /**
    * The user asked that the selected notes be treated as one shared
-   * component (to-do 8339), already checked against the selection.
+   * component (to-do 8339, retired), already checked against the selection.
    */
   sharedComponent?: SharedComponentFraming | null;
 }

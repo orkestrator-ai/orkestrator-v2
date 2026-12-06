@@ -1,6 +1,6 @@
 /**
  * The real browser annotation panel against an in-page fake backend with
- * shared-component groups (to-do 8339), for layout checks and screenshots of
+ * shared-component groups (to-do 8339, retired), for layout checks and screenshots of
  * the Components scope, a group, the batch tray's framing, the composer
  * option, chips and a shared-component request's per-page review.
  *

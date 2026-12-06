@@ -1,7 +1,8 @@
 /**
  * Shared-component grouping end to end without an Electron window (to-do
- * 8339): the documented Vite 8 app served by a real Vite dev server, read in
- * real headless Chromium by the desktop's own anchor script, parsed by the
+ * 8339, retired; docs/architecture/web-page-annotations.md, "Shared-component
+ * groups"): the documented Vite 8 app served by a real Vite dev server, read
+ * in real headless Chromium by the desktop's own anchor script, parsed by the
  * desktop's capture parser, then saved, grouped, reloaded and prepared as one
  * request by the real backend service. No agent runs: prepare compiles the
  * brief and stops.
@@ -126,7 +127,7 @@ async function save(route: string, hints: WebAnnotationSourceHint[]): Promise<We
 
 const describeWithChromium = CHROMIUM ? describe : describe.skip;
 
-describeWithChromium("shared components from a real Vite dev server (to-do 8339)", () => {
+describeWithChromium("shared components from a real Vite dev server (to-do 8339, retired)", () => {
   beforeAll(async () => {
     workspace = await mkdtemp(path.join(os.tmpdir(), "source-hint-groups-"));
     await writeViteApp(workspace);

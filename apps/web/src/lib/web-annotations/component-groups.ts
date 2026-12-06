@@ -1,5 +1,5 @@
 /**
- * Renderer side of shared-component groups (to-do 8339).
+ * Renderer side of shared-component groups (to-do 8339, retired).
  *
  * Groups are a view of notes read from the backend
  * (`web_annotation_component_groups`); the renderer never counts them

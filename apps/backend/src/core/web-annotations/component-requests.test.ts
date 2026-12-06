@@ -1,5 +1,5 @@
 /**
- * Shared-component requests (to-do 8339): the brief's framing, prepare's
+ * Shared-component requests (to-do 8339, retired): the brief's framing, prepare's
  * check of a `source-hint` framing against the final selection, the stored
  * flag, and metrics that never carry a path or name.
  */

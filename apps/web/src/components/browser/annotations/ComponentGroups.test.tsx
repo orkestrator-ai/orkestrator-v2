@@ -73,7 +73,7 @@ function sharedOption(region: HTMLElement) {
   return region.querySelector<HTMLInputElement>("[data-shared-component-option] input")!;
 }
 
-describe("component groups (to-do 8339)", () => {
+describe("component groups (to-do 8339, retired)", () => {
   useAnnotationUiTestBudget();
   beforeEach(() => {
     resetWebAnnotationSyncForTests();

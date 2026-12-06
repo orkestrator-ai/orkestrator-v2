@@ -1037,7 +1037,7 @@ const ComponentGroupRecord = modelRecord<WebAnnotationComponentGroup>()({
 });
 
 /**
- * Shared-component groups (to-do 8339, `operations.componentGroups`): a page
+ * Shared-component groups (to-do 8339, retired, `operations.componentGroups`): a page
  * of groups under the list's cross-page filters, or a keyed lookup with the
  * optional request preselection. A read: it stays available in read-only mode.
  */

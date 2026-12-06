@@ -1,5 +1,5 @@
 /**
- * Per-page review of a shared-component request (to-do 8339): one change was
+ * Per-page review of a shared-component request (to-do 8339, retired): one change was
  * asked for across notes on several pages, so the card lists every selected
  * note with its page, the agent's outcome for it and whether the app has
  * captured the result there. Each note is still reviewed and accepted in its

@@ -1,5 +1,5 @@
 /**
- * Shared-component grouping of notes (to-do 8339).
+ * Shared-component grouping of notes (to-do 8339, retired).
  *
  * - `deriveWebAnnotationComponent`: the component a capture names. Only the
  *   nearest hint can qualify, and only when it was stamped on the selected

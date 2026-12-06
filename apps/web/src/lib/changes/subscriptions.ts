@@ -3,6 +3,7 @@ import type { AnyEventDef } from "@orkestrator/protocol/contract/event";
 import {
   isChangeProjection,
   isChangeProjectionEvent,
+  parseChangeResourceKey,
 } from "@orkestrator/protocol/change-resources";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
@@ -41,7 +42,7 @@ const MAX_CONCURRENT_READS = 6;
 type ToolScope = { environmentId: string; provider: string; conversationId: string };
 
 interface PendingBatch extends ToolScope {
-  callIds: Set<string>;
+  callIds: Map<string, boolean>;
 }
 
 interface ChangeSubscriptions {
@@ -95,7 +96,10 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
   /** Keys with a read in flight, by the connection epoch it started in. */
   const reading = new Map<string, number>();
 
-  const toolInterest = new Map<string, { scope: ToolScope; callId: string; count: number }>();
+  const toolInterest = new Map<
+    string,
+    { scope: ToolScope; callId: string; count: number; refresh?: symbol; retry?: boolean }
+  >();
   const batches = new Map<string, PendingBatch>();
   const requestedTools = new Set<string>();
   let batchScheduled = false;
@@ -163,7 +167,7 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
         const state = store.getState();
         switch (payload.kind) {
           case "projection":
-            reconcileToolPresentations();
+            reconcileToolPresentationsFor(payload.projection.resourceKey);
             if (interest.has(payload.projection.resourceKey))
               state.applyProjection(payload.projection);
             break;
@@ -188,6 +192,7 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
           if (disposed) return;
           connectionEpoch++;
           store.getState().resync();
+          for (const entry of toolInterest.values()) entry.retry = false;
           reconcileToolPresentations();
           for (const key of interest.keys()) requestChangeRead(key);
         },
@@ -241,16 +246,59 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
       requestToolPresentation(scope, callId, true);
   }
 
+  /**
+   * Re-request only the tool rows a projection event can change (plan item
+   * 2004, R-3), not every mounted row:
+   *
+   * - rows with no presentation yet: the backend records an operation for
+   *   every tool call it ingests, so a row is unattributed only until its call
+   *   is ingested, and any event may be the one that follows it;
+   * - rows whose presentation names the event's operation, or references the
+   *   event's resource, where a new role (an effect measured after the
+   *   payload) can appear.
+   *
+   * A row presenting another operation is left alone: its own events, its
+   * transcript part moving on (`revisionHint`) and a resync still re-request it.
+   */
+  function reconcileToolPresentationsFor(resourceKey: string): void {
+    if (toolInterest.size === 0) return;
+    const parts = parseChangeResourceKey(resourceKey);
+    const operationId = parts?.ownerKind === "operation" ? parts.ownerId : null;
+    const presentations = store.getState().toolPresentations;
+    for (const [key, { scope, callId, retry }] of toolInterest) {
+      const presentation = presentations.get(key);
+      const matches =
+        presentation !== undefined &&
+        presentation !== null &&
+        (presentation.operationId === operationId ||
+          presentation.changes.some((change) => change.resourceKey === resourceKey));
+      if (retry || !presentation || matches) requestToolPresentation(scope, callId, true, matches);
+    }
+  }
+
   function flushBatches(): void {
     batchScheduled = false;
     if (disposed) return;
     const pending = [...batches.values()];
     batches.clear();
     for (const batch of pending) {
-      const callIds = [...batch.callIds];
+      const callIds = [...batch.callIds.keys()];
       for (let index = 0; index < callIds.length; index += 200) {
         const slice = callIds.slice(index, index + 200);
         const epoch = connectionEpoch;
+        const refresh = Symbol();
+        const keys = slice.map((callId) =>
+          toolPresentationKey(batch.environmentId, batch.provider, batch.conversationId, callId),
+        );
+        for (const key of keys) {
+          const entry = toolInterest.get(key);
+          if (entry) {
+            entry.refresh = refresh;
+            // Consume the pending retry when its request starts. A failed
+            // retry re-arms it, while unrelated events during it do no work.
+            entry.retry = false;
+          }
+        }
         void api()
           .getToolChangePresentations({
             environmentId: batch.environmentId,
@@ -262,39 +310,38 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
             if (epoch !== connectionEpoch || disposed) return;
             const state = store.getState();
             state.applyToolPresentations(
-              slice.map((callId) => [
-                toolPresentationKey(
-                  batch.environmentId,
-                  batch.provider,
-                  batch.conversationId,
-                  callId,
-                ),
-                result.presentations[callId] ?? null,
-              ]),
+              slice.map((callId, offset) => [keys[offset]!, result.presentations[callId] ?? null]),
             );
             for (const projection of Object.values(result.projections)) {
               if (isChangeProjection(projection)) state.applyProjection(projection);
             }
           })
           .catch(() => {
-            // A failed read: rows keep the transcript's presentation, and a
-            // later request asks again.
-            for (const callId of slice) {
-              requestedTools.delete(
-                toolPresentationKey(
-                  batch.environmentId,
-                  batch.provider,
-                  batch.conversationId,
-                  callId,
-                ),
-              );
+            if (epoch !== connectionEpoch || disposed) return;
+            // A later projection can retry a mounted row even if that event
+            // names a different operation. Keep one flag per mounted row.
+            for (const [offset, key] of keys.entries()) {
+              const entry = toolInterest.get(key);
+              if (!entry) requestedTools.delete(key);
+              if (entry?.refresh !== refresh) continue;
+              entry.retry = true;
+              requestedTools.delete(key);
+              // Give matching evidence one follow-up even if the event stream
+              // goes quiet. The follow-up itself waits for an event if it fails.
+              const callId = slice[offset]!;
+              if (batch.callIds.get(callId)) requestToolPresentation(entry.scope, callId, true);
             }
           });
       }
     }
   }
 
-  function requestToolPresentation(scope: ToolScope, callId: string, force = false): void {
+  function requestToolPresentation(
+    scope: ToolScope,
+    callId: string,
+    force = false,
+    retryOnFailure = false,
+  ): void {
     if (disposed) return;
     const key = toolPresentationKey(
       scope.environmentId,
@@ -308,10 +355,10 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
     const batchKey = `${scope.environmentId}\0${scope.provider}\0${scope.conversationId}`;
     let batch = batches.get(batchKey);
     if (!batch) {
-      batch = { ...scope, callIds: new Set() };
+      batch = { ...scope, callIds: new Map() };
       batches.set(batchKey, batch);
     }
-    batch.callIds.add(callId);
+    batch.callIds.set(callId, retryOnFailure || batch.callIds.get(callId) === true);
     if (!batchScheduled) {
       batchScheduled = true;
       queueMicrotask(flushBatches);
@@ -327,7 +374,7 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
     queue.length = 0;
     queued.clear();
     reading.clear();
-    connectionEpoch = 0;
+    connectionEpoch++;
     batches.clear();
     requestedTools.clear();
     toolInterest.clear();

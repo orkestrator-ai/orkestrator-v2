@@ -1,3 +1,4 @@
+import { transcriptPassCounters } from "./transcript-pass-counters";
 import type {
   NativeAgentActivityPart,
   NativeAgentGroupPart,
@@ -11,6 +12,7 @@ import {
   isNativeAgentActive,
   type NativeAgentStatus,
 } from "./native-agent-status";
+import { DerivedRowCache } from "./row-identity";
 
 export interface NativeAgentActivitySnapshot {
   id: string;
@@ -191,6 +193,22 @@ export interface NativeAgentSettleAnchors {
 export function createNativeAgentSettleAnchors(
   timeline: readonly NativeMessage[],
 ): NativeAgentSettleAnchors {
+  const cached = settleAnchorsByTimeline.get(timeline);
+  if (cached) return cached;
+  const anchors = buildSettleAnchors(timeline);
+  settleAnchorsByTimeline.set(timeline, anchors);
+  return anchors;
+}
+
+/**
+ * One index per timeline array: the rowless-task rows, the resume-cleanup
+ * notices and the pinning pass all anchor against the same display transcript
+ * on every update (plan item 2004, U-7). Weakly keyed on the array, which
+ * callers never mutate after building it.
+ */
+const settleAnchorsByTimeline = new WeakMap<readonly NativeMessage[], NativeAgentSettleAnchors>();
+
+function buildSettleAnchors(timeline: readonly NativeMessage[]): NativeAgentSettleAnchors {
   const ids: string[] = [];
   const clocks: number[] = [];
   for (const message of timeline) {
@@ -336,6 +354,67 @@ function extractPinnedAgentParts(
   return { retainedParts, activeParts, settledParts };
 }
 
+interface RowAgentPartExtraction {
+  extraction: AgentPartExtraction;
+  /**
+   * Every settle stamp the extraction resolved, with the anchor it got: the
+   * only input it read from outside the row.
+   */
+  resolved: Array<readonly [settledAt: string | undefined, anchor: string | undefined]>;
+  /** The row left once its cards are lifted out, built on first use. */
+  retained?: NativeMessage;
+}
+
+/**
+ * Each source row's extraction, so a settled row's parts are walked once
+ * rather than on every projection update (plan item 2004, U-7). Reused only
+ * while every settle stamp it resolved still resolves to the same anchor; a
+ * new row with an earlier clock can move one. Weakly keyed on the row object,
+ * so bounded by the rows the projection store retains, and a replaced row
+ * (a `revisedMessages` copy) is a new key.
+ */
+const rowAgentPartExtractions = new WeakMap<NativeMessage, RowAgentPartExtraction>();
+
+function extractRowAgentParts(
+  message: NativeMessage,
+  anchors: NativeAgentSettleAnchors,
+): RowAgentPartExtraction {
+  const previous = rowAgentPartExtractions.get(message);
+  if (
+    previous &&
+    previous.resolved.every(([settledAt, anchor]) => anchors.resolve(settledAt) === anchor)
+  ) {
+    return previous;
+  }
+  transcriptPassCounters.pinRowsExtracted += 1;
+  const resolved: RowAgentPartExtraction["resolved"] = [];
+  const recording: NativeAgentSettleAnchors = {
+    resolve(settledAt) {
+      const anchor = anchors.resolve(settledAt);
+      resolved.push([settledAt, anchor]);
+      return anchor;
+    },
+  };
+  pinnedPlacementCache.delete(message);
+  const entry = {
+    extraction: extractPinnedAgentParts(message.parts, recording, message.id),
+    resolved,
+  };
+  rowAgentPartExtractions.set(message, entry);
+  return entry;
+}
+
+/**
+ * Rows this module builds, per source row and row id: the extracted parts are
+ * copied on every pass, so without this each pinned card and each row a card
+ * was lifted out of would be a new object on every projection update.
+ */
+const retainedRowCache = new DerivedRowCache<NativeMessage>();
+// Placements belong to the current extraction. Re-anchoring drops every
+// previous placement for this source. Coalesced rows use a pinned row as
+// their source, so their slots leave with that row.
+const pinnedPlacementCache = new DerivedRowCache<NativeMessage>();
+
 function createPinnedAgentMessage(
   source: NativeMessage,
   id: string,
@@ -353,24 +432,28 @@ function createPinnedAgentMessage(
 ): NativeMessage {
   const isGroup = parts.length > 1;
 
-  return {
-    ...source,
-    // Keep the virtualized row mounted as the active membership changes. Agent
-    // expansion state lives inside NativeMessage, so a singleton-specific id
-    // would collapse an expanded row as soon as a second agent starts.
+  return pinnedPlacementCache.keep(
+    source,
+    {
+      ...source,
+      // Keep the virtualized row mounted as the active membership changes. Agent
+      // expansion state lives inside NativeMessage, so a singleton-specific id
+      // would collapse an expanded row as soon as a second agent starts.
+      id,
+      ...(createdAt ? { createdAt } : {}),
+      content: "",
+      parts: isGroup
+        ? [
+            {
+              type: "agent-group",
+              content: "",
+              parts,
+            },
+          ]
+        : [parts[0]!],
+    },
     id,
-    ...(createdAt ? { createdAt } : {}),
-    content: "",
-    parts: isGroup
-      ? [
-          {
-            type: "agent-group",
-            content: "",
-            parts,
-          },
-        ]
-      : [parts[0]!],
-  };
+  );
 }
 
 /**
@@ -435,11 +518,8 @@ export function pinNativeAgentParts(
   const anchors = createNativeAgentSettleAnchors(anchorTimeline);
 
   for (const message of messages) {
-    const { retainedParts, activeParts, settledParts } = extractPinnedAgentParts(
-      message.parts,
-      anchors,
-      message.id,
-    );
+    const extracted = extractRowAgentParts(message, anchors);
+    const { activeParts, settledParts } = extracted.extraction;
 
     if (activeParts.length === 0 && settledParts.length === 0) {
       renderedMessages.push(message);
@@ -450,7 +530,10 @@ export function pinNativeAgentParts(
       continue;
     }
 
-    const retainedMessage = { ...message, parts: retainedParts };
+    const retainedMessage = (extracted.retained ??= retainedRowCache.keep(message, {
+      ...message,
+      parts: extracted.extraction.retainedParts,
+    }));
     if (hasRenderableContent(retainedMessage)) {
       renderedMessages.push(retainedMessage);
       renderedSlots.push({

@@ -111,9 +111,11 @@ export function CoordinatorActionsFixture() {
   );
 }
 
-/** Exercises the production shell and viewport measurement rather than prebuilt cards. */
+/** Exercises the production shell and viewport cutoff with real virtualized rows. */
 export function CoordinatorActionsTranscriptFixture() {
-  const shiftLayout = new URLSearchParams(window.location.search).has("shift-layout");
+  const query = new URLSearchParams(window.location.search);
+  const shiftLayout = query.has("shift-layout");
+  const viewportCutoff = query.has("viewport-cutoff");
   const navigation = useVirtuosoScrollState();
   const nodeId = useScopesWithCommandFallback().scope.nodeId;
   const [anchor, setAnchor] = useState("");
@@ -139,7 +141,10 @@ export function CoordinatorActionsTranscriptFixture() {
         createdAt: "2026-11-09",
         content: `Conversation row ${index}`,
         parts:
-          index === 5 || index === 40 || index >= 50
+          (viewportCutoff && index >= 5 && index <= 15) ||
+          index === 5 ||
+          index === 40 ||
+          index >= 50
             ? [
                 {
                   type: "tool-invocation",
@@ -151,7 +156,7 @@ export function CoordinatorActionsTranscriptFixture() {
               ]
             : [{ type: "text", content: `Conversation row ${index}` }],
       })),
-    [rowCount],
+    [rowCount, viewportCutoff],
   );
   const conversationHighlight = useConversationScrollTarget({
     environmentId: "actions-fixture",
@@ -179,6 +184,9 @@ export function CoordinatorActionsTranscriptFixture() {
       <FloatingNoticeLayer columnRem={56}>
         <button onClick={() => navigation.scrollToIndex(0)}>Read start</button>
         <button onClick={() => navigation.scrollToIndex(49)}>Read end</button>
+        {viewportCutoff && (
+          <button onClick={() => navigation.scrollToIndex(15)}>Find cutoff row</button>
+        )}
         <button onClick={() => setDone(true)}>Answer question</button>
         <button onClick={() => setRowCount((count) => count + 1)}>Append question</button>
         {shiftLayout && <button onClick={() => setRowCount(0)}>Clear transcript</button>}
@@ -229,7 +237,7 @@ export function CoordinatorActionsTranscriptFixture() {
           scrollProps={navigation.scrollProps}
           virtuosoRef={navigation.virtuosoRef}
           conversationHighlight={conversationHighlight}
-          coordinatorInteractions={[interaction]}
+          coordinatorInteractions={viewportCutoff ? [] : [interaction]}
           coordinatorNavigate={(id) => {
             setAnchor(id);
             useConversationScrollTargetStore

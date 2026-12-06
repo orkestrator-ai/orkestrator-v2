@@ -4,6 +4,20 @@ import type {
   CanonicalToolPresentation,
   ChangeProjection,
 } from "@orkestrator/protocol/change-resources";
+import { shareEqual } from "@/lib/chat/row-identity";
+
+/**
+ * Whether `next` repeats what is held: same owner generation and revision
+ * and equal content. A reply decodes fresh objects, and replacing an entry
+ * with an equal one re-renders everything that reads it (plan item 2004, R-3).
+ */
+function repeats<T extends { revision: number }>(existing: T | null | undefined, next: T): boolean {
+  return (
+    existing != null &&
+    existing.revision === next.revision &&
+    shareEqual(existing, next) === existing
+  );
+}
 
 /**
  * Mirror of backend change projections the UI currently shows.
@@ -85,6 +99,8 @@ export const changeProjectionStore = defineScopedStore<ChangeProjectionState>(
           existing.ownerGeneration === projection.ownerGeneration
             ? { ...projection, filePage: existing.filePage }
             : projection;
+        if (existing?.ownerGeneration === next.ownerGeneration && repeats(existing, next))
+          return state;
         const projections = new Map(state.projections);
         projections.set(projection.resourceKey, next);
         const deleted = state.deleted.has(projection.resourceKey)
@@ -144,13 +160,18 @@ export const changeProjectionStore = defineScopedStore<ChangeProjectionState>(
     applyToolPresentations: (entries) =>
       set((state) => {
         if (entries.length === 0) return state;
-        const toolPresentations = new Map(state.toolPresentations);
+        let toolPresentations: Map<string, CanonicalToolPresentation | null> | null = null;
         for (const [key, value] of entries) {
-          const existing = toolPresentations.get(key);
+          const held = toolPresentations ?? state.toolPresentations;
+          const existing = held.get(key);
           if (existing && (!value || existing.revision > value.revision)) continue;
+          // An equal reply keeps the held entry, so its row does not render.
+          if (held.has(key) && (existing === value || (value && repeats(existing, value))))
+            continue;
+          toolPresentations ??= new Map(state.toolPresentations);
           toolPresentations.set(key, value);
         }
-        return { toolPresentations };
+        return toolPresentations ? { toolPresentations } : state;
       }),
   }),
 );

@@ -58,6 +58,24 @@ function failedCheckOf(value: unknown): GoalTurnPresentation["failedCheck"] {
 export function createGoalTurnNativeMessage(
   message: Pick<NativeMessage, "id" | "role" | "content" | "parts" | "createdAt">,
 ): NativeMessage | null {
+  if (message.role !== "user") return null;
+  const cached = goalTurnRows.get(message);
+  if (cached !== undefined) return cached;
+  const row = buildGoalTurnNativeMessage(message);
+  goalTurnRows.set(message, row);
+  return row;
+}
+
+/**
+ * Per source row: the tab presents every row on each projection update, and a
+ * rebuilt tile would render again (plan item 2004). Weakly keyed, so bounded
+ * by the rows the projection store retains; a replaced source row misses.
+ */
+const goalTurnRows = new WeakMap<object, NativeMessage | null>();
+
+function buildGoalTurnNativeMessage(
+  message: Pick<NativeMessage, "id" | "role" | "content" | "parts" | "createdAt">,
+): NativeMessage | null {
   const carrier = goalCarrierText(message);
   if (carrier === undefined) return null;
   const payload = parseGoalCarrier(carrier);

@@ -76,9 +76,24 @@ function harness(
       events.push("refresh-state");
       return withComposer ?? projection;
     },
-    refreshProjection: async () => {
-      events.push("refresh");
+    refreshProjection: async (
+      _input: unknown,
+      _force: boolean,
+      _resolved: unknown,
+      tail?: number,
+    ) => {
+      events.push(tail === undefined ? "refresh" : `refresh:tail:${tail}`);
       return withComposer ?? projection;
+    },
+    // The body-free state view: the composer without the transcript.
+    getSessionStateUpdate: async (request: { forceSnapshot?: boolean }) => {
+      events.push(`state${request.forceSnapshot ? ":force" : ""}`);
+      return {
+        viewVersion: 1,
+        status: "snapshot",
+        token: "state-token",
+        value: input.composer ? { composer: input.composer } : {},
+      };
     },
     invalidateProjection: (key: string) => {
       events.push(`invalidate:${key}`);
@@ -731,6 +746,67 @@ describe("NativeAgentSessionOperations", () => {
         await operations.updateProjectionControls({ ...identity, update: { modelId: "gpt-5" } }),
       ).toMatchObject({ title: "refreshed" });
       expect(applied).toEqual([{ modelId: "gpt-5" }]);
+    });
+
+    test("a change validates against the state view and reads the transcript once (efficiency 2002 T-3)", async () => {
+      const { operations, events } = harness({
+        composer: { models: [{ id: "gpt-5" }], modes: [] },
+        storage: {
+          updateNativeAgentSessionControls: async (
+            _key: string,
+            _id: string,
+            _update: unknown,
+            apply: () => Promise<void>,
+          ) => {
+            events.push("store");
+            await apply();
+          },
+        },
+      });
+      await operations.updateProjectionControls({ ...identity, update: { modelId: "gpt-5" } });
+      // One fresh state read to validate, then the one projection read that
+      // answers, in the session's own window: the renderer replaces its
+      // visible messages with the answer's, so a tail would shrink them.
+      expect(events).toEqual(["state:force", "store", "refresh"]);
+    });
+
+    test.each([
+      ["unavailable", { viewVersion: 1, status: "unavailable", retryable: true, error: "down" }],
+      [
+        "without models",
+        {
+          viewVersion: 1,
+          status: "snapshot",
+          token: "t",
+          value: { composer: { models: [], modes: [] } },
+        },
+      ],
+    ])("a state view %s falls back to the full read to validate", async (_label, view) => {
+      const { operations, events } = harness({
+        composer: { models: [{ id: "gpt-5" }], modes: [] },
+        storage: {
+          updateNativeAgentSessionControls: async (
+            _key: string,
+            _id: string,
+            _update: unknown,
+            apply: () => Promise<void>,
+          ) => {
+            events.push("store");
+            await apply();
+          },
+        },
+      });
+      const host = (
+        operations as unknown as {
+          host: { projections: { getSessionStateUpdate: unknown } };
+        }
+      ).host;
+      host.projections.getSessionStateUpdate = async () => {
+        events.push("state:force");
+        return view;
+      };
+      await operations.updateProjectionControls({ ...identity, update: { modelId: "gpt-5" } });
+      expect(events).toEqual(["state:force", "refresh", "store", "refresh"]);
     });
   });
 

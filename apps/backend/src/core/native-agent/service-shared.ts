@@ -1,3 +1,4 @@
+import type { CheckedContainerBridge } from "../container-bridge-connection-memo.js";
 import type { NativeAgentSuborkBatchView } from "@orkestrator/protocol/suborks";
 import { createHash, randomUUID } from "node:crypto";
 import { Data } from "effect";
@@ -350,6 +351,12 @@ export interface NativeAgentLiveUpdateInput {
   patchVersion?: 2;
   /** Internal push observer source read. */
   pushObservation?: boolean;
+  /**
+   * Internal, push observation only: read just these parts, the ones a
+   * bridge hint named (efficiency report T-4). A part left out is answered
+   * `pending` without being read.
+   */
+  parts?: readonly ("state" | "transcript")[];
 }
 
 export interface NativeAgentDiscoveryUpdateInput extends NativeAgentProgressiveInput {
@@ -558,6 +565,21 @@ export interface NativeAgentServiceOptions {
   changeTracking?: () => NativeAgentChangeTrackingHooks | null | undefined;
   /** Account a live local Claude or Codex bridge (`<agent>:<environmentId>`) was launched on. */
   localBridgeAccountId?: (key: string) => string | undefined;
+  /**
+   * The container bridge connection a start checked within the reuse window,
+   * if any (`runtime.localServers.containerConnections`). Reads resolve
+   * through it instead of re-running the start command; dispatch never does.
+   */
+  checkedContainerBridgeConnection?: (
+    agent: string,
+    containerId: string,
+  ) => CheckedContainerBridge | undefined;
+  /** Drops the remembered connection after a failed or unauthorised bridge request. */
+  forgetContainerBridgeConnection?: (
+    agent: string,
+    containerId: string,
+    connection: CheckedContainerBridge,
+  ) => void;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
   /** Automatic account switching, which a weekly-limit stop in a native tab consults. */

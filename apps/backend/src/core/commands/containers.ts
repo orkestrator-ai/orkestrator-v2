@@ -78,6 +78,7 @@ import {
   DOCKER_LABEL_DEBIAN_ARCHIVE,
   DOCKER_LABEL_NETWORK_POLICY,
   DOCKER_LABEL_PROJECT_SEED_REFUSED,
+  DOCKER_LABEL_PROJECT_FILES,
   DOCKER_LABEL_RUNTIME_GENERATION,
   GROK_ACP_BRIDGE_PORT,
   OPENCODE2_SERVER_PORT,
@@ -660,6 +661,14 @@ export async function createDockerContainer(
       `${DOCKER_LABEL_PROJECT_SEED_REFUSED}=${projectSeedRefusalLabel(projectSeedFiles.refused)}`,
     );
   }
+  // Recorded so a later start can skip repairing access to `/project-files`
+  // when nothing was ever staged there (efficiency report D-1).
+  const stagesProjectFiles =
+    (Boolean(project.localPath) && configuredFilesToCopy.length > 0) ||
+    projectSeedFiles.accepted.some((file) =>
+      file.target.replace(/^\/+/, "").startsWith("project-files/"),
+    );
+  if (!stagesProjectFiles) args.push("--label", `${DOCKER_LABEL_PROJECT_FILES}=none`);
 
   const requestedPublishArgs = [
     ...publishedPortArguments(environment.portMappings ?? [], repoConfig.entryPort),

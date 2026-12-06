@@ -233,8 +233,9 @@ export class NativeAgentTranscriptProjection {
 
   getSessionStateUpdate(
     input: NativeAgentProgressiveInput,
+    awaitModelCatalog = false,
   ): Promise<NativeAgentSessionStateUpdate> {
-    return this.sessionState.getSessionStateUpdate(input);
+    return this.sessionState.getSessionStateUpdate(input, awaitModelCatalog);
   }
 
   getDiscoveryUpdate(input: NativeAgentDiscoveryUpdateInput): Promise<NativeAgentDiscoveryUpdate> {

@@ -268,9 +268,9 @@ esac
 exit 0
 `,
       async (log) => {
-        expect(await startAssignedContainerRuntimeTask(environment.id, context)).toBe(
-          "legacy-runtime",
-        );
+        expect(
+          (await startAssignedContainerRuntimeTask(environment.id, context))?.containerId,
+        ).toBe("legacy-runtime");
         // A read of its inputs, its rebuild preview and the cleanup review.
         expect((await environmentInputStatus(environment.id, context)).mode).toBe("host-mounts");
         await rebuildPreview(environment.id, context);

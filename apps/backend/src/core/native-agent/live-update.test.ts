@@ -113,6 +113,42 @@ describe("readNativeAgentLiveUpdate", () => {
     expect(seen).toEqual([1, 1]);
   });
 
+  test("a push observation reads only the parts it names (efficiency 2002 T-4)", async () => {
+    const seen: string[] = [];
+    const counting = reads({
+      getTranscriptUpdate: async () => {
+        seen.push("transcript");
+        return transcriptUnchanged;
+      },
+      getSessionStateUpdate: async () => {
+        seen.push("state");
+        return stateUnchanged;
+      },
+    });
+    const transcriptOnly = await readNativeAgentLiveUpdate(counting, {
+      ...input,
+      pushObservation: true,
+      parts: ["transcript"],
+    });
+    expect(seen).toEqual(["transcript"]);
+    expect(transcriptOnly.transcript).toEqual(transcriptUnchanged);
+    expect(transcriptOnly.state).toEqual({ viewVersion: 1, status: "pending" });
+
+    seen.length = 0;
+    const stateOnly = await readNativeAgentLiveUpdate(counting, {
+      ...input,
+      pushObservation: true,
+      parts: ["state"],
+    });
+    expect(seen).toEqual(["state"]);
+    expect(stateOnly.transcript).toEqual({ viewVersion: 1, status: "pending" });
+
+    // Only the push observer may narrow; any other caller reads both.
+    seen.length = 0;
+    await readNativeAgentLiveUpdate(counting, { ...input, parts: ["state"] });
+    expect(seen.sort()).toEqual(["state", "transcript"]);
+  });
+
   test("answers as soon as both parts have, without waiting for the deadline", async () => {
     const startedAt = Date.now();
     await readNativeAgentLiveUpdate(reads(), input, 60_000);

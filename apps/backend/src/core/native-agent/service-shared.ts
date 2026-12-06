@@ -350,6 +350,12 @@ export interface NativeAgentLiveUpdateInput {
   patchVersion?: 2;
   /** Internal push observer source read. */
   pushObservation?: boolean;
+  /**
+   * Internal, push observation only: read just these parts, the ones a
+   * bridge hint named (efficiency report T-4). A part left out is answered
+   * `pending` without being read.
+   */
+  parts?: readonly ("state" | "transcript")[];
 }
 
 export interface NativeAgentDiscoveryUpdateInput extends NativeAgentProgressiveInput {

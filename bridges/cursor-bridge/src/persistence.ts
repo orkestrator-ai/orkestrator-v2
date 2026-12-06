@@ -54,9 +54,12 @@ let tail: Promise<void> = Promise.resolve();
  * is after they asked. This is what bounds the queue to one running and one
  * waiting write however many callers pile up.
  */
-let pending: Promise<void> | undefined;
-/** Rollbacks that must run before a failed write releases the next queued snapshot. */
-let pendingFailureHooks: Set<() => void> | undefined;
+let pending:
+  | {
+      operation: Promise<void>;
+      request: { immediate: boolean; failureHooks: Set<() => void> };
+    }
+  | undefined;
 /** Shutdown has begun. Best-effort writes stop; mandatory ones are refused. */
 let admissionClosed = false;
 /** Callers currently waiting in {@link persistBarrier}. */
@@ -224,6 +227,7 @@ function scheduleCommandChangeTimer(fire: () => void): () => void {
 
 let scheduleDelayedWrite = scheduleCommandChangeTimer;
 let cancelDelayedWrite: (() => void) | undefined;
+let delayedWriteDue = false;
 
 export function useCommandChangeTimerForTests(
   schedule: typeof scheduleCommandChangeTimer,
@@ -242,21 +246,17 @@ export function useCommandChangeTimerForTests(
 export function scheduleDelayedPersist(): void {
   if (!stateFilePath() || admissionClosed) return;
   cancelDelayedPersist();
-  const cancel = scheduleDelayedWrite(() => {
-    // A queued immediate write or a newer completion may supersede this
-    // timer while the publication queue is busy.
-    void tail.then(() => {
-      if (cancelDelayedWrite !== cancel) return;
-      cancelDelayedWrite = undefined;
-      schedulePersist();
-    });
+  cancelDelayedWrite = scheduleDelayedWrite(() => {
+    delayedWriteDue = true;
+    // The queue's tail already handles publication failure.
+    void enqueue(undefined, false);
   });
-  cancelDelayedWrite = cancel;
 }
 
 function cancelDelayedPersist(): void {
   cancelDelayedWrite?.();
   cancelDelayedWrite = undefined;
+  delayedWriteDue = false;
 }
 
 /** Whether a delayed write is armed. Test harnesses only. */
@@ -300,14 +300,13 @@ export function persistBarrierWaitersForTests(): number {
   return barrierWaiters;
 }
 
-function enqueue(onFailure?: () => void): Promise<void> {
+function enqueue(onFailure?: () => void, immediate = true): Promise<void> {
   if (pending) {
-    if (onFailure) pendingFailureHooks?.add(onFailure);
-    return pending;
+    if (onFailure) pending.request.failureHooks.add(onFailure);
+    pending.request.immediate ||= immediate;
+    return pending.operation;
   }
-  const failureHooks = new Set<() => void>();
-  if (onFailure) failureHooks.add(onFailure);
-  pendingFailureHooks = failureHooks;
+  const request = { immediate, failureHooks: new Set(onFailure ? [onFailure] : []) };
   let coversDelayedPersist = false;
   const operation = tail
     .then(() => {
@@ -315,20 +314,22 @@ function enqueue(onFailure?: () => void): Promise<void> {
       // from this point a new caller's mutation is not covered and must queue
       // a write of its own.
       pending = undefined;
-      pendingFailureHooks = undefined;
+      // The delayed request may have joined the queue while a write was in
+      // flight. Honor a newer completion's deadline at snapshot time.
+      if (!request.immediate && !delayedWriteDue) return;
       // This write's snapshot covers the mutation a delayed write was armed for.
-      coversDelayedPersist = cancelDelayedWrite !== undefined;
+      coversDelayedPersist = request.immediate && cancelDelayedWrite !== undefined;
       cancelDelayedPersist();
       return persistNow();
     })
     .catch((error) => {
-      for (const rollback of failureHooks) rollback();
+      for (const rollback of request.failureHooks) rollback();
       // Give a failed covering write one delayed attempt. Preserve a newer
       // change's own deadline, and don't retry indefinitely on a broken disk.
       if (coversDelayedPersist && !cancelDelayedWrite) scheduleDelayedPersist();
       throw error;
     });
-  pending = operation;
+  pending = { operation, request };
   tail = operation.catch(() => undefined);
   return operation;
 }
@@ -356,7 +357,6 @@ export function reopenPersistenceForTests(): void {
   cancelDelayedPersist();
   admissionClosed = false;
   pending = undefined;
-  pendingFailureHooks = undefined;
   failing = undefined;
   lastShed = new Set();
   lastTemporarySweep = undefined;

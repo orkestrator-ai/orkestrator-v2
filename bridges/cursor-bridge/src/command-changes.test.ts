@@ -655,6 +655,50 @@ describe("persistence", () => {
     }
   });
 
+  test("B-12: a command completed while a delayed write is queued gets its own delay", async () => {
+    const timer = controlCommandChangeTimer();
+    const state = newSessionState();
+    sessions.set(state.id, state);
+    const tracker = trackCommandChanges(state);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let attempts = 0;
+    const restore = usePersistenceFsForTests({
+      rename: async (from, to) => {
+        attempts += 1;
+        if (attempts === 1) {
+          started.resolve();
+          await release.promise;
+        }
+        await rename(from, to);
+      },
+    });
+    const immediate = persistBarrier();
+    try {
+      await started.promise;
+      runShell(state, tracker, "c1");
+      await settle();
+      timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS);
+      runShell(state, tracker, "c2");
+      await settle();
+
+      release.resolve();
+      await immediate;
+      await settle();
+      expect(attempts).toBe(1);
+      expect(delayedPersistArmedForTests()).toBe(true);
+
+      timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS);
+      expect(await readPublishedChanges()).toContain('"c2"');
+      expect(attempts).toBe(2);
+    } finally {
+      release.resolve();
+      await drainPersistence();
+      timer.restore();
+      restore();
+    }
+  });
+
   test("B-12: shutdown drains a pending command change and disarms the delay", async () => {
     const state = newSessionState();
     sessions.set(state.id, state);

@@ -154,9 +154,10 @@ start; the first read after the window, one more).
 **T-3.** Before: two reads of the session's projection window (up to 513
 rows) per control change. After: one body-free state view read (HTTP bridges
 and OpenCode answer it from `sessionStateSnapshot`) and one window read. The
-model-dependent validation waits for cold discovery in the state read. An
-unavailable state view or an empty catalogue after discovery still falls back
-to the full projection for validation.
+model-dependent validation, including Fast mode, waits for cold discovery in
+the state read. Validation falls back to the full projection when state is
+unavailable, the required model catalogue is empty after discovery, or a
+Claude execution-profile selection needs its `/init` catalogue.
 
 **D-1, start path** (`container-benchmarks.test.ts`, new `start_environment`
 case, warm restart of a restricted runtime whose setup already ran, n=5 per
@@ -166,16 +167,20 @@ run):
 | --- | --- | --- | --- | --- |
 | `bmxb3o8f0` | before D-1 (`f82027469`) | 2,612 ms (2,555–2,844) | 18 | 64 ms |
 | `bmxb3nig0` | after D-1 | 2,535 ms (2,421–2,582) | 16 | 46 ms |
-| `bmxb3p8v0` | after D-1, with per-call timing | 2,663 ms | 16 | 50 ms |
+| `bmxb3p8v0` | after D-1, with gaps between command starts | 2,663 ms | 16 | 50 ms |
+| `bmxb6xpsk` | after review fixes, with completion-based call durations | 2,500 ms (2,449–2,547) | 16 | 47 ms |
 
 The two calls removed are the second inputs-revision label inspect and the
 `/project-files` repair exec (the benchmark's project stages no files). The
 wall-clock change is within run-to-run noise at n=5; the fixture is an
 agent-test profile with no MCP management, so the GitHub credential and MCP
-groups that now run in parallel do no work here. Per-call medians in the
-after run: the readiness exec 1,126 ms, the storage marker helper
-(`docker run`) 527 ms, the gateway's firewall wait 456 ms, the gateway start
-220 ms, the runtime start 96 ms; every other call is under 50 ms.
+groups that now run in parallel do no work here. Completion-based medians
+from `bmxb6xpsk` on Linux x64 (16 CPUs, Engine 29.9.2) were 1,075 ms for the
+readiness exec, 446 ms for the storage marker helper (`docker run`), 453 ms
+for the gateway's firewall wait, 183 ms for gateway start and 97 ms for
+runtime start. All other call medians were under 50 ms. Earlier figures
+measured time between command starts and included any backend work before
+the next call.
 
 **D-6.** `docker/tests/firewall-restore-test.sh`, in the image as root with
 `NET_ADMIN` and `--network none`, 301 synthetic ranges:
@@ -202,7 +207,8 @@ commit, so an approximate before: claude 4,424 KiB, codex 8,136, acp 2,300, pi
   bridge queue (start, stop, login sync, account reconcile, input revocation;
   credential-mode changes reach the bridge this way), an active-account
   switch, a login renewal, a container lifecycle operation, and a request
-  that fails to connect or answers 401. OpenCode keeps the full start path:
+  that fails to connect or answers 401 or 5xx. A failed request clears only
+  the entry with matching port and token. OpenCode keeps the full start path:
   its provider does not make its requests through the reporting `fetch`, so
   a failed request could not clear the entry.
 - **T-3, the answer's size:** the box asks for a tail-limited projection.
@@ -223,6 +229,8 @@ commit, so an approximate before: claude 4,424 KiB, codex 8,136, acp 2,300, pi
   the lifecycle operation's commit: project files, allowlist and MCP before
   it, GitHub credential, agent accounts and entry port after it. Merging the
   two sides would let the operation report success before its steps ran.
+  Account synchronization retries the inputs-revision inspect after a failed
+  pre-start label read.
   The first failure in the old order is still the start's error, once every
   group has finished; later failures are logged
   (`[docker] start.post-ready-failed`). Creation now labels a container
@@ -230,8 +238,8 @@ commit, so an approximate before: claude 4,424 KiB, codex 8,136, acp 2,300, pi
   `/project-files`; a container without the label (older, or with staged
   files) still runs the repair exec.
 - **D-1, marker verify (Decision 2):** kept the helper container, the
-  recommended option. The benchmark puts it at about 0.53 s of a 2.5 to
-  2.7 s warm start (about 20%), behind the readiness exec. Moving the verify
+  recommended option. The completion-based benchmark measured 446 ms for
+  the helper in a 2.5 s warm start, behind the readiness exec. Moving the verify
   into the root entrypoint behind an image capability remains a candidate
   follow-up, not opened as an item here (see Needs a look in the PR).
 - **D-6, gateway start (Decision 3):** `ipset restore` and concurrent probes

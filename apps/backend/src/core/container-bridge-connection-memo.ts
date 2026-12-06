@@ -143,6 +143,26 @@ export class ContainerBridgeConnectionMemo {
     }
   }
 
+  /** A request failure only invalidates the coordinates used by that request. */
+  forgetFailedConnection(
+    agent: string,
+    containerId: string,
+    connection: CheckedContainerBridge,
+  ): void {
+    const id = containerId.trim();
+    for (const [key, entry] of this.entries) {
+      if (
+        entry.agent === agent &&
+        sameContainer(entry.containerId, id) &&
+        entry.hostPort === connection.hostPort &&
+        entry.authToken === connection.authToken
+      ) {
+        this.entries.delete(key);
+        return;
+      }
+    }
+  }
+
   /** Invalidates entries and pending checks for one agent platform. */
   forgetAgent(agent: string): void {
     for (const check of Array.from(this.checking)) {

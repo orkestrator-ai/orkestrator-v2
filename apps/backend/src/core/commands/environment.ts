@@ -1486,7 +1486,7 @@ export async function resolveOperationImage(
 type StartedContainerRuntime = {
   containerId: string;
   replayed: false;
-  labels: ContainerStartLabels;
+  labels?: ContainerStartLabels;
 };
 
 /**
@@ -1614,7 +1614,7 @@ async function startContainerRuntimeAdmitted(
       [
         "project-files",
         async () => {
-          if (labels.projectFiles !== "none") await ensureContainerProjectFilesAccess(startedId);
+          if (labels?.projectFiles !== "none") await ensureContainerProjectFilesAccess(startedId);
         },
       ],
       // A container boots with the allowlist it stored last; an edit saved

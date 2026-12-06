@@ -1,3 +1,4 @@
+import type { CheckedContainerBridge } from "../container-bridge-connection-memo.js";
 import type { NativeAgentSuborkBatchView } from "@orkestrator/protocol/suborks";
 import { createHash, randomUUID } from "node:crypto";
 import { Data } from "effect";
@@ -572,9 +573,13 @@ export interface NativeAgentServiceOptions {
   checkedContainerBridgeConnection?: (
     agent: string,
     containerId: string,
-  ) => { hostPort: number; authToken: string } | undefined;
+  ) => CheckedContainerBridge | undefined;
   /** Drops the remembered connection after a failed or unauthorised bridge request. */
-  forgetContainerBridgeConnection?: (agent: string, containerId: string) => void;
+  forgetContainerBridgeConnection?: (
+    agent: string,
+    containerId: string,
+    connection: CheckedContainerBridge,
+  ) => void;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
   /** Automatic account switching, which a weekly-limit stop in a native tab consults. */

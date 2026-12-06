@@ -5,8 +5,8 @@
 
 /**
  * A `fetch` for a container bridge's provider that reports a request the
- * bridge failed: a connection error, or a 401 (the bridge was replaced and
- * its token changed). The report clears the remembered connection, so the
+ * bridge failed: a connection error, a 5xx response, or a 401 (the bridge
+ * was replaced and its token changed). The report clears the remembered connection, so the
  * next read runs the full start check and finds the bridge now serving.
  *
  * A request its own caller aborted says nothing about the bridge and is not
@@ -22,7 +22,7 @@ export function fetchReportingBridgeFailures(onFailure: () => void): typeof fetc
       if (!init?.signal?.aborted) onFailure();
       throw error;
     }
-    if (response.status === 401) onFailure();
+    if (!init?.signal?.aborted && (response.status === 401 || response.status >= 500)) onFailure();
     return response;
   };
   return Object.assign(reporting, {

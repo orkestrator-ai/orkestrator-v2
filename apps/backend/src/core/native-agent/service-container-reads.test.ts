@@ -49,11 +49,13 @@ afterEach(async () => {
 });
 
 /** A bridge stand-in answering every request with `status`. */
-async function fakeBridge(status: () => number): Promise<{ port: number; requests: () => number }> {
+async function fakeBridge(
+  status: () => number | Promise<number>,
+): Promise<{ port: number; requests: () => number }> {
   let requests = 0;
-  const server = http.createServer((_request, response) => {
+  const server = http.createServer(async (_request, response) => {
     requests += 1;
-    response.writeHead(status(), { "content-type": "application/json" });
+    response.writeHead(await status(), { "content-type": "application/json" });
     response.end("{}");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -98,7 +100,8 @@ async function containerService(bridge: { hostPort: number; authToken: string })
   const service = new NativeAgentService(storage, invoke, {
     now: () => now,
     checkedContainerBridgeConnection: (agent, containerId) => memo.checked(agent, containerId),
-    forgetContainerBridgeConnection: (agent, containerId) => memo.forget(agent, containerId),
+    forgetContainerBridgeConnection: (agent, containerId, connection) =>
+      memo.forgetFailedConnection(agent, containerId, connection),
   });
   cleanups.push(async () => {
     await service.shutdown();
@@ -252,6 +255,45 @@ describe("container session reads", () => {
       hostPort: replacement.port,
       authToken: "okb_new",
     });
+  });
+
+  test("a retired provider's late 401 leaves the checked replacement reusable", async () => {
+    const requested = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<number>();
+    const bridge = await fakeBridge(() => {
+      requested.resolve();
+      return reply.promise;
+    });
+    const current = { hostPort: bridge.port, authToken: "okb_old" };
+    const fixture = await containerService(current);
+    const retired = await fixture.internals.provider(INPUT, "read");
+    const pending = retired.messages("session-1").catch(() => undefined);
+    try {
+      await requested.promise;
+      current.authToken = "okb_new";
+      const replacement = await fixture.internals.provider(INPUT, "full");
+      expect(replacement).not.toBe(retired);
+      reply.resolve(401);
+      await pending;
+      expect(await fixture.internals.provider(INPUT, "read")).toBe(replacement);
+      expect(fixture.starts()).toBe(2);
+    } finally {
+      reply.resolve(401);
+      await pending;
+    }
+  });
+
+  test.each([
+    [404, 1],
+    [503, 2],
+  ])("a bridge HTTP %i leaves the next read at %i start checks", async (status, starts) => {
+    const bridge = await fakeBridge(() => status);
+    const fixture = await containerService({ hostPort: bridge.port, authToken: "okb_first" });
+    const provider = await fixture.internals.provider(INPUT, "read");
+    await provider.messages("session-1").catch(() => undefined);
+    expect(bridge.requests()).toBeGreaterThan(0);
+    await fixture.internals.provider(INPUT, "read");
+    expect(fixture.starts()).toBe(starts);
   });
 
   test("a request that fails to connect clears the connection too", async () => {

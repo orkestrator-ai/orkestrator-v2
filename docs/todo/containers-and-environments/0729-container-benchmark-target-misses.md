@@ -257,9 +257,9 @@ Task 3 stays open; neither change below sets the target.
   operation's phases, the Docker calls and each call's duration
   (`results.startEnvironment`). On beelink it measured 2.5 to 2.7 s and 16
   calls after 2002's start-path changes (18 before). That figure includes
-  the storage marker helper (about 0.53 s) and the post-ready steps the
-  older warm-start figure leaves out, so it is not comparable with the
-  ≤ 2 s warm-start target.
+  the storage marker helper (446 ms in the completion-based run) and the
+  post-ready steps omitted from the older warm-start figure. The ≤ 2 s
+  warm-start target measures a shorter path.
 
 ### 4. Record the CI numbers, arm64 included
 

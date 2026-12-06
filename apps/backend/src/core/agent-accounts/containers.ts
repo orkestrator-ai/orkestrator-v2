@@ -120,7 +120,7 @@ export interface ContainerRunners {
   labels?: <Name extends string>(
     containerId: string,
     labels: readonly Name[],
-  ) => Promise<Record<Name, string | null>>;
+  ) => Promise<Record<Name, string | null> | undefined>;
 }
 
 /**
@@ -137,7 +137,7 @@ export interface ContainerStartLabels {
 async function readContainerStartLabels(
   runners: ContainerRunners,
   containerId: string,
-): Promise<ContainerStartLabels> {
+): Promise<ContainerStartLabels | undefined> {
   const names = [DOCKER_LABEL_INPUTS_REVISION, DOCKER_LABEL_PROJECT_FILES] as const;
   const read = runners.labels
     ? await runners.labels(containerId, names)
@@ -145,6 +145,7 @@ async function readContainerStartLabels(
         [DOCKER_LABEL_INPUTS_REVISION]: await runners.label(containerId, names[0]),
         [DOCKER_LABEL_PROJECT_FILES]: await runners.label(containerId, names[1]),
       };
+  if (!read) return undefined;
   return {
     inputsRevision: read[DOCKER_LABEL_INPUTS_REVISION],
     projectFiles: read[DOCKER_LABEL_PROJECT_FILES],
@@ -603,7 +604,7 @@ export async function startContainerWithAgentAccounts(
   environment: Environment | null,
   containerId: string,
   runners: ContainerRunners = defaultRunners,
-): Promise<ContainerStartLabels> {
+): Promise<ContainerStartLabels | undefined> {
   // A runtime behind an egress gateway starts only once the gateway's
   // firewall is applied; one left on a gateway's earlier boot is stopped here
   // and started below like any stopped runtime. Whichever container runs the
@@ -621,7 +622,7 @@ export async function startContainerWithAgentAccounts(
     readContainerStartLabels(runners, containerId),
   ]);
   const wasRunning = state.stdout.trim() === "true";
-  if (!wasRunning && environment) {
+  if (!wasRunning && environment && labels) {
     await refreshStagedAgentAccountLogins(context, environment, containerId, runners, labels);
   }
   if (!wasRunning) {

@@ -101,12 +101,9 @@ printf 'rev-7\\t<no value>\\n'
     );
   });
 
-  test("a failed read leaves every label unknown", async () => {
+  test("a failed read is distinguishable from absent labels", async () => {
     await withDockerScript(`#!/bin/sh\nexit 1\n`, async () => {
-      expect(await containerLabels("container-1", ["revision", "files"] as const)).toEqual({
-        revision: null,
-        files: null,
-      });
+      expect(await containerLabels("container-1", ["revision", "files"] as const)).toBeUndefined();
     });
   });
 });

@@ -78,13 +78,13 @@ export function providerCredentialsAllowed(
 /**
  * Several of a container's labels in one `docker inspect` (efficiency report
  * D-1). Labels never change for a container's life, so a start reads them
- * once and passes them on. A label that is absent answers `null`; a failed
- * read answers `null` for every label, as {@link containerLabel} does.
+ * once and passes them on. A label that is absent answers `null`. A failed
+ * inspection returns `undefined` so a caller can retry.
  */
 export async function containerLabels<Name extends string>(
   containerId: string,
   labels: readonly Name[],
-): Promise<Record<Name, string | null>> {
+): Promise<Record<Name, string | null> | undefined> {
   const answer = Object.fromEntries(labels.map((label) => [label, null])) as Record<
     Name,
     string | null
@@ -107,7 +107,7 @@ export async function containerLabels<Name extends string>(
       answer[label] = value && value !== "<no value>" ? value : null;
     });
   } catch {
-    // Every label stays unknown.
+    return undefined;
   }
   return answer;
 }

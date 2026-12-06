@@ -734,13 +734,12 @@ export class NativeAgentSessionOperations {
   ): Promise<NativeAgentSessionProjection | null> {
     const resolved = await this.host.resolveProjectionSession(input);
     if (!resolved) return null;
-    // Validate against the session state view, which carries the same
-    // composer without reading the transcript (efficiency report T-3). Only
-    // the answer below reads the transcript, once.
-    const namesModel =
+    // Prefer body-free state for validation (efficiency report T-3).
+    const needsModelCatalog =
       input.update.modelId !== undefined ||
       input.update.reasoningId !== undefined ||
-      input.update.parameterValues !== undefined;
+      input.update.parameterValues !== undefined ||
+      input.update.fastMode !== undefined;
     const state = await this.host.projections.getSessionStateUpdate(
       {
         environmentId: input.environmentId,
@@ -749,12 +748,15 @@ export class NativeAgentSessionOperations {
         viewVersion: 1,
         forceSnapshot: true,
       },
-      namesModel,
+      needsModelCatalog,
     );
     let composer = state.status === "snapshot" ? state.value.composer : undefined;
-    if (!composer || (namesModel && composer.models.length === 0)) {
-      // Preserve validation from the full projection when there is no usable
-      // composer in the state view, even after cold discovery has settled.
+    const profileId = input.update.executionProfileId;
+    const needsClaudeProfiles =
+      input.agent === "claude" && profileId != null && !composer?.executionProfiles?.length;
+    if (!composer || (needsModelCatalog && composer.models.length === 0) || needsClaudeProfiles) {
+      // Claude's full composer includes the catalogue from /init. Use it when
+      // the state response does not carry the profiles needed for validation.
       composer = (await this.host.projections.refreshProjection(input, true))?.composer;
     }
     if (input.update.modelId !== undefined) {

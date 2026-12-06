@@ -1,9 +1,14 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { CommandContext } from "../src/core/commands/context";
-import { startAssignedContainerRuntimeTask } from "../src/core/commands/environment";
+import { parseContainerLifecycle } from "@orkestrator/protocol/container-lifecycle";
+import { observeCommandInvocations } from "../src/core/shell";
+import {
+  startAssignedContainerRuntimeTask,
+  startEnvironmentOnce,
+} from "../src/core/commands/environment";
 import { resetContainerOwnershipCache } from "../src/core/containers/lifecycle-service";
 import { resetImageManifestCache } from "../src/core/containers/image";
 import { dockerOwnerNamespace } from "../src/core/containers/ownership";
@@ -132,3 +137,95 @@ exit 0
     );
   });
 }
+
+test("post-commit start groups overlap and report the first failure in serial order", async () => {
+  const dir = await tempDir("ork-post-commit-start-");
+  cleanup.push(dir);
+  const owner = dockerOwnerNamespace(dir);
+  const environment = lifecycleEnvironment({
+    containerId: "runtime-1",
+    entryPort: 3000,
+    networkAccessMode: "full",
+    containerLifecycle: {
+      schemaVersion: 1,
+      revision: 1,
+      lastRuntimeGeneration: 1,
+      runtime: { containerId: "runtime-1", runtimeGeneration: 1, owner },
+      storage: { format: "legacy-layer", workspaceGeneration: 1 },
+      outcomes: [],
+    },
+  });
+  const { context } = memoryLifecycleContext([environment], dir);
+  context.runtimeFlavor = "development";
+  const githubError = new Error("GitHub credential failed first in serial order");
+  const accountsError = new Error("Account sync failed before GitHub settled");
+  const githubEntered = Promise.withResolvers<void>();
+  const releaseGitHub = Promise.withResolvers<void>();
+  const accountsEntered = Promise.withResolvers<void>();
+  const portReached = Promise.withResolvers<void>();
+  const rotateScope = spyOn(
+    context.runtime.prMonitor.viewerPermissions,
+    "rotateScope",
+  ).mockImplementation(async () => {
+    const current = await context.storage.getEnvironment(environment.id);
+    const lifecycle = parseContainerLifecycle(current?.containerLifecycle);
+    expect(lifecycle.supported && lifecycle.record.outcomes.at(-1)).toMatchObject({
+      kind: "start",
+      status: "succeeded",
+    });
+    githubEntered.resolve();
+    await releaseGitHub.promise;
+    throw githubError;
+  });
+  Object.assign(context.storage, {
+    loadConfig: async () => ({
+      global: {
+        get enabledAgentPlatforms() {
+          accountsEntered.resolve();
+          throw accountsError;
+        },
+      },
+      repositories: {},
+    }),
+  });
+  const stopObserving = observeCommandInvocations("docker", (args) => {
+    if (args[0] === "port") portReached.resolve();
+  });
+  try {
+    await withDockerScript(
+      `#!/bin/sh
+case "$*" in
+  *State.Running*) printf 'true\\n' ;;
+  *orkestrator-inputs-revision*orkestrator-project-files*) printf 'staged\\tnone\\n' ;;
+  *orkestrator-owner*) printf '${owner}\\trunning\\torkestrator-v2\\truntime-1\\n' ;;
+  'port runtime-1 3000/tcp') printf '127.0.0.1:33000\\n' ;;
+esac
+exit 0
+`,
+      async () => {
+        const start = startEnvironmentOnce(environment.id, context, () => undefined);
+        const settled = start.catch((error: unknown) => error);
+        const started = Promise.all([
+          githubEntered.promise,
+          accountsEntered.promise,
+          portReached.promise,
+        ]);
+        try {
+          const first = await Promise.race([
+            started.then(() => "all entered"),
+            settled,
+            Bun.sleep(2000).then(() => "timed out"),
+          ]);
+          expect(first).toBe("all entered");
+        } finally {
+          releaseGitHub.resolve();
+          await settled;
+        }
+        expect(await settled).toBe(githubError);
+      },
+    );
+  } finally {
+    stopObserving();
+    rotateScope.mockRestore();
+  }
+});

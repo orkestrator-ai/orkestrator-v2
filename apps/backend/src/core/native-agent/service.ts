@@ -970,7 +970,10 @@ export class NativeAgentService {
       ...(containerId
         ? {
             fetch: fetchReportingBridgeFailures(() =>
-              this.options.forgetContainerBridgeConnection?.(connection.agent, containerId),
+              this.options.forgetContainerBridgeConnection?.(connection.agent, containerId, {
+                hostPort: Number(new URL(connection.baseUrl).port || 80),
+                authToken: connection.authToken,
+              }),
             ),
           }
         : {}),

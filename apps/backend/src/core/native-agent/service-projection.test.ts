@@ -28,7 +28,7 @@ import {
 } from "@orkestrator/protocol/review-evidence-frames";
 
 import { UNAPPLIED_NETWORK_RESTRICTION_NOTE } from "./execution-policy.js";
-import { cursorConnection, httpProvider } from "../agent-provider-test-support.js";
+import { codexConnection, cursorConnection, httpProvider } from "../agent-provider-test-support.js";
 
 import {
   ProviderSessionFailedError,
@@ -3078,6 +3078,101 @@ describe("NativeAgentService", () => {
         // Plan/Build fallback itself rather than reading composerControls.
         expect(projection?.composer?.executionProfiles).toBeUndefined();
         expect(projection?.composerControls.map((control) => control.id)).toEqual([]);
+      },
+    );
+  });
+
+  test("validates a Claude execution profile advertised through the bridge init route", async () => {
+    const { provider } = httpProvider((url, init) => {
+      const path = new URL(url).pathname;
+      if (path === "/session/create") return Response.json({ sessionId: "claude-session" });
+      if (path.endsWith("/init")) {
+        return Response.json({ initData: { agents: [{ name: "custom-reviewer" }] } });
+      }
+      if (path.endsWith("/config") && init.method === "POST") return Response.json({});
+      if (path.endsWith("/messages")) return Response.json({ messages: [] });
+      if (path === "/session/claude-session") {
+        return Response.json({ status: "idle", composer: { models: [], modes: [] } });
+      }
+      return new Response("not found", { status: 404 });
+    });
+    await withService(
+      { prefix: "ork-claude-profile-controls-", provider: async () => provider },
+      async ({ service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "claude" as const,
+          logicalSessionKey: "custom-profile-update",
+        };
+        await service.ensureSession(identity);
+        const state = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+        expect(state.status).toBe("snapshot");
+        if (state.status !== "snapshot") throw new Error("Expected progressive state");
+        expect(state.value.composer?.executionProfiles).toBeUndefined();
+        const projection = await service.getProjection(identity);
+        expect(projection?.composer?.executionProfiles?.[0]?.id).toBe("custom-reviewer");
+        await expect(
+          service.updateProjectionControls({
+            ...identity,
+            update: { executionProfileId: "custom-reviewer" },
+          }),
+        ).resolves.toMatchObject({ composer: { selectedExecutionProfileId: "custom-reviewer" } });
+      },
+    );
+  });
+
+  test("validates a Codex Fast mode-only update after cold model discovery", async () => {
+    const requested = Promise.withResolvers<void>();
+    const catalog = Promise.withResolvers<void>();
+    let fastMode = false;
+    const { provider } = httpProvider((url, init) => {
+      const path = new URL(url).pathname;
+      if (path === "/session/create") return Response.json({ sessionId: "codex-session" });
+      if (path.endsWith("/config")) {
+        if (init.method === "POST") fastMode = JSON.parse(String(init.body)).fastMode === true;
+        return Response.json({
+          model: codexConnection.model,
+          mode: "build",
+          fastMode,
+          durable: true,
+        });
+      }
+      if (path.endsWith("/status")) return Response.json({ status: "idle" });
+      if (path.endsWith("/messages")) return Response.json({ messages: [] });
+      return new Response("not found", { status: 404 });
+    }, codexConnection);
+    const invoke: Invoke = async <T>(command: string): Promise<T> => {
+      if (command !== "get_native_agent_model_catalog") throw new Error(`Unexpected ${command}`);
+      requested.resolve();
+      await catalog.promise;
+      return [
+        { platform: "codex", id: codexConnection.model, label: "Codex", supportsSpeed: true },
+      ] as T;
+    };
+    await withService(
+      { prefix: "ork-codex-cold-fast-mode-", provider: async () => provider, invoke },
+      async ({ service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "codex" as const,
+          logicalSessionKey: "fast-mode-update",
+        };
+        await service.ensureSession(identity);
+        const pending = service.updateProjectionControls({
+          ...identity,
+          update: { fastMode: true },
+        });
+        const settled = pending.catch(() => undefined);
+        try {
+          await requested.promise;
+          await Bun.sleep(0);
+          expect(fastMode).toBe(false);
+        } finally {
+          catalog.resolve();
+          await settled;
+        }
+        await expect(pending).resolves.toMatchObject({ composer: { fastModeEnabled: true } });
+        expect(fastMode).toBe(true);
       },
     );
   });

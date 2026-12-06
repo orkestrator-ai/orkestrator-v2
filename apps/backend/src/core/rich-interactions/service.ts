@@ -146,6 +146,11 @@ export interface RichInteractionServiceOptions {
   ) => boolean;
 }
 
+/** A receipt the outbox sweep still has to move forward. */
+function isOutstanding(receipt: StoredReceipt): boolean {
+  return receipt.delivery === "pending" || receipt.delivery === "queued";
+}
+
 /** Delivery attempts before an un-enqueueable follow-up is reported as unknown. */
 const MAX_DISPATCH_ATTEMPTS = 5;
 const OUTBOX_PAGE_SIZE = 200;
@@ -153,7 +158,11 @@ const OPERATION_STARTED = "Operation started; awaiting its outcome.";
 
 export class RichInteractionService {
   private readonly now: () => Date;
-  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set by {@link start}, cleared by {@link stop}: whether the sweep may arm. */
+  private sweepIntervalMs: number | null = null;
+  private sweepRequested = false;
+  private sweptReceiptRevision: number | null = null;
   private readonly sweepCursors = { pending: "", queued: "" };
   private sweeping: Promise<void> | null = null;
   private readonly inFlight = new Map<string, Promise<StoredReceipt>>();
@@ -912,7 +921,20 @@ export class RichInteractionService {
   deliver(receiptId: string): Promise<StoredReceipt> {
     const running = this.inFlight.get(receiptId);
     if (running) return running;
-    const work = this.deliverOnce(receiptId).finally(() => this.inFlight.delete(receiptId));
+    const work = this.deliverOnce(receiptId)
+      .then(
+        (receipt) => {
+          // Still outstanding: the sweep retries it, so it must be armed.
+          if (isOutstanding(receipt)) this.armSweep();
+          return receipt;
+        },
+        (error: unknown) => {
+          // The receipt's state is unknown; one sweep finds out.
+          this.armSweep();
+          throw error;
+        },
+      )
+      .finally(() => this.inFlight.delete(receiptId));
     this.inFlight.set(receiptId, work);
     return work;
   }
@@ -1131,18 +1153,23 @@ export class RichInteractionService {
     return publicReceipt(receipt.delivery === "pending" ? await this.deliver(receiptId) : receipt);
   }
 
-  /** Advances every outstanding receipt; called on a timer and at startup (restart recovery). */
+  /** Advances a bounded page of pending and queued receipts. */
   sweep(): Promise<void> {
     if (this.sweeping) return this.sweeping;
+    this.sweepRequested = false;
     this.sweeping = (async () => {
-      const outstanding = this.store().read((tx) =>
+      const store = this.store();
+      // Read the revision before scanning so a concurrent commit cannot be
+      // acknowledged without giving the next pass a chance to see it.
+      this.sweptReceiptRevision = store.receiptRevision();
+      const outstanding = store.read((tx) =>
         (["pending", "queued"] as const).flatMap((state) => {
-          const page = tx.listOutstandingReceipts(
-            state,
-            this.sweepCursors[state],
-            OUTBOX_PAGE_SIZE,
-          );
-          this.sweepCursors[state] = page.length === OUTBOX_PAGE_SIZE ? page.at(-1)!.receiptId : "";
+          const cursor = this.sweepCursors[state];
+          const page = tx.listOutstandingReceipts(state, cursor, OUTBOX_PAGE_SIZE);
+          const next = page.length === OUTBOX_PAGE_SIZE ? page.at(-1)!.receiptId : "";
+          this.sweepCursors[state] = next;
+          // On wraparound, check once from the start for work left behind.
+          if (cursor || next) this.sweepRequested = true;
           return page;
         }),
       );
@@ -1153,20 +1180,62 @@ export class RichInteractionService {
       }
     })().finally(() => {
       this.sweeping = null;
+      this.scheduleSweepCheck();
     });
     return this.sweeping;
   }
 
+  /** Recover on startup, then retry deliveries or check for peer commits. */
   start(intervalMs = 5_000): void {
-    if (this.sweepTimer) return;
-    void this.sweep();
-    this.sweepTimer = setInterval(() => void this.sweep(), intervalMs);
-    this.sweepTimer.unref?.();
+    if (this.sweepIntervalMs !== null) return;
+    this.sweepIntervalMs = intervalMs;
+    this.runSweep();
   }
 
   stop(): void {
-    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepIntervalMs = null;
+    if (this.sweepTimer) clearTimeout(this.sweepTimer);
     this.sweepTimer = null;
+    this.sweepRequested = false;
+  }
+
+  /** Whether a delivery retry is scheduled, excluding the idle revision check. */
+  get sweepArmed(): boolean {
+    return this.sweepTimer !== null && this.sweepRequested;
+  }
+
+  private armSweep(): void {
+    if (this.sweepIntervalMs === null) return;
+    this.sweepRequested = true;
+    this.scheduleSweepCheck();
+  }
+
+  private scheduleSweepCheck(): void {
+    if (this.sweepIntervalMs === null || this.sweepTimer) return;
+    this.sweepTimer = setTimeout(() => {
+      this.sweepTimer = null;
+      // The running pass schedules another check at completion. Keep any
+      // retry request made by its deliveries or by another local submission.
+      if (this.sweeping) return;
+      try {
+        if (this.sweepRequested || this.store().receiptRevision() !== this.sweptReceiptRevision) {
+          this.runSweep();
+          return;
+        }
+      } catch (error) {
+        log.warn("sweep.failed", { error: formatLogError(error) });
+      }
+      this.scheduleSweepCheck();
+    }, this.sweepIntervalMs);
+    this.sweepTimer.unref?.();
+  }
+
+  /** A sweep nobody awaits: a failure is logged and retried, never left unhandled. */
+  private runSweep(): void {
+    this.sweep().catch((error: unknown) => {
+      log.warn("sweep.failed", { error: formatLogError(error) });
+      this.armSweep();
+    });
   }
 
   // -------------------------------------------------------------------------

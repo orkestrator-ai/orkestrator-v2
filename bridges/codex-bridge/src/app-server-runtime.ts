@@ -351,6 +351,12 @@ export class AppServerRuntime {
     return this.sessions.getStatus(...args);
   }
 
+  getTranscriptStamp(
+    ...args: Parameters<CodexRuntimeSessions["getTranscriptStamp"]>
+  ): ReturnType<CodexRuntimeSessions["getTranscriptStamp"]> {
+    return this.sessions.getTranscriptStamp(...args);
+  }
+
   getActivity(
     ...args: Parameters<CodexRuntimeSessions["getActivity"]>
   ): ReturnType<CodexRuntimeSessions["getActivity"]> {

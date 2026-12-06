@@ -1184,10 +1184,17 @@ export class ChangeLedger {
     openedSeq: number,
     closedSeq: number,
   ): ToolWindowRow[] {
+    // Two seeks on `change_tool_windows_worktree_closed` (worktree_id,
+    // closed_seq), created by `LedgerRetirement.ensureIndexes`: the windows
+    // still open, and those closed at or after `openedSeq`. The single `OR`
+    // form visited every window the worktree ever had (efficiency S-12).
     return this.db
       .query(
-        `SELECT * FROM change_tool_windows WHERE worktree_id = ?1 AND window_id != ?2
-           AND opened_seq <= ?4 AND (closed_seq IS NULL OR closed_seq >= ?3)`,
+        `SELECT * FROM change_tool_windows WHERE worktree_id = ?1 AND closed_seq IS NULL
+           AND window_id != ?2 AND opened_seq <= ?4
+         UNION ALL
+         SELECT * FROM change_tool_windows WHERE worktree_id = ?1 AND closed_seq >= ?3
+           AND window_id != ?2 AND opened_seq <= ?4`,
       )
       .all(worktreeId, windowId, openedSeq, closedSeq) as ToolWindowRow[];
   }

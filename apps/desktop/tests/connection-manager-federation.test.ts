@@ -855,6 +855,59 @@ test("disabling an active route fences requests when every alternative is unreac
   }
 });
 
+test("a new window verifies a route while a saved machine is handing over", async () => {
+  const hosts = {
+    "https://a.example": { installationId: "bk_a" },
+    "https://b.example": { installationId: "bk_a" },
+  };
+  const gateways = installGateways(hosts);
+  const fetchGateway = globalThis.fetch;
+  const handover = Promise.withResolvers<void>();
+  const releaseHandover = Promise.withResolvers<void>();
+  let fallbackHellos = 0;
+  globalThis.fetch = Object.assign(
+    mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.origin === "https://b.example" && url.pathname === "/__orkestrator/hello") {
+        fallbackHellos += 1;
+        if (fallbackHellos === 1) {
+          handover.resolve();
+          await releaseHandover.promise;
+        }
+      }
+      return fetchGateway(input, init);
+    }),
+    { preconnect: fetchGateway.preconnect },
+  );
+  const connections = manager(
+    new MemoryStore(
+      catalogue([
+        savedBackend("a", Object.keys(hosts), { verifiedInstallationId: "bk_a" as never }),
+      ]),
+    ),
+  );
+  try {
+    await connections.initialize();
+    await connections.bind("window", "a");
+    await connections.setRouteEnabled("a", "https-a-0", false, "window");
+    await handover.promise;
+    await expect(connections.bind("new-window", "a")).resolves.toMatchObject({
+      activeConnectionId: "a",
+    });
+    expect(fallbackHellos).toBe(2);
+    releaseHandover.resolve();
+    await until(
+      () =>
+        gateways.requests.filter(
+          ({ origin, path }) => origin === "https://b.example" && path === "/__orkestrator/hello",
+        ).length === 2,
+    );
+  } finally {
+    releaseHandover.resolve();
+    connections.dispose();
+  }
+});
+
 test("useRoute releases a transport if its requesting scope closes while dialing", async () => {
   const gateways = installGateways({
     "https://a.example": { installationId: "bk_a" },

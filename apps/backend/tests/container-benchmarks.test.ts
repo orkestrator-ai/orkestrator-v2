@@ -12,7 +12,7 @@
  * on stdout; nothing here records commands, paths or file contents.
  */
 import { benchmarkTeardown, cleanupBenchmarkResources } from "./container-benchmark-teardown";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -94,6 +94,54 @@ function recordDockerCalls() {
     },
   };
 }
+
+/** Each sample follows its own invocation, even when commands overlap. */
+function recordDockerTimings(step: string, ids: CallIdentities) {
+  const timings: Array<{ key: string; durationMs: Promise<number> }> = [];
+  const seen: Record<string, number> = {};
+  const stop = observeCommandInvocations("docker", (args, durationMs) => {
+    const call = Object.keys(attributeCalls([{ step, args }], ids))[0]!;
+    seen[call] = (seen[call] ?? 0) + 1;
+    timings.push({ key: `${call} #${seen[call]}`, durationMs });
+  });
+  return { timings, stop };
+}
+
+test("command timings follow each completion while commands overlap", async () => {
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const durations: Promise<number>[] = [];
+  const stop = observeCommandInvocations(process.execPath, (_args, durationMs) =>
+    durations.push(durationMs),
+  );
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ork-command-timing-"));
+  const release = path.join(dir, "release");
+  const long = runCommand(process.execPath, [
+    "-e",
+    "while (!(await Bun.file(process.argv[1]).exists())) await Bun.sleep(10);",
+    release,
+  ]);
+  // This handler also covers a child startup failure before the assertions.
+  void long.catch(() => undefined);
+  try {
+    now = 10;
+    const short = runCommand(process.execPath, ["-e", ""]);
+    now = 30;
+    await short;
+    expect(await durations[1]).toBe(20);
+    now = 80;
+    await fs.writeFile(release, "");
+    await long;
+    now = 1000; // Backend work after both invocations completed.
+    expect(await Promise.all(durations)).toEqual([80, 20]);
+  } finally {
+    stop();
+    clock.mockRestore();
+    await fs.writeFile(release, "");
+    await long.catch(() => undefined);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 /**
  * Starts a runtime the way `startContainerWithAgentAccounts`
@@ -565,21 +613,14 @@ describe("stop_environment", () => {
           // Each Docker call's duration is the gap to the next one: the stop
           // path makes them one at a time. A repeated `<target> <verb>` is
           // numbered in call order, so the drain's exec stays apart.
-          const starts: Array<{ at: number; key: string }> = [];
-          const seen: Record<string, number> = {};
-          const stopObserving = observeCommandInvocations("docker", (args) => {
-            const call = Object.keys(attributeCalls([{ step: "stop", args }], ids))[0]!;
-            seen[call] = (seen[call] ?? 0) + 1;
-            starts.push({ at: performance.now(), key: `${call} #${seen[call]}` });
-          });
+          const timing = recordDockerTimings("stop", ids);
           const stop = await timed(() =>
             stopEnvironmentOnce(id, fixture.context, () => undefined),
-          ).finally(stopObserving);
-          const ended = performance.now();
+          ).finally(timing.stop);
           total.push(stop.ms);
-          starts.forEach((call, at) => {
-            (calls[call.key] ??= []).push((starts[at + 1]?.at ?? ended) - call.at);
-          });
+          for (const { key, durationMs } of timing.timings) {
+            (calls[key] ??= []).push(await durationMs);
+          }
           const record = parseContainerLifecycle(
             (await fixture.context.storage.getEnvironment(id))?.containerLifecycle,
           );
@@ -603,6 +644,87 @@ describe("stop_environment", () => {
         };
       }
       results.stopEnvironment = report;
+    },
+    TIMEOUT,
+  );
+});
+
+describe("start_environment", () => {
+  bench(
+    "start_environment through the backend, from the command to the last post-ready step",
+    async () => {
+      const { startEnvironmentOnce, stopEnvironmentOnce } =
+        await import("../src/core/commands/environment");
+      const id = `env-${RUN}-start`;
+      const runtime = await freshRuntime(id, "restricted");
+      const { containerId, fixture } = runtime;
+      // Setup already ran for this runtime, as on any restart after the first,
+      // so the start ends at its last post-ready step rather than in a setup
+      // script. The fixture is an agent-test profile: the GitHub credential
+      // group is skipped there, as it is in the user's agent-test profiles.
+      await fixture.context.storage.updateEnvironment(id, {
+        setupScriptsComplete: true,
+        setupPhase: "ready",
+      });
+      const ids: CallIdentities = {
+        runtime: [containerId],
+        gateway: [(await egressGatewayOf(containerId)) ?? ""].filter(Boolean),
+      };
+      const total: number[] = [];
+      const outsideOperation: number[] = [];
+      const dockerCalls: number[] = [];
+      const phases: Record<string, number[]> = {};
+      const breakdowns: Array<Record<string, number>> = [];
+      const callMs: Record<string, number[]> = {};
+      for (let index = 0; index < 5; index += 1) {
+        await stopEnvironmentOnce(id, fixture.context, () => undefined);
+        const recorder = recordDockerCalls();
+        recorder.step("start");
+        const timing = recordDockerTimings("start", ids);
+        const start = await timed(() =>
+          startEnvironmentOnce(id, fixture.context, () => undefined),
+        ).finally(() => {
+          recorder.stop();
+          timing.stop();
+        });
+        expect(timing.timings).toHaveLength(start.dockerCalls);
+        for (const { key, durationMs } of timing.timings) {
+          const duration = await durationMs;
+          expect(duration).toBeGreaterThanOrEqual(0);
+          expect(duration).toBeLessThanOrEqual(start.ms);
+          (callMs[key] ??= []).push(duration);
+        }
+        total.push(start.ms);
+        dockerCalls.push(start.dockerCalls);
+        const attributed = attributeCalls(recorder.calls, ids);
+        expect(Object.values(attributed).reduce((sum, count) => sum + count, 0)).toBe(
+          start.dockerCalls,
+        );
+        expect(Object.keys(attributed)).toContain("start runtime start");
+        breakdowns.push(attributed);
+        const record = parseContainerLifecycle(
+          (await fixture.context.storage.getEnvironment(id))?.containerLifecycle,
+        );
+        const outcome = record.supported ? record.record.outcomes.at(-1) : undefined;
+        expect(outcome?.kind).toBe("start");
+        expect(outcome?.status).toBe("succeeded");
+        // After the operation commits: the second post-ready group, the
+        // status write and the diff and PR monitors.
+        outsideOperation.push(start.ms - (outcome?.durationMs ?? 0));
+        for (const entry of outcome?.phases ?? []) (phases[entry.phase] ??= []).push(entry.ms);
+      }
+      results.startEnvironment = {
+        total: summarize(total),
+        outsideOperation: summarize(outsideOperation),
+        phases: Object.fromEntries(
+          Object.entries(phases).map(([phase, samples]) => [phase, summarize(samples)]),
+        ),
+        dockerCalls: summarize(dockerCalls),
+        dockerCallBreakdown: collectBreakdowns(breakdowns),
+        dockerCallMs: Object.fromEntries(
+          Object.entries(callMs).map(([key, samples]) => [key, summarize(samples)]),
+        ),
+      };
     },
     TIMEOUT,
   );

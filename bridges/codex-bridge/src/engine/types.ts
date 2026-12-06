@@ -352,8 +352,6 @@ export interface StartThreadOptions {
 
 export interface ResumeThreadOptions {
   config: EngineTurnConfig;
-  /** Ask the engine to return reconstructed turn history. */
-  includeTurns?: boolean;
 }
 
 export interface ReadThreadOptions {

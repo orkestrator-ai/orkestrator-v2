@@ -87,7 +87,12 @@ export class LedgerRetirement {
    * task 6): a pruning candidate's selection; the open tool windows, which
    * every retention pass and startup read; and a purged binding's provider
    * turns, found by frame key. The last two are partial indexes, holding only
-   * the rows those queries ask for.
+   * the rows those queries ask for. `change_tool_windows_worktree_closed`
+   * lets closing a window seek the worktree's open and recently closed
+   * windows instead of visiting every window it ever had (efficiency S-12);
+   * building it reads the table once, on the first open after an upgrade.
+   * Adding an index here rather than through a schema version keeps the file
+   * readable by an older build, which refuses a newer version.
    */
   ensureIndexes(): void {
     const db = this.db;
@@ -98,6 +103,7 @@ export class LedgerRetirement {
       CREATE INDEX IF NOT EXISTS change_turn_boundaries_age ON change_turn_boundaries (${TURN_AGE}, turn_id);
       CREATE INDEX IF NOT EXISTS change_selections_measurement ON change_selections (measurement_id);
       CREATE INDEX IF NOT EXISTS change_tool_windows_open_only ON change_tool_windows (window_id) WHERE lifecycle = 'open';
+      CREATE INDEX IF NOT EXISTS change_tool_windows_worktree_closed ON change_tool_windows (worktree_id, closed_seq);
       CREATE INDEX IF NOT EXISTS change_evidence_provider_turn_frames ON change_evidence (frame_key) WHERE owner_kind = 'provider-turn';
     `);
     this.indexedDatabase = db;

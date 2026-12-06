@@ -7,6 +7,7 @@ import {
   DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
   type NativeAgentLiveUpdate,
+  type NativeAgentPendingUpdate,
 } from "@orkestrator/protocol/native-agent";
 import {
   NATIVE_AGENT_ACTIVITY_EVENT,
@@ -79,7 +80,15 @@ export interface NativeSessionLiveRead {
   logicalSessionKey: string;
   transcriptToken?: string;
   stateToken?: string;
+  /**
+   * Read only these parts: every wake since the last read was a bridge hint
+   * naming them (efficiency report T-4). Absent: read both.
+   */
+  parts?: readonly BridgeHintPart[];
 }
+
+/** A part a revision-carrying bridge hint names as moved. */
+export type BridgeHintPart = "state" | "transcript";
 
 export interface NativeSessionPushTopicOptions {
   /** The same combined read the live view sends, with the observer's own tokens. */
@@ -108,6 +117,12 @@ export interface NativeSessionPushTopicOptions {
   now?: () => number;
 }
 
+/** The answer for a part a narrowed read skipped: kept apart from a real `pending`. */
+const SKIPPED: NativeAgentPendingUpdate = {
+  viewVersion: NATIVE_AGENT_LIVE_UPDATE_VERSION,
+  status: "pending",
+};
+
 type PartStatus = "ok" | "missing" | "unavailable" | "pending" | "unknown";
 
 interface Observer {
@@ -135,6 +150,16 @@ interface Observer {
   lastReadAt: number;
   /** When the scheduled read is due. */
   dueAt: number;
+  /**
+   * What the next read owes: `all`, or only the parts bridge hints named
+   * when nothing else has woken or scheduled the observer since the last
+   * read began (efficiency report T-4).
+   */
+  owed: "all" | Set<BridgeHintPart>;
+  /** The scheduled read was made due by a bridge hint, not the cadence. */
+  hintRead: boolean;
+  /** When the last read of both parts started; the backstop covers each part. */
+  lastFullReadAt: number;
   stopped: boolean;
   stopObserving: (() => void) | null;
   /** A connection subscribes to the key (the hub retained it). */
@@ -156,6 +181,8 @@ export interface NativeSessionPushTopicMetrics {
   bridgeWakes: number;
   /** Observers currently reading on bridge hints plus the backstop. */
   bridgeObservers: number;
+  /** Reads that covered only the parts a bridge hint named (efficiency report T-4). */
+  narrowedReads: number;
 }
 
 const defaultTimers: PushHubTimers = {
@@ -190,7 +217,14 @@ export class NativeSessionPushTopic implements PushTopicProvider {
   private readonly timers: PushHubTimers;
   private readonly processGeneration = randomBytes(6).toString("base64url");
   private generationCounter = 0;
-  private readonly counters = { reads: 0, readFailures: 0, changes: 0, wakes: 0, bridgeWakes: 0 };
+  private readonly counters = {
+    reads: 0,
+    readFailures: 0,
+    changes: 0,
+    wakes: 0,
+    bridgeWakes: 0,
+    narrowedReads: 0,
+  };
   private readonly now: () => number;
 
   constructor(private readonly options: NativeSessionPushTopicOptions) {
@@ -273,6 +307,9 @@ export class NativeSessionPushTopic implements PushTopicProvider {
       bridgeWakeAgain: false,
       lastReadAt: Number.NEGATIVE_INFINITY,
       dueAt: 0,
+      owed: "all",
+      hintRead: false,
+      lastFullReadAt: Number.NEGATIVE_INFINITY,
       stopped: false,
       stopObserving: null,
       hubRetained,
@@ -344,9 +381,11 @@ export class NativeSessionPushTopic implements PushTopicProvider {
    * observer reading on hints (`bridgeBackoff`) or an in-flight read that
    * may be about to switch onto hints. `providerSessionId` undefined means the stream lost or
    * regained continuity: every such observer of the provider reads, and falls
-   * back to its cadence if the stream is no longer live. `parts` (what moved)
-   * is informational: the read is conditional on both parts, so a part that
-   * did not move answers `unchanged`. A hint never reads sooner than
+   * back to its cadence if the stream is no longer live. `parts` (what moved,
+   * from a bridge carrying revisions) narrows the read the hint makes due to
+   * those parts, unless something else also woke the observer, the observer
+   * holds no settled token for the other part, or the read is also its
+   * cadence read; a hint without parts reads both. A hint never reads sooner than
    * {@link NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS} after the previous read.
    * Activity and projections still come from reads.
    */
@@ -354,7 +393,7 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     environmentId: string,
     agent: string,
     providerSessionId?: string,
-    _parts?: readonly ("state" | "transcript")[],
+    parts?: readonly BridgeHintPart[],
   ): void {
     for (const observer of this.observers.values()) {
       if (!observer.bridgeBackoff && !observer.reading) continue;
@@ -375,10 +414,14 @@ export class NativeSessionPushTopic implements PushTopicProvider {
           observer.bridgeWakeCandidatesOverflow = true;
         }
         observer.bridgeWakeCandidate = providerSessionId;
+        // The candidate may be a session this observer is switching onto.
+        observer.owed = "all";
         continue;
       }
       // A continuity hint (connect, gap, loss) is one event: read at once.
-      this.wakeFromBridge(observer, providerSessionId === undefined);
+      const immediate = providerSessionId === undefined;
+      this.owe(observer, immediate ? undefined : parts);
+      this.wakeFromBridge(observer, immediate);
     }
   }
 
@@ -408,8 +451,34 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     }
   }
 
+  /** Records what the next read must cover; `undefined` parts means both. */
+  private owe(observer: Observer, parts: readonly BridgeHintPart[] | undefined): void {
+    if (!parts?.length) {
+      observer.owed = "all";
+      return;
+    }
+    if (observer.owed === "all") return;
+    for (const part of parts) observer.owed.add(part);
+  }
+
+  /**
+   * The parts this read may narrow to, or `undefined` for both. Only a read a
+   * hint made due narrows, and only while the last full read is within the
+   * backstop, so a run of single-part hints never postpones the other part's
+   * backstop. Narrowing also needs a settled token for the part it skips, so
+   * that part keeps an answer the observer already holds.
+   */
+  private narrowedParts(observer: Observer, owed: Observer["owed"]): BridgeHintPart[] | undefined {
+    if (owed === "all" || owed.size !== 1 || !observer.hintRead) return undefined;
+    if (this.now() - observer.lastFullReadAt >= NATIVE_SESSION_BRIDGE_BACKSTOP_MS) return undefined;
+    if (observer.transcriptStatus !== "ok" || observer.stateStatus !== "ok") return undefined;
+    if (!observer.transcriptToken || !observer.stateToken) return undefined;
+    return Array.from(owed);
+  }
+
   private wakeObserver(observer: Observer): void {
     if (observer.stopped) return;
+    observer.owed = "all";
     this.counters.wakes += 1;
     observer.quietIndex = 0;
     try {
@@ -435,7 +504,7 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     const delay = immediate ? 0 : this.bridgeWakeDelay(observer);
     // A read already due sooner covers this hint.
     if (observer.timer !== null && observer.dueAt <= this.now() + delay) return;
-    this.schedule(observer, delay);
+    this.schedule(observer, delay, true);
   }
 
   private noteBridgeWake(observer: Observer): void {
@@ -468,9 +537,10 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     observer.timer = null;
   }
 
-  private schedule(observer: Observer, delayMs: number): void {
+  private schedule(observer: Observer, delayMs: number, byHint = false): void {
     if (observer.stopped) return;
     this.cancel(observer);
+    observer.hintRead = byHint;
     observer.dueAt = this.now() + delayMs;
     observer.timer = this.timers.setTimeout(() => {
       observer.timer = null;
@@ -490,13 +560,19 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     observer.bridgeWakeCandidate = undefined;
     observer.bridgeWakeCandidatesOverflow = false;
     observer.lastReadAt = this.now();
+    const narrowed = this.narrowedParts(observer, observer.owed);
+    if (!narrowed) observer.lastFullReadAt = observer.lastReadAt;
+    // Wakes from here on are owed by the next read.
+    observer.owed = new Set();
     this.counters.reads += 1;
+    if (narrowed) this.counters.narrowedReads += 1;
     let update: NativeAgentLiveUpdate | null = null;
     try {
       update = await this.options.readLiveUpdate({
         ...observer.parsed,
         ...(observer.transcriptToken ? { transcriptToken: observer.transcriptToken } : {}),
         ...(observer.stateToken ? { stateToken: observer.stateToken } : {}),
+        ...(narrowed ? { parts: narrowed } : {}),
       });
     } catch (error) {
       this.counters.readFailures += 1;
@@ -507,9 +583,14 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     if (!update) {
       observer.bridgeBackoff = false;
       observer.bridgeWakeAgain = false;
+      observer.owed = "all";
       this.schedule(observer, observer.wakeAgain ? 0 : NATIVE_SESSION_OBSERVE_ERROR_MS);
       return;
     }
+    // A part this read skipped answers `pending` unread: nothing to apply.
+    const skipped = (part: BridgeHintPart) => narrowed !== undefined && !narrowed.includes(part);
+    if (skipped("transcript")) update = { ...update, transcript: SKIPPED };
+    if (skipped("state")) update = { ...update, state: SKIPPED };
     const parts = this.apply(observer, update);
     if (parts.length > 0) {
       observer.revision += 1;
@@ -535,19 +616,25 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     ) {
       this.noteBridgeWake(observer);
       observer.bridgeWakeAgain = true;
+      observer.owed = "all";
     }
-    const delay = this.nextDelay(observer, update, parts.length > 0);
-    observer.bridgeBackoff = delay === NATIVE_SESSION_BRIDGE_BACKSTOP_MS;
+    const cadence = this.nextDelay(observer, update, parts.length > 0);
+    observer.bridgeBackoff = cadence === NATIVE_SESSION_BRIDGE_BACKSTOP_MS;
+    const delay = narrowed
+      ? Math.min(
+          cadence,
+          Math.max(0, observer.lastFullReadAt + NATIVE_SESSION_BRIDGE_BACKSTOP_MS - this.now()),
+        )
+      : cadence;
     const bridgeAgain = observer.bridgeWakeAgain && observer.bridgeBackoff;
     observer.bridgeWakeAgain = false;
-    this.schedule(
-      observer,
-      observer.wakeAgain
-        ? 0
-        : bridgeAgain
-          ? Math.min(delay, this.bridgeWakeDelay(observer))
-          : delay,
-    );
+    const next = observer.wakeAgain
+      ? 0
+      : bridgeAgain
+        ? Math.min(delay, this.bridgeWakeDelay(observer))
+        : delay;
+    // Only a read a hint made due may narrow; the cadence reads both.
+    this.schedule(observer, next, !observer.wakeAgain && bridgeAgain && next < delay);
   }
 
   /** Applies one answer to the observer and returns the parts that moved. */
@@ -595,7 +682,10 @@ export class NativeSessionPushTopic implements PushTopicProvider {
   }
 
   private nextDelay(observer: Observer, update: NativeAgentLiveUpdate, changed: boolean): number {
-    if (update.transcript.status === "pending" || update.state.status === "pending") {
+    if (
+      (update.transcript.status === "pending" && update.transcript !== SKIPPED) ||
+      (update.state.status === "pending" && update.state !== SKIPPED)
+    ) {
       return NATIVE_SESSION_OBSERVE_PENDING_MS;
     }
     const bridge = this.bridgeWake(observer);
@@ -653,5 +743,6 @@ export function nativeSessionLiveReadInput(input: NativeSessionLiveRead) {
     liveWindow: { ...DEFAULT_NATIVE_AGENT_LIVE_WINDOW },
     ...(input.transcriptToken === undefined ? {} : { transcriptToken: input.transcriptToken }),
     ...(input.stateToken === undefined ? {} : { stateToken: input.stateToken }),
+    ...(input.parts?.length ? { parts: input.parts } : {}),
   };
 }

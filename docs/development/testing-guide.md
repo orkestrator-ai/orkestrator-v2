@@ -434,7 +434,7 @@ capacity queue:
 
 | Group | Contents | Scheduling |
 | --- | --- | --- |
-| Workspace | Web, backend, desktop, public web, CLI, toolchain, and protocol package tests | Turbo runs at most two package tasks; ordinary packages get up to two Bun workers. The backend gets up to four in the default tier, and retains its two-worker ceiling in slow/all tiers |
+| Workspace | Web, backend, desktop, public web, CLI, toolchain, and protocol package tests | Turbo runs at most two package tasks; ordinary packages get up to two Bun workers. The backend gets up to four in the default tier, and retains its two-worker ceiling in slow/all tiers. A run that selects only `workspace` (`ORKESTRATOR_TEST_GROUPS=workspace`, the CI shard) runs one package at a time with the host's cores less one, up to four workers |
 | Root | Root renderer and repository-contract tests plus agent artifact and fixture-server support tests | Receives the remaining worker budget: one worker on a large host, up to two on smaller ones |
 | Bridges | ACP, Claude, Codex, Cursor, and Pi bridge tests | Turbo runs two bridge tasks, each with one Bun worker |
 | Protocol | Regeneration check for the committed Codex protocol lockfile | One independent command |
@@ -2302,7 +2302,12 @@ that only waits (for example `TerminalHistory`, `McpManagementService`,
 `SharedScanQueue` and `DiffStatsTracking`); await it, or the fixture's `stop()`, before the removal.
 `tests/temp-sweep.ts` is the fallback for prefixes that cannot be removed at
 source: it removes a PID-owned directory only when that PID is dead and the
-directory is past its age limit. Some entries in a shared temporary directory
+directory is past its age limit. The test preloads sweep their own leftovers
+(Git config, worktree and private `TMPDIR` directories, listed in
+`tests/test-temp-sweeps.ts`). The aggregate runner runs those three sweeps once
+before the groups start and sets `ORKESTRATOR_TEST_TEMP_SWEPT=1`, so the
+preloads skip them instead of repeating them for every test file; a direct
+`bun test` still sweeps in each process. Some entries in a shared temporary directory
 are not leaks: `orkestrator-test-run.*` (failure logs, kept 7 days by
 `scripts/test-all.ts`), `orkestrator-test-scheduler-v1-<uid>`,
 `orkestrator-test-timings.*`, `orkestrator-mcp-locks-<uid>`, and other tools'

@@ -212,6 +212,8 @@ const SETTLED_OPERATION = new Set([
 ]);
 
 export class CredentialRecordStore {
+  private readonly commitListeners = new Set<() => void>();
+
   constructor(
     private readonly options: {
       database: () => StorageDatabase;
@@ -253,10 +255,38 @@ export class CredentialRecordStore {
     return record?.id === id ? record : null;
   }
 
+  /** A cheap change token for detecting writes from another backend. */
+  revisionToken(): string {
+    const database = this.database();
+    return [
+      CREDENTIAL_CONNECTIONS_STORE,
+      CREDENTIAL_GRANTS_STORE,
+      CREDENTIAL_OPERATIONS_STORE,
+      CREDENTIAL_REQUESTS_STORE,
+      CREDENTIAL_RUN_CLEANUP_STORE,
+      CREDENTIAL_VAULT_CLEANUP_STORE,
+    ]
+      .map((store) => database.storeRevision(store))
+      .join(":");
+  }
+
   /** Runs `fn` in one transaction over the credential stores. */
   transaction<T>(fn: (rows: CredentialRows) => T): T {
     const database = this.database();
-    return database.transaction(() => fn(new CredentialRows(database)));
+    const result = database.transaction(() => fn(new CredentialRows(database)));
+    for (const listener of this.commitListeners) listener();
+    return result;
+  }
+
+  /**
+   * Calls `listener` after each {@link transaction} returns, so the service
+   * can re-arm its sweep for what the write left outstanding. The listener
+   * must not throw or write; it may run inside an enclosing transaction, so a
+   * listener that reads defers the read. Returns the unsubscribe.
+   */
+  onCommit(listener: () => void): () => void {
+    this.commitListeners.add(listener);
+    return () => void this.commitListeners.delete(listener);
   }
 
   // --- Connections -----------------------------------------------------------

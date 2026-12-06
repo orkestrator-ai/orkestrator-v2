@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -12,24 +11,20 @@ if (process.platform === "win32") {
 const packageRoot = path.resolve(import.meta.dir, "..");
 const output = path.join(packageRoot, "dist");
 
-function run(command: string, args: string[]): number {
-  const result = spawnSync(command, args, { cwd: packageRoot, stdio: "inherit", env: process.env });
-  return result.status ?? 1;
-}
-
+/**
+ * Bundles the Electron main process and preloads. It does not typecheck: the
+ * package's Turbo `build` task depends on its cached `typecheck` task
+ * (apps/desktop/turbo.json), which checks these sources and more, so a type
+ * error still fails `mise run build` without a second `bun check`.
+ */
 export async function buildDesktop(
   dependencies: {
-    typecheck?: () => number;
     removeOutput?: () => void;
     bundle?: typeof bundleElectron;
     reportError?: (message: string) => void;
     reportArtifact?: (message: string) => void;
   } = {},
 ): Promise<number> {
-  const status = (
-    dependencies.typecheck ?? (() => run("bun", ["check", "-p", "tsconfig.electron.json"]))
-  )();
-  if (status !== 0) return status;
   (dependencies.removeOutput ?? (() => rmSync(output, { recursive: true, force: true })))();
 
   const result = await (dependencies.bundle ?? bundleElectron)(

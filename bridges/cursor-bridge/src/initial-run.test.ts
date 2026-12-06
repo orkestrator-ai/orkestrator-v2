@@ -1,6 +1,7 @@
 /** Real SDK lifecycle/store; only model lookup and executor startup are stubbed. */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import type * as Sdk from "@cursor/sdk";
+import * as fs from "node:fs/promises";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,7 +31,6 @@ process.env.CURSOR_BRIDGE_STATE_DIR = root;
 const store: Sdk.LocalAgentStore = new sdk.JsonlLocalAgentStore(join(root, "cursor-sdk"));
 
 let platform: Sdk.CursorAgentPlatform;
-let listedAgents: Sdk.SDKAgentInfo[] = [];
 const createdOptions: Sdk.AgentOptions[] = [];
 const acquiredExecutorOptions: Array<{
   settingSources?: readonly string[];
@@ -43,20 +43,21 @@ const testAgent = {
     return platform.createAgent(options);
   },
   resume: (id: string, options: Sdk.AgentOptions) => platform.resumeAgent(id, options),
-  list: async () => ({ items: listedAgents, nextCursor: undefined }),
+  list: sdk.Agent.list,
 } as typeof sdk.Agent;
 
 const { hasUnusedInitialRun, useCursorLocalAgentStoreForTests, useCursorSdkRuntimeForTests } =
   await import("./sdk-runtime.js");
 const { newSessionState, ensureAgent, detachAgent, listResumableSessions, useCursorAgentForTests } =
   await import("./agent-session.js");
+const { workingDirectory } = await import("./config.js");
 const { resetPlanAccountWindowsForTests } = await import("./plan-usage.js");
 const { setCursorMcpTransportForTests } = await import("./mcp.js");
 const { useCursorModelsForTests } = await import("./models.js");
 platform = await sdk.createAgentPlatform({
   localStore: store,
-  workspaceRef: root,
-  scopedWorkspaceRef: root,
+  workspaceRef: workingDirectory,
+  scopedWorkspaceRef: workingDirectory,
 });
 platform.resolveLocalModelSelection = async (selection) => selection;
 const executorBoundary = new Error("Reached the test executor");
@@ -93,7 +94,6 @@ beforeAll(() => {
 beforeEach(() => {
   createdOptions.length = 0;
   acquiredExecutorOptions.length = 0;
-  listedAgents = [];
   resetPlanAccountWindowsForTests();
   // Read-only attaches now host Control MCP in-process. Keep that connect
   // offline so HTTP-fallback assertions do not depend on port 4567.
@@ -137,11 +137,6 @@ async function reservation(agentId: string) {
   const agent = (await store.agents.get({ agentId }))!;
   const run = (await store.runs.get({ agentId, runId: agent.activeRunId! }))!;
   return { agent, run };
-}
-
-/** One picker row, carrying only the fields `listResumableSessions` reads. */
-function listedAgent(agentId: string): Sdk.SDKAgentInfo {
-  return { agentId, name: "Orkestrator", status: "idle" } as unknown as Sdk.SDKAgentInfo;
 }
 
 test("settingSources stay empty on the live SDK while the injected Orkestrator MCP remains", async () => {
@@ -267,19 +262,84 @@ test("the picker stops offering a warm agent that was replaced before its first 
   const { run } = await reservation(replacement.agentId);
   await store.runs.update({ run: { ...run, startedAt: 1 } });
 
-  listedAgents = [listedAgent(abandoned.agentId), listedAgent(replacement.agentId)];
+  const offered = (await listResumableSessions()).map((entry) => entry.id);
+  expect(offered).toContain(replacement.agentId);
+  expect(offered).not.toContain(abandoned.agentId);
+});
 
-  expect((await listResumableSessions()).map((entry) => entry.id)).toEqual([replacement.agentId]);
+test("the real picker reads a large agent file once and screens the bounded workspace page", async () => {
+  const state = session();
+  const warm = await ensureAgent(state);
+  await detachAgent(state);
+  const { agent, run } = await reservation(warm.agentId);
+  const fixture = await mkdtemp(join(root, "picker-"));
+  const agentFile = join(fixture, "agents.ndjson");
+  const entry = (agentId: string, updatedAt: number, cwd = workingDirectory) => ({
+    agentId,
+    cwd,
+    name: agentId,
+    status: "idle" as const,
+    createdAt: 1,
+    updatedAt,
+  });
+  const workspace = Array.from({ length: 2_005 }, (_, index) =>
+    entry(`workspace-${index}`, index + 1),
+  );
+  const foreign = Array.from({ length: 10_001 }, (_, index) =>
+    entry(`foreign-${index}`, 10_000 + index, join(fixture, "other-workspace")),
+  );
+  // Include more than the old unscoped page bound of 10,000 newer records.
+  // The SDK still returns the most recent 2,000 records in this workspace.
+  await writeFile(
+    agentFile,
+    [
+      ...workspace,
+      ...foreign,
+      { ...agent, cwd: workingDirectory, updatedAt: 3_000 },
+      { ...entry("archived", 4_000), status: "archived" },
+    ]
+      .map((record) => JSON.stringify(record))
+      .join("\n") + "\n",
+  );
+  await writeFile(join(fixture, "runs.ndjson"), JSON.stringify(run) + "\n");
+  const previous = useCursorLocalAgentStoreForTests(new sdk.JsonlLocalAgentStore(fixture));
+  const read = spyOn(fs, "readFile");
+  try {
+    const liveIds = workspace
+      .slice(7)
+      .reverse()
+      .map((record) => record.agentId);
+    const active = await listResumableSessions();
+    expect(active.map((record) => record.id)).toEqual(liveIds);
+    expect(read.mock.calls.filter(([path]) => path === agentFile)).toHaveLength(1);
+
+    read.mockClear();
+    const all = await listResumableSessions({ includeArchived: true });
+    expect(all.map((record) => record.id)).toEqual([...liveIds, "archived"]);
+    expect(all.at(-1)).toMatchObject({ id: "archived", archived: true });
+    expect(read.mock.calls.filter(([path]) => path === agentFile)).toHaveLength(1);
+  } finally {
+    read.mockRestore();
+    useCursorLocalAgentStoreForTests(previous);
+  }
+});
+
+test("the picker returns an empty list when its workspace catalogue cannot be read", async () => {
+  const list = spyOn(store.agents, "list").mockRejectedValue(new Error("Store unavailable"));
+  try {
+    expect(await listResumableSessions()).toEqual([]);
+  } finally {
+    list.mockRestore();
+  }
 });
 
 test("a picker row whose reservation cannot be read is still offered", async () => {
   const state = session();
   const first = await ensureAgent(state);
   await detachAgent(state);
-  listedAgents = [listedAgent(first.agentId)];
   const read = spyOn(store.runs, "get").mockRejectedValue(new Error("Store unavailable"));
   try {
-    expect((await listResumableSessions()).map((entry) => entry.id)).toEqual([first.agentId]);
+    expect((await listResumableSessions()).map((entry) => entry.id)).toContain(first.agentId);
   } finally {
     read.mockRestore();
   }

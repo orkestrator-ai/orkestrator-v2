@@ -80,7 +80,11 @@ export interface CredentialServiceOptions {
   fetch?: CredentialFetch;
   resolveHttpAddress?: (hostname: string) => Promise<readonly { address: string }[]>;
   spawnProcess?: typeof spawn;
-  /** How often expiry is swept (ms); 0 disables the timer (tests drive `sweep`). */
+  /**
+   * How often the sweep polls while it has work with no due time (ms);
+   * expiries arm it for their own time. 0 disables the timer (tests drive
+   * `sweep`).
+   */
   sweepIntervalMs?: number;
 }
 

@@ -244,6 +244,13 @@ another boot. It leaves work owned by a live backend in place. The cleanup
 sweep retries unresolved vault and command materializations
 (`CredentialService.reconcileStartup`).
 
+The sweep runs at the earliest expiry of a pending request or active grant
+and every 5 s while untimed work is outstanding
+(`credentials/sweep-schedule.ts`). The registry writer also checks credential
+store revisions every 5 s to discover peer commits while idle. Local commits
+reschedule the timer, and a failed sweep write retries after one interval.
+Every use still checks expiry itself.
+
 The four provider keys in `config.json` are unchanged; see
 [storage.md, "Provider secrets at rest"](storage.md#provider-secrets-at-rest)
 and the decisions below.

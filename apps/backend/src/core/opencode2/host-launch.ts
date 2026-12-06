@@ -54,7 +54,11 @@ import {
   writeOpenCode2CoordinatorConfig,
 } from "./coordinator.js";
 import { reconcileLegacyOpenCodeLoginsBestEffort } from "./credential-upgrade.js";
-import { exportOpenCode2Refreshes, openCode2RefreshLineageFile } from "./credentials.js";
+import {
+  exportOpenCode2Refreshes,
+  openCode2RefreshLineageFile,
+  runningOpenCode2HostClient,
+} from "./credentials.js";
 import type { OpenCode2HostServerRecord } from "./host-server-state.js";
 import type { OpenCode2McpConnection } from "./mcp.js";
 import {
@@ -156,7 +160,7 @@ export async function recordOpenCodeHostServer(
     // A database from before 1.x was retired matches the file once
     // (`credential-upgrade.ts`); a failure is retried at the next start.
     await reconcileLegacyOpenCodeLoginsBestEffort(client, { authFile, dataDir, lineageFile });
-    // Best-effort: the container login watcher repeats it every pass.
+    // Best-effort: the container login watcher and server start retry it.
     await exportOpenCode2Refreshes(client, authFile, { lineageFile }).catch(() => undefined);
   }
   context.runtime.localServers.openCode2.record(environmentId, {
@@ -215,4 +219,16 @@ async function coordinatorLaunch(
       signature: openCode2CoordinatorSignature(research),
     },
   };
+}
+
+/** Export OAuth renewals from an existing host server without starting one. */
+export async function renewOpenCodeContainerHandoff(context: CommandContext): Promise<void> {
+  const file = pushedLoginHostFile(context, "opencode");
+  const localServers = context.runtime?.localServers;
+  const client = file && localServers ? runningOpenCode2HostClient(localServers) : undefined;
+  if (!file || !client) return;
+  await exportOpenCode2Refreshes(client, file, {
+    signal: AbortSignal.timeout(10_000),
+    lineageFile: openCode2RefreshLineageFile(context.storage.getDataDir()),
+  });
 }

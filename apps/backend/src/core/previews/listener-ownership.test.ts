@@ -269,6 +269,32 @@ describe("LoopbackListenerOwnership", () => {
     );
   });
 
+  test("after one missing lsof, later checks go straight to ss and still check ownership", async () => {
+    const missing = new CommandFailedError("not found", { executableMissing: true });
+    const host = fakeHost({
+      lsofError: missing,
+      ss: 'LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=300,fd=18))\n',
+    });
+    const checker = ownership(host, [{ environmentId: "a", pid: 100 }], "linux");
+    for (let connection = 0; connection < 3; connection += 1) {
+      expect((await checker.attribute("a", 3000, "ipv4")).attribution).toBe("this-environment");
+    }
+    expect(await checker.listenerPids(3000, "ipv4")).toEqual([300]);
+    const spawned = (command: string) => host.calls.filter((call) => call.command === command);
+    expect(spawned("lsof")).toHaveLength(1);
+    expect(spawned("ss")).toHaveLength(4);
+    // The ownership walk itself still runs for every connection.
+    expect(spawned("ps").length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("an lsof that failed for another reason is still tried next time", async () => {
+    const host = fakeHost({ lsofError: new CommandFailedError("busy", { exitCode: 2 }) });
+    const checker = ownership(host, [], "linux");
+    await checker.attribute("a", 3000, "ipv4");
+    await checker.attribute("a", 3000, "ipv4");
+    expect(host.calls.filter((call) => call.command === "lsof")).toHaveLength(2);
+  });
+
   test("a port lookup reports the sorted pids without listing processes", async () => {
     const host = fakeHost({ listeners: { 3000: [500, 300] } });
     const checker = ownership(host, []);

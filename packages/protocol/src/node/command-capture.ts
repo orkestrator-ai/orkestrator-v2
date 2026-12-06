@@ -212,13 +212,14 @@ export function commandInvocationCount(command: string): number {
   return commandInvocations.get(command) ?? 0;
 }
 
-type CommandObserver = (args: readonly string[]) => void;
+type CommandObserver = (args: readonly string[], durationMs: Promise<number>) => void;
 const commandObservers = new Map<string, Set<CommandObserver>>();
 
 /**
  * Calls `observer` with the arguments of each `runCommand` of `command` until
  * the returned function is called. For benchmarks that attribute a count by
- * verb or target: an observer must not keep or report the arguments.
+ * verb or target: an observer must not keep or report the arguments. The
+ * duration settles when command capture completes, including on failure.
  */
 export function observeCommandInvocations(command: string, observer: CommandObserver): () => void {
   const observers = commandObservers.get(command) ?? new Set<CommandObserver>();
@@ -641,7 +642,12 @@ async function runCommandBytes(
   if (commandInvocations.size < 64 || commandInvocations.has(command)) {
     commandInvocations.set(command, (commandInvocations.get(command) ?? 0) + 1);
   }
-  for (const observer of commandObservers.get(command) ?? []) observer(args);
+  const observers = commandObservers.get(command);
+  const duration = observers?.size ? Promise.withResolvers<number>() : undefined;
+  const startedAt = duration ? performance.now() : 0;
+  if (observers && duration) {
+    for (const observer of observers) observer(args, duration.promise);
+  }
   // The one boundary every `runCommand` spawn crosses, so each process is
   // counted exactly once and charged to whichever recurring job caused it.
   commandCaptureMetrics?.started(command, args);
@@ -699,6 +705,8 @@ async function runCommandBytes(
       throw new CommandFailedError(message || "Command failed", outcome);
     }
     throw error;
+  } finally {
+    duration?.resolve(performance.now() - startedAt);
   }
 }
 

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { TEST_TEMP_SWEPT_ENV } from "../temp-sweep";
 import {
   ALLOW_MISSING_PROTOCOL_BINARY_ENV,
   BACKEND_WORKERS_ENV,
@@ -38,6 +39,7 @@ import {
   MIN_AGGREGATE_TEST_WORKERS,
   MIN_BRIDGE_WORKERS,
   planWorkers,
+  MAX_WORKSPACE_ALONE_TEST_WORKERS,
   pruneExpiredTestLogDirectories,
   runAllTests,
   TEST_LOG_DIRECTORY_ENV,
@@ -615,7 +617,9 @@ describe("scripts/test-all.ts", () => {
             expect(invocation.env[BACKEND_WORKERS_ENV]).toBe("2");
             expect(invocation.args).toContain("--filter=@orkestrator/backend");
           } else if (invocation.name === names[0] && index === 1) {
-            expect(invocation.env[WORKSPACE_WORKERS_ENV]).toBe("1");
+            // Alone on its four-core runner: three workers, one package at a time (V-2).
+            expect(invocation.env[WORKSPACE_WORKERS_ENV]).toBe("3");
+            expect(invocation.args).toContain("--concurrency=1");
             expect(invocation.args).not.toContain("--filter=@orkestrator/backend");
           } else if (invocation.name === ROOT) {
             expect(invocation.args).toContain("--parallel=1");
@@ -662,7 +666,45 @@ describe("scripts/test-all.ts", () => {
     // Together the two halves cover every package of the combined group.
     expect([...filters(backend!), ...filters(workspace!)].sort()).toEqual(filters(combined).sort());
     expect(workspace!.args).toContain("--concurrency=1");
-    expect(workspace!.workers).toBe(planWorkers(4).workspace);
+    // Alone on its four-core runner it takes the host less one core (V-2).
+    expect(workspace!.workers).toBe(3);
+  });
+
+  test("a workspace-only run uses its host, one package at a time, within the ceiling", () => {
+    const workspaceOnly = (cores: number, tier: "default" | "all") =>
+      buildConcurrentGroups(cores, false, undefined, tier, new Set(["workspace"] as const))[0]!;
+
+    // The shared plan gave each package one worker on a four-core runner.
+    expect(planWorkers(4).workspace).toBe(1);
+    for (const tier of ["default", "all"] as const) {
+      const shard = workspaceOnly(4, tier);
+      expect(shard.env?.[WORKSPACE_WORKERS_ENV]).toBe("3");
+      expect(shard.workers).toBe(3);
+      expect(shard.args).toContain("--concurrency=1");
+    }
+    for (const cores of [1, 2, 4, 8, 12, 16, 18, 64]) {
+      const shard = workspaceOnly(cores, "default");
+      const workers = Number(shard.env?.[WORKSPACE_WORKERS_ENV]);
+      // One package at a time: the reservation is the per-package pool.
+      expect(shard.workers).toBe(workers);
+      expect(workers).toBeGreaterThanOrEqual(1);
+      expect(workers).toBeLessThanOrEqual(Math.max(1, cores - 1));
+      expect(workers).toBeLessThanOrEqual(MAX_WORKSPACE_ALONE_TEST_WORKERS);
+      expect(workers).toBeLessThanOrEqual(MAX_AGGREGATE_TEST_WORKERS);
+    }
+    expect(workspaceOnly(64, "default").env?.[WORKSPACE_WORKERS_ENV]).toBe(
+      String(MAX_WORKSPACE_ALONE_TEST_WORKERS),
+    );
+
+    // Beside another group it keeps the shared plan.
+    const shared = buildConcurrentGroups(
+      4,
+      false,
+      undefined,
+      "default",
+      new Set(["workspace", "root"] as const),
+    ).find((group) => group.name.startsWith("workspace"))!;
+    expect(shared.env?.[WORKSPACE_WORKERS_ENV]).toBe(String(planWorkers(4).workspace));
   });
 
   test("a backend-only run uses its host, leaving one core and the tier ceiling", () => {
@@ -690,6 +732,34 @@ describe("scripts/test-all.ts", () => {
       new Set(["backend", "root"] as const),
     ).find((group) => group.name === "backend")!;
     expect(shared.env?.[BACKEND_WORKERS_ENV]).toBe(String(planWorkers(4, "all").backend));
+  });
+
+  test("sweeps stale test temporary directories once and tells every group", async () => {
+    const { dependencies, invocations } = createDependencies({
+      environment: { TEST_ALL_MARKER: "preserved" },
+    });
+    let sweeps = 0;
+    dependencies.sweepTempDirs = () => {
+      sweeps += 1;
+    };
+    expect(await runAllTests(dependencies)).toBe(0);
+    expect(sweeps).toBe(1);
+    expect(invocations.length).toBeGreaterThan(1);
+    for (const invocation of invocations) {
+      expect(invocation.env[TEST_TEMP_SWEPT_ENV]).toBe("1");
+    }
+  });
+
+  test("without a runner sweep the preloads keep sweeping, whatever was inherited", async () => {
+    // A substituted group runner gets no real sweep, and an inherited marker
+    // must not suppress the preloads' sweeps when this run made none.
+    const { dependencies, invocations } = createDependencies({
+      environment: { TEST_ALL_MARKER: "preserved", [TEST_TEMP_SWEPT_ENV]: "1" },
+    });
+    expect(await runAllTests(dependencies)).toBe(0);
+    for (const invocation of invocations) {
+      expect(invocation.env[TEST_TEMP_SWEPT_ENV]).toBeUndefined();
+    }
   });
 
   test("removes the ambient bridge diagnostics flag from every aggregate group", async () => {
@@ -786,6 +856,24 @@ describe("scripts/test-all.ts", () => {
       expect(plan.backend).toBeGreaterThanOrEqual(plan.workspace);
       expect(plan.backend).toBeLessThanOrEqual(Math.max(plan.workspace, MAX_BACKEND_TEST_WORKERS));
       for (const value of Object.values(plan)) expect(Number.isInteger(value)).toBe(true);
+    }
+  });
+
+  test("large hosts keep root at one worker and the workspace slots intact", () => {
+    // Plan item 1005 (V-1) moved a workspace concurrency slot to root on hosts
+    // of 12 cores or more. Measured on a 16-core host on 2026-12-06, root fell
+    // from 137 s to 44 s but web and backend ran one after the other and the
+    // workspace group, the long pole, grew from 274 s to 460 s. Keep the plan.
+    for (const cores of [8, 12, 18]) {
+      const plan = planWorkers(cores);
+      expect({ cores, root: plan.root, concurrency: plan.workspaceConcurrency }).toEqual({
+        cores,
+        root: 1,
+        concurrency: 2,
+      });
+      expect(1 + plan.root + plan.bridges + plan.workspace * plan.workspaceConcurrency).toBe(
+        MAX_AGGREGATE_TEST_WORKERS,
+      );
     }
   });
 

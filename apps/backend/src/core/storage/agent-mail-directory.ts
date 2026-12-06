@@ -68,8 +68,8 @@ const WORKFLOW_TYPES = new Set(["claude-build", "multi-review"]);
  * first message it sends to "coordinator" starts a new main.
  */
 function coordinatorOriginsByEnvironment(
-  workspaces: CoordinatorWorkspace[],
-  workflows: CoordinatorWorkflowAssociation[],
+  workspaces: readonly CoordinatorWorkspace[],
+  workflows: readonly CoordinatorWorkflowAssociation[],
 ): Map<string, string> {
   const originByCoordinator = new Map<string, string>();
   for (const workspace of workspaces) {
@@ -382,23 +382,17 @@ export class AgentMailboxDirectory {
   }
 
   async synchronizeAgentMailboxes(): Promise<void> {
-    const [
-      projects,
-      environments,
-      layoutsResult,
-      coordinators,
-      coordinatorWorkflows,
-      config,
-      pipelineWorkerSets,
-    ] = await Promise.all([
-      this.repos.projects.loadProjects(),
-      this.repos.projects.loadEnvironments(),
-      this.repos.sessions.loadPaneLayoutsForReconciliation(),
-      this.repos.coordinators.listCoordinatorWorkspaces(),
-      this.repos.coordinators.listAllCoordinatorWorkflowAssociations(),
-      this.repos.config.loadConfig(),
-      this.workflowWorkers(),
-    ]);
+    const [projects, environments, layoutsResult, coordinatorSnapshot, config, pipelineWorkerSets] =
+      await Promise.all([
+        this.repos.projects.loadProjects(),
+        this.repos.projects.loadEnvironments(),
+        this.repos.sessions.loadPaneLayoutsForReconciliation(),
+        this.repos.coordinators.readCoordinatorSnapshot(),
+        this.repos.config.loadConfig(),
+        this.workflowWorkers(),
+      ]);
+    // Shared and frozen, decoded once per coordinator store revision.
+    const { workspaces: coordinators, workflows: coordinatorWorkflows } = coordinatorSnapshot;
     const coordinatorOrigins = coordinatorOriginsByEnvironment(coordinators, coordinatorWorkflows);
     if (!layoutsResult.available) return;
     const sessionsByEnvironment = new Map(

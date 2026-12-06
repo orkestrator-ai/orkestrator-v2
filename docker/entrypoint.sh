@@ -1416,12 +1416,10 @@ EOF
     fi
 fi
 
-# Flush the Claude config just written so it survives a crash right after
-# boot. Only that one file is flushed: a bare `sync` flushed every
-# filesystem the container sees (efficiency D-7, maintainer sign-off
-# 2026-12-06). Readers in this container see the write without a flush, so
-# a failed flush only warns, as the bare `sync` (which reports nothing)
-# never stopped the boot.
+# Flush the Claude config's contents and inode (efficiency D-7, maintainer
+# sign-off 2026-12-06). This leaves the parent directory unflushed, so a host
+# crash can still lose a newly created or renamed file's directory entry.
+# Container readers see the write without a flush, so failure only warns.
 sync -- "$HOME/.claude.json" || echo "Warning: could not flush $HOME/.claude.json" >&2
 
 log_progress "Claude Code configuration ready"

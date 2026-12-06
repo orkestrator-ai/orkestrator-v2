@@ -117,13 +117,12 @@ correlates with the call. What was built, in
   PostToolUseFailure) cache the details in `session.shellCommands` and write
   nothing when no task names the call, which is the common case. Before,
   each awaited a locked rewrite of the session preference file.
-- A confirmed Bash launch or task edge queues the details for the preference
-  file. Correlations share an in-flight write. Once it succeeds, later frames
-  reuse the durable fields. A failed write leaves the fields eligible for retry
-  on the next correlation. A hook that finds
-  the task already registered awaits that write. Launch and task-edge handlers
-  queue it without waiting. New fields (a later result)
-  clear the mark and are written on the next correlation.
+- A confirmed Bash launch, task edge or hook that finds a confirmed task
+  awaits the preference write before publishing the correlated details.
+  Correlations share an in-flight write. Once it succeeds, later frames reuse
+  the durable fields. A failed write leaves the fields eligible for retry on
+  the next correlation. New fields clear the mark and are written on the
+  next correlation. Provisional cards receive hook details in memory.
 - Durability: a crash between a command and its task's correlation loses that
   one command's details (the con the decision names). The preference-file
   lock, its temp-file-and-rename write and the dispatch journal are unchanged.

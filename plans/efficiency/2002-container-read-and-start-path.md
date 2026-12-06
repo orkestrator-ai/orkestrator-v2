@@ -295,7 +295,8 @@ Decision 4, first option (`sync` the one file), was approved by the
 maintainer on 2026-12-06 and built by the efficiency sign-offs pipeline:
 `docker/entrypoint.sh` now runs
 `sync -- "$HOME/.claude.json"`, flushing only that one file after either
-create or replacement; no other file or directory is flushed. A failed flush only warns, because the bare `sync`
+create or replacement. A host crash can still lose the directory entry
+because the parent directory is outside the flush. A failed flush only warns, because the bare `sync`
 reports nothing and never stopped the boot under `set -e`, and readers inside
 the container see the write without a flush.
 

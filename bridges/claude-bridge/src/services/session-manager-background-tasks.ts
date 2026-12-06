@@ -382,6 +382,8 @@ export function taskMessageMetadata(
   };
 }
 
+type ShellTaskFields = Pick<BackgroundTaskSnapshot, "command" | "outputTail" | "error">;
+
 const MAX_SHELL_COMMANDS = MAX_SHELL_TASK_DETAILS;
 const MAX_SHELL_COMMAND_LENGTH = 4_000;
 const SHELL_OUTPUT_TAIL_LENGTH = 2_000;
@@ -400,8 +402,10 @@ function backgroundTaskByToolUseId(
   toolUseId: string,
 ): BackgroundTaskSnapshot | undefined {
   const provisionalId = provisionalBackgroundTaskId(toolUseId);
-  return Object.values(session.backgroundTasks ?? {}).find(
-    (task) => task.toolUseId === toolUseId && task.id !== provisionalId,
+  return (
+    Object.values(session.backgroundTasks ?? {}).find(
+      (task) => task.toolUseId === toolUseId && task.id !== provisionalId,
+    ) ?? session.backgroundTasks?.[provisionalId]
   );
 }
 
@@ -444,7 +448,7 @@ async function persistShellTaskFields(
 function cacheShellTaskFields(
   session: SessionState,
   toolUseId: string,
-  fields: Pick<BackgroundTaskSnapshot, "command" | "outputTail" | "error"> & {
+  fields: ShellTaskFields & {
     completed?: boolean;
   },
 ): void {
@@ -485,50 +489,46 @@ export async function recordShellCommand(
   const bounded = boundedShellText(command, "head", MAX_SHELL_COMMAND_LENGTH);
   if (!bounded) return;
   cacheShellTaskFields(session, toolUseId, { command: bounded });
-  // The task edge normally follows the hook, but nothing orders the two.
-  const task = backgroundTaskByToolUseId(session, toolUseId);
-  if (!task) return;
-  const { fields, written } = correlateShellTaskFields(session, toolUseId);
-  patchBackgroundTask(session, task, fields);
-  await written;
+  await enrichShellTaskFromHook(session, toolUseId);
 }
 
-/**
- * Consume a completed call only once a task has correlated its launching id,
- * and queue its details for the preference file the first time a task
- * correlates with them. Never awaits: it runs on the task edge.
- */
-export function takeShellTaskFields(
-  session: SessionState,
-  toolUseId: string | undefined,
-): Pick<BackgroundTaskSnapshot, "command" | "outputTail" | "error"> {
-  return correlateShellTaskFields(session, toolUseId).fields;
-}
-
-/**
- * {@link takeShellTaskFields}, with the write it queued (if any). The write
- * swallows its own failure; a hook awaits it so a correlated call's details
- * are on disk before the hook returns, as they were before B-2.
- */
-function correlateShellTaskFields(
-  session: SessionState,
-  toolUseId: string | undefined,
-): {
-  fields: Pick<BackgroundTaskSnapshot, "command" | "outputTail" | "error">;
-  written?: Promise<void>;
-} {
-  const entry = toolUseId ? session.shellCommands?.get(toolUseId) : undefined;
-  if (!toolUseId || !entry) return { fields: {} };
-  const { command, outputTail, error } = entry;
-  const fields = {
+function shellTaskFields(entry: ShellTaskFields | undefined): ShellTaskFields {
+  const { command, outputTail, error } = entry ?? {};
+  return {
     ...(command !== undefined ? { command } : {}),
     ...(outputTail !== undefined ? { outputTail } : {}),
     ...(error !== undefined ? { error } : {}),
   };
+}
+
+async function enrichShellTaskFromHook(session: SessionState, toolUseId: string): Promise<void> {
+  const task = backgroundTaskByToolUseId(session, toolUseId);
+  if (!task) return;
+  if (task.id === provisionalBackgroundTaskId(toolUseId)) {
+    patchBackgroundTask(session, task, shellTaskFields(session.shellCommands?.get(toolUseId)));
+    return;
+  }
+  const fields = await takeShellTaskFields(session, toolUseId);
+  const current = backgroundTaskByToolUseId(session, toolUseId);
+  if (current?.id === task.id) patchBackgroundTask(session, current, fields);
+}
+
+/**
+ * Wait for a correlated call's preference write before publishing its task.
+ * A failed write leaves the entry available for the next correlation to retry.
+ */
+export async function takeShellTaskFields(
+  session: SessionState,
+  toolUseId: string | undefined,
+): Promise<ShellTaskFields> {
+  if (!toolUseId) return {};
+  const entry = session.shellCommands?.get(toolUseId);
+  if (!entry) return {};
+  const fields = shellTaskFields(entry);
   const sdkSessionId = session.sdkSessionId;
   if (!sdkSessionId || Object.keys(fields).length === 0) {
     if (entry.completed) session.shellCommands?.delete(toolUseId);
-    return { fields };
+    return fields;
   }
   if (!entry.durable && !entry.writing) {
     entry.writing = persistShellTaskFields(sdkSessionId, toolUseId, fields).then((saved) => {
@@ -540,7 +540,13 @@ function correlateShellTaskFields(
       else entry.durable = true;
     });
   }
-  return { fields, written: entry.writing };
+  if (entry.writing) {
+    await entry.writing;
+    // A hook can deliver newer output while the command-only write is pending.
+    const latest = session.shellCommands?.get(toolUseId);
+    if (latest && latest !== entry) return takeShellTaskFields(session, toolUseId);
+  }
+  return fields;
 }
 
 /**
@@ -575,11 +581,7 @@ export async function recordShellResult(
       : {}),
   };
   cacheShellTaskFields(session, toolUseId, { ...patch, completed: true });
-  // Uncorrelated: kept in memory for a task edge that may still come (B-2).
-  if (!task) return;
-  const correlated = correlateShellTaskFields(session, toolUseId);
-  patchBackgroundTask(session, task, correlated.fields);
-  await correlated.written;
+  await enrichShellTaskFromHook(session, toolUseId);
 }
 
 /** Publish a launch, preserving terminal records unless a start hook names a new run. */
@@ -587,7 +589,7 @@ export function recordBackgroundTaskLaunch(
   session: SessionState,
   launch: BackgroundTaskLaunch,
   owner: TaskOwner | undefined,
-  options?: { newRun?: boolean },
+  options?: { newRun?: boolean; shellFields?: ShellTaskFields },
 ): void {
   takeBackgroundTaskCandidate(session, launch.toolUseId);
   const provisionalId = launch.toolUseId
@@ -642,7 +644,11 @@ export function recordBackgroundTaskLaunch(
       usage: previous?.usage,
       subagentType: launch.subagentType ?? previous?.subagentType,
       ...carriedTaskMetadata(previous),
-      ...(confirmed ? takeShellTaskFields(session, launch.toolUseId) : {}),
+      ...(confirmed
+        ? options?.shellFields
+        : shellTaskFields(
+            launch.toolUseId ? session.shellCommands?.get(launch.toolUseId) : undefined,
+          )),
     },
   });
   const task = session.backgroundTasks[launch.id]!;

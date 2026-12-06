@@ -169,9 +169,8 @@ describe("durable shell task enrichment", () => {
       ) ?? false,
     ).toBe(false);
 
-    // The task edge correlates: the details are queued for the preference file.
-    expect(takeShellTaskFields(state, "bg-call")).toEqual({ command: "bun run dev" });
-    await updateSessionPreferences(PERSISTED_SDK_ID, {});
+    // Correlation returns once the details are saved to preferences.
+    expect(await takeShellTaskFields(state, "bg-call")).toEqual({ command: "bun run dev" });
     const details = (await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails;
     expect(details?.find((entry) => entry.toolUseId === "bg-call")).toEqual({
       toolUseId: "bg-call",
@@ -182,7 +181,7 @@ describe("durable shell task enrichment", () => {
     await updateSessionPreferences(PERSISTED_SDK_ID, {
       shellTaskDetails: [{ toolUseId: "bg-call", command: "sentinel" }],
     });
-    expect(takeShellTaskFields(state, "bg-call")).toEqual({ command: "bun run dev" });
+    expect(await takeShellTaskFields(state, "bg-call")).toEqual({ command: "bun run dev" });
     await updateSessionPreferences(PERSISTED_SDK_ID, {});
     expect(
       (await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails?.find(
@@ -219,13 +218,11 @@ describe("durable shell task enrichment", () => {
       await blockClaudeConfigDir(home);
 
       const details = { command: "bun test", outputTail: "passed" };
-      expect(takeShellTaskFields(state, toolUseId)).toEqual(details);
-      await state.shellCommands?.get(toolUseId)?.writing;
+      expect(await takeShellTaskFields(state, toolUseId)).toEqual(details);
       expect(state.shellCommands?.has(toolUseId)).toBe(true);
       await rm(join(home, ".claude"));
 
-      expect(takeShellTaskFields(state, toolUseId)).toEqual(details);
-      await state.shellCommands?.get(toolUseId)?.writing;
+      expect(await takeShellTaskFields(state, toolUseId)).toEqual(details);
       expect(state.shellCommands?.has(toolUseId)).toBe(false);
 
       mockSdkGetSessionMessages.mockImplementation(async () => [

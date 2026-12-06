@@ -20,7 +20,10 @@ import {
   deleteSession,
   closeSessionRetainingHistory,
   getSession,
+  hydratePersistedSessionMessages,
   inspectDuringTurn,
+  materializePersistedSession,
+  mockSdkGetSessionMessages,
   nextQueryCall,
   pushSuccessfulContinuationResult,
   queryControlOverrides,
@@ -35,6 +38,7 @@ import {
 } from "./session-manager-test-harness.js";
 import { readSessionActivityObservation } from "../routes/session-activity.js";
 import { flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
+import { setBeforeOwnedFilePublishForTesting } from "./session-preferences.js";
 import { setClaudeRuntimeIdleTimingForTesting } from "./session-manager-runtime-idle.js";
 
 // These cases pin the moment a turn stops owing anything to its CLI. With no
@@ -2232,9 +2236,13 @@ describe("background task reducer", () => {
     expect(runtime.tasks.live.size).toBe(0);
   });
 
-  test.each([false, true])(
-    "keeps a Bash launch live before lifecycle events (first preference write fails: %s)",
-    async (failFirst) => {
+  test.each([
+    ["tool result", false],
+    ["tool result", true],
+    ["task_started", false],
+  ] as const)(
+    "keeps a Bash launch live when confirmed by %s (first preference write fails: %s)",
+    async (confirmation, failFirst) => {
       await withTemporaryClaudeHome("claude-bash-launch-", async (home) => {
         const created = createSession("structured background launch");
         track(created.id);
@@ -2296,8 +2304,7 @@ describe("background task reducer", () => {
         await call.consumed();
         await settleSessionPreferenceWritesForTesting();
         expect((await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails).toBeUndefined();
-        if (failFirst) await blockClaudeConfigDir(home);
-        call.push({
+        const launch = {
           type: "user",
           message: {
             role: "user",
@@ -2316,7 +2323,69 @@ describe("background task reducer", () => {
             interrupted: false,
             backgroundTaskId: "bash-task-1",
           },
-        });
+        };
+        const confirmLaunch = () =>
+          call.push(
+            confirmation === "tool result"
+              ? launch
+              : {
+                  type: "system",
+                  subtype: "task_started",
+                  task_id: "bash-task-1",
+                  tool_use_id: "bash-tool-1",
+                  patch: { is_backgrounded: true },
+                },
+          );
+        if (failFirst) {
+          await blockClaudeConfigDir(home);
+          confirmLaunch();
+        } else {
+          const started = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          setBeforeOwnedFilePublishForTesting(() => {
+            started.resolve();
+            return release.promise;
+          });
+          try {
+            confirmLaunch();
+            await started.promise;
+            expect(created.backgroundTasks?.["bash-task-1"]).toBeUndefined();
+            expect(created.backgroundTasks?.["pending-bash:bash-tool-1"]?.status).toBe("running");
+            expect(
+              (await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails,
+            ).toBeUndefined();
+          } finally {
+            setBeforeOwnedFilePublishForTesting(null);
+            release.resolve();
+          }
+          await call.consumed();
+          expect((await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails).toContainEqual(
+            {
+              toolUseId: "bash-tool-1",
+              command: "bun run test",
+            },
+          );
+
+          mockSdkGetSessionMessages.mockImplementation(async () => [
+            {
+              type: "system",
+              uuid: "restored-bash-launch",
+              session_id: PERSISTED_SDK_ID,
+              parent_tool_use_id: null,
+              message: {
+                type: "system",
+                subtype: "task_started",
+                task_id: "bash-task-1",
+                tool_use_id: "bash-tool-1",
+                task_type: "local_bash",
+              },
+            },
+          ]);
+          const restored = await materializePersistedSession();
+          expect(restored).not.toBe(created);
+          await hydratePersistedSessionMessages(restored.id);
+          expect(restored.backgroundTasks?.["bash-task-1"]?.command).toBe("bun run test");
+        }
         // The real incident delivered the result before task_started. The
         // structured Bash result must already make the task live, otherwise this
         // result closes stdin and the CLI sends SIGTERM to the test process.
@@ -2976,61 +3045,95 @@ describe("background task reducer", () => {
   });
 
   test("fails and releases a provisional Bash task when its correlated result fails", async () => {
-    const created = createSession("failed provisional background launch");
-    track(created.id);
-    const promptPromise = sendPrompt(created.id, "start background work");
-    const call = await nextQueryCall();
-    const input = (call.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
-    expect((await input.next()).done).toBe(false);
-    let inputClosed = false;
-    const inputCompletion = input.next().then((result) => {
-      inputClosed = result.done === true;
-      return result;
-    });
+    await withTemporaryClaudeHome("claude-provisional-failure-", async () => {
+      const created = createSession("failed provisional background launch");
+      track(created.id);
+      const promptPromise = sendPrompt(created.id, "start background work");
+      const call = await nextQueryCall();
+      call.push({
+        type: "system",
+        subtype: "init",
+        session_id: PERSISTED_SDK_ID,
+        mcp_servers: [],
+      });
+      await call.consumed();
+      const input = (call.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+      expect((await input.next()).done).toBe(false);
+      let inputClosed = false;
+      const inputCompletion = input.next().then((result) => {
+        inputClosed = result.done === true;
+        return result;
+      });
 
-    call.push({
-      type: "assistant",
-      message: {
-        id: "assistant-failed-provisional",
-        content: [
-          {
-            type: "tool_use",
-            id: "bash-failed-provisional",
-            name: "Bash",
-            input: { command: "bun run test", run_in_background: true },
-          },
-        ],
-      },
-    });
-    call.push({ type: "result", subtype: "success" });
-    await waitFor(() => created.status === "idle");
-    expect(inputClosed).toBe(false);
+      call.push({
+        type: "assistant",
+        message: {
+          id: "assistant-failed-provisional",
+          content: [
+            {
+              type: "tool_use",
+              id: "bash-failed-provisional",
+              name: "Bash",
+              input: { command: "bun run test", run_in_background: true },
+            },
+          ],
+        },
+      });
+      call.push({ type: "result", subtype: "success" });
+      await waitFor(() => created.status === "idle");
+      expect(inputClosed).toBe(false);
+      const toolUseId = "bash-failed-provisional";
+      const hookInput = {
+        session_id: PERSISTED_SDK_ID,
+        transcript_path: "",
+        cwd: "/workspace",
+        tool_name: "Bash",
+        tool_use_id: toolUseId,
+        tool_input: { command: "bun run test" },
+      };
+      const hookOptions = { signal: new AbortController().signal };
+      const hooks = call.options.hooks;
+      await hooks?.PreToolUse?.find(({ matcher }) => matcher === "^Bash$")?.hooks[0]?.(
+        { ...hookInput, hook_event_name: "PreToolUse" },
+        toolUseId,
+        hookOptions,
+      );
+      await hooks?.PostToolUseFailure?.find(({ matcher }) => matcher === "^Bash$")?.hooks[0]?.(
+        { ...hookInput, hook_event_name: "PostToolUseFailure", error: "Exit code 2\nboom" },
+        toolUseId,
+        hookOptions,
+      );
 
-    call.push({
-      type: "user",
-      message: {
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: "bash-failed-provisional",
-            content: "command failed",
-            is_error: true,
-          },
-        ],
-      },
-      tool_use_result: { backgroundTaskId: "must-not-launch" },
-    });
-    await waitFor(() => inputClosed);
-    expect(created.backgroundTasks?.["pending-bash:bash-failed-provisional"]).toMatchObject({
-      status: "failed",
-      error: "The Bash invocation failed before its background task was confirmed",
-    });
-    expect(created.backgroundTasks?.["must-not-launch"]).toBeUndefined();
-    expect(await inputCompletion).toEqual({ done: true, value: undefined });
+      call.push({
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "bash-failed-provisional",
+              content: "command failed",
+              is_error: true,
+            },
+          ],
+        },
+        tool_use_result: { backgroundTaskId: "must-not-launch" },
+      });
+      await waitFor(() => inputClosed);
+      expect(created.backgroundTasks?.["pending-bash:bash-failed-provisional"]).toMatchObject({
+        status: "failed",
+        command: "bun run test",
+        error: "Exit code 2",
+        outputTail: "boom",
+      });
+      expect(created.backgroundTasks?.["must-not-launch"]).toBeUndefined();
+      expect(await inputCompletion).toEqual({ done: true, value: undefined });
 
-    call.finish();
-    await promptPromise;
+      call.finish();
+      await promptPromise;
+      await settleSessionPreferenceWritesForTesting();
+      expect((await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails).toBeUndefined();
+    });
   });
 
   test("rekeys multiple provisional Bash tasks from lifecycle-only evidence", async () => {

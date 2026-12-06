@@ -655,49 +655,82 @@ describe("persistence", () => {
     }
   });
 
-  test("B-12: a command completed while a delayed write is queued gets its own delay", async () => {
-    const timer = controlCommandChangeTimer();
-    const state = newSessionState();
-    sessions.set(state.id, state);
-    const tracker = trackCommandChanges(state);
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    let attempts = 0;
-    const restore = usePersistenceFsForTests({
-      rename: async (from, to) => {
-        attempts += 1;
-        if (attempts === 1) {
-          started.resolve();
-          await release.promise;
+  test.each([false, true])(
+    "B-12: re-arms a queued command write and promotes it for a mandatory barrier (%s)",
+    async (requireBarrier) => {
+      const timer = controlCommandChangeTimer();
+      const state = newSessionState();
+      sessions.set(state.id, state);
+      const tracker = trackCommandChanges(state);
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const promoted = Promise.withResolvers<void>();
+      const publish = Promise.withResolvers<void>();
+      let attempts = 0;
+      const restore = usePersistenceFsForTests({
+        rename: async (from, to) => {
+          attempts += 1;
+          if (attempts === 1) {
+            started.resolve();
+            await release.promise;
+          } else if (attempts === 2 && requireBarrier) {
+            promoted.resolve();
+            await publish.promise;
+          }
+          await rename(from, to);
+        },
+      });
+      const immediate = persistBarrier();
+      try {
+        await started.promise;
+        runShell(state, tracker, "c1");
+        await settle();
+        timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS);
+        runShell(state, tracker, "c2");
+        await settle();
+
+        const barrier = requireBarrier ? persistBarrier() : undefined;
+        release.resolve();
+        await immediate;
+        if (barrier) {
+          let barrierSettled = false;
+          const completion = barrier.then(() => {
+            barrierSettled = true;
+            return "resolved";
+          });
+          expect(await Promise.race([completion, promoted.promise.then(() => "writing")])).toBe(
+            "writing",
+          );
+          await settle();
+          expect(barrierSettled).toBe(false);
+          publish.resolve();
+          await completion;
+          const published = await readFile(path.join(stateRoot, "state.json"), "utf8");
+          expect(published).toContain('"c1"');
+          expect(published).toContain('"c2"');
+          expect(attempts).toBe(2);
+          expect(delayedPersistArmedForTests()).toBe(false);
+          timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS);
+          await settle();
+          expect(attempts).toBe(2);
+          return;
         }
-        await rename(from, to);
-      },
-    });
-    const immediate = persistBarrier();
-    try {
-      await started.promise;
-      runShell(state, tracker, "c1");
-      await settle();
-      timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS);
-      runShell(state, tracker, "c2");
-      await settle();
+        await settle();
+        expect(attempts).toBe(1);
+        expect(delayedPersistArmedForTests()).toBe(true);
 
-      release.resolve();
-      await immediate;
-      await settle();
-      expect(attempts).toBe(1);
-      expect(delayedPersistArmedForTests()).toBe(true);
-
-      timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS);
-      expect(await readPublishedChanges()).toContain('"c2"');
-      expect(attempts).toBe(2);
-    } finally {
-      release.resolve();
-      await drainPersistence();
-      timer.restore();
-      restore();
-    }
-  });
+        timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS);
+        expect(await readPublishedChanges()).toContain('"c2"');
+        expect(attempts).toBe(2);
+      } finally {
+        release.resolve();
+        publish.resolve();
+        await drainPersistence();
+        timer.restore();
+        restore();
+      }
+    },
+  );
 
   test("B-12: shutdown drains a pending command change and disarms the delay", async () => {
     const state = newSessionState();

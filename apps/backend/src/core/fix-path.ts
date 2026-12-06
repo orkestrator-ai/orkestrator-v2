@@ -73,7 +73,9 @@ export function fixPath(
 
   const separator = path.delimiter;
   const existing = (process.env.PATH ?? "").split(separator).filter(Boolean);
+  const loginShellStartedAt = performance.now();
   const loginPath = loginShellPath(options.loginShellTimeoutMs ?? LOGIN_SHELL_TIMEOUT_MS);
+  const loginShellMs = Math.round(performance.now() - loginShellStartedAt);
   const fromShell = (loginPath ?? "").split(separator).filter(Boolean);
 
   const merged: string[] = [];
@@ -94,6 +96,7 @@ export function fixPath(
     platform: process.platform,
     shellSet: Boolean(process.env.SHELL?.trim()),
     loginShellPathResolved: loginPath !== null,
+    loginShellMs,
     inheritedPathEntries: existing.length,
     loginShellPathEntries: fromShell.length,
     mergedPathEntries: merged.length,

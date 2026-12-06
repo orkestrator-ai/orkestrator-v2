@@ -221,12 +221,15 @@ import { applyLogDetail } from "@orkestrator/protocol/node/log-policy";
 import { createLiveLogPolicy } from "./live-log-policy.js";
 import { createUpdaterLibraryLogger } from "./updater-log.js";
 import { desktopDevMode } from "./dev-mode.js";
+import { createLaunchTimeline } from "./launch-timeline.js";
 
 configureLoggerFromEnvironment(process.env);
 const desktopLog = createLogger("desktop");
 const previewLog = createLogger("preview");
 const updaterLog = createLogger("updater");
 const toolchainLog = createLogger("toolchain");
+// Content-free marks from process start to the first window (plan item 3001).
+const launchTimeline = createLaunchTimeline();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1056,6 +1059,8 @@ async function createWindow(connectionId?: string): Promise<void> {
       openDevTools: !hiddenWindows,
       beforeLoad: (createdWindow) => {
         allocation.window = createdWindow;
+        launchTimeline.mark("first-window-created");
+        createdWindow.once("ready-to-show", () => launchTimeline.mark("first-window-shown"));
         const emitToOwner = (event: string, payload: unknown) =>
           emitToWindow(createdWindow, event, payload);
         installRemoteGatewayRequestAuth(
@@ -1394,6 +1399,7 @@ function rendererUrl(): string {
 }
 
 async function startApplication(): Promise<void> {
+  launchTimeline.mark("app-ready");
   const { appRoot, resourceRoot } = resolveRuntimeRoots({
     isDev,
     dirname: __dirname,
@@ -1422,6 +1428,7 @@ async function startApplication(): Promise<void> {
     await applyAgentTestPlatformSelection(dataDir, enabledAgentPlatforms);
   }
   const artifacts = pinnedArtifactsForPlatforms(enabledAgentPlatforms);
+  launchTimeline.mark("platforms-selected");
   // After a remote-requested update nobody may be at this computer: retry on
   // our own before parking on a dialog the remote client cannot see.
   const remoteRelaunch = isAgentTest ? null : readRemoteRelaunchMarker(dataDir);
@@ -1454,6 +1461,7 @@ async function startApplication(): Promise<void> {
   toolchainLog.info("prepare.ready", {
     durationMs: Math.round(performance.now() - toolchainStartedAt),
   });
+  launchTimeline.mark("toolchain-ready");
   // Raise Files and Folders prompts before restored pipelines or agents can
   // walk the home directory. Show an in-app explanation first so the system
   // dialogs have context; skip the walk for agent-test and remote-only launches.
@@ -1474,6 +1482,7 @@ async function startApplication(): Promise<void> {
       if (!splash.isDestroyed()) splash.close();
     }
   }
+  launchTimeline.mark("permissions-settled");
   if (quitReopen.isQuitting()) return;
   const catalogueStore = new NativeDeviceCatalogueStore(path.join(dataDir, "connections"));
   let localStartError: Error | null = null;
@@ -1503,6 +1512,7 @@ async function startApplication(): Promise<void> {
       // the unfiltered stream only to replace it for the first window.
       relayTerminalOutput: !readLocalWindowGatewayTransport(dataDir),
       onLogPolicyChanged: applyStoredLogPolicy,
+      launchTimeline,
       onEvent: (event, payload) => {
         hostUpdates?.handleEvent(event, payload);
         liveLogPolicy.onEvent(event, payload);
@@ -1568,6 +1578,7 @@ async function startApplication(): Promise<void> {
     onStateChange: relayedLifecycle.onStateChange,
   });
   await connectionManager.initialize();
+  launchTimeline.mark("connection-initialised");
   if (backend) await backend.invoke("get_config");
   if (backend && runtimeFlavor !== "agent-test") {
     const manager = connectionManager;
@@ -1604,10 +1615,12 @@ async function startApplication(): Promise<void> {
     .catch(() => undefined);
   // The retired workspace realms' storage (plan item 6003, decision 13.7 A).
   await removeRealmPartitions(app.getPath("userData"));
+  launchTimeline.mark("partitions-swept");
   createMenu();
   registerIpc();
   const queuedNewWindows = windowRequestGate.markReady();
   await createWindow();
+  launchTimeline.mark("first-window-loaded");
   connectionManager.release(DEFAULT_CONNECTION_SCOPE);
   for (let index = 0; index < queuedNewWindows; index += 1) {
     await createWindow();
@@ -1640,6 +1653,7 @@ async function startApplication(): Promise<void> {
 }
 
 if (isPrimaryInstance) {
+  launchTimeline.mark("main-evaluated");
   registerBrowserPreviewWindowActivation({
     onActivate: (listener) => app.on("activate", listener),
     // Startup owns its first window. A quit-time reopen must be handled even

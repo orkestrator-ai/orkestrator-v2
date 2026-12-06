@@ -15,6 +15,8 @@ import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { DESKTOP_SUPERVISED_ENV } from "@orkestrator/protocol/node/application-logging";
 import { forEachBoundedLine } from "@orkestrator/protocol/node/bounded-line-splitter";
 import { isLogPolicyChangedRecord } from "@orkestrator/protocol/node/log-policy";
+import { parseBackendStartupLine } from "@orkestrator/protocol/backend-startup";
+import type { LaunchTimeline } from "./launch-timeline.js";
 import type { GatewayTokenSettings, WebClientStatus } from "@orkestrator/protocol/web-client";
 import {
   isHostMaintenanceSnapshot,
@@ -1470,6 +1472,8 @@ export class BackendProcess {
     onEvent: (event: string, payload: unknown) => void;
     onUnexpectedExit?: (error: Error, exit: BackendExitDiagnosis) => void;
     onLogPolicyChanged?: BackendLogPolicyListener;
+    /** Times the spawn, each startup phase line, the ready line and the connection. */
+    launchTimeline?: Pick<LaunchTimeline, "mark" | "backendPhase">;
   }): Promise<BackendHttpClient> {
     if (this.client) return this.client;
     if (this.starting) return this.starting;
@@ -1570,6 +1574,7 @@ export class BackendProcess {
     // The child environment's PATH also determines which development Bun runs.
     const child = spawn(bun, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     this.child = child;
+    options.launchTimeline?.mark("backend-spawned");
     // `exit` can precede the last stdout/stderr lines. Keep the drain wait
     // even after childFailure clears the process state on exit.
     this.childClosed = new Promise((resolve) => child.once("close", () => resolve()));
@@ -1657,8 +1662,14 @@ export class BackendProcess {
         };
         forEachBoundedLine(child.stdout, (line) => {
           const message = parseReadyMessage(line);
-          if (message) finish(message);
-          else relayBackendLine("stdout", line, options.onLogPolicyChanged);
+          if (message) {
+            options.launchTimeline?.mark("backend-ready-line");
+            finish(message);
+            return;
+          }
+          const phase = options.launchTimeline ? parseBackendStartupLine(line) : null;
+          if (phase) options.launchTimeline?.backendPhase(phase);
+          relayBackendLine("stdout", line, options.onLogPolicyChanged);
         });
       });
       // A change this process missed while the backend was down, and the
@@ -1677,6 +1688,7 @@ export class BackendProcess {
       });
       this.client.listen(options.onEvent);
       startupComplete = true;
+      options.launchTimeline?.mark("backend-connected");
       return this.client;
     } catch (error) {
       rejectStartup = null;

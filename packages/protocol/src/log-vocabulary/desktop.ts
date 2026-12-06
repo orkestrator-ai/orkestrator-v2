@@ -125,6 +125,19 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       "unhandled-rejection": "An unhandled rejection occurred while the renderer was starting.",
     },
   },
+  "desktop.launch": {
+    description:
+      "Timing marks along the path from launching the desktop to its first window. Stage names and milliseconds only.",
+    events: {
+      mark: "The launch reached a stage; atMs is since the main process started, stepMs since the previous mark.",
+      complete:
+        "The first window was shown; one line with every stage's atMs, for reading a launch at a glance.",
+      "toolchain.full-check-ready":
+        "The periodic full toolchain check ran after the first window; durationMs is how long it took.",
+      "toolchain.full-check-failed":
+        "The periodic full toolchain check after the first window failed; the next launch repeats it.",
+    },
+  },
   "desktop.permissions": {
     description: "Permission requests refused on the renderer's session.",
     events: {

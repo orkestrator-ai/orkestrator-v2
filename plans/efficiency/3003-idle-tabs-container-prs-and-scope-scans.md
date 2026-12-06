@@ -231,3 +231,12 @@ files answered from their stamps on the second pass, the symlink read).
   rides on a capture only when it is due, and the fake tmux runs the
   `has-session ; capture-pane` sequence. The baseline figures above are
   unchanged by the fix.
+- 2026-12-06: `mise run test:agent:docker:isolated` (the worktree's image
+  built, its final-image smoke, the live image qualifications and the Docker
+  fixture shards, no agent credentials) passed in 338 s. The `dev:test`
+  inactive-environment exercise (an idle claude-tmux tab, a session ending
+  while unviewed, mail to an idle tab) was not run: a claude-tmux tab only
+  reaches the hooked idle state once its transcript is bound, which needs a
+  real Claude turn, and terminal Claude has no fake-model path; it stays
+  open under Needs live evidence. The `session-closed` ring itself was
+  checked against the host's tmux 3.8 with a private socket.

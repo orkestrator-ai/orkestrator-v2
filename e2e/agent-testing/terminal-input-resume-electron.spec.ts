@@ -319,10 +319,16 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
       const expand = page.getByRole("button", { name: `Expand project ${project.name}` });
       const entry = page.getByText(name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
-      if (await expand.isVisible()) await expand.click();
-      // The entry renders after the project expands; a startup dialog handler
-      // may also run first (flake 1320). Wait for the entry, then act.
-      await expect(entry).toBeVisible({ timeout: 60_000 });
+      // A startup dialog (gh or Docker missing) can open between these steps.
+      // A modal hides the sidebar from role queries, and `isVisible()` neither
+      // waits nor runs the dismissing locator handlers, so a single check
+      // could skip the expand and leave the project collapsed (flake 1320).
+      // Retry until the entry shows; the button is named "Expand" only while
+      // the project is collapsed, so a retry cannot collapse it again.
+      await expect(async () => {
+        if (await expand.isVisible()) await expand.click({ timeout: 10_000 });
+        await expect(entry).toBeVisible({ timeout: 5_000 });
+      }).toPass({ timeout: 60_000 });
       await page.mouse.move(0, 0);
       await page.keyboard.press("Escape");
       await entry.click();

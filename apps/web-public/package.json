@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun check && bunx vite build",
+    "build": "bunx vite build",
     "dev": "bunx vite --host 127.0.0.1 --port 1422",
     "preview": "bunx vite preview --port 4422",
     "test": "bun test src --parallel",

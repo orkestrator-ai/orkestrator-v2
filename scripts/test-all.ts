@@ -65,6 +65,8 @@ import {
   type GitRunner,
 } from "./test-files";
 import { testTier, tierArguments, type TestTier } from "./test-tiers";
+import { TEST_TEMP_SWEPT_ENV } from "../tests/temp-sweep";
+import { sweepTestTempDirs } from "../tests/test-temp-sweeps";
 
 const root = path.resolve(import.meta.dir, "..");
 
@@ -166,6 +168,13 @@ export interface TestAllDependencies {
    * against `main`.
    */
   changedTests?: (tier: TestTier) => ChangedTestSelection | { error: string };
+  /**
+   * Removes stale test temporary directories once for the whole run, so the
+   * test-process preloads can skip their per-file sweeps
+   * ({@link TEST_TEMP_SWEPT_ENV}). Defaults to the real sweep only with the
+   * real group runner.
+   */
+  sweepTempDirs?: () => void;
 }
 
 export const TEST_LOG_DIRECTORY_ENV = "ORKESTRATOR_TEST_LOG_DIR";
@@ -949,6 +958,13 @@ export const BACKEND_WORKERS_ENV = "ORKESTRATOR_BACKEND_TEST_WORKERS";
 export const MAX_BACKEND_TEST_WORKERS = 4;
 /** Real-process suites retain their qualified two-worker ceiling. */
 export const MAX_SLOW_BACKEND_TEST_WORKERS = 2;
+/**
+ * Bun workers per package when a run selects only the non-backend workspace
+ * packages (the CI `workspace` shard, alone on its runner). They then run one
+ * package at a time, so this is also the group's whole reservation: half the
+ * aggregate ceiling, and as many workers as the backend package gets.
+ */
+export const MAX_WORKSPACE_ALONE_TEST_WORKERS = 4;
 export const ALLOW_MISSING_PROTOCOL_BINARY_ENV = "CODEX_PROTOCOL_CHECK_ALLOW_MISSING_BINARY";
 
 /**
@@ -1032,7 +1048,14 @@ export function planWorkers(cores: number, tier: TestTier = "default"): WorkerPl
   // multiplying peak heap.
   const workspaceConcurrency = budget >= 8 ? 2 : 1;
   const workspace = budget >= 6 ? 2 : 1;
-  // Root absorbs the remaining capacity. The aggregate stays capped at eight:
+  // Root gets what the budget leaves after the protocol check, the bridges and
+  // the workspace slots: two workers on a seven-core host, one elsewhere,
+  // including every host of eight cores or more. That is deliberate. The
+  // workspace group is the long pole there, and moving a workspace slot to
+  // root made the run slower, not faster: on a 16-core host root fell from
+  // 137 s to 44 s but web and backend then ran one after the other and the
+  // workspace group grew from 274 s to 460 s (2026-12-06, plans/efficiency/
+  // 1005-validation-plan-and-tooling.md). The aggregate stays capped at eight:
   // higher caps repeatedly starved subprocess fixtures and produced
   // SIGTERM/SIGSEGV UI-worker crashes.
   const root = Math.max(1, budget - 1 - bridges - workspace * workspaceConcurrency);
@@ -1218,6 +1241,12 @@ export function buildConcurrentGroups(
       tier === "default" ? MAX_BACKEND_TEST_WORKERS : MAX_SLOW_BACKEND_TEST_WORKERS,
       Math.max(1, capacity - 1),
     );
+  }
+  // The same holds for the other workspace packages: on a four-core shard the
+  // shared plan gave web and its siblings one worker each, run one after
+  // another, while three cores idled.
+  if (withWorkspace && selection.size === 1) {
+    workers.workspace = Math.min(MAX_WORKSPACE_ALONE_TEST_WORKERS, Math.max(1, capacity - 1));
   }
   const workspaceConcurrency = withBackend && withWorkspace ? workers.workspaceConcurrency : 1;
   // The backend task occupies one of the concurrent workspace slots.
@@ -1674,6 +1703,18 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
     // durations file, so it has to reach the group environments, not just the
     // root group's argument list.
     if (timingsDirectory) runEnvironment[TEST_TIMINGS_DIRECTORY_ENV] = timingsDirectory;
+    // The three stale-directory sweeps the test preloads run (git config,
+    // worktree and private TMPDIR leftovers) need to run once per run, not
+    // once per test file (V-10). They never throw; the marker is set only
+    // after they ran, so a run that skipped them leaves the preloads sweeping.
+    const sweepTempDirs =
+      dependencies.sweepTempDirs ??
+      (usesDefaultRunner ? () => void sweepTestTempDirs() : undefined);
+    delete runEnvironment[TEST_TEMP_SWEPT_ENV];
+    if (sweepTempDirs) {
+      sweepTempDirs();
+      runEnvironment[TEST_TEMP_SWEPT_ENV] = "1";
+    }
 
     const guardResults: CompletedGroup[] = [];
     if (guardStage && runGuards) {

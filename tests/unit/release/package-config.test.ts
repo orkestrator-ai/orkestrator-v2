@@ -83,7 +83,8 @@ describe("Electron packaging configuration", () => {
     );
 
     expect(packageJson.main).toBe("apps/desktop/dist/electron/main.js");
-    expect(packageJson.scripts).toBeUndefined();
+    // Only the Turbo root task that caches the root typecheck (mise-tasks.test.ts).
+    expect(Object.keys(packageJson.scripts ?? {})).toEqual(["typecheck:root"]);
     expect(taskCommands("build")).toContain("turbo");
     expect(tasks.package).toBeUndefined();
     expect(taskCommands("package:mac")).toContain("bun install --frozen-lockfile");

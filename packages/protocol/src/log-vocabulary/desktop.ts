@@ -66,6 +66,8 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       "menu.open-external-failed":
         "A menu item could not open its page in the default browser (Help → Release Notes).",
       "node-listen.failed": "A node listener notification could not be applied.",
+      "permission-splash.failed":
+        "The macOS file access explanation window could not be shown; the permission probe continued.",
       "power-events.unavailable":
         "Electron's `powerMonitor` could not be subscribed to, so the main-thread stall monitor tells a sleep from a stall by the host CPU counters alone.",
       "process-memory":
@@ -123,6 +125,20 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       "renderer-gone": "A renderer process exited.",
       "renderer-load-failed": "Importing or mounting the application failed.",
       "unhandled-rejection": "An unhandled rejection occurred while the renderer was starting.",
+    },
+  },
+  "desktop.launch": {
+    description:
+      "Timing marks along the path from launching the desktop to its first window. Stage names and milliseconds only.",
+    events: {
+      mark: "The launch reached a stage; atMs is since the main process started, stepMs since the previous mark.",
+      complete:
+        "The first window was shown; one line with every stage's atMs, for reading a launch at a glance.",
+      "toolchain.full-check-ready":
+        "The periodic full toolchain check ran after the first window; durationMs is how long it took.",
+      "toolchain.full-check-aborted": "The periodic full toolchain check was cancelled on quit.",
+      "toolchain.full-check-failed":
+        "The periodic full toolchain check after the first window failed; the next launch repeats it.",
     },
   },
   "desktop.permissions": {

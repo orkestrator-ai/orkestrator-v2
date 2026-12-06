@@ -78,7 +78,12 @@ import {
   createToolchainBootstrapWindow,
   reportToolchainProgress,
 } from "./toolchain-bootstrap-window.js";
-import { createToolchainProgressController, preparePinnedToolchains } from "./toolchain-startup.js";
+import {
+  createToolchainProgressController,
+  preparePinnedToolchains,
+  runPeriodicToolchainFullCheck,
+  schedulePeriodicToolchainFullCheck,
+} from "./toolchain-startup.js";
 import {
   applyAgentTestPlatformSelection,
   saveAgentPlatformSelection,
@@ -221,12 +226,17 @@ import { applyLogDetail } from "@orkestrator/protocol/node/log-policy";
 import { createLiveLogPolicy } from "./live-log-policy.js";
 import { createUpdaterLibraryLogger } from "./updater-log.js";
 import { desktopDevMode } from "./dev-mode.js";
+import { createLaunchTimeline, trackStartupWindow } from "./launch-timeline.js";
+import { startMacOsPermissionGate } from "./macos-permission-gate.js";
 
 configureLoggerFromEnvironment(process.env);
 const desktopLog = createLogger("desktop");
 const previewLog = createLogger("preview");
 const updaterLog = createLogger("updater");
 const toolchainLog = createLogger("toolchain");
+// Content-free marks from process start to the first window (plan item 3001).
+const launchTimeline = createLaunchTimeline();
+const launchLog = createLogger("desktop.launch");
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -994,7 +1004,10 @@ function createMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function createWindow(connectionId?: string): Promise<void> {
+async function createWindow(
+  connectionId?: string,
+  startupWindow?: ReturnType<typeof trackStartupWindow>,
+): Promise<void> {
   if (!connectionManager) throw new Error("Connections are not initialized");
   if (quitReopen.isQuitting()) throw new Error(`${productName} is quitting`);
   const currentContext = focusedContext();
@@ -1056,6 +1069,7 @@ async function createWindow(connectionId?: string): Promise<void> {
       openDevTools: !hiddenWindows,
       beforeLoad: (createdWindow) => {
         allocation.window = createdWindow;
+        startupWindow?.created(createdWindow);
         const emitToOwner = (event: string, payload: unknown) =>
           emitToWindow(createdWindow, event, payload);
         installRemoteGatewayRequestAuth(
@@ -1113,6 +1127,7 @@ async function createWindow(connectionId?: string): Promise<void> {
       },
     });
     windowAllClosedQuit.markMainWindowCreated();
+    startupWindow?.loaded();
   } catch (error) {
     cleanupFailedDesktopWindow({
       window: allocation.window,
@@ -1394,6 +1409,7 @@ function rendererUrl(): string {
 }
 
 async function startApplication(): Promise<void> {
+  launchTimeline.mark("app-ready");
   const { appRoot, resourceRoot } = resolveRuntimeRoots({
     isDev,
     dirname: __dirname,
@@ -1422,15 +1438,52 @@ async function startApplication(): Promise<void> {
     await applyAgentTestPlatformSelection(dataDir, enabledAgentPlatforms);
   }
   const artifacts = pinnedArtifactsForPlatforms(enabledAgentPlatforms);
+  launchTimeline.mark("platforms-selected");
   // After a remote-requested update nobody may be at this computer: retry on
   // our own before parking on a dialog the remote client cannot see.
   const remoteRelaunch = isAgentTest ? null : readRemoteRelaunchMarker(dataDir);
   if (remoteRelaunch) {
     updaterLog.info("remote.relaunched", { version: remoteRelaunch.version });
   }
+  // Raise Files and Folders prompts before restored pipelines or agents can
+  // walk the home directory; skip the walk for agent-test and remote-only
+  // launches. The probe runs alongside the toolchain check, and its in-app
+  // explanation is shown only when a prompt is likely open (plan item 3001,
+  // D-3); the backend still waits for it below.
+  const persistedActiveConnectionId = peekPersistedActiveConnectionId(dataDir);
+  const permissionGate = shouldProbeMacOsPermissionsBeforeBackend({
+    runtimeFlavor,
+    persistedActiveConnectionId,
+  })
+    ? startMacOsPermissionGate({
+        probe: getMacOsPermissions,
+        createSplash: async () => {
+          let settlePaint!: (painted: boolean) => void;
+          const firstPaint = new Promise<boolean>((resolve) => {
+            settlePaint = resolve;
+          });
+          const window = await createMacOsPermissionSplashWindow({
+            BrowserWindowCtor: WindowCtor,
+            dirname: __dirname,
+            onCreated: (splash) => {
+              splash.once("ready-to-show", () => settlePaint(true));
+              splash.once("closed", () => settlePaint(false));
+            },
+          });
+          return {
+            firstPaint,
+            close: () => window.close(),
+            isDestroyed: () => window.isDestroyed(),
+          };
+        },
+        onSplashError: (error) =>
+          desktopLog.warn("permission-splash.failed", { error: formatLogError(error) }),
+      })
+    : null;
   // Startup blocks on this step, so its duration is the toolchain's share of
   // launch-to-ready (#1652 compares it before and after stamps).
   const toolchainStartedAt = performance.now();
+  let toolchainFullCheckDeferred = false;
   const toolchainBinDir = await preparePinnedToolchains({
     dataDir,
     ensure: ensurePinnedToolchains,
@@ -1449,32 +1502,32 @@ async function startApplication(): Promise<void> {
     // dialog rather than in the log directory dev:status points at.
     interactive: !isAgentTest,
     ...(remoteRelaunch ? { unattendedRetries: { attempts: 10, delayMs: 30_000 } } : {}),
+    onPeriodicFullCheckDeferred: () => {
+      toolchainFullCheckDeferred = true;
+    },
   });
-  if (!toolchainBinDir) return;
+  if (!toolchainBinDir) {
+    permissionGate?.dispose();
+    return;
+  }
   toolchainLog.info("prepare.ready", {
     durationMs: Math.round(performance.now() - toolchainStartedAt),
   });
-  // Raise Files and Folders prompts before restored pipelines or agents can
-  // walk the home directory. Show an in-app explanation first so the system
-  // dialogs have context; skip the walk for agent-test and remote-only launches.
-  const persistedActiveConnectionId = peekPersistedActiveConnectionId(dataDir);
-  if (
-    shouldProbeMacOsPermissionsBeforeBackend({
-      runtimeFlavor,
-      persistedActiveConnectionId,
-    })
-  ) {
-    const splash = await createMacOsPermissionSplashWindow({
-      BrowserWindowCtor: WindowCtor,
-      dirname: __dirname,
-    });
-    try {
-      await getMacOsPermissions();
-    } finally {
-      if (!splash.isDestroyed()) splash.close();
-    }
-  }
+  launchTimeline.mark("toolchain-ready");
+  await permissionGate?.settled;
+  launchTimeline.mark("permissions-settled");
   if (quitReopen.isQuitting()) return;
+  // Before any window exists, so no session holds a partition being removed;
+  // they need nothing from the backend, so they run while it starts and the
+  // connections initialise, and the first window waits for them (plan item
+  // 3001, D-4).
+  const partitionSweeps = Promise.all([
+    previewRetention()
+      .sweepPending()
+      .catch(() => undefined),
+    // The retired workspace realms' storage (plan item 6003, decision 13.7 A).
+    removeRealmPartitions(app.getPath("userData")).catch(() => undefined),
+  ]);
   const catalogueStore = new NativeDeviceCatalogueStore(path.join(dataDir, "connections"));
   let localStartError: Error | null = null;
   const startLocal = () =>
@@ -1503,6 +1556,7 @@ async function startApplication(): Promise<void> {
       // the unfiltered stream only to replace it for the first window.
       relayTerminalOutput: !readLocalWindowGatewayTransport(dataDir),
       onLogPolicyChanged: applyStoredLogPolicy,
+      launchTimeline,
       onEvent: (event, payload) => {
         hostUpdates?.handleEvent(event, payload);
         liveLogPolicy.onEvent(event, payload);
@@ -1568,7 +1622,7 @@ async function startApplication(): Promise<void> {
     onStateChange: relayedLifecycle.onStateChange,
   });
   await connectionManager.initialize();
-  if (backend) await backend.invoke("get_config");
+  launchTimeline.mark("connection-initialised");
   if (backend && runtimeFlavor !== "agent-test") {
     const manager = connectionManager;
     const local = backend;
@@ -1598,16 +1652,45 @@ async function startApplication(): Promise<void> {
     connectionManager?.dispose();
   });
 
-  // Before any window exists, so no session holds a partition being removed.
-  await previewRetention()
-    .sweepPending()
-    .catch(() => undefined);
-  // The retired workspace realms' storage (plan item 6003, decision 13.7 A).
-  await removeRealmPartitions(app.getPath("userData"));
+  await partitionSweeps;
+  launchTimeline.mark("partitions-swept");
   createMenu();
   registerIpc();
+  const weeklyCheck = toolchainFullCheckDeferred
+    ? schedulePeriodicToolchainFullCheck({
+        onQuit: (cancel) => {
+          app.once("will-quit", cancel);
+          return () => {
+            app.off("will-quit", cancel);
+          };
+        },
+        check: (signal) =>
+          runPeriodicToolchainFullCheck({
+            dataDir,
+            binDir: toolchainBinDir,
+            ensure: ensurePinnedToolchains,
+            artifacts,
+            signal,
+            logError: (error) =>
+              toolchainLog.error("prepare.failed", { error: formatLogError(error) }),
+          }),
+        report: (outcome, durationMs) => {
+          if (outcome === "ready") launchLog.info("toolchain.full-check-ready", { durationMs });
+          else if (outcome === "aborted") launchLog.info("toolchain.full-check-aborted");
+          else launchLog.warn("toolchain.full-check-failed");
+        },
+      })
+    : null;
+  const startupWindow = trackStartupWindow(launchTimeline, () => {
+    if (!quitReopen.isQuitting()) void weeklyCheck?.windowReady();
+  });
   const queuedNewWindows = windowRequestGate.markReady();
-  await createWindow();
+  try {
+    await createWindow(undefined, startupWindow);
+  } catch (error) {
+    weeklyCheck?.dispose();
+    throw error;
+  }
   connectionManager.release(DEFAULT_CONNECTION_SCOPE);
   for (let index = 0; index < queuedNewWindows; index += 1) {
     await createWindow();
@@ -1640,6 +1723,7 @@ async function startApplication(): Promise<void> {
 }
 
 if (isPrimaryInstance) {
+  launchTimeline.mark("main-evaluated");
   registerBrowserPreviewWindowActivation({
     onActivate: (listener) => app.on("activate", listener),
     // Startup owns its first window. A quit-time reopen must be handled even

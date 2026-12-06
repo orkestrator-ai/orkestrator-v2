@@ -17,28 +17,32 @@
  * run each other's binary (docs/architecture/backend-runtime.md).
  */
 export class GitHubCliSelection {
-  private pinnedExecutable: string | undefined;
-  private selected: string | undefined;
+  private resolvePinned: () => string | undefined = () => undefined;
+  private override: { executable: string | undefined } | null = null;
 
-  /** Records the toolchain's pinned `gh` at startup and selects it. */
-  pin(executable: string | undefined): void {
-    this.pinnedExecutable = executable;
-    this.selected = executable;
+  /** Records how to resolve the pin, whose activation can be withdrawn while running. */
+  pin(executable: string | undefined | (() => string | undefined)): void {
+    this.resolvePinned = typeof executable === "function" ? executable : () => executable;
+    this.usePinned();
   }
 
   /** The toolchain's pinned `gh`; undefined when the toolchain has none. */
   get pinned(): string | undefined {
-    return this.pinnedExecutable;
+    return this.resolvePinned();
   }
 
-  /** Follows the gh channel: a downloaded release, or the pin again. */
+  /** Switch to a downloaded release or a PATH override. */
   select(executable: string | undefined): void {
-    this.selected = executable;
+    this.override = { executable };
+  }
+
+  usePinned(): void {
+    this.override = null;
   }
 
   /** The managed `gh` in use; undefined when `gh` comes from PATH. */
   managed(): string | undefined {
-    return this.selected;
+    return this.override ? this.override.executable : this.pinned;
   }
 }
 

@@ -252,12 +252,12 @@ describe("Electron packaging configuration", () => {
     expect(desktopMain).toContain("createMacOsPermissionSplashWindow");
     expect(desktopMain).toContain("peekPersistedActiveConnectionId");
     expect(desktopMain).toContain("runtimeFlavor");
-    expect(desktopMain.indexOf("createMacOsPermissionSplashWindow")).toBeLessThan(
-      desktopMain.indexOf("await getMacOsPermissions()"),
-    );
-    expect(desktopMain.indexOf("await getMacOsPermissions()")).toBeGreaterThan(-1);
-    expect(desktopMain.indexOf("await getMacOsPermissions()")).toBeLessThan(
-      desktopMain.indexOf("backend = await startLocal()"),
+    const permissionGateStart = desktopMain.indexOf("startMacOsPermissionGate({");
+    const permissionGateSettled = desktopMain.indexOf("await permissionGate?.settled");
+    expect(permissionGateStart).toBeGreaterThan(-1);
+    expect(permissionGateSettled).toBeGreaterThan(permissionGateStart);
+    expect(desktopMain.indexOf("backend = await startLocal()")).toBeGreaterThan(
+      permissionGateSettled,
     );
   });
 

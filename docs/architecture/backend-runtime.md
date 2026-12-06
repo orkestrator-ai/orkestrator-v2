@@ -156,7 +156,9 @@ releases the same way and exits 1. The ready line is the program's last step.
 
 Before it, `main.ts` and `OrkestratorBackend.init()` write one JSON line on
 stdout per startup phase they reach, in order
-(`core/backend-startup-progress.ts`, `BACKEND_STARTUP_PHASES`):
+(`core/backend-startup-progress.ts` writes them; the phase list,
+`BACKEND_STARTUP_PHASES`, and the line parser are shared in
+`packages/protocol/src/backend-startup.ts`):
 
 ```json
 {"type":"orkestrator-backend-startup","phase":"storage"}
@@ -170,7 +172,8 @@ arriving) from a stuck one and name the phase where it stopped:
 `packages/cli/tests/cli-packaged-backend.test.ts` fails only when no new
 phase arrives for 90 s. The lines are additive to the launch protocol:
 every launcher matches the ready line by its `type` and ignores the rest
-(the desktop relays them to its log like any non-record line). A phase is
+(the desktop times each one as a `desktop.launch` mark and relays it to
+its log like any non-record line). A phase is
 announced as it begins, so it says nothing about readiness; only the ready
 line does.
 

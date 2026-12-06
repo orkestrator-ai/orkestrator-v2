@@ -347,3 +347,169 @@ describe("verified stamps across launches", () => {
     expect(await readdir(path.join(dataDir, "toolchains", ".downloads"))).toEqual([]);
   });
 });
+
+describe("one launch check for agents and support tools (plan item 3001, D-9)", () => {
+  const SUPPORT_BODY = Buffer.from("#!/bin/sh\nprintf 'gh 2.0.0\\n'\n");
+  const support: ToolchainArtifact = {
+    ...artifact,
+    name: "gh",
+    archive: {
+      ...artifact.archive,
+      url: "https://downloads.example.test/gh",
+      size: SUPPORT_BODY.byteLength,
+      sha256: sha256(SUPPORT_BODY),
+    },
+    executable: { fileName: "gh", size: SUPPORT_BODY.byteLength, sha256: sha256(SUPPORT_BODY) },
+  };
+  const bothFetch = () =>
+    mock(
+      async (url: string) =>
+        new Response(url === support.archive.url ? SUPPORT_BODY : BODY, { status: 200 }),
+    );
+
+  test("one call activates agents and support tools in one bin directory", async () => {
+    const dataDir = await createDataDir();
+    const result = await launch(dataDir, bothFetch(), {
+      artifacts: [artifact, support],
+      optionalArtifacts: ["gh"],
+    });
+    expect(Object.keys(result.executables).sort()).toEqual(["codex", "gh"]);
+    expect((await readdir(result.binDir)).sort()).toEqual(["codex", "gh"]);
+    expect(result.omitted).toBeUndefined();
+  });
+
+  test("a failing optional tool is left out and reported; launch continues", async () => {
+    const dataDir = await createDataDir();
+    const fetchImpl = mock(async (url: string) =>
+      url === support.archive.url
+        ? new Response(Buffer.alloc(SUPPORT_BODY.byteLength, 0x41), { status: 200 })
+        : new Response(BODY, { status: 200 }),
+    );
+    const onOptionalFailure = mock((_name: string, _error: unknown) => undefined);
+    const result = await launch(dataDir, fetchImpl, {
+      artifacts: [artifact, support],
+      optionalArtifacts: ["gh"],
+      onOptionalFailure,
+    });
+    expect(Object.keys(result.executables)).toEqual(["codex"]);
+    expect(await readdir(result.binDir)).toEqual(["codex"]);
+    expect(result.omitted).toEqual(["gh"]);
+    expect(onOptionalFailure).toHaveBeenCalledTimes(1);
+    expect(onOptionalFailure.mock.calls[0]?.[0]).toBe("gh");
+
+    // The same failure on a required tool still fails the launch check.
+    await expect(
+      launch(await createDataDir(), fetchImpl, { artifacts: [artifact, support] }),
+    ).rejects.toThrow();
+  });
+
+  test("an explicit repair rechecks a tampered file accepted by deferred stamps", async () => {
+    const dataDir = await createDataDir();
+    const fetchImpl = createFetch();
+    const first = await launch(dataDir, fetchImpl);
+    const executablePath = await readlink(first.executables.codex);
+
+    // Replace the bytes and forge the stamp to match the new metadata, which
+    // only a full check (it ignores stamps) can see through.
+    await chmod(executablePath, 0o700);
+    await writeFile(executablePath, Buffer.alloc(BODY.byteLength, 0x41));
+    await chmod(executablePath, 0o500);
+    const info = await lstat(executablePath, { bigint: true });
+    const forged = await stamps(dataDir);
+    Object.assign(forged.files[executablePath]!, {
+      dev: String(info.dev),
+      ino: String(info.ino),
+      size: Number(info.size),
+      mtimeNs: String(info.mtimeNs),
+      ctimeNs: String(info.ctimeNs),
+      stampedAtNs: String(info.ctimeNs + 1_000_000_000n),
+    });
+    await writeFile(path.join(dataDir, "toolchains", STAMP_FILE), JSON.stringify(forged));
+
+    const due = { timingsForTests: { fullCheckIntervalMs: 0 } };
+    const atLaunch = await launch(dataDir, fetchImpl, { ...due, deferPeriodicFullCheck: true });
+    expect(atLaunch.periodicFullCheckDeferred).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    // Deferring does not count as a full check: it stays due.
+    expect((await stamps(dataDir)).fullCheckAt).toBe(forged.fullCheckAt);
+
+    // A foreground full repair ignores the old stamps.
+    const later = await launch(dataDir, fetchImpl, { ...due, fullVerification: true });
+    expect(later.periodicFullCheckDeferred).toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(await readFile(await readlink(later.executables.codex))).toEqual(BODY);
+    expect((await stamps(dataDir)).fullCheckAt).toBeGreaterThanOrEqual(forged.fullCheckAt);
+  });
+
+  test("optional activation publication can fall back to a verified required set", async () => {
+    const dataDir = await createDataDir();
+    const fetchImpl = bothFetch();
+    const artifacts = [artifact, support];
+    const combined = await launch(dataDir, fetchImpl, { artifacts });
+    const ghLink = path.join(combined.binDir, "gh");
+    await rm(ghLink);
+    await mkdir(ghLink);
+    const fallback = await launch(dataDir, fetchImpl, { artifacts, optionalArtifacts: ["gh"] });
+    expect(fallback.binDir).not.toBe(combined.binDir);
+    expect(await readdir(fallback.binDir)).toEqual(["codex"]);
+    expect(fallback.omitted).toEqual(["gh"]);
+    expect((await stamps(dataDir)).fullCheckAt).toBe(0);
+  });
+
+  test("the live audit fences a failed optional tool and preserves version files until startup repair", async () => {
+    const dataDir = await createDataDir();
+    const fetchImpl = bothFetch();
+    const artifacts = [artifact, support];
+    const combined = await launch(dataDir, fetchImpl, { artifacts });
+    const ghLink = path.join(combined.binDir, "gh");
+    const ghFile = await readlink(ghLink);
+    const corrupt = Buffer.alloc(SUPPORT_BODY.byteLength, 0x41);
+    await chmod(ghFile, 0o700);
+    await writeFile(ghFile, corrupt);
+    await chmod(ghFile, 0o500);
+    const offline = mock(async () => {
+      throw new Error("offline");
+    });
+    const launchRequiredTool = () => Bun.spawnSync([combined.executables.codex]).exitCode;
+    const audit = await launch(dataDir, offline, {
+      artifacts,
+      auditActivatedBinDir: combined.binDir,
+      beforeFinalVerificationForTests: async () => {
+        expect(launchRequiredTool()).toBe(0);
+        expect(await readFile(ghFile)).toEqual(corrupt);
+      },
+    });
+    expect(audit.omitted).toEqual(["gh"]);
+    expect(audit.binDir).toBe(combined.binDir);
+    expect(offline).not.toHaveBeenCalled();
+    expect(launchRequiredTool()).toBe(0);
+    expect(await readdir(audit.binDir)).toEqual(["codex"]);
+    expect(await readFile(ghFile)).toEqual(corrupt);
+    expect((await stamps(dataDir)).fullCheckAt).toBe(0);
+
+    const launchWithFailure = await launch(dataDir, offline, {
+      artifacts,
+      fullVerification: true,
+      optionalArtifacts: ["gh"],
+      timingsForTests: { downloadAttempts: 1 },
+    });
+    expect(launchWithFailure.omitted).toEqual(["gh"]);
+    expect((await stamps(dataDir)).fullCheckAt).toBe(0);
+    const next = await launch(dataDir, fetchImpl, { artifacts, deferPeriodicFullCheck: true });
+    expect(next.periodicFullCheckDeferred).toBe(true);
+    expect(await readFile(next.executables.gh)).toEqual(SUPPORT_BODY);
+  });
+
+  test("a missing stamp file still forces a full check even when deferral is asked for", async () => {
+    const dataDir = await createDataDir();
+    const fetchImpl = createFetch();
+    await launch(dataDir, fetchImpl);
+    await rm(path.join(dataDir, "toolchains", STAMP_FILE));
+    const result = await launch(dataDir, fetchImpl, {
+      deferPeriodicFullCheck: true,
+      timingsForTests: { fullCheckIntervalMs: 0 },
+    });
+    expect(result.periodicFullCheckDeferred).toBeUndefined();
+    expect((await stamps(dataDir)).fullCheckAt).toBeGreaterThan(0);
+  });
+});

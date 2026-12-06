@@ -9,12 +9,13 @@ import { createLogger } from "@orkestrator/protocol/logger";
 import type { CommandRegistrar } from "./registry-types.js";
 import { ASYNC_HANDLER } from "./registry-async-decode.js";
 import { attachedController } from "./registry-ticket-sync.js";
-import { applyLinearSyncState, readLinearSyncState } from "../linear-sync-state.js";
 import {
+  applyLinearSyncState,
   claimLinearWrites,
+  readLinearSyncState,
   revalidateLinearWrite,
   settleLinearWrites,
-} from "../linear-write-relay.js";
+} from "../linear/index.js";
 
 const log = createLogger("linear");
 
@@ -31,7 +32,7 @@ const log = createLogger("linear");
  * (command-nodes.md, "Settings"). It is logged without the key.
  *
  * `claim_linear_writes` and `settle_linear_writes` let the command node land
- * what this machine owes Linear but has no key for (`linear-write-relay.ts`).
+ * what this machine owes Linear but has no key for (`linear/write-relay.ts`).
  */
 export function registerLinearSyncCommands(register: CommandRegistrar): void {
   register(

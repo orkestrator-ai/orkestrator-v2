@@ -5,12 +5,12 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { lifecycleMachine } from "./build-pipeline/kanban-transitions-test-support.js";
-import { withService, startInput, mutateStored } from "./build-pipeline/service-test-support.js";
-import { IntegrationLocks } from "./integration-locks.js";
-import { LinearCompletionComments } from "./linear-completion-comments.js";
-import { LINEAR_WRITE_RETRY_MS } from "./linear-write-drain.js";
-import { StorageService } from "./storage/service.js";
+import { lifecycleMachine } from "../build-pipeline/kanban-transitions-test-support.js";
+import { withService, startInput, mutateStored } from "../build-pipeline/service-test-support.js";
+import { IntegrationLocks } from "../integration-locks.js";
+import { LinearCompletionComments } from "./completion-comments.js";
+import { LINEAR_WRITE_RETRY_MS } from "./write-drain.js";
+import { StorageService } from "../storage/service.js";
 
 /**
  * A Linear-sourced build's completion comment, against real storage and a

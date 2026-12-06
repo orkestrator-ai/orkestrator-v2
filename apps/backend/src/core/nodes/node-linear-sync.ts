@@ -14,18 +14,16 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 import {
   applyLinearSyncState,
-  readLinearSyncState,
-  type LinearSyncStorage,
-} from "../linear-sync-state.js";
-import {
-  MAX_LINEAR_WRITES_PER_CLAIM,
   LINEAR_WRITE_CLAIM_MS,
+  LINEAR_WRITE_TIMEOUT_MS,
+  MAX_LINEAR_WRITES_PER_CLAIM,
   parseLinearOwedWrite,
   performLinearWrite,
-} from "../linear-write-relay.js";
+  readLinearSyncState,
+  type LinearSyncStorage,
+} from "../linear/index.js";
 
 import type { LinearStorage } from "../storage/index.js";
-import { LINEAR_WRITE_TIMEOUT_MS } from "../linear-write-drain.js";
 
 const log = createLogger("linear");
 
@@ -40,7 +38,7 @@ const log = createLogger("linear");
  * the minute reconcile.
  *
  * After each pass it also lands what a leaf with no key owes Linear
- * (`deliverWrites`, `linear-write-relay.ts`).
+ * (`deliverWrites`, `linear/write-relay.ts`).
  *
  * Only non-secret state travels here: links keyed by repository, and
  * disconnects and connections by the key's fingerprint. The one key copy is

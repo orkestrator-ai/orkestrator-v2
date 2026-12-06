@@ -1,5 +1,5 @@
 /**
- * The Linear calls a linked board needs beyond `linear.ts`: the teams and
+ * The Linear calls a linked board needs beyond `client.ts`: the teams and
  * projects for the board picker, a board's workflow states, labels and
  * members, which board an issue is on, and creating, updating and deleting
  * issues.
@@ -17,7 +17,7 @@ import {
   optionalString,
   type LinearBoardFilter,
   type LinearIssueDetail,
-} from "./linear.js";
+} from "./client.js";
 
 export type LinearTeamProject = { id: string; name: string; state?: string };
 export type LinearTeam = { id: string; key?: string; name: string; projects: LinearTeamProject[] };

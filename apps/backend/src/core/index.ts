@@ -316,7 +316,7 @@ import {
   cancelScheduledEnvironmentCleanup,
   runStartupEnvironmentCleanup,
 } from "./environments/cleanup-reconciler.js";
-import { LinearFileService } from "./linear-files/index.js";
+import { LinearFileService } from "./linear/index.js";
 import {
   GraphTemplateService,
   GraphArtifactStore,

@@ -5,7 +5,7 @@
  * Shared by the leaf's link commands and the command node's sync.
  */
 import { createLogger } from "@orkestrator/protocol/logger";
-import { linearKeyFingerprint } from "./linear-boards.js";
+import { linearKeyFingerprint } from "./boards.js";
 import {
   type KanbanStorage,
   type LinearStorage,
@@ -13,7 +13,7 @@ import {
   linearBoardLinkKey,
   type LinearBoardLink,
   type LinearRevocation,
-} from "./storage/index.js";
+} from "../storage/index.js";
 
 const log = createLogger("linear");
 

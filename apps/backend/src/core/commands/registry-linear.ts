@@ -11,11 +11,13 @@ import {
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import {
   getLinearIssue,
+  linearKeyFingerprint,
   listLinearIssues,
   postLinearIssueComment,
+  postRecordedLinearCompletionComment,
   sanitizeLinearError,
   verifyLinearConnection,
-} from "../linear.js";
+} from "../linear/index.js";
 import { asString, requireLinearApiKey } from "./helpers.js";
 import { ASYNC_HANDLER } from "./registry-async-decode.js";
 import {
@@ -24,8 +26,6 @@ import {
   requireIssueOnProjectBoard,
   requireProjectLinearBoard,
 } from "./registry-linear-boards.js";
-import { postRecordedLinearCompletionComment } from "../linear-completion-comments.js";
-import { linearKeyFingerprint } from "../linear-boards.js";
 import { nowIso } from "../storage/index.js";
 
 /**

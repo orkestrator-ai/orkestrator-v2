@@ -12,8 +12,8 @@ import {
   linearIssueCreateId,
   linearIssueUpdateFields,
   linearKeyFingerprint,
-} from "../src/core/linear-boards";
-import { linearBoardIssueFilter } from "../src/core/linear";
+} from "../src/core/linear/boards";
+import { linearBoardIssueFilter } from "../src/core/linear/client";
 import { StorageService } from "../src/core/storage/service";
 import { createCommandFixtures } from "./command-fixtures";
 

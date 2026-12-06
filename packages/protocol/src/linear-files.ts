@@ -4,7 +4,7 @@
  * A file added to a Linear issue is a link to `uploads.linear.app` in the
  * issue's Markdown, and that host answers 401 without the workspace's key.
  * This module only recognises such links. The backend, which holds the key,
- * reads them (`apps/backend/src/core/linear-files/`).
+ * reads them (`apps/backend/src/core/linear/`, `files-*.ts` and `issue-files.ts`).
  *
  * Browser-safe.
  */

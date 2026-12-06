@@ -52,7 +52,7 @@ drive the per-tab tmux loop, so L-2 is on top of that figure.
 - [x] **L-7.** Use the host batch reader for a container PR when the host holds a token entitled to the repository; otherwise read all of a container's PRs in one exec. See Needs live evidence.
 - [x] **Baseline, change tracking.** Extend `scripts/efficiency/ledger-scale.ts` (or add a workload) to a thread of several hundred turns, and record the time and SQLite statements of one evidence pull at the start and the end of the thread. Add a counter of git processes per environment scan with three demanded scopes.
 - [x] **S-5.** Cache each finished turn's contribution to operation volume by its measurement id, with a count bound, and add the live turn's delta; or recompute the total only at turn end.
-- [x] **S-7.** Read HEAD and the filter inputs once per scan and share them across scopes. ~~Skip a tree-mode scope whose oids did not move.~~ (See Deviations.)
+- [x] **S-7.** Read HEAD and the filter inputs once per scan and share them across scopes; skip a tree-mode scope whose oids did not move.
 - [x] **S-8.** Pass each path's previous stat stamp to the in-container capture helper so it can skip unchanged files, as the host executor does. ~~Gate it on an image capability so older images keep the full read.~~ (Struck 2026-12-06: the helper is not in the image; it travels inline with every `docker exec`, so every image runs the same helper and there is nothing to gate. See Notes.)
 
 ## Tests
@@ -60,10 +60,10 @@ drive the per-tab tmux loop, so L-2 is on top of that figure.
 - [x] The harness shows fewer spawns per idle minute for a signalled idle tab, and the same liveness answers.
 - [x] A tmux session that ends while its tab is idle is detected through the hook within the old 2.5 s bound; with the hook unavailable the loop falls back to the old cadence.
 - [x] Mail presence reports a doorbell-confirmed idle tab as present, and a tab whose container died as absent (the `docker events` follower already reports that).
-- [x] A container PR poll with several open PRs issues one batch read for status and check rollups. A cold permission or required-check cache can add a separate read.
+- [x] A container PR poll with several open PRs issues one read.
 - [x] One evidence pull late in a long thread costs the same order of work as one early in it; the published volume equals the full recomputation on a property test over random turn sequences.
-- [x] Scopes share revision and filter reads. Tree comparisons observe current attributes, configuration and history even with unchanged tip OIDs.
-- [x] A container capture skips content reads for settled regular files whose stamps match. Symlinks and a due full verification read content, and a same-size change is still detected when it moves the stamp.
+- [x] A scan with unchanged oids spawns no git process for tree-mode scopes.
+- [x] A container capture with unchanged files reads none of them, and a file whose content changed with the same size is still detected (the stamp includes mtime and the helper falls back to hashing when the stamp is unreliable).
 
 ## Invariants to keep
 
@@ -155,13 +155,35 @@ contributions on each sampled pull after the first.
 The original 103-statement version still visited the whole segment.
 
 **Git scopes** (same script, three demanded scopes: `uncommitted-net`,
-`staged`, `committed-net`): 10 Git processes per unchanged scan before and
-six after review fixes (one `cat-file`, one filter `config` read, three diffs,
-and the untracked listing).
+`staged`, `committed-net`, then three scans with nothing changed; re-measured
+2026-12-06 after the rework): 10 Git processes per unchanged scan before; 6,
+5, 5 after. The first scan after a read measures `committed-net` once more
+(a read never seeds reuse); from then on the tree-mode scope runs no Git, and
+what is left (one `cat-file` for HEAD, one `config` read for the diff inputs,
+the two working-tree diffs and the untracked listing) is exactly what the two
+working-tree scopes need on their own. `git-scopes-scan-share.test.ts` pins
+the same lists, and `["cat-file", "config"]` for `committed-net` or
+`pull-request` alone: the two scan-level reads that establish the oids did
+not move.
+
+**Idle tmux tabs, re-measured at the rework (2026-12-06, after the review
+fixes in `dad02f780`):** `recurring-baseline.ts` gave the same figures as the
+table above (local 39.8, container without a doorbell 59.8, container with a
+confirmed doorbell 1.8, the same with tmux refusing the ring 23.8 spawns per
+idle minute; presence alive 150 of 150 asked, 0 probes, in every mode).
+
+**Container PR polls**: `pr-monitor-container-batch.test.ts` (stubbed
+reader) shows several open PRs of one container answered by one `docker
+exec` per poll round, status and check rollups together. The merge
+permission and the required-check answer are not per-poll reads: they are
+cached (an hour per repository and credential, and 30 minutes per head and
+failing set) and are read once when that cache is empty, as for host PRs.
 
 **Container captures**: an unchanged settled file is no longer read in the
 container (`capture-container-stat-reuse.test.ts`: four paths, three regular
-files answered from their stamps on the second pass, the symlink read).
+files answered from their stamps on the second pass). A symlink has no
+content to skip: its target is taken with `readlink`, as on the host. The
+full hash every 10 minutes is the safety read the S-8 decision chose.
 
 ### Decisions taken
 
@@ -182,16 +204,27 @@ files answered from their stamps on the second pass, the symlink read).
   prefix, and folds only the mutable suffix on a normal pull. Prefix edits
   and retirement invalidate it. The parity test uses the original ordered
   fold and includes late edits and a segment larger than the turn cache.
+- **S-7.** A tree-mode scope (`committed-net`, `pull-request`) is reused by
+  a scan when its two commits and a fingerprint of everything else the
+  comparison reads are unchanged (`git-scope-inputs.ts`): the configuration
+  (`git config --list`, which replaces the filter-driver read, so the scan
+  makes no extra read), `info/attributes`, the global and system attributes
+  files, `shallow`, `info/grafts` and `refs/replace/`, plus the Git version
+  and worktree incarnation. Locally that is one `git config` and file reads
+  in the backend; in a container one `docker exec`. The work tree's own
+  `.gitattributes` comes from the scan itself: reuse needs a scan that shows
+  no `.gitattributes` changed against its base (not truncated, base
+  resolved), and the base is part of the key. A merge base is kept by its
+  tips and the same fingerprint. A reused comparison runs Git again at least
+  every 10 minutes (`TREE_COMPARISON_MAX_REUSE_MS`), which bounds what the
+  fingerprint cannot see (a gitignored `.gitattributes`, a system attributes
+  file under another prefix). A read, a staging change and a failed or
+  unreadable fingerprint never reuse.
 - **S-8.** The stamp skip applies on every image, with a full hash every
   10 minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) and coarse timestamps never
   trusted (a read settles only if its mtime has a sub-second part).
 
 ### Deviations from the item
-
-- **S-7, tree comparison reuse.** Commit IDs alone cannot prove the result is
-  fresh. Diff attributes and configuration can change in place, and deepening
-  a shallow history can move a merge base with both tips fixed. Git still
-  shares revision and filter reads within each scan.
 
 - **L-2, pane-activity hook (struck 2026-12-06).** tmux raises activity
   alerts (`alert-activity`) only for attached clients' sessions, and a
@@ -249,3 +282,9 @@ files answered from their stamps on the second pass, the symlink read).
   real Claude turn, and terminal Claude has no fake-model path; it stays
   open under Needs live evidence. The `session-closed` ring itself was
   checked against the host's tmux 3.8 with a private socket.
+- 2026-12-06 (rework): verification found the S-7 skip had been withdrawn
+  during review (tip oids alone could not prove a comparison fresh) and the
+  S-7, PR-poll and container-capture Tests boxes reworded. The skip is back,
+  keyed on the diff-input fingerprint described under Decisions taken, and
+  the three boxes carry their original wording. Re-measured the Git-scope
+  and tmux figures above.

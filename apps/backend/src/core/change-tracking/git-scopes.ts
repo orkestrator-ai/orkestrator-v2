@@ -51,6 +51,7 @@ import { runCommandBuffer } from "../shell.js";
 import { encodePath, SAFE_GIT_CONFIG } from "./capture.js";
 import type { MeasurementFileRecord } from "./change-ledger.js";
 import { installedGitVersion } from "./environment-projector.js";
+import { type GitScanContext, readGitDiffInputs } from "./git-scope-inputs.js";
 import type { ChangeMeasurementService } from "./measurement-service.js";
 import type { ChangeProjectionService } from "./projection-service.js";
 import type { WorktreeRegistry, WorktreeTarget } from "./worktree-owner.js";
@@ -101,8 +102,9 @@ const BATCH_REF = /^[^\s\x00-\x1f\x7f^~:?*[\\]+$/;
 /**
  * What one environment scan's scope refreshes share (efficiency plan 3003,
  * S-7): the revisions (`HEAD` and the pull request's base, in one `git
- * cat-file` run), the filter configuration and the pull request's base
- * branch. Each is read once per scan, by whichever scope asks first.
+ * cat-file` run), the diff inputs (configuration, filter drivers and the
+ * input fingerprint, in one read) and the pull request's base branch. Each
+ * is read once per scan, by whichever scope asks first.
  */
 export class GitScanShare {
   private readonly memo = new Map<string, Promise<unknown>>();
@@ -110,6 +112,12 @@ export class GitScanShare {
   constructor(
     /** A pull-request scope is among the scan's demanded scopes: resolve its base with HEAD. */
     readonly pullRequest: boolean,
+    /**
+     * The scan showed the work tree's attributes fixed by its base commit
+     * (`scanAttributesClean`), so a tree comparison may be reused; null when
+     * it did not, or the refresh did not come from a scan.
+     */
+    readonly scan: GitScanContext | null = null,
   ) {}
 
   once<T>(key: string, read: () => Promise<T>): Promise<T> {
@@ -121,6 +129,23 @@ export class GitScanShare {
     return pending;
   }
 }
+
+/** A tree comparison a later scan may reuse: its inputs, and when Git last ran it. */
+interface TreeComparison {
+  key: string;
+  baselineVersion: string;
+  at: number;
+}
+
+/** Bounds of the per-resource memos below; a forgotten entry only costs a recompute. */
+const TREE_MEMO_LIMIT = 512;
+
+/**
+ * A reused tree comparison still runs Git at least this often, which bounds
+ * how long an input the fingerprint cannot see (a gitignored `.gitattributes`,
+ * a system attributes file outside the usual prefixes) can go unnoticed.
+ */
+export const TREE_COMPARISON_MAX_REUSE_MS = 10 * 60_000;
 
 /**
  * `committed-net`'s baseline version: `committed:<head>@<base>`. The part
@@ -137,14 +162,12 @@ export function committedHead(baselineVersion: string | null | undefined): strin
 }
 
 /**
- * Filter drivers (clean/smudge/process) configured in any scope. Reading
- * configuration runs nothing; `neutralize` blanks every driver so a Git scope
- * never executes a repository-configured program.
+ * Filter drivers (clean/smudge/process) configured in any scope, from
+ * `git config -z` output (`--list` or `--get-regexp`). Reading configuration
+ * runs nothing; `neutralize` blanks every driver so a Git scope never executes
+ * a repository-configured program.
  */
-export async function configuredFilterDrivers(
-  git: GitRunner,
-): Promise<{ names: Set<string>; neutralize: string[] }> {
-  const output = await git(["config", "-z", "--get-regexp", "^filter\\."]).catch(() => "");
+export function filterDriversFrom(output: string): { names: Set<string>; neutralize: string[] } {
   const names = new Set<string>();
   for (const record of output.split("\0")) {
     const match = /^filter\.(.+)\.(clean|smudge|process)$/.exec(record.split("\n", 1)[0] ?? "");
@@ -214,7 +237,13 @@ export class GitScopeService {
   private readonly running = new Map<string, Promise<void>>();
   /** Asked for while running, so the answer may predate the request: run once more. */
   private readonly rerun = new Set<string>();
+  /** Tree-mode scopes' last comparisons, by resource key (skip an unmoved scan). */
+  private readonly treeComparisons = new Map<string, TreeComparison>();
+  /** `merge-base` answers by tips and diff-input fingerprint. */
+  private readonly mergeBases = new Map<string, { mergeBase: string; at: number }>();
   private stopped = false;
+  /** Tree-mode refreshes a scan answered without running Git. */
+  skippedTreeScans = 0;
 
   constructor(
     private readonly deps: {
@@ -263,6 +292,7 @@ export class GitScopeService {
     }
     const run = this.compute(scope, environmentId, commit, share)
       .catch((error) => {
+        this.treeComparisons.delete(resourceKey);
         this.deps.projections.setFreshness(resourceKey, {
           observationState: "degraded",
           freshness: {
@@ -293,9 +323,10 @@ export class GitScopeService {
 
   /**
    * The environment's state moved: recompute every live Git scope read within
-   * its demand window, and retire the rest (see the file comment).
+   * its demand window, and retire the rest (see the file comment). `scan` is
+   * the settled scan's context, when it allows a tree comparison to be reused.
    */
-  invalidate(environmentId: string): void {
+  invalidate(environmentId: string, scan: GitScanContext | null = null): void {
     const keys = this.demanded.get(environmentId);
     if (!keys) return;
     const ttlMs = this.deps.demandTtlMs();
@@ -303,6 +334,7 @@ export class GitScopeService {
     const live = [...keys].filter(([, lastReadAt]) => now - lastReadAt < ttlMs);
     const share = new GitScanShare(
       live.some(([key]) => parseChangeResourceKey(key)?.scope === "pull-request"),
+      scan,
     );
     for (const [key, lastReadAt] of Array.from(keys)) {
       if (now - lastReadAt < ttlMs) {
@@ -322,6 +354,9 @@ export class GitScopeService {
 
   forget(environmentId: string): void {
     this.demanded.delete(environmentId);
+    for (const scope of GIT_SCOPES)
+      if (scope !== "commit")
+        this.treeComparisons.delete(gitScopeResourceKey(scope, environmentId));
   }
 
   /** No further recompute starts on its own after this. */
@@ -408,6 +443,12 @@ export class GitScopeService {
     return answers;
   }
 
+  private remember<T>(memo: Map<string, T>, key: string, value: T): void {
+    memo.delete(key);
+    memo.set(key, value);
+    while (memo.size > TREE_MEMO_LIMIT) memo.delete(memo.keys().next().value!);
+  }
+
   private async compute(
     scope: GitScope,
     environmentId: string,
@@ -436,6 +477,18 @@ export class GitScopeService {
       const known = await revisions?.();
       return known?.has(ref) ? known.get(ref)! : this.resolve(git, ref);
     };
+    // Configuration, filter drivers and the fingerprint of everything else a
+    // tree comparison depends on: one read, shared by the scan's scopes.
+    const diffInputs = async () =>
+      once("inputs", async () =>
+        readGitDiffInputs(target, git, [
+          await installedGitVersion(),
+          identity?.worktreeId ?? "",
+          identity?.incarnation ?? "",
+        ]),
+      );
+    // Only a scan reuses: a read always asks Git (see the file comment).
+    const reuse = share?.scan ?? null;
     await gitDockerScanPool.run(
       { kind: "diff-scan", priority: "interactive", target: `git-scope:${environmentId}` },
       async () => {
@@ -491,10 +544,21 @@ export class GitScopeService {
               ? ((await resolveRef(`origin/${branch}`)) ?? (await resolveRef(branch)))
               : null;
             if (!base || !head) throw new CaptureError("pull-request-base-unavailable");
-            const mergeBase = await once(`merge-base:${base}:${head}`, async () =>
-              (await git(["merge-base", base, head]).catch(() => "")).trim(),
-            );
+            // Both tips are fixed oids; the fingerprint covers the history
+            // Git can see (shallow boundary, grafts, replace refs).
+            const fingerprint = (await diffInputs()).fingerprint;
+            const tips = fingerprint ? `${base}:${head}|${fingerprint}` : null;
+            const known = tips && reuse ? this.mergeBases.get(tips) : undefined;
+            const mergeBase =
+              known && Date.now() - known.at < TREE_COMPARISON_MAX_REUSE_MS
+                ? known.mergeBase
+                : await once(`merge-base:${base}:${head}`, async () =>
+                    (await git(["merge-base", base, head]).catch(() => "")).trim(),
+                  );
             if (!OID.test(mergeBase)) throw new CaptureError("pull-request-base-unavailable");
+            if (tips && mergeBase !== known?.mergeBase) {
+              this.remember(this.mergeBases, tips, { mergeBase, at: Date.now() });
+            }
             before = mergeBase;
             after = head;
             mode = "trees";
@@ -504,8 +568,26 @@ export class GitScopeService {
             break;
           }
         }
-        // Attributes and diff configuration can change without moving either tree.
-        // Share scan reads, but ask Git to evaluate the comparison each time.
+        const inputs = await diffInputs();
+        // A tree-mode scope compares two fixed commits. When a scan finds the
+        // same pair, the same diff inputs and work-tree attributes fixed by the
+        // same base, the published answer still holds and no Git runs for it.
+        const comparisonKey =
+          mode === "trees" && reuse && inputs.fingerprint
+            ? `${before}..${after}|${inputs.fingerprint}|${reuse.baseOid}`
+            : null;
+        const last = this.treeComparisons.get(resourceKey);
+        if (
+          comparisonKey !== null &&
+          last?.key === comparisonKey &&
+          last.baselineVersion === baselineVersion &&
+          Date.now() - last.at < TREE_COMPARISON_MAX_REUSE_MS &&
+          this.deps.projections.selectedMeasurement(resourceKey)?.baselineVersion ===
+            baselineVersion
+        ) {
+          this.skippedTreeScans += 1;
+          return;
+        }
         const range =
           mode === "cached"
             ? ["--cached", before]
@@ -516,7 +598,7 @@ export class GitScopeService {
               : [before, after!];
         // A clean/smudge/process filter is an external program: it never runs,
         // and worktree bytes it would transform are reported, not miscounted.
-        const filters = await once("filters", () => configuredFilterDrivers(git));
+        const filters = filterDriversFrom(inputs.config);
         const changes: GitFileChange[] = parseGitDiffSummary(
           await git(
             [
@@ -584,6 +666,13 @@ export class GitScopeService {
           reasons,
           finality: mode === "trees" ? "final" : "provisional",
         });
+        if (comparisonKey === null) this.treeComparisons.delete(resourceKey);
+        else
+          this.remember(this.treeComparisons, resourceKey, {
+            key: comparisonKey,
+            baselineVersion,
+            at: Date.now(),
+          });
       },
     );
     this.deps.projections.setFreshness(resourceKey, {

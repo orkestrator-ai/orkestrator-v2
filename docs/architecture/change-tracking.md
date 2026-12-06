@@ -40,12 +40,28 @@ ones are recomputed after each settled environment scan for
 
 The scopes one scan refreshes share their reads (`GitScanShare`, efficiency
 plan 3003): `HEAD` and, when a `pull-request` scope is demanded, its base
-branch's refs resolve in one `git cat-file --batch-check`, and the filter
-configuration is read once. Tree comparisons run against current Git attributes
-and configuration, and merge bases are reused only within one scan. Attributes
-and shallow history can change while both commit IDs stay fixed. Three demanded
-scopes (`uncommitted-net`, `staged`, `committed-net`) use six Git processes per
-unchanged scan, down from ten before shared reads.
+branch's refs resolve in one `git cat-file --batch-check`, and the diff inputs
+are read once (`git-scope-inputs.ts`). That read is the configuration
+(`git config --list`, which also names the filter drivers) and a fingerprint
+of what else a tree comparison depends on besides its two commits:
+`info/attributes`, the global and system attributes files, `shallow`,
+`info/grafts` and `refs/replace/`, with the Git version and worktree
+incarnation. Locally it is one `git config` and file reads in the backend; in
+a container one `docker exec`.
+
+A tree-mode scope (`committed-net`, `pull-request`) is not measured again by a
+scan that finds the same commits and the same fingerprint, so it spawns no Git
+process; its freshness still advances. The work tree's own `.gitattributes`
+comes from the environment scan: reuse needs a scan that resolved its base,
+was not truncated and reports no `.gitattributes` changed against that base
+(`scanAttributesClean`), and the base is part of the key. A merge base is kept
+by its tips and the same fingerprint. A reused comparison is measured again at
+least every 10 minutes (`TREE_COMPARISON_MAX_REUSE_MS`), which bounds inputs
+the fingerprint cannot see (a gitignored `.gitattributes`, a system attributes
+file under another prefix). A read, a staging change and an unreadable
+fingerprint always measure. Three demanded scopes (`uncommitted-net`,
+`staged`, `committed-net`) use five Git processes per unchanged scan, down
+from ten: the five the two working-tree scopes need on their own.
 
 A view reads a resource once and then follows its events, so reads say nothing
 about whether it is still open. The first scan past the window therefore does
@@ -1053,8 +1069,10 @@ measurements for tuning, not guarantees:
 | ten environment aliases (symlinks) | 1 physical owner |
 | raw-lines count, 100,000 lines ~1% changed | 50 ms p50 |
 
-Warm captures reuse stat-identical blobs (`metadataReused` in coverage) and
-store only the changed blob and the new manifest.
+Warm captures reuse stat-identical blobs and store only the changed blob and
+the new manifest. `metadataReused` in coverage counts the files accepted from
+their settled stamp without a content read, on the host and in a container
+(efficiency plan 3003); a file read and found unchanged is not counted.
 
 `--only=measurement-rows` runs one environment through the whole service on a
 temporary database: a turn adds `--bulk-files` files under one directory, runs 6

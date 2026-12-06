@@ -37,6 +37,7 @@ import { DiffBodyService } from "./diff-bodies.js";
 import { EnvironmentChangeProjector } from "./environment-projector.js";
 import { EvidenceBodyStore } from "./evidence-body-store.js";
 import { GitScopeService, gitScopeResourceKey, isGitScope } from "./git-scopes.js";
+import { scanAttributesClean } from "./git-scope-inputs.js";
 import { HunkStagingService } from "./hunk-staging.js";
 import { ProviderEvidenceIngress, type IngestResult } from "./evidence-ingestion.js";
 import { ChangeHandoffSerializer } from "./handoff.js";
@@ -514,7 +515,8 @@ export class ChangeTrackingService {
     if (event.kind !== "removed" && this.deletedEnvironments.has(event.target.environmentId))
       return;
     this.environments.handle(event);
-    if (event.kind === "scanned") this.gitScopes.invalidate(event.target.environmentId);
+    if (event.kind === "scanned")
+      this.gitScopes.invalidate(event.target.environmentId, scanAttributesClean(event.result));
     else if (event.kind === "removed") this.gitScopes.forget(event.environmentId);
   };
 

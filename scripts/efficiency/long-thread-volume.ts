@@ -16,10 +16,13 @@
  *   figure far above the earlier one.
  * - `gitScopes`: three demanded Git scopes (`uncommitted-net`, `staged` and
  *   the tree-mode `committed-net`), then environment scans with nothing
- *   changed; the Git processes each scan's scope refresh spawns are counted.
+ *   changed; the Git processes each scan's scope refresh spawns are counted,
+ *   with the scan's context as the service hands it over
+ *   (`scanAttributesClean`).
  *
  * No provider is called, no port is bound, and nothing outside the temporary
- * directories is read or written but the report.
+ * directories is written but the report. The Git scopes read Git's global
+ * and system attributes files, as Git itself does, to fingerprint them.
  */
 
 import { Database, Statement } from "bun:sqlite";
@@ -31,6 +34,7 @@ import { getLocalGitStatusDetailed } from "../../apps/backend/src/core/commands/
 import { createGitFetchScheduler } from "../../apps/backend/src/core/diff-stats-tracking";
 import { observeCommandInvocations } from "../../apps/backend/src/core/shell";
 import { gitScopeResourceKey } from "../../apps/backend/src/core/change-tracking/git-scopes";
+import { scanAttributesClean } from "../../apps/backend/src/core/change-tracking/git-scope-inputs";
 import {
   createHarness,
   git,
@@ -193,11 +197,13 @@ async function gitScopes(h: Harness): Promise<{ scopes: string[]; gitPerScan: nu
   for (const scope of scopes) await h.service.ensureResource(gitScopeResourceKey(scope, "env-1"));
   const gitPerScan: number[] = [];
   for (let scan = 0; scan < 3; scan++) {
+    const detailed = await getLocalGitStatusDetailed(h.repo, base, true, createGitFetchScheduler());
+    const context = scanAttributesClean({ ...detailed, stats: { truncated: detailed.truncated } });
     let count = 0;
     const stop = observeCommandInvocations("git", () => {
       count++;
     });
-    h.service.gitScopes.invalidate("env-1");
+    h.service.gitScopes.invalidate("env-1", context);
     await h.service.gitScopes.idle();
     stop();
     gitPerScan.push(count);

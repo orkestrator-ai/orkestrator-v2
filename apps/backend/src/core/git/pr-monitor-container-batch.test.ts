@@ -6,6 +6,7 @@ import type { StorageService } from "../storage/service.js";
 import type { PrMonitorEffects } from "./pr-monitor.js";
 import * as shell from "../shell.js";
 import {
+  CONTAINER_PR_HOST_PROBE_MS,
   containerPrBatchGroup,
   detectEnvironmentPullRequest,
   runContainerGh,
@@ -16,6 +17,7 @@ import {
   PrMonitorBatchReader,
   type PrBatchGroup,
 } from "../commands/pr-monitor-batch.js";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout.js";
 import type { PrMonitorTarget } from "./index.js";
 
 /**
@@ -101,7 +103,12 @@ function containerGhArgs(script: string): string[] {
   );
 }
 
-function harness(options: { hostEntitled: boolean; hostRateLimited?: boolean }) {
+function harness(options: {
+  hostEntitled: boolean;
+  hostRateLimited?: boolean;
+  hostRun?: (args: string[]) => Promise<string>;
+  containerPending?: boolean;
+}) {
   const hostQueries: string[][] = [];
   let clock = 1_000;
   const reader = new PrMonitorBatchReader({
@@ -109,6 +116,7 @@ function harness(options: { hostEntitled: boolean; hostRateLimited?: boolean }) 
     run: async (group: PrBatchGroup, args) => {
       if (group.containerId) return runContainerGh(group.containerId, args, PR_BATCH_TIMEOUT_MS);
       hostQueries.push(args);
+      if (options.hostRun) return options.hostRun(args);
       if (options.hostRateLimited) {
         throw Object.assign(new Error("rate limited"), { retryAfterMs: 60_000 });
       }
@@ -125,7 +133,14 @@ function harness(options: { hostEntitled: boolean; hostRateLimited?: boolean }) 
     dockerScripts.push(script);
     const words = containerGhArgs(script);
     if (words[1] === "api" && words[2] === "graphql") {
-      return { stdout: graphqlAnswer(words, () => true), stderr: "", exitCode: 0 };
+      const stdout = graphqlAnswer(words, () => true);
+      return {
+        stdout: options.containerPending
+          ? stdout.replaceAll('"COMPLETED"', '"IN_PROGRESS"')
+          : stdout,
+        stderr: "",
+        exitCode: 0,
+      };
     }
     throw new Error(`unexpected container command: ${words.slice(0, 3).join(" ")}`);
   });
@@ -298,6 +313,80 @@ test("a rate-limited host credential cools down while container batches continue
   for (let round = 0; round < 3; round++) h.nextRound();
   expect((await poll())?.state).toBe("open");
   expect(h.hostQueries).toHaveLength(2);
+});
+
+test("rejected host settings still allow container PR and check reads", async () => {
+  const h = harness({ hostEntitled: true });
+  const storage = {
+    loadConfig: async () => {
+      throw new Error("host settings unavailable");
+    },
+  } as unknown as StorageService;
+  expect(
+    await detectEnvironmentPullRequest(target(1), {
+      batch: h.reader,
+      storage,
+      includeCheckSummary: true,
+    }),
+  ).toMatchObject({ state: "open", checkSummary: { passed: 1, total: 1 } });
+  expect(h.hostQueries).toHaveLength(0);
+  expect(h.dockerScripts).toHaveLength(1);
+});
+
+test.each([false, true])("a stalled host yields to the container (fresh: %s)", async (fresh) => {
+  const timer = installControlledTimeout(CONTAINER_PR_HOST_PROBE_MS);
+  const hostStarted = Promise.withResolvers<void>();
+  const hostAnswer = Promise.withResolvers<string>();
+  const h = harness({
+    hostEntitled: true,
+    hostRun: () => {
+      hostStarted.resolve();
+      return hostAnswer.promise;
+    },
+  });
+  try {
+    const detection = detectEnvironmentPullRequest(target(1), {
+      batch: h.reader,
+      includeCheckSummary: true,
+      fresh,
+    });
+    await hostStarted.promise;
+    expect(h.dockerScripts).toHaveLength(0);
+    expect(timer.advance()).toBe(1);
+    expect(await detection).toMatchObject({ state: "open", checkSummary: { passed: 1, total: 1 } });
+    expect(h.dockerScripts).toHaveLength(1);
+    timer.assertDrained();
+  } finally {
+    hostAnswer.resolve(graphqlAnswer(["n0=1"], () => true));
+    timer.restore();
+  }
+});
+
+test("a partial host rollup error publishes the container's pending check", async () => {
+  const h = harness({
+    hostEntitled: true,
+    containerPending: true,
+    hostRun: async (args) => {
+      const { data } = JSON.parse(graphqlAnswer(args, () => true));
+      data.p0.pullRequest.commits.nodes[0].commit.statusCheckRollup = null;
+      throw new shell.CommandFailedError("GraphQL field failed", {
+        stdout: JSON.stringify({
+          data,
+          errors: [
+            { path: ["p0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"] },
+          ],
+        }),
+      });
+    },
+  });
+  expect(
+    await detectEnvironmentPullRequest(target(1), {
+      batch: h.reader,
+      includeCheckSummary: true,
+    }),
+  ).toMatchObject({ checkSummaryStatus: "succeeded", checkSummary: { pending: 1, total: 1 } });
+  expect(h.hostQueries).toHaveLength(1);
+  expect(h.dockerScripts).toHaveLength(1);
 });
 
 test("a host per-PR fallback shares its rate limit with opportunistic container reads", async () => {

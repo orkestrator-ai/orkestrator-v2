@@ -216,6 +216,32 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     expect(h.service.projections.selectedMeasurement(key)?.totals).toEqual(refreshed);
   });
 
+  test("moving attr.tree refreshes a comparison with the same tips", async () => {
+    const h = createHarness();
+    harnesses.push(h);
+    const base = git(h.repo, "rev-parse", "HEAD").trim();
+    git(h.repo, "checkout", "-qb", "attributes");
+    writeFileSync(join(h.repo, ".gitattributes"), "a.txt -diff\n");
+    git(h.repo, "add", ".gitattributes");
+    git(h.repo, "commit", "-qm", "binary attributes");
+    const binary = git(h.repo, "rev-parse", "HEAD").trim();
+    git(h.repo, "checkout", "-");
+    git(h.repo, "update-ref", "refs/heads/attributes", base, binary);
+    writeFileSync(join(h.repo, "a.txt"), "one\ncommitted\n");
+    git(h.repo, "commit", "-qam", "worker commit");
+    git(h.repo, "config", "attr.tree", "refs/heads/attributes");
+    await scanned(h, base);
+    const key = gitScopeResourceKey("committed-net", "env-1");
+    await h.service.ensureResource(key);
+    await refreshSpawns(h, base);
+    expect(h.service.projections.selectedMeasurement(key)?.totals.additions.value).toBe(1);
+
+    git(h.repo, "update-ref", "refs/heads/attributes", binary);
+    expect(await refreshSpawns(h, base)).toContain("diff");
+    expect(git(h.repo, "diff", "--numstat", base, "HEAD")).toBe("-\t-\ta.txt\n");
+    expect(h.service.projections.selectedMeasurement(key)?.totals.additions.value).toBe(0);
+  });
+
   test("attributes in an embedded repository still affect historical diff paths", async () => {
     const h = createHarness();
     harnesses.push(h);
@@ -301,6 +327,39 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     const spawns = await refreshSpawns(h, base);
     expect(spawns).toContain("merge-base");
     expect(spawns).toContain("diff");
+    expect(h.service.projections.selectedMeasurement(key)?.totals.changedFiles).toBe(1);
+  });
+
+  test("a loose remote base deleted after revision resolution cannot seed reuse", async () => {
+    const h = createHarness({ prBaseBranch: async () => "main" });
+    harnesses.push(h);
+    const base = git(h.repo, "rev-parse", "HEAD").trim();
+    git(h.repo, "checkout", "-qb", "feature");
+    writeFileSync(join(h.repo, "b.txt"), "feature\n");
+    git(h.repo, "add", "b.txt");
+    git(h.repo, "commit", "-qm", "feature");
+    git(h.repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    await scanned(h, base);
+    const key = gitScopeResourceKey("pull-request", "env-1");
+    await h.service.ensureResource(key);
+    expect(h.service.projections.selectedMeasurement(key)?.totals.changedFiles).toBe(0);
+    await settled();
+    const scan = await scanContext(h, base);
+    let deleted = false;
+    const stop = observeCommandInvocations("git", (args) => {
+      if (deleted || !args.includes("--show-origin")) return;
+      deleted = true;
+      git(h.repo, "update-ref", "-d", "refs/remotes/origin/main");
+    });
+    try {
+      h.service.gitScopes.invalidate("env-1", scan);
+      await h.service.gitScopes.idle();
+    } finally {
+      stop();
+    }
+    expect(deleted).toBe(true);
+    expect(h.service.projections.selectedMeasurement(key)?.totals.changedFiles).toBe(0);
+    expect(await refreshSpawns(h, base)).toContain("cat-file");
     expect(h.service.projections.selectedMeasurement(key)?.totals.changedFiles).toBe(1);
   });
 

@@ -239,13 +239,15 @@ full hash every 10 minutes is the safety read the S-8 decision chose.
   minutes. The scan's revisions and diff inputs are reused, with no Git
   process, when the stat stamps (type, size, mtime, ctime, inode, device) of
   every file they came from match the previous scan's
-  (`git-scope-stamps.ts`): `HEAD` and every loose ref its refs resolve
-  through, `packed-refs`, the index, every configuration file Git reads or
+  (`git-scope-stamps.ts`): `HEAD`, loose ref candidates and their parent
+  directories, `packed-refs`, the index, every configuration file Git reads or
   would read (from `git config --show-origin`, with include targets), the
   attribute and history files, the root `.gitattributes` and the ancestors of
   measured paths. Stamps are kept only when every file's ctime predates the
   read by more than a timestamp tick (two seconds for a whole-second ctime),
-  and an include a stamp cannot follow, or `attr.tree`, disables them. The
+  and an include a stamp cannot follow, or `attr.tree`, disables them.
+  `attr.tree` also disables tree comparison reuse because the attribute
+  source can move independently of the measured tips. The
   reuse lasts at most ten minutes. On the host the check is a `stat` per
   path; in a container it is one `docker exec` of a stat-only helper. A
   warm scan with only tree-mode scopes demanded runs no Git process.

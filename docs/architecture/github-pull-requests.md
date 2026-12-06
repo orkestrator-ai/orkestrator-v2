@@ -359,7 +359,10 @@ host's batch when the host's credential can read them, and otherwise one batch
 per container that runs in that container with its own credential, so a
 container with several open PRs shares a normal poll phase, allowing one batch
 `docker exec` per poll round once its membership is warm. Interactive refreshes
-request fresh readings.
+request fresh readings. Container polls give host settings and the host query
+one second to answer before falling back. A GraphQL field error leaves its
+alias’s rollup unavailable, so the container can read the requested checks
+with its own credential.
 Cold permission and required-check lookups can add their own reads. Container
 credential rotation clears readings and exclusions for that container. When GitHub still refuses:
 

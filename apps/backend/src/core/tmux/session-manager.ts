@@ -897,25 +897,20 @@ export class TmuxSession {
         this.startObservation(context, forceEmit, snapshot?.pane);
       }
 
-      if (!livenessDue || livenessEpoch !== this.livenessEpoch) return "next";
-      let alive: boolean;
-      if (snapshot?.alive !== undefined) {
-        alive = snapshot.alive;
+      if (!livenessDue) return "next";
+      // A ring withdraws cached presence. A negative observation can still
+      // trigger a fresh, session-specific confirmation under the install lock.
+      const alive = snapshot?.alive ?? (await this.tmuxAlive().catch(() => false));
+      if (snapshot?.alive !== undefined && livenessEpoch === this.livenessEpoch) {
         this.lastLiveness = { alive, at: this.now() };
-      } else {
-        alive = await this.tmuxAlive().catch(() => false);
       }
-      if (livenessEpoch !== this.livenessEpoch) return "next";
       if (!alive) {
         let removed = false;
         const sessions = context.runtime.tmux.sessions;
         await sessions.installLock(this.environmentId).runExclusive(async () => {
-          // A replace/stop may have won while the liveness process was in
-          // flight. It owns the transition and any newer session under the
-          // same tab key; never emit a stale stopped frame for that case.
-          if (this.stopRequested || livenessEpoch !== this.livenessEpoch) return;
-          if (await this.tmuxAlive().catch(() => false)) return;
-          if (livenessEpoch !== this.livenessEpoch) return;
+          if (this.stopRequested || sessions.get(this.environmentId, this.tabId) !== this) return;
+          if (await this.probeTmuxAlive().catch(() => false)) return;
+          if (this.stopRequested) return;
           removed = sessions.removeIfSame(this.environmentId, this.tabId, this);
           if (!removed) return;
           this.accountHomeOwner?.forgetAccountHome(this.accountHomeKey());
@@ -927,7 +922,11 @@ export class TmuxSession {
             });
           }
         });
-        if (!removed) return this.stopRequested ? "stop" : "next";
+        if (!removed) {
+          return this.stopRequested || sessions.get(this.environmentId, this.tabId) !== this
+            ? "stop"
+            : "next";
+        }
         context.emit(claudeTmuxEvent, {
           kind: "stopped",
           tab_id: this.tabId,
@@ -1190,17 +1189,16 @@ export class TmuxSession {
     });
   }
 
+  private async probeTmuxAlive(): Promise<boolean> {
+    const out = await this.backend.exec([this.tmuxCommand, "has-session", "-t", this.tmuxSession]);
+    return out.status === 0;
+  }
+
   async tmuxAlive(): Promise<boolean> {
     let alive = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       const epoch = this.livenessEpoch;
-      const out = await this.backend.exec([
-        this.tmuxCommand,
-        "has-session",
-        "-t",
-        this.tmuxSession,
-      ]);
-      alive = out.status === 0;
+      alive = await this.probeTmuxAlive();
       if (epoch !== this.livenessEpoch) continue;
       this.lastLiveness = { alive, at: this.now() };
       return alive;

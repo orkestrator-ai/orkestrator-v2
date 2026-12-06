@@ -205,16 +205,39 @@ export function parsePrBatchResponse(
   if (!response) throw new Error("Failed to parse batched PR output");
   const data = record(response.data);
   if (!data) throw new Error("GitHub returned no batched PR data");
+  // GraphQL may null a field or one of its ancestors. Keep independently
+  // answered aliases, and distinguish a failed commits subtree from no checks.
+  const aliasErrors = new Map<string, "rollup" | "pull-request">();
+  if (Array.isArray(response.errors)) {
+    for (const error of response.errors) {
+      const path = record(error)?.path;
+      if (!Array.isArray(path) || typeof path[0] !== "string") {
+        throw new Error("GitHub returned an unscoped batched PR error");
+      }
+      if (aliasErrors.get(path[0]) === "pull-request") continue;
+      aliasErrors.set(
+        path[0],
+        path[1] === "pullRequest" && path[2] === "commits" ? "rollup" : "pull-request",
+      );
+    }
+  }
   const readings = new Map<string, PrBatchReading>();
   urls.forEach((url, index) => {
-    const pullRequest = record(record(data[`p${index}`])?.pullRequest);
+    const alias = `p${index}`;
+    const error = aliasErrors.get(alias);
+    if (error === "pull-request") return;
+    const pullRequest = record(record(data[alias])?.pullRequest);
     if (!pullRequest || pullRequest.url !== url) return;
     const shaped: Record<string, unknown> = {};
     for (const field of PULL_REQUEST_FIELDS) {
       if (field in pullRequest) shaped[field] = pullRequest[field];
     }
     if ("autoMergeRequest" in pullRequest) shaped.autoMergeRequest = pullRequest.autoMergeRequest;
-    readings.set(url, { pullRequest: shaped, rollup: batchRollup(pullRequest), startedAt });
+    readings.set(url, {
+      pullRequest: shaped,
+      rollup: error === "rollup" ? null : batchRollup(pullRequest),
+      startedAt,
+    });
   });
   return readings;
 }

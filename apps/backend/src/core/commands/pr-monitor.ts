@@ -310,33 +310,56 @@ export function runContainerGh(
   );
 }
 
+// Leave the container its own detection budget even if host gh is slow.
+export const CONTAINER_PR_HOST_PROBE_MS = 1_000;
+
+async function opportunisticHostPrBatch(
+  batch: PrMonitorBatchReader,
+  prUrl: string,
+  options: { storage?: StorageService; fresh?: boolean },
+): Promise<PrBatchReading | null> {
+  let host: PrBatchGroup | null = null;
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve(null);
+      }, CONTAINER_PR_HOST_PROBE_MS);
+    });
+    const lookup = async () => {
+      host = await localPrBatchGroup(prUrl, options.storage);
+      if (!host || expired) return null;
+      return batch.read(host, prUrl, { fresh: options.fresh, respectRateLimit: true });
+    };
+    const reading = await Promise.race([deadline, lookup()]).catch(() => null);
+    if (!reading && host) batch.forget(host, prUrl);
+    return reading;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * A container PR's batch reading (efficiency plan 3003, L-7): the host's
- * group when the host's credential can read the repository (GitHub answered
- * its alias), else the container's own group, else null for the per-PR path.
- * A host failure of any kind falls through to the container: it says
- * nothing about the container's credential. A container rate limit or
- * timeout reaches the monitor, as the per-PR read's would.
+ * Prefer the host batch when it can answer the requested fields in time.
+ * Fall back to the container batch, then to individual reads if needed.
  */
 async function containerPrBatchReading(
   batch: PrMonitorBatchReader,
   containerId: string,
   prUrl: string,
-  options: { storage?: StorageService; fresh?: boolean },
+  options: { storage?: StorageService; fresh?: boolean; includeCheckSummary?: boolean },
 ): Promise<PrBatchReading | null> {
-  const host = await localPrBatchGroup(prUrl, options.storage);
-  if (host) {
-    const reading = await batch
-      .read(host, prUrl, { fresh: options.fresh, respectRateLimit: true })
-      .catch(() => null);
-    if (reading) return reading;
-    batch.forget(host, prUrl);
+  const host = await opportunisticHostPrBatch(batch, prUrl, options);
+  if (host && (!options.includeCheckSummary || host.pullRequest.state !== "OPEN" || host.rollup)) {
+    return host;
   }
   const own = containerPrBatchGroup(containerId, prUrl);
-  if (!own) return null;
+  if (!own) return host;
   const reading = await batch.read(own, prUrl, { fresh: options.fresh });
   if (!reading) batch.forget(own, prUrl);
-  return reading;
+  return reading ?? host;
 }
 
 export function parsePrMonitorDetectionResponse(

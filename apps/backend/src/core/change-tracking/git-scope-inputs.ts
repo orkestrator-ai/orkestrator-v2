@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { opendir, open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { runCommandBuffer } from "../shell.js";
 import { SAFE_GIT_CONFIG } from "./capture.js";
 import {
@@ -168,6 +168,7 @@ function stamp(path) {
 let gitDir;
 let commonDir;
 try {
+  if (records.some(([, entry]) => /^attr\.tree(?:\n|$)/i.test(entry))) throw new Error();
   if (${JSON.stringify(ALTERNATE_INPUT_ENV)}.some((name) => process.env[name])) throw new Error();
   const dotGit = join(root, ".git");
   gitDir = fs.statSync(dotGit).isDirectory() ? dotGit :
@@ -237,7 +238,6 @@ if (refsArg && !process.exitCode) {
     for (const [origin, entry] of records) {
       const key = entry.split("\n", 1)[0];
       const value = entry.slice(key.length + 1);
-      if (key.toLowerCase() === "attr.tree") throw new Error();
       const include = ${INCLUDE_KEY}.test(key);
       if (origin === "command line:" && !include) continue;
       if (!origin.startsWith("file:")) throw new Error();
@@ -266,6 +266,11 @@ if (refsArg && !process.exitCode) {
       for (const rel of candidates(name)) for (const dir of new Set([gitDir, commonDir])) {
         const file = join(dir, rel);
         paths.add(file);
+        // A deleted ref has no ctime. Its nearest surviving directory does.
+        for (let parent = dirname(file); parent === dir || parent.startsWith(dir + "/"); parent = dirname(parent)) {
+          paths.add(parent);
+        }
+        if (paths.size > ${MAX_STAMP_PATHS}) throw new Error();
         const target = refTarget(file);
         if (target) follow(target, depth + 1);
       }
@@ -495,7 +500,7 @@ export function splitConfigOrigins(output: string): {
 /**
  * The configuration files Git reads or would read if they appeared, with
  * every include target. Null for a configuration a stamp cannot follow (an
- * include it cannot resolve, `attr.tree`, a non-file origin).
+ * include it cannot resolve or a non-file origin).
  */
 function configStampPaths(
   records: ReadonlyArray<[string, string]>,
@@ -526,7 +531,6 @@ function configStampPaths(
     const newline = entry.indexOf("\n");
     const key = newline === -1 ? entry : entry.slice(0, newline);
     const value = newline === -1 ? "" : entry.slice(newline + 1);
-    if (key.toLowerCase() === "attr.tree") return null;
     const include = INCLUDE_KEY.test(key);
     if (origin === "command line:" && !include) continue;
     if (!origin.startsWith("file:")) return null;
@@ -561,13 +565,22 @@ async function refStampPaths(
   gitDir: string,
   commonDir: string,
 ): Promise<string[] | null> {
-  const paths: string[] = [];
+  const paths = new Set<string>();
   const follow = async (name: string, depth: number): Promise<boolean> => {
     if (depth > MAX_REF_DEPTH) return false;
     for (const relative of refCandidates(name)) {
       for (const dir of new Set([gitDir, commonDir])) {
         const file = join(dir, relative);
-        paths.push(file);
+        paths.add(file);
+        // Include ancestors in case Git removed an empty ref directory too.
+        for (
+          let parent = dirname(file);
+          parent === dir || parent.startsWith(dir + sep);
+          parent = dirname(parent)
+        ) {
+          paths.add(parent);
+        }
+        if (paths.size > MAX_STAMP_PATHS) return false;
         const target = await refTarget(file);
         if (target && !(await follow(target, depth + 1))) return false;
       }
@@ -575,7 +588,7 @@ async function refStampPaths(
     return true;
   };
   for (const ref of refs) if (!(await follow(ref, 0))) return null;
-  return paths;
+  return [...paths];
 }
 
 /** Stamps of `paths`, or none when they are out of bounds, unreadable or not yet settled. */
@@ -608,7 +621,14 @@ export async function readGitDiffInputs(
     }).catch(() => null);
     if (listed === null) return { config: null, fingerprint: null };
     const { config, records } = splitConfigOrigins(listed);
-    if (!fingerprint || target.kind !== "local") return { config, fingerprint: null };
+    // The configured attribute tree may resolve through a moving ref.
+    if (
+      !fingerprint ||
+      target.kind !== "local" ||
+      records.some(([, entry]) => /^attr\.tree(?:\n|$)/i.test(entry))
+    ) {
+      return { config, fingerprint: null };
+    }
     const files = await boundedLocalInputs(target.worktreePath, config, git, extraPaths);
     if (files === null || files instanceof Error) {
       return {

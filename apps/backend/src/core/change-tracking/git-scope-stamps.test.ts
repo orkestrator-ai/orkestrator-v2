@@ -2,15 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runCommandBuffer } from "../shell.js";
+import { CommandFailedError, runCommandBuffer } from "../shell.js";
 import { SAFE_GIT_CONFIG } from "./capture.js";
 import {
   CONTAINER_INPUTS_SCRIPT,
+  type GitDiffInputs,
   parseContainerGitDiffInputs,
   readGitDiffInputs,
 } from "./git-scope-inputs.js";
 import {
-  type GitReadStamps,
   parseStampValues,
   probeStamps,
   refCandidates,
@@ -41,8 +41,8 @@ function repository(): string {
   return repo;
 }
 
-/** Past the settle margin for everything the test wrote so far. */
-const settled = () => Bun.sleep(120);
+/** A read timestamp beyond even the coarse filesystem settle margin. */
+const settledAt = () => Date.now() + 3_000;
 
 function localRunner(repo: string): GitRunner {
   return async (args) =>
@@ -54,39 +54,50 @@ function localRunner(repo: string): GitRunner {
 }
 
 interface Side {
-  read(repo: string, refs: readonly string[]): Promise<GitReadStamps | undefined>;
+  read(repo: string, refs: readonly string[], startedAt?: number): Promise<GitDiffInputs>;
   probe(paths: readonly string[]): Promise<string[] | null>;
 }
 
 const local: Side = {
-  async read(repo, refs) {
-    return (
-      await readGitDiffInputs(
-        { kind: "local", worktreePath: repo },
-        localRunner(repo),
-        [],
-        true,
-        [],
-        { refs, startedAt: Date.now() },
-      )
-    ).stamps;
+  read(repo, refs, startedAt = settledAt()) {
+    return readGitDiffInputs(
+      { kind: "local", worktreePath: repo },
+      localRunner(repo),
+      [],
+      true,
+      [],
+      { refs, startedAt },
+    );
   },
   probe: (paths) => probeStamps({ kind: "local", worktreePath: "/" }, paths),
 };
 
 /** The inline helpers `docker exec` runs, run here with the host's node. */
 const container: Side = {
-  async read(repo, refs) {
-    const startedAt = Date.now();
+  async read(repo, refs, startedAt = settledAt()) {
     const result = await runCommandBuffer(
       "node",
-      ["-e", CONTAINER_INPUTS_SCRIPT, "--", repo, "[]", JSON.stringify(refs), ...SAFE_GIT_CONFIG],
+      [
+        "-e",
+        `Date.now = () => ${startedAt};\n${CONTAINER_INPUTS_SCRIPT}`,
+        "--",
+        repo,
+        "[]",
+        JSON.stringify(refs),
+        ...SAFE_GIT_CONFIG,
+      ],
       { env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" }, timeoutMs: 5_000 },
+    ).then(
+      (result) => ({ ok: true, stdout: result.stdout.toString("utf8") }),
+      (error: unknown) => {
+        if (!(error instanceof CommandFailedError)) throw error;
+        return { ok: false, stdout: error.stdout ?? "" };
+      },
     );
-    return parseContainerGitDiffInputs(result.stdout.toString("utf8"), true, [], {
+    return parseContainerGitDiffInputs(result.stdout, result.ok, [], {
       startedAt,
-      returnedAt: Date.now(),
-    }).stamps;
+      returnedAt: startedAt,
+    });
   },
   async probe(paths) {
     const result = await runCommandBuffer("node", ["-e", STAMP_PROBE_SCRIPT], {
@@ -106,8 +117,7 @@ describe.each([
     const included = join(repo, "included.gitconfig");
     writeFileSync(included, "[diff]\n\talgorithm = minimal\n");
     git(repo, "config", "include.path", "../included.gitconfig");
-    await settled();
-    const stamps = await side.read(repo, ["HEAD", "origin/main", "main"]);
+    const { stamps } = await side.read(repo, ["HEAD", "origin/main", "main"]);
     expect(stamps).toBeDefined();
     const paths = new Set(stamps!.paths);
     for (const path of [
@@ -141,23 +151,37 @@ describe.each([
     );
   });
 
+  test("are withheld when a loose ref disappears during the read", async () => {
+    const repo = repository();
+    const remote = "refs/remotes/origin/main";
+    git(repo, "update-ref", remote, "HEAD");
+    const refs = ["HEAD", "origin/main", "main"];
+    expect((await side.read(repo, refs)).stamps).toBeDefined();
+    const startedAt = Date.now();
+    rmSync(join(repo, ".git/refs/remotes"), { recursive: true });
+    expect((await side.read(repo, refs, startedAt)).stamps).toBeUndefined();
+    expect((await side.read(repo, refs)).stamps).toBeDefined();
+  });
+
   test("are withheld while a file is too new to trust", async () => {
     const repo = repository();
-    await settled();
-    expect(await side.read(repo, ["HEAD"])).toBeDefined();
+    expect((await side.read(repo, ["HEAD"])).stamps).toBeDefined();
+    const startedAt = Date.now();
     writeFileSync(join(repo, ".gitattributes"), "* -diff\n");
-    expect(await side.read(repo, ["HEAD"])).toBeUndefined();
+    expect((await side.read(repo, ["HEAD"], startedAt)).stamps).toBeUndefined();
   });
 
   test("are withheld for configuration a stamp cannot follow", async () => {
     const repo = repository();
     git(repo, "config", "include.path", "~nobody/gitconfig");
-    await settled();
-    expect(await side.read(repo, ["HEAD"])).toBeUndefined();
+    expect((await side.read(repo, ["HEAD"])).stamps).toBeUndefined();
     git(repo, "config", "--unset", "include.path");
-    git(repo, "config", "attr.tree", "HEAD");
-    await settled();
-    expect(await side.read(repo, ["HEAD"])).toBeUndefined();
+    expect((await side.read(repo, ["HEAD"])).stamps).toBeDefined();
+    git(repo, "config", "attr.tree", "refs/heads/main");
+    expect(await side.read(repo, ["HEAD"])).toEqual({
+      config: expect.stringContaining("attr.tree\nrefs/heads/main"),
+      fingerprint: null,
+    });
   });
 });
 

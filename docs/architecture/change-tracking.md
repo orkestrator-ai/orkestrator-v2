@@ -57,20 +57,22 @@ A tree-mode scope (`committed-net`, `pull-request`) skips its diff when a
 scan finds the same commits, fingerprint and scan base. The scan must also
 report no changed attributes and must be complete. A merge base is kept by
 its tips and fingerprint. Tree comparisons and merge bases are checked again
-at least every ten minutes. An unreadable fingerprint forces a measurement.
+at least every ten minutes. An unavailable fingerprint forces a measurement. This includes `attr.tree`,
+whose ref can move while both comparison tips stay fixed.
 
 A scan with a tree-mode scope demanded also stamps where its shared reads
 came from (`git-scope-stamps.ts`): the type, size, mtime, ctime, inode and
-device of `HEAD` and every loose ref the resolved refs go through,
+device of `HEAD`, every loose ref candidate and its parent directories,
 `packed-refs`, the index, every configuration file Git reads or would read
 (the origins `git config --show-origin` names, the standard locations and
 include targets), the attribute and history files above, the root
 `.gitattributes` and the attribute files above measured paths. The next scan
 stats those paths (one `docker exec` of a stat-only helper in a container)
 and, if every stamp matches, reuses the revisions, configuration and
-fingerprint without running Git. Stamps are kept only when every file's
+fingerprint without running Git. Stamps are kept only when each recorded
 ctime predates the read by more than a timestamp tick (two seconds for a
-whole-second ctime), so a write that raced the read is never trusted. An
+whole-second ctime). A deleted loose ref leaves a recent parent directory
+ctime, which prevents the scan from caching the earlier revision. An
 include the stamps cannot follow (`~user`, `%(prefix)`) or `attr.tree`
 disables them, and reuse lasts at most ten minutes. Untracked attribute
 files elsewhere in the worktree are not stamped: they cannot change the

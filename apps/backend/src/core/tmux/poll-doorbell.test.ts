@@ -121,6 +121,10 @@ function harness(options: { confirmed?: boolean; lifecycleHook?: boolean } = {})
     await settle();
     return wait.intervalMs;
   };
+  const ringNow = () => {
+    rings += 1;
+    ringListener?.();
+  };
   return {
     session,
     sessions,
@@ -142,9 +146,9 @@ function harness(options: { confirmed?: boolean; lifecycleHook?: boolean } = {})
     setAlive: (value: boolean) => {
       alive = value;
     },
+    ringNow,
     ring: async () => {
-      rings += 1;
-      ringListener?.();
+      ringNow();
       await settle();
     },
     elapse,
@@ -455,6 +459,49 @@ describe("tmux poll loop with the session-closed ring (efficiency plan 3003, L-2
     expect(h.now() - endedAt).toBeLessThanOrEqual(TMUX_SIGNALLED_IDLE_INTERVAL_MS);
     expect(h.sessions.get("env", "tab")).toBeUndefined();
   });
+
+  test.each([false, true])(
+    "peer rings during death detection preserve the replacement fence (replaced: %s)",
+    async (replaced) => {
+      const h = (active = harness());
+      await h.start();
+      await h.bindTranscript();
+      await h.reachIdle();
+      await h.elapse();
+      expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS);
+      const snapshot = h.snapshot.getMockImplementation()!;
+      h.snapshot.mockImplementation(async (...args) => {
+        const result = await snapshot(...args);
+        h.ringNow();
+        return result;
+      });
+      const replacement = new TmuxSession(
+        "env",
+        "tab",
+        TmuxBackend.local("/tmp/ork-next"),
+        "/tmp/ork-next",
+      );
+      let confirmedDeath = false;
+      const exec = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (args) => {
+        const result = await exec(args);
+        if (args.includes("has-session")) {
+          confirmedDeath = true;
+          if (replaced) h.sessions.insert("env", "tab", replacement);
+          h.ringNow();
+        }
+        return result;
+      });
+      const endedAt = h.now();
+      h.setAlive(false);
+      await h.ring();
+      if (!confirmedDeath) await h.elapse();
+      expect(confirmedDeath).toBe(true);
+      expect(h.sessions.get("env", "tab") === (replaced ? replacement : undefined)).toBe(true);
+      expect(h.emitted.some((payload) => payload.kind === "stopped")).toBe(!replaced);
+      expect(h.now() - endedAt).toBeLessThanOrEqual(TMUX_SIGNALLED_IDLE_INTERVAL_MS);
+    },
+  );
 
   test("a server that refuses the ring keeps the 2.5 s read that checks liveness", async () => {
     const h = (active = harness({ lifecycleHook: false }));

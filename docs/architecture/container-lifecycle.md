@@ -2433,7 +2433,10 @@ reads instead of 2.5 s: a session ending rings within the ring's latency, and
 anything Claude does rings through its own hooks. Mail presence takes the
 tab's last alive answer at any age while the tab sits in that watched wait
 (`recentLiveness`); a wake or a container end withdraws it at once, and a
-`docker events` container death answers absent. A tmux that refuses the hook
+`docker events` container death answers absent. A negative observation
+triggers a fresh `has-session` under the install lock. Peer rings can withdraw
+cached presence while this check runs, and only the registered session can
+retire. A tmux that refuses the hook
 (older than 3.x) keeps 2.5 s. A pane-activity hook was not used: tmux raises
 activity alerts only for attached sessions, and the tab's is detached.
 

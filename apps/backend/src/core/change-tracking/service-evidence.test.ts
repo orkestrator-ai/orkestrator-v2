@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { ChangeEvidenceRecorder } from "@orkestrator/protocol/node/change-tracking/evidence-builders";
 import { ChangeEvidenceSpool } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
 import type { ChangeProjection } from "@orkestrator/protocol/change-resources";
@@ -395,6 +395,42 @@ describe("evidence ingestion to projections", () => {
     expect(() => h.service.pullEvidence(third)).toThrow("disk full");
     await h.service.pullEvidence(third);
     expect(writes).toEqual([source.sourceKey, other.sourceKey, third.sourceKey]);
+  });
+
+  test("S-11: a source is written again after its entry is evicted", async () => {
+    const { h, source } = setup();
+    const writes = spyOn(h.service.ledger, "recordEvidenceSource");
+    const sourceAt = (index: number) => ({ ...source, sourceKey: `${source.sourceKey}-${index}` });
+    try {
+      for (let index = 0; index <= 1_024; index += 1) {
+        await h.service.pullEvidence(sourceAt(index));
+      }
+      expect(writes).toHaveBeenCalledTimes(1_025);
+      await h.service.pullEvidence(sourceAt(1));
+      expect(writes).toHaveBeenCalledTimes(1_025);
+      await h.service.pullEvidence(sourceAt(0));
+      expect(writes).toHaveBeenCalledTimes(1_026);
+      expect(writes).toHaveBeenLastCalledWith(source.environmentId, sourceAt(0).sourceKey);
+    } finally {
+      writes.mockRestore();
+    }
+  });
+
+  test("S-11: a pull restores source ownership after a purge in the same process", async () => {
+    const { h, source } = setup();
+    const { environmentId, sourceKey } = source;
+    const { ledger } = h.service;
+    await h.service.pullEvidence(source);
+    expect(ledger.evidenceSources(environmentId)).toEqual([sourceKey]);
+
+    h.service.environmentDeleted(environmentId);
+    expect(
+      (await h.service.retention.run(Date.now() + 2 * 60 * 60 * 1_000)).purgedEnvironments,
+    ).toBe(1);
+    expect(ledger.evidenceSources(environmentId)).toEqual([]);
+
+    await h.service.pullEvidence(source);
+    expect(ledger.evidenceSources(environmentId)).toEqual([sourceKey]);
   });
 
   test("a pull the activity sweep starts is charged to change-evidence-pull (#2131)", async () => {

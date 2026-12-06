@@ -52,6 +52,7 @@ import {
   sessionIdForClientKey,
   releaseTemporaryClaudeHome,
   setClaudeHomeForTesting,
+  settleSessionPreferenceWritesForTesting,
   startIdleTranscriptSweep,
   track,
   transcriptWithToolResult,
@@ -137,22 +138,21 @@ describe("durable shell task enrichment", () => {
   }
 
   test("a Bash call with no background task writes no preference file", async () => {
-    mockSdkGetSessionMessages.mockImplementation(async () => []);
-    const state = await materializePersistedSession();
-    await hydratePersistedSessionMessages(state.id);
-    const before = await readSessionPreferences(PERSISTED_SDK_ID);
-    await recordShellCommand(state, "plain-call", "git status");
-    await recordShellResult(state, "plain-call", { output: "clean" });
-    await recordShellCommand(state, "failed-call", "false");
-    await recordShellResult(state, "failed-call", { failure: "Exit code 1\nboom" });
-    // Kept in memory for a task edge that may still come, never written.
-    expect(state.shellCommands?.get("plain-call")).toMatchObject({ command: "git status" });
-    await updateSessionPreferences(PERSISTED_SDK_ID, {}); // flush the write chain
-    const after = await readSessionPreferences(PERSISTED_SDK_ID);
-    expect(after?.shellTaskDetails).toEqual(before?.shellTaskDetails);
-    expect(
-      after?.shellTaskDetails?.some((entry) => entry.toolUseId.endsWith("-call")) ?? false,
-    ).toBe(false);
+    await withTemporaryClaudeHome("claude-unmatched-bash-", async () => {
+      mockSdkGetSessionMessages.mockImplementation(async () => []);
+      const state = await materializePersistedSession();
+      await hydratePersistedSessionMessages(state.id);
+      await settleSessionPreferenceWritesForTesting();
+      expect(await readSessionPreferences(PERSISTED_SDK_ID)).toBeUndefined();
+      await recordShellCommand(state, "plain-call", "git status");
+      await recordShellResult(state, "plain-call", { output: "clean" });
+      await recordShellCommand(state, "failed-call", "false");
+      await recordShellResult(state, "failed-call", { failure: "Exit code 1\nboom" });
+      // Kept in memory for a task edge that may still come, never written.
+      expect(state.shellCommands?.get("plain-call")).toMatchObject({ command: "git status" });
+      await settleSessionPreferenceWritesForTesting();
+      expect(await readSessionPreferences(PERSISTED_SDK_ID)).toBeUndefined();
+    });
   });
 
   test("a call a background task correlates on its edge still persists its details once", async () => {
@@ -207,6 +207,46 @@ describe("durable shell task enrichment", () => {
       toolUseId: "call-256",
       command: "echo 256",
       outputTail: "done",
+    });
+  });
+
+  test("keeps a completed shell call available for retry and restores it after reload", async () => {
+    await withTemporaryClaudeHome("claude-shell-retry-", async (home) => {
+      const toolUseId = "completed-before-task";
+      const state = await materializePersistedSession();
+      await recordShellCommand(state, toolUseId, "bun test");
+      await recordShellResult(state, toolUseId, { output: "passed" });
+      await blockClaudeConfigDir(home);
+
+      const details = { command: "bun test", outputTail: "passed" };
+      expect(takeShellTaskFields(state, toolUseId)).toEqual(details);
+      await state.shellCommands?.get(toolUseId)?.writing;
+      expect(state.shellCommands?.has(toolUseId)).toBe(true);
+      await rm(join(home, ".claude"));
+
+      expect(takeShellTaskFields(state, toolUseId)).toEqual(details);
+      await state.shellCommands?.get(toolUseId)?.writing;
+      expect(state.shellCommands?.has(toolUseId)).toBe(false);
+
+      mockSdkGetSessionMessages.mockImplementation(async () => [
+        {
+          type: "system",
+          uuid: "shell-start",
+          session_id: PERSISTED_SDK_ID,
+          parent_tool_use_id: null,
+          message: {
+            type: "system",
+            subtype: "task_started",
+            task_id: "shell",
+            tool_use_id: toolUseId,
+            task_type: "local_bash",
+          },
+        },
+      ]);
+      sessions.delete(state.id);
+      const restored = await materializePersistedSession();
+      await hydratePersistedSessionMessages(restored.id);
+      expect(restored.backgroundTasks?.shell).toMatchObject(details);
     });
   });
 });

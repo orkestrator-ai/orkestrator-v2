@@ -114,19 +114,17 @@ it was built then, so the item is `done`.
 Decision 2, first option (a short trailing delay on the command-change trigger
 only), approved by the maintainer on 2026-12-06. What was built:
 
-- `persistence.ts` has `scheduleDelayedPersist()`, which arms one 250 ms timer
-  (`COMMAND_CHANGE_PERSIST_DELAY_MS`) that calls `schedulePersist()`. Calls
-  inside the window join the armed timer rather than restarting it, so a
-  burst of commands shares one write and a steady stream still writes at
-  least once per window.
+- `persistence.ts` rearms a single 250 ms timer on each call to
+  `scheduleDelayedPersist()`. A burst shares a write after the last change.
 - `command-changes.ts` uses it in place of `schedulePersist()` when a
   measured shell command changed files. No other trigger changed:
   `schedulePersist()` and `persistBarrier()` still write at once.
-- Any write that starts first (its snapshot is taken synchronously) covers
-  the mutation and cancels the timer. `drainPersistence()` cancels it before
+- An immediate write takes a snapshot that covers pending changes and
+  cancels their timer. If the write fails, one delayed attempt remains
+  unless a newer change already has a timer. `drainPersistence()` cancels it before
   the final write, and `reopenPersistenceForTests()` cancels it, so the timer
   has an explicit stop (invariant 15). The timer is `unref`ed.
-- Durability: a crash inside the 250 ms window loses only the last
+- Durability: a crash before the trailing write can lose pending
   command-change badges; the dispatch, create, resume and attach barriers are
   untouched.
 - Tests (`command-changes.test.ts`, all three fail on the old code): "B-12: a

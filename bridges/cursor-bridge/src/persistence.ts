@@ -216,32 +216,52 @@ export function schedulePersist(): void {
  * have rewritten anyway.
  */
 export const COMMAND_CHANGE_PERSIST_DELAY_MS = 250;
-let delayedPersist: ReturnType<typeof setTimeout> | undefined;
+function scheduleCommandChangeTimer(fire: () => void): () => void {
+  const timer = setTimeout(fire, COMMAND_CHANGE_PERSIST_DELAY_MS);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+}
+
+let scheduleDelayedWrite = scheduleCommandChangeTimer;
+let cancelDelayedWrite: (() => void) | undefined;
+
+export function useCommandChangeTimerForTests(
+  schedule: typeof scheduleCommandChangeTimer,
+): () => void {
+  scheduleDelayedWrite = schedule;
+  return () => {
+    cancelDelayedPersist();
+    scheduleDelayedWrite = scheduleCommandChangeTimer;
+  };
+}
 
 /**
- * {@link schedulePersist} after {@link COMMAND_CHANGE_PERSIST_DELAY_MS}. Calls
- * inside the window join the armed timer rather than restarting it, so a
- * steady stream of commands still writes once per window. Any write that
- * starts first covers the mutation and cancels the timer. Only the
- * command-change trigger uses this; every other trigger writes at once.
+ * Publish after the last command change has been quiet for the delay. Other
+ * triggers still write immediately and can cover the pending changes.
  */
 export function scheduleDelayedPersist(): void {
-  if (!stateFilePath() || admissionClosed || delayedPersist) return;
-  delayedPersist = setTimeout(() => {
-    delayedPersist = undefined;
-    schedulePersist();
-  }, COMMAND_CHANGE_PERSIST_DELAY_MS);
-  delayedPersist.unref?.();
+  if (!stateFilePath() || admissionClosed) return;
+  cancelDelayedPersist();
+  const cancel = scheduleDelayedWrite(() => {
+    // A queued immediate write or a newer completion may supersede this
+    // timer while the publication queue is busy.
+    void tail.then(() => {
+      if (cancelDelayedWrite !== cancel) return;
+      cancelDelayedWrite = undefined;
+      schedulePersist();
+    });
+  });
+  cancelDelayedWrite = cancel;
 }
 
 function cancelDelayedPersist(): void {
-  if (delayedPersist) clearTimeout(delayedPersist);
-  delayedPersist = undefined;
+  cancelDelayedWrite?.();
+  cancelDelayedWrite = undefined;
 }
 
 /** Whether a delayed write is armed. Test harnesses only. */
 export function delayedPersistArmedForTests(): boolean {
-  return delayedPersist !== undefined;
+  return cancelDelayedWrite !== undefined;
 }
 
 /**
@@ -288,6 +308,7 @@ function enqueue(onFailure?: () => void): Promise<void> {
   const failureHooks = new Set<() => void>();
   if (onFailure) failureHooks.add(onFailure);
   pendingFailureHooks = failureHooks;
+  let coversDelayedPersist = false;
   const operation = tail
     .then(() => {
       // The snapshot is taken synchronously at the start of `persistNow`, so
@@ -296,11 +317,15 @@ function enqueue(onFailure?: () => void): Promise<void> {
       pending = undefined;
       pendingFailureHooks = undefined;
       // This write's snapshot covers the mutation a delayed write was armed for.
+      coversDelayedPersist = cancelDelayedWrite !== undefined;
       cancelDelayedPersist();
       return persistNow();
     })
     .catch((error) => {
       for (const rollback of failureHooks) rollback();
+      // Give a failed covering write one delayed attempt. Preserve a newer
+      // change's own deadline, and don't retry indefinitely on a broken disk.
+      if (coversDelayedPersist && !cancelDelayedWrite) scheduleDelayedPersist();
       throw error;
     });
   pending = operation;

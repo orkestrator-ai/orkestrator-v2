@@ -961,6 +961,7 @@ export interface SessionState {
       error?: string;
       completed?: boolean;
       durable?: boolean;
+      writing?: Promise<void>;
     }
   >;
   /** Dispatches whose released query is awaiting a background-task continuation. */

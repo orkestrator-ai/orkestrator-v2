@@ -294,13 +294,13 @@ filesystem the container sees.
 Decision 4, first option (`sync` the one file), was approved by the
 maintainer on 2026-12-06 and built by the efficiency sign-offs pipeline:
 `docker/entrypoint.sh` now runs
-`sync -- "$HOME/.claude.json" || echo "Warning: ..." >&2`. Both branches above
-it always write that file. A failed flush only warns, because the bare `sync`
+`sync -- "$HOME/.claude.json" "$HOME"`, flushing the config and then the parent
+directory entry after either create or replacement. A failed flush only warns, because the bare `sync`
 reports nothing and never stopped the boot under `set -e`, and readers inside
 the container see the write without a flush.
 
-- `tests/unit/entrypoint-claude-json-sync.test.ts` pins the line and runs it
-  under `set -e` with and without the file.
+- `tests/unit/entrypoint-claude-json-sync.test.ts` exercises creation,
+  replacement and the nonfatal failure under `set -e` with a portable stub.
 - Image `orkestrator-v2:eff-signoffs-add521f0a7d7`, built from this change on
   beelink: `bash docker/tests/final-image-smoke.sh` passed. A labelled
   throwaway container from it reached `ready` with no flush warning in its

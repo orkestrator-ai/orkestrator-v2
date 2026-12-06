@@ -414,14 +414,13 @@ function patchBackgroundTask(
 }
 
 async function persistShellTaskFields(
-  session: SessionState,
+  sdkSessionId: string,
   toolUseId: string,
   fields: { command?: string; outputTail?: string; error?: string },
-): Promise<void> {
-  if (!session.sdkSessionId) return;
+): Promise<boolean> {
   const { command, outputTail, error } = fields;
   try {
-    await updateSessionPreferences(session.sdkSessionId, {
+    await updateSessionPreferences(sdkSessionId, {
       shellTaskDetails: [
         {
           toolUseId,
@@ -431,9 +430,11 @@ async function persistShellTaskFields(
         },
       ],
     });
+    return true;
   } catch {
     // Content-free: hook payloads must never reach logs.
     log.warn("task.details-persist-failed");
+    return false;
   }
 }
 
@@ -453,8 +454,13 @@ function cacheShellTaskFields(
     commands.delete(oldest);
   }
   // New fields have not reached the preference file yet.
-  const { durable: _durable, ...merged } = { ...previous, ...fields };
-  commands.set(toolUseId, merged);
+  commands.set(toolUseId, {
+    command: previous?.command,
+    outputTail: previous?.outputTail,
+    error: previous?.error,
+    completed: previous?.completed,
+    ...fields,
+  });
 }
 
 /**
@@ -464,8 +470,8 @@ function cacheShellTaskFields(
  * The details stay in memory: a call no background task correlates with
  * writes nothing (efficiency B-2, maintainer sign-off 2026-12-06, option A).
  * They are persisted when a task correlates, here, in {@link recordShellResult}
- * or on the task edge ({@link takeShellTaskFields}). A crash between the
- * command and the correlation loses that one command's details.
+ * or when the launch or a task edge arrives ({@link takeShellTaskFields}).
+ * A crash between the command and correlation loses that command's details.
  */
 export async function recordShellCommand(
   session: SessionState,
@@ -510,14 +516,28 @@ function correlateShellTaskFields(
 } {
   const entry = toolUseId ? session.shellCommands?.get(toolUseId) : undefined;
   if (!toolUseId || !entry) return { fields: {} };
-  const { completed, durable, ...fields } = entry;
-  const persist = !durable && !!session.sdkSessionId && Object.keys(fields).length > 0;
-  if (completed) session.shellCommands?.delete(toolUseId);
-  else if (persist) entry.durable = true;
-  return {
-    fields,
-    written: persist ? persistShellTaskFields(session, toolUseId, fields) : undefined,
+  const { command, outputTail, error } = entry;
+  const fields = {
+    ...(command !== undefined ? { command } : {}),
+    ...(outputTail !== undefined ? { outputTail } : {}),
+    ...(error !== undefined ? { error } : {}),
   };
+  const sdkSessionId = session.sdkSessionId;
+  if (!sdkSessionId || Object.keys(fields).length === 0) {
+    if (entry.completed) session.shellCommands?.delete(toolUseId);
+    return { fields };
+  }
+  if (!entry.durable && !entry.writing) {
+    entry.writing = persistShellTaskFields(sdkSessionId, toolUseId, fields).then((saved) => {
+      // A later hook can replace this entry with richer fields while it writes.
+      if (session.shellCommands?.get(toolUseId) !== entry) return;
+      entry.writing = undefined;
+      if (!saved) return;
+      if (entry.completed) session.shellCommands.delete(toolUseId);
+      else entry.durable = true;
+    });
+  }
+  return { fields, written: entry.writing };
 }
 
 /**
@@ -551,8 +571,7 @@ export async function recordShellResult(
         }
       : {}),
   };
-  const fields = { ...session.shellCommands?.get(toolUseId), ...patch, completed: true };
-  cacheShellTaskFields(session, toolUseId, fields);
+  cacheShellTaskFields(session, toolUseId, { ...patch, completed: true });
   // Uncorrelated: kept in memory for a task edge that may still come (B-2).
   if (!task) return;
   const correlated = correlateShellTaskFields(session, toolUseId);
@@ -621,6 +640,7 @@ export function recordBackgroundTaskLaunch(
       usage: previous?.usage,
       subagentType: launch.subagentType ?? previous?.subagentType,
       ...carriedTaskMetadata(previous),
+      ...takeShellTaskFields(session, launch.toolUseId),
     },
   });
   const task = session.backgroundTasks[launch.id]!;

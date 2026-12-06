@@ -117,12 +117,12 @@ correlates with the call. What was built, in
   PostToolUseFailure) cache the details in `session.shellCommands` and write
   nothing when no task names the call, which is the common case. Before,
   each awaited a locked rewrite of the session preference file.
-- When a task correlates, the details are queued for the preference file
-  once (`correlateShellTaskFields`, marking the cached entry `durable` so
-  progress frames for the same task do not write again). A hook that finds
-  the task already registered awaits that write, as before; the task edge
-  (`takeShellTaskFields` in `system-tasks.ts`) does not await it, as
-  `persistSettledWorkflowDetails` already did not. New fields (a later result)
+- A confirmed Bash launch or task edge queues the details for the preference
+  file. Correlations share an in-flight write. Once it succeeds, later frames
+  reuse the durable fields. A failed write leaves the fields eligible for retry
+  on the next correlation. A hook that finds
+  the task already registered awaits that write. Launch and task-edge handlers
+  queue it without waiting. New fields (a later result)
   clear the mark and are written on the next correlation.
 - Durability: a crash between a command and its task's correlation loses that
   one command's details (the con the decision names). The preference-file

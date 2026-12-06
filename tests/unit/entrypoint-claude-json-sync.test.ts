@@ -1,47 +1,73 @@
 /**
- * Efficiency D-7 (maintainer sign-off 2026-12-06): the container entrypoint
- * flushes only the Claude config it just wrote, not every filesystem.
+ * Efficiency D-7 (maintainer sign-off 2026-12-06): flush the Claude config
+ * and its parent directory, with a warning on failure.
  */
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 const entrypoint = readFileSync(path.join(import.meta.dir, "../../docker/entrypoint.sh"), "utf8");
-const flushLine = entrypoint.split("\n").find((line) => /^sync\b/.test(line));
+const configBlock = entrypoint.slice(
+  entrypoint.indexOf("CLAUDE_JSON_ALLOWED_KEYS="),
+  entrypoint.indexOf('log_progress "Claude Code configuration ready"'),
+);
 
 describe("entrypoint config flush", () => {
-  test("no bare `sync`: the one flush names $HOME/.claude.json", () => {
+  test("scopes sync to the config file followed by its parent", () => {
     expect(entrypoint.split("\n").filter((line) => /^\s*sync\s*$/.test(line))).toEqual([]);
-    expect(flushLine).toBe(
-      'sync -- "$HOME/.claude.json" || echo "Warning: could not flush $HOME/.claude.json" >&2',
-    );
-    // It follows both branches that write the file.
-    const flushAt = entrypoint.indexOf(flushLine!);
-    expect(entrypoint.lastIndexOf('cat > "$HOME/.claude.json"', flushAt)).toBeGreaterThan(-1);
+    expect(configBlock.split("\n").filter((line) => /^sync\b/.test(line))).toEqual([
+      'sync -- "$HOME/.claude.json" "$HOME" || echo "Warning: could not flush $HOME/.claude.json and its directory" >&2',
+    ]);
   });
 
-  test("flushes the file under `set -e`, and a failed flush warns without ending the boot", () => {
-    const home = mkdtempSync(path.join(tmpdir(), "entrypoint-sync-"));
+  test.each(["create", "replace", "warn"])("flushes the Claude config after %s", (mode) => {
+    const root = mkdtempSync(path.join(tmpdir(), "entrypoint-sync-"));
     try {
-      const run = () =>
-        spawnSync("bash", ["-c", `set -e\n${flushLine}\necho booted`], {
-          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home },
-          encoding: "utf8",
-        });
-      const missing = run();
-      expect(missing.status).toBe(0);
-      expect(missing.stdout).toBe("booted\n");
-      expect(missing.stderr).toContain(`Warning: could not flush ${home}/.claude.json`);
-
-      writeFileSync(path.join(home, ".claude.json"), "{}\n");
-      const present = run();
-      expect(present.status).toBe(0);
-      expect(present.stdout).toBe("booted\n");
-      expect(present.stderr).toBe("");
+      const home = path.join(root, "home");
+      const bin = path.join(root, "bin");
+      const config = path.join(home, ".claude.json");
+      mkdirSync(home);
+      mkdirSync(bin);
+      const staged = path.join(root, "staged");
+      mkdirSync(staged);
+      if (mode === "replace") {
+        writeFileSync(config, '{"old":true}\n');
+        writeFileSync(path.join(staged, "claude-config.json"), '{"oauthAccount":"fixture"}\n');
+      }
+      // Supply the filtered output for the rename branch without requiring jq.
+      writeFileSync(path.join(bin, "jq"), '#!/bin/bash\n[ "$1" = empty ] || cat "${@: -1}"\n', {
+        mode: 0o700,
+      });
+      // Exercise the shell contract independently of the host's sync utility.
+      writeFileSync(
+        path.join(bin, "sync"),
+        '#!/bin/bash\nprintf "%s\\n" "$@" > "$HOME/sync-args"\ncat "$2" > "$HOME/synced-config"\nexit "$SYNC_STATUS"\n',
+        { mode: 0o700 },
+      );
+      const result = spawnSync("bash", ["-c", `set -e\n${configBlock}\necho booted`], {
+        env: {
+          PATH: `${bin}:/usr/bin:/bin`,
+          HOME: home,
+          STAGED_INPUT_RELAY_DIR: staged,
+          SYNC_STATUS: mode === "warn" ? "1" : "0",
+        },
+        encoding: "utf8",
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toEndWith("booted\n");
+      expect(readFileSync(path.join(home, "sync-args"), "utf8")).toBe(`--\n${config}\n${home}\n`);
+      const synced = readFileSync(path.join(home, "synced-config"), "utf8");
+      expect(synced).toBe(readFileSync(config, "utf8"));
+      expect(JSON.parse(synced)).toMatchObject(
+        mode === "replace" ? { oauthAccount: "fixture" } : { hasCompletedOnboarding: true },
+      );
+      expect(result.stderr).toBe(
+        mode === "warn" ? `Warning: could not flush ${config} and its directory\n` : "",
+      );
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

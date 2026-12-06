@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import { newSessionState } from "./agent-session.js";
 import {
@@ -26,6 +27,7 @@ import {
   persistBarrier,
   reopenPersistenceForTests,
   schedulePersist,
+  useCommandChangeTimerForTests,
   usePersistenceFsForTests,
 } from "./persistence.js";
 import { dispatchPrompt } from "./prompt.js";
@@ -513,6 +515,25 @@ describe("persistence", () => {
     feed(state, tracker, { type: "tool-call-completed", callId: id, toolCall: shellResult(id) });
   }
 
+  async function readPublishedChanges(): Promise<string> {
+    const stateFile = path.join(stateRoot, "state.json");
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const saved = await readFile(stateFile, "utf8").catch(() => "");
+      if (saved.includes("commandChanges")) return saved;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("The command changes were never published");
+  }
+
+  function controlCommandChangeTimer() {
+    const clock = new ManualClock();
+    const restore = useCommandChangeTimerForTests((fire) => {
+      const timer = clock.setTimeout(fire, COMMAND_CHANGE_PERSIST_DELAY_MS);
+      return () => clock.clearTimeout(timer);
+    });
+    return { clock, restore };
+  }
+
   test("B-12: a burst of commands that change files persists once, after a short delay", async () => {
     const state = newSessionState();
     sessions.set(state.id, state);
@@ -567,6 +588,70 @@ describe("persistence", () => {
       expect(publications.count()).toBe(1);
     } finally {
       publications.restore();
+    }
+  });
+
+  test("B-12: a staggered burst writes once, 250 ms after its last completion", async () => {
+    const timer = controlCommandChangeTimer();
+    const state = newSessionState();
+    sessions.set(state.id, state);
+    const tracker = trackCommandChanges(state);
+    const publications = countPublications();
+    try {
+      runShell(state, tracker, "c1");
+      await settle();
+      timer.clock.advance(240);
+      runShell(state, tracker, "c2");
+      await settle();
+      timer.clock.advance(20);
+      runShell(state, tracker, "c3");
+      await settle();
+      timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS - 1);
+      await settle();
+      expect(publications.count()).toBe(0);
+      expect(delayedPersistArmedForTests()).toBe(true);
+
+      timer.clock.advance(1);
+      const saved = await readPublishedChanges();
+      for (const id of ["c1", "c2", "c3"]) expect(saved).toContain(`"${id}"`);
+      expect(publications.count()).toBe(1);
+      expect(delayedPersistArmedForTests()).toBe(false);
+      await drainPersistence();
+    } finally {
+      timer.restore();
+      publications.restore();
+    }
+  });
+
+  test("B-12: a failed immediate publication leaves a delayed attempt pending", async () => {
+    const timer = controlCommandChangeTimer();
+    const state = newSessionState();
+    sessions.set(state.id, state);
+    const tracker = trackCommandChanges(state);
+    let attempts = 0;
+    const restore = usePersistenceFsForTests({
+      rename: async (from, to) => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("simulated rename failure");
+        await rename(from, to);
+      },
+    });
+    try {
+      runShell(state, tracker, "c1");
+      await settle();
+      expect(delayedPersistArmedForTests()).toBe(true);
+      await expect(persistBarrier()).rejects.toThrow();
+      expect(attempts).toBe(1);
+      expect(delayedPersistArmedForTests()).toBe(true);
+
+      timer.clock.advance(COMMAND_CHANGE_PERSIST_DELAY_MS);
+      expect(await readPublishedChanges()).toContain('"c1"');
+      expect(attempts).toBe(2);
+      expect(delayedPersistArmedForTests()).toBe(false);
+      await drainPersistence();
+    } finally {
+      timer.restore();
+      restore();
     }
   });
 

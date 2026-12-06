@@ -224,3 +224,10 @@ files answered from their stamps on the second pass, the symlink read).
   `change-tracking.md`, `container-lifecycle.md`, `recurring-work.md`,
   `github-pull-requests.md`, `testing-guide.md`, `efficiency-harness.md`;
   to-do 0048 task 12.
+- 2026-12-06: the owning tmux suites (`tmux-exec-count.test.ts`,
+  `tmux-session.test.ts`) found the ring's install exec outside a
+  `tmux-tab-loop` attempt and pane captures adding liveness lines. Fixed in
+  `794382535`: the ring is armed on the first signalled idle tick, liveness
+  rides on a capture only when it is due, and the fake tmux runs the
+  `has-session ; capture-pane` sequence. The baseline figures above are
+  unchanged by the fix.

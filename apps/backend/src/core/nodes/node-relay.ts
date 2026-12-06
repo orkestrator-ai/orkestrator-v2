@@ -519,12 +519,16 @@ async function relayEncoded(
     status === 204 ||
     status === 206 ||
     status === 304 ||
-    upstream.headers.has("content-range") ||
-    noTransform
+    upstream.headers.has("content-range")
   ) {
     return false;
   }
   const body = upstream.body!;
+  // A leaf gateway marks every event stream `no-transform` and chooses its
+  // coding itself, gzip for a client that asks. This node serves the same
+  // stream as the same application, so it makes that choice on the client
+  // hop (keeping the directive on its own head for anything downstream);
+  // any other body marked `no-transform` passes through untouched.
   if (mediaType(contentType) === "text/event-stream") {
     const sink = encoder.openEventStream(response, status, headers);
     const reader = body.getReader();
@@ -537,7 +541,7 @@ async function relayEncoded(
     }
     return true;
   }
-  if (!encoder.wantsCodedBody(contentType)) return false;
+  if (noTransform || !encoder.wantsCodedBody(contentType)) return false;
   const leafEncoding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
   const declared = parseLength(upstream.headers.get("content-length"));
   // The leaf's gateway compresses only bodies it held whole, so a coded body

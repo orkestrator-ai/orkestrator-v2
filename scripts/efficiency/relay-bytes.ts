@@ -174,20 +174,25 @@ async function main(): Promise<void> {
     "list_nodes",
   );
   let nodeId = nodes.nodes[0]?.nodeId;
+  const routes = [
+    {
+      id: "loopback",
+      kind: "https",
+      enabled: true,
+      origin: new URL(leafStatus.browserUrl!).origin,
+    },
+  ];
   if (!nodeId) {
     const attached = await invoke<{ nodeId: string }>(commandBase, commandToken, "add_node", {
-      routes: [
-        {
-          id: "loopback",
-          kind: "https",
-          enabled: true,
-          origin: new URL(leafStatus.browserUrl!).origin,
-        },
-      ],
+      routes,
       token: leafToken,
       displayName: "Relay bytes leaf",
     });
     nodeId = attached.nodeId;
+  } else {
+    // A restarted leaf profile listens on a new port.
+    await invoke(commandBase, commandToken, "update_node", { nodeId, routes, token: leafToken });
+    await invoke(commandBase, commandToken, "reconnect_node", { nodeId });
   }
   const deadline = Date.now() + 90_000;
   for (;;) {

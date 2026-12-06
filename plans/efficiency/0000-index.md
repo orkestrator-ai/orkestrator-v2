@@ -135,7 +135,7 @@ second.
 | 2006 | [2006-bridge-write-paths.md](2006-bridge-write-paths.md) | not-started | — | B-1, B-2, B-6, B-7, B-11 | Append-only run events for Cursor, no per-Bash-call preference rewrites for Claude, cached rollout metadata and environment reads for Codex. |
 | 2007 | [2007-ci-caches-and-job-gating.md](2007-ci-caches-and-job-gating.md) | not-started | 1005 | V-3, V-4, V-5, V-6 | Restore Turbo and install caches in CI, path-gate the narrow jobs, make bridge vendoring its own cached task, narrow build cache keys. |
 | 2008 | [2008-gateway-and-terminal-per-frame-work.md](2008-gateway-and-terminal-per-frame-work.md) | not-started | 1001 | G-2, G-4, G-7, G-8, G-9, G-10, U-11 | Update the terminal stream filter in place; serialise a terminal checkpoint once; remove repeated serialising and measuring per frame and per PTY chunk. |
-| 2009 | [2009-multi-machine-relay-and-projections.md](2009-multi-machine-relay-and-projections.md) | not-started | — | G-1, G-3, G-6, G-11, R-4, R-7 | Compress relayed responses, stop whole-node re-reads on one mail change, read only the node an event names, compute machine views once. |
+| 2009 | [2009-multi-machine-relay-and-projections.md](2009-multi-machine-relay-and-projections.md) | done | — | G-1, G-3, G-6, G-11, R-4, R-7 | Compress relayed responses, stop whole-node re-reads on one mail change, read only the node an event names, compute machine views once. |
 
 ## Phase 3: structural, measure first
 

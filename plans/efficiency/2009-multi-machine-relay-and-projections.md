@@ -3,13 +3,13 @@ id: 2009
 title: "Multi-machine: relay compression, node summaries and renderer projections"
 phase: 2
 plan: "G-1, G-3, G-6, G-11, R-4, R-7"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "Claude (build pipeline worker)"
+branch: "efficiency-relay-projections-18942fbe8318-r1"
 pr: ""
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # 2009 · Multi-machine: relay compression, node summaries and renderer projections
@@ -41,26 +41,26 @@ than one machine.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **Baseline.** With two `dev:test` profiles on one host (a command node and a leaf), record the response bytes on the client side of a relayed transcript read and a relayed event stream, before changing anything.
-- [ ] **G-1, buffered responses.** Compress on the command-node-to-client hop with `prepareCompressedBody`, honouring the client's `accept-encoding`.
-- [ ] **G-1, streams.** Wrap relayed SSE in the gzip writer with a sync flush per frame, inside the existing 8-slot streaming gzip limit; a stream that cannot get a slot goes out as identity.
-- [ ] **G-1, leaf hop.** Send `accept-encoding: identity` to the leaf when that hop is a LAN or tailnet address, so the leaf does not compress bytes the command node immediately decodes. See Decisions.
-- [ ] **G-6.** Read `command` with the bounded prefix extraction the multiplexer already has, and forward the body bytes without a parse and copy.
-- [ ] **G-11.** Splice the raw payload text into the wrapper for the ring where the event is forwarded unchanged.
-- [ ] **G-3.** Carry the project (or environment) in the mail announcement, or do one batched read; keep a per-project fingerprint so an unchanged project is not re-serialised.
-- [ ] **R-4.** Read only the node the event names (`nodeIds`), keep the previous object for a node whose content is equal, and split the federation context so a consumer of one slice does not re-render for another.
-- [ ] **R-7.** Compute machine views once, in the provider or a derived store, and let the five callers select from it.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **Baseline.** With two `dev:test` profiles on one host (a command node and a leaf), record the response bytes on the client side of a relayed transcript read and a relayed event stream, before changing anything.
+- [x] **G-1, buffered responses.** Compress on the command-node-to-client hop with `prepareCompressedBody`, honouring the client's `accept-encoding`.
+- [x] **G-1, streams.** Wrap relayed SSE in the gzip writer with a sync flush per frame, inside the existing 8-slot streaming gzip limit; a stream that cannot get a slot goes out as identity.
+- [x] **G-1, leaf hop.** Send `accept-encoding: identity` to the leaf when that hop is a LAN or tailnet address, so the leaf does not compress bytes the command node immediately decodes. See Decisions.
+- [x] **G-6.** Read `command` with the bounded prefix extraction the multiplexer already has, and forward the body bytes without a parse and copy.
+- [x] **G-11.** Splice the raw payload text into the wrapper for the ring where the event is forwarded unchanged.
+- [x] **G-3.** Carry the project (or environment) in the mail announcement, or do one batched read; keep a per-project fingerprint so an unchanged project is not re-serialised.
+- [x] **R-4.** Read only the node the event names (`nodeIds`), keep the previous object for a node whose content is equal, and split the federation context so a consumer of one slice does not re-render for another.
+- [x] **R-7.** Compute machine views once, in the provider or a derived store, and let the five callers select from it.
 
 ## Tests
 
-- [ ] A relayed JSON response over the compression threshold carries `content-encoding: gzip` (or `br`) when the client asked for it, and the bytes decode to the leaf's body; a client that sent `identity` gets identity.
-- [ ] A relayed SSE stream delivers each frame without waiting for a later one (flush per frame), compressed.
-- [ ] The response never carries a `content-encoding` that does not match its bytes, including on error and on a truncated leaf response.
-- [ ] A relayed invoke with a large body reaches the leaf byte-identical, and a malformed or oversized body is refused as before.
-- [ ] One mail change for one project issues one project read on the command node, and an unchanged project's summary is not re-serialised.
-- [ ] A node event for node A issues a read for A only, and components that read node B do not re-render.
-- [ ] `useMachineViews` computes once per input change with five consumers mounted.
+- [x] A relayed JSON response over the compression threshold carries `content-encoding: gzip` (or `br`) when the client asked for it, and the bytes decode to the leaf's body; a client that sent `identity` gets identity.
+- [x] A relayed SSE stream delivers each frame without waiting for a later one (flush per frame), compressed.
+- [x] The response never carries a `content-encoding` that does not match its bytes, including on error and on a truncated leaf response.
+- [x] A relayed invoke with a large body reaches the leaf byte-identical, and a malformed or oversized body is refused as before.
+- [x] One mail change for one project issues one project read on the command node, and an unchanged project's summary is not re-serialised.
+- [x] A node event for node A issues a read for A only, and components that read node B do not re-render.
+- [x] `useMachineViews` computes once per input change with five consumers mounted.
 
 ## Invariants to keep
 
@@ -84,8 +84,8 @@ than one machine.
 
 ## Done when
 
-- [ ] Relayed responses and streams are compressed on the client hop, with before and after byte counts from the two-profile setup in Notes.
-- [ ] One node's change causes one node's read.
+- [x] Relayed responses and streams are compressed on the client hop, with before and after byte counts from the two-profile setup in Notes.
+- [x] One node's change causes one node's read.
 
 ## Validation
 
@@ -100,4 +100,152 @@ tests through `mise run test:files`, and `mise run test:browser`. Use two
 
 ## Notes
 
+### Drift (re-opened on `cd59fada5`, 2026-12-06)
+
+Every cited site was where the report put it, except
+`FederationProvider.tsx`: the whole-state `useStore` was at `:58` (cited
+`:59`) and the context value at `:87-108` (cited `:88-109`). The relayed
+invoke parse (G-6) was at `node-relay.ts:156`, inside the cited `:153-175`.
+No finding was wrong or already fixed; no box is struck.
+
+### Measurements (two `dev:test` profiles on one host)
+
+`scripts/efficiency/relay-bytes.ts --command r2009-cmd --leaf r2009-leaf`.
+Both profiles ran headless with `--fixture --no-agent-credentials
+--no-host-seed --agent-platforms pi` and
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The leaf was attached over a
+loopback `https` route, so the leaf hop asked for `identity` after the
+change. The client sent `accept-encoding: gzip, br`; bytes are what arrived
+on the client socket.
+
+| Path | Before (2026-12-06T00:07Z) | After (2026-12-06T00:37Z) |
+| --- | --- | --- |
+| Relayed `read_local_file` of a 102,172-byte Markdown file | 102,172 identity | 37,914 `br` (−63%) |
+| Relayed `/__orkestrator/events`, 40 project renames | 8,531 identity | 716 gzip (−92%) |
+| Multiplexed `/__orkestrator/nodes/events`, same 40 events | 8,280 identity | 721 gzip (−91%) |
+
+The first "after" run showed the relayed `/events` stream still identity:
+the leaf gateway marks its event streams `Cache-Control: no-store,
+no-transform`, and the relay honoured that. See decision 3 below; the
+test leaf now sends the real gateway's head.
+
+Relay compression between two real machines over a WAN link was not run (it
+needs two machines). It stays under "Needs live evidence or user approval".
+
+### What changed, by finding
+
+- **G-1, buffered.** `relayHttp` takes a per-response `RelayClientEncoder`
+  (`apps/backend/src/gateway-relay-encoding.ts`). A compressible body the
+  client asked to have coded is held, within the dynamic proxy budget and
+  the 48 MiB bound, then sent through `prepareCompressedBody` and
+  `writePreparedBody`. A body the leaf coded is reserved at four times its
+  coded length, grown when it outgrows that, and compressed afresh. Errors,
+  truncation and an over-budget body go out identity with no
+  `content-encoding`.
+- **G-1, streams.** A relayed event stream and the multiplexed stream write
+  through a `RelayEventSink`: gzip with `Z_SYNC_FLUSH` per write inside the
+  eight streaming slots, or identity when no slot is free or the client did
+  not ask. Back-pressure, the multiplexer's byte bound and a graceful close
+  (one second's grace) work the same on both.
+- **G-1, leaf hop.** `isLocalNetworkHost` (loopback, RFC 1918, link-local,
+  CGNAT/tailnet `100.64/10`, ULA, `.local`, `.lan`, `.home.arpa`,
+  `.ts.net`) marks an `https` route `localNetwork`. The relay, the
+  multiplexer and `NodeEventStream` then ask that leaf for `identity`. An
+  SSH route, which is a loopback forward of a remote host, is not marked.
+- **G-6.** `relayedInvokeCommand` reads `{"command":"<name>"` from the front
+  of the body. The prefix path applies only when the body ends in `}`, has
+  no second `"command"` key and no `\u` escape; otherwise it falls back to
+  `JSON.parse`. It therefore always names the command the leaf will run.
+  The body is forwarded as a view over the buffer, not a copy.
+- **G-11.** `NodeEventStream` with `payloadJson` hands back the payload's
+  own text when the frame is exactly `{"event":…,"payload":…}`
+  (`gatewayPayloadJson`). The relay remembers it on the frame
+  (`withSerializedJson`), and the replay ring splices it rather than
+  serialising the parsed copy.
+- **G-3.** `StorageChanges.announceAgentMailSummary` names the project when
+  every changed mailbox is in one project. Every mail store call site passes
+  its mailboxes' projects. The read model re-reads that project alone, and
+  every project when none is named, or for a project it does not know or
+  from an older node. Rows are fingerprinted per project, keyed by the list
+  object, so an unchanged project is never serialised again.
+- **R-4.** `PortalStore` reads only the node a `node-summary-changed` names
+  (`get_node_summaries({ nodeIds })`). A reconnect, a registry or status
+  change, a node it does not hold, or a node the answer omits reads
+  everything. A change naming the command node itself reads nothing, since
+  the portal holds no self summary. Equal nodes keep their objects, and an
+  unchanged read publishes nothing. The provider now supplies a stable
+  scope (`useFederationScope`); consumers select slices (`usePortalSelfId`,
+  `usePortalNode`, `usePortalNodes`, `usePortalState`). Every consumer
+  outside item 1004's files was moved off the whole-state
+  `useFederation()`, except three Settings-only ones (`SettingsPage`,
+  `ProviderMcpSettings`, `useSettingsModelCatalog`). Those mount only while
+  Settings is open, and their tests spy on `useFederation()`. 1004's
+  `AgentInfoButton`, `AppDialogHost` and `HierarchicalSidebar` still call
+  the compatible `useFederation()`.
+- **R-7.** The machine views are shared projections keyed by their inputs'
+  identity (`sharedProjection` in `useMachineViews.ts`): one per node
+  summary, one per scope overlay, the bound machine, the remote list and the
+  ordered list. Every caller with the same inputs gets one build and the
+  same array. `machineViewBuilds` counts the builds for the test.
+
+### Decisions
+
+1. **G-1 leaf hop:** `identity` for a LAN or tailnet leaf, compressed on
+   the client hop (the recommended option).
+2. **R-4 context split:** selector hooks over the existing portal store,
+   with the provider supplying only the scope (the recommended option). The
+   R-7 projections are module-level shared memos rather than computed in
+   the provider. The provider is mounted from `App.tsx`, an item 1004 file,
+   and tests render it without a node scope, so a projection there would
+   have needed both changed.
+3. **A leaf's `no-transform` event stream is compressed on the client hop.**
+   - *Options:* honour `no-transform` on relayed event streams (they stay
+     identity); or let the relay choose the stream's coding and keep the
+     directive on its own head (chosen).
+   - *Why:* the leaf gateway puts `no-transform` on every event stream it
+     serves, and gzips that same stream itself for a client that asks. The
+     relay serves it as the same application. Buffered bodies marked
+     `no-transform` still pass through untouched.
+   - *Review:* flagged in the pull request's "Needs a look".
+
+### Tests
+
+- `apps/backend/tests/gateway-relay-compression.test.ts`:
+  - buffered gzip, br and identity;
+  - a coded leaf answer compressed again;
+  - small, image and `no-transform` bodies untouched;
+  - errors and a truncated leaf answer without a mismatched encoding;
+  - the LAN and WAN leaf hop;
+  - relayed SSE gzip per frame, identity, and the multiplexed stream gzip;
+  - a large invoke byte-identical, and malformed, duplicate-key and
+    oversized bodies refused.
+- `apps/backend/src/core/nodes/node-relay.test.ts`: `relayedInvokeCommand`
+  agrees with `JSON.parse`; `isLocalNetworkHost`.
+- `node-read-model.test.ts`:
+  - a mail change naming one project reads that project alone;
+  - an unknown project reads all;
+  - one project's re-read never serialises another project's rows.
+
+  Both fail on the old read model.
+- `agent-mail.test.ts`: a send names its recipient's project; a change
+  across projects, or one without a project, names none.
+- `packages/protocol/src/gateway-event-stream.test.ts`: payload slicing and
+  its refusals.
+- `gateway-event-replay.test.ts`: a spliced frame is byte-identical to a
+  serialised one.
+- `node-event-relay.test.ts`: a relayed frame's remembered text equals
+  `JSON.stringify(frame)`.
+- `apps/web/src/components/federation/FederationProvider.test.tsx`:
+  - node A's change reads `{ nodeIds: [A] }` only;
+  - node B's and the scope's readers do not re-render;
+  - an unchanged node publishes nothing;
+  - a reconnect or an unknown node reads everything;
+  - five `useMachineViews` consumers share one build of each projection.
+
 ## Work log
+
+- 2026-12-06: re-opened every site on `cd59fada5`, then took the baseline on
+  two profiles.
+- 2026-12-06: implemented G-1, G-3, G-6, G-11, R-4 and R-7 with their tests,
+  and took the after figures on the same two profiles.
+- 2026-12-06: the profiles were stopped and reset.

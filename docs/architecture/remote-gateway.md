@@ -202,6 +202,21 @@ decided on 2026-11-28 not to publish one.
   `Cache-Control: no-transform`, or that already sent a coded body, is forwarded
   as it is.
 
+A command node's relay to a leaf (`/__orkestrator/nodes/<id>/…` in
+`apps/backend/src/core/nodes/node-relay.ts`, and the multiplexed
+`/__orkestrator/nodes/events`) compresses the client hop the same way, through
+`apps/backend/src/gateway-relay-encoding.ts`. A compressible body is held up
+to the dynamic proxy budget, under `prepareCompressedBody`. A leaf's coded
+answer is decoded by `fetch` and compressed afresh for the client, so every
+`content-encoding` sent is the command node's own. An event stream is gzip,
+sync-flushed per write, inside the streaming slots. A leaf marks its event
+streams `no-transform`, but they are the same application's streams, so the
+relay still makes the coding choice and keeps the directive on its own head;
+any other `no-transform` body passes through untouched. When the leaf route is
+on a LAN, loopback or tailnet address (`isLocalNetworkHost`), the relay asks
+the leaf for `identity`, so the leaf does not compress bytes the command node
+would decode at once.
+
 A proxied body the gateway compresses, or that the legacy browser preview
 route rewrites, no longer matches the upstream `ETag`, so the gateway sends a
 weak tag derived from it instead of dropping it:

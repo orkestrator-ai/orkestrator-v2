@@ -133,17 +133,31 @@ describe("relayed buffered responses (G-1)", () => {
     expect(plain.body).toBe(LARGE);
   });
 
-  test("a small answer and an uncompressible one go out as they came", async () => {
+  test("a small answer, an uncompressible one and a no-transform one go out as they came", async () => {
     let type = "application/json";
     let payload: Buffer = Buffer.from('{"result":{"ok":true}}');
+    let noTransform = false;
     const leaf = await fakeLeaf((_request, response) => {
-      response.writeHead(200, { "content-type": type, "content-length": payload.byteLength });
+      response.writeHead(200, {
+        "content-type": type,
+        "content-length": payload.byteLength,
+        ...(noTransform ? { "cache-control": "no-transform" } : {}),
+      });
       response.end(payload);
     });
     const { info } = await commandFor(leaf.baseUrl);
     const small = await relayedInvoke(info.url, info.token, "gzip");
     expect(small.headers["content-encoding"]).toBeUndefined();
     expect(small.body).toBe('{"result":{"ok":true}}');
+
+    // A buffered body the leaf marked `no-transform` passes untouched.
+    type = "application/json";
+    payload = Buffer.from(JSON.stringify({ result: "x".repeat(8 * 1024) }));
+    noTransform = true;
+    const marked = await relayedInvoke(info.url, info.token, "gzip");
+    expect(marked.headers["content-encoding"]).toBeUndefined();
+    expect(marked.rawBody.equals(payload)).toBe(true);
+    noTransform = false;
 
     type = "image/png";
     payload = Buffer.alloc(64 * 1024, 7);
@@ -199,10 +213,17 @@ describe("relayed buffered responses (G-1)", () => {
   });
 });
 
+/** The head a leaf gateway writes on its event stream (`gateway-handlers.ts`). */
+const LEAF_EVENT_STREAM_HEAD = {
+  "content-type": "text/event-stream; charset=utf-8",
+  "cache-control": "no-store, no-transform",
+};
+
 /** Opens a raw relayed stream and gunzips it as it arrives. */
 function openRawStream(url: string, token: string, acceptEncoding: string) {
   const text: string[] = [];
   let encoding: string | undefined;
+  let cacheControl: string | undefined;
   let status = 0;
   const request = httpRequest(
     url,
@@ -216,6 +237,7 @@ function openRawStream(url: string, token: string, acceptEncoding: string) {
     (response) => {
       status = response.statusCode ?? 0;
       encoding = response.headers["content-encoding"];
+      cacheControl = response.headers["cache-control"];
       const source = encoding === "gzip" ? response.pipe(createGunzip()) : response;
       source.on("data", (chunk: Buffer) => text.push(chunk.toString("utf8")));
       source.on("error", () => undefined);
@@ -226,6 +248,7 @@ function openRawStream(url: string, token: string, acceptEncoding: string) {
   return {
     text: () => text.join(""),
     encoding: () => encoding,
+    cacheControl: () => cacheControl,
     status: () => status,
     close: () => request.destroy(),
   };
@@ -235,7 +258,7 @@ describe("relayed streams (G-1)", () => {
   test("a relayed event stream is gzip and delivers each frame without waiting for the next", async () => {
     let leafResponse: ServerResponse | null = null;
     const leaf = await fakeLeaf((_request, response) => {
-      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.writeHead(200, LEAF_EVENT_STREAM_HEAD);
       response.write('data: {"event":"one","payload":1}\n\n');
       leafResponse = response;
     });
@@ -247,7 +270,10 @@ describe("relayed streams (G-1)", () => {
     );
     await waitUntil(() => stream.text().includes('"one"'), "the first frame arrived alone");
     expect(stream.status()).toBe(200);
+    // The leaf's `no-transform` stream is gzip on the client hop, as the leaf
+    // itself would serve it, and still tells anything downstream not to touch it.
     expect(stream.encoding()).toBe("gzip");
+    expect(stream.cacheControl()).toBe("no-store, no-transform");
     leafResponse!.write('data: {"event":"two","payload":2}\n\n');
     await waitUntil(() => stream.text().includes('"two"'), "the second frame arrived");
     expect(stream.text()).toBe(
@@ -258,7 +284,7 @@ describe("relayed streams (G-1)", () => {
 
   test("a client that did not ask for gzip gets the stream identity", async () => {
     const leaf = await fakeLeaf((_request, response) => {
-      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.writeHead(200, LEAF_EVENT_STREAM_HEAD);
       response.write('data: {"event":"one","payload":1}\n\n');
     });
     const { info } = await commandFor(leaf.baseUrl);
@@ -275,7 +301,7 @@ describe("relayed streams (G-1)", () => {
   test("the multiplexed leaf stream is gzip with every frame flushed", async () => {
     let leafResponse: ServerResponse | null = null;
     const leaf = await fakeLeaf((_request, response) => {
-      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.writeHead(200, LEAF_EVENT_STREAM_HEAD);
       response.write(
         'id: g:1\ndata: {"event":"gateway.connected","payload":{"status":"fresh"}}\n\n',
       );

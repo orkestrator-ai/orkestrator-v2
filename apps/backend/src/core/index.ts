@@ -214,6 +214,11 @@ const ACTIVITY_JOB_MS = 2_000;
 const MAINTENANCE_JOB_MS = 60_000;
 /** Safety cadence for rename intent when none is pending. */
 const RENAME_SAFETY_MS = 30_000;
+/**
+ * Safety cadence for the tmux queue drain when its last pass found no queue
+ * with work; a prompt-queue change wakes it at once (efficiency 2001, L-4).
+ */
+const TMUX_QUEUE_SAFETY_MS = 30_000;
 import {
   compileWebAnnotationBrief,
   composeWebAnnotationDispatchText,
@@ -3097,7 +3102,12 @@ export class OrkestratorBackend {
           priority: "progress",
           intervalMs: ACTIVITY_JOB_MS,
           fixedRate: true,
-          run: () => this.promptQueues.drainAll(),
+          // Every 2 s while a tmux queue holds work, else a 30 s safety pass;
+          // a prompt-queue change wakes it.
+          run: async () => {
+            const pending = await this.promptQueues.drainAll();
+            return pending === 0 ? TMUX_QUEUE_SAFETY_MS : undefined;
+          },
           ...jobLog("tmux-queues"),
         },
         {

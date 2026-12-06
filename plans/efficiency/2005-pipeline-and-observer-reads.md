@@ -301,11 +301,23 @@ to accept more, smaller sealed chunks. It stays open for the maintainer.
 ### Open: needs live evidence
 
 - The inactive-environment path on a `dev:test` profile with a fake model
-  (Validation). `mise run test:agent:auto-pipeline` (Pi on a loopback model)
-  was started on 2026-12-06; its profile came up `ready` with launcher, Vite,
-  Electron and backend live, but the spec could not launch a browser:
-  Playwright's `chromium_headless_shell-1255` directory on the host was empty.
-  No approval appears in that flow either. See the PR.
+  (Validation). `mise run test:agent:auto-pipeline` (Pi on its loopback fake
+  model, an isolated profile, stopped and reset by the runner) was run three
+  times on 2026-12-06 and never reached that path:
+  1. Playwright's `chromium_headless_shell-1255` was not yet installed on the
+     host, so no browser launched.
+  2. `test:logged`'s five-minute no-output watchdog ended the 20-minute spec
+     while it waited silently on the pipeline.
+  3. With `ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS=1500000`, the run promoted
+     the tab and Build completed, but Prepare failed after 2m 2s: "The review
+     package preparation finished without calling submit_validation_plan to
+     submit its validation plan". Pi rejected the fake model's
+     `submit_validation_plan` call twice.
+
+  The same run on this branch's merge base (`643275169`, without any 2005
+  commit, in a throwaway worktree) failed identically, so the Prepare
+  failure is already on the base and is not caused by this item. Nothing
+  after Prepare (Review, Verify, the unwatched finish, an approval) ran live.
 
 ## Work log
 

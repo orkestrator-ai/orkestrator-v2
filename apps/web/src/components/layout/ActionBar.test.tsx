@@ -767,9 +767,11 @@ mock.module("@/stores", () => ({
   ),
 }));
 
+const loadEnvironmentsMock = mock(async () => {});
 mock.module("@/hooks", () => ({
-  useEnvironments: () => ({
+  useEnvironmentActions: () => ({
     deleteEnvironment: deleteEnvironmentMock,
+    loadEnvironments: loadEnvironmentsMock,
   }),
   useProjects: () => ({
     updateProject: updateProjectMock,

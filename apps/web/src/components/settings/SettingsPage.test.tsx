@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 function installScope(enabled = true) {
-  spyOn(federation, "useFederation").mockReturnValue({
+  spyOn(federation, "useFederationScope").mockReturnValue({
     enabled,
     boundMachine: { name: "Leaf", colorToken: "teal" },
   } as never);
@@ -189,11 +189,9 @@ afterEach(() => {
 
 test("the Docker tab renders while global config is still loading", async () => {
   installScope(false);
-  // The resolver still reads the provider's portal snapshot in a single-machine window.
-  spyOn(federation, "useFederation").mockReturnValue({
+  spyOn(federation, "useFederationScope").mockReturnValue({
     enabled: false,
     bound: null,
-    portalState: initialPortal,
   } as never);
   invokeMock.mockImplementation(async (command: string) => {
     if (command === "get_config") return new Promise(() => {});

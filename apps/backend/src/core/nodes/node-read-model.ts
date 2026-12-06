@@ -129,6 +129,12 @@ interface NodeState {
   lastError: string | null;
   projects: NodeProjectSummary[];
   environmentsByProject: Map<string, NodeEnvironmentSummary[]>;
+  /**
+   * Each project's rows as last serialised, keyed by the very list it was
+   * taken from: a list replaced by any other path no longer matches and is
+   * serialised afresh, so a stale fingerprint can never hide a change.
+   */
+  environmentFingerprints: Map<string, { list: NodeEnvironmentSummary[]; json: string }>;
   stream: NodeEventStream | null;
   streamEpoch: number;
   hydrating: Promise<void> | null;
@@ -160,15 +166,41 @@ function connectedDomains(link: ReadModelLink | null): NegotiatedDomains | null 
   return link.hello?.domains ?? null;
 }
 
-/** What clients see of one node's summaries, to skip announcing an unchanged re-read. */
-function summaryFingerprint(state: NodeState): string {
-  return JSON.stringify([
-    state.freshness,
-    state.truncated,
-    state.lastError,
-    state.projects,
-    [...state.environmentsByProject],
-  ]);
+/**
+ * What clients see of one node's summaries apart from its rows, to skip
+ * announcing an unchanged re-read. Rows are compared per project
+ * ({@link environmentsJson}), so one project's re-read serialises that
+ * project alone (G-3 of the 2026-12-05 efficiency review).
+ */
+function headerFingerprint(state: NodeState): string {
+  return JSON.stringify([state.freshness, state.truncated, state.lastError, state.projects]);
+}
+
+/** A project's rows as JSON, reused while the same list is held. */
+function environmentsJson(state: NodeState, projectId: string): string | null {
+  const list = state.environmentsByProject.get(projectId);
+  if (!list) return null;
+  const cached = state.environmentFingerprints.get(projectId);
+  if (cached?.list === list) return cached.json;
+  const json = JSON.stringify(list);
+  state.environmentFingerprints.set(projectId, { list, json });
+  return json;
+}
+
+/**
+ * Stores a project's freshly read rows; true when they differ from what was
+ * held. Only the new list is serialised: the held one's text is cached.
+ */
+function replaceEnvironments(
+  state: NodeState,
+  projectId: string,
+  list: NodeEnvironmentSummary[],
+): boolean {
+  const before = environmentsJson(state, projectId);
+  const json = JSON.stringify(list);
+  state.environmentsByProject.set(projectId, list);
+  state.environmentFingerprints.set(projectId, { list, json });
+  return json !== before;
 }
 
 /** What ticket sync pairs by: each project's id and repository identity. */
@@ -486,6 +518,7 @@ export class NodeReadModel {
         lastError: null,
         projects: [],
         environmentsByProject: new Map(),
+        environmentFingerprints: new Map(),
         stream: null,
         streamEpoch: -1,
         hydrating: null,
@@ -564,8 +597,17 @@ export class NodeReadModel {
       if (projectId) this.scheduleProjectRefresh(state, projectId);
       else void this.requestHydrate(nodeId);
     } else if (change.resource === "agent-mail-summary") {
-      // The rows' mail badges. The change names no project, so every known
-      // project is re-read, through the same debounce as environment changes.
+      // The rows' mail badges. A node names the project when one project's
+      // mailboxes changed; otherwise (or from an older node) every known
+      // project is re-read. Both go through the same debounce as
+      // environment changes.
+      if (
+        typeof change.projectId === "string" &&
+        state.projects.some((project) => project.ref.projectId === change.projectId)
+      ) {
+        this.scheduleProjectRefresh(state, change.projectId);
+        return;
+      }
       for (const project of state.projects) {
         this.scheduleProjectRefresh(state, project.ref.projectId);
       }
@@ -605,16 +647,17 @@ export class NodeReadModel {
       projectIds,
     );
     if (this.states.get(nodeId) !== state || state.epoch !== epoch) return;
-    const before = summaryFingerprint(state);
+    const truncatedBefore = state.truncated;
+    let changed = false;
     for (const [projectId, result] of updates) {
       if (!result) continue;
-      state.environmentsByProject.set(projectId, result.environments);
+      if (replaceEnvironments(state, projectId, result.environments)) changed = true;
       state.truncated ||= result.truncated;
     }
     // A node's own change events often leave its summary as it was (a
     // pipeline checkpoint, a mail count elsewhere); clients re-read on every
     // announcement, so only a summary that changed is announced.
-    if (summaryFingerprint(state) !== before) this.noteChanged(nodeId);
+    if (changed || state.truncated !== truncatedBefore) this.noteChanged(nodeId);
   }
 
   /** Re-read one node's summaries; coalesces concurrent requests. */
@@ -650,25 +693,36 @@ export class NodeReadModel {
       );
       if (this.states.get(state.nodeId) !== state || state.epoch !== epoch) return;
       const environmentsByProject = new Map<string, NodeEnvironmentSummary[]>();
+      const environmentFingerprints = new Map<
+        string,
+        { list: NodeEnvironmentSummary[]; json: string }
+      >();
       let truncated = projectsTruncated;
       let failed = false;
+      let rowsChanged = projects.length !== state.environmentsByProject.size;
       for (const project of projects) {
-        const result = environments.get(project.ref.projectId);
+        const projectId = project.ref.projectId;
+        const before = environmentsJson(state, projectId);
+        const result = environments.get(projectId);
         if (!result) {
           failed = true;
-          environmentsByProject.set(
-            project.ref.projectId,
-            state.environmentsByProject.get(project.ref.projectId) ?? [],
-          );
+          const kept = state.environmentsByProject.get(projectId) ?? [];
+          environmentsByProject.set(projectId, kept);
+          if (before === null) rowsChanged = true;
+          else environmentFingerprints.set(projectId, { list: kept, json: before });
           continue;
         }
         truncated ||= result.truncated;
-        environmentsByProject.set(project.ref.projectId, result.environments);
+        const json = JSON.stringify(result.environments);
+        if (json !== before) rowsChanged = true;
+        environmentsByProject.set(projectId, result.environments);
+        environmentFingerprints.set(projectId, { list: result.environments, json });
       }
-      const before = summaryFingerprint(state);
+      const before = headerFingerprint(state);
       const projectsBefore = projectListKey(state.projects);
       state.projects = projects;
       state.environmentsByProject = environmentsByProject;
+      state.environmentFingerprints = environmentFingerprints;
       state.loadedAt = (this.options.now ?? Date.now)();
       state.truncated = truncated;
       state.lastError = failed ? "Some environments could not be loaded." : null;
@@ -683,7 +737,7 @@ export class NodeReadModel {
         }
       }
       // A periodic re-read that found nothing new tells no client.
-      if (summaryFingerprint(state) === before) return;
+      if (!rowsChanged && headerFingerprint(state) === before) return;
       this.noteChanged(state.nodeId);
       this.schedulePersist();
     } catch (error) {

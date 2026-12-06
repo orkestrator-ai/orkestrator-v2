@@ -6,6 +6,7 @@ import {
   type BackendProfile,
 } from "@orkestrator/protocol/backend-profile";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import type { NodeSummary } from "@orkestrator/protocol/node-summaries";
 import {
   getWorkspaceProfile,
   listenWorkspaceProfile,
@@ -26,10 +27,17 @@ export interface BoundMachine {
   colorToken: string;
 }
 
-export interface FederationContextValue {
+/**
+ * What the provider supplies: the portal and the window's own machine. It
+ * changes only when those do, never when a node's summary does; a consumer
+ * of portal data selects the slice it shows ({@link usePortalState},
+ * {@link usePortalNode}, {@link usePortalSelfId}), so a change to one node
+ * re-renders only that node's readers (R-4 of the 2026-12-05 efficiency
+ * review).
+ */
+export interface FederationScopeValue {
   /** The command node's view of its other nodes. */
   portal: PortalStore;
-  portalState: PortalState;
   bound: BoundMachine | null;
   /** This node commands at least one other node, so multi-machine views are shown. */
   enabled: boolean;
@@ -40,7 +48,15 @@ export interface FederationContextValue {
   boundMachine: { name: string; colorToken: string } | null;
 }
 
-const FederationContext = createContext<FederationContextValue | null>(null);
+/**
+ * The scope with the whole portal state. Reading it re-renders on every
+ * change to any node; prefer {@link useFederationScope} and the selector hooks.
+ */
+export interface FederationContextValue extends FederationScopeValue {
+  portalState: PortalState;
+}
+
+const FederationContext = createContext<FederationScopeValue | null>(null);
 
 function clientKind(): FederationContextValue["kind"] {
   if (typeof window === "undefined") return "none";
@@ -55,7 +71,10 @@ function clientKind(): FederationContextValue["kind"] {
  */
 export function FederationProvider({ children }: { children: ReactNode }) {
   const [kind] = useState(clientKind);
-  const portalState = useStore(portalStore.store);
+  // Only what the scope is made of: a node's summary changing re-renders
+  // its readers, not the provider.
+  const boundId = useStore(portalStore.store, (state) => state.selfId);
+  const hasNodes = useStore(portalStore.store, (state) => state.nodes.length > 0);
   const [profile, setProfile] = useState<BackendProfile | null>(null);
 
   useEffect(() => {
@@ -84,8 +103,7 @@ export function FederationProvider({ children }: { children: ReactNode }) {
     };
   }, [kind]);
 
-  const value = useMemo<FederationContextValue>(() => {
-    const boundId = portalState.selfId;
+  const value = useMemo<FederationScopeValue>(() => {
     const bound: BoundMachine | null = boundId
       ? {
           connectionId: boundId,
@@ -96,23 +114,21 @@ export function FederationProvider({ children }: { children: ReactNode }) {
       : null;
     return {
       portal: portalStore,
-      portalState,
       bound,
       supported: kind !== "none",
-      enabled: kind !== "none" && portalState.nodes.length > 0,
+      enabled: kind !== "none" && hasNodes,
       kind,
       boundMachine: bound
         ? { name: bound.name, colorToken: bound.colorToken ?? FALLBACK_MACHINE_COLOR }
         : null,
     };
-  }, [kind, portalState, profile]);
+  }, [boundId, hasNodes, kind, profile]);
 
   return <FederationContext.Provider value={value}>{children}</FederationContext.Provider>;
 }
 
-const INACTIVE: FederationContextValue = {
+const INACTIVE_SCOPE: FederationScopeValue = {
   portal: portalStore,
-  portalState: portalStore.getState(),
   bound: null,
   enabled: false,
   supported: false,
@@ -120,6 +136,55 @@ const INACTIVE: FederationContextValue = {
   boundMachine: null,
 };
 
+/** The portal state outside a provider: what it held when the module loaded. */
+const INACTIVE_STATE: PortalState = portalStore.getState();
+
+/** The provider's scope: re-renders only when the window's machine or its portal changes. */
+export function useFederationScope(): FederationScopeValue {
+  return useContext(FederationContext) ?? INACTIVE_SCOPE;
+}
+
+/**
+ * One slice of the portal state. The selector must return a held value
+ * (a field, a node object) or a primitive, never a new object: a consumer
+ * re-renders when the slice changes identity.
+ */
+export function usePortalState<T>(selector: (state: PortalState) => T): T {
+  const active = useContext(FederationContext) !== null;
+  const live = useStore(portalStore.store, selector);
+  return active ? live : selector(INACTIVE_STATE);
+}
+
+/** The command node's identity, once known. */
+export function usePortalSelfId(): BackendId | null {
+  return usePortalState(selectSelfId);
+}
+
+/** Every other node's summary; changes whenever any node's does. */
+export function usePortalNodes(): NodeSummary[] {
+  return usePortalState(selectNodes);
+}
+
+/**
+ * One node's summary. The store keeps a node's object while its content is
+ * unchanged, so this re-renders only when that node changes.
+ */
+export function usePortalNode(nodeId: string | null | undefined): NodeSummary | null {
+  return usePortalState((state) =>
+    nodeId ? (state.nodes.find((node) => node.nodeId === nodeId) ?? null) : null,
+  );
+}
+
+const selectSelfId = (state: PortalState) => state.selfId;
+const selectNodes = (state: PortalState) => state.nodes;
+const selectWhole = (state: PortalState) => state;
+
+/**
+ * The scope with the whole portal state, for a consumer that genuinely uses
+ * all of it: it re-renders on every change to any node.
+ */
 export function useFederation(): FederationContextValue {
-  return useContext(FederationContext) ?? INACTIVE;
+  const scope = useFederationScope();
+  const portalState = usePortalState(selectWhole);
+  return useMemo(() => ({ ...scope, portalState }), [scope, portalState]);
 }

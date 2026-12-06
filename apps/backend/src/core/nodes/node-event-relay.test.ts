@@ -4,6 +4,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { NodeRoute } from "@orkestrator/protocol/command-nodes";
 import type { BackendId, RouteId } from "@orkestrator/protocol/federation";
 import {
+  parseGatewayEventData,
+  parseSseBlock,
+  serializedJsonOf,
+} from "@orkestrator/protocol/gateway-event-stream";
+import {
   NODE_EVENT_WATCH_TTL_MS,
   RELAYED_NODE_EVENT,
   relayedNodeEventName,
@@ -11,6 +16,7 @@ import {
 } from "@orkestrator/protocol/node-events";
 
 import { NodeEventRelay } from "./node-event-relay.js";
+import { GatewayEventReplay } from "../../gateway-event-replay.js";
 import {
   settle,
   stopTestNodeNetworks,
@@ -68,6 +74,56 @@ describe("relaying another node's events on request", () => {
         payload: { kind: "deleted", resourceKey: "k" },
       },
     ]);
+  });
+
+  test("a relayed frame carries the leaf's payload text, equal to serialising it again (G-11)", async () => {
+    const { command, leaf } = await commandWithLeaf();
+    command.portal.events.watch({ nodeId: "bk_leaf", prefixes: ["change-projection-changed"] });
+    await settle(40);
+    const payload = { kind: "deleted", resourceKey: "k\u00e9", nested: { list: [1, "two"] } };
+    leaf.emit("change-projection-changed", payload);
+    await settle(40);
+    const [frame] = relayed(command).filter((entry) => entry.kind === "event");
+    expect(frame).toBeDefined();
+    expect(serializedJsonOf(frame)).toBe(JSON.stringify(frame));
+  });
+
+  test.each([
+    ["multiline payload", '{"kind":"deleted",\ndata: "resourceKey":"key"}'],
+    ["repeated payload key", 'null,"payload":{"kind":"deleted","resourceKey":"key"}'],
+  ])("normalizes a leaf frame with a %s before replay", async (_case, payloadText) => {
+    const { command, leaf } = await commandWithLeaf();
+    const event = "change-projection-changed";
+    command.portal.events.watch({ nodeId: "bk_leaf", prefixes: [event] });
+    await settle(40);
+    const text = new TextEncoder().encode(
+      `id: c100\ndata: {"event":"${event}","payload":${payloadText}}\n\n`,
+    );
+    for (const stream of leaf.streams) stream.enqueue(text);
+    await settle(40);
+
+    const relayedName = relayedNodeEventName("bk_leaf" as BackendId);
+    const expected: RelayedNodeEvent = {
+      nodeId: "bk_leaf" as BackendId,
+      kind: "event",
+      event,
+      payload: { kind: "deleted", resourceKey: "key" },
+    };
+    const frame = relayed(command).find((entry) => entry.kind === "event");
+    expect(frame).toEqual(expected);
+    expect(serializedJsonOf(frame)).toBeUndefined();
+    const replay = new GatewayEventReplay("command-generation");
+    try {
+      const encoded = replay.append(relayedName, frame).message.toString();
+      const data = parseSseBlock(encoded).data;
+      expect(data).toBe(JSON.stringify({ event: relayedName, payload: expected }));
+      expect(data && parseGatewayEventData(data)).toEqual({
+        event: relayedName,
+        payload: expected,
+      });
+    } finally {
+      replay.releaseRetained();
+    }
   });
 
   test("one stream per node for the union of watches; the last unwatch closes it", async () => {

@@ -49,7 +49,13 @@ export function useUnreadEnvironmentSync(): void {
   const selectedEnvironmentId = useVisibleEnvironmentId();
   // The node whose environments this watches: the one the selector below reads.
   const scope = useNodeScope();
-  const environments = useEnvironmentStore((state) => state.environments);
+  // The selected record only (finding R-1): the effect reads nothing else, so
+  // a change to another environment neither re-renders nor re-runs it.
+  const selectedEnvironment = useEnvironmentStore((state) =>
+    selectedEnvironmentId
+      ? state.environments.find((candidate) => candidate.id === selectedEnvironmentId)
+      : undefined,
+  );
   const foreground = useWindowForeground();
   const mobile = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   const sync = useSignal(scopeSnapshotSync(scope));
@@ -79,7 +85,7 @@ export function useUnreadEnvironmentSync(): void {
     // A selection left in a background window has not been seen. The
     // activation stays pending so the toast shows when the user returns.
     if (!foreground || sync.state !== "live") return;
-    const environment = environments.find((candidate) => candidate.id === selectedEnvironmentId);
+    const environment = selectedEnvironment;
     if (!environment) return;
     const activated = pendingActivationRef.current === selectedEnvironmentId;
     if (!environment.hasUnreadWork) {
@@ -180,7 +186,7 @@ export function useUnreadEnvironmentSync(): void {
   }, [
     scope,
     selectedEnvironmentId,
-    environments,
+    selectedEnvironment,
     nodeBackend,
     foreground,
     layout,

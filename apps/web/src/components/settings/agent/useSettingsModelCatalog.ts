@@ -4,7 +4,7 @@ import {
   normalizeOpenCodeModelProviders,
   openCodeModelDisplayLabel,
 } from "@orkestrator/protocol/native-agent";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { usePortalNode } from "@/components/federation/FederationProvider";
 import { useProjectModelCatalog } from "@/hooks/useBuildLaunchOptions";
 import * as backend from "@/lib/backend";
 import { buildReviewModelCatalog, includeMissingOpenCodeModels } from "@/lib/review-launch-options";
@@ -23,19 +23,19 @@ const log = createLogger("web.settings");
 export function useSettingsModelCatalog() {
   const { machine } = useAccountMachine();
   const own = isWindowMachine(machine);
-  const { portalState } = useFederation();
+  // Only the edited machine's summary: another node's change does not re-render Settings.
+  const remoteNode = usePortalNode(own ? null : machine);
   const { config } = useSettingsConfig();
   const ownProjects = useProjectStore((state) => state.projects);
   const ownSelected = useUIStore((state) => state.selectedProjectId);
   const selectedProjectId = own ? ownSelected : null;
   const projects = useMemo(() => {
     if (own) return ownProjects;
-    const summary = portalState.nodes.find((node) => node.nodeId === machine);
-    return (summary?.projects ?? []).map((project) => ({
+    return (remoteNode?.projects ?? []).map((project) => ({
       id: project.ref.projectId,
       name: project.name,
     }));
-  }, [machine, own, ownProjects, portalState.nodes]);
+  }, [own, ownProjects, remoteNode]);
   const catalogProjectId = resolveSettingsCatalogProjectId(
     selectedProjectId,
     projects.map((project) => project.id),

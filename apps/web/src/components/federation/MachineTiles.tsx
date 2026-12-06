@@ -25,7 +25,7 @@ import { updatePortalLayout, usePortalLayout } from "@/lib/portal/portal-layout"
 import { portalStore } from "@/lib/portal/portal-store";
 import { cn } from "@/lib/utils";
 import { useMachineViewStore } from "@/stores/machineViewStore";
-import { useFederation } from "./FederationProvider";
+import { usePortalSelfId } from "./FederationProvider";
 import { machineStatusText } from "./MachineDot";
 import { useMachineCpu, useMachineScopeLookup } from "./useMachineCpu";
 
@@ -44,7 +44,7 @@ const TILE_DRAG_PREFIX = "machine-tile:";
 export function MachineTiles({ machines }: { machines: readonly MachineView[] }) {
   const filter = useMachineViewStore((state) => state.machineFilter);
   const setMachineFilter = useMachineViewStore((state) => state.setMachineFilter);
-  const { portalState } = useFederation();
+  const selfId = usePortalSelfId();
   const layout = usePortalLayout();
   const scopeOf = useMachineScopeLookup();
   // No keyboard sensor: Space and Enter toggle a tile. Keyboard users reorder
@@ -60,7 +60,7 @@ export function MachineTiles({ machines }: { machines: readonly MachineView[] })
       machines,
       machines,
       layout,
-      portalState.selfId,
+      selfId,
       String(active.id).slice(TILE_DRAG_PREFIX.length),
       String(over.id).slice(TILE_DRAG_PREFIX.length),
     );

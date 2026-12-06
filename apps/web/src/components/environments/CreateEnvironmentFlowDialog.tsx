@@ -38,7 +38,7 @@ import {
   useDockerAvailabilityReady,
 } from "@/contexts/DockerAvailabilityContext";
 import { useCreateEnvironmentTarget } from "./useCreateEnvironmentTarget";
-import { useEnvironments } from "@/hooks";
+import { useEnvironmentActions } from "@/hooks";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
@@ -266,7 +266,7 @@ function CreateEnvironmentFlow({
   // The node the environment is created on: its activation and selection
   // belong to that node, never to the window's command node.
   const scope = useScopesWithCommandFallback().scope;
-  const { createEnvironment, updateEnvironment, startEnvironment } = useEnvironments(null, {
+  const { createEnvironment, updateEnvironment, startEnvironment } = useEnvironmentActions({
     listenForRenameEvents: false,
   });
   const dockerAvailable = useDockerAvailability();

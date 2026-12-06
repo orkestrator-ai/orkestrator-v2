@@ -23,6 +23,8 @@ import {
   nativeSessionActivityStore,
 } from "./nativeSessionActivityStore";
 import { appCommandStore } from "@/test/app-command-store";
+import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
+import { flushMicrotasks, installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
 
 const COMMAND = listNativeAgentSessionActivityCommand.name;
 const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
@@ -170,6 +172,67 @@ describe("native session activity store", () => {
     await settled(NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS * 2);
     expect(reads).toEqual([]);
     release();
+  });
+
+  test("a pending busy read does not delay the next poll of another environment", async () => {
+    const coordinator = installFakeReadCoordinator();
+    const pending = Promise.withResolvers<unknown>();
+    try {
+      answers.set("env-1", { "tab-a": "working" });
+      answers.set("env-2", { "tab-b": "working" });
+      store().getState().retain("env-1");
+      store().getState().retain("env-2");
+      await flushMicrotasks();
+      expect(store().getState().environments.get("env-2")?.get("tab-b")).toBe("working");
+
+      invokeMock.mockImplementationOnce((_command, args) => {
+        reads.push(args.environmentId);
+        return pending.promise;
+      });
+      await coordinator.clock.advance(NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS);
+      expect(reads).toEqual(["env-1", "env-2", "env-1", "env-2"]);
+
+      // No activity event: the second tick alone clears the other tab's tint.
+      answers.set("env-2", {});
+      await coordinator.clock.advance(NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS);
+      expect(reads).toEqual(["env-1", "env-2", "env-1", "env-2", "env-2"]);
+      expect(store().getState().environments.has("env-2")).toBe(false);
+      expect(store().getState().environments.get("env-1")?.get("tab-a")).toBe("working");
+    } finally {
+      store().getState().reset();
+      pending.resolve({ sessions: {} });
+      await flushMicrotasks();
+      resetReadCoordinatorForTests();
+    }
+  });
+
+  test("the busy poll reads nothing while the window is hidden, and once on its return", async () => {
+    const reads$ = installFakeReadCoordinator();
+    try {
+      answers.set("env-1", { "env-env-1:tab-a": "working" });
+      const release = store().getState().retain("env-1");
+      await settled();
+      reads = [];
+
+      reads$.document.setVisibility("hidden");
+      await reads$.clock.advance(NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS * 3);
+      await settled();
+      expect(reads).toEqual([]);
+
+      reads$.document.setVisibility("visible");
+      await reads$.clock.advance(2_000);
+      await settled();
+      expect(reads).toEqual(["env-1"]);
+
+      reads = [];
+      await reads$.clock.advance(NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS);
+      await settled();
+      expect(reads).toEqual(["env-1"]);
+      release();
+    } finally {
+      store().getState().reset();
+      resetReadCoordinatorForTests();
+    }
   });
 
   test("stops listening once the last consumer unmounts", async () => {

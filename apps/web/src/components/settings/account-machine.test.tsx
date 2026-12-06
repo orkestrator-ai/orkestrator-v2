@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { useState } from "react";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { Profiler, useState } from "react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { projectKey, projectRef } from "@orkestrator/protocol/federation";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { invoke } from "@/lib/native/backend";
 import { FederationProvider } from "@/components/federation/FederationProvider";
@@ -12,7 +13,7 @@ import {
   useAccountMachineStore,
   useResolvedAccountMachine,
 } from "./account-machine";
-import { MachineSettings } from "./SettingsPage";
+import { MachineSettings, SettingsPage } from "./SettingsPage";
 import { SettingsMachineStrip } from "./SettingsMachineStrip";
 import { GlobalSettingsHost } from "@/components/layout/GlobalSettingsHost";
 import { requestCloseGlobalSettings } from "@/lib/settings-navigation";
@@ -171,6 +172,56 @@ test("single-machine settings hide the picker", async () => {
   mount();
   await waitFor(() => expect(target()).toEqual({ machine: null, name: null }));
   expect(screen.queryByRole("group", { name: "Machine" }) === null).toBe(true);
+});
+
+test("the open MCP Servers settings ignore another machine's rows and update its connection chip", async () => {
+  const committed = mock(() => {});
+  renderInAppCommandScope(
+    <FederationProvider>
+      <Profiler id="settings" onRender={committed}>
+        <SettingsPage open defaultSection="mcp-servers" onOpenChange={() => undefined} />
+      </Profiler>
+    </FederationProvider>,
+  );
+  await screen.findByRole("heading", { name: "MCP servers for your agents" });
+  const pickerChip = (name: RegExp) =>
+    within(screen.getAllByRole("group", { name: "Machine" })[0]!).getByRole("button", {
+      name,
+    }) as HTMLButtonElement;
+  await waitFor(() => {
+    expect(pickerChip(/^Leaf/).getAttribute("aria-pressed")).toBe("true");
+    expect(pickerChip(/^Offline/).disabled).toBe(true);
+  });
+  // Flush the section's startup reads before measuring its commits.
+  await act(async () => {});
+  committed.mockClear();
+  act(() => {
+    nodes = nodes.map((node) => {
+      if (node.nodeId !== "offline") return node;
+      const ref = projectRef(node.nodeId, "p1");
+      return {
+        ...node,
+        projects: [{ ref, key: projectKey(ref), name: "Sibling project", order: 0 }],
+      };
+    });
+    portalStore.store.setState({ nodes });
+  });
+  expect(committed).not.toHaveBeenCalled();
+
+  act(() => {
+    nodes = nodes.map((node) =>
+      node.nodeId === "offline"
+        ? {
+            ...node,
+            view: { ...node.view, connection: { ...node.view.connection, state: "connected" } },
+          }
+        : node,
+    );
+    portalStore.store.setState({ nodes });
+  });
+  expect(pickerChip(/^Offline/).disabled).toBe(false);
+  expect(pickerChip(/^Leaf/).getAttribute("aria-pressed")).toBe("true");
+  expect(committed).toHaveBeenCalled();
 });
 
 test("closing Settings resets its selection so the next visit follows the on-screen machine", () => {

@@ -15,7 +15,7 @@ import { repositoryHint, type NodeSummary } from "@orkestrator/protocol/node-sum
 import type { AccountMachine } from "@/lib/backend/client";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { portalStore } from "@/lib/portal/portal-store";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { projectStore } from "@/stores/projectStore";
 import type { Project } from "@/types";
 
@@ -143,7 +143,7 @@ export function useLinearMachineTargets(
   const commandProjects = useStore(commandScope.store(projectStore), (state) => state.projects);
   const nodes = useStore(portalStore.store, (state) => state.nodes);
   const selfId = useStore(portalStore.store, (state) => state.selfId);
-  const { boundMachine } = useFederation();
+  const { boundMachine } = useFederationScope();
   const commandName = boundMachine?.name ?? "This machine";
   const commandColorToken = boundMachine?.colorToken;
   const currentProject = projects.find((project) => project.id === projectId);

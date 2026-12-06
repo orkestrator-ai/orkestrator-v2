@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createWorkflowsApi } from "@/lib/backend/workflows";
+import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { subscribeNativeObservationInvalidations } from "@/lib/native-observation-events";
 import { defineScopedStore, scopedStoreHook } from "@/lib/node-scope/scoped-store";
 import { onResourceChanged, onResourceResync, onViewSafetyCheck } from "@/lib/resource-sync";
@@ -15,7 +16,9 @@ export const NATIVE_SESSION_ACTIVITY_COALESCE_MS = 150;
 /**
  * While any session is working, re-read on this cadence too: a turn can end
  * with the session's raw activity unchanged (background work it launched keeps
- * it `working`), and that end announces no transition.
+ * it `working`), and that end announces no transition. The poll is the read
+ * coordinator's (`startCoordinatedPoll`), so it does not read while the window
+ * is hidden and reads once when it returns after the interval has passed.
  */
 export const NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS = 10_000;
 
@@ -65,7 +68,7 @@ export const nativeSessionActivityStore = defineScopedStore<NativeSessionActivit
     const inFlight = new Map<string, Promise<void>>();
     const rerun = new Set<string>();
     let subscriptions: Array<() => void> | null = null;
-    let busyTimer: ReturnType<typeof setInterval> | null = null;
+    let stopBusyPoll: (() => void) | null = null;
 
     const api = () =>
       backendApiForScope(scope, createWorkflowsApi, {
@@ -81,13 +84,22 @@ export const nativeSessionActivityStore = defineScopedStore<NativeSessionActivit
 
     const updateBusyPoll = () => {
       const wanted = !scope.disposed && retainers.size > 0 && anyWorking();
-      if (wanted && !busyTimer) {
-        busyTimer = setInterval(() => {
-          for (const environmentId of retainers.keys()) schedule(environmentId);
-        }, NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS);
-      } else if (!wanted && busyTimer) {
-        clearInterval(busyTimer);
-        busyTimer = null;
+      if (wanted && !stopBusyPoll) {
+        stopBusyPoll = startCoordinatedPoll({
+          resource: "native-session-activity",
+          intervalMs: NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS,
+          // A slow environment must not hold the node's poll in flight. Its
+          // next periodic tick can be skipped while hints still queue a reread.
+          read: () => {
+            for (const id of retainers.keys()) {
+              if (!inFlight.has(id)) void read(id);
+            }
+          },
+          scope,
+        });
+      } else if (!wanted && stopBusyPoll) {
+        stopBusyPoll();
+        stopBusyPoll = null;
       }
     };
 
@@ -163,8 +175,8 @@ export const nativeSessionActivityStore = defineScopedStore<NativeSessionActivit
       subscriptions = null;
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
-      if (busyTimer) clearInterval(busyTimer);
-      busyTimer = null;
+      stopBusyPoll?.();
+      stopBusyPoll = null;
     };
     const reset = () => {
       stop();

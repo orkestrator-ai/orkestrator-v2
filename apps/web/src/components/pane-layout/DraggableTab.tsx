@@ -121,9 +121,14 @@ export function DraggableTab({
   const tooltipAnchorRef = useRef<HTMLDivElement | null>(null);
   const tabTooltip = useHoverTooltip();
 
-  // Get session for this tab to check for custom name
-  const sessions = useSessionStore((state) => state.sessions);
-  const session = Array.from(sessions.values()).find((s) => s.tabId === tab.id);
+  // Only this tab's custom session name: the sessions Map is replaced whenever
+  // any terminal's session changes, so selecting it whole re-rendered every tab.
+  const sessionName = useSessionStore((state) => {
+    for (const candidate of state.sessions.values()) {
+      if (candidate.tabId === tab.id) return candidate.name;
+    }
+    return undefined;
+  });
   const nativeAgentData = getNativeAgentData(tab);
   const owningEnvironmentId = environmentId ?? nativeAgentData?.environmentId;
   // The tmux chat stays mounted when another tab is selected and rehydrates
@@ -231,15 +236,15 @@ export function DraggableTab({
         tabType: tab.type,
         tabOrdinal,
         agent: mailAgent,
-        customSessionName: session?.name,
+        customSessionName: sessionName,
         nativeSessionTitle,
         displayTitle: tab.displayTitle,
       });
     }
 
-    if (session?.name) {
+    if (sessionName) {
       // Custom session name + number for keyboard shortcut reference
-      return `${session.name} ${tabNumber}`;
+      return `${sessionName} ${tabNumber}`;
     }
 
     // Ordinary native agent tabs adopt their auto-generated session title.
@@ -370,7 +375,7 @@ export function DraggableTab({
     : tab.type === "pull-request" && tab.pullRequestData
       ? `${tab.pullRequestData.ref.owner}/${tab.pullRequestData.ref.repo} #${tab.pullRequestData.ref.number}${tab.pullRequestData.title ? ` · ${tab.pullRequestData.title}` : ""}`
       : workflowTitle
-        ? session?.name || nativeSessionTitle
+        ? sessionName || nativeSessionTitle
         : undefined;
   const setTabRefs = useCallback(
     (node: HTMLDivElement | null) => {

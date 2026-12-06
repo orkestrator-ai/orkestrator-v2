@@ -1,5 +1,9 @@
 export { useProjects } from "./useProjects";
-export { useEnvironments, useEnvironmentLifecycleService } from "./useEnvironments";
+export {
+  useEnvironmentActions,
+  useEnvironments,
+  useEnvironmentLifecycleService,
+} from "./useEnvironments";
 export { useTerminal } from "./useTerminal";
 export { usePullRequest } from "./usePullRequest";
 export { useFilesPanel, FileBatchActionError, findWorkspaceMoveConflicts } from "./useFilesPanel";

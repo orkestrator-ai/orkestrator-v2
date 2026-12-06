@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Profiler } from "react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type {
   GraphLaunchOptions,
@@ -225,6 +226,32 @@ async function ready() {
 }
 
 describe("GraphLaunchDialog", () => {
+  test("a closed dialog does not re-render when an environment changes (1004, R-11)", async () => {
+    let commits = 0;
+    renderInAppCommandScope(
+      <Profiler id="graph-launch" onRender={() => (commits += 1)}>
+        <GraphLaunchDialog
+          open={false}
+          onOpenChange={() => undefined}
+          projectId={PROJECT}
+          template={REF}
+          environmentId={ENVIRONMENT}
+          onLaunched={() => undefined}
+        />
+      </Profiler>,
+    );
+    await act(async () => undefined);
+    commits = 0;
+    act(() =>
+      appCommandStore(environmentStore).setState((state) => ({
+        environments: state.environments.map((environment) =>
+          environment.id === ENVIRONMENT ? { ...environment, name: "renamed" } : environment,
+        ),
+      })),
+    );
+    expect(commits).toBe(0);
+  });
+
   test("asks the backend for options compiled for the launching environment", async () => {
     renderDialog();
     await ready();

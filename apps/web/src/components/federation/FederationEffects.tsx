@@ -16,7 +16,7 @@ import { useNodeScope } from "@/lib/node-scope/providers";
 import { environmentStore } from "@/stores/environmentStore";
 import { uiStore } from "@/stores";
 import { useMachineViewStore } from "@/stores/machineViewStore";
-import { useFederation } from "./FederationProvider";
+import { useFederationScope } from "./FederationProvider";
 import { useMachineViews } from "./useMachineViews";
 
 const MAX_NOTIFIED_KEYS = 500;
@@ -28,14 +28,14 @@ const MAX_NOTIFIED_KEYS = 500;
  * machine just because the local IDs happen to match.
  */
 export function FederationEffects() {
-  const { kind } = useFederation();
+  const { kind } = useFederationScope();
   if (kind === "none") return null;
   return <FederationEffectsActive />;
 }
 
 function FederationEffectsActive() {
   const machines = useMachineViews();
-  const { bound } = useFederation();
+  const { bound } = useFederationScope();
   useResourceLink(machines);
   useAttentionToasts(machines);
   useRecentSelections(bound?.backendId ?? null);

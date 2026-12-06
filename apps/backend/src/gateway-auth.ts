@@ -30,6 +30,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { GatewayTokenValidationError } from "@orkestrator/protocol/gateway-token";
 import type { GuessPeer } from "./gateway-credential-throttle.js";
 import { REFUSED_HOST_MESSAGE } from "./gateway-host-policy.js";
+import { createRelayClientEncoder } from "./gateway-relay-encoding.js";
 import {
   clearedGatewayCookies,
   gatewayRequestCredential,
@@ -363,7 +364,12 @@ export class GatewayAuth {
     // Several relayed leaves' main streams on one request (plan item 5005).
     // Without the hooks it answers 404 below, as an older command node does.
     if (url.pathname === MULTIPLEXED_RELAY_EVENTS_PATH && this.ctx.nodeEventMultiplexer) {
-      this.ctx.nodeEventMultiplexer.serve(request, response, url);
+      this.ctx.nodeEventMultiplexer.serve(
+        request,
+        response,
+        url,
+        createRelayClientEncoder(this.ctx.metrics, response),
+      );
       return;
     }
 
@@ -371,8 +377,14 @@ export class GatewayAuth {
       const resolve = this.ctx.nodeHooks?.relayTarget;
       if (
         !resolve ||
-        !(await relayHttp(request, response, url, resolve.bind(this.ctx.nodeHooks), (command) =>
-          this.admitsWorkspaceCommand(command),
+        !(await relayHttp(
+          request,
+          response,
+          url,
+          resolve.bind(this.ctx.nodeHooks),
+          (command) => this.admitsWorkspaceCommand(command),
+          fetch,
+          createRelayClientEncoder(this.ctx.metrics, response),
         ))
       ) {
         jsonResponse(response, 404, { error: "Not found" });

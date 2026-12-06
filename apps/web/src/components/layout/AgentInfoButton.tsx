@@ -3,6 +3,7 @@ import { useAccountPlanUsage } from "./useAccountPlanUsage";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -60,6 +61,7 @@ import {
   NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS,
   type NativeAgentAuthStatus,
   type NativeAgentControlUpdate,
+  type NativeAgentSessionProjection,
 } from "@orkestrator/protocol/native-agent";
 import {
   AGENT_PLATFORMS,
@@ -432,14 +434,38 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
         )
       : [];
   const canHandoff = handoffDestinations.length > 0;
-  const neutralProjection = useNativeAgentProjectionStore((state) => {
+  const selectSessionProjection = (state: {
+    projections: ReadonlyMap<string, NativeAgentSessionProjection>;
+  }) => {
     if (!activeSession) return undefined;
     const projection = state.projections.get(activeSession.sessionKey);
     // Workflow restarts can replace the provider session under the same key.
     if (isWorkflowSession && projection?.sessionId !== activeSession.providerSessionId)
       return undefined;
     return projection;
-  });
+  };
+  /*
+   * The projection changes at streaming rate, but while the panel is closed
+   * only the trigger shows. So the whole projection is subscribed only while
+   * open; closed, the button follows just the provider session id (which
+   * resets per-session state below), and the hidden panel keeps the
+   * projection it last showed, captured when it closes.
+   */
+  const projectionSessionId = useNativeAgentProjectionStore(
+    (state) => selectSessionProjection(state)?.sessionId,
+  );
+  const liveProjection = useNativeAgentProjectionStore((state) =>
+    open ? selectSessionProjection(state) : undefined,
+  );
+  const [retainedProjection, setRetainedProjection] = useState<
+    NativeAgentSessionProjection | undefined
+  >(undefined);
+  const neutralProjection = open ? liveProjection : retainedProjection;
+  // Closing keeps what the panel showed while open.
+  const closePanel = () => {
+    setRetainedProjection(liveProjection);
+    setOpen(false);
+  };
   // A session that lists its MCP servers needs no separate count tile.
   const reportsMcpList = neutralProjection?.runtime?.mcp !== undefined;
   const neutralControlUpdatePending =
@@ -535,7 +561,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
   const liveClaudeTasks = neutralProjection?.backgroundTasks ?? [];
   const modelId = neutralProjection?.composer?.selectedModelId;
 
-  const currentSessionId = neutralProjection?.sessionId ?? activeSession?.providerSessionId;
+  const currentSessionId = projectionSessionId ?? activeSession?.providerSessionId;
   const currentSessionLoading =
     neutralProjection?.turn.phase === "running" ||
     neutralProjection?.turn.phase === "recovering" ||
@@ -563,7 +589,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
   const [renderedSessionIdentity, setRenderedSessionIdentity] = useState(sessionIdentity);
   if (renderedSessionIdentity !== sessionIdentity) {
     setRenderedSessionIdentity(sessionIdentity);
-    setOpen(false);
+    closePanel();
     setHandoffOpen(false);
     setRuntimeNoticeDialogId(null);
     setShareState({ sessionIdentity, value: false });
@@ -825,7 +851,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
       tab,
       activeSession.environmentId,
     );
-    if (closeCurrentPanel) setOpen(false);
+    if (closeCurrentPanel) closePanel();
   };
 
   const openHandoffTab = (source: AgentProvider, destination: AgentProvider, handoffId: string) => {
@@ -852,7 +878,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
       tab,
       activeSession.environmentId,
     );
-    setOpen(false);
+    closePanel();
   };
 
   const runAction = async (
@@ -941,7 +967,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
   const close = () => {
     restoreFocusRef.current = true;
     setRuntimeNoticeDialogId(null);
-    setOpen(false);
+    closePanel();
   };
 
   useEffect(() => {
@@ -959,6 +985,8 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
    * the tab's bubble-phase listener sees the key already consumed however the
    * two components happened to mount.
    */
+  // Closing retains the projection the panel last showed, so it reads this render's.
+  const closeOnEscape = useEffectEvent(() => close());
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -967,7 +995,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
       // prevents the same key from reaching the chat tab's abort shortcut.
       if (runtimeNoticeDialogId !== null) return;
       event.preventDefault();
-      close();
+      closeOnEscape();
     };
     window.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
@@ -983,7 +1011,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
         ref={triggerRef}
         open={open}
         mobile={mobile}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => (open ? closePanel() : setOpen(true))}
       />
 
       {open ? (

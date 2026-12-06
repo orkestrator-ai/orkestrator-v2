@@ -1,10 +1,11 @@
+import type { PortalState } from "@/lib/portal/portal-store";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import {
   startRemoteWorkspaceSelectionSync,
   useRemoteWorkspaceStore,
 } from "@/stores/remoteWorkspaceStore";
-import { useFederation } from "./FederationProvider";
+import { useFederationScope, usePortalState } from "./FederationProvider";
 import { InTreeWorkspace } from "./InTreeWorkspace";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -17,6 +18,9 @@ type Rect = { x: number; y: number; width: number; height: number };
  * switches between the desktop and phone layouts. Nodes that are not shown
  * stay held behind it, hidden, as their scope's tier allows (plan item 4002).
  */
+const selectLoaded = (state: PortalState) => state.loaded;
+const selectNodeIds = (state: PortalState) => state.nodes.map((node) => node.nodeId).join("\n");
+
 export function RemoteWorkspaceRegion({
   anchor,
   mobileFilesHost,
@@ -24,7 +28,10 @@ export function RemoteWorkspaceRegion({
   anchor: HTMLElement | null;
   mobileFilesHost?: HTMLElement | null;
 }) {
-  const { kind, portalState } = useFederation();
+  const { kind } = useFederationScope();
+  const loaded = usePortalState(selectLoaded);
+  // Membership alone, so a node's summary changing does not re-render this.
+  const nodeIds = usePortalState(selectNodeIds);
   const openNodes = useRemoteWorkspaceStore((state) => state.openNodes);
   const activeNodeId = useRemoteWorkspaceStore((state) => state.active?.nodeId ?? null);
   const rect = useAnchorRect(activeNodeId ? anchor : null);
@@ -35,13 +42,12 @@ export function RemoteWorkspaceRegion({
   useEffect(() => (anyOpen ? startRemoteWorkspaceSelectionSync() : undefined), [anyOpen]);
   // A machine removed from the command node takes its workspace with it.
   useEffect(() => {
-    if (!portalState.loaded) return;
+    if (!loaded) return;
+    const known = new Set(nodeIds.split("\n"));
     for (const nodeId of openNodes) {
-      if (!portalState.nodes.some((node) => node.nodeId === nodeId)) {
-        useRemoteWorkspaceStore.getState().closeNode(nodeId);
-      }
+      if (!known.has(nodeId)) useRemoteWorkspaceStore.getState().closeNode(nodeId);
     }
-  }, [portalState.loaded, portalState.nodes, openNodes]);
+  }, [loaded, nodeIds, openNodes]);
 
   if (kind === "none" || openNodes.length === 0) return null;
   const shown = activeNodeId !== null && rect !== null;

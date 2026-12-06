@@ -262,7 +262,7 @@ export class AgentMailInjects {
       store.revision += 1;
       await this.store.save(store);
       this.context.changes.announce("agent-mail", mailbox.mailboxId, mailbox.projectId);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary([mailbox.projectId]);
       return promoted;
     });
   }
@@ -353,7 +353,7 @@ export class AgentMailInjects {
       store.revision += 1;
       await this.store.save(store);
       this.context.changes.announce("agent-mail", mailbox.mailboxId, mailbox.projectId);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary([mailbox.projectId]);
       return released;
     });
   }
@@ -402,7 +402,9 @@ export class AgentMailInjects {
       for (const mailbox of changed) {
         this.context.changes.announce("agent-mail", mailbox.mailboxId, mailbox.projectId);
       }
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary(
+        Array.from(changed, (entry) => entry.projectId),
+      );
       return released;
     });
   }
@@ -504,7 +506,8 @@ export class AgentMailInjects {
       store.revision += 1;
       await this.store.save(store);
       this.context.changes.announce("agent-mail", target.mailboxId, target.projectId);
-      this.context.changes.announce("agent-mail-summary", "all");
+      // Source mailboxes may be any coordinator's: no single project is named.
+      this.context.changes.announceAgentMailSummary([undefined]);
       return moved;
     });
   }
@@ -619,7 +622,7 @@ export class AgentMailInjects {
       store.revision += 1;
       await this.store.save(store);
       this.context.changes.announce("agent-mail", mailbox.mailboxId, mailbox.projectId);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary([mailbox.projectId]);
       return message;
     });
   }
@@ -761,7 +764,9 @@ export class AgentMailInjects {
           mailboxId,
           store.mailboxes[mailboxId]?.projectId,
         );
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary(
+        changed.map((mailboxId) => store.mailboxes[mailboxId]?.projectId),
+      );
       return changed.length;
     });
   }
@@ -1050,7 +1055,7 @@ export class AgentMailInjects {
       await this.store.save(store);
       if (announce) {
         this.context.changes.announce("agent-mail", mailboxId, mailbox.projectId);
-        this.context.changes.announce("agent-mail-summary", "all");
+        this.context.changes.announceAgentMailSummary([mailbox.projectId]);
       }
       return message;
     });
@@ -1074,7 +1079,7 @@ export class AgentMailInjects {
       if (recovered === 0) return 0;
       store.revision += 1;
       await this.store.save(store);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary([undefined]);
       return recovered;
     });
   }

@@ -116,8 +116,8 @@ preparation runs `mise run test`. The image changes need
 
 ## To-dos to update
 
-- [0729](../../docs/todo/containers-and-environments/0729-container-benchmark-target-misses.md) task 3: the gateway boot (D-6) and the benchmark's coverage (D-1).
-- [0870](../../docs/todo/containers-and-environments/0870-container-start-poll-quantisation.md): note the real-path benchmark.
+- 0729 (retired 2026-12-06) task 3: the gateway boot (D-6) and the benchmark's coverage (D-1). Its targets are in [container qualification](../../docs/development/container-qualification.md#benchmarks).
+- 0870 (retired 2026-12-06): note the real-path benchmark.
 
 ## Notes
 

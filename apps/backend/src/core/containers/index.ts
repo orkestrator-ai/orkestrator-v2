@@ -198,4 +198,5 @@ export {
   type ContainerWorktreeSignalInstaller,
   ContainerWorktreeSignals,
 } from "./worktree-signal.js";
+export { runPostReadyGroups, type PostReadyGroup } from "./post-ready.js";
 export { runContainerWrite } from "./write.js";

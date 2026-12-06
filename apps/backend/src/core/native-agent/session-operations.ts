@@ -734,8 +734,31 @@ export class NativeAgentSessionOperations {
   ): Promise<NativeAgentSessionProjection | null> {
     const resolved = await this.host.resolveProjectionSession(input);
     if (!resolved) return null;
-    const current = await this.host.projections.refreshProjection(input, true);
-    const composer = current?.composer;
+    // Prefer body-free state for validation (efficiency report T-3).
+    const needsModelCatalog =
+      input.update.modelId !== undefined ||
+      input.update.reasoningId !== undefined ||
+      input.update.parameterValues !== undefined ||
+      input.update.fastMode !== undefined;
+    const state = await this.host.projections.getSessionStateUpdate(
+      {
+        environmentId: input.environmentId,
+        agent: input.agent,
+        logicalSessionKey: input.logicalSessionKey,
+        viewVersion: 1,
+        forceSnapshot: true,
+      },
+      needsModelCatalog,
+    );
+    let composer = state.status === "snapshot" ? state.value.composer : undefined;
+    const profileId = input.update.executionProfileId;
+    const needsClaudeProfiles =
+      input.agent === "claude" && profileId != null && !composer?.executionProfiles?.length;
+    if (!composer || (needsModelCatalog && composer.models.length === 0) || needsClaudeProfiles) {
+      // Claude's full composer includes the catalogue from /init. Use it when
+      // the state response does not carry the profiles needed for validation.
+      composer = (await this.host.projections.refreshProjection(input, true))?.composer;
+    }
     if (input.update.modelId !== undefined) {
       if (
         !composer?.models.some(
@@ -842,6 +865,10 @@ export class NativeAgentSessionOperations {
         );
       },
     );
+    // The session's own window, not a short tail: both renderer callers
+    // replace the visible messages with this answer's (`applyMutationProjection`
+    // keeps only paged-in history, `AgentInfoButton` stores it whole), so a
+    // tail would shrink the transcript on every control change.
     return this.host.projections.refreshProjection(input, true);
   }
 

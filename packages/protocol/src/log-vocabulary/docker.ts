@@ -111,6 +111,8 @@ export const DOCKER_LOG_AREAS = defineLogAreas({
         essential: true,
         fields: {},
       },
+      "start.post-ready-failed":
+        "A container start ran its independent post-ready steps together and more than one failed. The first failure is the start's error; each later one is logged here with the step's `group` name.",
       "writer-lease.retry-failed":
         "A backend without the registry writer lease could not try for it again for a reason other than the lease being held (an unreadable data directory, say). It tries again on its next tick.",
       "writer-lease.not-acquired": {

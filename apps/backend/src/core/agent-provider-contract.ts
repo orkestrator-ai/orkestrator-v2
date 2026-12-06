@@ -1279,6 +1279,7 @@ export interface ProviderRuntimeHealth {
 
 export interface BridgeConnection {
   agent: ProviderAgent;
+  containerId?: string;
   accountId?: string;
   baseUrl: string;
   authToken: string;

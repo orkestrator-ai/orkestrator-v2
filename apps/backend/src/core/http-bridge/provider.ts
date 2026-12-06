@@ -753,6 +753,11 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       this.agent === "codex"
         ? `/session/${encodeURIComponent(sessionId)}/status`
         : `/session/${encodeURIComponent(sessionId)}`;
+    // A progressive read can populate health metadata before the full
+    // composer has ever fetched the Claude agent catalogue.
+    const readClaudeInit =
+      this.agent === "claude" &&
+      (refreshMetadata || cachedMetadata.executionProfiles === undefined);
     const [sessionResponse, transcript, configResponse, initResponse, runtimeResponse] =
       await Promise.all([
         bridgeFetch(this.connection, sessionPath, {}, this.fetchImpl),
@@ -765,7 +770,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
               this.fetchImpl,
             )
           : Promise.resolve(undefined),
-        this.agent === "claude" && refreshMetadata
+        readClaudeInit
           ? bridgeFetch(
               this.connection,
               `/session/${encodeURIComponent(sessionId)}/init`,
@@ -887,17 +892,19 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     if (runtimeResponse && runtimeResponse.authoritative !== false) {
       runtime = { ...runtime, ...runtimeResponse.summary };
     }
+    let initInventory:
+      Pick<NativeAgentRuntimeSummary, "mcpServers" | "plugins" | "commands"> | undefined;
     if (initResponse?.ok) {
       const initPayload = asRecord(
         await boundedJson(initResponse, "Claude init read", { remaining: 256 * 1024 }),
       );
       const initData = asRecord(initPayload?.initData);
-      runtime = {
-        ...runtime,
+      initInventory = {
         mcpServers: Array.isArray(initData?.mcpServers) ? initData.mcpServers.length : 0,
         plugins: Array.isArray(initData?.plugins) ? initData.plugins.length : 0,
         commands: Array.isArray(initData?.slashCommands) ? initData.slashCommands.length : 0,
       };
+      runtime = { ...runtime, ...initInventory };
       if (Array.isArray(initData?.agents)) {
         executionProfiles = initData.agents.slice(0, 128).flatMap((candidate) => {
           const agent = asRecord(candidate);
@@ -914,13 +921,14 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
         });
       }
     }
-    if (refreshMetadata) {
-      if (cachedMetadata) {
-        // A background health refresh owns runtime and expiry once cached data
-        // exists. Only merge the independent Claude-init catalogue here so a
-        // slower foreground read cannot overwrite freshly reconciled notices.
-        const current = this.interactiveMetadata.get(sessionId);
-        if (current && executionProfiles) current.executionProfiles = executionProfiles;
+    if (readClaudeInit) executionProfiles ??= [];
+    if (refreshMetadata || readClaudeInit) {
+      // Merge only Claude-init fields into an existing health entry so a
+      // slower foreground read cannot overwrite freshly reconciled notices.
+      const current = this.interactiveMetadata.get(sessionId);
+      if (current) {
+        if (readClaudeInit) current.executionProfiles = executionProfiles;
+        if (initInventory) current.runtime = { ...current.runtime, ...initInventory };
       } else {
         setBoundedMapEntry(
           this.interactiveMetadata,

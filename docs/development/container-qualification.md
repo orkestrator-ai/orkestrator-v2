@@ -4693,10 +4693,13 @@ With no terminal open, the drain has nothing to wait for. The
 `stop_environment` case (`-t stop_environment`, its own runtime) times
 `stopEnvironmentOnce`, the user's stop: idle, then with a login shell open
 the way the setup terminal opens one. It reports the operation's phases,
-each Docker call (`dockerCallMs`, a repeated call numbered in order) and the
-time outside the operation.
+each Docker call (`dockerCallMs`, a repeated call numbered in launch order)
+and the time outside the operation. The `start_environment` case times
+`startEnvironmentOnce` on a warm restart. Both cases measure each Docker
+call through its own completion, including when calls overlap.
 
-The harness asserts only that rebuilds succeed and no log follower survives.
+The harness asserts that rebuilds and restarts succeed, attribution accounts
+for every start command and no log follower survives.
 Compare the report with these targets by hand. They were set on Linux
 x86_64, 12 CPUs, Docker Engine 29.7.2, no resource budget, restricted mode
 allowing `registry.npmjs.org` and GitHub's ranges. A change that misses one

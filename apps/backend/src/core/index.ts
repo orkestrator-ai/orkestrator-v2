@@ -1280,6 +1280,14 @@ export class OrkestratorBackend {
           ? { sessionTitles: createSessionTitleService(context) }
           : {}),
         localBridgeAccountId: (key) => this.runtime.localServers.launchedAccountId(key),
+        checkedContainerBridgeConnection: (agent, containerId) =>
+          this.runtime.localServers.containerConnections.checked(agent, containerId),
+        forgetContainerBridgeConnection: (agent, containerId, connection) =>
+          this.runtime.localServers.containerConnections.forgetFailedConnection(
+            agent,
+            containerId,
+            connection,
+          ),
         openCodeServer,
         planUsage: this.runtime.accounts.planUsage,
         usageLimitStops: this.accountAutoSwitch,

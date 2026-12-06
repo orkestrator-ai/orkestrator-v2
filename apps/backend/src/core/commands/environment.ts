@@ -38,6 +38,7 @@ import {
   newContainerTerminalToken,
   planStorageSet,
   removeStorageVolumes,
+  runPostReadyGroups,
   resolveDockerImage,
   selectStorageFormat,
   SETUP_DONE_PRINTF_CMD,
@@ -191,6 +192,7 @@ import type { CommandContext } from "./context.js";
 import {
   startContainerWithAgentAccounts,
   syncContainerAgentAccountsOnStart,
+  type ContainerStartLabels,
 } from "../agent-accounts/index.js";
 import {
   createSetupCompletionTracker,
@@ -1480,6 +1482,13 @@ export async function resolveOperationImage(
   };
 }
 
+/** A started runtime, with the labels its start read for the steps after it. */
+type StartedContainerRuntime = {
+  containerId: string;
+  replayed: false;
+  labels?: ContainerStartLabels;
+};
+
 /**
  * Creates (when needed) and starts an environment's container as one durable
  * lifecycle operation. Each phase is persisted before its Docker effect, the
@@ -1490,7 +1499,7 @@ function startContainerRuntime(
   environment: Environment,
   context: CommandContext,
   identity: ContainerMutationIdentity,
-): Promise<{ containerId: string; replayed: false } | { replayed: true }> {
+): Promise<StartedContainerRuntime | { replayed: true }> {
   // A missing default image is downloaded first, outside admission.
   const imageReady = environment.containerId ? Promise.resolve() : ensureEnvironmentImage(context);
   // A bounded number of starts run at once across environments.
@@ -1510,7 +1519,7 @@ async function startContainerRuntimeAdmitted(
   environment: Environment,
   context: CommandContext,
   identity: ContainerMutationIdentity,
-): Promise<{ containerId: string; replayed: false } | { replayed: true }> {
+): Promise<StartedContainerRuntime | { replayed: true }> {
   // Authorize before admission: a refused request records nothing. A
   // container this operation creates carries this registry's labels by
   // construction, so only an existing one is verified.
@@ -1563,7 +1572,7 @@ async function startContainerRuntimeAdmitted(
       phase: "starting",
       boot: { phase: "starting" },
     });
-    await startContainerWithAgentAccounts(context, environment, containerId);
+    const labels = await startContainerWithAgentAccounts(context, environment, containerId);
     // Readiness belongs to this boot: nothing is prepared or launched until
     // the entrypoint reports ready for the current PID 1. Legacy images have
     // no boot status and keep their previous behavior.
@@ -1593,22 +1602,44 @@ async function startContainerRuntimeAdmitted(
         throw error;
       }
     }
-    // Only setup reads the project files, and only once the boot is ready. An
-    // exec before readiness would turn a boot that failed closed (and exited)
-    // into an untyped "container is not running" error.
-    await ensureContainerProjectFilesAccess(containerId);
-    // A container boots with the allowlist it stored last; an edit saved
-    // while it was stopped (or one an interrupted apply never reached) is
-    // applied now. Failure leaves it reported as pending, not the start.
-    if (capabilities?.["network-refresh"]) {
-      await applyEnvironmentAllowedDomains(environment.id, context).catch(() => undefined);
-    }
-    // The entrypoint has just copied the inherited provider configuration;
-    // this environment's own MCP changes go back on top before any bridge or
-    // terminal starts. A failure shows in the MCP editor, not as a failed start.
-    await context.mcpManagement?.materialiseEnvironment(environment.id).catch(() => undefined);
+    const startedId = containerId;
+    // These three touch different things (the project files, the firewall,
+    // the provider MCP configuration) and none reads another's result, so
+    // they run together (efficiency report D-1).
+    await runPostReadyGroups([
+      // Only setup reads the project files, and only once the boot is ready.
+      // An exec before readiness would turn a boot that failed closed (and
+      // exited) into an untyped "container is not running" error. A container
+      // whose creation staged none skips the exec.
+      [
+        "project-files",
+        async () => {
+          if (labels?.projectFiles !== "none") await ensureContainerProjectFilesAccess(startedId);
+        },
+      ],
+      // A container boots with the allowlist it stored last; an edit saved
+      // while it was stopped (or one an interrupted apply never reached) is
+      // applied now. Failure leaves it reported as pending, not the start.
+      [
+        "allowlist",
+        async () => {
+          if (capabilities?.["network-refresh"]) {
+            await applyEnvironmentAllowedDomains(environment.id, context).catch(() => undefined);
+          }
+        },
+      ],
+      // The entrypoint has just copied the inherited provider configuration;
+      // this environment's own MCP changes go back on top before any bridge
+      // or terminal starts. A failure shows in the MCP editor, not as a
+      // failed start.
+      [
+        "mcp",
+        async () =>
+          context.mcpManagement?.materialiseEnvironment(environment.id).catch(() => undefined),
+      ],
+    ]);
     await completeContainerOperation(context, environment.id, operationId, "succeeded");
-    return { containerId, replayed: false };
+    return { containerId, replayed: false, labels };
   } catch (error) {
     if (error instanceof AmbiguousContainerCreateError) {
       // Leave the operation current: the next admission reconciles it by the
@@ -1641,7 +1672,7 @@ export function startAssignedContainerRuntimeTask(
   environmentId: string,
   context: CommandContext,
   identity: ContainerMutationIdentity = {},
-): Promise<string | null> {
+): Promise<{ containerId: string; labels?: ContainerStartLabels } | null> {
   return enqueueEnvironmentLifecycleOperation(environmentId, context, async () => {
     const environment = await context.storage.getEnvironment(environmentId);
     if (!environment) throw new Error(`Environment not found: ${environmentId}`);
@@ -1649,7 +1680,7 @@ export function startAssignedContainerRuntimeTask(
     assertEnvironmentDeletionNotRequested(environment, environment.id);
     if (!environment.containerId) return null;
     const runtime = await startContainerRuntime(environment, context, identity);
-    return runtime.replayed ? environment.containerId : runtime.containerId;
+    return runtime.replayed ? { containerId: environment.containerId } : runtime;
   });
 }
 
@@ -1817,24 +1848,52 @@ export async function startEnvironmentOnce(
       }
     }
     const config = await storage.loadConfig();
-    if (context.runtimeFlavor !== "agent-test") {
-      const githubToken = await resolveContainerGitHubToken(
-        config.global,
-        context.runtime.gitHubCli,
-      );
-      const credentialEnvironmentId = environment.id;
-      await context.runtime.prMonitor.viewerPermissions.rotateScope(
-        `container:${containerId}`,
+    const started = environment;
+    let hostEntryPort: number | null = null;
+    // The GitHub credential, the agent accounts and the entry port touch
+    // different things and none reads another's result, so they run
+    // together (efficiency report D-1). The first failure in this order is
+    // still the start's error, once every group has finished.
+    await runPostReadyGroups([
+      [
+        "github-credential",
         async () => {
-          const current = await storage.getEnvironment(credentialEnvironmentId);
-          await syncRuntimeGitHubCredential(current, containerId, githubToken, context);
+          if (context.runtimeFlavor === "agent-test") return;
+          const githubToken = await resolveContainerGitHubToken(
+            config.global,
+            context.runtime.gitHubCli,
+          );
+          const credentialEnvironmentId = started.id;
+          await context.runtime.prMonitor.viewerPermissions.rotateScope(
+            `container:${containerId}`,
+            async () => {
+              const current = await storage.getEnvironment(credentialEnvironmentId);
+              await syncRuntimeGitHubCredential(current, containerId, githubToken, context);
+            },
+          );
         },
-      );
-    }
-    await syncContainerAgentAccountsOnStart(context, environment, containerId, config.global);
-    const hostEntryPort = environment.entryPort
-      ? await getHostPort(containerId, environment.entryPort)
-      : null;
+      ],
+      [
+        "agent-accounts",
+        () =>
+          syncContainerAgentAccountsOnStart(
+            context,
+            started,
+            containerId,
+            config.global,
+            undefined,
+            runtime.labels,
+          ),
+      ],
+      [
+        "entry-port",
+        async () => {
+          if (started.entryPort) {
+            hostEntryPort = await getHostPort(containerId, started.entryPort);
+          }
+        },
+      ],
+    ]);
     const updated = await storage.updateEnvironment(environment.id, {
       status: "running",
       entryPort: environment.entryPort ?? null,

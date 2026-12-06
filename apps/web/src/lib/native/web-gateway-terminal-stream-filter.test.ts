@@ -245,6 +245,38 @@ test("an older backend that announces no stream id still works by replacing the 
   }
 });
 
+test("an older backend's stream past the identity window is replaced at once, with no wait armed", async () => {
+  const identityWait = installControlledTimeout(TERMINAL_STREAM_IDENTITY_WAIT_MS);
+  try {
+    const gateway = fakeGateway();
+    let now = 0;
+    const api = createBrowserGatewayApi({
+      baseUrl: "https://workstation.tailnet.ts.net",
+      token: "direct-token-123456",
+      eventReconnectNow: () => now,
+    });
+    apis.push(api);
+    api.listen("terminal-output-a", () => undefined);
+    await api.eventStreamReady("terminal-output-a");
+    // An open stream whose filter does not change schedules nothing.
+    await flush();
+    expect(identityWait.pendingCount()).toBe(0);
+
+    now += TERMINAL_STREAM_IDENTITY_WAIT_MS;
+    api.listen("terminal-output-b", () => undefined);
+    await flush();
+    await api.eventStreamReady("terminal-output-b");
+    expect(identityWait.pendingCount()).toBe(0);
+    expect(gateway.filterCalls).toEqual([]);
+    expect(gateway.streams).toHaveLength(2);
+    expect(gateway.streams[0]!.signal.aborted).toBe(true);
+    disposeBrowserGatewayApi(api);
+    identityWait.assertDrained();
+  } finally {
+    identityWait.restore();
+  }
+});
+
 test("a filter change waits for the delayed stream identity", async () => {
   const gateway = fakeGateway();
   const api = bearerApi();

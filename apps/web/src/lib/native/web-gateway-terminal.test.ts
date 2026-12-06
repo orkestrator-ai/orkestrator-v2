@@ -24,6 +24,7 @@ import {
 } from "./web-gateway.test-support";
 
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import { TERMINAL_STREAM_IDENTITY_WAIT_MS } from "./node-transport";
 
 /** Terminal input ordering over HTTP and the opt-in terminal WebSocket. */
 useGatewayTestGlobals();
@@ -735,6 +736,17 @@ describe("web gateway terminal input and WebSocket", () => {
   });
 
   test("keeps fallback per channel until its WebSocket snapshot succeeds", async () => {
+    const identityWait = installControlledTimeout(TERMINAL_STREAM_IDENTITY_WAIT_MS);
+    try {
+      await keepsFallbackUntilSnapshot(identityWait);
+    } finally {
+      identityWait.restore();
+    }
+  });
+
+  async function keepsFallbackUntilSnapshot(
+    identityWait: ReturnType<typeof installControlledTimeout>,
+  ) {
     const createSocket = (url: string, protocols: string | string[]) =>
       new MockWebSocket(url, protocols) as unknown as WebSocket;
     const fallbackSignals = new Map<string, AbortSignal>();
@@ -775,6 +787,16 @@ describe("web gateway terminal input and WebSocket", () => {
       generation: 1,
       revision: 0,
     });
+    // The shared stream announced no id (a backend from before
+    // `set_terminal_stream_events`), and the narrowing comes within a moment
+    // of its open, so it first waits for the id a current gateway sends as
+    // its first frame. Then it replaces the stream without session-1.
+    await waitForCondition(
+      () => identityWait.pendingCount() === 1,
+      "The narrowing did not wait for the stream id",
+    );
+    expect(fallbackSignals.get("terminal-output-session-1")?.aborted).toBe(false);
+    expect(identityWait.advance()).toBe(1);
     await waitForCondition(
       () => fallbackSignals.get("terminal-output-session-1")?.aborted === true,
       "Snapshot completion did not retire fallback",
@@ -782,7 +804,8 @@ describe("web gateway terminal input and WebSocket", () => {
     expect(fallbackSignals.get("terminal-output-session-2")?.aborted).toBe(false);
     stopFirst();
     stopSecond();
-  });
+    identityWait.assertDrained();
+  }
 
   test.each(["direct", "same-origin"] as const)(
     "recovers multiple terminals through %s SSE after backpressure and outage without reordering input",

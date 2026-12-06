@@ -737,10 +737,12 @@ the stream, and refuses a list that is empty or leaves the
 `terminal-output-` namespace. The change takes effect before the answer, and
 an added terminal reads its snapshot only after the answer, so it misses
 nothing. The terminals already on the stream keep their connection and read
-nothing (efficiency finding G-2). The renderer gives the stream id one
-second to arrive after the connection opens before treating the peer as
-legacy. It reopens the stream if the peer lacks the id or a filter update
-fails, is refused, or goes unanswered for four seconds. The replacement
+nothing (efficiency finding G-2). A filter change within one second of the
+open, before the id has arrived, waits up to one second for it; the timer is
+armed only for such a change, so a stream whose filter never changes
+schedules nothing. Once that second has passed without an id, the peer is
+legacy. The renderer reopens the stream if the peer lacks the id or a filter
+update fails, is refused, or goes unanswered for four seconds. The replacement
 uses the current subscriptions and tells previously connected terminals to
 re-read their snapshots (version-compatibility.md, Register).
 

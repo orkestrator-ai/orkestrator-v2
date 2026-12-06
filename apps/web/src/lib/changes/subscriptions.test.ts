@@ -436,7 +436,9 @@ describe("change projection subscriptions", () => {
       invokeMock.mockResolvedValueOnce({ presentations: { a: payload }, projections: {} });
       const release = await mountRows(["a"]);
       expect(store.getState().toolPresentations.get(key)?.changes).toEqual(payload.changes);
-      invokeMock.mockRejectedValueOnce(new Error("Temporary transport failure"));
+      invokeMock
+        .mockRejectedValueOnce(new Error("Temporary transport failure"))
+        .mockRejectedValueOnce(new Error("Follow-up also failed"));
 
       emit({ kind: "projection", projection: projection(2, { resourceKey: effectKey("op-a") }) });
       await settle();
@@ -451,6 +453,48 @@ describe("change projection subscriptions", () => {
       emit({ kind: "projection", projection: projection(4, { resourceKey: effectKey("op-b") }) });
       await settle();
       expect(requested).toEqual([]);
+      release();
+    });
+
+    test("a failed matching refresh gets one follow-up after an unrelated event during the request", async () => {
+      const key = "env-1\0codex\0s\0a";
+      const store = appCommandStore(changeProjectionStore);
+      const payload: CanonicalToolPresentation = {
+        ...presentationOf("op-a"),
+        changes: [
+          {
+            role: "payload",
+            resourceKey: "tool-payload/operation/op-a/live",
+            prominence: "primary",
+          },
+        ],
+      };
+      invokeMock.mockResolvedValueOnce({ presentations: { a: payload }, projections: {} });
+      const release = await mountRows(["a"]);
+      const refreshed = presentationOf("op-a", 2);
+      let rejectMatching!: (error: Error) => void;
+      invokeMock
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectMatching = reject;
+            }),
+        )
+        .mockResolvedValueOnce({ presentations: { a: refreshed }, projections: {} });
+
+      emit({ kind: "projection", projection: projection(2, { resourceKey: effectKey("op-a") }) });
+      await settle();
+      const requestsBefore = invokeMock.mock.calls.length;
+      emit({ kind: "projection", projection: projection(3, { resourceKey: effectKey("op-c") }) });
+      await settle();
+      expect(invokeMock.mock.calls).toHaveLength(requestsBefore);
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(payload.changes);
+
+      rejectMatching(new Error("Temporary transport failure"));
+      await settle();
+      expect(invokeMock.mock.calls).toHaveLength(requestsBefore + 1);
+      expect(invokeMock.mock.calls.at(-1)?.[1]).toMatchObject({ callIds: ["a"] });
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(refreshed.changes);
       release();
     });
 

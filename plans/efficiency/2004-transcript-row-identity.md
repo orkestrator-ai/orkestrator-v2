@@ -166,19 +166,25 @@ No box was struck.
     the outside inputs each tool part reads (its task records, whether the
     resume scan cleaned it up, whether a pending launch could still run) and
     reuses the row's previous result when they are equal to last pass's.
-    Rows with no tool part are skipped.
+    Rows with no tool part are skipped. A per-tab cache keeps one join keyed on
+    the ordered tool-bearing source rows and their positions, the task snapshot
+    and the turn context. Text-only batches still check these dependencies,
+    then reuse the join without rebuilding indexes or resolving task inputs.
+    When a dependency changes, the indexes and inputs are rebuilt, while rows
+    with equal resolved inputs keep their decorated result.
   - `pinNativeAgentParts` caches each source row's extraction with the settle
     stamps it resolved and the anchors they got. It reuses the extraction while
     every stamp still resolves to the same anchor (a new row with an earlier
-    clock can move one) and builds the retained row once.
+    clock can move one) and builds the retained row once. Re-anchoring drops
+    old placement slots for the source row.
   - Goal status and sub-agent batch rows, rebuilt from session state decoded
     afresh on every poll, pass through a second per-tab `TranscriptRowIdentity`
     before pinning, so they count as settled too.
   - Bounds: both new caches are `WeakMap`s keyed on the source row, bounded by
     the rows the projection store retains; a replaced row (`revisedMessages`)
     is a new key and is processed afresh. The comments beside them say so.
-  - `lib/chat/transcript-pass-counters.ts` holds three content-free integer
-    counters of per-row work; the fixture reads them.
+  - `lib/chat/transcript-pass-counters.ts` measures task facts, both launch
+    index passes, task input resolution, decoration and pin extraction.
 - **U-8.** `ParsedMarkdownCache` in `rich-render-cache.ts`: an LRU of parsed
   markdown element trees keyed on the settled text and the identity of the
   plugin and component options. Bounds: 256 entries and 8 MiB, with an
@@ -189,7 +195,9 @@ No box was struck.
 - **R-3.** A projection event re-requests only tool rows whose presentation
   names the event's operation or lists the event's resource key, plus rows
   that have no presentation or whose latest refresh failed. A resync still
-  reconciles every mounted row. An equal-revision reply with equal
+  reconciles every mounted row. A failed refresh triggered by matching
+  evidence gets one immediate follow-up for the still-mounted row, even if
+  the event stream has gone quiet. An equal-revision reply with equal
   content keeps the store entry, and the store state when nothing changed.
   `useToolChangePresentation` selects only its own projections with
   `useShallow`.
@@ -205,7 +213,9 @@ with `ROW_IDENTITY_REPORT=1 bun test
 src/components/native-agent/AgentNativeTab.row-identity.test.tsx`. Rows are
 counted when `NativeMessage`'s props differ shallowly from the last render,
 which is what `memo(NativeMessage)` decides on (a React Profiler fires even
-when the memoised row bails out, so it cannot count this).
+when the memoised row bails out, so it cannot count this). The fixture also
+counts the actual render functions of `MailTile` and `ArtifactPart`. Both
+mount and neither renders during the ten measured batches.
 
 | Measure (10 batches) | Before (`f5f7606ab`) | After |
 | --- | --- | --- |
@@ -242,13 +252,26 @@ with the same counters added at the per-row loops; "after" is this change.
 | Settled-row renders | 0 | 0 |
 | Live-row renders | 10 | 10 |
 
+A second fixture uses 64 settled tool rows and ten text batches, with
+identical task values decoded afresh in each batch. It compares the per-row
+decoration cache alone with the native tab's per-tab join cache.
+
+| Measure (10 batches) | Per-row cache | Per-tab join cache |
+| --- | --- | --- |
+| Agent launch index tool visits | 640 | 0 |
+| Background-task launch index tool visits | 640 | 0 |
+| Task input resolutions | 640 | 0 |
+| Rows redecorated | 0 | 0 |
+
 ### Behaviour notes
 
 - The native tab now uses the shared peer-mail presenter, which strips system
   instructions before the carrier check and dedupes mail by id, as the tmux
   tab already did.
 - Coordinator Actions use the actual viewport cutoff, so rows mounted in
-  bottom overscan cannot displace cards from the ten-card list.
+  bottom overscan cannot displace cards from the ten-card list. A keyed row
+  changing index refreshes the cutoff without remeasuring. Mount and row swaps
+  keep the last cutoff until there is an intersecting row to report.
 - `collectRenderedBackgroundTaskIds` now returns a `ReadonlySet`.
 - The render-count test counts `NativeMessage` row renders. A settled
   `MailTile` or `ArtifactPart` renders only inside its row, so a row that
@@ -294,3 +317,8 @@ with the same counters added at the per-row loops; "after" is this change.
 - 2026-12-06: U-7 settled/live split: background-task decoration and pinned
   extraction skip unchanged settled rows; session-state rows are stabilised
   before pinning. Recorded the U-7 before and after counters. Status done.
+
+- 2026-12-06: Follow-up review added a one-window task join cache and measured
+  launch indexing and input resolution with 64 settled tool rows. Fixed cutoff
+  reporting, one-shot refresh recovery and obsolete pinned placements. Added
+  actual card render counts and native-tab mail carrier coverage.

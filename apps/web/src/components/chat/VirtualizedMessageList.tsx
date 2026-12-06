@@ -381,6 +381,10 @@ function TranscriptRow({
     const element = ref.current;
     return element ? tracker.observe(rowKey, element) : undefined;
   }, [rowKey, tracker]);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element) tracker.rowIndexChanged(element);
+  }, [index, tracker]);
   // A live arrival clips the row's content while it grows in, which would crop
   // the glow: the jumped-to row is shown at full size at once instead.
   useLiveArrivalEntrance(ref, arrivals, rowKey, highlight !== null);
@@ -581,7 +585,7 @@ export function VirtualizedMessageList<TMessage>({
         const index = Number(row.getAttribute("data-chat-message-index"));
         if (Number.isSafeInteger(index) && index < messages.length) end = Math.max(end, index);
       }
-      onVisibleEnd(end);
+      if (end >= 0) onVisibleEnd(end);
     };
     // A history prepend shifts the visible rows' local indices without
     // changing their intersection or Virtuoso's absolute rendered range.

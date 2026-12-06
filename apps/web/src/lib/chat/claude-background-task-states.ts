@@ -103,25 +103,108 @@ const taskDecorationsByRow = new WeakMap<
   { inputs: readonly TaskPartInputs[]; row: NativeMessage }
 >();
 
+interface TaskToolRow {
+  message: NativeMessage;
+  index: number;
+  facts: readonly TaskToolFacts[];
+}
+
+function collectToolRows(messages: readonly NativeMessage[]): TaskToolRow[] {
+  const rows: TaskToolRow[] = [];
+  messages.forEach((message, index) => {
+    const facts = taskToolFactsOf(message);
+    if (facts.length > 0) rows.push({ message, index, facts });
+  });
+  return rows;
+}
+
 /**
- * Join Claude's authoritative background-task lifecycle onto the Task/Agent
- * or background command that launched it, plus later task action rows, and
- * state the lifecycle of every subagent the transcript launched.
- *
- * A background tool_result means "launched successfully", not "the task
- * finished". SDK events use `tool_use_id` as the stable launch correlation;
- * persisted Bash results provide a durable task-id fallback after restart.
+ * Keep a single join per tab. Token batches that only replace text rows
+ * reuse the tool rows after checking the ordered sources, turn and snapshot.
+ * A changed tool can affect another row (such as a TaskStop or child launch),
+ * so a changed dependency rebuilds the join. The per-row cache below still
+ * avoids redecorating any row whose resolved inputs stayed equal.
+ */
+export function createClaudeBackgroundTaskDecorator() {
+  let previous:
+    | {
+        rows: TaskToolRow[];
+        tasks: ClaudeBackgroundTaskState[];
+        latestUserIndex: number;
+        options: ClaudeBackgroundTaskStateOptions;
+        decorated: ReadonlyMap<number, NativeMessage>;
+      }
+    | undefined;
+  return function decorate<TMessage extends NativeMessage>(
+    messages: TMessage[],
+    backgroundTasks: Record<string, ClaudeBackgroundTaskState>,
+    options: ClaudeBackgroundTaskStateOptions = {},
+  ): TMessage[] {
+    const rows = collectToolRows(messages);
+    const tasks = Object.values(backgroundTasks);
+    const latestUserIndex = messages.findLastIndex((message) => message.role === "user");
+    if (
+      !previous ||
+      previous.latestUserIndex !== latestUserIndex ||
+      previous.options.turnSettled !== options.turnSettled ||
+      previous.options.turnStartedAt !== options.turnStartedAt ||
+      previous.rows.length !== rows.length ||
+      !previous.rows.every(
+        ({ message, index }, i) => message === rows[i]!.message && index === rows[i]!.index,
+      ) ||
+      shareEqual(previous.tasks, tasks) !== previous.tasks
+    ) {
+      previous = {
+        rows,
+        tasks,
+        latestUserIndex,
+        options,
+        decorated: decorateToolRows(rows, tasks, latestUserIndex, options),
+      };
+    }
+    return replaceToolRows(messages, previous.decorated);
+  };
+}
+
+function replaceToolRows<TMessage extends NativeMessage>(
+  messages: TMessage[],
+  decorated: ReadonlyMap<number, NativeMessage>,
+): TMessage[] {
+  if (decorated.size === 0) return messages;
+  const next = messages.slice();
+  for (const [index, row] of decorated) next[index] = row as TMessage;
+  return next;
+}
+
+/**
+ * A background tool result means the task launched, so join the authoritative
+ * lifecycle by tool-use ID or the durable task-ID fallback from its output.
  */
 export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
   messages: TMessage[],
   backgroundTasks: Record<string, ClaudeBackgroundTaskState>,
   options: ClaudeBackgroundTaskStateOptions = {},
 ): TMessage[] {
+  const decorated = decorateToolRows(
+    collectToolRows(messages),
+    Object.values(backgroundTasks),
+    messages.findLastIndex((message) => message.role === "user"),
+    options,
+  );
+  return replaceToolRows(messages, decorated);
+}
+
+function decorateToolRows(
+  rows: readonly TaskToolRow[],
+  backgroundTasks: readonly ClaudeBackgroundTaskState[],
+  latestUserIndex: number,
+  options: ClaudeBackgroundTaskStateOptions,
+): Map<number, NativeMessage> {
   const tasksById = new Map<string, ClaudeBackgroundTaskState>();
   const tasksByToolUseId = new Map<string, ClaudeBackgroundTaskState>();
   const cleanupTaskIds = new Set<string>();
   const cleanupToolUseIds = new Set<string>();
-  for (const task of Object.values(backgroundTasks)) {
+  for (const task of backgroundTasks) {
     // Its launch row already shows how it really ended; the resume scan's
     // stop would relabel it, under the scan's text instead of its own name.
     if (isResumeCleanupTask(task)) {
@@ -132,22 +215,21 @@ export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
     tasksById.set(task.id, task);
     if (task.toolUseId) tasksByToolUseId.set(task.toolUseId, task);
   }
-  const latestUserIndex = messages.findLastIndex((message) => message.role === "user");
-  const rowFacts = messages.map(taskToolFactsOf);
   const toolPart = (message: NativeMessage, facts: TaskToolFacts) =>
     message.parts[facts.index] as Extract<NativeMessagePart, { type: "tool-invocation" }>;
   const agentLaunches = new Map<
     string,
     { message: NativeMessage; index: number; part: NativeMessagePart }
   >();
-  messages.forEach((message, index) => {
-    for (const facts of rowFacts[index]!) {
+  for (const { message, index, facts: rowFacts } of rows) {
+    for (const facts of rowFacts) {
+      transcriptPassCounters.agentLaunchIndexVisits += 1;
       const part = toolPart(message, facts);
       if (part.toolUseId && facts.isAgentTool) {
         agentLaunches.set(part.toolUseId, { message, index, part });
       }
     }
-  });
+  }
   const launchCanRun = (
     message: NativeMessage,
     messageIndex: number,
@@ -192,8 +274,9 @@ export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
    */
   const launchesByTaskId = new Map<string, TaskLaunchRecord>();
   let hasSubagentLaunch = false;
-  messages.forEach((message, index) => {
-    for (const facts of rowFacts[index]!) {
+  for (const { message, facts: rowFacts } of rows) {
+    for (const facts of rowFacts) {
+      transcriptPassCounters.taskLaunchIndexVisits += 1;
       const part = toolPart(message, facts);
       if (facts.isAgentTool && part.agentState === undefined) {
         hasSubagentLaunch = true;
@@ -216,17 +299,17 @@ export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
         ...backgroundTaskDetails(authoritative),
       });
     }
-  });
+  }
 
   /*
    * Nothing to join and no child to describe: no authoritative snapshot, no
    * launch recoverable from the transcript, and no subagent awaiting a
-   * lifecycle. Bail before the rewrite so the common case (a session that
-   * delegates nothing) stays allocation-free — this memo recomputes on every
-   * streamed message update.
+   * lifecycle. Bail before resolving per-part inputs or allocating a new
+   * transcript array.
    */
+  const decoratedRows = new Map<number, NativeMessage>();
   if (tasksById.size === 0 && launchesByTaskId.size === 0 && !hasSubagentLaunch) {
-    return messages;
+    return decoratedRows;
   }
 
   const partInputs = (
@@ -264,17 +347,14 @@ export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
     return { cleanup: false, authoritative, task, canRun };
   };
 
-  let messagesChanged = false;
-  const nextMessages = messages.map((message, messageIndex) => {
-    const facts = rowFacts[messageIndex]!;
-    // A row with no tool part has nothing to decorate.
-    if (facts.length === 0) return message;
+  for (const { message, index: messageIndex, facts } of rows) {
+    transcriptPassCounters.taskInputVisits += facts.length;
     const inputs = facts.map((fact) => partInputs(message, messageIndex, fact));
     // A settled row whose task inputs are unchanged keeps last pass's result.
     const previous = taskDecorationsByRow.get(message);
     if (previous && shareEqual(previous.inputs, inputs) === previous.inputs) {
-      if (previous.row !== message) messagesChanged = true;
-      return previous.row as TMessage;
+      if (previous.row !== message) decoratedRows.set(messageIndex, previous.row);
+      continue;
     }
     transcriptPassCounters.taskRowsDecorated += 1;
     let partsChanged = false;
@@ -290,11 +370,9 @@ export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
       ? backgroundTaskDecoratedRows.keep(message, { ...message, parts })
       : message;
     taskDecorationsByRow.set(message, { inputs, row });
-    if (row !== message) messagesChanged = true;
-    return row as TMessage;
-  });
-
-  return messagesChanged ? nextMessages : messages;
+    if (row !== message) decoratedRows.set(messageIndex, row);
+  }
+  return decoratedRows;
 }
 
 /** One tool part with its task lifecycle stated, from its resolved inputs. */

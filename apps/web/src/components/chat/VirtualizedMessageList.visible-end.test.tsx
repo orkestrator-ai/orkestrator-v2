@@ -177,3 +177,35 @@ test("a prepend updates the cutoff without a new absolute range or intersection 
   expect(rangeReports).toBe(1);
   expect(ends.at(-1)).toBe(14);
 });
+
+test("a same-length reorder updates the cutoff without a new intersection", async () => {
+  const ends: number[] = [];
+  const report = (end: number) => ends.push(end);
+  const messages = rows(20);
+  const view = render(list(messages, report));
+  intersect(view.container, "m-4", 1);
+  const target = view.container.querySelector('[data-chat-message-key="m-4"]');
+
+  const reordered = messages.slice();
+  reordered.splice(5, 0, reordered.shift()!);
+  rectReads.mockClear();
+  await act(async () => view.rerender(list(reordered, report)));
+
+  expect(view.container.querySelector('[data-chat-message-key="m-4"]')).toBe(target);
+  expect(ends.at(-1)).toBe(3);
+  expect(rangeReports).toBe(1);
+  expect(rectReads).toHaveBeenCalledTimes(0);
+});
+
+test("an empty intersection set leaves the cutoff alone on mount and during a row swap", async () => {
+  const ends: number[] = [];
+  const report = (end: number) => ends.push(end);
+  const view = render(list(rows(20), report));
+  expect(ends).toEqual([]);
+  intersect(view.container, "m-4", 1);
+
+  await act(async () => view.rerender(list(rows(20, 20), report)));
+  expect(ends).toEqual([4]);
+  intersect(view.container, "m-25", 1);
+  expect(ends).toEqual([4, 5]);
+});

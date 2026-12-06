@@ -125,6 +125,18 @@ test("real shell tracks viewport cutoff, navigates and resolves live questions",
   page,
 }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
+  await page.addInitScript(() => {
+    const hadEmptyActions = () => {
+      document.documentElement.dataset.emptyActionsSeen = "true";
+    };
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of [...Array.from(record.addedNodes), ...Array.from(record.removedNodes)]) {
+          if (node.textContent?.includes("No actions here yet.")) hadEmptyActions();
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
   await page.goto("/coordinator-actions-transcript");
   await page.getByRole("button", { name: "Read end", exact: true }).click();
   await expect(page.getByRole("button", { name: "Question at 40", exact: true })).toBeVisible();
@@ -140,12 +152,16 @@ test("real shell tracks viewport cutoff, navigates and resolves live questions",
   await page.getByRole("button", { name: "Read end", exact: true }).click();
   await page.getByRole("button", { name: "Question at 5", exact: true }).click();
   await expect(page.getByTestId("anchor")).toHaveText("row-5");
-  await page.screenshot({ path: path.resolve("output/visual-previews/actions-shell-desktop.png") });
+  await expect(page.locator("html[data-empty-actions-seen]")).toHaveCount(0);
+  await page.screenshot({
+    path: path.resolve("output/visual-previews/actions-after-navigation-desktop.png"),
+  });
   await page.reload();
   await page.getByRole("button", { name: "Read end", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Live blocking question", exact: true }),
   ).toBeVisible();
+  await expect(page.locator("html[data-empty-actions-seen]")).toHaveCount(0);
 });
 
 test("a mounted overscan row cannot displace the tenth Actions card until it enters the viewport", async ({

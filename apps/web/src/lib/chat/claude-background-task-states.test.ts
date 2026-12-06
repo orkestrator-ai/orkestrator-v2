@@ -9,7 +9,10 @@
  */
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { ClaudeBackgroundTask } from "@/lib/claude-types";
-import { applyClaudeBackgroundTaskStates } from "./claude-background-task-states";
+import {
+  applyClaudeBackgroundTaskStates,
+  createClaudeBackgroundTaskDecorator,
+} from "./claude-background-task-states";
 import { pinNativeAgentParts } from "./native-agent-pinning";
 import { normalizeNativeMessages } from "./native-message-adapters";
 import type { NativeMessage } from "./native-message-types";
@@ -79,6 +82,9 @@ describe("background-task decoration of settled rows", () => {
     );
     expect(transcriptPassCounters).toEqual({
       taskRowsScanned: 3,
+      agentLaunchIndexVisits: 1,
+      taskLaunchIndexVisits: 1,
+      taskInputVisits: 1,
       taskRowsDecorated: 1,
       pinRowsExtracted: 0,
     });
@@ -95,6 +101,61 @@ describe("background-task decoration of settled rows", () => {
     expect(latest[0]).not.toBe(launch);
     const part = latest[0]!.parts[0]!;
     expect(part.type === "tool-invocation" && part.backgroundTask?.status).toBe("completed");
+  });
+
+  test("text batches skip the joins for a tool-heavy settled window until its dependencies change", () => {
+    const launches = Array.from({ length: 64 }, (_, i) => launchRow(`launch-${i}`, `toolu-${i}`));
+    const snapshot = Object.fromEntries(
+      launches.map((_, i) => [
+        `task-${i}`,
+        { ...tasks("completed")["task-1"]!, id: `task-${i}`, toolUseId: `toolu-${i}` },
+      ]),
+    );
+    const decorate = createClaudeBackgroundTaskDecorator();
+    const first = decorate([...launches, live("start")], snapshot);
+    resetTranscriptPassCounters();
+
+    const batches = Array.from({ length: 10 }, (_, i) => [...launches, live(`batch ${i}`)]);
+    for (const rows of batches) {
+      const next = decorate(rows, structuredClone(snapshot));
+      launches.forEach((_, i) => expect(next[i]).toBe(first[i]!));
+    }
+    expect(transcriptPassCounters).toMatchObject({
+      taskRowsScanned: 10,
+      agentLaunchIndexVisits: 0,
+      taskLaunchIndexVisits: 0,
+      taskInputVisits: 0,
+      taskRowsDecorated: 0,
+    });
+
+    resetTranscriptPassCounters();
+    for (const rows of batches) applyClaudeBackgroundTaskStates(rows, structuredClone(snapshot));
+    expect(transcriptPassCounters).toMatchObject({
+      agentLaunchIndexVisits: 640,
+      taskLaunchIndexVisits: 640,
+      taskInputVisits: 640,
+      taskRowsDecorated: 0,
+    });
+
+    const [firstLaunch] = launches;
+    const changed = {
+      ...snapshot,
+      "task-0": { ...snapshot["task-0"]!, status: "running" as const },
+    };
+    const next = decorate([...launches, live("continued")], changed);
+    expect(next[0]).not.toBe(first[0]!);
+    expect(next[1]).toBe(first[1]!);
+    expect(next[0]!.parts[0]).toMatchObject({
+      toolUseId: firstLaunch!.parts[0]!.toolUseId,
+      agentState: "active",
+    });
+
+    const revised = launchRow(firstLaunch!.id, "toolu-0", "Revised description");
+    const afterRevision = decorate([revised, ...launches.slice(1), live("continued")], changed);
+    expect(afterRevision[0]!.parts[0]).toMatchObject({
+      toolArgs: { description: "Revised description" },
+    });
+    expect(afterRevision[1]).toBe(next[1]!);
   });
 
   test("a settled row whose task changed is decorated again", () => {
@@ -147,14 +208,11 @@ describe("background-task decoration of settled rows", () => {
       const part = rows[0]!.parts[0]!;
       return part.type === "tool-invocation" ? part.agentState : undefined;
     };
-    const running = applyClaudeBackgroundTaskStates([launch], {}, { turnSettled: false });
+    const decorate = createClaudeBackgroundTaskDecorator();
+    const running = decorate([launch], {}, { turnSettled: false });
     expect(agentState(running)).toBe("active");
-    expect(agentState(applyClaudeBackgroundTaskStates([launch], {}, { turnSettled: false }))).toBe(
-      "active",
-    );
-    expect(agentState(applyClaudeBackgroundTaskStates([launch], {}, { turnSettled: true }))).toBe(
-      "ended",
-    );
+    expect(agentState(decorate([launch], {}, { turnSettled: false }))).toBe("active");
+    expect(agentState(decorate([launch], {}, { turnSettled: true }))).toBe("ended");
   });
 });
 
@@ -179,6 +237,26 @@ describe("pinned-agent extraction of settled rows", () => {
     expect(transcriptPassCounters.pinRowsExtracted).toBe(2);
     const card = (rows: NativeMessage[]) => rows.find((row) => row.id === "prompt:settled-agents");
     expect(card(latest)).toBe(card(first)!);
+  });
+
+  test("moving a fixed launch forgets its old pinned placement", () => {
+    const launch = launchRow("launch", "toolu-1");
+    const tail = live("summary");
+    const firstAnchor = user("first-anchor", "First anchor", SETTLED);
+    const cardAt = (anchor: NativeMessage) =>
+      derive([launch, anchor, tail]).find((row) => row.id === `${anchor.id}:settled-agents`);
+    const original = cardAt(firstAnchor);
+    expect(original).toBeDefined();
+    expect(cardAt(firstAnchor)).toBe(original!);
+
+    for (let index = 0; index < 32; index += 1) {
+      expect(cardAt(user(`anchor-${index}`, "Moved anchor", SETTLED))).toBeDefined();
+    }
+
+    const restored = cardAt(firstAnchor);
+    expect(restored).toEqual(original!);
+    expect(restored).not.toBe(original!);
+    expect(cardAt(firstAnchor)).toBe(restored!);
   });
 
   test("a row is extracted again when its settle anchor moves", () => {

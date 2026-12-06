@@ -395,6 +395,7 @@ function extractRowAgentParts(
       return anchor;
     },
   };
+  pinnedPlacementCache.delete(message);
   const entry = {
     extraction: extractPinnedAgentParts(message.parts, recording, message.id),
     resolved,
@@ -408,7 +409,11 @@ function extractRowAgentParts(
  * copied on every pass, so without this each pinned card and each row a card
  * was lifted out of would be a new object on every projection update.
  */
-const pinningRowCache = new DerivedRowCache<NativeMessage>();
+const retainedRowCache = new DerivedRowCache<NativeMessage>();
+// Placements belong to the current extraction. Re-anchoring drops every
+// previous placement for this source. Coalesced rows use a pinned row as
+// their source, so their slots leave with that row.
+const pinnedPlacementCache = new DerivedRowCache<NativeMessage>();
 
 function createPinnedAgentMessage(
   source: NativeMessage,
@@ -427,7 +432,7 @@ function createPinnedAgentMessage(
 ): NativeMessage {
   const isGroup = parts.length > 1;
 
-  return pinningRowCache.keep(
+  return pinnedPlacementCache.keep(
     source,
     {
       ...source,
@@ -525,7 +530,7 @@ export function pinNativeAgentParts(
       continue;
     }
 
-    const retainedMessage = (extracted.retained ??= pinningRowCache.keep(message, {
+    const retainedMessage = (extracted.retained ??= retainedRowCache.keep(message, {
       ...message,
       parts: extracted.extraction.retainedParts,
     }));

@@ -42,7 +42,7 @@ const MAX_CONCURRENT_READS = 6;
 type ToolScope = { environmentId: string; provider: string; conversationId: string };
 
 interface PendingBatch extends ToolScope {
-  callIds: Set<string>;
+  callIds: Map<string, boolean>;
 }
 
 interface ChangeSubscriptions {
@@ -267,13 +267,12 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
     const presentations = store.getState().toolPresentations;
     for (const [key, { scope, callId, retry }] of toolInterest) {
       const presentation = presentations.get(key);
-      if (
-        retry ||
-        !presentation ||
-        presentation.operationId === operationId ||
-        presentation.changes.some((change) => change.resourceKey === resourceKey)
-      )
-        requestToolPresentation(scope, callId, true);
+      const matches =
+        presentation !== undefined &&
+        presentation !== null &&
+        (presentation.operationId === operationId ||
+          presentation.changes.some((change) => change.resourceKey === resourceKey));
+      if (retry || !presentation || matches) requestToolPresentation(scope, callId, true, matches);
     }
   }
 
@@ -283,7 +282,7 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
     const pending = [...batches.values()];
     batches.clear();
     for (const batch of pending) {
-      const callIds = [...batch.callIds];
+      const callIds = [...batch.callIds.keys()];
       for (let index = 0; index < callIds.length; index += 200) {
         const slice = callIds.slice(index, index + 200);
         const epoch = connectionEpoch;
@@ -321,17 +320,28 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
             if (epoch !== connectionEpoch || disposed) return;
             // A later projection can retry a mounted row even if that event
             // names a different operation. Keep one flag per mounted row.
-            for (const key of keys) {
+            for (const [offset, key] of keys.entries()) {
               const entry = toolInterest.get(key);
-              if (entry?.refresh === refresh) entry.retry = true;
-              if (!entry || entry.refresh === refresh) requestedTools.delete(key);
+              if (!entry) requestedTools.delete(key);
+              if (entry?.refresh !== refresh) continue;
+              entry.retry = true;
+              requestedTools.delete(key);
+              // Give matching evidence one follow-up even if the event stream
+              // goes quiet. The follow-up itself waits for an event if it fails.
+              const callId = slice[offset]!;
+              if (batch.callIds.get(callId)) requestToolPresentation(entry.scope, callId, true);
             }
           });
       }
     }
   }
 
-  function requestToolPresentation(scope: ToolScope, callId: string, force = false): void {
+  function requestToolPresentation(
+    scope: ToolScope,
+    callId: string,
+    force = false,
+    retryOnFailure = false,
+  ): void {
     if (disposed) return;
     const key = toolPresentationKey(
       scope.environmentId,
@@ -345,10 +355,10 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
     const batchKey = `${scope.environmentId}\0${scope.provider}\0${scope.conversationId}`;
     let batch = batches.get(batchKey);
     if (!batch) {
-      batch = { ...scope, callIds: new Set() };
+      batch = { ...scope, callIds: new Map() };
       batches.set(batchKey, batch);
     }
-    batch.callIds.add(callId);
+    batch.callIds.set(callId, retryOnFailure || batch.callIds.get(callId) === true);
     if (!batchScheduled) {
       batchScheduled = true;
       queueMicrotask(flushBatches);

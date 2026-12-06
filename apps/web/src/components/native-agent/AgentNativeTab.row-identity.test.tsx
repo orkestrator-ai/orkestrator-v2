@@ -19,11 +19,14 @@
  *
  * `ROW_IDENTITY_REPORT=1` prints the counters, the figures item 2004 records.
  */
-import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { Profiler, isValidElement, type ReactNode } from "react";
+import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { Profiler, isValidElement, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { renderAgentMailCarrier, type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
+import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
+import { MailTile } from "@/components/chat/MailTile";
+import { ArtifactPart } from "@/components/chat/rich/ArtifactPart";
 import { renderGoalCarrier } from "@orkestrator/protocol/native-agent-goal";
 import {
   renderSuborkRequestCarrier,
@@ -340,9 +343,22 @@ mock.module("@/lib/pane-layout-persistence", () => ({
   flushPaneLayoutNow: async () => {},
 }));
 
+// Spy on each memo component's real render function, so context and state
+// updates within a card are counted even when the row props stay equal.
+const renderMailTile = spyOn(
+  MailTile as unknown as { type: (props: ComponentProps<typeof MailTile>) => ReactNode },
+  "type",
+);
+const renderArtifactPart = spyOn(
+  ArtifactPart as unknown as { type: (props: ComponentProps<typeof ArtifactPart>) => ReactNode },
+  "type",
+);
+
 const { AgentNativeTab } = await import("./AgentNativeTab");
 
 afterAll(() => {
+  renderMailTile.mockRestore();
+  renderArtifactPart.mockRestore();
   mock.module("@/lib/backend", () => realBackendSnapshot);
   mock.module("@/lib/pane-layout-persistence", () => realPaneLayoutPersistenceSnapshot);
   mock.module("@/hooks/useNativeComposeBarPaste", () => realNativeComposeBarPasteSnapshot);
@@ -361,6 +377,8 @@ let commits = 0;
 
 beforeEach(() => {
   commits = 0;
+  renderMailTile.mockClear();
+  renderArtifactPart.mockClear();
   rowRenders.clear();
   rowObjects.clear();
   rowProps.clear();
@@ -465,6 +483,10 @@ test("a streaming turn keeps every settled derived row's object", async () => {
   commits = 0;
   resetTranscriptPassCounters();
 
+  expect(renderMailTile.mock.calls.length).toBeGreaterThan(0);
+  expect(renderArtifactPart.mock.calls.length).toBeGreaterThan(0);
+  renderMailTile.mockClear();
+  renderArtifactPart.mockClear();
   const batches = 10;
   for (let batch = 1; batch <= batches; batch++) {
     await streamBatch(sessionKey, `Summary:${" token".repeat(batch)}`);
@@ -491,6 +513,8 @@ test("a streaming turn keeps every settled derived row's object", async () => {
         ),
         liveRowRenders: liveRenders,
         rerendered,
+        mailTileRenders: renderMailTile.mock.calls.length,
+        artifactPartRenders: renderArtifactPart.mock.calls.length,
         ...transcriptPassCounters,
       })}\n`,
     );
@@ -501,11 +525,16 @@ test("a streaming turn keeps every settled derived row's object", async () => {
   expect(rowObjects.get(liveKey)!.at(-1)!.content).toBe(`Summary:${" token".repeat(batches)}`);
   // No settled row renders, and each keeps the object it had.
   expect(rerendered).toEqual([]);
+  expect(renderMailTile).toHaveBeenCalledTimes(0);
+  expect(renderArtifactPart).toHaveBeenCalledTimes(0);
   // Settled rows are split from the live tail (U-7): only the live row, a new
   // object each batch, is read for task facts and walked for pinned cards,
   // and no settled row is decorated again.
   expect(transcriptPassCounters.taskRowsScanned).toBe(batches);
   expect(transcriptPassCounters.taskRowsDecorated).toBe(0);
+  expect(transcriptPassCounters.agentLaunchIndexVisits).toBe(0);
+  expect(transcriptPassCounters.taskLaunchIndexVisits).toBe(0);
+  expect(transcriptPassCounters.taskInputVisits).toBe(0);
   expect(transcriptPassCounters.pinRowsExtracted).toBe(batches);
   for (const key of settledKeys) expect(rowObjects.get(key)!.at(-1)).toBe(before.get(key));
 });
@@ -529,4 +558,31 @@ test("a revised earlier row still renders while the live row streams", async () 
 
   expect(screen.getByText("Start the review, revised")).toBeTruthy();
   expect(rowRenders.get("row-start")).toBe(rendersBefore + 1);
+});
+
+test("the native tab strips instructions before recognizing mail and collapses echoed deliveries", async () => {
+  const sessionKey = await renderTab();
+  const guidance = "Private guidance for the agent";
+  await act(async () => {
+    const store = appCommandStore(nativeAgentProjectionStore).getState();
+    const current = store.projections.get(sessionKey)!;
+    store.setProjection(sessionKey, {
+      ...current,
+      messages: [
+        user("wrapped-mail", `${wrapSystemInstructions(guidance)}\n\n${MAIL}`),
+        user("echoed-mail", MAIL),
+        user("after-mail", "Continue the review"),
+      ],
+      revision: current.revision + 1,
+    } as NativeAgentSessionProjection);
+  });
+
+  const transcript = screen.getByTestId("transcript");
+  expect(transcript.querySelectorAll('[data-row-key="peer-mail-mail-1"]')).toHaveLength(1);
+  expect(transcript.textContent).toContain("Scope change");
+  expect(transcript.textContent).toContain("Continue the review");
+  expect(transcript.textContent).not.toContain(guidance);
+  expect(
+    transcript.querySelectorAll('[data-row-key="wrapped-mail"], [data-row-key="echoed-mail"]'),
+  ).toHaveLength(0);
 });

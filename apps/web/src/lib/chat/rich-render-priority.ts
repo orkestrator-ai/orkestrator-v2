@@ -188,6 +188,22 @@ export class TranscriptRowVisibilityTracker implements RichBlockObserver {
     return () => this.intersectionListeners.delete(listener);
   }
 
+  private intersectionReportQueued = false;
+
+  /** A keyed row can move without generating a new observer entry. */
+  rowIndexChanged(element: Element): void {
+    if (this.intersectingRows.has(element)) this.queueIntersectionReport();
+  }
+
+  private queueIntersectionReport(): void {
+    if (this.intersectionReportQueued || this.intersectionListeners.size === 0) return;
+    this.intersectionReportQueued = true;
+    queueMicrotask(() => {
+      this.intersectionReportQueued = false;
+      this.notifyIntersections();
+    });
+  }
+
   private notifyIntersections(): void {
     for (const listener of this.intersectionListeners) listener();
   }
@@ -305,7 +321,7 @@ export class TranscriptRowVisibilityTracker implements RichBlockObserver {
     if (this.intersectingRows.delete(element)) {
       // Ref cleanup can run during commit. Publish after the remaining rows
       // have their current indices and the parent has had a chance to unmount.
-      queueMicrotask(() => this.notifyIntersections());
+      this.queueIntersectionReport();
     }
   }
 

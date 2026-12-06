@@ -90,6 +90,10 @@ export function shareEqual<T>(previous: T | undefined, next: T): T {
 export class DerivedRowCache<T extends object> {
   private readonly bySource = new WeakMap<object, Map<string, T>>();
 
+  delete(source: object): void {
+    this.bySource.delete(source);
+  }
+
   /** The previous result for this source and slot when equal to `next`, else `next`. */
   keep(source: object, next: T, slot = ""): T {
     let slots = this.bySource.get(source);

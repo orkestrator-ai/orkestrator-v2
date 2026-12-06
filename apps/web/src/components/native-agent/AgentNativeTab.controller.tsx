@@ -149,12 +149,12 @@ import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-pr
 import { attachAddressFindingsPromptEvidence } from "@/lib/chat/address-findings-prompt-evidence";
 import { findMultiReviewAddressFindingsReport } from "@/lib/multi-review-address-findings-tab";
 import {
-  applyClaudeBackgroundTaskStates,
   childBackgroundTasksByParent,
   normalizeNativeMessages,
   rowlessBackgroundTaskMessages,
   withResumeCleanupNotices,
 } from "@/lib/chat/native-message-adapters";
+import { createClaudeBackgroundTaskDecorator } from "@/lib/chat/claude-background-task-states";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import { hideMachineOutputText } from "@orkestrator/protocol/structured-review-transcript";
 import {
@@ -844,6 +844,7 @@ export function SharedNativeAgentController({
   // (agent-engines.md, "Sub-agent card states").
   const claudeTurnSettled = projection?.turn.phase === "idle" || projection?.turn.phase === "error";
   const claudeTurnStartedAt = projection?.turn.startedAt;
+  const [decorateClaudeTasks] = useState(createClaudeBackgroundTaskDecorator);
   const decoratedMessages = useMemo(() => {
     // How the last turn ended (a provider error, a stop) arrives with session
     // state on the progressive path, beside the transcript rather than in it.
@@ -852,7 +853,7 @@ export function SharedNativeAgentController({
       projection?.terminalMessages,
     );
     return platform === "claude"
-      ? applyClaudeBackgroundTaskStates(source, claudeBackgroundTasksById, {
+      ? decorateClaudeTasks(source, claudeBackgroundTasksById, {
           turnSettled: claudeTurnSettled,
           turnStartedAt: claudeTurnStartedAt,
         })
@@ -861,6 +862,7 @@ export function SharedNativeAgentController({
     claudeBackgroundTasksById,
     claudeTurnSettled,
     claudeTurnStartedAt,
+    decorateClaudeTasks,
     platform,
     projection?.messages,
     projection?.terminalMessages,

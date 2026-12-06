@@ -8,7 +8,7 @@ depends_on: []
 blocked_by: ""
 owner: "Claude (build pipeline worker)"
 branch: "efficiency-relay-projections-18942fbe8318-r1"
-pr: ""
+pr: "#2643"
 updated: 2026-12-06
 ---
 

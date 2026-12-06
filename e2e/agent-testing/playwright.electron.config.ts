@@ -38,6 +38,7 @@ export default defineConfig({
     "window-visibility-polls-electron.spec.ts",
     "hidden-dialogs-electron.spec.ts",
     "startup-recovery-electron.spec.ts",
+    "startup-handoff-electron.spec.ts",
   ],
   workers: 1,
   timeout: 120_000,

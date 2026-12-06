@@ -1470,6 +1470,8 @@ export class BackendProcess {
     /** False when no window will need terminal output from this client's stream. */
     relayTerminalOutput?: boolean;
     onEvent: (event: string, payload: unknown) => void;
+    /** Invalidate the desktop connection immediately, before diagnostics drain. */
+    onUnavailable?: (error: Error) => void;
     onUnexpectedExit?: (error: Error, exit: BackendExitDiagnosis) => void;
     onLogPolicyChanged?: BackendLogPolicyListener;
     /** Times the spawn, each startup phase line, the ready line and the connection. */
@@ -1607,6 +1609,7 @@ export class BackendProcess {
       const onUnexpectedExit = startupComplete ? options.onUnexpectedExit : undefined;
       if (onUnexpectedExit) exitWatch.captureExit();
       clearState();
+      if (startupComplete) options.onUnavailable?.(error);
       if (!onUnexpectedExit) return;
 
       const report = () => onUnexpectedExit(error, exitWatch.diagnose(exit));

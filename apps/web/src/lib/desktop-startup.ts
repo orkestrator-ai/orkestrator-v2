@@ -14,7 +14,17 @@ const browserTimer: StartupTimer = {
   clear: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-/** One bounded startup attempt; never overlap or retry a hung IPC request. */
+/**
+ * One bounded startup attempt; never overlap or retry a hung IPC request.
+ *
+ * The first window opens while the Local backend starts (efficiency plan item
+ * 3005). Until main has bound it to its connection, the connection-list
+ * request answers `starting`: each such answer restarts the deadline, so a
+ * slow backend start keeps the connecting state rather than the failure
+ * screen, while a main process that stops answering still times out. Main
+ * then reloads the window, and the reloaded document's check succeeds. A
+ * `failed` answer (the backend did not start) ends the wait at once.
+ */
 export function waitForDesktopConnection({
   // A window on the direct gateway transport composes `orkestrator` only once
   // the application modules load; its preload proves the same round trip.
@@ -39,7 +49,7 @@ export function waitForDesktopConnection({
       if (retry !== undefined) timer.clear(retry);
       resolve(result);
     };
-    const deadline = timer.set(() => finish(failure), timeoutMs);
+    let deadline = timer.set(() => finish(failure), timeoutMs);
     const attempt = async () => {
       try {
         const api = getApi();
@@ -47,6 +57,16 @@ export function waitForDesktopConnection({
           // This round trip proves the preload and trusted IPC route both work.
           const connections = await api.connections.list();
           if (finished) return;
+          if (connections.startupState === "failed") {
+            finish("backend-unavailable");
+            return;
+          }
+          if (connections.startupState === "starting") {
+            timer.clear(deadline);
+            deadline = timer.set(() => finish(failure), timeoutMs);
+            retry = timer.set(() => void attempt(), retryDelayMs);
+            return;
+          }
           failure = "backend-unavailable";
           // Remote connection recovery/settings remain accessible when a remote
           // host is offline. A permanently failed Local backend is mountable too:
@@ -102,6 +122,25 @@ function showStartupScreen(document: Document, failed: boolean, reload: () => vo
   root.replaceChildren(panel);
 }
 
+/**
+ * Calls `onCommit` once, when something next changes `#root`'s children: the
+ * workspace's first React commit, which replaces the startup screen. A
+ * mutation observer rather than an animation frame, because a hidden window
+ * (`dev:test`) never runs animation frames. Returns a function that stops
+ * waiting.
+ */
+export function onFirstRootCommit(document: Document, onCommit: () => void): () => void {
+  const root = document.getElementById("root");
+  const Observer = document.defaultView?.MutationObserver ?? globalThis.MutationObserver;
+  if (!root || typeof Observer !== "function") return () => undefined;
+  const observer = new Observer(() => {
+    observer.disconnect();
+    onCommit();
+  });
+  observer.observe(root, { childList: true });
+  return () => observer.disconnect();
+}
+
 export async function startDesktopRenderer({
   start,
   target = window,
@@ -112,20 +151,26 @@ export async function startDesktopRenderer({
   connect?: () => Promise<ConnectionResult>;
 }): Promise<void> {
   const desktop = isDesktopRenderer(target);
+  let stopWaitingForMount: () => void = () => undefined;
   try {
     if (desktop) {
       showStartupScreen(target.document, false, () => target.location.reload());
       emitDesktopStartupMarker("checking");
       const result = await connect();
       if (result !== "ready") {
-        emitDesktopStartupMarker(result);
         showStartupScreen(target.document, true, () => target.location.reload());
+        emitDesktopStartupMarker(result);
         return;
       }
       emitDesktopStartupMarker("ready");
+      // The launch timing's `workspace-mounted` stage (efficiency plan 3005).
+      stopWaitingForMount = onFirstRootCommit(target.document, () =>
+        emitDesktopStartupMarker("mounted"),
+      );
     }
     await start();
   } catch (error) {
+    stopWaitingForMount();
     emitDesktopStartupMarker("renderer-load-failed");
     log.error("renderer.load-failed", { error: formatLogError(error) });
     showStartupScreen(target.document, true, () => target.location.reload());

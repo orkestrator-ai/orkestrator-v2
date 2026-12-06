@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, mock, test } from "bun:test";
 import type { BrowserWindowConstructorOptions, MenuItemConstructorOptions } from "electron";
 import { PRODUCT_NAME } from "../../backend/src/core/constants";
-import { createMainWindow, isTrustedRendererUrl } from "../electron/window";
+import { createMainWindow, isTrustedRendererUrl, loadMainWindowRenderer } from "../electron/window";
 import {
   applyDesktopTitleBarInset,
   DARWIN_TITLE_BAR_INSET,
@@ -26,6 +26,10 @@ function createHarness() {
   const writeClipboardText = mock((_text: string) => undefined);
 
   class FakeBrowserWindow {
+    isDestroyed(): boolean {
+      return false;
+    }
+
     readonly webContents = {
       mainFrame: {},
       session: {
@@ -227,6 +231,54 @@ describe("createMainWindow", () => {
     });
 
     expect(harness.firstWindow().loadURL).toHaveBeenCalledWith("http://127.0.0.1:1420");
+  });
+
+  test("tags only the startup window's first load, then loads the plain renderer", async () => {
+    const query = { "orkestrator-startup": "pending" };
+    const dev = createHarness();
+    const devWindow = await createMainWindow({
+      BrowserWindowCtor: dev.FakeBrowserWindow as never,
+      menu: dev.menu,
+      writeClipboardText: dev.writeClipboardText,
+      dirname: "/app/apps/desktop/dist/electron",
+      isDev: true,
+      appPath: "/app",
+      devServerUrl: "http://127.0.0.1:5173",
+      query,
+    });
+    expect(dev.firstWindow().loadURL).toHaveBeenCalledWith(
+      "http://127.0.0.1:5173/?orkestrator-startup=pending",
+    );
+    await loadMainWindowRenderer(devWindow, {
+      isDev: true,
+      appPath: "/app",
+      devServerUrl: "http://127.0.0.1:5173",
+    });
+    expect(dev.firstWindow().loadURL).toHaveBeenLastCalledWith("http://127.0.0.1:5173");
+
+    const packaged = createHarness();
+    const packagedWindow = await createMainWindow({
+      BrowserWindowCtor: packaged.FakeBrowserWindow as never,
+      menu: packaged.menu,
+      writeClipboardText: packaged.writeClipboardText,
+      dirname: "/app/apps/desktop/dist/electron",
+      isDev: false,
+      appPath: "/app",
+      rendererRoot: "/resources/web",
+      query,
+    });
+    expect(packaged.firstWindow().loadFile).toHaveBeenCalledWith(
+      path.join("/resources/web", "index.html"),
+      { query },
+    );
+    await loadMainWindowRenderer(packagedWindow, {
+      isDev: false,
+      appPath: "/app",
+      rendererRoot: "/resources/web",
+    });
+    expect(packaged.firstWindow().loadFile).toHaveBeenLastCalledWith(
+      path.join("/resources/web", "index.html"),
+    );
   });
 
   test("registers a partitioned window before loading its renderer", async () => {

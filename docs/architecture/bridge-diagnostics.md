@@ -166,11 +166,28 @@ Grok), as JSON lines. A relaunch keeps the run before it
 The application log also records `[DesktopStartup]` events, written by the shared
 logger's `desktop.startup` area and unchanged in text. `checking` followed
 by `ready` means the renderer reached the desktop IPC bridge and, for Local,
-completed a backend configuration read before mounting the workspace. A late
-preload or rejected read is retried serially within a ten-second deadline; a
-hung request is not duplicated. Failure shows a reload screen before any Docker
-checks or project loading, so an unavailable desktop connection cannot appear
-as a Docker outage or an empty project list.
+completed a backend configuration read before mounting the workspace;
+`mounted` follows when the workspace's first render has replaced the startup
+screen. A late preload or rejected read is retried serially within a
+ten-second deadline; a hung request is not duplicated. Failure shows a reload
+screen before any Docker checks or project loading, so an unavailable desktop
+connection cannot appear as a Docker outage or an empty project list.
+
+The first window opens while the Local backend starts (efficiency plan item
+[3005](../../plans/efficiency/3005-window-during-backend-start.md)). Its first
+document is loaded with an `orkestrator-startup=pending` query
+(`apps/desktop/electron/startup-connection-gate.ts`), so its log shows
+`checking` with no `ready`: main answers that document's connection-list
+request with `startupState: "starting"`, which restarts
+the renderer's ten-second deadline, and the window keeps its "Starting
+Orkestrator…" screen. Once the backend is ready and the connections have
+initialised, main binds the window and loads the renderer again without the
+query; that second document logs `checking`, `ready` and `mounted`. When
+startup fails, the answer becomes `startupState: "failed"` and the startup
+document shows its failure screen (`backend-unavailable`). Main waits for
+that marker for up to one second before running the startup-failure reporter. A startup document never mounts the workspace: its
+preload ran before the window had a connection, so it holds no identity or
+gateway.
 
 - `bridge-unavailable`: the preload API or connection-list IPC did not answer.
 - `backend-unavailable`: IPC answered and Local was expected to be available,

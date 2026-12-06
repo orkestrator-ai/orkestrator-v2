@@ -82,6 +82,8 @@ dockerTest(
         "--label",
         "app=orkestrator-v2",
         "--label",
+        `orkestrator.agent-session=${process.env.ORKESTRATOR_AGENT_DOCKER_SESSION ?? crypto.randomUUID()}`,
+        "--label",
         `orkestrator-owner=${dockerOwnerNamespace(dir)}`,
         "--user",
         "node",
@@ -174,6 +176,7 @@ dockerTest(
       sessions.insert(environment.id, "tab", session);
       await exec(`tmux new-session -d -s ${tmuxSessionName(environment.id, "tab")} sleep infinity`);
       await write(session.expectedTranscriptPath(), '{"type":"summary","summary":"fixture"}\n');
+      let lifecycleInstalled = false;
       let execs = 0;
       let searches = 0;
       let inFlight = 0;
@@ -183,10 +186,15 @@ dockerTest(
         execs += 1;
         if (args.some((arg) => arg.includes("find "))) searches += 1;
         inFlight += 1;
-        return realExec(args, stdin, timeoutMs).finally(() => {
-          inFlight -= 1;
-          lastSettledAt = Date.now();
-        });
+        return realExec(args, stdin, timeoutMs)
+          .then((result) => {
+            if (args.includes("set-hook") && result.status === 0) lifecycleInstalled = true;
+            return result;
+          })
+          .finally(() => {
+            inFlight -= 1;
+            lastSettledAt = Date.now();
+          });
       };
       let ringCount = 0;
       let wake: (() => void) | undefined;
@@ -225,16 +233,19 @@ dockerTest(
       await waitFor(() => hooks.length === 2);
       // Idle once eight quiet 250 ms ticks have passed; only the idle wait
       // leaves 2 s with no exec in flight, so counting starts inside it.
-      await waitFor(() => inFlight === 0 && Date.now() - lastSettledAt >= 2_000);
+      await waitFor(
+        () => lifecycleInstalled && inFlight === 0 && Date.now() - lastSettledAt >= 2_000,
+      );
       execs = 0;
       searches = 0;
       await Bun.sleep(10_000);
       const idleExecs = execs;
       process.stderr.write(`tmux-hook-signal-docker: ${idleExecs} docker execs in 10 s idle\n`);
-      // One safety read per 2.5 s, the first within 0.5 s: at most four.
-      // The per-tick poll was 18. A bound tab never searches for its
-      // transcript.
-      expect(idleExecs).toBeLessThanOrEqual(4);
+      // The hooked, bound tab waits 30 s. The earlier 2.5 s cadence ran four
+      // reads in this window.
+      expect(idleExecs).toBe(0);
+      expect(await exec("tmux show-options -sv exit-empty")).toBe("off");
+      expect(await exec("tmux show-hooks -g")).toContain("session-closed[4711]");
       expect(searches).toBe(0);
       expect(session.recentLiveness(3_000)).toBe(true);
 
@@ -245,9 +256,20 @@ dockerTest(
       wake?.();
       await waitFor(() => hooks.includes("Stop"));
       expect(Date.now() - rungAt).toBeLessThan(2_000);
+
+      // Reconnect the loopback receiver and kill the last real tmux session.
+      // The server must stay up, and its lifecycle hook must send a real ring.
+      await runCommand(install.command, install.args, install.options);
+      await waitFor(async () => (await rings()).length === 3);
+      await exec(`tmux kill-session -t ${tmuxSessionName(environment.id, "tab")}`);
+      await waitFor(async () => (await rings()).length === 4);
+      expect(await exec("tmux show-options -sv exit-empty")).toBe("off");
+      ringCount += 1;
+      wake?.();
+      await waitFor(() => sessions.get(environment.id, "tab") === undefined);
     } finally {
       if (session) (session as unknown as { stopRequested: boolean }).stopRequested = true;
-      if (containerId) await docker(["rm", "--force", containerId]);
+      if (containerId) await docker(["rm", "--force", "--volumes", containerId]);
       await rm(dir, { recursive: true, force: true });
     }
   },

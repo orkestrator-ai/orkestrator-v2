@@ -197,8 +197,12 @@ export type ReadRecord =
       /** Bytes, when transferred; absent when only the hash crossed. */
       bytes?: Uint8Array;
       stable: boolean;
-      /** Timestamps were older than the settle window when read (host only). */
+      /**
+       * Timestamps were older than the settle window when read. A container
+       * helper also requires a sub-second mtime (a coarse one is never trusted).
+       */
       settled?: boolean;
+      metadataReused?: boolean;
     }
   | {
       pathId: string;
@@ -213,6 +217,11 @@ export interface CaptureExecutor {
   /** Stable runtime identity for logs and routing (never a content value). */
   readonly label: string;
   inventory(limits: CaptureLimits, signal: AbortSignal): Promise<Inventory>;
+  /** Hold one reuse policy across all describe batches of a capture. */
+  beginDescribe?(statCache?: ReadonlyMap<string, StatCacheEntry>): {
+    statCache: ReadonlyMap<string, StatCacheEntry> | undefined;
+    verified(cache: ReadonlyMap<string, StatCacheEntry>): void;
+  };
   /** Stat, hash (and for the host, read) the given paths. */
   describe(
     pathIds: readonly string[],
@@ -441,6 +450,7 @@ export class HostCaptureExecutor implements CaptureExecutor {
             oid: cached!.oid,
             stable: true,
             settled: true,
+            metadataReused: true,
           };
         }
         this.reads.contentRead++;
@@ -482,7 +492,17 @@ export class HostCaptureExecutor implements CaptureExecutor {
  *   inventory               → JSON {records, truncated, head}
  *   describe <base64 list>  → JSON lines of stat + blob hash (no bytes)
  *   fetch <base64 list>     → JSON lines including base64 bytes
- * Paths arrive base64-encoded on stdin, NUL separated.
+ * Paths arrive base64-encoded on stdin, NUL separated. A `describe` record
+ * may carry the path's previous settled stat stamp and blob id
+ * (`<base64> <stamp> <oid>`): a regular file whose stamp still matches is
+ * answered with that id unread (`ru`), as the host executor does (efficiency
+ * plan 3003, S-8). Every read reports whether its stamp settled (`se`): its
+ * timestamps were older than the settle window (argv 7) and its mtime has a
+ * sub-second part, since a whole-second mtime may come from a filesystem
+ * whose timestamps are too coarse to tell two writes apart.
+ *
+ * The helper travels with every `docker exec`, so no image capability gates
+ * it: an older image runs this same script.
  */
 export const CONTAINER_CAPTURE_HELPER = String.raw`
 const fs = require("node:fs");
@@ -499,6 +519,8 @@ const maxFile = Number(process.argv[3]);
 const maxCandidates = Number(process.argv[4]);
 const attempts = Number(process.argv[5]) || 2;
 let remaining = Number(process.argv[6]) || 0;
+const settleWindow = process.argv[7] === undefined ? -1 : Number(process.argv[7]);
+const settledStamp = (s, at) => settleWindow >= 0 && s.mtimeMs % 1000 !== 0 && at - Math.max(s.mtimeMs, s.ctimeMs) >= settleWindow;
 const out = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const git = (args) => cp.execFileSync("git", ["-c","core.fsmonitor=false","-c","core.untrackedCache=false","-c","core.hooksPath=/dev/null", ...args], { cwd: ".", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, maxBuffer: 256 * 1024 * 1024 });
 const split = (buffer) => { const parts = []; let start = 0; for (let i = 0; i < buffer.length; i++) { if (buffer[i] === 0) { if (i > start) parts.push(buffer.subarray(start, i)); start = i + 1; } } if (start < buffer.length) parts.push(buffer.subarray(start)); return parts; };
@@ -521,7 +543,7 @@ if (mode === "inventory") {
 } else {
   const input = fs.readFileSync(0);
   for (const encoded of split(input)) {
-    const p = encoded.toString("latin1");
+    const [p, known, knownOid] = encoded.toString("latin1").split(" ");
     const rawPath = Buffer.from(p, "base64");
     const text = rawPath.toString("latin1");
     const parts = text.split("/");
@@ -531,9 +553,12 @@ if (mode === "inventory") {
       pinRoot();
       for (const part of parts) {
         const component = Buffer.from(part, "latin1");
+        // process.chdir takes a string only: a directory whose name is not UTF-8 is not entered.
+        const directory = component.toString("utf8");
+        if (!Buffer.from(directory, "utf8").equals(component)) throw new Error("ancestor");
         const before = fs.lstatSync(component);
         if (!before.isDirectory() || before.isSymbolicLink()) throw new Error("ancestor");
-        process.chdir(component);
+        process.chdir(directory);
         const pinned = fs.statSync(".");
         if (before.dev !== pinned.dev || before.ino !== pinned.ino) throw new Error("ancestor");
       }
@@ -553,11 +578,13 @@ if (mode === "inventory") {
       }
       if (!before.isFile()) { result = { p, k: "omitted", r: "unsupported-kind", st: stamp(before) }; break; }
       if (before.size > maxRead) { result = { p, k: "omitted", r: maxRead < maxFile ? "capture-byte-budget" : "too-large", s: before.size, st: stamp(before) }; break; }
+      if (mode === "describe" && known && knownOid && stamp(before) === known) { result = { p, k: "file", m: (before.mode & 0o111) ? "100755" : "100644", s: before.size, st: known, o: knownOid, ok: true, se: 1, ru: 1 }; break; }
+      const readAt = Date.now();
       let bytes; try { const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); try { const info = fs.fstatSync(fd); if (!info.isFile() || info.size > maxRead) throw new Error("size"); const buffer = Buffer.alloc(Math.min(info.size + 1, maxRead + 1)); let n = 0; while(n < buffer.length) { const count = fs.readSync(fd, buffer, n, buffer.length - n, null); if (!count) break; n += count; } if (n > maxRead) throw new Error("size"); bytes = buffer.subarray(0, n); } finally { fs.closeSync(fd); } } catch { result = { p, k: "omitted", r: "unreadable", s: before.size, st: stamp(before) }; break; }
       let after = null; try { after = fs.lstatSync(file); } catch {}
       const stable = !!after && stamp(after) === stamp(before) && bytes.length === before.size;
       if (!stable && attempt + 1 < attempts) continue;
-      result = { p, k: "file", m: (before.mode & 0o111) ? "100755" : "100644", s: bytes.length, st: stamp(before), o: blobId(bytes), ok: stable, b: mode === "fetch" ? bytes.toString("base64") : undefined };
+      result = { p, k: "file", m: (before.mode & 0o111) ? "100755" : "100644", s: bytes.length, st: stamp(before), o: blobId(bytes), ok: stable, se: stable && settledStamp(before, readAt) ? 1 : undefined, b: mode === "fetch" ? bytes.toString("base64") : undefined };
     }
     if (result && result.b !== undefined) remaining -= result.s;
     out(result || { p, k: "omitted", r: "unreadable" });
@@ -565,17 +592,42 @@ if (mode === "inventory") {
 }
 `;
 
+/** A stat stamp (`size:mtimeUs:ctimeUs:ino`) and a blob id, as a describe record carries them. */
+const STAMP = /^\d+:-?\d+:-?\d+:\d+$/;
+const OID = /^[0-9a-f]{40,64}$/;
+
 /** Paths per helper invocation; bounded so stdout stays under the 50 MiB cap. */
 const CONTAINER_DESCRIBE_BATCH = 5_000;
 const CONTAINER_FETCH_BATCH_BYTES = 24 * 1024 * 1024;
 
+/**
+ * How long a container executor trusts settled stat stamps before one capture
+ * hashes every file again. Stamps in a container's filesystem (a bind mount,
+ * overlayfs) are trusted the way the host's are; the periodic full hash bounds
+ * how long a write that kept its stamp could go unseen.
+ */
+export const CONTAINER_FULL_HASH_INTERVAL_MS = 10 * 60_000;
+
 export class ContainerCaptureExecutor implements CaptureExecutor {
   readonly kind = "container-worker" as const;
   readonly label: string;
+  /**
+   * Files the describe step read and hashed in the container, and files
+   * whose settled stamp it reused unread. Byte transfers (`fetch`) are not counted.
+   */
+  readonly reads = { contentRead: 0, stampReused: 0 };
+  /** When a describe last hashed every file (trusted no stamp). */
+  // A rejected capture never changes the verification age of the previous cache.
+  private readonly verifiedAt = new WeakMap<ReadonlyMap<string, StatCacheEntry>, number>();
 
   constructor(
     private readonly containerId: string,
     private readonly root = "/workspace",
+    private readonly options: {
+      settleWindowMs?: number;
+      fullHashIntervalMs?: number;
+      now?: () => number;
+    } = {},
   ) {
     this.label = `container:${containerId}`;
   }
@@ -604,6 +656,7 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
           String(limits.maxCandidates),
           String(limits.stableReadAttempts),
           String(limits.maxCaptureBytes),
+          String(this.options.settleWindowMs ?? STAT_SETTLE_WINDOW_MS),
         ],
         { ...(stdin ? { stdin } : {}), timeoutMs, signal },
       );
@@ -634,18 +687,30 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
     };
   }
 
-  private input(pathIds: readonly string[]): Buffer {
+  private input(
+    pathIds: readonly string[],
+    statCache?: ReadonlyMap<string, StatCacheEntry>,
+  ): Buffer {
     return Buffer.concat(
-      pathIds.map((id) =>
-        Buffer.concat([
-          Buffer.from(Buffer.from(decodePath(id)).toString("base64"), "latin1"),
+      pathIds.map((id) => {
+        const cached = statCache?.get(id);
+        // Only a settled regular file's stamp may stand in for its content.
+        const known =
+          cached?.settled &&
+          cached.mode !== "120000" &&
+          STAMP.test(cached.stamp) &&
+          OID.test(cached.oid)
+            ? ` ${cached.stamp} ${cached.oid}`
+            : "";
+        return Buffer.concat([
+          Buffer.from(Buffer.from(decodePath(id)).toString("base64") + known, "latin1"),
           Buffer.from([0]),
-        ]),
-      ),
+        ]);
+      }),
     );
   }
 
-  private parse(output: string): ReadRecord[] {
+  private parse(output: string, counted = false): ReadRecord[] {
     const records: ReadRecord[] = [];
     for (const line of output.split("\n")) {
       if (!line) continue;
@@ -657,6 +722,8 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
         st?: string;
         o?: string;
         ok?: boolean;
+        se?: 1;
+        ru?: 1;
         b?: string;
         r?: ManifestOmission["reason"];
       };
@@ -673,6 +740,8 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
       } else {
         const bytes =
           raw.b !== undefined ? new Uint8Array(Buffer.from(raw.b, "base64")) : undefined;
+        if (counted && raw.ru === 1) this.reads.stampReused++;
+        else if (counted) this.reads.contentRead++;
         records.push({
           pathId,
           kind: raw.k === "symlink" ? "symlink" : "file",
@@ -682,23 +751,45 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
           oid: raw.o ?? "",
           ...(bytes ? { bytes } : {}),
           stable: raw.ok === true,
+          ...(raw.se === 1 ? { settled: true } : {}),
+          ...(raw.ru === 1 ? { metadataReused: true } : {}),
         });
       }
     }
     return records;
   }
 
+  beginDescribe(statCache?: ReadonlyMap<string, StatCacheEntry>) {
+    const now = (this.options.now ?? Date.now)();
+    const verifiedAt = (statCache && this.verifiedAt.get(statCache)) ?? Number.NEGATIVE_INFINITY;
+    const trusted =
+      statCache &&
+      now - verifiedAt < (this.options.fullHashIntervalMs ?? CONTAINER_FULL_HASH_INTERVAL_MS)
+        ? statCache
+        : undefined;
+    return {
+      statCache: trusted,
+      verified: (cache: ReadonlyMap<string, StatCacheEntry>) => {
+        this.verifiedAt.set(cache, trusted ? verifiedAt : now);
+      },
+    };
+  }
+
   async describe(
     pathIds: readonly string[],
     limits: CaptureLimits,
     signal: AbortSignal,
+    statCache?: ReadonlyMap<string, StatCacheEntry>,
   ): Promise<ReadRecord[]> {
     const records: ReadRecord[] = [];
     for (let index = 0; index < pathIds.length; index += CONTAINER_DESCRIBE_BATCH) {
       if (signal.aborted) throw new CaptureError("capture-timeout");
       const batch = pathIds.slice(index, index + CONTAINER_DESCRIBE_BATCH);
       records.push(
-        ...this.parse(await this.helper("describe", limits, this.input(batch), 120_000, signal)),
+        ...this.parse(
+          await this.helper("describe", limits, this.input(batch, statCache), 120_000, signal),
+          true,
+        ),
       );
     }
     return records;
@@ -918,6 +1009,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
         return;
       }
       if (await request.store.reuse(record.oid)) {
+        if (record.metadataReused) metadataReused++;
         proven.add(record.oid);
         entries.push({
           p: record.pathId,
@@ -937,6 +1029,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
       needBytes.push(record);
     };
 
+    const pass = request.executor.beginDescribe?.(request.statCache);
     const describeBatch = request.executor.kind === "host-worker" ? 1 : CONTAINER_DESCRIBE_BATCH;
     for (let index = 0; index < toDescribe.length; index += describeBatch) {
       const described = await request.executor.describe(
@@ -949,7 +1042,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
           ),
         },
         signal,
-        request.statCache,
+        pass ? pass.statCache : request.statCache,
       );
       for (const record of described) {
         await yieldToEventLoop();
@@ -967,16 +1060,6 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
             stamp: record.stamp,
           });
           continue;
-        }
-        const cached = request.statCache?.get(record.pathId);
-        if (
-          request.executor.kind === "host-worker" &&
-          !record.bytes &&
-          cached &&
-          cached.stamp === record.stamp &&
-          cached.oid === record.oid
-        ) {
-          metadataReused++;
         }
         await accept(record);
       }
@@ -1092,6 +1175,14 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
     }
     request.store.manifests.remember(written.id, manifest, manifestBytes.length);
 
+    if (
+      !inventory.truncated &&
+      !inventoryChanged &&
+      manifest.unstable.length === 0 &&
+      !omitted.some(({ reason }) => reason === "unreadable")
+    ) {
+      pass?.verified(statCache);
+    }
     const partial = inventory.truncated || omitted.length > 0;
     return {
       kind: "captured",

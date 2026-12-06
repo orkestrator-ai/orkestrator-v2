@@ -2,6 +2,14 @@
 
 ## Task analysis
 
+Task 12 updated 2026-12-06 against main at 064bbf4bb by efficiency plan 3003
+([plan](../../../plans/efficiency/3003-idle-tabs-container-prs-and-scope-scans.md)):
+container PR reads now go through the batch reader, and the recurring
+baseline drives the claude-tmux tab loop; see
+[its outcome](#12-measured-candidates) and
+[the decisions](#task-12-container-pr-reads-and-tmux-tab-coverage-2026-12-06-linux).
+Task 12 stays blocked on the same two PR candidates.
+
 Analysed 2026-11-13 against main at 17d28238c (tasks 8, 13 and 18 on
 macOS, arktech-mini: task 18's reconnect timing measured in a real headed
 background tab, see
@@ -59,7 +67,7 @@ Tasks 1, 2, 5, 8, 9, 12 to 14 and 16 to 18 rechecked against `main` at
 8. **iOS hidden pause and resume**: the read coordinator across backgrounding and screen lock in the `apps/ios` wrapper, on the iOS simulator. Status: done (moved to 7568 on 2026-11-13: the macOS node, arktech-mini, has Xcode but no iOS simulator runtime, and installing one changes a shared host; the wrapper also needs a Tailscale Serve HTTPS origin and a typed gateway token, decision Q1; the physical-device run moved to 7568 on 2026-11-10).
 10. **Long soak and cache gauges**: 50 or more cycles over an hour or more with agent sessions open, and gauges for caches the footprint cannot see. Status: done (2026-11-06: cache gauges in recurring diagnostics, a 60-cycle local soak over more than an hour with fake-model Pi sessions open, and a fix for the one unbounded growth it found, decisions 24 to 28; container lifecycle, a browser reader and three projection maps without eviction moved to [7100](7100-long-soak-follow-ups.md)).
 11. **Multi-client, restarts and an older backend**: two clients with one disconnected, backend and bridge restarts at durable transition boundaries, an older backend. Status: done (2026-11-06: all qualified on Linux with a fake model, `multi-client-restarts-live.spec.ts`, against v2.21.0 for the older backend; two defects fixed, decisions T11.1 and T11.2; what needed a decision was in 7120 (retired 2026-11-13; in Git history at the parent of the commit that deleted it (`git log -1 --diff-filter=D -- docs/todo/transcripts-and-observation/7120-multi-client-restart-follow-ups.md`)), all of it since done).
-12. **Measured candidates**: 12 cadence and limit candidates to decide from live data. Status: blocked (waits on 7568: 0048 task 5; only the two PR candidates are left) (2026-11-11: the six client-only and validation candidates measured on Linux and decided: Docker availability sharing, the design canvas cursor interval, a shared display clock, the validation reader's spawn per poll and B20's split all kept unchanged, decisions C1 to C4 and C6; B19's demand gating is needed only for terminals no client detached, which keep capturing, moved to to-do 7745, decision C5, which leased the terminal and observed the orphan and its end live on 2026-11-11 before it was retired; see [recurring-work.md](../../architecture/recurring-work.md) row B19) (2026-11-06: the busy profile decided the three it reaches, admission limits, scan re-prioritisation and mail retention, all kept, decision B7; the two PR candidates wait for task 5 (now 7568: 0048 task 5); the client-only and validation candidates never needed task 1 and are re-scoped to their own runs; the feature-planning row read is done, and the container fetch failure ladder is decided (keep 5 to 30 min, decision 11)).
+12. **Measured candidates**: 12 cadence and limit candidates to decide from live data. Status: blocked (waits on 7568: 0048 task 5; only the two PR candidates are left) (2026-11-11: the six client-only and validation candidates measured on Linux and decided: Docker availability sharing, the design canvas cursor interval, a shared display clock, the validation reader's spawn per poll and B20's split all kept unchanged, decisions C1 to C4 and C6; B19's demand gating is needed only for terminals no client detached, which keep capturing, moved to to-do 7745, decision C5, which leased the terminal and observed the orphan and its end live on 2026-11-11 before it was retired; see [recurring-work.md](../../architecture/recurring-work.md) row B19) (2026-11-06: the busy profile decided the three it reaches, admission limits, scan re-prioritisation and mail retention, all kept, decision B7; the two PR candidates wait for task 5 (now 7568: 0048 task 5); the client-only and validation candidates never needed task 1 and are re-scoped to their own runs; the feature-planning row read is done, and the container fetch failure ladder is decided (keep 5 to 30 min, decision 11)) (2026-12-06, efficiency plan 3003: a container's PR reads now join a batch, one read per poll round with the check rollup, proven with a stubbed reader; the recurring baseline drives the claude-tmux tab loop; neither changes the two candidates left).
 13. **Remove the rollback drivers**: `ORKESTRATOR_KEYED_SCHEDULING_ROLLBACK` and its whole-store drivers, `WorkflowDueScheduler`, and `ORKESTRATOR_NATIVE_OBSERVATION_SHARING`, updating the catalogue. Status: blocked (waits on 7568: 0048 task 5) for the `feature-planning` and `build-pipeline` rollback drivers and the switch itself (2026-11-13: `ORKESTRATOR_NATIVE_OBSERVATION_SHARING` is removed with its code paths, desktop allowlist entry, the recurring baseline's rollback mode and the A/B rollback arm's value; sharing is the only driver, decision Q3) (2026-11-10: the `backend-activity` and `native-queues` rollback drivers are removed, decision W2; task 5 never gated them, decision W1; later that day the `multi-review` rollback driver, `WorkflowDueScheduler`, is removed too, on task 2's fresh keyed timing (every review reaching `ready`, tail in 7557, fixed and retired 2026-11-10, [after the fix](#workflow-progress-after-the-7557-fix-2026-11-10-linux)), decision W6; the other two drivers were rechecked and stay blocked, decision W7).
 14. **Metrics switch decision**: keep `ORKESTRATOR_RECURRING_METRICS` as a permanent kill switch. Status: done (2026-11-06: the stale comment is reworded).
 15. **Provenance comments**: "recurring-processes step NN" comments pointing at deleted plans. Status: deferred (decided: leave them).
@@ -533,6 +541,31 @@ cost it actually pays; numbers in
 
 Left here: the two PR candidates, which wait for task 5 (now 7568: 0048
 task 5).
+
+**Outcome (2026-12-06, Linux, efficiency plan 3003).** Two changes reach
+this task's area without deciding either candidate left:
+
+- Container PR reads (plan item L-7). A container's known PRs no longer cost
+  one login-shell `docker exec gh pr view` each, plus one for the rollup.
+  They join the host's batch group when the host's `gh` can read the
+  repository (GitHub answered its alias), and otherwise a batch group of
+  their own container whose single `gh api graphql` runs in that container
+  with its runtime credential. One read per poll round covers every open PR
+  of the container and its head's rollup
+  (`pr-monitor-container-batch.test.ts`, a stubbed reader: three PRs, one
+  `docker exec` when the host cannot read them, none when it can). Container
+  groups are bounded apart from host groups (64 against 16). The live proof
+  against a real repository uses the user's GitHub account and is open in
+  the plan's Notes; it belongs with 7568's live GitHub run. The batch
+  group's failure and suspension are per container, but the
+  container-scoped PR cooldown below is a separate candidate and stays open.
+- The recurring baseline (`apps/backend/scripts/recurring-baseline.ts`) now
+  drives the real claude-tmux tab loop for an idle local tab and three idle
+  container tabs (`recurring-baseline-tmux.ts`, phase `tmuxTabs`), counting
+  spawns per idle minute with mail presence's 2 s probe beside it. On the
+  5-minute window: local 49.8 to 39.8, a container tab with a confirmed
+  doorbell 23.8 to 1.8, others unchanged; presence answered alive 150 of
+  150 times with no probe in every mode, before and after.
 
 ### 13. Remove the rollback drivers
 
@@ -1973,7 +2006,8 @@ routine policy to run first, which new containers never do (see "Container
 fetch reach"); it was decided on 2026-11-01 without tuning (decision 11).
 
 - Settled check-rollup backoff (`pr-check-rollup`, 60 s). Waits on live
-  GitHub (7568: 0048 task 5), as does the next one.
+  GitHub (7568: 0048 task 5), as does the next one. Since 2026-12-06 a
+  container's rollup comes from its batch read (efficiency plan 3003).
 - A container-scoped PR cooldown. It is per entry today because container
   credential scope cannot be proven from the backend.
 - ~~The container fetch failure ladder (5 to 30 min), tuned from
@@ -3206,3 +3240,29 @@ The same review also made startup and cleanup exception-safe: a Chromium
 that fails to start is terminated and awaited before the error reaches the
 test, and the environment and outage link are released by the test's
 `finally` from the moment each is acquired.
+
+### Task 12: container PR reads and tmux tab coverage (2026-12-06, Linux)
+
+Efficiency plan 3003 acted on task 12's area (item L-7 and the tmux
+baseline). Task 12's status is unchanged: blocked, waiting on 7568.
+
+- **Which credential reads a container's PRs.**
+  - **The host's batch group when the host's `gh` can read the repository,
+    else a batch group of the container's own credential (chosen).**
+    - Pros: one read per poll round either way; the host path needs no
+      `docker exec`; a container whose credential differs is still read
+      with its own.
+    - Cons: the host's credential reads a PR the container works on. It reads
+      only what the host login is already entitled to.
+  - **Always the container's own credential.**
+    - Pros: no new credential use.
+    - Cons: one `docker exec` per round even when the host could answer.
+- **How a host failure is treated for a container PR.**
+  - **Fall through to the container's group on any host failure (chosen).**
+    - Pros: a host rate limit or a host login without access says nothing
+      about the container's credential.
+    - Cons: a host outage costs the container read it would have cost anyway.
+  - **Surface the host failure.**
+    - Pros: none for the container.
+    - Cons: a container PR would stop updating while its own credential works.
+

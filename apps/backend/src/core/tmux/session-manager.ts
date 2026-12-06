@@ -29,6 +29,7 @@ import {
   TMUX_IDLE_LIVENESS_CHECK_EVERY_TICKS,
   TMUX_IDLE_POLL_INTERVAL_MS,
   TMUX_SIGNALLED_IDLE_INTERVAL_MS,
+  TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS,
   PERMISSION_MODE_POLL_MS,
   PERMISSION_MODE_SWITCH_TIMEOUT_MS,
   POLL_INTERVAL_MS,
@@ -212,6 +213,14 @@ export class TmuxSession {
   private readonly rejectedTranscripts = new Map<string, number>();
   /** The latest `has-session` answer and when it arrived; see {@link recentLiveness}. */
   private lastLiveness: { alive: boolean; at: number } | undefined;
+  /**
+   * The poll loop is in the hooked idle state: the container's doorbell is
+   * confirmed and its tmux server rings it when a session closes, so a change
+   * of liveness is read when it rings rather than on a timer. Cleared by every
+   * ring and wake until the next read, and whenever the loop leaves the state.
+   */
+  private livenessWatched = false;
+  private livenessEpoch = 0;
   private readonly now: () => number;
   private readonly sleep: (delayMs: number) => Promise<void>;
   private readonly metrics: RecurringWorkMetrics;
@@ -638,7 +647,14 @@ export class TmuxSession {
    * the fast cadence.
    */
   wakePollLoop(options: { liveness?: boolean } = {}): void {
-    if (options.liveness) this.livenessDueNow = true;
+    if (options.liveness) {
+      this.livenessDueNow = true;
+      this.livenessEpoch++;
+      this.lastLiveness = undefined;
+    }
+    // Whatever woke the loop may have changed liveness (a session-closed
+    // ring, a stopped container): stop vouching for the last answer.
+    this.livenessWatched = false;
     const wake = this.wakeLoop;
     if (wake) wake();
     else this.wakeRequested = true;
@@ -693,8 +709,20 @@ export class TmuxSession {
     // The hook doorbell of this tab's container (`hook-signal.ts`).
     const containerId = this.backend.kind === "container" ? this.backend.containerId : undefined;
     const doorbell = containerId
-      ? context.runtime?.tmux?.hookSignals?.attach(containerId, context, () => this.wakePollLoop())
+      ? context.runtime?.tmux?.hookSignals?.attach(containerId, context, () =>
+          this.wakePollLoop({ liveness: true }),
+        )
       : undefined;
+    /**
+     * The container's tmux server rings the doorbell when a session closes
+     * (`tmuxLifecycleRingArgs`). Until that is in place, or when it cannot be
+     * (an old tmux, a failed exec), a signalled idle tab keeps the 2.5 s read
+     * that also checks liveness. Armed once per loop, on the first signalled
+     * tick (so inside a `tmux-tab-loop` attempt, and never for a doorbell
+     * that is not confirmed); it is idempotent on the server.
+     */
+    // Widened: runTick sets it, which narrowing at the loop cannot see.
+    let lifecycleRing = "unarmed" as "unarmed" | "armed" | "refused";
     let knownHookFiles = new Set<string>();
     /** Rings counted when a safety read found a hook file no ring had announced. */
     let unannouncedAtRings: number | undefined;
@@ -735,6 +763,21 @@ export class TmuxSession {
       }
       const nonce = observationDue ? randomBytes(12).toString("hex") : undefined;
 
+      if (signalled && lifecycleRing === "unarmed") {
+        lifecycleRing = "refused";
+        try {
+          const out = await this.backend.exec(
+            hooks.tmuxLifecycleRingArgs(this.tmuxCommand),
+            undefined,
+            10_000,
+          );
+          if (out.status === 0) lifecycleRing = "armed";
+        } catch {
+          // Refused: this loop keeps the 2.5 s read.
+        }
+      }
+
+      const livenessEpoch = this.livenessEpoch;
       let snapshot: TmuxPollSnapshot | undefined;
       this.lastSnapshotStartedAt = Date.now();
       const tailEpoch = this.transcript.tailEpoch;
@@ -855,22 +898,19 @@ export class TmuxSession {
       }
 
       if (!livenessDue) return "next";
-      let alive: boolean;
-      if (snapshot?.alive !== undefined) {
-        alive = snapshot.alive;
+      // A ring withdraws cached presence. A negative observation can still
+      // trigger a fresh, session-specific confirmation under the install lock.
+      const alive = snapshot?.alive ?? (await this.tmuxAlive().catch(() => false));
+      if (snapshot?.alive !== undefined && livenessEpoch === this.livenessEpoch) {
         this.lastLiveness = { alive, at: this.now() };
-      } else {
-        alive = await this.tmuxAlive().catch(() => false);
       }
       if (!alive) {
         let removed = false;
         const sessions = context.runtime.tmux.sessions;
         await sessions.installLock(this.environmentId).runExclusive(async () => {
-          // A replace/stop may have won while the liveness process was in
-          // flight. It owns the transition and any newer session under the
-          // same tab key; never emit a stale stopped frame for that case.
+          if (this.stopRequested || sessions.get(this.environmentId, this.tabId) !== this) return;
+          if (await this.probeTmuxAlive().catch(() => false)) return;
           if (this.stopRequested) return;
-          if (await this.tmuxAlive().catch(() => false)) return;
           removed = sessions.removeIfSame(this.environmentId, this.tabId, this);
           if (!removed) return;
           this.accountHomeOwner?.forgetAccountHome(this.accountHomeKey());
@@ -882,7 +922,11 @@ export class TmuxSession {
             });
           }
         });
-        if (!removed) return this.stopRequested ? "stop" : "next";
+        if (!removed) {
+          return this.stopRequested || sessions.get(this.environmentId, this.tabId) !== this
+            ? "stop"
+            : "next";
+        }
         context.emit(claudeTmuxEvent, {
           kind: "stopped",
           tab_id: this.tabId,
@@ -901,15 +945,30 @@ export class TmuxSession {
           // With a working doorbell an idle tab reads only when a hook rings,
           // and otherwise on the slow safety read below.
           const signalled = idle && doorbell?.confirmed() === true;
+          // Past the first prompt (the transcript is bound) a closing session
+          // and every hook ring, so the read is only the safety read (L-2).
+          // Before it, a startup prompt can appear with no hook to announce it.
+          const hooked =
+            signalled &&
+            lifecycleRing === "armed" &&
+            !!this.transcript.tailFilePath &&
+            this.lastLiveness?.alive === true &&
+            !this.livenessDueNow;
+          // Mail presence takes the last answer in this state; any ring or wake
+          // during the wait clears it again (`wakePollLoop`).
+          this.livenessWatched = hooked && this.lastLiveness?.alive === true;
           const ringsBeforeWait = doorbell?.rings() ?? 0;
           const woke = await this.nextPollTick(
-            signalled
-              ? TMUX_SIGNALLED_IDLE_INTERVAL_MS
-              : idle
-                ? TMUX_IDLE_POLL_INTERVAL_MS
-                : POLL_INTERVAL_MS,
+            hooked
+              ? TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS
+              : signalled
+                ? TMUX_SIGNALLED_IDLE_INTERVAL_MS
+                : idle
+                  ? TMUX_IDLE_POLL_INTERVAL_MS
+                  : POLL_INTERVAL_MS,
             idle ? TMUX_IDLE_POLL_INTERVAL_MS : POLL_INTERVAL_MS,
           );
+          this.livenessWatched = false;
           if (this.stopRequested) break;
           // One tick of this tab's loop is one `tmux-tab-loop` attempt: the
           // snapshot's `docker exec` or tmux spawn, the transcript search, the
@@ -927,6 +986,7 @@ export class TmuxSession {
       } finally {
         this.pollLoopRunning = false;
         this.wakeLoop = undefined;
+        this.livenessWatched = false;
         doorbell?.release();
       }
     })();
@@ -1129,10 +1189,22 @@ export class TmuxSession {
     });
   }
 
-  async tmuxAlive(): Promise<boolean> {
+  private async probeTmuxAlive(): Promise<boolean> {
     const out = await this.backend.exec([this.tmuxCommand, "has-session", "-t", this.tmuxSession]);
-    const alive = out.status === 0;
-    this.lastLiveness = { alive, at: this.now() };
+    return out.status === 0;
+  }
+
+  async tmuxAlive(): Promise<boolean> {
+    let alive = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const epoch = this.livenessEpoch;
+      alive = await this.probeTmuxAlive();
+      if (epoch !== this.livenessEpoch) continue;
+      this.lastLiveness = { alive, at: this.now() };
+      return alive;
+    }
+    // A ring can belong to any tab. Return the direct observation, but leave
+    // presence uncached and let the poll loop reconcile the overlapping wake.
     return alive;
   }
 
@@ -1140,10 +1212,17 @@ export class TmuxSession {
    * The latest liveness answer, usually the poll loop's own check, when it is
    * no older than `maxAgeMs`; otherwise `undefined` and the caller probes. A
    * failed probe records nothing, so it never stands in for an answer.
+   *
+   * While the loop sleeps in the hooked idle state its last `alive` answer
+   * stands at any age: a session that closes rings the doorbell, which wakes
+   * the loop and withdraws it ({@link wakePollLoop}), and a stopped container
+   * wakes it the same way (`containerEnded`).
    */
   recentLiveness(maxAgeMs: number): boolean | undefined {
     const last = this.lastLiveness;
-    return last && this.now() - last.at <= maxAgeMs ? last.alive : undefined;
+    if (!last) return undefined;
+    if (this.now() - last.at <= maxAgeMs) return last.alive;
+    return this.livenessWatched && last.alive ? true : undefined;
   }
 
   private async sendTextUnlocked(text: string): Promise<void> {

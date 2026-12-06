@@ -353,13 +353,25 @@ non-required failing check); merged PRs return `UNKNOWN`, which is not ready.
 Every `gh` call the monitor makes draws on the GitHub user's budget (5,000
 GraphQL points an hour, shared by every token, app, agent and machine signed
 in as that user), so a busy account can run it dry. The monitor batches open
-local PRs into one query per credential and polls quiet PRs every two minutes
-to spend less (`commands/pr-monitor-batch.ts`). When GitHub still refuses:
+PRs into one query per credential and polls quiet PRs every two minutes to
+spend less (`commands/pr-monitor-batch.ts`). A container's PRs join the
+host's batch when the host's credential can read them, and otherwise one batch
+per container that runs in that container with its own credential, so a
+container with several open PRs shares a normal poll phase, allowing one batch
+`docker exec` per poll round once its membership is warm. Interactive refreshes
+request fresh readings. Container polls give host settings and the host query
+one second to answer before falling back. A GraphQL field error leaves its
+alias’s rollup unavailable, so the container can read the requested checks
+with its own credential.
+Cold permission and required-check lookups can add their own reads. Container
+credential rotation clears readings and exclusions for that container. When GitHub still refuses:
 
 - The refused scope (the host's local `gh` credential, or one container)
   cools down. With no retry timing from `gh` the cooldown is two minutes,
   doubling for each further rate limit in a row up to 30 minutes; a check that
-  GitHub answers resets it. User refreshes and pending intents still ask.
+  GitHub answers resets it. User refreshes and pending intents still ask for
+  their own credential. A container skips a rate-limited host batch during
+  its cooldown and continues with the container credential.
 - Checks already queued for a detection slot when the limit arrives wait out
   the cooldown instead of asking, and the held checks resume spread over 30 s
   rather than all at once, so one refusal does not become a burst.

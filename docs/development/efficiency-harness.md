@@ -179,6 +179,25 @@ first read of a cold file is the worst case and was up to 150 times slower
 (the global prune query: 155 ms warm, 24 s cold). The process also runs the evidence recorder,
 which a bridge runs in production, so `ingest` stalls are an upper bound.
 
+## Long-thread change tracking
+
+`scripts/efficiency/long-thread-volume.ts` runs the real
+`ChangeTrackingService` on throwaway directories (efficiency plan 3003) and
+reports two shapes that grow with use:
+
+- `evidencePull`: one thread of `--turns` turns (default 400), each with one
+  structured edit. The evidence pull of the first and last `--samples`
+  turns is timed. The report counts SQLite statements, segment membership
+  rows and contribution items visited per sampled pull.
+- `gitScopes`: three demanded Git scopes (`uncommitted-net`, `staged`,
+  `committed-net`) and the Git processes each unchanged environment scan's
+  scope refresh spawns.
+
+```bash
+mise exec -- bun scripts/efficiency/long-thread-volume.ts --turns 400 \
+  --out output/efficiency/long-thread.json
+```
+
 ## Rules for efficiency changes
 
 The 2026-10-27 efficiency report

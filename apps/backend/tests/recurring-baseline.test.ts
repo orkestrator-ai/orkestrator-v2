@@ -20,6 +20,7 @@ import {
   runWorkflowBaseline,
   type WorkflowDomainCounts,
 } from "../scripts/recurring-baseline-workflows.js";
+import { runTmuxTabBaseline } from "../scripts/recurring-baseline-tmux.js";
 
 const SHORT: BaselinePhases = { startupMs: 30_000, idleMs: 6 * 60_000, clientRefreshMs: 5_000 };
 const environment = { commit: "test", platform: "test", arch: "test", runtime: "test" };
@@ -35,6 +36,7 @@ describe("recurring-work baseline harness", () => {
       environment,
       nativeObservation: false,
       workflows: false,
+      tmuxTabs: false,
     });
     const second = await runBaseline({
       scenarios,
@@ -42,6 +44,7 @@ describe("recurring-work baseline harness", () => {
       environment,
       nativeObservation: false,
       workflows: false,
+      tmuxTabs: false,
     });
     expect(second).toEqual(first);
     expect(compareBaselines(first, second)).toEqual([]);
@@ -92,6 +95,7 @@ describe("recurring-work baseline harness", () => {
       environment,
       nativeObservation: false,
       workflows: false,
+      tmuxTabs: false,
     });
     const candidate = structuredClone(baseline);
     candidate.scenarios[0]!.idle["diff-scan"]!.started = 999;
@@ -295,4 +299,34 @@ describe("driven workflow supervision baseline (step 08)", () => {
     // Two complete runs over a real on-disk store: seconds of I/O even when
     // idle, so the default five-second budget fails under aggregate load.
   }, 60_000);
+});
+
+describe("driven tmux tab baseline (efficiency plan 3003)", () => {
+  const fixture = {
+    windowMs: 2 * 60_000,
+    presenceIntervalMs: 2_000,
+    presenceLivenessMaxAgeMs: 3_000,
+  };
+
+  test("is deterministic; a hooked idle tab spawns less with the same liveness answers", async () => {
+    const first = await runTmuxTabBaseline(fixture);
+    const second = await runTmuxTabBaseline(fixture);
+    expect(second).toEqual(first);
+    expect(JSON.stringify(first)).not.toContain("env-baseline");
+    const { modes } = first;
+    const answers = fixture.windowMs / fixture.presenceIntervalMs;
+    for (const counts of Object.values(modes)) {
+      // Presence never had to probe on its own, and every answer said alive.
+      expect(counts.presenceProbes).toBe(0);
+      expect(counts.presenceAnswers).toBe(answers);
+      expect(counts.presenceAlive).toBe(answers);
+    }
+    // L-5: one tmux process answers liveness and the pane; under the 50 a
+    // minute of two separate ones.
+    expect(modes.local.spawnsPerIdleMinute).toBeLessThan(45);
+    // L-2: the 30 s safety read once the session-closed ring is in place...
+    expect(modes["container-signalled"].spawnsPerIdleMinute).toBeLessThanOrEqual(2);
+    // ...and the old 2.5 s read (24 a minute) when the server refuses it.
+    expect(modes["container-signalled-unhooked"].spawnsPerIdleMinute).toBeGreaterThanOrEqual(23);
+  });
 });

@@ -27,6 +27,15 @@ import {
 } from "./identities.js";
 
 const PURGE_PREFIX = "purge-env:";
+/** Tables whose rows a cached turn volume reads (`operation-volume.ts`). */
+const VOLUME_INPUT_TABLES = new Set([
+  "change_operations",
+  "change_selections",
+  "change_ledger_meta",
+  "change_measurements",
+  "change_measurement_files",
+  "change_turn_boundaries",
+]);
 /** The ledger sequence below which every frame is past the archive window. */
 const EXPIRED_SEQUENCE_KEY = "retention:expired-seq";
 const OWNERS_PER_QUERY = 16;
@@ -964,14 +973,15 @@ export class LedgerRetirement {
   /** Delete at most the remaining budget, keeping the parent discoverable on exhaustion. */
   private drain(table: string, predicate: string, params: string[], budget: Budget): boolean {
     if (budget.left <= 0) return false;
-    this.spend(
-      budget,
-      this.db
-        .query(
-          `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${predicate} LIMIT ?)`,
-        )
-        .run(...params, budget.left).changes,
-    );
+    const deleted = this.db
+      .query(
+        `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${predicate} LIMIT ?)`,
+      )
+      .run(...params, budget.left).changes;
+    this.spend(budget, deleted);
+    // Any retirement may remove an operation, a selection or a turn a cached volume read.
+    if (deleted > 0 && VOLUME_INPUT_TABLES.has(table))
+      this.ledger.noteVolumeInput({ kind: "retired" });
     return !this.db.query(`SELECT 1 FROM ${table} WHERE ${predicate} LIMIT 1`).get(...params);
   }
 

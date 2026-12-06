@@ -320,6 +320,26 @@ test("an incomplete rollup is left to the per-PR rollup read", () => {
   expect(readings.get(url(2))?.rollup).toEqual([]);
 });
 
+test("a rollup field error leaves another alias's empty rollup intact", () => {
+  const pullRequest = (number: number) => ({
+    url: url(number),
+    headRefOid: HEAD,
+    commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: null } }] },
+  });
+  const readings = parsePrBatchResponse(
+    JSON.stringify({
+      data: { p0: { pullRequest: pullRequest(1) }, p1: { pullRequest: pullRequest(2) } },
+      errors: [
+        { path: ["p0", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup"] },
+      ],
+    }),
+    [url(1), url(2)],
+    0,
+  );
+  expect(readings.get(url(1))?.rollup).toBeNull();
+  expect(readings.get(url(2))?.rollup).toEqual([]);
+});
+
 // The boundary, through a fake `gh` on PATH.
 
 let root: string;

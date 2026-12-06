@@ -12,11 +12,13 @@ import type { StorageService } from "../storage/index.js";
 import type { BackendEmit } from "../backend-emit.js";
 import type { CommandContext } from "../commands/index.js";
 import {
+  containerPrBatchGroup,
   detectEnvironmentPullRequest,
   environmentToPrMonitorTarget,
   findKanbanTaskForEnvironment,
   prMonitorCooldownScope,
   projectHomePrTarget,
+  runContainerGh,
 } from "../commands/pr-monitor.js";
 import { PR_BATCH_TIMEOUT_MS, PrMonitorBatchReader } from "../commands/pr-monitor-batch.js";
 import { prMonitorChangedEvent } from "@orkestrator/protocol/contract/domains/events";
@@ -144,18 +146,22 @@ export class PrMonitorRuntime {
   /** How many failing checks GitHub requires, per PR head and failing set. */
   readonly requiredChecks = new PrRequiredChecksCache();
   /**
-   * One query for the local open PRs of a host and credential
-   * (`commands/pr-monitor-batch.ts`). A change it sees for a quiet PR wakes
-   * that PR's entry, which then reads the shared answer.
+   * One query for the open PRs of a host and credential
+   * (`commands/pr-monitor-batch.ts`); a container group's query runs in its
+   * container with the container's own credential. A change it sees for a
+   * quiet PR wakes that PR's entry, which then reads the shared answer.
    */
   readonly prBatches = new PrMonitorBatchReader({
-    run: async (_group, args) =>
-      (
-        await runCommand(gitHubCli(this.options.gitHubCli), args, {
-          timeoutMs: PR_BATCH_TIMEOUT_MS,
-          env: await gitHubCliEnv(this.storage),
-        })
-      ).stdout,
+    now: () => this.options.timing?.monotonicNow?.() ?? performance.now(),
+    run: async (group, args) =>
+      group.containerId
+        ? await runContainerGh(group.containerId, args, PR_BATCH_TIMEOUT_MS)
+        : (
+            await runCommand(gitHubCli(this.options.gitHubCli), args, {
+              timeoutMs: PR_BATCH_TIMEOUT_MS,
+              env: await gitHubCliEnv(this.storage),
+            })
+          ).stdout,
     onChanged: (prUrls) => this.noteSharedActivity(prUrls),
   });
   /**
@@ -567,6 +573,10 @@ export class PrMonitorRuntime {
       emit: this.announce,
       admission,
       cooldownScope: prMonitorCooldownScope,
+      batchScheduleGroup: (target) =>
+        target.kind === "container" && target.containerId && target.prUrl
+          ? (containerPrBatchGroup(target.containerId, target.prUrl)?.key ?? null)
+          : null,
       effects: {
         detect: (target, options) =>
           detectEnvironmentPullRequest(target, {

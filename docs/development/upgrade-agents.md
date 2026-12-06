@@ -2868,6 +2868,20 @@ trusting a green result.
    `handleSteer` in `src/http.ts` must count every outcome that means "the
    text was taken" as delivered, or the caller sends it again.
 
+   Re-read `JsonlLocalAgentStore`'s run-event class in the bundle too
+   (efficiency item 2006, B-1). `src/run-event-log.ts` replaces its
+   `runEvents.append` with an append-only writer and must keep matching it:
+   the record shape and key order, `offset` as the decimal sequence, the
+   sequence rule (largest of the run's sequences plus one), the idempotency
+   rule (an existing record with the same run and a truthy key is returned,
+   not appended), the reader's tolerance of an unparsable last line, and the
+   set of methods that rewrite `run_events.ndjson` (`runEvents.delete`, and
+   `runs.delete` through its own reference to the event store).
+   `src/run-event-log.test.ts` compares the two writers on the pinned SDK. If
+   the new SDK's append no longer rewrites the file, drop the wrapper; then
+   re-run `bun bridges/cursor-bridge/scripts/measure-run-events.ts` and update
+   [`docs/upstream-issues/cursor-sdk-jsonl-run-events-append-rewrites-file.md`](../upstream-issues/cursor-sdk-jsonl-run-events-append-rewrites-file.md).
+
    1.4.1 (checked 2026-11-17 by diffing the 1.3.1 and 1.4.1 typings and
    bundles):
    - New `model-call-completed` update: one model call's exact usage. It is

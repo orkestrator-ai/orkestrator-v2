@@ -42,7 +42,8 @@ import {
  * copying a growing flat array.
  *
  * `readTranscriptHead` is separate and uncached: catalogue scans read only the
- * first 64 KiB of each rollout and never build an index.
+ * first 64 KiB of each rollout and never build an index. Its callers keep only
+ * the small facts they derive, per file (`history/session-head-memo.ts`).
  */
 
 /**
@@ -1067,8 +1068,9 @@ export async function foldTranscript<State, Result>(
  * history into memory.
  *
  * Deliberately **not** cached and never indexed: metadata scans touch every
- * rollout on disk, so caching them is exactly the unbounded growth this avoids.
- * The head is cheap to re-read.
+ * rollout on disk, so caching the records is exactly the unbounded growth this
+ * avoids. The session catalogue memoises only the few short strings it derives
+ * from a head, per file and bounded (`history/session-head-memo.ts`).
  */
 export async function readTranscriptHead(
   path: string,

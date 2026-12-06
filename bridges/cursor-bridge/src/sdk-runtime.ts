@@ -14,6 +14,7 @@ import { createCursorSandboxBootstrap } from "./sandbox-bootstrap.js";
 import { INLINE_MCP_SERVERS_BLOCKED_ERROR } from "./inline-mcp-policy.js";
 import { findNamedError } from "./provider-failure.js";
 import { observeOrphanedRunClosures } from "./orphaned-runs.js";
+import { withAppendOnlyRunEvents } from "./run-event-log.js";
 
 export const cursorLocalAgentStoreRoot =
   cursorSdkStateDirectoryPath() ?? getDefaultSdkStateRoot(workingDirectory);
@@ -34,9 +35,15 @@ let runtimeDependencies = {
  * under its own temporary root cannot get there by setting an environment
  * variable — an earlier suite in the same process may already have evaluated
  * this file, and its store would be the one every later import received.
+ *
+ * Run events are appended one line per event (`run-event-log.ts`) instead of
+ * through the SDK's whole-file rewrite on every stream update.
  */
 export let cursorLocalAgentStore: LocalAgentStore = observeOrphanedRunClosures(
-  new JsonlLocalAgentStore(cursorLocalAgentStoreRoot),
+  withAppendOnlyRunEvents(
+    new JsonlLocalAgentStore(cursorLocalAgentStoreRoot),
+    cursorLocalAgentStoreRoot,
+  ),
 );
 
 runtimeDependencies.configureStore(cursorLocalAgentStore);

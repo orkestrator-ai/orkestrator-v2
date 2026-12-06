@@ -96,6 +96,7 @@ import {
 import { createLogger } from "@orkestrator/protocol/logger";
 import { readSessionIndex } from "./session-index-cache.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
+import { readSessionHeadFacts, type SessionHeadFacts } from "./session-head-memo.js";
 import { moderatedTextPart, RolloutModerations } from "./rollout-moderation.js";
 
 const log = createLogger("bridge.codex");
@@ -299,6 +300,24 @@ export async function getSessionMetaFromTranscriptPath(
   fallbackTitle?: string,
   fallbackUpdatedAt?: string,
 ): Promise<PersistedSessionMeta | null> {
+  const facts = await readSessionHeadFacts(transcriptPath, readSessionHeadFactsUncached);
+  if (!facts) return null;
+  return {
+    id: facts.id,
+    title: fallbackTitle ?? facts.transcriptTitle,
+    titleSource: fallbackTitle ? "codex" : facts.transcriptTitle ? "prompt" : undefined,
+    updatedAt: facts.timestamp ?? fallbackUpdatedAt ?? new Date().toISOString(),
+    cwd: facts.cwd,
+    transcriptPath,
+    ...(facts.parentThreadId ? { parentThreadId: facts.parentThreadId } : {}),
+    ...(facts.agentPath ? { agentPath: facts.agentPath } : {}),
+  };
+}
+
+/** Reads only the head; memoised per file by `readSessionHeadFacts`. */
+async function readSessionHeadFactsUncached(
+  transcriptPath: string,
+): Promise<SessionHeadFacts | null> {
   const { records } = await readTranscriptHead(transcriptPath);
   const sessionMetaRecord = records.find((record) => record.type === "session_meta");
 
@@ -341,14 +360,9 @@ export async function getSessionMetaFromTranscriptPath(
 
   return {
     id,
-    title: fallbackTitle ?? transcriptTitle,
-    titleSource: fallbackTitle ? "codex" : transcriptTitle ? "prompt" : undefined,
-    updatedAt:
-      typeof payload.timestamp === "string"
-        ? payload.timestamp
-        : (fallbackUpdatedAt ?? new Date().toISOString()),
-    cwd: typeof payload.cwd === "string" ? payload.cwd : undefined,
-    transcriptPath,
+    ...(transcriptTitle ? { transcriptTitle } : {}),
+    ...(typeof payload.timestamp === "string" ? { timestamp: payload.timestamp } : {}),
+    ...(typeof payload.cwd === "string" ? { cwd: payload.cwd } : {}),
     ...(parentThreadId ? { parentThreadId } : {}),
     ...(agentPath ? { agentPath } : {}),
   };
@@ -358,7 +372,8 @@ export async function getSessionMetaFromTranscriptPath(
  * Short-lived cache for the whole-home catalog scan.
  *
  * `/session/list` polls and rapid re-attaches both rebuild the catalog, and each
- * rebuild is a stat + open + head read of **every** rollout on disk. A few
+ * rebuild walks the directories and stats **every** rollout on disk (a head is
+ * read again only for a file that changed, `session-head-memo.ts`). A few
  * seconds of reuse removes that cost without letting the listing go stale: the
  * runtime invalidates it whenever this process creates, resumes, or forks a
  * thread, and the TTL covers rollouts written by anything else.
@@ -473,6 +488,9 @@ export function buildTranscriptCatalogCachedForTesting(
   return buildTranscriptCatalogCached(mustContainThreadId);
 }
 
+/** Rollout heads read at once while building the catalog. */
+export const TRANSCRIPT_CATALOG_HEAD_CONCURRENCY = 8;
+
 export async function buildTranscriptCatalog(): Promise<TranscriptCatalog> {
   const metas: PersistedSessionMeta[] = [];
   const metaByPath = new Map<string, PersistedSessionMeta>();
@@ -483,8 +501,21 @@ export async function buildTranscriptCatalog(): Promise<TranscriptCatalog> {
     join(getCodexHomeDir(), "archived_sessions"),
   ]) {
     const files = await walkJsonlFiles(root);
-    for (const transcriptPath of files) {
-      const meta = await getSessionMetaFromTranscriptPath(transcriptPath);
+    // Read with bounded concurrency, then fold in walk order, so which path
+    // wins for a thread does not depend on which read finished first.
+    const read: Array<PersistedSessionMeta | null> = Array.from(
+      { length: files.length },
+      () => null,
+    );
+    await mapWithConcurrency(
+      files.map((transcriptPath, index) => ({ transcriptPath, index })),
+      TRANSCRIPT_CATALOG_HEAD_CONCURRENCY,
+      async ({ transcriptPath, index }) => {
+        read[index] = await getSessionMetaFromTranscriptPath(transcriptPath);
+      },
+    );
+    for (const [index, transcriptPath] of files.entries()) {
+      const meta = read[index];
       if (!meta) {
         continue;
       }

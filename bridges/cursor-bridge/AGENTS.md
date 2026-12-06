@@ -62,6 +62,14 @@ is Grok-only. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
   session. A close a previous process recorded but did not finish (a restored
   tombstone) is finished by `src/session-tombstones.ts`, and resuming the same
   conversation waits for it first.
+- The SDK's JSONL store rewrote all of `run_events.ndjson` on every stream
+  update, so `src/run-event-log.ts` replaces its `runEvents.append` with an
+  append-only writer (one line and one `fdatasync` per event, per-run sequence
+  and idempotency keys seeded from one read). Every other store write still
+  goes through the SDK. The file's whole-file rewrites (`runEvents.delete`,
+  `runs.delete`) run on the writer's queue; never write that file another
+  way. On an SDK bump, re-check it as `docs/development/upgrade-agents.md`
+  (Cursor) describes.
 - `persistBarrier()` is a mandatory publication: it rejects when nothing
   reached disk, and prompt/steer dispatch, create, resume and identity-changing
   attach all wait for it. `schedulePersist()` is best-effort. Both share one

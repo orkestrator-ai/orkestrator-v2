@@ -660,9 +660,9 @@ esac`,
         expect(run1.calls).toContain("ipset add -exist allowed-domains 203.0.113.0/24 timeout 0");
         // One `ipset restore` for the ranges and one for the domains, not a
         // process per entry (efficiency report D-6).
-        expect(run1.calls.split("\n").filter((line) => line === "ipset -exist restore")).toHaveLength(
-          2,
-        );
+        expect(
+          run1.calls.split("\n").filter((line) => line === "ipset -exist restore"),
+        ).toHaveLength(2);
         expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).githubRanges).toBe("seed");
 
         // A day-old seed: fetch live and cache it in the container.

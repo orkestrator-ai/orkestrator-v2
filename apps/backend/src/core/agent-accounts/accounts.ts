@@ -429,7 +429,8 @@ async function switchActiveAccount(
     bumpUsageGeneration(context, platform);
     // A container bridge's next read goes through the start, which
     // reconciles the account, rather than reusing the last check.
-    if (previous !== undefined) context.runtime.localServers.containerConnections.forgetAgent(platform);
+    if (previous !== undefined)
+      context.runtime.localServers.containerConnections.forgetAgent(platform);
     accounts.readPlanUsage.invalidate(platform);
     accounts.planUsage.setActiveAccount(platform, accountId);
     accounts.forgetUsage(usageKey(context, platform, accountId));

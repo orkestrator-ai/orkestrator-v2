@@ -235,7 +235,9 @@ export async function githubRangesSeed(
  * The refresh in flight for `dataDir`'s seed, if any. A start that was served
  * a seed at once leaves its refresh running; tests await it here.
  */
-export function pendingGithubRangesSeedRefresh(dataDir: string): Promise<string | null> | undefined {
+export function pendingGithubRangesSeedRefresh(
+  dataDir: string,
+): Promise<string | null> | undefined {
   return inFlight.get(githubRangesSeedFile(dataDir));
 }
 

@@ -56,7 +56,7 @@ type LifecycleContext = Pick<CommandContext, "storage" | "emit"> &
 /**
  * A lifecycle operation can stop, restart or replace the container, and with
  * it every bridge inside: native reads must not reuse a connection checked
- * before it (`containers/bridge-connection-memo.ts`).
+ * before it (`container-bridge-connection-memo.ts`).
  */
 function forgetCheckedBridges(context: LifecycleContext, environment: Environment): void {
   if (environment.containerId) {

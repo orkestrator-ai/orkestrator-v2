@@ -11,7 +11,7 @@ import { PiCatalogProbes, type PiCatalogProbesOptions } from "./pi-catalog-probe
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { bridgeRestarts, type BridgeRestartCounter } from "./bridge-restarts.js";
 import { createLogger } from "@orkestrator/protocol/logger";
-import { ContainerBridgeConnectionMemo } from "./containers/bridge-connection-memo.js";
+import { ContainerBridgeConnectionMemo } from "./container-bridge-connection-memo.js";
 
 const log = createLogger("local-server");
 const BACKEND_SHUTTING_DOWN = "backend shutting down";
@@ -189,7 +189,7 @@ export class LocalServerRuntime {
   private readonly containerBridgeOperations = new Map<string, Promise<void>>();
   /**
    * Container bridge connections a start just checked, which native reads
-   * reuse for a short window (`containers/bridge-connection-memo.ts`).
+   * reuse for a short window (`container-bridge-connection-memo.ts`).
    */
   readonly containerConnections = new ContainerBridgeConnectionMemo();
   private shutdownRequested = false;

@@ -268,8 +268,8 @@ export function registerDockerCommands(
       // An environment's runtime starts through the lifecycle authority.
       await startAssignedContainerRuntimeTask(assigned.id, context);
     } else {
-      await startContainerWithAgentAccounts(context, null, id);
-      await ensureContainerProjectFilesAccess(id);
+      const labels = await startContainerWithAgentAccounts(context, null, id);
+      if (labels.projectFiles !== "none") await ensureContainerProjectFilesAccess(id);
     }
     const config = await storage.loadConfig();
     if (context.runtimeFlavor !== "agent-test") {

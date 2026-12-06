@@ -44,7 +44,7 @@ export interface ProviderRegistryDependencies {
   /**
    * Bridge coordinates, starting the bridge when it is not running. A `read`
    * may reuse a container bridge connection a start checked moments ago
-   * instead of running the start again (`containers/bridge-connection-memo.ts`).
+   * instead of running the start again (`container-bridge-connection-memo.ts`).
    */
   bridgeConnection(
     agent: BuildPipelineAgent,

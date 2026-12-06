@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import * as dockerImage from "../src/core/containers/image";
-import { environmentInputStatus } from "../src/core/portable-input-status";
+import { containerLabels, environmentInputStatus } from "../src/core/portable-input-status";
 import { stagePortableInputs } from "../src/core/portable-inputs";
 import {
   lifecycleEnvironment,
@@ -78,4 +78,35 @@ esac
       }
     });
   }
+});
+
+describe("containerLabels (efficiency 2002 D-1)", () => {
+  test("reads several labels in one inspect", async () => {
+    await withDockerScript(
+      `#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
+[ "$1" = inspect ] || exit 1
+printf 'rev-7\\t<no value>\\n'
+`,
+      async (log) => {
+        expect(await containerLabels("container-1", ["revision", "files"] as const)).toEqual({
+          revision: "rev-7",
+          files: null,
+        });
+        const calls = (await log.read()).split("\n").filter(Boolean);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toContain('index .Config.Labels "revision"');
+        expect(calls[0]).toContain('index .Config.Labels "files"');
+      },
+    );
+  });
+
+  test("a failed read leaves every label unknown", async () => {
+    await withDockerScript(`#!/bin/sh\nexit 1\n`, async () => {
+      expect(await containerLabels("container-1", ["revision", "files"] as const)).toEqual({
+        revision: null,
+        files: null,
+      });
+    });
+  });
 });

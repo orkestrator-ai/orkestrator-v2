@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   CONTAINER_BRIDGE_CONNECTION_REUSE_MS,
   ContainerBridgeConnectionMemo,
-} from "./bridge-connection-memo.js";
-import { LOCAL_SERVER_HEALTHY_REUSE_MS, LocalServerRuntime } from "../local-server-runtime.js";
+} from "./container-bridge-connection-memo.js";
+import { LOCAL_SERVER_HEALTHY_REUSE_MS, LocalServerRuntime } from "./local-server-runtime.js";
 
 const CONTAINER = "0123456789abcdef0123456789abcdef";
 
@@ -90,11 +90,15 @@ describe("container bridge connection memo", () => {
     const runtime = new LocalServerRuntime();
     const memo = runtime.containerConnections;
     try {
-      const started = await runtime.enqueueContainerBridgeOperation("claude", CONTAINER, async () => ({
-        hostPort: 5123,
-        authToken: "first",
-        wasRunning: false,
-      }));
+      const started = await runtime.enqueueContainerBridgeOperation(
+        "claude",
+        CONTAINER,
+        async () => ({
+          hostPort: 5123,
+          authToken: "first",
+          wasRunning: false,
+        }),
+      );
       expect(started.authToken).toBe("first");
       expect(memo.checked("claude", CONTAINER)).toEqual({ hostPort: 5123, authToken: "first" });
 

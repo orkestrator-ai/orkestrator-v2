@@ -1,6 +1,6 @@
 /**
  * The native-agent side of reusing a checked container bridge connection for
- * reads (efficiency report T-1, `containers/bridge-connection-memo.ts`).
+ * reads (efficiency report T-1, `container-bridge-connection-memo.ts`).
  */
 
 /**

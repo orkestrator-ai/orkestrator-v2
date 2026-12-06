@@ -174,7 +174,9 @@ async function start(fake: ReturnType<typeof fakeRunners>): Promise<void> {
 if [ "$1" = "inspect" ]; then printf 'false\\n'; fi
 exit 0
 `,
-    async () => startContainerWithAgentAccounts(context, environment, "container-1", fake.runners),
+    async () => {
+      await startContainerWithAgentAccounts(context, environment, "container-1", fake.runners);
+    },
   );
 }
 

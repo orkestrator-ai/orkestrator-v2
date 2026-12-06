@@ -75,6 +75,43 @@ export function providerCredentialsAllowed(
   ).has(provider);
 }
 
+/**
+ * Several of a container's labels in one `docker inspect` (efficiency report
+ * D-1). Labels never change for a container's life, so a start reads them
+ * once and passes them on. A label that is absent answers `null`; a failed
+ * read answers `null` for every label, as {@link containerLabel} does.
+ */
+export async function containerLabels<Name extends string>(
+  containerId: string,
+  labels: readonly Name[],
+): Promise<Record<Name, string | null>> {
+  const answer = Object.fromEntries(labels.map((label) => [label, null])) as Record<
+    Name,
+    string | null
+  >;
+  if (labels.length === 0) return answer;
+  try {
+    const { stdout } = await runCommand(
+      "docker",
+      [
+        "inspect",
+        "-f",
+        labels.map((label) => `{{ index .Config.Labels "${label}" }}`).join("\t"),
+        containerId,
+      ],
+      { timeoutMs: 10_000 },
+    );
+    const values = stdout.replace(/\r?\n$/, "").split("\t");
+    labels.forEach((label, index) => {
+      const value = values[index]?.trim();
+      answer[label] = value && value !== "<no value>" ? value : null;
+    });
+  } catch {
+    // Every label stays unknown.
+  }
+  return answer;
+}
+
 export async function containerLabel(containerId: string, label: string): Promise<string | null> {
   try {
     const { stdout } = await runCommand(

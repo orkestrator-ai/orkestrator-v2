@@ -19,7 +19,7 @@
  * entry it used. A bridge replaced outside all of those is noticed by the
  * first read after the window, or after the first request that fails.
  */
-import type { LocalServerKind } from "../local-server-runtime.js";
+import type { LocalServerKind } from "./local-server-runtime.js";
 
 /**
  * How long a passed check stands for reads. The same window local bridges
@@ -53,7 +53,8 @@ function sameContainer(known: string, id: string): boolean {
 function connectionOf(value: unknown): CheckedContainerBridge | undefined {
   if (!value || typeof value !== "object") return undefined;
   const { hostPort, authToken } = value as { hostPort?: unknown; authToken?: unknown };
-  if (typeof hostPort !== "number" || !Number.isInteger(hostPort) || hostPort <= 0) return undefined;
+  if (typeof hostPort !== "number" || !Number.isInteger(hostPort) || hostPort <= 0)
+    return undefined;
   if (typeof authToken !== "string" || !authToken) return undefined;
   return { hostPort, authToken };
 }

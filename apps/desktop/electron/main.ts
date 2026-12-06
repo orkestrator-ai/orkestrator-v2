@@ -43,7 +43,7 @@ import { aboutPanelIconPath, aboutPanelOptions } from "./about-panel.js";
 import { registerMainIpc } from "./ipc.js";
 import { resolveRuntimeRoots } from "./paths.js";
 import { createMainWindow, loadMainWindowRenderer, trustedRendererUrlFor } from "./window.js";
-import { StartupConnectionGate } from "./startup-connection-gate.js";
+import { isStartupDocumentUrl, StartupConnectionGate } from "./startup-connection-gate.js";
 import {
   bindStartupWindow,
   openStartupWindow,
@@ -1333,7 +1333,9 @@ function registerIpc(): void {
     listConnections: (event) => {
       // The startup document loaded before its connection: it keeps its
       // connecting state until main loads the window's workspace document.
-      startupConnection.assertConnected(event);
+      const startupState = startupConnection.stateFor(event);
+      if (startupState)
+        return { activeConnectionId: LOCAL_CONNECTION_ID, connections: [], startupState };
       return manager().getList(controlScopeForEvent(event));
     },
     probeConnection: (connectionId) => {
@@ -1632,6 +1634,15 @@ async function startApplication(): Promise<void> {
   ]);
   const catalogueStore = new NativeDeviceCatalogueStore(path.join(dataDir, "connections"));
   let localStartError: Error | null = null;
+  const localExit: { error?: Error } = {};
+  let localHandoffStarted = false;
+  const handleLocalStartFailure = async (error: unknown) => {
+    // A client-only desktop can still open saved remote machines.
+    const saved = await catalogueStore.load().catch(() => null);
+    desktopLog.error("backend.start-failed", { error: formatLogError(error) });
+    if (isAgentTest || !saved || saved.backends.length === 0) throw error;
+    return error instanceof Error ? error : new Error(String(error));
+  };
   const startLocal = () =>
     backendProcess.start({
       isDev,
@@ -1664,8 +1675,16 @@ async function startApplication(): Promise<void> {
         liveLogPolicy.onEvent(event, payload);
         if (connectionManager) connectionManager.handleLocalEvent(event, payload);
       },
-      onUnexpectedExit: (error, exit) => {
+      onUnavailable: (error) => {
+        localExit.error = error;
+        backend = null;
         connectionManager?.markLocalBackendUnavailable();
+      },
+      onUnexpectedExit: (error, exit) => {
+        if (!localHandoffStarted) {
+          logBackendExit(error, exit, false);
+          return;
+        }
         emitToConnection("local", "local-backend-unavailable", { message: error.message });
         publishConnectionLists();
         // Shortly after a remote-requested update, relaunch instead of a modal
@@ -1682,7 +1701,7 @@ async function startApplication(): Promise<void> {
   // The first window opens while the Local backend starts and shows its
   // connecting state until the connection is ready (plan item 3005). The
   // backend is spawned first; the window is bound only after `startLocal`
-  // has seen its ready line, read its auth file and opened its event stream,
+  // has seen its ready line, read its auth file and started its event listener,
   // and the connections have initialised.
   const localStart = startLocal();
   // Awaited below; until then a failed start must not count as unhandled.
@@ -1725,10 +1744,11 @@ async function startApplication(): Promise<void> {
       if (!quitReopen.isQuitting()) void weeklyCheck?.windowReady();
     }),
   );
+  let pendingWindow: Awaited<ReturnType<typeof openStartupWindow<BrowserWindow>>> | undefined;
   try {
     await partitionSweeps;
     launchTimeline.mark("partitions-swept");
-    const pendingWindow = await openStartupWindow(
+    pendingWindow = await openStartupWindow<BrowserWindow>(
       startupWindowDeps,
       startupWindow,
       persistedActiveConnectionId,
@@ -1736,15 +1756,13 @@ async function startApplication(): Promise<void> {
     // The window is up; the toolchain download progress, if any, is done.
     await toolchainProgress.close();
     try {
-      backend = await localStart;
+      const client = await localStart;
+      if (localExit.error) throw localExit.error;
+      if (quitReopen.isQuitting()) return;
+      backend = client;
     } catch (error) {
-      // A client-only desktop keeps its saved remote machines usable when the
-      // local execution backend cannot start. Without any, there is nothing to
-      // show and startup fails as before.
-      const saved = await catalogueStore.load().catch(() => null);
-      desktopLog.error("backend.start-failed", { error: formatLogError(error) });
-      if (isAgentTest || !saved || saved.backends.length === 0) throw error;
-      localStartError = error instanceof Error ? error : new Error(String(error));
+      if (quitReopen.isQuitting()) return;
+      localStartError = await handleLocalStartFailure(error);
     }
     sshPrompts = new SshPromptBroker(() => {
       const context = focusedContext();
@@ -1780,6 +1798,11 @@ async function startApplication(): Promise<void> {
       onStateChange: relayedLifecycle.onStateChange,
     });
     await connectionManager.initialize();
+    if (localExit.error && !localStartError) {
+      localStartError = await handleLocalStartFailure(localExit.error);
+    }
+    if (quitReopen.isQuitting()) return;
+    localHandoffStarted = true;
     launchTimeline.mark("connection-initialised");
     if (backend && runtimeFlavor !== "agent-test") {
       const manager = connectionManager;
@@ -1820,6 +1843,15 @@ async function startApplication(): Promise<void> {
     // The startup window shows its failure screen behind the startup failure
     // dialog instead of waiting for a connection that will not come.
     startupConnection.fail();
+    const window = pendingWindow?.window;
+    if (
+      !quitReopen.isQuitting() &&
+      window &&
+      !window.isDestroyed() &&
+      isStartupDocumentUrl(window.webContents.getURL())
+    ) {
+      await startupWindow.waitForFailureScreen();
+    }
     throw error;
   }
   startupComplete = true;

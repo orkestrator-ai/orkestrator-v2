@@ -1152,16 +1152,19 @@ describe("main IPC registration", () => {
   test("always answers the sync connection list, with null when main cannot list", async () => {
     const harness = createHarness();
     harness.listConnections.mockImplementationOnce(() => {
-      throw new Error("[desktop-connection-starting] Orkestrator is still starting.");
+      throw new Error("Unexpected failure");
     });
     expect(harness.invokeSync("orkestrator:connections:list-sync")).toBeNull();
-    // The invoke form carries the error, which the renderer reads.
-    harness.listConnections.mockImplementationOnce(() => {
-      throw new Error("[desktop-connection-starting] Orkestrator is still starting.");
-    });
-    await expect(harness.invoke("orkestrator:connections:list")).rejects.toThrow(
-      "[desktop-connection-starting]",
-    );
+  });
+
+  test("startup polling returns status through invoke and no identity through sendSync", async () => {
+    const harness = createHarness();
+    for (const startupState of ["starting", "failed"] as const) {
+      const reply = { activeConnectionId: "local", connections: [], startupState };
+      harness.listConnections.mockReturnValue(reply);
+      expect(harness.invokeSync("orkestrator:connections:list-sync")).toBeNull();
+      await expect(harness.invoke("orkestrator:connections:list")).resolves.toEqual(reply);
+    }
   });
 
   test("returns null when the clipboard image is empty", async () => {

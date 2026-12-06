@@ -8,6 +8,7 @@ import { desktopTitleBarStyle } from "./title-bar-inset.js";
 import { installRendererDiagnostics } from "./renderer-diagnostics.js";
 import { installRendererPermissionPolicy } from "./renderer-permissions.js";
 import { installRendererRecovery } from "./renderer-recovery.js";
+import { loadStartupDocument } from "./startup-window.js";
 import { isTrustedRendererUrl } from "./trusted-renderer-url.js";
 
 export { isTrustedRendererUrl };
@@ -164,8 +165,14 @@ export async function createMainWindow(options: CreateMainWindowOptions): Promis
 
   await options.beforeLoad?.(mainWindow);
 
-  await loadMainWindowRenderer(mainWindow, options, options.query);
-  if (options.isDev && options.openDevTools !== false) {
+  if (options.query) {
+    await loadStartupDocument(mainWindow, (window) =>
+      loadMainWindowRenderer(window, options, options.query),
+    );
+  } else {
+    await loadMainWindowRenderer(mainWindow, options);
+  }
+  if (!mainWindow.isDestroyed() && options.isDev && options.openDevTools !== false) {
     mainWindow.webContents.openDevTools({ mode: "detach" });
   }
 

@@ -96,6 +96,8 @@ export interface ConnectionList {
   credentialStorage?: "secure" | "session-only";
   /** Whether the desktop-owned Local backend can currently accept work. */
   localAvailable?: boolean;
+  /** Present only on the asynchronous IPC reply to the tagged startup document. */
+  startupState?: "starting" | "failed";
   /** Client feature flags (federation, SSH routes, route fallback). */
   features?: { federation: boolean; sshRoutes: boolean; routeFallback: boolean };
   /** Route kinds this client can open itself. */
@@ -430,31 +432,4 @@ function parseFederatedSummaryFields(
     });
   }
   return result;
-}
-
-/**
- * Main's answer to a desktop window whose document loaded before its
- * connection was ready (efficiency plan item 3005). The first window opens
- * while the Local backend starts; until main has bound it to its connection
- * and reloaded it, its connection-list request fails with one of these codes
- * as a bracketed prefix. `starting`: keep showing the connecting state and
- * ask again. `failed`: the connection will not come; show the failure screen.
- */
-export const DESKTOP_CONNECTION_STARTING_CODE = "desktop-connection-starting";
-export const DESKTOP_CONNECTION_FAILED_CODE = "desktop-connection-failed";
-
-export type DesktopConnectionStartupState = "starting" | "failed";
-
-/** The startup state an IPC error carries, or null for any other error. */
-export function desktopConnectionStartupState(
-  error: unknown,
-): DesktopConnectionStartupState | null {
-  const message =
-    error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
-  if (!message) return null;
-  // Electron prefixes the message it carries across `invoke`; the code is
-  // found wherever it starts.
-  if (message.includes(`[${DESKTOP_CONNECTION_STARTING_CODE}]`)) return "starting";
-  if (message.includes(`[${DESKTOP_CONNECTION_FAILED_CODE}]`)) return "failed";
-  return null;
 }

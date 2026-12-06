@@ -26,6 +26,10 @@ function createHarness() {
   const writeClipboardText = mock((_text: string) => undefined);
 
   class FakeBrowserWindow {
+    isDestroyed(): boolean {
+      return false;
+    }
+
     readonly webContents = {
       mainFrame: {},
       session: {

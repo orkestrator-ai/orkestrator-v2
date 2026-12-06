@@ -614,7 +614,8 @@ export function registerMainIpc({
     // A sync request must always be answered: a window still connecting
     // (efficiency plan item 3005) or no longer registered gets null.
     try {
-      event.returnValue = listConnections(event);
+      const list = listConnections(event);
+      event.returnValue = list.startupState ? null : list;
     } catch {
       event.returnValue = null;
     }

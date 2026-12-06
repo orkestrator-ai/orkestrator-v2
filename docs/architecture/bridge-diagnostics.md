@@ -178,14 +178,14 @@ The first window opens while the Local backend starts (efficiency plan item
 document is loaded with an `orkestrator-startup=pending` query
 (`apps/desktop/electron/startup-connection-gate.ts`), so its log shows
 `checking` with no `ready`: main answers that document's connection-list
-request with a `[desktop-connection-starting]` error, each of which restarts
+request with `startupState: "starting"`, which restarts
 the renderer's ten-second deadline, and the window keeps its "Starting
 Orkestrator…" screen. Once the backend is ready and the connections have
 initialised, main binds the window and loads the renderer again without the
 query; that second document logs `checking`, `ready` and `mounted`. When
-startup fails, the answer becomes `[desktop-connection-failed]` and the
-startup document shows its failure screen (`backend-unavailable`) behind the
-startup failure dialog. A startup document never mounts the workspace: its
+startup fails, the answer becomes `startupState: "failed"` and the startup
+document shows its failure screen (`backend-unavailable`). Main waits for
+that marker for up to one second before running the startup-failure reporter. A startup document never mounts the workspace: its
 preload ran before the window had a connection, so it holds no identity or
 gateway.
 

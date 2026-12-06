@@ -161,22 +161,43 @@ export function trackStartupWindow(timeline: LaunchTimeline, onReady?: () => voi
   let loaded = false;
   let painted = false;
   let closed = false;
+  let failureShown = false;
+  let finishWaitingForFailure: (() => void) | undefined;
   return {
     created(window: StartupWindowLike) {
       timeline.mark("first-window-created");
       window.once("closed", () => {
         closed = true;
+        finishWaitingForFailure?.();
       });
       const contents = window.webContents;
       contents?.on("console-message", ({ frame, message }) => {
         if (closed || frame !== contents.mainFrame || typeof message !== "string") return;
-        if (desktopStartupEventOf(message) === "mounted") timeline.mark("workspace-mounted");
+        const event = desktopStartupEventOf(message);
+        if (event === "mounted") timeline.mark("workspace-mounted");
+        if (event === "backend-unavailable") {
+          failureShown = true;
+          finishWaitingForFailure?.();
+        }
       });
       window.once("ready-to-show", () => {
         if (closed) return;
         timeline.mark("first-window-shown");
         painted = true;
         if (loaded) onReady?.();
+      });
+    },
+    /** Give the tagged renderer time to publish its failure before reporting and quitting. */
+    async waitForFailureScreen() {
+      if (closed || failureShown) return;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timeout);
+          finishWaitingForFailure = undefined;
+          resolve();
+        };
+        const timeout = setTimeout(finish, 1_000);
+        finishWaitingForFailure = finish;
       });
     },
     loaded() {

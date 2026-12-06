@@ -3,12 +3,12 @@ id: 3005
 title: "First window while the backend starts"
 phase: 3
 plan: "D-4 (large part)"
-status: done
+status: in-progress
 depends_on: [3001]
 blocked_by: ""
 owner: "pipeline backend-startup-window-8a2f734e34bd"
 branch: "backend-startup-window-8a2f734e34bd-r1"
-pr: "opened by the build pipeline from backend-startup-window-8a2f734e34bd-r1"
+pr: ""
 updated: 2026-12-06
 ---
 
@@ -56,7 +56,7 @@ backend is ready.
 
 - [x] A window created before the backend is ready shows the connecting state and mounts the workspace once the connection initialises.
 - [x] A backend that fails to start still shows the existing failure path in that window.
-- [x] `mise run test:agent:electron` passes.
+- [ ] `mise run test:agent:electron` passes. The 2026-12-06 macOS run at `b60b7a1cd` failed. See the validation notes below.
 
 ## Invariants to keep
 
@@ -85,21 +85,22 @@ backend is ready.
 ### What changed
 
 The first window is now created right after the partition sweeps, while the
-Local backend starts; it is no longer created after the backend's ready line,
-auth file, event stream and connection initialisation. Its first document is
+Local backend starts. Its first document is
 the renderer loaded with the query `orkestrator-startup=pending`
 (`apps/desktop/electron/startup-connection-gate.ts`). Main recognises that
-document by its URL and answers its connection check with a coded
-`[desktop-connection-starting]` error, so the renderer stays on its existing
+document by its URL and answers its connection check with
+`startupState: "starting"`, so the renderer stays on its existing
 "Starting Orkestrator… Connecting to your workspace…" screen. Once the
 connections have initialised, main binds the window to its connection,
 attaches its window context and loads the renderer again without the tag
 (`apps/desktop/electron/startup-window.ts`). That document reads identity and
 gateway through the preload, as every window's does, and mounts the
-workspace. If startup fails, the gate answers `[desktop-connection-failed]`
-and the renderer shows its existing "Orkestrator couldn't connect" screen at
-once, under the existing startup-failure dialog, which now has a window to
-attach to.
+workspace. If a reload supersedes startup's navigation, Electron retries
+the intended document once. Closing the window during its first load follows
+the normal last-window policy. If startup fails while the tagged document is
+open, the gate answers `startupState: "failed"` and the renderer shows its
+existing "Orkestrator couldn’t connect" screen. Main waits for that screen's
+marker for up to one second before running the startup-failure reporter.
 
 The launch timeline gained `first-window-bound` (the window was bound to its
 connection) and `workspace-mounted` (the renderer's new `[DesktopStartup]
@@ -109,28 +110,26 @@ covers the whole path.
 
 ### Reads before the workspace mounts
 
-Every read the startup document makes, and what it does while the backend is
-not there yet:
+Both documents apply the renderer log level from local storage and report
+the debug setting to main. These operations need no backend.
 
-| Read | Where | Backend absent (startup document) |
+| Read | Tagged startup document | Untagged workspace document before first commit |
 | --- | --- | --- |
-| `orkestrator:connections:list-sync` | preload, at document load | Main answers `null` (the handler now catches the gate's throw). The preload exposes no backend identity (`backendId`, `localInstallationId`). |
-| `orkestrator:connections:gateway-sync` | preload, at document load | Main throws "The window is still connecting" for a startup document; the handler answers `null`, so no gateway, token or `localGatewayBaseUrl` is exposed. The IPC-only `window.orkestrator` API is still exposed. |
-| Renderer log level | `applyRendererLogLevel`, localStorage | Local to the document; no backend needed. |
-| Renderer debug report | `reportRendererDebugLogging`, IPC `set-renderer-debug` | Main only; no backend needed. |
-| Connection check | `waitForDesktopConnection` → `connections.list` | Main throws `[desktop-connection-starting]`; the renderer keeps the connecting screen and restarts its 10 s deadline on each such answer. After a failure, `[desktop-connection-failed]` ends the wait at once on the failure screen. |
-| `get_config` and everything after it | workspace mount | Never reached in the startup document: it runs only after `ready`, which only the untagged document reaches. Diagnostics, the command-scope snapshot and the catalogue hydrate start after `ready` too. |
+| Preload sync connection list and gateway snapshot | Both return `null`. The IPC-only API is available without backend identity, gateway or token. | Reads the bound connection's identity and the available gateway. Unavailable Local has no usable gateway, so desktop IPC stays available for recovery. |
+| `connections.list` | `startupState: "starting"` resets the ten-second deadline. `"failed"` shows the failure screen immediately. A silent main process still times out. | Reads the current binding and availability from main. Ordinary IPC failures retry serially within the existing deadline. |
+| `get_config` in `waitForDesktopConnection` | Skipped. | Required only when Local is selected and advertised available. A failed read retries serially, starting again with the connection list. A hung request times out. If the new list reports Local unavailable, the renderer can mount in degraded mode. |
+| Command-scope snapshot in `startRenderer` | Skipped. | Starts a best-effort local snapshot read for the proven or remembered node. It needs no live backend. A missing snapshot, timeout or unavailable store leaves the normal workspace hydration path. |
+| Agent-model catalogue cache in `startApp` | Skipped. | Waits up to two seconds before rendering. A missing, failed or slow cache leaves the bundled fallbacks, and catalogue seeding runs after render. |
 
 ### Auth file and event stream ordering
 
-The window is bound only after `startLocal` has resolved (the backend printed
-its ready line, its auth file was read and its event stream opened) and the
-`ConnectionManager` has initialised. Only then does main load the untagged
-document, the first one whose preload reads a gateway. The startup document
-never receives a gateway or token, so the renderer cannot read a token before
-the backend has written it. A spawned backend is never treated as ready: the
-binding waits on the same `localStart` promise as before, which settles only
-on the ready line.
+For Local, binding follows the ready line, the authentication-file read,
+the event-listener start and connection-manager initialisation. The stream's
+first successful response can arrive later. The `backend-connected` timing
+mark records that response when it arrives. If the child exits before handoff,
+startup handles the failed Local connection through the existing failure or
+saved-remotes path. The tagged document receives no gateway or credentials.
+The untagged document reads the gateway only after main has bound the window.
 
 ### Measurements
 
@@ -213,8 +212,9 @@ with the base runs under `output/launch-timings/base/`.
   mounts once the connection initialises:
   - `apps/desktop/tests/startup-window.test.ts`: opens tagged and unbound,
     then binds, attaches and loads the workspace only when told; covers
-    closing it while connecting, a failed bind, a quit during the bind, a
-    partition chosen for another connection, and a failed workspace load;
+    closing it during the initial load, a failed bind, a quit during the
+    bind, a partition chosen for another connection, a failed workspace load
+    and a reload that aborts the workspace navigation;
   - `apps/web/src/lib/desktop-startup.test.ts`: keeps waiting past the
     deadline while main answers "starting", and emits the `mounted` marker;
   - `apps/desktop/tests/launch-timeline.test.ts` and
@@ -222,21 +222,17 @@ with the base runs under `output/launch-timings/base/`.
     first-load-only tag;
   - live, the log order above on `eff3005-after`.
 - A backend that fails to start shows the existing failure path:
-  - the gate answers `[desktop-connection-failed]` once `startApplication`'s
-    catch calls `fail()`
-    (`startup-window.test.ts`, "startup connection gate");
-  - the renderer ends the wait at once on its failure screen
-    (`desktop-startup.test.ts`, "ends the wait at once when main reports the
-    connection failed");
-  - the startup-failure dialog (`handleStartupFailure`) is unchanged and now
-    has the open window as its parent.
-
-  A live forced failure was not run: `dev:test` picks fresh ports on every
-  start, so a port collision cannot be arranged reliably, and the ticket does
-  not allow touching the real data directory.
-- Screenshots of the two startup states, rendered from the real renderer
-  bundle with a stand-in `window.orkestrator` answering "starting" and
-  "failed", are in the PR.
+  - the gate answers `startupState: "failed"` once `startApplication` calls
+    `fail()`, and the renderer ends the wait on its failure screen.
+  - `e2e/agent-testing/startup-handoff-electron.spec.ts` uses real Electron,
+    preload IPC and the Vite renderer on a disposable profile. It makes the
+    backend child fail before readiness and exit after readiness while the
+    tagged load is pending. Both cases require the failure screen before quit.
+- The 2026-12-06 macOS suite for `b60b7a1cd` recorded 77 passed, 2 failed,
+  11 skipped and 2 did not run. The relayed-events launch aborted during the
+  workspace handoff. The seeded service-preview restart returned generation 4
+  when the spec expected a newer generation. The package left that failure
+  undetermined.
 - `mise run test:agent:electron`, at c3eb0a5ef, passed on beelink (Linux,
   2026-12-06): 86 passed, 6 skipped, 0 failed, 0 flaky, in 1416 s. It ran
   under `xvfb-run` with a private openbox and `dbus-run-session`, because on
@@ -248,9 +244,11 @@ with the base runs under `output/launch-timings/base/`.
 
 ### Branch name
 
-The build pipeline created the branch as
-`backend-startup-window-8a2f734e34bd-r1`, without the ID; the PR title carries
-3005, as for 3001.
+The pipeline owns `backend-startup-window-8a2f734e34bd-r1`, which lacks the
+item ID required by the efficiency board. The intended delivery branch is
+`efficiency-3005-backend-startup-window`. Set the source branch through
+the pipeline's environment before it opens the PR, and keep 3005 in the
+PR title.
 
 ### Open for the user
 

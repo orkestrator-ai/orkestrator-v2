@@ -1,8 +1,5 @@
 import { LOCAL_CONNECTION_ID, type ConnectionList } from "@orkestrator/protocol/connections";
-import {
-  cleanupFailedDesktopWindow,
-  releaseBoundWindowIfQuitting,
-} from "./desktop-window-lifecycle.js";
+import { releaseBoundWindowIfQuitting } from "./desktop-window-lifecycle.js";
 import { STARTUP_DOCUMENT_QUERY } from "./startup-connection-gate.js";
 
 /**
@@ -13,8 +10,8 @@ import { STARTUP_DOCUMENT_QUERY } from "./startup-connection-gate.js";
  * are done, alongside the backend spawn. Its first document is tagged
  * (`startup-connection-gate.ts`), so it shows the renderer's connecting state
  * and never mounts the workspace. `bindStartupWindow` runs once the backend
- * has printed its ready line, its auth file has been read, its event stream is
- * open and the connections have initialised: it binds the window to its
+ * has printed its ready line, its auth file has been read, its event listener has
+ * started and the connections have initialised: it binds the window to its
  * connection, attaches the window's context, and loads the renderer again
  * without the tag. That document reads the window's identity and gateway as
  * every window's does, and mounts the workspace.
@@ -83,6 +80,28 @@ export type StartupWindowHandle<W> = {
   closedWhileConnecting(): boolean;
 };
 
+/** Electron reports a superseded main-frame load as Chromium net error -3. */
+export async function loadStartupDocument<W extends StartupWindowLike>(
+  window: W,
+  load: (window: W) => Promise<void>,
+): Promise<void> {
+  try {
+    await load(window);
+  } catch (error) {
+    if (window.isDestroyed()) return;
+    if (!(error instanceof Error) || !("code" in error) || error.code !== "ERR_ABORTED") {
+      throw error;
+    }
+    // A reload can restart the tagged document. Retry the intended URL once
+    // so the handoff cannot succeed while the window still has the tag.
+    try {
+      await load(window);
+    } catch (retryError) {
+      if (!window.isDestroyed()) throw retryError;
+    }
+  }
+}
+
 export async function openStartupWindow<W extends StartupWindowLike>(
   deps: StartupWindowDependencies<W>,
   tracker: StartupWindowTracker<W>,
@@ -99,22 +118,18 @@ export async function openStartupWindow<W extends StartupWindowLike>(
     slotReleased = true;
     deps.releaseSlot(slot);
   };
-  let created: W | null = null;
   try {
     const window = await deps.createWindow({
       partition: deps.partitionFor(slot, partitionConnectionId, usesLegacyDefaultSession),
       query: { ...STARTUP_DOCUMENT_QUERY },
       beforeLoad: (createdWindow) => {
-        created = createdWindow;
+        deps.markMainWindowCreated();
         tracker.created(createdWindow);
         // Closed while it connects: its slot goes back here. Once attached,
         // its context's close handler releases everything instead.
         createdWindow.once("closed", releaseSlot);
       },
     });
-    // It is the user's main window from now: closing it follows the usual
-    // all-windows-closed policy.
-    deps.markMainWindowCreated();
     return {
       window,
       scope,
@@ -128,8 +143,6 @@ export async function openStartupWindow<W extends StartupWindowLike>(
       closedWhileConnecting: () => !attached && window.isDestroyed(),
     };
   } catch (error) {
-    const window = created as W | null;
-    if (window && !window.isDestroyed()) window.destroy();
     releaseSlot();
     throw error;
   }
@@ -153,8 +166,9 @@ export async function bindStartupWindow<W extends StartupWindowLike>(
   try {
     connections = await deps.bind(scope, deps.activeConnectionId());
   } catch (error) {
-    if (!window.isDestroyed()) window.destroy();
+    deps.releaseScope(scope);
     handle.releaseSlot();
+    if (window.isDestroyed()) return;
     throw error;
   }
   // A quit may have stopped the Local backend while the binding was pending.
@@ -178,35 +192,19 @@ export async function bindStartupWindow<W extends StartupWindowLike>(
     // Its renderer partition belongs to the connection it expected to
     // restore. Open the usual window on the one that was bound instead.
     deps.releaseScope(scope);
-    window.destroy();
     await deps.openReplacement(activeConnectionId);
+    if (!window.isDestroyed()) window.destroy();
     return;
   }
-  handle.markAttached();
   try {
     deps.attach(window, scope, slot, activeConnectionId);
   } catch (error) {
-    cleanupFailedDesktopWindow({
-      window,
-      registered: false,
-      releaseScope: () => deps.releaseScope(scope),
-      releaseSlot: () => deps.releaseSlot(slot),
-    });
+    deps.releaseScope(scope);
+    handle.releaseSlot();
     throw error;
   }
+  handle.markAttached();
   deps.bound();
-  try {
-    await deps.loadWorkspace(window);
-  } catch (error) {
-    // Closed during the load: its context's close handler released it.
-    if (window.isDestroyed()) return;
-    cleanupFailedDesktopWindow({
-      window,
-      registered: true,
-      releaseScope: () => deps.releaseScope(scope),
-      releaseSlot: () => deps.releaseSlot(slot),
-    });
-    throw error;
-  }
-  tracker.loaded();
+  await loadStartupDocument(window, deps.loadWorkspace);
+  if (!window.isDestroyed()) tracker.loaded();
 }

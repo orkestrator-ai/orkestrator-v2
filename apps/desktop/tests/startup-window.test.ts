@@ -1,11 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, mock, test } from "bun:test";
-import {
-  DESKTOP_CONNECTION_FAILED_CODE,
-  DESKTOP_CONNECTION_STARTING_CODE,
-  desktopConnectionStartupState,
-  type ConnectionList,
-} from "@orkestrator/protocol/connections";
+import type { ConnectionList } from "@orkestrator/protocol/connections";
+import { registerWindowAllClosedQuit } from "../electron/quit-policy.js";
 import {
   STARTUP_DOCUMENT_QUERY,
   StartupConnectionGate,
@@ -13,6 +9,7 @@ import {
 } from "../electron/startup-connection-gate.js";
 import {
   bindStartupWindow,
+  loadStartupDocument,
   openStartupWindow,
   type StartupWindowDependencies,
 } from "../electron/startup-window.js";
@@ -43,6 +40,7 @@ function list(activeConnectionId = "local"): ConnectionList {
 }
 
 function harness(options: { legacy?: boolean; bound?: string } = {}) {
+  let firstLoad: (window: FakeWindow) => Promise<void> = async () => {};
   const steps: string[] = [];
   const windows: FakeWindow[] = [];
   let legacyClaimed = options.legacy === false;
@@ -69,10 +67,11 @@ function harness(options: { legacy?: boolean; bound?: string } = {}) {
         windows.push(window);
         input.beforeLoad(window);
         steps.push(`load:${JSON.stringify(input.query)}`);
+        await loadStartupDocument(window, firstLoad);
         return window;
       },
     ),
-    markMainWindowCreated: mock(() => undefined),
+    markMainWindowCreated: mock((): void => undefined),
     bind: mock((scope: string, connectionId: string) => {
       steps.push(`bind:${scope}:${connectionId}`);
       return bindResult();
@@ -101,6 +100,9 @@ function harness(options: { legacy?: boolean; bound?: string } = {}) {
     tracker,
     steps,
     windows,
+    setFirstLoad(load: typeof firstLoad) {
+      firstLoad = load;
+    },
     setBind(result: () => Promise<ConnectionList>) {
       bindResult = result;
     },
@@ -126,22 +128,12 @@ describe("startup connection gate", () => {
     const gate = new StartupConnectionGate();
     const startup = { senderFrame: { url: "http://127.0.0.1:1420/?orkestrator-startup=pending" } };
     const workspace = { senderFrame: { url: "http://127.0.0.1:1420/" } };
-    const answer = () => {
-      try {
-        gate.assertConnected(startup);
-        return null;
-      } catch (error) {
-        return error as Error;
-      }
-    };
-    expect(answer()?.message).toStartWith(`[${DESKTOP_CONNECTION_STARTING_CODE}]`);
-    expect(desktopConnectionStartupState(answer())).toBe("starting");
-    expect(() => gate.assertConnected(workspace)).not.toThrow();
-    expect(() => gate.assertConnected(undefined)).not.toThrow();
+    expect(gate.stateFor(startup)).toBe("starting");
+    expect(gate.stateFor(workspace)).toBeUndefined();
+    expect(gate.stateFor()).toBeUndefined();
     gate.fail();
-    expect(answer()?.message).toStartWith(`[${DESKTOP_CONNECTION_FAILED_CODE}]`);
-    expect(desktopConnectionStartupState(answer())).toBe("failed");
-    expect(() => gate.assertConnected(workspace)).not.toThrow();
+    expect(gate.stateFor(startup)).toBe("failed");
+    expect(gate.stateFor(workspace)).toBeUndefined();
   });
 });
 
@@ -181,16 +173,19 @@ describe("startup window", () => {
     expect(tracker.loaded).not.toHaveBeenCalled();
   });
 
-  test("a failed bind closes the window and releases its slot", async () => {
+  test("a failed bind releases its resources and keeps the tagged window for failure reporting", async () => {
     const { deps, tracker, setBind } = harness();
     const handle = await openStartupWindow(deps, tracker, null);
     setBind(async () => {
       throw new Error("bind failed");
     });
     await expect(bindStartupWindow(deps, handle, tracker)).rejects.toThrow("bind failed");
-    expect(handle.window.isDestroyed()).toBe(true);
+    expect(handle.window.isDestroyed()).toBe(false);
+    expect(deps.releaseScope).toHaveBeenCalledWith("scope-1");
     expect(deps.releaseSlot).toHaveBeenCalledTimes(1);
     expect(deps.attach).not.toHaveBeenCalled();
+    handle.window.destroy();
+    expect(deps.releaseSlot).toHaveBeenCalledTimes(1);
   });
 
   test("a quit during the bind releases the scope and slot without attaching", async () => {
@@ -224,7 +219,8 @@ describe("startup window", () => {
     await expect(bindStartupWindow(failing.deps, handle, failing.tracker)).rejects.toThrow(
       "load failed",
     );
-    expect(handle.window.isDestroyed()).toBe(true);
+    expect(handle.window.isDestroyed()).toBe(false);
+    expect(failing.deps.loadWorkspace).toHaveBeenCalledTimes(1);
     expect(failing.tracker.loaded).not.toHaveBeenCalled();
 
     const closing = harness();
@@ -234,5 +230,49 @@ describe("startup window", () => {
       throw new Error("ERR_ABORTED");
     });
     await expect(bindStartupWindow(closing.deps, closed, closing.tracker)).resolves.toBeUndefined();
+  });
+  for (const [platform, alwaysQuit, quits] of [
+    ["darwin", false, false],
+    ["darwin", true, true],
+    ["linux", false, true],
+    ["win32", false, true],
+  ] as const) {
+    test(`closing during the first navigation follows the close policy on ${platform} (supervised: ${alwaysQuit})`, async () => {
+      const { deps, tracker, windows, setFirstLoad } = harness();
+      const loading = Promise.withResolvers<void>();
+      setFirstLoad(() => loading.promise);
+      const app = Object.assign(new EventEmitter(), { quit: mock(() => undefined) });
+      const policy = registerWindowAllClosedQuit({
+        app: app as unknown as Electron.App,
+        platform,
+        alwaysQuit,
+      });
+      deps.markMainWindowCreated.mockImplementation(policy.markMainWindowCreated);
+      const opening = openStartupWindow(deps, tracker, null);
+      const window = windows[0]!;
+      window.once("closed", () => app.emit("window-all-closed"));
+      window.destroy();
+      loading.reject(Object.assign(new Error("navigation cancelled"), { code: "ERR_ABORTED" }));
+
+      const handle = await opening;
+      await bindStartupWindow(deps, handle, tracker);
+      expect(app.quit).toHaveBeenCalledTimes(quits ? 1 : 0);
+      expect(deps.releaseSlot).toHaveBeenCalledTimes(1);
+      expect(deps.bind).not.toHaveBeenCalled();
+      expect(tracker.loaded).not.toHaveBeenCalled();
+    });
+  }
+
+  test("a reload that aborts the workspace navigation retries the untagged load once", async () => {
+    const { deps, tracker } = harness();
+    const handle = await openStartupWindow(deps, tracker, null);
+    deps.loadWorkspace.mockRejectedValueOnce(
+      Object.assign(new Error("navigation cancelled"), { code: "ERR_ABORTED" }),
+    );
+    await bindStartupWindow(deps, handle, tracker);
+    expect(handle.window.isDestroyed()).toBe(false);
+    expect(deps.loadWorkspace.mock.calls).toEqual([[handle.window], [handle.window]]);
+    expect(tracker.loaded).toHaveBeenCalledTimes(1);
+    expect(deps.attach).toHaveBeenCalledTimes(1);
   });
 });

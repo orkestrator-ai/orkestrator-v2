@@ -1,4 +1,3 @@
-import { desktopConnectionStartupState } from "@orkestrator/protocol/connections";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { emitDesktopStartupMarker } from "./desktop-startup-marker";
 
@@ -58,6 +57,16 @@ export function waitForDesktopConnection({
           // This round trip proves the preload and trusted IPC route both work.
           const connections = await api.connections.list();
           if (finished) return;
+          if (connections.startupState === "failed") {
+            finish("backend-unavailable");
+            return;
+          }
+          if (connections.startupState === "starting") {
+            timer.clear(deadline);
+            deadline = timer.set(() => finish(failure), timeoutMs);
+            retry = timer.set(() => void attempt(), retryDelayMs);
+            return;
+          }
           failure = "backend-unavailable";
           // Remote connection recovery/settings remain accessible when a remote
           // host is offline. A permanently failed Local backend is mountable too:
@@ -69,18 +78,9 @@ export function waitForDesktopConnection({
           finish("ready");
           return;
         }
-      } catch (error) {
+      } catch {
         // Requests and their responses can contain private data. Only the
         // phase is reported, once the bounded recovery attempt has expired.
-        const startup = desktopConnectionStartupState(error);
-        if (startup === "failed") {
-          finish("backend-unavailable");
-          return;
-        }
-        if (startup === "starting" && !finished) {
-          timer.clear(deadline);
-          deadline = timer.set(() => finish(failure), timeoutMs);
-        }
       }
       if (!finished) retry = timer.set(() => void attempt(), retryDelayMs);
     };
@@ -158,8 +158,8 @@ export async function startDesktopRenderer({
       emitDesktopStartupMarker("checking");
       const result = await connect();
       if (result !== "ready") {
-        emitDesktopStartupMarker(result);
         showStartupScreen(target.document, true, () => target.location.reload());
+        emitDesktopStartupMarker(result);
         return;
       }
       emitDesktopStartupMarker("ready");

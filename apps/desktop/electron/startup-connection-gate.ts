@@ -1,8 +1,3 @@
-import {
-  DESKTOP_CONNECTION_FAILED_CODE,
-  DESKTOP_CONNECTION_STARTING_CODE,
-} from "@orkestrator/protocol/connections";
-
 /**
  * The first window opens while the Local backend starts (efficiency plan item
  * 3005). Its first document loads with this query, before the window has a
@@ -34,7 +29,7 @@ type IpcSender = { senderFrame?: { url: string } | null };
 export class StartupConnectionGate {
   private failed = false;
 
-  /** The Local backend did not start and nothing else will bind the window. */
+  /** Startup failed and nothing else will bind the window. */
   fail(): void {
     this.failed = true;
   }
@@ -44,17 +39,8 @@ export class StartupConnectionGate {
     return isStartupDocumentUrl(event?.senderFrame?.url);
   }
 
-  /**
-   * Throws main's coded answer to a startup document's connection check;
-   * any other document passes. The renderer keeps its connecting state on
-   * `starting` and shows its failure screen on `failed`.
-   */
-  assertConnected(event?: IpcSender): void {
-    if (!this.isStartupDocument(event)) return;
-    throw new Error(
-      this.failed
-        ? `[${DESKTOP_CONNECTION_FAILED_CODE}] The Local backend did not start.`
-        : `[${DESKTOP_CONNECTION_STARTING_CODE}] Orkestrator is still starting.`,
-    );
+  stateFor(event?: IpcSender): "starting" | "failed" | undefined {
+    if (!this.isStartupDocument(event)) return undefined;
+    return this.failed ? "failed" : "starting";
   }
 }

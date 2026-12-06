@@ -174,17 +174,16 @@ describe("desktop startup connection", () => {
 });
 
 describe("desktop startup while the backend starts", () => {
-  const starting = () =>
-    new Error(
-      "Error invoking remote method 'orkestrator:connections:list': Error: [desktop-connection-starting] Orkestrator is starting.",
-    );
+  const startupReply = (startupState: "starting" | "failed") => ({
+    activeConnectionId: "local",
+    connections: [],
+    startupState,
+  });
 
   test("keeps waiting past the deadline while main answers starting", async () => {
     const time = clock();
     const bridge = api();
-    bridge.connections!.list = mock(async () => {
-      throw starting();
-    }) as never;
+    bridge.connections!.list = mock(async () => startupReply("starting")) as never;
     const ready = waitForDesktopConnection({ getApi: () => bridge, timer: time.timer });
     let result: string | undefined;
     void ready.then((value) => {
@@ -205,9 +204,7 @@ describe("desktop startup while the backend starts", () => {
   test("ends the wait at once when main reports the connection failed", async () => {
     const time = clock();
     const bridge = api();
-    bridge.connections!.list = mock(async () => {
-      throw new Error("Error: [desktop-connection-failed] The Local backend did not start.");
-    }) as never;
+    bridge.connections!.list = mock(async () => startupReply("failed")) as never;
     const ready = waitForDesktopConnection({ getApi: () => bridge, timer: time.timer });
     await time.fire(0);
     expect(await ready).toBe("backend-unavailable");

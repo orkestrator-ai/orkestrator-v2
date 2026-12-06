@@ -316,13 +316,108 @@ daemon selection, a start, restart and stop with exactly what was made
 removed, the pulled-image rule, root-owned leftovers, a forged marker and an
 unreachable outer daemon.
 
+## Reference-host benchmarks at the base commit on omarchy-hp (2026-12-06)
+
+The user's two target decisions of 2026-12-06, taken in
+to-do 0729 (retired 2026-12-06; `git show 180f2eb85:docs/todo/containers-and-environments/0729-container-benchmark-target-misses.md`) task 3 and
+to-do 0870 (retired 2026-12-06; `git show 180f2eb85:docs/todo/containers-and-environments/0870-container-start-poll-quantisation.md`) task 3:
+
+- **Fresh to ready:** re-baselined as ≤ 3 s for the runtime's own path plus
+  the egress gateway's stated share, the rule the calls target already
+  followed. The harness first gained the share (`gatewayShare`,
+  `runtimePath` and per-call `dockerCallMs` in `freshRestricted`; see
+  [Benchmarks](#benchmarks)).
+- **Calls:** tightened to ≤ 18 per fresh start and ≤ 5 per warm start, from
+  the observed 17 and 5.
+
+The [targets](#benchmarks) now read accordingly. These are the first runs
+since efficiency item
+[2002](../../plans/efficiency/2002-container-read-and-start-path.md)'s
+batched gateway firewall load, which was not measured on this host before.
+
+- **Host:** omarchy-hp (Omarchy Linux, kernel 7.2.8, x86_64, 12 CPUs),
+  rootful Docker Engine 29.9.1, the same daemon and storage as on
+  [2026-12-03](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03).
+  No other container ran on the daemon. The one-minute load average was 3.0
+  as run 1 began, just after the image build, then 2.4 and 1.5.
+- **Code and image:** `main` at `5124c9a58`, image
+  `orkestrator-v2:qual-0729-5124c9a5` built with `docker/build.sh`
+  (`sha256:f6a636c23e913d8a7ef74736bb51c8ef0eacef771a67bb1f6533254fa64c74b4`).
+  The harness ran with the gateway-share change on top, which touches only
+  `apps/backend/tests/`, so the image is the base commit's.
+- **Command:** the [Benchmarks](#suites) row through `test:logged` with
+  `--parallel=1`; the harness's own fixtures, labels and default-pool
+  networks, fake credentials only. Runs 1 and 2 under the built-in default
+  (applied: no CPU cap, 8 GiB, 4,096 PIDs), run 3 with
+  `ORKESTRATOR_BENCHMARK_UNRESTRICTED=1`. Each run took about 285 s and
+  passed.
+
+| Measure (target) | Run 1 | Run 2 | Run 3, unrestricted |
+| --- | --- | --- | --- |
+| Fresh to ready (≤ 4.2 s: 3 s runtime path, 1.2 s gateway) | 3.82 s | 3.81 s | 3.85 s |
+| Runtime's own path (≤ 3 s) | 2.68 s | 2.68 s | 2.67 s |
+| Gateway's share (≤ 1.2 s), its boot step and its create | 1.13 s (0.95, 0.20) | 1.14 s (0.95, 0.19) | 1.14 s (0.95, 0.19) |
+| storage / create / gateway / runtime start / ready | 0.61 / 0.48 / 0.95 / 0.15 / 1.57 s | 0.59 / 0.46 / 0.95 / 0.14 / 1.56 s | 0.61 / 0.46 / 0.95 / 0.14 / 1.61 s |
+| Incomplete fresh boots (none) | none | none | none |
+| Docker calls per fresh environment, median (max) (≤ 18) | 17 (24) | 17 (24) | 17 (24) |
+| Docker calls per warm start, median (max) (≤ 5) | 5 (5) | 5 (5) | 5 (5) |
+| Three concurrent, slowdown (≤ 1.5×) | 1.26× | 1.25× | 1.22× |
+| Warm stop (≤ 1 s) | 0.28 s | 0.21 s | 0.20 s |
+| `stop_environment`, login shell open (≤ 1.5 s) | 0.81 s | 0.80 s | 0.80 s |
+| Warm start (≤ 2 s) | 1.38 s | 1.37 s | 1.37 s |
+| 5,000-file copy (≤ 20 s) | 14.2 s | 14.2 s | 14.3 s |
+| Calls per minute, view open (≤ 36) | 24 | 24 | 24 |
+| Followers after grace (0) | 0 | 0 | 0 |
+| `start_environment`, warm restart (no target) | 2.91 s, 16 calls | 2.91 s, 16 calls | 2.90 s, 16 calls |
+
+Every measure meets its target. Medians unless stated; the gateway's share
+ranged 1.09 to 1.20 s across the fifteen fresh starts and the runtime's own
+path 2.64 to 2.73 s, apart from each run's first start (3.75 to 3.84 s,
+which pays the process's one-off probes).
+
+**Fresh to ready.** 3.81 to 3.85 s, against 4.17 to 4.27 s on 2026-12-03.
+The gateway's boot step fell from 1.20 to 1.25 s to 0.95 s, which is 2002's
+batched firewall load; the other steps did not move. The gateway's share is
+that step plus its create (0.19 to 0.20 s, one `docker create`): 1.13 to
+1.14 s. The target states it as 1.2 s, those medians rounded up to the next
+tenth, so ordinary variance is not a miss but giving back 2002's gain is.
+The runtime's own path, 2.67 to 2.68 s, is inside the 3 s it was always
+held to. The CI runners were not re-measured; their 2026-11-30 figures
+(3.15 s x64 and 3.70 s arm64, before 2002) are in the
+[2026-12-03 section](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03).
+
+**Calls.** Every steady fresh start cost the same 17 calls as on 2026-12-03,
+and every warm start 5. The ≤ 18 fresh target is 12 for the runtime's own
+path and 6 for its gateway:
+
+- the gateway's 6: its create, the runtime's state inspect, two gateway
+  inspects, its start, and one firewall read;
+- the runtime's 11 (budget 12): storage 5 (two volume creates and inspects,
+  one helper `run`), the network inspect and create, `ps`, its create, its
+  `docker start`, and one readiness exec. The spare call covers a boot
+  slower than one 2 s readiness window, which takes a second exec.
+
+The ≤ 5 warm target is 2 for the runtime (its start and readiness exec) and
+3 for the gateway (the runtime's state inspect, the gateway's inspect and
+its firewall read), with no headroom. The first start of a process adds 7
+one-off probes (the maximum of 24); the targets are medians.
+
+**Cleanup.** Before and after the runs the daemon had the same 3 networks
+(`bridge`, `host`, `none`; a full-id diff of `docker network ls` was
+identical), 0 containers and 0 volumes. Each run's `afterAll` removed its
+own labelled containers, volumes and networks. The run's image tag was then
+removed, deleting its image, and the full-id image list matched the one
+taken before the build. Nothing was pruned and no other image was touched;
+the build's cache entries stay in the daemon's build cache.
+
 ## Reference-host benchmarks at HEAD on omarchy-hp (2026-12-03)
 
-[0729](../todo/containers-and-environments/0729-container-benchmark-target-misses.md)
+To-do 0729 (retired 2026-12-06)
 task 5: the first run of the attributed harness on the host the
 [targets](#benchmarks) were set on since the egress gateway, and the first
-since [0870](../todo/containers-and-environments/0870-container-start-poll-quantisation.md)'s
-bounded waits.
+since the bounded waits of to-do 0870 (retired 2026-12-06). The targets in its table are those in force that day; the
+[2026-12-06 runs](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06)
+re-baselined them.
 
 - **Host:** omarchy-hp (Omarchy Linux, kernel 7.2.8, x86_64, 12 CPUs), rootful
   Docker Engine 29.9.1, `default` context, `overlayfs` through the containerd
@@ -398,7 +493,10 @@ confirms the ≤ 27 target on both architectures for that revision. The earlier
 [October 29 run on PR #1424](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/40799843615)
 passed C28 and the benchmark upload step on both architectures. Its current
 artifact listing contains only Docker build records, and its job logs omit
-the measured call counts. The first-run confirmation stays open in 0729.
+the measured call counts. On 2026-12-06 the listing still held only those
+build records and the 30-day retention had passed, so that comparison is
+not recoverable; the November 30 run and the reference-host runs stand in
+for it.
 
 **Warm start: met everywhere.** 1.51 to 1.52 s here and 1.44 to 1.49 s on CI,
 against 1.90 to 2.28 s on CI on 2026-10-28. The readiness step is one exec
@@ -427,9 +525,10 @@ step split:
   snapshotter on btrfs or the Engine version (29.9.1 against the 29.7.2 the
   targets were set on) causes that is not measured.
 
-The miss is recorded in 0729 task 3, which owns the decision (re-baseline
-with the gateway's share stated, as the calls target was, or shorten the
-serial path).
+The miss was recorded in 0729 task 3. On 2026-12-06 the user chose to
+re-baseline with the gateway's share stated, as the calls target was; the
+[2026-12-06 runs](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06)
+set the new target and meet it.
 
 **Cleanup.** Before and after the runs the daemon had the same 3 networks
 (`bridge`, `host`, `none`; a full-id diff of `docker network ls` was
@@ -482,11 +581,8 @@ omarchy-hp. Nothing else was removed and no other prune ran.
   containers, 2 volumes and 1 network. That destroyed the environment
   network and left no probe network.
 
-This unblocks the reference-host runs of
-[0729](../todo/containers-and-environments/0729-container-benchmark-target-misses.md)
-task 5 and
-[0870](../todo/containers-and-environments/0870-container-start-poll-quantisation.md)
-task 3. The Beelink sweep ran the same day and is recorded below.
+This unblocks the reference-host runs of 0729 task 5 and 0870 task 3 (both
+to-dos retired 2026-12-06; the runs are above). The Beelink sweep ran the same day and is recorded below.
 
 ## Probe-network sweep on beelink's backlog (2026-11-26)
 
@@ -1647,9 +1743,9 @@ drain now takes about a quarter of a second, against 9.5 s before the change
 two misses are the same on both daemons, so they are not rootless effects,
 and neither path is touched by the drain: the targets were set on a quiet
 12-CPU host, and this one ran at a load average of 33–66. Judging them needs
-the quiet reference-host run that
-[0729](../todo/containers-and-environments/0729-container-benchmark-target-misses.md)
-already tracks.
+the quiet reference-host run that 0729 tracked (retired 2026-12-06; run on
+[2026-12-03](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)
+and [2026-12-06](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06)).
 
 - **Cleanup.** The probe deleted its environments; `dev:stop` and `dev:reset`
   removed the profile (2 containers, 2 volumes, 1 network) and its state.
@@ -3754,9 +3850,7 @@ now also runs `container-live-egress-conditions.test.ts` with
 
 ## Bounded readiness probe on omarchy-hp, and a blocked reference-host run (2026-10-30)
 
-Todos [0870](../todo/containers-and-environments/0870-container-start-poll-quantisation.md)
-and [0729](../todo/containers-and-environments/0729-container-benchmark-target-misses.md)
-task 5. Host: omarchy-hp, the reference host (Linux x86_64, 12 CPUs, Docker
+Todos 0870 and 0729 task 5 (both retired 2026-12-06). Host: omarchy-hp, the reference host (Linux x86_64, 12 CPUs, Docker
 Engine 29.9.1, rootful, host uid 1000). Image
 `orkestrator-v2:qual-0870-cd7bbe3e` (`sha256:52af95deb105…`, `main`
 `cd7bbe3e`), built with `docker/build.sh`. The change is backend-only, so
@@ -3867,7 +3961,7 @@ and qualification-document guards passed.
 
 ## Benchmarks on Linux Engine CI, and the call and start-time misses (2026-10-28)
 
-Todo [0729](../todo/containers-and-environments/0729-container-benchmark-target-misses.md).
+Todo 0729 (retired 2026-12-06).
 The CI reports below come from GitHub runners (4 CPUs, Docker Engine
 28.0.4, built-in default budget), copied here before the artefacts expire.
 Bold marks a miss against the targets in [Benchmarks](#benchmarks); the
@@ -3893,7 +3987,8 @@ calls column is judged against the re-baselined ≤ 27.
   and `sha256:c78355c7926ff803b1d8cf462619d37b33b51ccf50338559585ed316f5012258`.
 - Nothing on either runtime's boot path changed between the two runs, so
   the arm64 warm-start move from 1.90 s to 2.28 s is runner variance. Earlier
-  runs are in 0729.
+  runs are in 0729's record
+  (`git show 180f2eb85:docs/todo/containers-and-environments/0729-container-benchmark-target-misses.md`).
 
 **Where the calls go.** The attributed harness ran on Docker Desktop 29.9.2
 (arm64, 18 CPUs, a host loaded by other work), with workspace images
@@ -3950,14 +4045,14 @@ the boot's readiness step, and it is quantised:
   poll period of about 300 ms. CI's 300 to 600 ms rise is one or two
   periods.
 - The start-time misses keep their targets, and their reason is recorded
-  here. Removing the quantisation is todo
-  [0870](../todo/containers-and-environments/0870-container-start-poll-quantisation.md).
+  here. Removing the quantisation was todo 0870 (retired 2026-12-06).
   The reference-host run (0729 task 5) was blocked on 2026-10-30 by
   exhausted address pools (above) and ran on 2026-12-03
   ([Reference-host benchmarks at HEAD on omarchy-hp](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
   The later runs with both 0729 and 0870 meet the calls and warm-start
-  targets on CI and the reference host. Fresh to ready still misses, for a
-  different reason recorded there.
+  targets on CI and the reference host. Fresh to ready still missed, for a
+  different reason recorded there, until the
+  [2026-12-06 re-baseline](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06).
 
 ## C14 staged inputs on any host uid, Linux Engine (2026-10-28)
 
@@ -4092,8 +4187,8 @@ creates with no limits and reports the axes.
 
 **Benchmarks, Docker Desktop 29.9.2 arm64**, 18 CPUs, image
 `orkestrator-v2:q0022-arm64`, against the targets of the day (the calls
-target was 21 before [0729](../todo/containers-and-environments/0729-container-benchmark-target-misses.md)
-re-baselined it for the egress gateway):
+target was 21 before 0729, retired 2026-12-06, re-baselined it for the
+egress gateway):
 
 | Measure | Target | Built-in default | Unrestricted |
 | --- | --- | --- | --- |
@@ -4684,6 +4779,15 @@ durations only:
 - `freshRestricted.startToReady.gateway`, `.runtimeStart` and `.ready` split
   the boot into three steps: the gateway brought up to an applied firewall,
   the runtime's `docker start`, and the entrypoint to current-boot readiness.
+- `freshRestricted.dockerCallMs` gives each fresh-start call's duration
+  under `<step> <container> <verb> #n`, a repeated key numbered in call
+  order, as `stopEnvironment.dockerCallMs` does.
+- `freshRestricted.gatewayShare` is the egress gateway's share of each fresh
+  start: its whole `startToReady.gateway` step (it runs in series before
+  the runtime's `docker start`, and the runtime's state inspect in it is
+  made for the gateway) plus its create. `freshRestricted.runtimePath` is
+  the rest of `total`, the runtime's own path. Both are summaries over the
+  sequential fresh starts.
 - `warmStopStart.startSteps`, `startDockerCalls` and
   `startDockerCallBreakdown` do the same for warm starts.
 
@@ -4703,26 +4807,38 @@ for every start command and no log follower survives.
 Compare the report with these targets by hand. They were set on Linux
 x86_64, 12 CPUs, Docker Engine 29.7.2, no resource budget, restricted mode
 allowing `registry.npmjs.org` and GitHub's ranges. A change that misses one
-is fixed, or the reason is recorded, before it merges. The calls target was
-re-baselined on 2026-10-28
-([0729](../todo/containers-and-environments/0729-container-benchmark-target-misses.md)):
-the runtime's own path keeps its budget of 21. The egress gateway, a second
-container since 2026-10-25, adds 6 fixed calls: its create, the GitHub seed
-copy, the runtime's state inspect, the gateway's inspect, its start, and the
-first firewall read. (Since 2026-11-15 the seed directory is bound rather
-than copied, [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md)
-task 2: the creation's seed copy is gone, and a gateway that is not running
-is inspected once just before its start so its seed can be refreshed. The
-gateway still adds 6 fixed calls to a fresh start, and the runtime behind it
-adds none, so the target is unchanged. `bootRuntime` calls the same seed
-helpers as the production start.) Its firewall polls, one call each, must fit
-in the old headroom.
+is fixed, or the reason is recorded, before it merges.
+
+The egress gateway, a second container in front of every restricted runtime
+since 2026-10-25, is stated as its own share of the fresh-start targets, so
+a rise in either part stays visible:
+
+- **Fresh to ready** was re-baselined on 2026-12-06 by the user's decision
+  (to-do 0729 task 3, retired 2026-12-06): the runtime's own path keeps the
+  3 s it always had, and the gateway's share is stated as 1.2 s, the
+  reference host's measured 1.13 to 1.14 s rounded up to the next tenth
+  ([2026-12-06 runs](#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06)).
+- **Calls** were re-baselined on 2026-10-28 to ≤ 27 (21 for the runtime, 6
+  for the gateway), and tightened on 2026-12-06 by the user's decision
+  (to-do 0870 task 3, retired 2026-12-06) to ≤ 18 per fresh start, 12 for
+  the runtime's own path and 6 for the gateway, and ≤ 5 per warm start, 2
+  for the runtime and 3 for the gateway. The gateway's 6 fresh calls are
+  its create, the runtime's state inspect, two gateway inspects (one of a
+  stopped gateway just before its start, so its bound GitHub seed can be
+  refreshed), its start and the first firewall read; on a warm start, the
+  runtime's state inspect, the gateway's inspect and its firewall read.
+  The runtime's 11 measured fresh calls leave one for a second 2 s
+  readiness window on a slow boot. `bootRuntime` calls the same seed
+  helpers as the production start.
 
 | Measure (median unless stated) | Report field | Target |
 | --- | --- | --- |
-| Fresh restricted environment to ready | `freshRestricted.total` | ≤ 3 s |
+| Fresh restricted environment to ready | `freshRestricted.total` | ≤ 4.2 s (3 s for the runtime's own path, 1.2 s for its gateway) |
+| The runtime's own path of a fresh start | `freshRestricted.runtimePath` | ≤ 3 s |
+| The egress gateway's share of a fresh start | `freshRestricted.gatewayShare` | ≤ 1.2 s |
 | Incomplete fresh boots | `freshRestricted.incomplete` | none |
-| Docker CLI calls per fresh environment | `freshRestricted.dockerCalls` | ≤ 27 (21 for the runtime, 6 for its gateway) |
+| Docker CLI calls per fresh environment | `freshRestricted.dockerCalls` | ≤ 18 (12 for the runtime, 6 for its gateway) |
+| Docker CLI calls per warm start | `warmStopStart.startDockerCalls` | ≤ 5 (2 for the runtime, 3 for its gateway) |
 | Three concurrent fresh environments, each against the sequential median | `freshConcurrent3.slowdownVsSequentialMedian` | ≤ 1.5× |
 | Warm stop (drain and `docker stop`) | `warmStopStart.stop` | ≤ 1 s |
 | `stop_environment` with a login shell open | `stopEnvironment.terminalOpen.total` | ≤ 1.5 s |
@@ -4733,6 +4849,20 @@ in the old headroom.
 
 Never clear a user's global Docker or cache state to manufacture a cold run;
 "cold" means a new network, volumes and staged inputs per environment.
+
+Open points carried over from to-do 0729 when it was retired (2026-12-06):
+
+- Whether the benchmark step should fail the workflow on a miss, now that
+  the targets are re-baselined, instead of being compared by hand.
+- Whether the staged-input relay copies the staged Claude home on every CI
+  boot (the host user there is not uid 1000). It costs about 15 ms a boot,
+  so it no longer explains any miss; a boot log line or the relay
+  directory's presence in a benchmark runtime would show it.
+- Whether the reference host's slower `docker create` and `docker run`
+  (about 170 ms and 450 ms, against a whole create step of 0.13 s on CI
+  x64) come from the containerd snapshotter on btrfs or the Engine
+  version. The runtime's own path includes that create step, so it matters
+  if that path nears its 3 s.
 
 The reference host for these targets is Linux Engine amd64. Docker Desktop
 and arm64 figures are recorded for comparison and are not separate gates:

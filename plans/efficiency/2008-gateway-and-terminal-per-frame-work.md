@@ -123,7 +123,9 @@ No finding was wrong or already fixed, so no box is struck. Drift:
 - Not in the item: Electron main's leaf terminal router
   (`apps/desktop/electron/terminal-output-router.ts`) also reopens its
   fallback stream to change its filter. It carries output only while a leaf's
-  terminal WebSocket cannot, so it was left as it is.
+  terminal WebSocket cannot, so it was left as it is. Item
+  [2011](2011-efficiency-follow-ups.md) (2026-12-06) moved it onto
+  `set_terminal_stream_events`, keeping the reopen for older leaves.
 
 ### Decisions taken (2026-12-06)
 

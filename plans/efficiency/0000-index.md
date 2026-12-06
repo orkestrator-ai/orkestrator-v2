@@ -13,7 +13,7 @@ the work.
   the cited line). The code behind a finding marked *measured* or *re-checked*
   was also opened a second time. Findings marked *traced* were read by one
   reviewer only, so each item's first box is to re-open its sites.
-- **Item count:** 20 items in 3 phases. All 107 findings of the report are
+- **Item count:** 21 items in 3 phases. All 107 findings of the report are
   assigned to exactly one item, with three splits. V-1 is split between
   [1005](1005-validation-plan-and-tooling.md) and
   [3004](3004-test-concurrency.md). R-4 is split between
@@ -21,6 +21,8 @@ the work.
   [2010](2010-shell-federation-selectors.md) (added 2026-12-06).
   D-4 is split between [3001](3001-launch-path.md) and
   [3005](3005-window-during-backend-start.md) (added 2026-12-06).
+  [2011](2011-efficiency-follow-ups.md) (added 2026-12-06) takes what 2003,
+  2005 and 2008 recorded as left of U-2, L-1 and G-2.
 
 ## How to use this board
 
@@ -65,7 +67,7 @@ the work.
 | Phase | What it holds | Items |
 | --- | --- | --- |
 | 1, small and local | Fixes whose mechanism is plain and whose change is confined to a few files each. No baseline needed. | 1001–1005 |
-| 2, medium projects | Changes across several files or with a new small mechanism. Most need a counter or a test seam first. | 2001–2010 |
+| 2, medium projects | Changes across several files or with a new small mechanism. Most need a counter or a test seam first. | 2001–2011 |
 | 3, structural | Changes to ordering, cadence or build shape. Measure before changing. | 3001–3005 |
 
 ## What can run in parallel
@@ -116,6 +118,7 @@ second.
 | [1004](1004-shell-rerenders-and-polls.md) | [2004](2004-transcript-row-identity.md) | `VirtualizedMessageList.tsx`, `NativeMessage.*` |
 | [1004](1004-shell-rerenders-and-polls.md) | [2010](2010-shell-federation-selectors.md) | `HierarchicalSidebar.tsx`, `AgentInfoButton.tsx`, `AppDialogHost.tsx` |
 | [2010](2010-shell-federation-selectors.md) | [2003](2003-startup-bundle-and-cli-load.md) | `AppDialogHost.tsx`, `AgentInfoButton.tsx` |
+| [2011](2011-efficiency-follow-ups.md) | [2010](2010-shell-federation-selectors.md) | `AgentInfoButton.tsx` (split into `AgentInfoPopover.tsx` by 2011), `tests/source-guards/baseline.json` |
 | [2002](2002-container-read-and-start-path.md) | [2005](2005-pipeline-and-observer-reads.md) | `push/native-session-push-topic.ts`, `native-agent/session-operations.ts` |
 | [1005](1005-validation-plan-and-tooling.md) | [2007](2007-ci-caches-and-job-gating.md), [3004](3004-test-concurrency.md) | `scripts/test-all.ts`, `turbo.json`, `mise.toml` |
 
@@ -143,6 +146,7 @@ second.
 | 2008 | [2008-gateway-and-terminal-per-frame-work.md](2008-gateway-and-terminal-per-frame-work.md) | done | 1001 | G-2, G-4, G-7, G-8, G-9, G-10, U-11 | Update the terminal stream filter in place; serialise a terminal checkpoint once; remove repeated serialising and measuring per frame and per PTY chunk. |
 | 2009 | [2009-multi-machine-relay-and-projections.md](2009-multi-machine-relay-and-projections.md) | done | — | G-1, G-3, G-6, G-11, R-4 (except 2010's part), R-7 | Compress relayed responses, stop whole-node re-reads on one mail change, read only the node an event names, compute machine views once. |
 | 2010 | [2010-shell-federation-selectors.md](2010-shell-federation-selectors.md) | not-started | 2009 | R-4 (remainder) | Move the sidebar, agent info button and dialog host off the whole-state `useFederation()` onto selector hooks; empty the guard's baseline. Run after 1004. |
+| 2011 | [2011-efficiency-follow-ups.md](2011-efficiency-follow-ups.md) | done | 2003, 2005, 2008 | U-2 (remainder), L-1 (remainder), G-2 (remainder) | Keep the log vocabulary and the Agent Info popover out of first paint and lower the closure budget; read reviewer polls through the conditional state read; change the desktop's leaf terminal stream filter in place; fix flaky case 10122. |
 
 ## Phase 3: structural, measure first
 
@@ -170,6 +174,7 @@ second.
 | | L-6, L-9 | 1002 |
 | | L-4, L-8 | 2001 |
 | | L-1 | 2005 |
+| | L-1 (remainder: reviewer polls) | 2011 |
 | | L-2, L-5, L-7 | 3003 |
 | R, renderer state | R-1, R-2, R-5, R-6, R-8, R-9, R-10, R-11, R-12 | 1004 |
 | | R-3 | 2004 |
@@ -177,11 +182,13 @@ second.
 | | R-4 (the three shell consumers in 1004's files) | 2010 |
 | U, rendering and bundle | U-4, U-6, U-9, U-10 | 1004 |
 | | U-2 | 2003 |
+| | U-2 (remainder: log vocabulary, Agent Info popover) | 2011 |
 | | U-1, U-5, U-7, U-8 | 2004 |
 | | U-11 | 2008 |
 | | U-3 | 3002 |
 | G, gateway and transport | G-5 | 1002 |
 | | G-2, G-4, G-7, G-8, G-9, G-10 | 2008 |
+| | G-2 (remainder: Electron main's leaf terminal router) | 2011 |
 | | G-1, G-3, G-6, G-11 | 2009 |
 | D, desktop, containers, CLI | D-5 | 1001 |
 | | D-1, D-6, D-7, D-8, D-11 | 2002 |

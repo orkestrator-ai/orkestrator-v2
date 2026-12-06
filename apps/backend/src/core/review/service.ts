@@ -14,6 +14,7 @@ import {
   type PipelineWorkerMailbox,
   resolveFastMode,
   structuredReportRepairPrompt,
+  observeUnattendedSession,
   workerMailTurnFor,
 } from "../build-pipeline/index.js";
 import {
@@ -142,7 +143,6 @@ import {
   type ProviderSessionObservation,
   type ProviderStatus,
 } from "../build-pipeline/provider.js";
-import { observeUnattendedSession } from "../build-pipeline/pass-observation.js";
 import { CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA } from "./consolidation-scope.js";
 import {
   MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA,

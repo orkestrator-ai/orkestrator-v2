@@ -84,7 +84,7 @@ import {
   PassTranscriptReader,
   recordEfficiency,
 } from "./review/index.js";
-import { observeUnattendedSession } from "./build-pipeline/pass-observation.js";
+import { observeUnattendedSession } from "./build-pipeline/index.js";
 import { recoveredDispatchAcceptance } from "./provider-dispatch-recovery.js";
 import { retainProvider } from "./provider-retirement.js";
 import {

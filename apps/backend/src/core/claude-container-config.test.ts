@@ -202,8 +202,8 @@ describe("docker/entrypoint.sh .claude.json import", () => {
       "utf8",
     );
     const start = entrypoint.indexOf("CLAUDE_JSON_ALLOWED_KEYS=");
-    const end = entrypoint.indexOf("# Sync filesystem to ensure config is written");
-    if (start === -1 || end === -1) throw new Error("Missing .claude.json entrypoint block");
+    const end = entrypoint.indexOf('log_progress "Claude Code configuration ready"', start);
+    if (start === -1 || end <= start) throw new Error("Missing .claude.json entrypoint block");
     return entrypoint.slice(start, end);
   }
 

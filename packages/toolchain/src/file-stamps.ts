@@ -20,6 +20,9 @@
  *   A full check, which ignores every persisted stamp, runs when the stamp file
  *   is missing or unreadable, when `fullCheckIntervalMs` has passed since the
  *   last one, when the clock moved backwards past it, and on an explicit repair.
+ *   A caller on a latency-sensitive path (desktop launch) may defer the
+ *   interval's full check (`deferPeriodicFullCheck`) and run one itself soon
+ *   after; a missing, unreadable or future-dated stamp file still forces one.
  *
  * The store is read and written only while the cache-wide install lock is held.
  * Subset checks retain metadata-matching stamps for omitted tools. Removed or
@@ -87,6 +90,13 @@ export type StampStoreOptions = {
   racyWindowMs?: number;
   /** Ignore every persisted stamp, as an explicit repair asks for. */
   forceFullCheck?: boolean;
+  /**
+   * Trust the persisted stamps even when `fullCheckIntervalMs` has passed; the
+   * store reports `periodicFullCheckDeferred` and the caller runs the full
+   * check later. A missing, unreadable or future-dated stamp file still forces
+   * a full check, and `fullCheckAt` is not advanced.
+   */
+  deferPeriodicFullCheck?: boolean;
   /** Test seam that counts reads; production always hashes with `sha256File`. */
   hashFileForTests?: (filePath: string) => Promise<string>;
 };
@@ -94,6 +104,8 @@ export type StampStoreOptions = {
 export type FileStampStore = FileDigests & {
   /** True when no persisted stamp is trusted in this run. */
   readonly fullCheck: boolean;
+  /** The interval's full check was due and deferred at the caller's request. */
+  readonly periodicFullCheckDeferred: boolean;
   /**
    * Whether `filePath` still holds the bytes it held when it was last stamped.
    * False when there is no stamp to compare with.
@@ -205,10 +217,14 @@ export async function openFileStampStore(
   const stampPath = path.join(rootDir, STAMP_FILE);
   const persisted = await readStampFile(stampPath);
   const startedAt = now();
+  const intervalDue =
+    persisted !== null && startedAt - persisted.fullCheckAt >= fullCheckIntervalMs;
+  const periodicFullCheckDeferred =
+    intervalDue && options.deferPeriodicFullCheck === true && options.forceFullCheck !== true;
   const fullCheck =
     options.forceFullCheck === true ||
     persisted === null ||
-    startedAt - persisted.fullCheckAt >= fullCheckIntervalMs ||
+    (intervalDue && !periodicFullCheckDeferred) ||
     persisted.fullCheckAt > startedAt;
   // Persisted stamps are consulted only outside a full check; stamps taken in
   // this run are always usable, which is what spares the final verification.
@@ -260,6 +276,7 @@ export async function openFileStampStore(
 
   return {
     fullCheck,
+    periodicFullCheckDeferred: periodicFullCheckDeferred && !fullCheck,
     sha256,
     async isUnchanged(filePath) {
       const stamp = lookup(filePath);

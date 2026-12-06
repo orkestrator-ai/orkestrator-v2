@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import {
   createToolchainProgressController,
   preparePinnedToolchains,
+  runPeriodicToolchainFullCheck,
 } from "../electron/toolchain-startup";
 import type {
   EnsurePinnedToolchainsOptions,
@@ -159,7 +160,8 @@ describe("toolchain startup orchestration", () => {
       }),
     ).resolves.toBe("/data/toolchains/bin");
 
-    expect(ensure).toHaveBeenCalledTimes(3);
+    // One pass per attempt: agents and support tools together.
+    expect(ensure).toHaveBeenCalledTimes(2);
     expect(showMessageBox.mock.calls[0]?.[0].detail).toContain("network down");
     expect(quit).not.toHaveBeenCalled();
   });
@@ -201,13 +203,17 @@ describe("toolchain startup orchestration", () => {
     async ({ platform, interactive }) => {
       const artifacts = pinnedArtifactsForPlatforms([platform], "darwin", "arm64");
       const error = new Error("gh checksum verification failed");
+      // The manager leaves a failed optional artifact out of the activation
+      // and reports it; it does not fail the call.
       const ensure = mock(async (options: EnsurePinnedToolchainsOptions) => {
-        if (options.artifacts?.some((artifact) => artifact.name === "gh")) throw error;
+        if (options.optionalArtifacts?.includes("gh")) options.onOptionalFailure?.("gh", error);
+        else if (options.artifacts?.some((artifact) => artifact.name === "gh")) throw error;
         return {
           rootDir: "/data/toolchains",
           binDir: "/data/toolchains/bin/agents",
-          executables: {},
-        } as PinnedToolchainResult;
+          executables: {} as PinnedToolchainResult["executables"],
+          omitted: ["gh"],
+        } satisfies PinnedToolchainResult;
       });
       const showMessageBox = mock(async () => ({ response: 1 }));
       const quit = mock(() => undefined);
@@ -227,7 +233,8 @@ describe("toolchain startup orchestration", () => {
       ).resolves.toBe("/data/toolchains/bin/agents");
       expect(
         ensure.mock.calls.map(([options]) => options.artifacts?.map((artifact) => artifact.name)),
-      ).toEqual(platform === "claude" ? [["claude"], ["claude", "gh"]] : [[], ["gh"]]);
+      ).toEqual(platform === "claude" ? [["claude", "gh"]] : [["gh"]]);
+      expect(ensure.mock.calls[0]?.[0].optionalArtifacts).toEqual(["gh"]);
       expect(logError).toHaveBeenCalledWith(error);
       expect(showMessageBox).not.toHaveBeenCalled();
       expect(quit).not.toHaveBeenCalled();
@@ -258,7 +265,68 @@ describe("toolchain startup orchestration", () => {
         logError: mock(() => undefined),
       }),
     ).resolves.toBe("/data/toolchains/bin/combined");
-    expect(ensure).toHaveBeenCalledTimes(2);
+    expect(ensure).toHaveBeenCalledTimes(1);
+  });
+
+  test("defers the periodic full check out of launch and runs it later with full verification", async () => {
+    const artifacts = pinnedArtifactsForPlatforms(["claude"], "darwin", "arm64");
+    const ensure = mock(
+      async (_options: EnsurePinnedToolchainsOptions): Promise<PinnedToolchainResult> => ({
+        rootDir: "/data/toolchains",
+        binDir: "/data/toolchains/bin/combined",
+        executables: {} as PinnedToolchainResult["executables"],
+        periodicFullCheckDeferred: true,
+      }),
+    );
+    const onPeriodicFullCheckDeferred = mock(() => undefined);
+    await expect(
+      preparePinnedToolchains({
+        dataDir: "/data",
+        artifacts,
+        ensure,
+        fetchImpl: mock(async () => new Response()),
+        onProgress: mock(() => undefined),
+        showMessageBox: mock(async () => ({ response: 1 })),
+        quit: mock(() => undefined),
+        logError: mock(() => undefined),
+        onPeriodicFullCheckDeferred,
+      }),
+    ).resolves.toBe("/data/toolchains/bin/combined");
+    expect(ensure.mock.calls[0]?.[0].deferPeriodicFullCheck).toBe(true);
+    expect(ensure.mock.calls[0]?.[0].fullVerification).toBeUndefined();
+    expect(onPeriodicFullCheckDeferred).toHaveBeenCalledTimes(1);
+
+    await expect(
+      runPeriodicToolchainFullCheck({
+        dataDir: "/data",
+        artifacts,
+        ensure,
+        fetchImpl: mock(async () => new Response()),
+        logError: mock(() => undefined),
+      }),
+    ).resolves.toBe(true);
+    const later = ensure.mock.calls[1]?.[0];
+    expect(later?.fullVerification).toBe(true);
+    expect(later?.deferPeriodicFullCheck).toBeUndefined();
+    expect(later?.artifacts?.map((artifact) => artifact.name)).toEqual(["claude", "gh"]);
+    expect(later?.optionalArtifacts).toEqual(["gh"]);
+  });
+
+  test("a failed later full check is logged, not thrown", async () => {
+    const error = new Error("claude failed verification");
+    const logError = mock(() => undefined);
+    await expect(
+      runPeriodicToolchainFullCheck({
+        dataDir: "/data",
+        artifacts: [],
+        ensure: mock(async () => {
+          throw error;
+        }),
+        fetchImpl: mock(async () => new Response()),
+        logError,
+      }),
+    ).resolves.toBe(false);
+    expect(logError).toHaveBeenCalledWith(error);
   });
 
   test("quits after a rejected retry prompt and handles non-Error failures", async () => {

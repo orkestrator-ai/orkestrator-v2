@@ -81,6 +81,45 @@ export function createToolchainProgressController(options: {
   };
 }
 
+function supportToolNames(artifacts: readonly ToolchainArtifact[]): ToolchainArtifact["name"][] {
+  return artifacts
+    .filter((artifact) => isSupportToolName(artifact.name))
+    .map((artifact) => artifact.name);
+}
+
+/**
+ * The periodic full toolchain check the launch check deferred: hashes every
+ * installed file of the same set, repairing any that fail, with no prompt and
+ * no progress window. Run after the first window, so a weekly launch no longer
+ * waits on it; a failure is logged and leaves the check due for the next
+ * launch. The stamp check that ran at launch still guarded what was executed.
+ */
+export async function runPeriodicToolchainFullCheck(options: {
+  dataDir: string;
+  ensure(options: EnsurePinnedToolchainsOptions): Promise<PinnedToolchainResult>;
+  fetchImpl: NonNullable<EnsurePinnedToolchainsOptions["fetchImpl"]>;
+  artifacts?: readonly ToolchainArtifact[];
+  signal?: AbortSignal;
+  logError(error: unknown): void;
+}): Promise<boolean> {
+  const artifacts = options.artifacts ?? pinnedToolchainArtifacts();
+  try {
+    await options.ensure({
+      dataDir: options.dataDir,
+      fetchImpl: options.fetchImpl,
+      artifacts,
+      optionalArtifacts: supportToolNames(artifacts),
+      onOptionalFailure: (_name, error) => options.logError(error),
+      fullVerification: true,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    return true;
+  } catch (error) {
+    options.logError(error);
+    return false;
+  }
+}
+
 export async function preparePinnedToolchains(options: {
   dataDir: string;
   ensure(options: EnsurePinnedToolchainsOptions): Promise<PinnedToolchainResult>;
@@ -115,36 +154,33 @@ export async function preparePinnedToolchains(options: {
   unattendedRetries?: { attempts: number; delayMs: number };
   /** Test seam for the retry delay. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Called when the periodic full check was due and was left out of this
+   * launch check; the caller runs {@link runPeriodicToolchainFullCheck} once
+   * its first window is up (plan item 3001, D-9).
+   */
+  onPeriodicFullCheckDeferred?: () => void;
 }): Promise<string | null> {
   let automaticRetries = options.unattendedRetries?.attempts ?? 0;
   const sleep =
     options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   const artifacts = options.artifacts ?? pinnedToolchainArtifacts();
-  const requiredArtifacts = artifacts.filter((artifact) => !isSupportToolName(artifact.name));
   while (true) {
     try {
+      // One pass over agents and support tools, so they share one bin
+      // directory. A support tool (gh) is optional: when it fails it is left
+      // out and logged, and the app uses PATH or the in-app setup offers
+      // recovery, as when it had a pass of its own.
       const result = await options.ensure({
         dataDir: options.dataDir,
         fetchImpl: options.fetchImpl,
         onProgress: options.onProgress,
-        artifacts: requiredArtifacts,
+        artifacts,
+        optionalArtifacts: supportToolNames(artifacts),
+        onOptionalFailure: (_name, error) => options.logError(error),
+        deferPeriodicFullCheck: true,
       });
-      if (requiredArtifacts.length !== artifacts.length) {
-        try {
-          // Activate the combined set so agents and support tools share one
-          // bin directory. Required agents are already verified and cached.
-          const withSupport = await options.ensure({
-            dataDir: options.dataDir,
-            fetchImpl: options.fetchImpl,
-            onProgress: options.onProgress,
-            artifacts,
-          });
-          return withSupport.binDir;
-        } catch (error) {
-          // gh is optional: use PATH or let the in-app setup offer recovery.
-          options.logError(error);
-        }
-      }
+      if (result.periodicFullCheckDeferred) options.onPeriodicFullCheckDeferred?.();
       return result.binDir;
     } catch (error) {
       options.logError(error);

@@ -51,7 +51,7 @@ describe("fixPath", () => {
       // past the backend's five-second login-shell deadline, and fixPath then
       // (correctly) falls back without it. That deadline is not under test
       // here, so give it a hang watchdog inside the test budget.
-      fixPath({ loginShellTimeoutMs: 50_000 });
+      await fixPath({ loginShellTimeoutMs: 50_000 });
     } finally {
       console.info = originalInfo;
     }
@@ -72,5 +72,76 @@ describe("fixPath", () => {
     expect(logLine).toContain("loginShellPathEntries=2");
     expect(logLine).not.toContain(shellPrivatePath);
     expect(logLine).not.toContain(inheritedPrivatePath);
+  });
+
+  async function fakeShell(script: string): Promise<string> {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-fix-path-"));
+    tempDirectories.push(root);
+    const shell = path.join(root, "fake-shell");
+    await fs.writeFile(shell, `#!/bin/sh\n${script}\n`);
+    await fs.chmod(shell, 0o755);
+    return shell;
+  }
+
+  function silenceInfo(): () => string[] {
+    const lines: string[] = [];
+    const originalInfo = console.info;
+    console.info = (line?: unknown) => {
+      lines.push(String(line));
+    };
+    return () => {
+      console.info = originalInfo;
+      return lines;
+    };
+  }
+
+  unixTest("runs the login shell without blocking the event loop", async () => {
+    process.env.SHELL = await fakeShell("/bin/sleep 0.3; printf '%s' /opt/from-shell");
+    process.env.PATH = ["/usr/bin", "/bin"].join(path.delimiter);
+    const restore = silenceInfo();
+    let ticks = 0;
+    const ticker = setInterval(() => (ticks += 1), 10);
+    try {
+      const pending = fixPath({ loginShellTimeoutMs: 50_000 });
+      // PATH is untouched until the shell answers: callers await before spawning.
+      expect(process.env.PATH).toBe(["/usr/bin", "/bin"].join(path.delimiter));
+      await pending;
+    } finally {
+      clearInterval(ticker);
+      restore();
+    }
+    expect(ticks).toBeGreaterThan(5);
+    expect(process.env.PATH?.split(path.delimiter)[0]).toBe("/opt/from-shell");
+  });
+
+  unixTest("a login shell past its deadline is abandoned and the inherited PATH kept", async () => {
+    process.env.SHELL = await fakeShell("/bin/sleep 30; printf '%s' /opt/too-late");
+    process.env.PATH = ["/opt/inherited", "/usr/bin"].join(path.delimiter);
+    const restore = silenceInfo();
+    const startedAt = performance.now();
+    try {
+      await fixPath({ loginShellTimeoutMs: 200 });
+    } finally {
+      const lines = restore();
+      expect(lines.join("\n")).toContain("loginShellPathResolved=false");
+    }
+    expect(performance.now() - startedAt).toBeLessThan(10_000);
+    const entries = process.env.PATH?.split(path.delimiter) ?? [];
+    expect(entries.slice(0, 2)).toEqual(["/opt/inherited", "/usr/bin"]);
+    expect(entries).not.toContain("/opt/too-late");
+  });
+
+  unixTest("a failing login shell keeps the inherited PATH", async () => {
+    process.env.SHELL = await fakeShell("printf '%s' /opt/partial; exit 3");
+    process.env.PATH = ["/opt/inherited", "/usr/bin"].join(path.delimiter);
+    const restore = silenceInfo();
+    try {
+      await fixPath({ loginShellTimeoutMs: 50_000 });
+    } finally {
+      restore();
+    }
+    const entries = process.env.PATH?.split(path.delimiter) ?? [];
+    expect(entries[0]).toBe("/opt/inherited");
+    expect(entries).not.toContain("/opt/partial");
   });
 });

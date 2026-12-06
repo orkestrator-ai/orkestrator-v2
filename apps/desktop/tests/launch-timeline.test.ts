@@ -5,7 +5,7 @@ import {
   isLaunchStage,
   LAUNCH_STAGES,
   type LaunchTimelineSink,
-} from "./launch-timeline.js";
+} from "../electron/launch-timeline.js";
 
 function recordingSink() {
   const marks: Array<Parameters<LaunchTimelineSink["mark"]>[0]> = [];

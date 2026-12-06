@@ -92,7 +92,9 @@ installFatalRejectionGuard({ label: "[Backend]", onRejection: logUnhandledReject
 installUncaughtExceptionLog();
 // Login-shell profiles are child processes too; sanitize before discovering PATH.
 dropInheritedAgentToolConnection();
-fixPath();
+// The login shell runs while the steps below do (plan item 3001, D-2). None of
+// them spawns a child; PATH is awaited before the first object that can.
+const pathReady = fixPath();
 // Capture this before startup awaits. If Electron dies while the backend is
 // initializing, reading process.ppid later would see init and lose the only
 // identity that lets the orphan watchdog recognize the transition.
@@ -170,6 +172,9 @@ startReparentWatchdog({
   },
 });
 
+// PATH is final before anything that can spawn a PATH-dependent child: the
+// backend's services, the gateway's Tailscale helpers and the web client.
+await pathReady;
 let gateway!: OrkestratorGateway;
 const managedWebClient = options.desktopWebClient
   ? createManagedWebClient(options.tailscaleExecutable, options.dataDir, options.tailscaleServePort)

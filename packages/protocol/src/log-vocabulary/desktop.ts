@@ -66,6 +66,8 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       "menu.open-external-failed":
         "A menu item could not open its page in the default browser (Help → Release Notes).",
       "node-listen.failed": "A node listener notification could not be applied.",
+      "permission-splash.failed":
+        "The macOS file access explanation window could not be shown; the permission probe continued.",
       "power-events.unavailable":
         "Electron's `powerMonitor` could not be subscribed to, so the main-thread stall monitor tells a sleep from a stall by the host CPU counters alone.",
       "process-memory":

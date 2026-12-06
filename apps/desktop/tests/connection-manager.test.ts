@@ -1126,6 +1126,44 @@ describe("Electron connection manager", () => {
     expect(local.getStored().activeConnectionId).toBe("remote-1");
   });
 
+  test("dials a restored remote connection once for startup and the first window (plan item 3001, D-10)", async () => {
+    const local = localBackendHarness({
+      activeConnectionId: "remote-1",
+      connections: [
+        {
+          id: "remote-1",
+          name: "desk.example",
+          address: "https://desk.example",
+          encryptedToken: encrypted(token),
+          lastConnectedAt: "2026-07-14T00:00:00.000Z",
+        },
+      ],
+    });
+    installHealthyRemoteFetch();
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof mock>;
+    const hellos = () => fetchMock.mock.calls.filter(([input]) => isHelloRequest(input)).length;
+    const manager = new ConnectionManager({
+      localBackend: local.backend,
+      secureStorage: secureStorage(),
+      onEvent: mock(() => undefined),
+    });
+
+    await manager.initialize();
+    const dialled = hellos();
+    expect(dialled).toBeGreaterThan(0);
+
+    // What startup does next: the first window binds to the active machine,
+    // then the default scope is released.
+    const list = await manager.bind("first-window", "remote-1");
+    manager.release("default");
+    expect(list.activeConnectionId).toBe("remote-1");
+    expect(hellos()).toBe(dialled);
+    // The window holds the connection the default scope restored.
+    expect(manager.getList("first-window").activeConnectionId).toBe("remote-1");
+    await manager.invoke("get_projects", {}, "first-window");
+    expect(hellos()).toBe(dialled);
+  });
+
   test("falls back to Local when restoring a saved remote fails", async () => {
     const local = localBackendHarness({
       activeConnectionId: "remote-1",

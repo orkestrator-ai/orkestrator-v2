@@ -44,7 +44,21 @@ stub("../shutdown.ts", {
     exited.resolve();
   },
 });
-stub("../core/fix-path.ts", { fixPath: () => {} });
+// The login shell settles only after startup has moved on (the watchdog is the
+// last step before the await), so the events show what runs alongside it and
+// that nothing PATH-dependent (the backend's init) starts before it settles.
+let settlePath: () => void = () => {};
+stub("../core/fix-path.ts", {
+  fixPath: () => {
+    event("path:started");
+    return new Promise<void>((resolve) => {
+      settlePath = () => {
+        event("path:settled");
+        resolve();
+      };
+    });
+  },
+});
 stub("../core/agent-tools.ts", { dropInheritedAgentToolConnection: () => {} });
 stub("../gateway-port-policy.ts", { logGatewayPortPolicy: async () => {} });
 stub("../ssh-agent-socket.ts", { configureSshAgentSocketEnvironment: async () => null });
@@ -52,7 +66,10 @@ mock.module("@orkestrator/toolchain/manager", () => ({
   leaseActivatedToolchainSet: async () => {},
 }));
 mock.module("@orkestrator/protocol/parent-watchdog", () => ({
-  startReparentWatchdog: () => event("watchdog:armed"),
+  startReparentWatchdog: () => {
+    event("watchdog:armed");
+    setTimeout(() => settlePath(), 20);
+  },
 }));
 mock.module("@orkestrator/protocol/node/host-cpu-times", () => ({
   readHostCpuTimes: () => [123_000, 456_000],

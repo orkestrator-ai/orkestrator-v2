@@ -125,6 +125,21 @@ export type EnsurePinnedToolchainsOptions = {
    * between the periodic full checks.
    */
   fullVerification?: boolean;
+  /**
+   * Leave the periodic full check (every `FULL_CHECK_INTERVAL_MS`) to the
+   * caller: stamps are still checked, and the result's
+   * `periodicFullCheckDeferred` says one is due. The desktop launch path uses
+   * this and runs the full check after its first window (plan item 3001, D-9).
+   */
+  deferPeriodicFullCheck?: boolean;
+  /**
+   * Artifacts whose failure (to install, repair or verify) does not fail the
+   * call: they are left out of the activation and reported through
+   * `onOptionalFailure`. The desktop marks support tools (`gh`) so, which lets
+   * one call cover agents and support tools.
+   */
+  optionalArtifacts?: readonly ToolchainName[];
+  onOptionalFailure?: (name: ToolchainName, error: unknown) => void;
   allowInsecureDownloadsForTests?: boolean;
   skipExecutableProbeForTests?: boolean;
   /**
@@ -151,6 +166,10 @@ export type PinnedToolchainResult = {
   rootDir: string;
   binDir: string;
   executables: Record<ToolchainName, string>;
+  /** Optional artifacts that failed and were left out of the activation. */
+  omitted?: readonly ToolchainName[];
+  /** A periodic full check was due and deferred (`deferPeriodicFullCheck`). */
+  periodicFullCheckDeferred?: boolean;
 };
 
 function artifactDirectory(rootDir: string, artifact: ToolchainArtifact): string {
@@ -1726,6 +1745,7 @@ export async function ensurePinnedToolchains(
     // covers and when every file is hashed regardless.
     const digests = await openFileStampStore(rootDir, {
       forceFullCheck: options.fullVerification === true,
+      deferPeriodicFullCheck: options.deferPeriodicFullCheck === true,
       fullCheckIntervalMs: timings.fullCheckIntervalMs,
       racyWindowMs: timings.racyStampWindowMs,
     });
@@ -1828,47 +1848,74 @@ export async function ensurePinnedToolchains(
     // Every tool shares the signal, so an abort is the cause whichever tool
     // reported first; nothing from here on starts once it has fired.
     if (signal?.aborted) throw abortError(signal);
-    const failedInstallation = installations.find(
-      (result): result is PromiseRejectedResult => result.status === "rejected",
-    );
-    if (failedInstallation) throw failedInstallation.reason;
+    const optional = new Set(options.optionalArtifacts ?? []);
+    const omitted = new Set<ToolchainName>();
+    // A failed optional artifact is reported and left out; a required one
+    // fails the call as before.
+    const settle = (artifact: ToolchainArtifact, error: unknown) => {
+      if (!optional.has(artifact.name)) throw error;
+      if (omitted.has(artifact.name)) return;
+      omitted.add(artifact.name);
+      options.onOptionalFailure?.(artifact.name, error);
+    };
+    installations.forEach((result, index) => {
+      if (result.status === "rejected") settle(pending[index]!.artifact, result.reason);
+    });
+    const active = () => artifacts.filter((artifact) => !omitted.has(artifact.name));
 
     // Locally re-signed executables have no pinned digest. Recreate them from
     // the manifest-pinned pristine copy unless their stamp proves the copy
     // made last time untouched; a full check always recreates them.
-    await Promise.all(
-      artifacts
+    const refreshed = await Promise.allSettled(
+      active()
         .filter((artifact) => artifact.executable.repairInvalidMacSignature)
-        .map((artifact) =>
-          refreshRepairableArtifact(
-            rootDir,
-            artifact,
-            digests,
-            options.skipExecutableProbeForTests ?? false,
-            timings.processTimeoutMs,
-            spawnProcess,
-          ),
-        ),
+        .map(async (artifact) => {
+          try {
+            await refreshRepairableArtifact(
+              rootDir,
+              artifact,
+              digests,
+              options.skipExecutableProbeForTests ?? false,
+              timings.processTimeoutMs,
+              spawnProcess,
+            );
+          } catch (error) {
+            settle(artifact, error);
+          }
+        }),
     );
+    const failedRefresh = refreshed.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (failedRefresh) throw failedRefresh.reason;
 
     await options.beforeFinalVerificationForTests?.();
     throwIfAborted(signal);
+    const verifying = active();
     const finalValidity = await Promise.all(
-      artifacts.map(async (artifact) => {
+      verifying.map(async (artifact) => {
         if (!(await isValidInstallation(rootDir, artifact, digests))) return false;
         const executable = await lstat(artifactExecutablePath(rootDir, artifact)).catch(() => null);
         return executable?.isFile() === true && !executable.isSymbolicLink();
       }),
     );
-    if (finalValidity.some((valid) => !valid)) {
-      throw new Error("One or more pinned Orkestrator tools failed final verification");
-    }
-    await digests.save(artifacts.map((artifact) => artifactDirectory(rootDir, artifact)));
-    const result = await activateExecutables(rootDir, artifacts);
-    await Promise.all(artifacts.map((artifact) => touchArtifactDirectory(rootDir, artifact)));
+    const finalFailure = new Error(
+      "One or more pinned Orkestrator tools failed final verification",
+    );
+    verifying.forEach((artifact, index) => {
+      if (!finalValidity[index]) settle(artifact, finalFailure);
+    });
+    const activated = active();
+    await digests.save(activated.map((artifact) => artifactDirectory(rootDir, artifact)));
+    const result: PinnedToolchainResult = {
+      ...(await activateExecutables(rootDir, activated)),
+      ...(omitted.size > 0 ? { omitted: Array.from(omitted) } : {}),
+      ...(digests.periodicFullCheckDeferred ? { periodicFullCheckDeferred: true } : {}),
+    };
+    await Promise.all(activated.map((artifact) => touchArtifactDirectory(rootDir, artifact)));
     if (!options.skipVersionLeaseForTests) {
       await Promise.all(
-        artifacts.map((artifact) =>
+        activated.map((artifact) =>
           acquireVersionLease(rootDir, artifact, options.openLeaseFileForTests ?? open),
         ),
       );
@@ -1876,7 +1923,7 @@ export async function ensurePinnedToolchains(
     await options.onActivated?.(result);
     await pruneSupersededVersions(
       rootDir,
-      artifacts,
+      activated,
       timings.retainSupersededMs,
       ownerProcessExists,
       options.removeSupersededVersionForTests ?? rm,

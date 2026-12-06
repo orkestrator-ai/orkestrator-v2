@@ -1415,6 +1415,7 @@ EOF
         echo "Created minimal .claude.json"
     fi
 fi
+# END CLAUDE JSON IMPORT (used by claude-container-config.test.ts)
 
 # Flush the Claude config's contents and inode (efficiency D-7, maintainer
 # sign-off 2026-12-06). This leaves the parent directory unflushed, so a host

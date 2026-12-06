@@ -1085,7 +1085,7 @@ describe("web gateway browser API", () => {
     // absent from the replay sequence; a cursor here would make the gateway
     // treat them as replay participants.
     expect(MockEventSource.instances[1]?.url).toBe(
-      "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-one",
+      "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-one&includeEventsExact=1",
     );
     expect(MockEventSource.instances[1]?.url).not.toContain("since");
     stopTerminal();
@@ -1106,7 +1106,7 @@ describe("web gateway browser API", () => {
     expect(firstSource.closed).toBe(false);
     expect(MockEventSource.instances).toHaveLength(2);
     expect(MockEventSource.instances[1]?.url).toBe(
-      "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-session%3Aone",
+      "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-session%3Aone&includeEventsExact=1",
     );
     let ready = false;
     const readyPromise = api.eventStreamReady("terminal-output-session:one").then(() => {
@@ -1169,7 +1169,7 @@ describe("web gateway browser API", () => {
     const secondSource = MockEventSource.instances[1]!;
     expect(firstSource.closed).toBe(true);
     expect(secondSource.url).toBe(
-      "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-one%2Cterminal-output-two",
+      "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-one%2Cterminal-output-two&includeEventsExact=1",
     );
     secondSource.onopen?.();
     await api.eventStreamReady("terminal-output-two");
@@ -1189,7 +1189,7 @@ describe("web gateway browser API", () => {
     const thirdSource = MockEventSource.instances[2]!;
     expect(secondSource.closed).toBe(true);
     expect(thirdSource.url).toBe(
-      "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-one",
+      "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-one&includeEventsExact=1",
     );
     thirdSource.onopen?.();
     expect(firstOutput).toHaveBeenLastCalledWith({ desynced: true });
@@ -1297,7 +1297,7 @@ describe("web gateway browser API", () => {
       );
       const replacement = MockEventSource.instances[1]!;
       expect(replacement.url).toBe(
-        "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-session-1",
+        "/__orkestrator/events?excludeEvents=terminal-output-&includeEvents=terminal-output-session-1&includeEventsExact=1",
       );
 
       // The rebuilt socket missed whatever the PTY emitted while it was dead,

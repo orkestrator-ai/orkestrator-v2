@@ -725,8 +725,22 @@ and a direct (bearer) or cross-origin client with `fetch`, because an
 `EventSource` cannot send a bearer token. One stream per terminal would leave
 commands queued behind them on HTTP/1.1, which allows about six connections per
 host, and would hold one of the gateway's eight streaming-gzip slots per
-terminal. Changing the filter reopens the stream, and every terminal it
-already carried is told to re-read its snapshot.
+terminal. The stream's names are exact (`includeEventsExact=1`), so the gateway
+matches each terminal event with a set lookup.
+
+The filter changes on the open stream. A terminal-only stream's first frame is
+`gateway.terminal-stream` with its `streamId`, and the renderer sends the
+stream's whole new list with `set_terminal_stream_events` (`streamId`, a
+`revision` that orders the calls, `events`). Like `push_set_subscriptions`, the
+gateway that holds the stream answers it, only for the credential that opened
+the stream, and refuses a list that is empty or leaves the
+`terminal-output-` namespace. The change takes effect before the answer, and
+an added terminal reads its snapshot only after the answer, so it misses
+nothing. The terminals already on the stream keep their connection and read
+nothing (efficiency finding G-2). Against a backend that announces no stream
+id, or when the change is refused or fails, the renderer reopens the stream
+instead, and every terminal it already carried is told to re-read its
+snapshot (version-compatibility.md, Register).
 
 A real headless Chromium showed this on 2026-11-13 (`17d28238c`,
 `bearer-terminal-stream-live.spec.ts`,

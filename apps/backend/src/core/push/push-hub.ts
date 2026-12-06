@@ -55,8 +55,12 @@ const log = createLogger("push");
  */
 
 export interface PushConnectionSink {
-  /** Writes one frame. `false` means the connection is gone (it was dropped). */
-  write(event: string, payload: unknown): boolean;
+  /**
+   * Writes one frame and answers the bytes it wrote, so the hub never
+   * serialises a frame again only to measure it (G-7). `false` means the
+   * connection is gone (it was dropped).
+   */
+  write(event: string, payload: unknown): number | false;
   /** Over the socket's soft write limit: hold frames and retry later. */
   backpressured(): boolean;
 }
@@ -207,6 +211,13 @@ const defaultTimers: PushHubTimers = {
   },
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
+
+/**
+ * An empty `push.changed` frame's bytes, less its `seq` digits: the base a
+ * batch is measured from, without formatting a frame per batch (G-7).
+ */
+const EMPTY_CHANGED_FRAME_BYTES =
+  pushUtf8Bytes(formatPushFrame(PUSH_CHANGED_EVENT, { seq: 0, changes: [] })) - 1;
 
 /** Estimated overhead for a pending entry in memory, beyond its strings. */
 const CHANGE_OVERHEAD_BYTES = 96;
@@ -934,8 +945,7 @@ export class PushHub {
     }
     const now = this.now();
     let batch: Array<{ id: string; change: PushChange }> = [];
-    const emptyFrameBytes = () =>
-      pushUtf8Bytes(formatPushFrame(PUSH_CHANGED_EVENT, { seq: connection.seq + 1, changes: [] }));
+    const emptyFrameBytes = () => EMPTY_CHANGED_FRAME_BYTES + String(connection.seq + 1).length;
     let bytes = emptyFrameBytes();
     const writeBatch = (): boolean => {
       if (batch.length === 0) return true;
@@ -1000,7 +1010,7 @@ export class PushHub {
   private writeFrame(connection: Connection, event: string, build: (seq: number) => unknown) {
     if (connection.closed) return false;
     const seq = connection.seq + 1;
-    let written = false;
+    let written: number | false = false;
     const payload = build(seq);
     try {
       written = connection.sink.write(event, payload);
@@ -1010,12 +1020,12 @@ export class PushHub {
     // The number is spent either way: a frame that may have reached the
     // socket must not be reused, and a gap is what tells the client.
     connection.seq = seq;
-    if (!written) {
+    if (written === false) {
       this.closeConnection(connection.streamId);
       return false;
     }
     this.counters.framesSent += 1;
-    this.counters.frameBytes += pushUtf8Bytes(formatPushFrame(event, payload));
+    this.counters.frameBytes += written;
     return true;
   }
 }

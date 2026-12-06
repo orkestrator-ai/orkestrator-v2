@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:15a55b47c2bdcd95e0e1d9b5089615e82f71fd9d9ed68f0d5712e24ffe37308b",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "events": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "number"
+        },
+        "streamId": {
+          "type": "string"
+        }
+      },
+      "required": ["events", "revision", "streamId"],
+      "type": "object"
+    }
+  }
+}

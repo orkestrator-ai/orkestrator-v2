@@ -116,6 +116,12 @@ type Session = {
   manifest: Manifest;
   estimatedBytes: number;
   scrollback: number;
+  /**
+   * The scrollback depth the last serialisation fitted the target at. The
+   * next one starts there, so a session whose size has not changed is
+   * serialised once (G-4).
+   */
+  fittedScrollback: number;
   parserState: ParserState;
   parserCarry: string;
   parserCarryBytes: number;
@@ -652,26 +658,55 @@ export class TerminalHistory {
     await this.scheduleRootPrune(root, "", true);
   }
 
+  /**
+   * The screen and as much scrollback as fits the target, serialised.
+   *
+   * The depth halves from `TERMINAL_HISTORY_SCROLLBACK` as many times as the
+   * output needs to fit. The search starts at the depth that fitted last time
+   * rather than at the deepest, with no measuring-only pass of the screen, and
+   * measures each output once, so a steady-state checkpoint serialises the
+   * screen once (G-4). Output that outgrew that depth halves it until it
+   * fits, as before. Output well under
+   * the target (at most half) while scrollback beyond the depth exists doubles
+   * it, so a session whose output shrank gets its depth back; a doubling that
+   * overshoots keeps the depth that fitted.
+   *
+   * The screen alone is the last resort: it is never cut to fit the target,
+   * only refused above the snapshot limit.
+   */
   private serializedState(session: Session, source: "checkpoint" | "snapshot"): string {
     this.serializeHook?.(source);
     const pendingBytes = Buffer.byteLength(session.parserCarry, "utf8");
     const availableBytes = TERMINAL_STATE_MAX_BYTES - pendingBytes;
-    const currentScreen = session.serializer.serialize({ scrollback: 0 });
-    const currentScreenBytes = Buffer.byteLength(currentScreen, "utf8");
-    if (currentScreenBytes > availableBytes) {
-      throw new Error("Current terminal screen exceeds the terminal snapshot limit");
-    }
-    const targetBytes = Math.max(
-      currentScreenBytes,
-      Math.min(availableBytes, TERMINAL_STATE_TARGET_BYTES - pendingBytes),
-    );
-    let scrollback = TERMINAL_HISTORY_SCROLLBACK;
+    const targetBytes = Math.min(availableBytes, TERMINAL_STATE_TARGET_BYTES - pendingBytes);
+    let scrollback = Math.min(session.fittedScrollback, TERMINAL_HISTORY_SCROLLBACK);
     let output = session.serializer.serialize({ scrollback });
-    while (Buffer.byteLength(output, "utf8") > targetBytes && scrollback > 0) {
+    let outputBytes = Buffer.byteLength(output, "utf8");
+    while (outputBytes > targetBytes && scrollback > 0) {
       scrollback = Math.floor(scrollback / 2);
       output = session.serializer.serialize({ scrollback });
+      outputBytes = Buffer.byteLength(output, "utf8");
     }
-    if (scrollback < session.terminal.buffer.active.baseY) {
+    if (outputBytes > availableBytes) {
+      // Only the screen alone (depth 0) gets here.
+      throw new Error("Current terminal screen exceeds the terminal snapshot limit");
+    }
+    const historyRows = session.terminal.buffer.active.baseY;
+    while (
+      scrollback < TERMINAL_HISTORY_SCROLLBACK &&
+      scrollback < historyRows &&
+      outputBytes * 2 <= targetBytes
+    ) {
+      const deeper = Math.min(TERMINAL_HISTORY_SCROLLBACK, Math.max(1, scrollback * 2));
+      const deeperOutput = session.serializer.serialize({ scrollback: deeper });
+      const deeperBytes = Buffer.byteLength(deeperOutput, "utf8");
+      if (deeperBytes > targetBytes) break;
+      scrollback = deeper;
+      output = deeperOutput;
+      outputBytes = deeperBytes;
+    }
+    session.fittedScrollback = scrollback;
+    if (scrollback < historyRows) {
       session.manifest.historyTruncated = true;
     }
     return output;
@@ -876,6 +911,7 @@ export class TerminalHistory {
       manifest: blankManifest(historyId, incarnation, input.environmentId, input.tabId),
       estimatedBytes,
       scrollback,
+      fittedScrollback: TERMINAL_HISTORY_SCROLLBACK,
       parserState: "normal",
       parserCarry: "",
       parserCarryBytes: 0,
@@ -1180,6 +1216,7 @@ export class TerminalHistory {
   private enqueueOutput(
     session: Session,
     text: string,
+    textBytes: number,
     at: number,
     generationChanged: boolean,
   ): void {
@@ -1193,10 +1230,10 @@ export class TerminalHistory {
       this.queuedChunks < this.maxGlobalPendingChunks;
     let admitted = "";
     if (hasSlot && room > 0) {
-      admitted = Buffer.byteLength(text, "utf8") > room ? outputPrefix(text, room) : text;
+      admitted = textBytes > room ? outputPrefix(text, room) : text;
     }
     if (admitted.length > 0) {
-      const bytes = Buffer.byteLength(admitted, "utf8");
+      const bytes = admitted === text ? textBytes : Buffer.byteLength(admitted, "utf8");
       const charge = bytes + TERMINAL_HISTORY_CHUNK_OVERHEAD_BYTES;
       session.pending.push({
         text: admitted,
@@ -1287,7 +1324,17 @@ export class TerminalHistory {
       });
   }
 
-  append(sessionId: string, text: string, revision: number, generation: number): void {
+  /**
+   * `bytes` is `text`'s UTF-8 length when the caller has measured it, so a
+   * PTY chunk is measured once on its way through (G-10).
+   */
+  append(
+    sessionId: string,
+    text: string,
+    revision: number,
+    generation: number,
+    bytes = Buffer.byteLength(text, "utf8"),
+  ): void {
     const session = this.sessions.get(sessionId);
     if (!session || !text || !session.acceptingOutput) return;
     session.manifest.completed = false;
@@ -1301,15 +1348,15 @@ export class TerminalHistory {
     session.receivedRevision = revision;
     session.generation = generation;
     session.manifest.updatedAt = Date.now();
-    const bytes = Buffer.byteLength(text, "utf8");
     const at = Date.now();
     session.bytesSinceCheckpoint += bytes;
-    this.enqueueOutput(session, text, at, generationChanged);
+    this.enqueueOutput(session, text, bytes, at, generationChanged);
     session.parseTail = session.parseTail
       .then(async () => {
         if (session.disposed) return;
         if (generationChanged) {
           session.terminal.reset();
+          session.fittedScrollback = TERMINAL_HISTORY_SCROLLBACK;
           session.parserState = "normal";
           session.parserCarry = "";
           session.parserCarryBytes = 0;
@@ -1321,7 +1368,7 @@ export class TerminalHistory {
         if (
           scrollbackAtCapacity ||
           (session.terminal.buffer.active.baseY >= session.scrollback &&
-            Buffer.byteLength(text, "utf8") > session.terminal.cols * session.terminal.rows)
+            bytes > session.terminal.cols * session.terminal.rows)
         ) {
           session.manifest.historyTruncated = true;
         }

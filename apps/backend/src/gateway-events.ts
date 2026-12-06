@@ -13,6 +13,7 @@ import {
   GATEWAY_RECONCILE_REQUIRED_EVENT,
   GATEWAY_CURSOR_EVENT,
   eventMatchesSubscription,
+  normalizeGatewayEventMetricKey,
 } from "./gateway-internals.js";
 import type {
   EventClientWriter,
@@ -23,6 +24,11 @@ import { relayedNodeEventNodeId } from "@orkestrator/protocol/node-events";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 import { formatPushFrame } from "@orkestrator/protocol/push-events";
+import {
+  MAX_TERMINAL_STREAM_EVENTS,
+  MAX_TERMINAL_STREAM_EVENT_NAME_LENGTH,
+  type SetTerminalStreamEventsResult,
+} from "@orkestrator/protocol/gateway-event-stream";
 
 const log = createLogger("gateway");
 
@@ -46,6 +52,8 @@ export class GatewayEvents {
     if (this.ctx.clients.size === 0) return;
     let message = replayFrame?.message ?? null;
     let messageBytes = replayFrame?.encodedBytes ?? 0;
+    // Resolved once for every client this frame reaches (G-8).
+    let metricKey: string | undefined;
     for (const [client, state] of this.ctx.clients) {
       // Relayed events reach only per-node relayed streams.
       if (relayedNode && !state.relayedStream) continue;
@@ -74,6 +82,7 @@ export class GatewayEvents {
         message = encodeGatewayFrame(`data: ${JSON.stringify({ event, payload })}\n\n`);
         messageBytes = message.byteLength;
       }
+      metricKey ??= normalizeGatewayEventMetricKey(event);
 
       const written = this.deliverEvent(
         client,
@@ -84,6 +93,7 @@ export class GatewayEvents {
         messageBytes,
         droppable,
         replayFrame?.revision ?? null,
+        metricKey,
       );
       if (written && replayFrame) state.sentRevision = replayFrame.revision;
     }
@@ -99,6 +109,7 @@ export class GatewayEvents {
     messageBytes: number,
     droppable: boolean,
     revision: number | null,
+    metricKey: string,
   ): boolean {
     if (state.handshake) {
       const projectedFrames = state.handshake.events.length + 1;
@@ -114,7 +125,16 @@ export class GatewayEvents {
       state.handshake.bytes = projectedBytes;
       return false;
     }
-    return this.writeEventToClient(client, state, event, payload, message, messageBytes, droppable);
+    return this.writeEventToClient(
+      client,
+      state,
+      event,
+      payload,
+      message,
+      messageBytes,
+      droppable,
+      metricKey,
+    );
   }
 
   private ringOf(state: GatewayEventClient): GatewayEventReplay {
@@ -161,6 +181,7 @@ export class GatewayEvents {
     message: Buffer,
     messageBytes: number,
     droppable: boolean,
+    metricKey?: string,
   ): boolean {
     if (client.writableLength > SSE_CLIENT_HARD_BUFFER_BYTES) {
       this.dropBufferedClient(client, event, client.writableLength);
@@ -187,26 +208,29 @@ export class GatewayEvents {
       return true;
     }
     client.write(message, messageBytes);
-    this.ctx.metrics.recordEvent(event, messageBytes);
+    this.ctx.metrics.recordEvent(event, messageBytes, metricKey);
     return true;
   }
 
   /**
    * Writes one push frame (`push.changed`, `push.resync`) to the connection
    * it was numbered for. No `id`: push frames are per connection and recovered
-   * by re-subscribing, never by replay. `false` means the client is gone.
+   * by re-subscribing, never by replay. Answers the bytes written, so the push
+   * hub need not serialise the frame again to count it (G-7); `false` means
+   * the client is gone.
    */
   writePushFrame(
     client: EventClientWriter,
     state: GatewayEventClient,
     event: string,
     payload: unknown,
-  ): boolean {
+  ): number | false {
     if (this.ctx.clients.get(client) !== state) return false;
     const message = formatPushFrame(event, payload);
-    const written = this.writeControlFrame(client, event, null, payload, message);
-    if (written) this.ctx.metrics.recordEvent(event, Buffer.byteLength(message));
-    return written;
+    const messageBytes = Buffer.byteLength(message);
+    if (!this.writeMeasuredFrame(client, event, message, messageBytes)) return false;
+    this.ctx.metrics.recordEvent(event, messageBytes);
+    return messageBytes;
   }
 
   writeControlFrame(
@@ -214,10 +238,18 @@ export class GatewayEvents {
     event: string,
     cursor: string | null,
     payload: unknown,
-    formatted?: string,
   ): boolean {
-    const message = formatted ?? formatControlFrame(event, cursor, payload);
-    const messageBytes = Buffer.byteLength(message);
+    const message = formatControlFrame(event, cursor, payload);
+    return this.writeMeasuredFrame(client, event, message, Buffer.byteLength(message));
+  }
+
+  /** Writes a formatted frame of `messageBytes`, within the hard buffer limit. */
+  private writeMeasuredFrame(
+    client: EventClientWriter,
+    event: string,
+    message: string,
+    messageBytes: number,
+  ): boolean {
     const projectedBytes = client.writableLength + messageBytes;
     if (projectedBytes > SSE_CLIENT_HARD_BUFFER_BYTES) {
       this.dropBufferedClient(client, event, projectedBytes);
@@ -447,6 +479,73 @@ export class GatewayEvents {
     // so any cursor omitted during the handshake is already superseded.
     state.sentRevision = highestSent;
     state.omittedRevision = null;
+  }
+
+  /**
+   * `set_terminal_stream_events`: replaces the names an open terminal-only
+   * stream carries, without closing it (G-2), so the terminals it already
+   * carries keep their connection and need no snapshot read. Only the
+   * credential that opened the stream may change it; an unknown id and
+   * another owner's stream get the same answer.
+   *
+   * The new filter takes effect synchronously, before the answer is written,
+   * so an event emitted after this returns reaches the stream. A terminal the
+   * change adds reads its snapshot only after the client sees the answer, so
+   * nothing emitted before the change is lost to it either. Sessions the
+   * change removes forget their pending desync notice and retained pane.
+   */
+  setTerminalStreamEvents(
+    owner: string,
+    args: Record<string, unknown>,
+  ): SetTerminalStreamEventsResult {
+    const { streamId, revision, events } = args;
+    if (
+      typeof streamId !== "string" ||
+      typeof revision !== "number" ||
+      !Number.isSafeInteger(revision) ||
+      revision < 1 ||
+      !Array.isArray(events) ||
+      events.length === 0 ||
+      events.length > MAX_TERMINAL_STREAM_EVENTS ||
+      !events.every(
+        (event): event is string =>
+          typeof event === "string" &&
+          event.length > DROPPABLE_EVENT_PREFIX.length &&
+          event.length <= MAX_TERMINAL_STREAM_EVENT_NAME_LENGTH &&
+          // A terminal-only stream must stay one: it has no replay handshake.
+          event.startsWith(DROPPABLE_EVENT_PREFIX),
+      )
+    ) {
+      return { status: "refused", reason: "invalid" };
+    }
+    let found: [EventClientWriter, GatewayEventClient] | null = null;
+    for (const entry of this.ctx.clients) {
+      if (entry[1].terminalStream?.id === streamId) {
+        found = entry;
+        break;
+      }
+    }
+    if (!found || found[1].terminalStream!.owner !== owner) {
+      return { status: "refused", reason: "unknown-stream" };
+    }
+    const [client, state] = found;
+    const stream = state.terminalStream!;
+    if (revision <= stream.revision) return { status: "stale" };
+    stream.revision = revision;
+    const next = new Set(events as string[]);
+    for (const previous of state.includedPrefixes ?? []) {
+      if (next.has(previous)) continue;
+      const sessionId = previous.slice(DROPPABLE_EVENT_PREFIX.length);
+      state.desyncedSessions.delete(sessionId);
+      const retained = this.ctx.droppedTmuxFrames.get(client);
+      retained?.delete(sessionId);
+      if (retained?.size === 0) this.ctx.droppedTmuxFrames.delete(client);
+    }
+    state.includedPrefixes = [...next];
+    // A stream that asked for exact names keeps them exact; an older client's
+    // prefix stream keeps matching by prefix.
+    if (state.terminalEventNames) state.terminalEventNames = next;
+    return { status: "applied" };
   }
 
   markTerminalFrameDropped(

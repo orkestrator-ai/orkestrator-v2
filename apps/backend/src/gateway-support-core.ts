@@ -1138,8 +1138,16 @@ export class GatewayMetricsStore {
     this.base64FileReads.record(command, responseBytes, success);
   }
 
-  recordEvent(event: string, serializedBytes: number): void {
-    const key = this.events.resolveKey(normalizeGatewayEventMetricKey(event));
+  /**
+   * `metricKey` is `normalizeGatewayEventMetricKey(event)` when the caller has
+   * it already: an emit resolves it once for every client it writes (G-8).
+   */
+  recordEvent(
+    event: string,
+    serializedBytes: number,
+    metricKey = normalizeGatewayEventMetricKey(event),
+  ): void {
+    const key = this.events.resolveKey(metricKey);
     const bucket = this.events.get(key) ?? {
       frames: 0,
       serializedBytes: 0,

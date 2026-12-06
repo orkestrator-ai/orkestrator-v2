@@ -1,6 +1,6 @@
 /**
  * Thirty minutes of noisy output through the real gateway to a slow consumer
- * on a real socket (to-do 8102 task 7; push-hub.test.ts has the same budget
+ * on a real socket (push-events.md, "Measured result"; push-hub.test.ts has the same budget
  * against a manually backpressured sink).
  *
  * A running session streams all the way through while 192 KiB/s of other

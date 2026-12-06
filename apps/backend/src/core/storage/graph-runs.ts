@@ -17,7 +17,7 @@ import {
   type GraphArtifact,
   type GraphRun,
 } from "@orkestrator/protocol/graphs/run";
-import { GraphStorageError } from "../graph-run-errors.js";
+import { GraphStorageError } from "../graph/run-errors.js";
 import { isNonBlankString, isNonNegativeInteger, isRecord, nowIso } from "./shared.js";
 import type { StorageContext } from "./context.js";
 import type { StorageRepositories } from "./repositories.js";

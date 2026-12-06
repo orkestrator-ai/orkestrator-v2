@@ -319,7 +319,7 @@ A ticket linked to a build pipeline moves through the board on its own. The
 events and their columns are one table,
 `apps/backend/src/core/build-pipeline/kanban-lifecycle.ts`, read by the
 pipeline (`build-pipeline/service-supervisor.ts`, `-recovery.ts`) and the graph
-`update-ticket` node (`graph-system-ticket.ts`):
+`update-ticket` node (`graph/system-ticket.ts`):
 
 | Event | Column | Writer |
 | --- | --- | --- |

@@ -116,7 +116,7 @@ describe("lagSummary", () => {
   });
 });
 
-describe("push frames (to-do 8102 task 8)", () => {
+describe("push frames (relayed-push case)", () => {
   const changed = (seq: number, changes: unknown[]) =>
     JSON.stringify({ event: "push.changed", payload: { seq, changes } });
   const change = (key: string, nodeId?: string) => ({

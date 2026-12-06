@@ -147,19 +147,19 @@ export type CommandContext = {
   /** Every agent tab in the app and what it is doing; see agent-registry.ts. */
   agentRegistry?: import("../agent-registry.js").AgentRegistry;
   /** The graph template library: scopes, trust and per-project ceilings (item 109). */
-  graphTemplates?: import("../graph-template-service.js").GraphTemplateService;
+  graphTemplates?: import("../graph/index.js").GraphTemplateService;
   /** Graph runs: launch, read, cancel, pause and resume (items 202, 203; launch surfaces 214). */
-  graphRuns?: import("../graph-run-service.js").GraphRunService;
+  graphRuns?: import("../graph/index.js").GraphRunService;
   /** Launches a saved graph template from every surface (item 214). */
-  graphLaunches?: import("../graph-run-launch.js").GraphRunLaunchService;
+  graphLaunches?: import("../graph/index.js").GraphRunLaunchService;
   /** Agent `ask_human` questions and their answers (item 204; `graph_run_answer`). */
-  graphQuestions?: import("../graph-agent-questions.js").GraphAgentQuestions;
+  graphQuestions?: import("../graph/index.js").GraphAgentQuestions;
   /** "Describe a graph" jobs, one per environment (item 215). */
-  graphDescribe?: import("../graph-describe-service.js").GraphDescribeService;
+  graphDescribe?: import("../graph/index.js").GraphDescribeService;
   /** Mock run launches and their retention (item 213; `graph_run_mock`). */
-  graphMock?: import("../graph-mock-launch.js").GraphMockRuns;
+  graphMock?: import("../graph/index.js").GraphMockRuns;
   /** Human node answers (item 208; `graph_run_answer`'s human-node form). */
-  graphHumanAnswers?: import("../graph-node-human.js").GraphHumanAnswers;
+  graphHumanAnswers?: import("../graph/index.js").GraphHumanAnswers;
 };
 
 /**

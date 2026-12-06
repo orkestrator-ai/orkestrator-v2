@@ -1,5 +1,5 @@
 /**
- * Acceptance budgets of the push event layer (to-do 8102 task 7), measured
+ * Acceptance budgets of the push event layer (push-events.md, "Measured result"), measured
  * through the real gateway, push layer, native agent service and HTTP bridge
  * provider against a fake Claude bridge on a manual clock
  * (`push-acceptance-fixture.ts`; `scripts/push-acceptance.ts` prints

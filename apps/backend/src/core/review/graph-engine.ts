@@ -38,8 +38,7 @@ import {
   type MultiReviewModelSelection,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
-import type { GraphRunLaunchService } from "../graph-run-launch.js";
-import type { GraphRunService } from "../graph-run-service.js";
+import type { GraphRunLaunchService, GraphRunService } from "../graph/index.js";
 import {
   MULTI_REVIEW_GRAPH_INSTRUCTION_INPUT,
   MULTI_REVIEW_GRAPH_TARGET_BRANCH_PARAM,

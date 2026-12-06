@@ -101,7 +101,7 @@ appear, return and reload.
 
 ## To-dos to update
 
-- [8102](../../docs/todo/transcripts-and-observation/8102-push-event-layer.md): open question 5 (OpenCode cadence) once T-2's request count is known.
+- 8102 (retired 2026-12-06): open question 5 (OpenCode cadence) once T-2's request count is known; the question and the count are now in [push-events.md](../../docs/architecture/push-events.md#open-questions).
 
 ## Notes
 
@@ -323,7 +323,7 @@ to accept more, smaller sealed chunks. It stays open for the maintainer.
 - 2026-12-06: drift re-check; workloads `p` and `q` and workload `n` baselines
   recorded on the unchanged code.
 - 2026-12-06: T-5 to T-8 (`aa6c0a120`).
-- 2026-12-06: T-2 and to-do 8102 open question 5 (`b40b7b906`).
+- 2026-12-06: T-2 and to-do 8102 (retired) open question 5 (`b40b7b906`).
 - 2026-12-06: L-1, the consolidation step and T-9 (`69c36f2ce`); after
   counters recorded.
 - 2026-12-06: acceptance review; struck the T-2 Work box, the harness-counter

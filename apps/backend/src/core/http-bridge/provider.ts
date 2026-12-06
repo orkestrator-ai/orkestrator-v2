@@ -195,7 +195,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   }
 
   observationStreamRevisions = (): boolean => this.observationWakeup.revisionsLive();
-  /** Content-free counters of the conditional state reads (to-do 8102 task 2). */
+  /** Content-free counters of the conditional state reads (push-events.md, design D7). */
   stateReadMetrics = () => this.stateReads.metrics();
 
   dispose(): void {

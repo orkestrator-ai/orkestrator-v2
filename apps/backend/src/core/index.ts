@@ -317,15 +317,31 @@ import {
   runStartupEnvironmentCleanup,
 } from "./environments/cleanup-reconciler.js";
 import { LinearFileService } from "./linear-files/index.js";
-import { GraphTemplateService } from "./graph-template-service.js";
-import { GraphArtifactStore } from "./graph-artifacts.js";
-import { GraphBranchWorktreeJanitor, GraphBranchWorktrees } from "./graph-branch-worktrees.js";
-import { createGraphGateExecutor } from "./graph-node-gate.js";
-import { createGraphMergeExecutor } from "./graph-node-merge.js";
-import { createGraphHumanExecutor, GraphHumanAnswers } from "./graph-node-human.js";
-import { GraphRunAttention } from "./graph-run-attention.js";
-import { GraphRunService } from "./graph-run-service.js";
-import { GraphRunLaunchService } from "./graph-run-launch.js";
+import {
+  GraphTemplateService,
+  GraphArtifactStore,
+  GraphBranchWorktreeJanitor,
+  GraphBranchWorktrees,
+  createGraphGateExecutor,
+  createGraphMergeExecutor,
+  createGraphHumanExecutor,
+  GraphHumanAnswers,
+  GraphRunAttention,
+  GraphRunService,
+  GraphRunLaunchService,
+  GraphNodeSystemExecutor,
+  createGraphEnvironmentShell,
+  graphPushedCommitOfEffectKey,
+  GraphRunEnvironmentProvisioner,
+  installGraphAgentExecutor,
+  type GraphAgentWiring,
+  createGraphRunTranscriptCapture,
+  GraphAgentProviders,
+  graphAgentBridgeConnection,
+  GraphDescribeService,
+  GraphMockRuns,
+  installGraphMockExecutors,
+} from "./graph/index.js";
 import { configuredMultiReviewEngine, MultiReviewGraphEngine } from "./review/graph-engine.js";
 import { launchSettingsTiers } from "./control-shared-actions.js";
 import { STRUCTURED_OUTPUT_PROVIDER_VALUES } from "@orkestrator/protocol/workflow-results";
@@ -334,20 +350,10 @@ import {
   withWorkspaceCodeRewindReservation,
 } from "./workspace-code-rewind.js";
 import { WorkspaceWriters } from "./workspace-writers.js";
-import { GraphNodeSystemExecutor } from "./graph-node-system.js";
 import { resolveTabsSettled } from "./git/pr-auto-merge-resolve-settled.js";
 import { PrAutoMergeController } from "./git/pr-auto-merge.js";
-import { createGraphEnvironmentShell } from "./graph-system-environment.js";
-import { graphPushedCommitOfEffectKey } from "./graph-system-push.js";
-import { GraphRunEnvironmentProvisioner } from "./graph-system-prepare.js";
-import { installGraphAgentExecutor, type GraphAgentWiring } from "./graph-agent-wiring.js";
-import { createGraphRunTranscriptCapture } from "./graph-run-transcripts.js";
-import { GraphAgentProviders, graphAgentBridgeConnection } from "./graph-agent-providers.js";
 import { autoPipelineToolHost, createAutoPipelineService } from "./auto-pipeline-wiring.js";
 import { AutoPipelineService, onAutoPipelineChange } from "./auto-pipeline.js";
-import { GraphDescribeService } from "./graph-describe-service.js";
-import { GraphMockRuns } from "./graph-mock-launch.js";
-import { installGraphMockExecutors } from "./graph-mock-provider.js";
 import {
   CredentialService,
   credentialVaultPreference,

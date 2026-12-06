@@ -18,7 +18,7 @@ import {
 } from "@orkestrator/protocol/suborks";
 import { AGENT_MAIL_MAX_BODY_BYTES } from "@orkestrator/protocol/agent-mail";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
-import { fakeAgentTools } from "../graph-agent-test-support.js";
+import { fakeAgentTools } from "../graph/agent-test-support.js";
 import { suborkLatestAction } from "./subork-host.js";
 import {
   answering,

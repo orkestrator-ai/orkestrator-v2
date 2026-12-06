@@ -8,7 +8,7 @@ import { SUPERVISED_FLAG, ownerAbortSignal, runUnderSupervisor } from "./dev/own
  *
  * A command node and its leaf as two disposable `dev:test --fixture` profiles
  * on this host, driven in headless Chromium (to-dos 2190 (retired) task 3 and
- * 5840 (retired) tasks 1–2, 8102 task 8): the remote row's activity against
+ * 5840 (retired) tasks 1–2, 8102 (retired) task 8): the remote row's activity against
  * the leaf's own row, per-node relayed events with a busy leaf and an away
  * tab, and relayed push subscriptions shared by two command-node windows
  * across a replaced leaf stream, a changed set and a closed window. Both profiles run with no agent credentials,

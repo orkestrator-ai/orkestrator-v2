@@ -46,38 +46,88 @@ export function freshIdentities(
 }
 
 /**
- * Counts calls by `<step> <target> <verb>`, where the target is the runtime,
- * its egress gateway, or neither (volumes, the network, storage helpers).
+ * One call's `<step> <target> <verb>`, where the target is the runtime, its
+ * egress gateway, or neither (volumes, the network, storage helpers).
  */
-export function attributeCalls(
-  calls: ReadonlyArray<{ step: string; args: readonly string[] }>,
+export function callKey(
+  call: { step: string; args: readonly string[] },
   ids: CallIdentities,
-): Record<string, number> {
+): string {
   const mentions = (names: string[], args: readonly string[]) =>
     args.some((arg) =>
       names.some(
         (name) => arg === name || arg.startsWith(`${name}:`) || arg === `container:${name}`,
       ),
     );
+  const created = createdName(call.args);
+  const target =
+    created !== null
+      ? ids.runtime.includes(created)
+        ? "runtime"
+        : ids.gateway.includes(created)
+          ? "gateway"
+          : "other"
+      : mentions(ids.runtime, call.args)
+        ? "runtime"
+        : mentions(ids.gateway, call.args)
+          ? "gateway"
+          : "other";
+  return `${call.step} ${target} ${dockerVerb(call.args)}`;
+}
+
+/** Counts calls by `<step> <target> <verb>` (see `callKey`). */
+export function attributeCalls(
+  calls: ReadonlyArray<{ step: string; args: readonly string[] }>,
+  ids: CallIdentities,
+): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const call of calls) {
-    const created = createdName(call.args);
-    const target =
-      created !== null
-        ? ids.runtime.includes(created)
-          ? "runtime"
-          : ids.gateway.includes(created)
-            ? "gateway"
-            : "other"
-        : mentions(ids.runtime, call.args)
-          ? "runtime"
-          : mentions(ids.gateway, call.args)
-            ? "gateway"
-            : "other";
-    const key = `${call.step} ${target} ${dockerVerb(call.args)}`;
+    const key = callKey(call, ids);
     counts[key] = (counts[key] ?? 0) + 1;
   }
   return counts;
+}
+
+/**
+ * Each call's duration under `<step> <target> <verb> #n`, a repeated key
+ * numbered in call order. Keys and durations only, never arguments.
+ */
+export function callDurations(
+  calls: ReadonlyArray<{ step: string; args: readonly string[]; durationMs: number }>,
+  ids: CallIdentities,
+): Record<string, number> {
+  const seen: Record<string, number> = {};
+  const durations: Record<string, number> = {};
+  for (const call of calls) {
+    const key = callKey(call, ids);
+    seen[key] = (seen[key] ?? 0) + 1;
+    durations[`${key} #${seen[key]}`] = call.durationMs;
+  }
+  return durations;
+}
+
+/** The boot step that brings the egress gateway up before the runtime starts. */
+export const GATEWAY_BOOT_STEP = "boot.gateway";
+
+/**
+ * The egress gateway's share of a fresh start: the whole gateway boot step
+ * (it runs in series before the runtime's `docker start`, and every call in
+ * it, the runtime's state inspect included, is made for the gateway), plus
+ * the duration of every call on the gateway in the other steps (its create).
+ * The rest of the fresh start is the runtime's own path.
+ */
+export function gatewayShareMs(
+  calls: ReadonlyArray<{ step: string; args: readonly string[]; durationMs: number }>,
+  ids: CallIdentities,
+  gatewayStepMs: number,
+): number {
+  if (ids.gateway.length === 0) return 0;
+  let share = gatewayStepMs;
+  for (const call of calls) {
+    if (call.step === GATEWAY_BOOT_STEP) continue;
+    if (callKey(call, ids).split(" ")[1] === "gateway") share += call.durationMs;
+  }
+  return share;
 }
 
 /** Per key, the count in each sample (0 where a sample had none). */

@@ -14,7 +14,7 @@ import {
 import type { GraphArtifact, GraphRun } from "@orkestrator/protocol/graphs/run";
 import type { CommandContext } from "./context.js";
 import { createCommandRegistry } from "./registry.js";
-import type { GraphRunWorld } from "../graph-run-executor-test-support.js";
+import type { GraphRunWorld } from "../graph/run-executor-test-support.js";
 import {
   advanceUntil,
   failingPlan,
@@ -22,7 +22,7 @@ import {
   latest,
   launch,
   type Harness,
-} from "../graph-run-view-test-support.js";
+} from "../graph/run-view-test-support.js";
 
 const commands = createCommandRegistry();
 const worlds: GraphRunWorld[] = [];

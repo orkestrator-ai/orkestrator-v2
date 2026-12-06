@@ -9,7 +9,7 @@ import type {
   PublicGraphValidation,
   PublicPage,
 } from "@orkestrator/protocol/public-api-resources";
-import { graphLaunchRunId } from "../graph-run-launch.js";
+import { graphLaunchRunId } from "../graph/run-launch.js";
 import { graphLaunchIntent, parseGraphLaunch } from "./actions-graphs.js";
 import { graphPublicLaunchRequestId } from "./graph-recovery.js";
 import {

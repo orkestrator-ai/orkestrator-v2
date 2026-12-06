@@ -6,13 +6,13 @@
  * launch values the built-in leaves to its engine become explicit:
  *
  * - `targetBranch` is a string parameter, which agent prompts read
- *   (`graph-agent-host.ts`), and a literal on the two system nodes that use
+ *   (`graph/agent-host.ts`), and a literal on the two system nodes that use
  *   it (system parameters take no references), so the copy is built per
  *   launch;
  * - `reviewInstruction` is an optional `markdown@1` run input wired to the
  *   discovery review's `instruction` port, which the built-in writes where
  *   today's reviewer prompt has the user's instruction
- *   (`graph-agent-builtins.ts`). A run input holds up to the type's budget
+ *   (`graph/agent-builtins.ts`). A run input holds up to the type's budget
  *   (128 KiB), where a string parameter held 4 KiB; an instruction past it
  *   refuses the start rather than switching engines.
  *

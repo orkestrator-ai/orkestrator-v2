@@ -8,8 +8,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { GRAPH_RUN_INPUT_PRODUCER } from "@orkestrator/protocol/graphs/run";
 import type { GraphPlanAgentNode } from "@orkestrator/protocol/graphs/compile";
 import { isMultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
-import { loadGraphAgentInputs } from "../graph-agent-prompt.js";
-import type { GraphArtifactStore } from "../graph-artifacts.js";
+import { loadGraphAgentInputs } from "../graph/agent-prompt.js";
+import type { GraphArtifactStore } from "../graph/artifacts.js";
 import {
   configuredMultiReviewEngine,
   multiReviewGraphInputs,

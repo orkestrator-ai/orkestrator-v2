@@ -28,7 +28,7 @@
  *   does. Then the tab goes away (hidden, offline, streams dropped) while the
  *   leaf changes and starts a turn; back again, and after a reload, the
  *   remote row's change badge and activity must match the leaf's own row.
- * - **Relayed push subscriptions** (to-do 8102 task 8, design D10). Two more
+ * - **Relayed push subscriptions** (push-events.md, design D10). Two more
  *   command-node windows (A and B), each viewing its own Pi session on the
  *   leaf, so the command node's subscription controller holds both keys in
  *   one union on the relay's shared leaf stream. Each window's push frames
@@ -901,7 +901,7 @@ test("relayed events arrive per node with a busy leaf and an inactive tab (#2212
 });
 
 /**
- * The relayed-push case (to-do 8102 task 8): clients of the command node,
+ * The relayed-push case (push-events.md, "Two profiles, one leaf"): clients of the command node,
  * each a separate browser context with the stream recorder, whose
  * `push_set_subscriptions` calls for the leaf are read off the network.
  */
@@ -1186,7 +1186,7 @@ function delta(after: RelayedNodeMetrics, before: RelayedNodeMetrics) {
   );
 }
 
-test("relayed push subscriptions survive a replaced leaf stream and a departing client (8102 task 8)", async ({
+test("relayed push subscriptions survive a replaced leaf stream and a departing client (push design D10)", async ({
   browser,
 }) => {
   test.setTimeout(900_000);

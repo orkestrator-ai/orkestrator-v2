@@ -15,7 +15,7 @@ import {
 import { isGraphId, isGraphPlanId } from "@orkestrator/protocol/graphs/grammar";
 import { parseGraphPromptPath } from "@orkestrator/protocol/graphs/prompts";
 import { validateGraphTemplate, type GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
-import { graphAgentResultKey, graphAgentSessionKey } from "../graph-agent-state.js";
+import { graphAgentResultKey, graphAgentSessionKey } from "../graph/agent-state.js";
 import type { StorageMigration } from "./database.js";
 import { isRecord } from "./shared.js";
 

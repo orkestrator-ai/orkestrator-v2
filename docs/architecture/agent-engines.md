@@ -2502,7 +2502,7 @@ and `report_progress` with any of the turn's keys, and `read_artifact` and
 **Turn mode.** A node whose compiled policy is read-only (file writes denied
 and the shell denied or non-mutating, `nativeAgentDenialsAreReadOnly`: the
 Observer, Reviewer and Researcher profiles) runs every turn as a read-only
-turn (`graphAgentPolicy` in `graph-agent-policy.ts`): the branch runner
+turn (`graphAgentPolicy` in `graph/agent-policy.ts`): the branch runner
 (`agent-branch-runner.ts`) creates the session and sends each turn with
 `mode: "plan"` and `readOnly: true`, and its interactions resolve as an
 automated review, so each bridge applies the read-only handling above,

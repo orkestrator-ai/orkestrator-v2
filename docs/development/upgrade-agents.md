@@ -3492,11 +3492,164 @@ session in JSONL". Re-run on 1.0.100 (2026-12-03) for the flag, `local` and
    MCP key is `headers_helper` (see above), and its sources are unchanged.
    1.0.100 passes too (31 tests); its guide was not diffed line by line.
 8. Smoke-test an interactive tab, including the inactive-environment path.
+9. Check that 1.x is still released. Compare `…/cli/stable` with
+   `…/cli/unified/latest` (see [Grok Build 2.0 (unified)](#grok-build-20-unified)).
+   If `stable` has stopped advancing while `unified` moves on, or xAI
+   announces an end of life for 1.x, the move to 2.0 is due: open a to-do for
+   it from that section's list.
 
 The `stable` pointer, not the binary, decides the channel. `grok --version` for
 1.0.44 printed `[alpha]` although `…/cli/stable` named it; a build can be promoted
 without being rebuilt, so the label is not evidence that the pin is wrong. Compare
 against the pointer (and `…/cli/alpha`, which may already be ahead) instead.
+
+### Grok Build 2.0 (unified)
+
+Grok stays on the 1.x `cli/stable` line. The user decided that on 2026-12-03,
+until 2.0 was evaluated. The 2026-12-06 evaluation recommends staying because
+1.x was still being released alongside 2.0. The signed-out probe confirmed the
+ACP handshake. Stable updates during an authenticated turn and the ACP session
+store remain unverified. The probe ran 2.0.13 on macOS arm64 with a throwaway
+`HOME` and `GROK_HOME`, an emptied environment and no sign-in. The official
+sources below were read on 2026-12-06.
+
+**Where it is published.** 2.0 is a separate feed in the same bucket, not
+a channel of the 1.x pointer (`https://x.ai/cli/unified/install.sh`):
+
+- Feeds: `cli/unified/latest` (stable; 2.0.13 on 2026-12-06) and
+  `cli/unified-alpha/latest` (2.0.15). Each is served from
+  `https://x.ai/cli/<feed>`, with
+  `storage.googleapis.com/grok-build-public-artifacts/cli/<feed>` as the
+  fallback.
+- Artifacts: `agent-host-<version>-<platform>` with a `.sha256` and optional
+  `.zst` and `.gz` copies, for the same four targets as 1.x.
+- Size: the macOS arm64 binary is 311 MB (1.0.104: 192 MB). Its first start
+  unpacks a further 349 MB Node runtime into `$GROK_HOME/runtime/`.
+- Switching: users run `grok update --channel unified` and return with
+  `grok update --legacy-stable`
+  ([docs.grok.com/build/whats-new](https://docs.grok.com/build/whats-new);
+  `docs.x.ai/build/*` now redirects to `docs.grok.com/build/*`).
+- History, from the bucket's `Last-Modified` headers: 2.0.0 reached
+  `unified-alpha` on 2026-11-19, and 2.0.1 reached `unified` on 2026-11-20.
+- Release notes: the x.ai changelog pages refuse automated fetches (HTTP 403),
+  so they were not read.
+
+**1.x is still maintained.** `cli/stable` moved to 1.0.104 on 2026-12-05 at
+01:44 UTC. `cli/unified` moved to 2.0.13 three minutes later. 2.0.13 prints
+`grok 2.0.13 (c886b8920efa, public 1.0.104) [unified]`. No official page read
+on 2026-12-06 gives 1.x an end of life. The ACP registry entry
+(`zed.dev/acp/agent/grok-build`) still installs `@xai-official/grok@1.0.100`.
+
+**ACP over `agent stdio`.** Still served, but by a new engine. `grok agent
+stdio` is still the documented ACP entry point
+([headless scripting](https://docs.grok.com/build/cli/headless-scripting)).
+Every argv vector in [Where the CLI contract lives](#where-the-cli-contract-lives)
+stays up, and a bogus flag exits 2. `--reasoning-effort` keeps its name, with
+`--effort` as an alias.
+
+`initialize` answers as 1.0.100 did:
+
+- `protocolVersion: 1` and `loadSession: true`.
+- `promptCapabilities`: `image` and `embeddedContext`.
+- MCP: `http` and `sse`.
+- `sessionCapabilities`: `list`, `resume` and `close`. There is no `fork` and
+  no `systemPrompt`.
+- `authMethods[0].id`: `grok.com`, now labelled "Sign in with Cursor".
+- `_meta.availableCommands`: five commands rather than seven, with `compact`
+  still first.
+
+Signed out, `session/new` still ends in `Authentication required`. It sends
+no `_x.ai/session/setup` notifications first.
+
+Behind that surface, `agent stdio` runs Grok's "hosted route": the embedded
+agent-host, which is Cursor's agent harness. Its debug log says it sends
+metrics, log lines and events "to the Cursor backend", held until a login
+exists. The binary names `api2.cursor.sh` and other `cursor.com` hosts, and
+Grok's required network domains include none of them.
+
+**Stable ACP updates.** Offering `plan`, `subagents`, `session.compaction`
+and `elicitation` at `initialize` produced the same reply and advertised
+capabilities listed above. A string search of the binary and its agent-host
+bundle found no matches for `subagent_update`, `session_message_chunk`,
+`plan_removed`, `compaction_update` or `compaction_summary_chunk`. The bundled
+guide documents the checklist as `plan`. Authentication stopped the probe
+before a session opened, so emissions for sub-agents, inter-session messages,
+plan updates and removal, compaction and elicitation remain unverified.
+The `x.ai/*` extensions the bridge relies on are still named in the binary:
+`session/fork`, `rewind/points`, `interject`,
+`mcp/elicit`, `mcp/server_status`, `session_notification`, `sessions/changed`,
+`closeOutcome`, `task_backgrounded` and `task_completed`. So is the bridge's
+policy environment (`GROK_STORAGE_MODE`, `GROK_FOLDER_TRUST`,
+`GROK_WORKTREE_INHERITS_MAIN_APPROVALS`). `mcp/servers_updated` was not found
+as a separate string. Rust packs adjacent literals together, so that absence
+is weak evidence.
+
+**Session storage.** The guide 2.0.13 unpacks into
+`$GROK_HOME/docs/user-guide` describes two stores:
+
+- `17-sessions.md` keeps the 1.x layout that
+  [the preserved-state table](#re-trace-preserved-provider-state) relies on:
+  `~/.grok/sessions/<encoded-cwd>/<id>/`, with `updates.jsonl` authoritative.
+  It adds a `subagents/` directory and a SQLite FTS5 index for
+  `grok sessions search`.
+- `18-sandbox.md` adds a daemon store: "when the daemon backend runs the
+  session" it keeps "the sockets, log and session store" under
+  `~/.grok/daemon/run/<profile>`. On the daemon route, `--resume` also finds
+  sessions an earlier Grok or the Cursor CLI saved.
+
+`GROK_STORAGE_MODE` and the `features.writeback` pin are still documented.
+Signed out, `session/new` refuses before anything is written, so which store
+an `agent stdio` session uses remains open. The
+[manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md#agent-engines-and-provider-sdks)
+tracks the remaining work from 8342 (retired). Record the write location here
+when a version-matched vendor source identifies it or an authorised run
+observes it.
+
+**What a move from 1.x needs.** In this order:
+
+1. Select the candidate version once from `cli/unified/latest` and qualify
+   that release with a signed-in `agent stdio` run using the manual-test
+   checklist item. It should show:
+   - which store a session writes under the bridge's policy, and whether
+     `session/load` restores a session written by 1.x;
+   - `session/close` still keeping history;
+   - an edit completing without an approval card under `--always-approve`,
+     and a `use_tool` match;
+   - which ACP notifications arrive when exercising sub-agents and
+     inter-session messages (`subagent_update`, `session_message`,
+     `session_message_chunk`), plan changes (`plan_update`, `plan_removed`),
+     compaction (`compaction_update`, `compaction_summary_chunk`) and a request
+     that needs elicitation. Record which scenarios were exercised;
+   - `/compact`, `_x.ai/session/fork`, `_x.ai/interject` and the
+     `_x.ai/mcp/*` notifications behaving as the bullets in
+     [what Grok declares versus what it does](#what-grok-declares-versus-what-it-does)
+     record;
+   - whether a `grok.com` login is the "Cursor credential" the hosted route
+     wants.
+2. Qualify the Cursor hosts under the intended restricted network policy in
+   an isolated fixture container. Identify the candidate Cursor hostnames
+   for the 2.0 release (including `api2.cursor.sh`), verify each is refused
+   from the runtime, and run a signed-in 2.0 `agent stdio` turn under that
+   same policy. Record the policy, refused hostnames and turn outcome. If
+   refusal blocks completion, isolate which hosts the turn needs and retest
+   with only those hosts added to Grok's required network domains
+   (`packages/protocol/src/network-allowlist.ts`). Re-run
+   `apps/backend/tests/container-live-telemetry-hosts.test.ts` for the existing
+   Sentry and Statsig regression check, which uses Grok print mode and a
+   loopback provider.
+3. The preserved-state re-trace for the daemon store
+   (`apps/backend/src/core/containers/state-layout.ts` preserves only
+   `~/.grok/sessions`), and the extra 349 MB runtime in every `GROK_HOME`.
+4. Skip the `cli/stable` lookup in step 1 of
+   [How to upgrade Grok](#how-to-upgrade-grok). Use the qualified
+   `cli/unified/latest` version for
+   `PINNED_TOOLCHAIN_VERSIONS.grok` in `packages/toolchain/src/manifest.ts`
+   and `GROK_BUILD_VERSION` in `docker/Dockerfile`. Point both at
+   `cli/unified/agent-host-<version>-<platform>` and do steps 2–4 using the
+   unified artifacts and matching checksums.
+5. Run steps 5–8 of [How to upgrade Grok](#how-to-upgrade-grok) on that 2.0
+   binary. In the migration change, update step 1 to use `cli/unified/latest`
+   for subsequent upgrades and remove step 9, the 1.x retirement check.
 
 ### Signed-in checks at the 2026-11-28 pins (Grok)
 

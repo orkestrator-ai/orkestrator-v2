@@ -10,7 +10,7 @@ import {
 
 /**
  * A bridge serving the state route and its side routes, with the state
- * revision contract (to-do 8102 task 2) when `revisions` is on.
+ * revision contract (push-events.md, design D7) when `revisions` is on.
  */
 function fakeBridge(agent: "codex" | "claude" | "pi", options: { revisions: boolean }) {
   const requests: string[] = [];

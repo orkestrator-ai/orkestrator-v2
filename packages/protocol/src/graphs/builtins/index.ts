@@ -5,8 +5,9 @@
  * designer duplicates one into a user template that runs on the graph runtime.
  *
  * Every accessor returns a fresh copy, so a caller may mutate what it gets.
- * Tests pin each template to its engine (`graph-builtin-templates.test.ts` in
- * the backend, `builtins/*.test.ts` here). Browser-safe.
+ * Tests pin each template to its engine
+ * (`apps/backend/src/core/graph/builtin-templates.test.ts` in the backend,
+ * `builtins/*.test.ts` here). Browser-safe.
  */
 import type { GraphTemplateEngine, GraphTemplateV1 } from "../template-model.js";
 import { BUILD_PIPELINE_TEMPLATE_STAGES, buildPipelineBuiltInTemplate } from "./build-pipeline.js";

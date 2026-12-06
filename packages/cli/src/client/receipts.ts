@@ -18,6 +18,12 @@ import { writePrivateFile } from "./config.js";
  */
 
 export const MAX_LOCAL_RECEIPTS_PER_INSTALLATION = 1_000;
+/**
+ * What pruning keeps once an installation is over the cap. Pruning to a lower
+ * mark sorts a full directory once per hundred saves rather than on every save
+ * past the cap (plan item 2003, finding D-13).
+ */
+export const LOCAL_RECEIPTS_PRUNED_TO = 900;
 const MAX_RECEIPT_BYTES = 8 * 1024;
 
 export interface LocalReceipt {
@@ -70,18 +76,18 @@ export class LocalReceiptStore {
     return this.readFile(this.file(installationId, action, requestId, node));
   }
 
+  /** Records a new receipt, then prunes the installation's oldest if it is over the cap. */
   async save(receipt: LocalReceipt): Promise<void> {
-    const text = `${JSON.stringify(receipt)}\n`;
-    if (Buffer.byteLength(text) > MAX_RECEIPT_BYTES) return;
-    await writePrivateFile(
-      this.file(receipt.installationId, receipt.action, receipt.requestId, receipt.node),
-      text,
-    );
-    await this.prune(receipt.installationId);
+    const file = await this.write(receipt);
+    if (file) await this.prune(receipt.installationId, file);
   }
 
+  /**
+   * Rewrites a saved receipt with the backend's answer. It adds no receipt,
+   * so it never prunes: the next `save` does.
+   */
   async update(receipt: LocalReceipt, remote: PublicReceipt): Promise<void> {
-    await this.save({
+    await this.write({
       ...receipt,
       namespace: remote.namespace,
       operationId: remote.operationId,
@@ -89,6 +95,15 @@ export class LocalReceiptStore {
       resources: remote.resources,
       updatedAt: new Date().toISOString(),
     });
+  }
+
+  /** Writes `receipt` and returns its file, or `null` when it is over the size bound. */
+  private async write(receipt: LocalReceipt): Promise<string | null> {
+    const text = `${JSON.stringify(receipt)}\n`;
+    if (Buffer.byteLength(text) > MAX_RECEIPT_BYTES) return null;
+    const file = this.file(receipt.installationId, receipt.action, receipt.requestId, receipt.node);
+    await writePrivateFile(file, text);
+    return file;
   }
 
   async list(installationId?: string, limit = 50): Promise<LocalReceipt[]> {
@@ -132,22 +147,31 @@ export class LocalReceiptStore {
     }
   }
 
-  /** Keep the newest receipts per installation; older ones are only a cache. */
-  private async prune(installationId: string): Promise<void> {
+  /**
+   * Keep the newest receipts per installation; older ones are only a cache.
+   * Over the cap, the oldest go until {@link LOCAL_RECEIPTS_PRUNED_TO} remain.
+   * `kept`, the receipt just written, is never removed, even when another
+   * file shares its modification time.
+   */
+  private async prune(installationId: string, kept: string): Promise<void> {
     const directory = this.directory(installationId);
     const names = (await fs.readdir(directory).catch(() => [] as string[])).filter((name) =>
       name.endsWith(".json"),
     );
     if (names.length <= MAX_LOCAL_RECEIPTS_PER_INSTALLATION) return;
     const entries = await Promise.all(
-      names.map(async (name) => {
-        const file = path.join(directory, name);
-        const stat = await fs.stat(file).catch(() => null);
-        return { file, mtime: stat?.mtimeMs ?? 0 };
-      }),
+      names
+        .map((name) => path.join(directory, name))
+        .filter((file) => file !== kept)
+        .map(async (file) => {
+          const stat = await fs.stat(file).catch(() => null);
+          return { file, mtime: stat?.mtimeMs ?? 0 };
+        }),
     );
     entries.sort((a, b) => a.mtime - b.mtime);
-    for (const entry of entries.slice(0, entries.length - MAX_LOCAL_RECEIPTS_PER_INSTALLATION)) {
+    // `kept` counts towards the receipts that remain.
+    const excess = entries.length + 1 - LOCAL_RECEIPTS_PRUNED_TO;
+    for (const entry of entries.slice(0, Math.max(0, excess))) {
       await fs.rm(entry.file, { force: true }).catch(() => undefined);
     }
   }

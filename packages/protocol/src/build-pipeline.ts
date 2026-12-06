@@ -58,6 +58,11 @@ import {
 } from "./build-pipeline-address-findings-report.js";
 import { isBuildStepInstructions } from "./build-pipeline-stage-instructions.js";
 import {
+  BUILD_STEP_KEYS,
+  MAX_BUILD_PIPELINE_ITERATIONS,
+  type BuildStepKey,
+} from "./build-pipeline-steps.js";
+import {
   isPipelineBuildOutcome,
   type PipelineBuildOutcome,
 } from "./build-pipeline-build-outcome.js";
@@ -452,18 +457,7 @@ export function isSupersededPipelineSession(
   return session?.supersededBy !== undefined;
 }
 
-/** The steps a launcher can configure independently. */
-export type BuildStepKey =
-  "build" | "review" | "address-findings" | "verify" | "pr" | "resolve-conflicts";
-
-export const BUILD_STEP_KEYS: readonly BuildStepKey[] = Object.freeze([
-  "build",
-  "review",
-  "address-findings",
-  "verify",
-  "pr",
-  "resolve-conflicts",
-]);
+export { BUILD_STEP_KEYS, type BuildStepKey } from "./build-pipeline-steps.js";
 
 /**
  * The harness, model and reasoning effort one step runs under.
@@ -1405,7 +1399,7 @@ export type PipelineQueuedSteerDelivery =
 
 export const MAX_PIPELINE_USER_MESSAGES = 20;
 export const MAX_PIPELINE_USER_MESSAGE_LENGTH = 16_000;
-export const MAX_BUILD_PIPELINE_ITERATIONS = 10;
+export { MAX_BUILD_PIPELINE_ITERATIONS } from "./build-pipeline-steps.js";
 
 export type BuildPipelineSource =
   | { type: "kanban"; taskId: string }

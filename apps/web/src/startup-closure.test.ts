@@ -3,6 +3,13 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 const SOURCE_ROOT = import.meta.dir;
+const PROTOCOL_ROOT = resolve(SOURCE_ROOT, "../../../packages/protocol");
+const PROTOCOL_PACKAGE = "@orkestrator/protocol/";
+const PROTOCOL_EXPORTS = (
+  JSON.parse(readFileSync(join(PROTOCOL_ROOT, "package.json"), "utf8")) as {
+    exports: Record<string, string>;
+  }
+).exports;
 // `main.tsx` loads `renderer-entry.tsx` unconditionally, so that import is part of startup too.
 const ENTRIES = ["main.tsx", "renderer-entry.tsx"];
 const SOURCE_EXTENSIONS = [".ts", ".tsx"];
@@ -20,24 +27,47 @@ const ON_DEMAND_MODULES = [
 ];
 const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", "react-virtuoso"];
 
+/**
+ * The startup graph's size: every statically reachable source module of this
+ * app and of `@orkestrator/protocol` (packages are named, not walked). Source
+ * bytes are a proxy for shipped bytes, measured in a second with no build;
+ * the shipped figure is `scripts/startup-closure.ts` over a manifest build.
+ * Plan item 2003 set this at the graph's size on 2026-12-06, before shrinking
+ * it: lower the budget when a change shrinks the graph, and never raise it to
+ * admit a feature module that could load on demand.
+ */
+const STARTUP_BUDGET = { modules: 1_233, sourceBytes: 11_444_071 };
+
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });
 
+function existingSource(base: string): string | null {
+  const candidates = [
+    base,
+    ...SOURCE_EXTENSIONS.map((extension) => base + extension),
+    ...SOURCE_EXTENSIONS.map((extension) => join(base, "index" + extension)),
+    // Protocol sources import each other as `./module.js`.
+    ...(base.endsWith(".js")
+      ? SOURCE_EXTENSIONS.map((extension) => base.slice(0, -3) + extension)
+      : []),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+  }
+  return null;
+}
+
 function resolveSource(specifier: string, importer: string): string | null {
+  if (specifier.startsWith(PROTOCOL_PACKAGE)) {
+    const target = PROTOCOL_EXPORTS[`./${specifier.slice(PROTOCOL_PACKAGE.length)}`];
+    return target ? existingSource(join(PROTOCOL_ROOT, target)) : null;
+  }
   const base = specifier.startsWith("@/")
     ? join(SOURCE_ROOT, specifier.slice(2))
     : specifier.startsWith(".")
       ? resolve(dirname(importer), specifier)
       : null;
-  if (!base) return null;
-  for (const candidate of [
-    base,
-    ...SOURCE_EXTENSIONS.map((extension) => base + extension),
-    ...SOURCE_EXTENSIONS.map((extension) => join(base, "index" + extension)),
-  ]) {
-    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
-  }
-  return null;
+  return base ? existingSource(base) : null;
 }
 
 /** Statically reachable modules and packages, each with the import that first reached it. */
@@ -75,12 +105,32 @@ function importChain(importedBy: Map<string, string | null>, file: string): stri
   return chain.join(" -> ");
 }
 
+/** The graph's size, with its largest modules and the import that reached each. */
+function startupGraphSize(importedBy: Map<string, string | null>): {
+  modules: number;
+  sourceBytes: number;
+  largest: string[];
+} {
+  const sized = [...importedBy.keys()]
+    .filter((file) => SOURCE_EXTENSIONS.some((extension) => file.endsWith(extension)))
+    .map((file) => ({ file, bytes: statSync(file).size }));
+  return {
+    modules: sized.length,
+    sourceBytes: sized.reduce((sum, { bytes }) => sum + bytes, 0),
+    largest: sized
+      .sort((a, b) => b.bytes - a.bytes)
+      .slice(0, 15)
+      .map(({ file, bytes }) => `${bytes} ${importChain(importedBy, file)}`),
+  };
+}
+
 describe("renderer startup closure (WEB-9)", () => {
   const { importedBy, packages } = startupGraph();
 
   test("walks the real startup graph", () => {
     expect(importedBy.size).toBeGreaterThan(500);
     expect(importedBy.has(join(SOURCE_ROOT, "components/layout/AppShell.tsx"))).toBe(true);
+    expect(importedBy.has(join(PROTOCOL_ROOT, "src/logger.ts"))).toBe(true);
     expect(packages.has("react-dom/client")).toBe(true);
   });
 
@@ -100,5 +150,24 @@ describe("renderer startup closure (WEB-9)", () => {
       )
       .map(([name, importer]) => `${importChain(importedBy, importer)} -> ${name}`);
     expect(reached).toEqual([]);
+  });
+
+  // Plan item 2003 (U-2): the closure grew from 2.55 MB to 4.01 MB with every
+  // pin above passing. A module over the budget fails here with the largest
+  // modules and the import that pulled each one in.
+  test("stays within its module and source-byte budget", () => {
+    const size = startupGraphSize(importedBy);
+    const over =
+      size.modules > STARTUP_BUDGET.modules || size.sourceBytes > STARTUP_BUDGET.sourceBytes;
+    expect(
+      over
+        ? {
+            budget: STARTUP_BUDGET,
+            modules: size.modules,
+            sourceBytes: size.sourceBytes,
+            largest: size.largest,
+          }
+        : null,
+    ).toBeNull();
   });
 });

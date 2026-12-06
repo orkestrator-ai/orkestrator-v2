@@ -350,7 +350,6 @@
     "apps/web/src/components/design/design-controller.ts": 1,
     "apps/web/src/components/docker/ContainerHostReachabilityNotice.tsx": 1,
     "apps/web/src/components/environments/EnvironmentRebuildSection.tsx": 1,
-    "apps/web/src/components/kanban/TicketSyncStrip.tsx": 1,
     "apps/web/src/components/layout/AgentInfoMcpSection.tsx": 1,
     "apps/web/src/components/layout/KeyboardShortcutsDialog.tsx": 1,
     "apps/web/src/components/settings/CoordinatorAccountSwitchGrant.tsx": 1,

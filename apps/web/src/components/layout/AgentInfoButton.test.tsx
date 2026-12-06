@@ -637,7 +637,7 @@ describe("AgentInfoButton popover lifecycle", () => {
       }),
     );
     expect(within(popover()).getByText("last-open-model")).toBeTruthy();
-    expect(within(popover()).queryByText("current-model")).toBeNull();
+    expect(within(popover()).queryByText("current-model") === null).toBe(true);
 
     await act(async () => open());
     expect(within(popover()).getByText("current-model")).toBeTruthy();
@@ -661,11 +661,11 @@ describe("AgentInfoButton popover lifecycle", () => {
       }),
     );
     expect(isPopoverOpen()).toBe(false);
-    expect(screen.queryByRole("dialog", { name: "Agent information" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Agent information" }) === null).toBe(true);
 
     await act(async () => open());
     expect(within(popover()).getByText("new-model")).toBeTruthy();
-    expect(within(popover()).queryByText("old-model")).toBeNull();
+    expect(within(popover()).queryByText("old-model") === null).toBe(true);
   });
 
   test("the X button closes the panel and returns focus to the trigger", async () => {

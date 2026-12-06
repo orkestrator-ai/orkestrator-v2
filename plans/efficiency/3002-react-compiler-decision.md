@@ -7,7 +7,7 @@ status: in-progress
 depends_on: [2004]
 blocked_by: ""
 owner: "build pipeline (efficiency 3002)"
-branch: "react-compiler-experiment-eca21798a359-r1"
+branch: "efficiency-3002-react-compiler-eca21798a359-r1"
 pr: ""
 updated: 2026-12-06
 ---
@@ -98,9 +98,10 @@ behind `ORKESTRATOR_REACT_COMPILER=annotation` (see "How to repeat").
 **Keep the rules lint-only for now, and revisit after the native controller
 is split.** In annotation mode on the three named components the compiler
 removes 3–4% of component renders on the transcript paths, changes no commit
-count, and leaves the sidebar captures exactly as they were. It costs 26% more
-production build time, a 61% slower hot update on the compose bar and a doubled
-first transform of the native tab's modules, and it needs Babel 7 beside the
+count, and leaves the sidebar captures exactly as they were. In the corrected
+comparison, production builds took 20% longer, compose-bar hot updates took
+66% longer, and the first transform of the native tab's modules took 81%
+longer. The experiment also needs Babel 7 beside the
 Babel 8 the desktop package already uses. The component that would gain most,
 `SharedNativeAgentController`, is not compiled at all: the compiler 1.0 bails
 out of it on 16 constructs it does not support (below), so enabling it there
@@ -113,20 +114,20 @@ precondition updated, and a follow-on item for the controller.
 
 | Figure | Off | On (annotation) | Change |
 | --- | --- | --- | --- |
-| Streaming turn, 10 batches: commits | 21 | 21 | 0 |
-| Streaming turn: component renders | 2,992 | 2,882 | −110 (−3.7%) |
+| Streaming turn, 10 batches: commits | 22 | 22 | 0 |
+| Streaming turn: component renders | 2,994 | 2,884 | −110 (−3.7%) |
 | Environment field, native tab, 10 environments: commits | 1 | 1 | 0 |
 | Environment field, native tab: component renders | 130 | 126 | −4 (−3.1%) |
 | Environment field, sidebar, 10 environments (project / activity sort): commits | 1 / 1 | 1 / 1 | 0 |
 | Environment field, sidebar: component renders (project / activity) | 220 / 199 | 220 / 199 | 0 |
 | Opening the largest project (40 environments): commits | 3 | 3 | 0 |
 | Opening the largest project: component renders | 2,017 | 2,017 | 0 |
-| Dev server, `createServer` to listening (median of 3) | 81.7 ms | 85.0 ms | noise |
-| Dev server, first transform of the three target modules (median of 3) | 648 ms | 1,229 ms | +581 ms (+90%) |
-| Hot update of `NativeComposeBar.tsx`, edit to update sent and module re-transformed (median of 15) | 138 ms | 222 ms | +84 ms (+61%) |
-| Production `vite build` of `apps/web` (median of 3) | 2,407 ms | 3,037 ms | +630 ms (+26%) |
+| Dev server, `createServer` to listening (median of 3) | 93.9 ms | 90.2 ms | −3.7 ms |
+| Dev server, first transform of the three target modules (median of 3) | 949.8 ms | 1,719.8 ms | +770.0 ms (+81%) |
+| Hot update of `NativeComposeBar.tsx`, edit to update sent and module re-transformed (median of 15) | 112.6 ms | 187.4 ms | +74.8 ms (+66%) |
+| Production `vite build` of `apps/web` (median of 3) | 3,486 ms | 4,183 ms | +697 ms (+20%) |
 | Startup closure (`scripts/startup-closure.ts`) | 125 chunks, 3,066,306 B, 962,865 B gzip | 125 chunks, 3,066,306 B, 963,029 B gzip | +164 B gzip (chunk-name hashes only) |
-| Native tab chunks (`native-agent/index.ts` and shared `_native-agent`) | 364,696 B, 114,508 B gzip | 369,376 B, 117,122 B gzip | +4,680 B (+1.3%), +2,614 B gzip (+2.3%) |
+| Native tab chunks (`native-agent/index.ts` and shared `_native-agent`) | 364,696 B, 114,985 B gzip | 369,376 B, 117,651 B gzip | +4,680 B (+1.3%), +2,666 B gzip (+2.3%) |
 | All JavaScript in the build | 13,765,379 B | 13,772,289 B | +6,910 B |
 | `eval(` or `new Function(` in the build | 0 | 0 | 0 |
 
@@ -215,25 +216,34 @@ which installs the hook React DOM reports commits to (the one the DevTools
 use) and counts every function, class, `forwardRef` and simple-memo
 component whose render ran in the window, following only the subtrees React
 reconciled. Under the compiler a compiled component still counts when it
-runs; the children whose elements it kept do not. The figures were identical
-across the runs taken for this item.
+runs; the children whose elements it kept do not. The figures above are from
+the corrected comparison. The earlier streaming capture had one fewer commit
+in each mode and showed the same savings of 110 component renders.
 
 ### Costs, method
 
-`scripts/react-compiler-experiment/run.ts costs --repeat 3` alternates the
-mode order each round. The dev-server figures come from `dev-costs.ts`, a
-child process per sample: `createServer` with `vite.config.ts`, a fresh
-dependency cache and a free loopback port; then the first `transformRequest`
-of the three targets (they load with the native tab, not at startup, so this
-is where the compiler's cold cost lands); then five edits of
-`NativeComposeBar.tsx` (a trailing comment, file restored afterwards), each
-timed from the write and its change event until Vite sent the HMR update and
-the module's re-request was transformed. Builds are `vite build --manifest`
-in `apps/web` with Vite's own `NODE_ENV`; the closure figure is
-`scripts/startup-closure.ts` over each build. The closure is unchanged
-because all three components load on demand (2003's `ON_DEMAND_MODULES`
-lists `AgentNativeTab.tsx`); its gzip figure moves only because chunk-name
-hashes change.
+The figures come from the corrected `run.ts --repeat 3` run on 2026-12-06,
+while the host was also running aggregate validation. The harness alternates
+mode order and always measures all three targets, even if a
+bisect selector is set in the parent shell. Each dev sample starts a fresh
+Vite process with a fresh dependency cache. Vite attempts a strict loopback
+bind and retries collisions on a new port. Only the successful listen attempt
+contributes to the median.
+
+After the first transform of the three targets, the dev sample makes five
+in-memory comment edits to the compose-bar source. The timer waits for the
+compose-bar notification at the timestamp of that change and for Vite to
+re-transform the requested module. Vite full reloads triggered by the
+compose-bar edit have their own metric, which had zero samples in both modes
+in this run. The measurement ends at the server transform and excludes
+browser work.
+
+Timed dev and production samples run with event logging disabled. The runner
+does an untimed diagnostic build afterward and requires a compiler event for
+each of the three targets. The build samples require a successful startup
+closure measurement and sum gzip sizes for individually compressed chunks.
+The startup closure stays the same size because the three components load on
+demand. Its gzip size shifts with the chunk-name hashes.
 
 ### Behaviour and security
 

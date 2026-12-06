@@ -482,7 +482,7 @@ test("a field the tab reads, among ten environments, renders the tab once", asyn
   // Efficiency 3002, capture 2 for the transcript components
   // (plans/efficiency/3002-react-compiler-decision.md).
   reportRenderCapture("environment-field-native-tab", { environments: 10, commits });
-  expect(commits).toBeGreaterThan(0);
+  expect(commits).toBe(1);
   expect(screen.getByText("Fixture row 39")).toBeTruthy();
 });
 

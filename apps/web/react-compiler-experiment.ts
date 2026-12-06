@@ -130,7 +130,8 @@ export function useMemoDirectivePlugin({ types: t }: BabelApi) {
       Program(programPath: ProgramPath, state: { file: BabelFile }) {
         const names = reactCompilerTargetFunctions(state.file.opts.filename ?? "");
         if (!names) return;
-        const only = process.env[REACT_COMPILER_ONLY_ENV]?.split(",").map((name) => name.trim());
+        const selection = process.env[REACT_COMPILER_ONLY_ENV]?.trim();
+        const only = selection ? selection.split(",").map((name) => name.trim()) : undefined;
         const missing = new Set(names);
         for (const statement of programPath.node.body) {
           const fn =
@@ -182,14 +183,14 @@ function lineOf(loc: unknown): number | undefined {
   return (loc as SourceLocation | null | undefined)?.start?.line;
 }
 
-/** Compiler options for annotation mode, with every event recorded. */
-export function reactCompilerOptions(onEvent: (event: CompilerEventRecord) => void) {
+/** Compiler options for annotation mode, with optional diagnostics. */
+export function reactCompilerOptions(onEvent?: (event: CompilerEventRecord) => void) {
   return {
     compilationMode: "annotation",
     target: "19",
     // The default: a function the compiler cannot handle is left as written.
     panicThreshold: "none",
-    logger: {
+    logger: onEvent && {
       logEvent(filename: string | null, event: Record<string, unknown>) {
         const kind = String(event.kind);
         if (kind === "Timing") return;
@@ -218,11 +219,9 @@ export function reactCompilerOptions(onEvent: (event: CompilerEventRecord) => vo
 /** Appends compiler events to the file `ORKESTRATOR_REACT_COMPILER_EVENTS` names, if any. */
 export function compilerEventSink(
   env: Record<string, string | undefined> = process.env,
-): (event: CompilerEventRecord) => void {
+): ((event: CompilerEventRecord) => void) | undefined {
   const file = env[REACT_COMPILER_EVENTS_ENV];
-  return (event) => {
-    if (file) appendFileSync(file, `${JSON.stringify(event)}\n`);
-  };
+  if (file) return (event) => appendFileSync(file, `${JSON.stringify(event)}\n`);
 }
 
 /**

@@ -204,12 +204,12 @@ profiles on macOS, but this spec launches its own Electron, and it did not
 hide its window. Running it unchanged would have put ten windows and Dock
 icons on the Mac's desktop, which the ticket's standing constraints rule out.
 
-- **Set `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS=1` in the spec's launch on macOS, and assert no visible window or Dock icon (implemented).**
+- **Set `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS=1` in the spec's launch on macOS, and check window and Dock visibility after the initial title loads (implemented).**
   - Pros: the same mechanism `dev:test` and six other Electron specs use;
     the window keeps its native size and paints (`paintWhenInitiallyHidden`,
     no background throttling), so the native resize and the terminal grid
-    change are still real. The assertion fails the run if hiding stops
-    working, rather than putting windows on the desktop without a failure.
+    change are still real. The startup assertion catches a window or Dock
+    icon that is visible when the initial title has loaded.
   - Cons: the macOS run no longer covers a shown window. The 2026-11-15
     whole-suite run on `mbp3`'s real display covered that case.
 - **Set the variable from the shell.**
@@ -1219,8 +1219,8 @@ scrubs an inherited `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS`
 (`scrubProfileEnvironment`), and the spec did not set it, so each run would
 have put a window and a Dock icon on the Mac's desktop. It now sets the
 variable on macOS, as `scope-proof-electron.spec.ts` and the packaged
-design specs do, and asserts that no window is visible and the Dock icon is
-hidden before the native resize (`a55a1aebd`).
+design specs do. After the initial title loads and before the native resize,
+the spec checks once that no window or Dock icon is visible (`a55a1aebd`).
 
 | Commit | Runs | Result | Notes |
 | --- | --- | --- | --- |
@@ -1237,8 +1237,9 @@ each produced a new terminal grid for the same session. The failure was at
 expand-or-entry check and its `isVisible()` check on the expand button.
 The modal hid the sidebar from role queries, so the expand was skipped.
 A stand-in modal injected at that point reproduced it 2 of 2 on the old code
-and passed 2 of 2 on the fix. Flake
-[1320](../../tests/flaky-tests/electron-and-desktop/1320-terminal-resume-environment-entry-startup.md)
+and passed 2 of 2 on the fix. Routine runs now open a stand-in modal at the
+same point and verify that navigation recovers after dismissal.
+Flake [1320](../../tests/flaky-tests/electron-and-desktop/1320-terminal-resume-environment-entry-startup.md)
 has the trace, the reproduction and the fix, and is resolved. No Electron,
 Vite or backend process from these runs remained afterwards.
 

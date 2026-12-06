@@ -69,7 +69,7 @@ An intervening adjacent-port setup failure is tracked separately as
 
 `terminal-input-resume-electron.spec.ts`: the page's default action timeout was 20 s and is now 60 s (actions auto-wait for actionability, so it only guards a hang); `openEnvironment` now waits for the environment entry to be visible after expanding the project (60 s) before it dismisses overlays and clicks. The recorded failure was `entry.click()` hitting its 20 s budget while a startup dialog handler ran; this removes that fixed budget, but the cause was never established and nothing was run, so the case is not marked resolved. The spec's `waitForTimeout(1_000)` before the lost-write fault is a pacing sleep and was not changed (there is no editor-idle signal to wait on yet).
 
-## Recurrence and fix, 2026-12-06 (resolved)
+## Recurrence (2026-12-06)
 
 **Recurrence.** On `arktech-mini` (macOS 27.2, Apple silicon, 1920x1080
 display, load average 11 to 21), branch based on `main` at `5124c9a58`
@@ -104,6 +104,8 @@ the recorded error and call log (`--repeat-each=2`, about 66 s each). With
 the fix and the same injection, 2 of 2 passed. Waiting for the real dialog
 instead did not reproduce: it does not open at that point in most runs.
 
+## Resolution (2026-12-06)
+
 **Fix** (`a16fe76cc`). `openEnvironment` retries inside
 `expect(...).toPass({ timeout: 60_000 })`: click `Expand project` when it is
 visible, then expect the entry visible within 5 s. The button is named
@@ -113,6 +115,10 @@ The 60 s budget, the entry assertion and every later check are unchanged.
 **Verification.** On the fix (`a16fe76cc`), the same command with run ID
 `resume-mac-final-x10`: 10 passed, 0 failed, 0 flaky (122.4 s; each run
 11.6 to 12.1 s). Evidence: `output/agent-testing/resume-mac-final-x10/electron/results.json`.
+
+The spec now opens a stand-in modal between the ready check and the first
+expand attempt. It verifies that Expand drops out of role queries and that
+the first environment can still be opened after the modal is dismissed.
 
 The same one-shot `if (await expand.isVisible()) await expand.click()`
 pattern is at about 50 other call sites under `e2e/` (`local-gateway-transport-electron.spec.ts`,

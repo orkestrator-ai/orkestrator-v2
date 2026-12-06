@@ -1,6 +1,7 @@
 # Container starts wait in 250 ms polls, which sets both their Docker call count and part of their latency
 
-Checked against `main` at `79f3bc97` (2026-10-28).
+Checked against `main` at `79f3bc97` (2026-10-28). Task 3, the last open
+task, was decided by the user on 2026-12-06 on `main` at `5124c9a58`.
 
 A restricted runtime's start waits twice by polling: for its egress gateway's
 firewall report (`waitForEgressGatewayFirewall`,
@@ -18,13 +19,14 @@ benchmark misses.
 
 Analysed 2026-10-28 against `main` at `79f3bc97`; task 3's measurements
 recorded 2026-12-03 against `main` at `7bf5f8ae`; the real-path benchmark
-noted 2026-12-06 against `main` at `cd59fada5`.
+noted 2026-12-06 against `main` at `cd59fada5`; task 3 done 2026-12-06
+against `main` at `5124c9a58`.
 
 ### Tasks
 
 1. **Bound the waits inside the container**: one exec waits for the state itself, up to a bounded window, instead of one exec per 250 ms. Status: done 2026-10-30 (`containers/readiness.ts`, `egress-gateway.ts`; deterministic tests, and probe timings in the real image).
 2. **Re-qualify the readiness faults**: the C09 fault cases and the gateway-cannot-apply case pass with the new wait. Status: done on Linux amd64, 2026-10-30. All nine live readiness cases passed in one run, plus four C09 stale-record and active-exec interruption checks. Explicit unused subnets bypassed the exhausted default pools without removing other runs' resources; fixture repairs and host prerequisites are recorded in the qualification evidence below.
-3. **Re-measure the benchmark**: on CI and on the reference host, then tighten the calls target in `container-qualification.md` if the waits stop scaling with boot time. Status: open; the measurements are done and only the calls-target decision is left. The weekly CI run 46449525781 (2026-11-30, both architectures) and three runs on omarchy-hp at `7bf5f8ae` (2026-12-03, 0729 task 5) all measured 17 calls per steady fresh start, with one readiness exec and one firewall read, and 5 per warm start ([container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
+3. **Re-measure the benchmark**: on CI and on the reference host, then tighten the calls target in `container-qualification.md` if the waits stop scaling with boot time. Status: done 2026-12-06. The user decided on 2026-12-06 to tighten the calls target to ≤ 18 per fresh start and ≤ 5 per warm start, from the observed 17 and 5; three more reference-host runs at `5124c9a58` measured 17 and 5 again. The weekly CI run 46449525781 (2026-11-30, both architectures) and three runs on omarchy-hp at `7bf5f8ae` (2026-12-03, 0729 task 5) all measured 17 calls per steady fresh start, with one readiness exec and one firewall read, and 5 per warm start ([container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03)).
 
 ### 1. Bound the waits inside the container
 
@@ -92,6 +94,25 @@ noted 2026-12-06 against `main` at `cd59fada5`.
     - Pros: gives immediate feedback.
     - Cons: fits one host's boot time and can hide incomplete starts or runner variance.
 
+**Result (2026-12-06): the user's decision.** The user chose on
+2026-12-06 to tighten the calls target to ≤ 18 Docker calls per fresh start
+and ≤ 5 per warm start, from the observed 17 and 5.
+
+- Three runs on omarchy-hp at `main` `5124c9a58` (0729 task 3's runs)
+  measured 17 (24 on a process's first start) per fresh start and 5 per
+  warm start in every sample, with one readiness exec and one firewall read.
+- The fresh target is stated as 12 for the runtime's own path plus 6 for
+  its gateway, the split the ≤ 27 target used: the gateway's create, the
+  runtime's state inspect, two gateway inspects, its start and its firewall
+  read. The runtime's own path takes 11 today (storage 5; the network
+  inspect and create, `ps` and its create; its `docker start` and one
+  readiness exec), so it keeps one call of headroom for a second readiness
+  window on a slow boot. The warm target is 2 for the runtime (its start
+  and readiness exec) plus 3 for the gateway (the runtime's state inspect,
+  the gateway's inspect and its firewall read), with no headroom.
+- The figures are in
+  [container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06).
+
 ## Current state
 
 - `observeContainerBoot(id, { waitMs })` and the gateway's firewall read take
@@ -131,20 +152,8 @@ noted 2026-12-06 against `main` at `cd59fada5`.
 
 ## Outstanding work
 
-### Qualification
-
-The 29 older leaked probe networks (to-do 0241, retired 2026-11-10) were
-removed on 2026-11-26 with the user's go-ahead
-([container qualification](../../development/container-qualification.md#probe-network-sweep-on-omarchy-hps-pre-fix-backlog-2026-11-26)), so automatic allocation works again on
-omarchy-hp. Before that, explicit unused subnets allowed the live fault
-qualification to complete. CI's "Container live qualification" workflow
-also runs those suites on both architectures when the PR touches its paths.
-
-- Task 3: decide the calls target from the recorded runs (17 on CI and the
-  reference host). The measurements are done: CI on 2026-11-30 and
-  omarchy-hp on 2026-12-03. The repeated post-change measurements and
-  their call breakdown support the calls-target decision. An intermediate
-  run before 0870 would quantify its separate contribution to the total.
+Nothing. Task 3 was the last open task, and the file was retired on
+2026-12-06.
 
 ## Assumptions and decisions
 
@@ -244,6 +253,18 @@ Done by efficiency item 2002, which names this to-do under its to-dos.
   calls-target decision is unchanged and still open: the case measures a
   different span from the fresh and warm-start targets, so it does not set
   either. Status and Needs you are unchanged.
+
+### Task 3: calls target ≤ 18 fresh, ≤ 5 warm (2026-12-06)
+
+The user's decision of 2026-12-06.
+
+- Kept the split the old target stated (runtime path plus the gateway's 6)
+  so that a rise in either part stays visible. The one call of fresh
+  headroom sits on the runtime's own path, where a boot slower than one
+  2 s readiness window costs a second exec.
+- No test asserted the old ≤ 27: the harness reports numbers and the
+  targets are compared by hand, so only `container-qualification.md`
+  changed.
 
 ## Constraints and rationale
 

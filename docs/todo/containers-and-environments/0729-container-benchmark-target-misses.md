@@ -3,9 +3,9 @@
 Checked against `main` at `863b5782` (2026-10-27). Attribution, call cuts,
 re-baseline and CI record done 2026-10-28 on `main` at `79f3bc97`. The
 reference-host run completed 2026-12-03 on `main` at `7bf5f8ae`. The
-November 30 CI run met the calls target after 0729 and 0870. The first CI
-confirmation after the 0729 cuts stays open under Qualification, and the
-fresh-to-ready target decision remains in task 3.
+November 30 CI run met the calls target after 0729 and 0870. Task 3's
+fresh-to-ready target was decided by the user and re-baselined on
+2026-12-06 on `main` at `5124c9a58`, which finished the last open task.
 
 The container benchmark (C28) in the "Container live qualification" workflow
 reports 26 to 28 Docker CLI calls per fresh environment against a target of at
@@ -22,13 +22,14 @@ to-do 0022's task analysis (retired 2026-11-11).
 
 Analysed 2026-10-27 against `main` at `863b5782`; task 3 narrowed and task 5
 done 2026-12-03 against `main` at `7bf5f8ae`; task 3 updated 2026-12-06 by
-efficiency item 2002, against `main` at `cd59fada5`.
+efficiency item 2002, against `main` at `cd59fada5`; task 3 done 2026-12-06
+against `main` at `5124c9a58`.
 
 ### Tasks
 
 1. **Attribute the extra Docker calls**: find which calls took a fresh environment from 15 to 26, and from 26 to 28. Status: done 2026-10-28 (the report now attributes every call by phase, container and verb).
 2. **Explain the start-time rise with 0109**: find what added 300 to 600 ms to warm start and fresh boot. Status: done 2026-10-28 on Docker Desktop: readiness-poll quantisation, not the relay copy. Confirmation on the reference host is task 5.
-3. **Fix or record each miss**: apply the merge-gate rule to the three misses, re-baselining only with a stated reason. Status: open, for fresh to ready only. Done 2026-10-28 for the other two: calls were cut by 1 + k per fresh start and the target re-baselined to ≤ 27 with the gateway's share stated, and the start-time misses were recorded as poll quantisation, fixed by [0870](0870-container-start-poll-quantisation.md). On 2026-12-03 calls (17) and warm start (1.44 to 1.52 s) met their targets on CI and the reference host. Fresh to ready still misses (4.17 to 4.27 s on the reference host, 3.15 s and 3.70 s on CI) with one readiness exec, so quantisation no longer explains it; the likely cause is the gateway's serial boot, and the target decision is below.
+3. **Fix or record each miss**: apply the merge-gate rule to the three misses, re-baselining only with a stated reason. Status: done 2026-12-06. The user decided on 2026-12-06 to re-baseline fresh to ready with the gateway's share stated: the harness now reports that share, and the target is ≤ 4.2 s, 3 s for the runtime's own path plus 1.2 s for the gateway, met in three reference-host runs at `5124c9a58` (3.81 to 3.85 s). Done 2026-10-28 for the other two: calls were cut by 1 + k per fresh start and the target re-baselined to ≤ 27 with the gateway's share stated, and the start-time misses were recorded as poll quantisation, fixed by [0870](0870-container-start-poll-quantisation.md). On 2026-12-03 calls (17) and warm start (1.44 to 1.52 s) met their targets on CI and the reference host. Fresh to ready still misses (4.17 to 4.27 s on the reference host, 3.15 s and 3.70 s on CI) with one readiness exec, so quantisation no longer explains it; the likely cause is the gateway's serial boot, and the target decision is below.
 4. **Record the CI numbers, arm64 included**: copy them into `container-qualification.md` before the artefacts expire. Status: done 2026-10-28 (runs 40409285999 and 40746551838, both architectures).
 5. **Reference-host run at HEAD**: run the harness on the host the targets were set on. Status: done 2026-12-03 on omarchy-hp at `7bf5f8ae`, three runs; calls, warm start and every other target met, fresh to ready missed (task 3). Figures in [container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03). The 2026-10-30 attempt at `cd7bbe3e` had failed with `resource-exhausted`, because 29 leaked probe networks (to-do 0241, retired 2026-11-10; see [disk usage](../../development/disk-usage.md#what-you-clean-yourself)) held every default range until the 2026-11-26 [sweep](../../development/container-qualification.md#probe-network-sweep-on-omarchy-hps-pre-fix-backlog-2026-11-26).
 
@@ -261,6 +262,35 @@ Task 3 stays open; neither change below sets the target.
   post-ready steps omitted from the older warm-start figure. The ≤ 2 s
   warm-start target measures a shorter path.
 
+**Result (2026-12-06): the user's decision, taken.** The user chose the
+recommended option on 2026-12-06: report the gateway's share, then set the
+target as ≤ 3 s for the runtime's own path plus that share, as the calls
+target is set.
+
+- The fresh results now carry `freshRestricted.dockerCallMs` (each call's
+  duration under `<step> <container> <verb> #n`, content-free like
+  `stopEnvironment.dockerCallMs`), `gatewayShare` and `runtimePath`. The
+  gateway's share is its whole `boot.gateway` step plus its create; the
+  runtime's own path is the rest of `total`
+  (`gatewayShareMs`, `apps/backend/tests/container-benchmark-attribution.ts`).
+- Three runs on omarchy-hp at `main` `5124c9a58` (two under the built-in
+  default, one unrestricted), the first since 2002's batched firewall load:
+
+  | Median | Run 1 | Run 2 | Run 3 |
+  | --- | --- | --- | --- |
+  | Fresh to ready | 3.82 s | 3.81 s | 3.85 s |
+  | Gateway's share (its boot step, its create) | 1.13 s (0.95, 0.20) | 1.14 s (0.95, 0.19) | 1.14 s (0.95, 0.19) |
+  | Runtime's own path | 2.68 s | 2.68 s | 2.67 s |
+
+- The gateway step fell from 1.20 to 1.25 s (2026-12-03) to 0.95 s, which
+  is 2002's batched firewall load.
+- **Target:** fresh to ready ≤ 4.2 s, stated as ≤ 3 s for the runtime's own
+  path plus 1.2 s for the gateway's share (the reference host's 1.13 to
+  1.14 s medians, rounded up to the next tenth). Each part is also compared
+  on its own, so a rise in either stays visible. All three runs meet it.
+- The figures and the new target are in
+  [container qualification](../../development/container-qualification.md#reference-host-benchmarks-at-the-base-commit-on-omarchy-hp-2026-12-06).
+
 ### 4. Record the CI numbers, arm64 included
 
 **Problem.** 0022 says Linux arm64 has never been measured, but four CI runs measured it.
@@ -355,13 +385,14 @@ difference.
   Docker calls (by phase, container and verb) and splits the boot into its
   gateway, `docker start` and readiness steps.
 - Calls per fresh environment: 17 on the reference host and on CI (both
-  architectures) since 0870, against the ≤ 27 target (21 for the runtime, 6
-  for its gateway). Met.
+  architectures) since 0870. The target was tightened on 2026-12-06 to ≤ 18
+  per fresh start and ≤ 5 per warm start (0870 task 3). Met.
 - Warm start: 1.51 to 1.52 s on the reference host, 1.44 and 1.49 s on CI.
   Met.
-- Fresh to ready: 4.17 to 4.27 s on the reference host, 3.15 s (x64) and
-  3.70 s (arm64) on CI. Missed; the likely cause is the gateway's serial
-  boot (task 3).
+- Fresh to ready: 3.81 to 3.85 s on the reference host on 2026-12-06,
+  against the re-baselined ≤ 4.2 s (≤ 3 s for the runtime's own path, 2.67
+  to 2.68 s; 1.2 s for the gateway's share, 1.13 to 1.14 s). Met. The
+  harness now reports the gateway's share (task 3).
 - The CI figures for both architectures and the reference-host runs are in
   `container-qualification.md`.
 - Since efficiency item 2002 (2026-12-06) the gateway firewall loads its
@@ -370,30 +401,17 @@ difference.
 
 ## Outstanding work
 
-### Code
+Nothing. Task 3 was the last open task.
 
-The harness field task 3's recommended option needs (the gateway's share
-of a fresh start). The poll-quantisation fix,
-[0870](0870-container-start-poll-quantisation.md), is merged.
-
-### Qualification
-
-- First CI confirmation after the 0729 cuts remains open. The
-  [October 29 run on PR #1424](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/40799843615)
-  passed C28 and the benchmark upload step on x64 and arm64. GitHub now
-  lists only Docker build records for the run, and the logs omit measured
-  call counts. Recover either architecture's report if a copy becomes
-  available, and record the comparison with the ≤ 27 target for each
-  architecture recovered.
-- The later [November 30 run](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/46449525781)
-  confirmed 17 median and 24 maximum on both architectures with both 0729
-  and 0870 applied. The reference-host runs completed task 5.
-
-### Target decision
-
-- Task 3: the fresh-to-ready target. Take the recommended option: report
-  the gateway's share of a fresh start in the harness, then re-baseline the
-  target with that share stated.
+- The October 29 run's benchmark reports cannot be recovered: on
+  2026-12-06 its artifact listing held only the two Docker build records,
+  and the 30-day retention had passed. The November 30 CI run (17 calls on
+  both architectures) and the reference-host runs of 2026-12-03 and
+  2026-12-06 confirm the calls after the cuts, so no first-run comparison
+  is left to make.
+- The open question and the two Needs verification items below moved to
+  [container qualification](../../development/container-qualification.md#benchmarks)
+  ("Open points") when this file was retired.
 
 ## Assumptions and decisions
 
@@ -543,6 +561,33 @@ Done by efficiency item 2002, which names this task under its to-dos.
   or CI run with the batched firewall, which 2002 did not make.
 - Did not take the overlap option: it changes the start operation's
   ordering, and 2002's Decision 3 recommends the in-script change first.
+
+### Task 3: fresh to ready re-baselined with the gateway's share (2026-12-06)
+
+The user's decision of 2026-12-06, which took the recommended option.
+
+- **Harness.** Each fresh call's duration comes from the same
+  completion-based timing `stop_environment` uses, recorded alongside the
+  call attribution, so the share costs no Docker call. The gateway's share
+  is its whole boot step (it runs in series before the runtime's
+  `docker start`; the runtime's state inspect in it is made only for the
+  gateway, as in the calls target's 6) plus its create. The rest of `total`
+  is the runtime's own path.
+- **Number.** The gateway's share is stated as 1.2 s: the three runs'
+  medians (1.13 to 1.14 s) rounded up to the next tenth, so ordinary noise
+  is not a miss while 2002's 0.3 s gain cannot be given back unnoticed. The
+  calls target states an exact count because calls do not vary between runs;
+  times do.
+- **Runs.** Three runs at the base commit, as on 2026-12-03: two under the
+  built-in default and one unrestricted. The harness change is test-only, so
+  the image was built at `5124c9a58` itself.
+
+### Retired (2026-12-06)
+
+Task 3 was the last open task. The October 29 report recovery was not a
+task, and its purpose is met by later runs (Outstanding work). The open
+question and the Needs verification items were carried to
+`container-qualification.md`, so nothing in this file is lost.
 
 ## Constraints and rationale
 

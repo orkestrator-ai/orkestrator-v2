@@ -69,6 +69,10 @@ The report recommended building either task only after a measurement showed it m
 
 A benchmark script on synthetic data rather than an isolated `dev:test` profile: the costs are inside the storage layer, a script reaches store sizes up to the bound in seconds, and no provider turn or UI is involved. The script's fixture is the one 0741's benches use (100 environments × 6 native tabs, 600 mailboxes). Bodies are 1.8 KB ASCII; real bodies vary, and non-ASCII bodies would cost the same on the heap (UTF-16 either way) but more in the serialised rows.
 
+### Mailbox descriptors memoised (task 3, efficiency 2001)
+
+Efficiency item 2001 (L-8, 2026-12-06) memoised what the 2 s presence pass rebuilt from the read model: the whole-directory listing is selected and sorted once per frozen snapshot and filter set, and each frozen mailbox's four message counts are taken once (`storage/agent-mail-directory.ts`, `mailboxMessageCounts`). An unchanged store now lists without walking any mailbox's messages. It does not touch what task 3 is about, bodies held in the read model, so task 3 keeps its status (blocked on 7568).
+
 ## Current state
 
 Measured 2026-11-05 on an Intel Core Ultra 9 285H (16 CPUs), Linux, Bun 1.4.4, at a host load average of 46 to 57 (other builds), five runs of 20 iterations:

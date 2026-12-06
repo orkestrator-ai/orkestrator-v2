@@ -98,7 +98,7 @@ describe("pane-layout row writes", () => {
       ).rejects.toThrow();
       const current = await storage.getPaneLayout(environment.id);
       expect(current?.revision).toBe(2);
-      expect((current?.root as { activeTabId: string }).activeTabId).toBe("b");
+      expect((current!.root as { activeTabId: string }).activeTabId).toBe("b");
       await expect(storage.deletePaneLayout(environment.id, 1)).rejects.toThrow();
       expect((await storage.getPaneLayout(environment.id))?.revision).toBe(2);
     });

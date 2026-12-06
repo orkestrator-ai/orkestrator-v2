@@ -286,7 +286,13 @@ every board read held the event loop 250–450 ms (`operation.slow`,
 `loadStoreRow` reads one
 row by key the same way. `listStoreRowKeysByOwner` lists one owner's keys
 without reading a value, plus the store's rows that have no owner, for the
-caller to check.
+caller to check. `loadStoreRowFieldsByOwner` reads named top-level fields of
+one owner's rows with SQLite's `json_extract`, so JavaScript parses none of
+them (an array or object field arrives as its JSON text, a row that is not
+JSON is skipped); it answers `undefined` for a store held as a document or
+buffered by an atomic scope, where the caller reads rows instead. A Kanban
+column move or create decides the ticket's order from one board's `id`,
+`status`, `order` and `labels` this way rather than parsing the board.
 
 ### Project environment reads
 
@@ -362,13 +368,19 @@ from that.
   `updateSensitiveStoreRow` is the same for a record store holding sensitive
   content: it also prunes what the row's new value drops from the retired JSON
   archive, as `saveSensitiveJson` does (see "Retired JSON archive").
-- **`updateStoreRows(file, rows, { document, maxBytes })`**: several rows of a
-  record store or of an envelope's collections, and an envelope's document, in
-  one transaction that neither parses nor reserializes the other rows. It
-  commits a change planned from an earlier read, so like a whole-value save it
-  runs inside the store's lease, and the writer guard counts it with them. It
+- **`updateStoreRows(file, rows, { document, maxBytes, archive })`**: several
+  rows of a record store, of a keyed array store or of an envelope's
+  collections, and an envelope's document, in one transaction that neither
+  parses nor reserializes the other rows. An array item keeps its position, a
+  new one goes last, and its owner column follows the layout. It commits a
+  change planned from an earlier read, so like a whole-value save it runs
+  inside the store's lease, and the writer guard counts it with them. It
   answers `false` (the caller saves the whole value) inside an atomic scope,
-  while a retired JSON copy remains, or for a store held as a document.
+  for a store held as a document, or while a retired JSON copy remains unless
+  `archive: "leave"` says the rows hold nothing that copy must lose (Kanban
+  ticket rows: the copy is pruned by the next whole save). `saveJsonNow` is the
+  synchronous `saveJson` of a database store, so a caller can commit another
+  store's whole value in the same `StorageDatabase.transaction`.
 - **`serialize(target, description, operation, options)`**: an
   asynchronous critical section. An in-process FIFO per target plus a
   cross-process **lease** in the `leases` table (owner token and heartbeat;
@@ -447,6 +459,31 @@ from that.
   moves a project to the far end of a long list changes every row's `order`, so
   it costs one row write each, slower than the whole-value diff it replaced
   (about 6 ms against 3 ms at 500 projects).
+
+  Kanban keeps its store lease (`KanbanBoardStore.serialize`), because a ticket
+  write can await between its read and its commit (image files, the sync
+  store's load) and the sync store must commit with the board. Inside
+  it a writer reads its ticket with `loadStoreRow`, decides a column order or
+  label spelling from that project's fields (`loadStoreRowFieldsByOwner`, above),
+  and `KanbanBoardStore.commit` writes the changed ticket rows with
+  `updateStoreRows` and, when the sync stamps moved, the `kanban-sync` document
+  with `saveJsonNow`, in one `StorageDatabase.transaction`: both commit or
+  neither. A board held as a document (a repeated or missing id), an atomic
+  scope or a failed row commit falls back to the whole-value save of both
+  stores. Two backends writing different tickets both land, since each commits
+  only its own row under the shared lease. Project removal still saves the
+  whole board.
+
+  Pane layouts keep their store lease, because most writers await the
+  environment record between taking the lease and writing (the generation
+  guard and the tab-ensure checks read it) and must stay ordered against
+  each other and against `deletePaneLayout`. Inside it every writer (`SessionsRepository.updatePaneLayoutRow`, and
+  `deletePaneLayout`) is one `updateStoreRow` on the environment's row, with
+  the revision compare-and-swap, the container-generation guard and the
+  backend tab metadata merge inside that row's transaction, so a focus change
+  reads and writes one layout, and another environment's unreadable row is
+  neither read nor rewritten. Clearing backend terminal ids walks the keys and
+  writes one row each. The store is in `LEASED_ROW_STORES`.
 
   Terminal sessions take no lease, because no writer awaits. Each mutation is one
   transaction over only the rows it names: `updateStoreRow` for one session, and
@@ -548,6 +585,19 @@ check, and a changed one re-decodes only the rows whose serialized value
 changed. Each repository keeps one copy and does not keep a store whose
 serialized rows exceed 64 MiB. Writing to a record from a snapshot throws,
 so a caller that changes what it read uses the mutable loaders.
+
+The coordinator store's 2 s readers (the activity sweep's coordinator-runtime
+pass and the mail directory sync) read `readCoordinatorSnapshot`: the
+workspaces and workflow records decoded once per committed revision and
+deeply frozen, an unchanged store costing one revision query. It is a
+document-shaped envelope, so a changed store is decoded whole; inside an
+atomic scope that buffers it, the buffered value is read and nothing kept.
+The mail directory selects and orders its whole-directory listing once per
+frozen mail snapshot and filter set, and counts each frozen mailbox's
+messages once, so the 2 s presence pass walks no messages on an unchanged
+store. The PR monitor keeps each environment's task lookup with the Kanban and
+build-pipeline store revisions it was read at (`commands/pr-monitor.ts`) and
+reads nothing while both are unchanged.
 
 Reads are charged to the innermost recurring job by what the caller got, not
 by where the rows came from, so an extra read shows however warm the cache

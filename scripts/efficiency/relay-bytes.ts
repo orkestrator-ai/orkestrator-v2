@@ -9,7 +9,7 @@
  *
  * - a relayed buffered read: `read_local_file` of a copy of a repository
  *   document placed in the leaf's fixture checkout (a transcript-sized prose
- *   body; the profiles run no agent, so there is no real transcript);
+ *   surrogate; `relay-transcript-bytes.ts` reads a real Pi transcript);
  * - the relayed per-node event stream (`/__orkestrator/nodes/<id>/__orkestrator/events`)
  *   and the multiplexed leaf stream (`/__orkestrator/nodes/events`), while the
  *   leaf announces `--events` project renames.
@@ -36,23 +36,24 @@ import {
 import { multiplexedFrameNode } from "@orkestrator/protocol/multiplexed-relay-events";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 
-type Status = {
+export type Status = {
   status?: string;
   browserUrl?: string;
   authFile?: string;
   testProject?: string;
+  dataDir?: string;
 };
 
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
 
-function argument(name: string, fallback?: string): string {
+export function argument(name: string, fallback?: string): string {
   const index = process.argv.indexOf(`--${name}`);
   const value = index >= 0 ? process.argv[index + 1] : fallback;
   if (!value) throw new Error(`--${name} is required`);
   return value;
 }
 
-function profileStatus(profile: string): Status {
+export function profileStatus(profile: string): Status {
   const command = spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], {
     cwd: repositoryRoot,
     encoding: "utf8",
@@ -62,22 +63,26 @@ function profileStatus(profile: string): Status {
   return status;
 }
 
-function token(status: Status): string {
+export function token(status: Status): string {
   const value = (JSON.parse(readFileSync(status.authFile!, "utf8")) as { token?: unknown }).token;
   if (typeof value !== "string") throw new Error("the auth file has no token");
   return value;
 }
 
-type Raw = { status: number; headers: http.IncomingHttpHeaders; wire: Buffer };
+export type Raw = { status: number; headers: http.IncomingHttpHeaders; wire: Buffer };
 
-/** One request; `wire` is the body as received, before any content decoding. */
-function request(
+/**
+ * One request; `wire` is the body as received, before any content decoding.
+ * It asks for `gzip, br` as a browser does unless `acceptEncoding` says otherwise.
+ */
+export function request(
   base: string,
   bearer: string,
   method: string,
   pathname: string,
   body?: unknown,
   signal?: AbortSignal,
+  acceptEncoding = "gzip, br",
 ): Promise<Raw> {
   return new Promise((resolve, reject) => {
     const url = new URL(pathname, base);
@@ -90,7 +95,7 @@ function request(
         timeout: 15_000,
         headers: {
           authorization: `Bearer ${bearer}`,
-          "accept-encoding": "gzip, br",
+          "accept-encoding": acceptEncoding,
           ...(payload ? { "content-type": "application/json" } : {}),
         },
       },
@@ -113,14 +118,14 @@ function request(
   });
 }
 
-function decoded(raw: Raw): Buffer {
+export function decoded(raw: Raw): Buffer {
   const encoding = raw.headers["content-encoding"];
   if (encoding === "gzip") return gunzipSync(raw.wire);
   if (encoding === "br") return brotliDecompressSync(raw.wire);
   return raw.wire;
 }
 
-async function invoke<T>(
+export async function invoke<T>(
   base: string,
   bearer: string,
   command: string,
@@ -314,6 +319,22 @@ export async function attachBenchmarkLeaf(
   return installationId;
 }
 
+/** Waits until the command node reports the leaf connected. */
+export async function waitForConnectedLeaf(
+  commandBase: string,
+  commandToken: string,
+  nodeId: BackendId,
+): Promise<void> {
+  const deadline = Date.now() + 90_000;
+  for (;;) {
+    const list = await invoke<RegisteredNodes>(commandBase, commandToken, "list_nodes");
+    if (list.nodes.some((node) => node.nodeId === nodeId && node.connection.state === "connected"))
+      return;
+    if (Date.now() > deadline) throw new Error("the leaf did not connect");
+    await new Promise((done) => setTimeout(done, 1_000));
+  }
+}
+
 async function main(): Promise<void> {
   const commandStatus = profileStatus(argument("command"));
   const leafStatus = profileStatus(argument("leaf"));
@@ -328,14 +349,7 @@ async function main(): Promise<void> {
   if (!leafStatus.testProject) throw new Error("The leaf profile requires a fixture project");
 
   const nodeId = await attachBenchmarkLeaf(commandBase, commandToken, leafBase, leafToken);
-  const deadline = Date.now() + 90_000;
-  for (;;) {
-    const list = await invoke<RegisteredNodes>(commandBase, commandToken, "list_nodes");
-    if (list.nodes.some((node) => node.nodeId === nodeId && node.connection.state === "connected"))
-      break;
-    if (Date.now() > deadline) throw new Error("the leaf did not connect");
-    await new Promise((done) => setTimeout(done, 1_000));
-  }
+  await waitForConnectedLeaf(commandBase, commandToken, nodeId);
 
   // A transcript-sized prose body in a local environment's worktree on the
   // leaf (`read_local_file` reads only registered worktrees).

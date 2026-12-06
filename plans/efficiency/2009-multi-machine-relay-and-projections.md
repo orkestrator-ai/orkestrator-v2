@@ -42,7 +42,7 @@ than one machine.
 ## Work
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **Transcript baseline.** Run a real relayed transcript read against the pinned before and after commits using the same deterministic transcript. Record identity and compressed wire bytes and check that the decoded responses match.
+- [x] **Transcript baseline.** Run a real relayed transcript read against the pinned before and after commits using the same deterministic transcript. Record identity and compressed wire bytes and check that the decoded responses match.
 - [x] **Initial measurements.** Record the client-hop bytes for a relayed event stream and a transcript-sized file read on two `dev:test` profiles. The file read is a surrogate for the transcript workload.
 - [x] **G-1, buffered responses.** Compress on the command-node-to-client hop with `prepareCompressedBody`, honouring the client's `accept-encoding`.
 - [x] **G-1, streams.** Wrap relayed SSE in the gzip writer with a sync flush per frame, inside the existing 8-slot streaming gzip limit; a stream that cannot get a slot goes out as identity.
@@ -127,8 +127,8 @@ on the client socket.
 
 These historical event byte counts used a fixed collection window. Delivery
 of all 40 updates was not checked. The revised harness decodes SSE, counts
-distinct delivered project updates, and rejects incomplete samples. The
-transcript baseline is still open.
+distinct delivered project updates, and rejects incomplete samples. The real
+transcript baseline is recorded below.
 
 With the revised harness, a follow-up run on 2026-12-06 delivered 40 project
 events on each stream. The direct relay delivered 1,249 gzip bytes and
@@ -136,6 +136,41 @@ decoded to 7,717 bytes. The multiplexed relay delivered 1,056 gzip bytes and
 decoded to 8,703 bytes. These totals include stream setup frames. The
 surrogate file read delivered 37,914 Brotli bytes and decoded to 102,172
 bytes.
+
+### Transcript baseline (two `dev:test` profiles, 2026-12-06)
+
+`scripts/efficiency/relay-transcript-bytes.ts`. Profiles `r2009t-cmd` and
+`r2009t-leaf`, started headless with `--fixture --no-agent-credentials
+--no-host-seed --agent-platforms pi` and
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off`; the leaf attached over a loopback
+`https` route.
+
+- *Transcript.* `seed` ran once, on the after build. It pointed the leaf
+  profile's own Pi `models.json` at a loopback chat-completions model (no
+  login, nothing billed) and sent eight prompts to one native Pi session in a
+  local environment. Each answer is 24,000 characters of a fixed slice of
+  `docs/reports/2026-12-05-efficiency.md`, chosen by the prompt's marker, so
+  the same seed writes the same conversation.
+- *Read.* `measure` reads that session as a tab does on open
+  (`get_native_agent_transcript_update`, default live window, snapshot): from
+  the leaf directly with `identity`, and through the command node's relay with
+  `gzip, br` and with `identity`. Bytes are what arrived on the client socket.
+- *Before and after.* The after read ran on `fce09b5c4`. Both profiles were
+  then stopped with their data kept, `apps/` and `packages/` were checked out
+  at the pinned before commit `cd59fada5` (no dependency, storage or bridge
+  file differs between the two), and both profiles were restarted and read
+  the same session. The tree was then restored to `fce09b5c4` and both
+  profiles were reset.
+
+| Relayed transcript read (16 rows) | Before (`cd59fada5`) | After (`fce09b5c4`) |
+| --- | --- | --- |
+| Client asked for `gzip, br` | 396,097 identity | 39,955 `br` (−90%) |
+| Client asked for `identity` | 396,097 identity | 396,097 identity |
+| Leaf read directly, `identity` | 396,097 identity | 396,097 identity |
+
+Every read decoded to 396,097 bytes with the same SHA-256 of its `messages`
+(`4b398c05…`), before and after, relayed and direct, so the decoded
+responses match.
 
 The first "after" run showed the relayed `/events` stream still identity:
 the leaf gateway marks its event streams `Cache-Control: no-store,
@@ -231,6 +266,9 @@ needs two machines). It stays under "Needs live evidence or user approval".
   - relayed SSE gzip per frame, identity, and the multiplexed stream gzip;
   - a large invoke byte-identical, and malformed, duplicate-key and
     oversized bodies refused.
+- `tests/unit/relay-transcript-bytes.test.ts`: the scripted reply is a
+  fixed slice per turn, the turn comes from the user messages only, and the
+  loopback model streams that reply.
 - `apps/backend/src/core/nodes/node-relay.test.ts`: `relayedInvokeCommand`
   agrees with `JSON.parse`; `isLocalNetworkHost`.
 - `node-read-model.test.ts`:
@@ -265,3 +303,6 @@ needs two machines). It stays under "Needs live evidence or user approval".
   negotiation, replay and invoke validation. Preserved unchanged warm-scope
   projections and added full-read recovery after scoped read failures.
   Reran the benchmark with decoded event counts.
+- 2026-12-06: took the real relayed transcript baseline on `cd59fada5` and
+  `fce09b5c4` with `relay-transcript-bytes.ts` over two fresh profiles, then
+  stopped and reset them.

@@ -37,6 +37,8 @@ RUN bun install --frozen-lockfile --filter claude-bridge --filter codex-bridge \
 # Each bridge's sources arrive just before its own build, least-changed first,
 # so an edit to one bridge rebuilds only it and the bridges after it.
 #
+# Pi and Cursor vendor in their own `vendor` script (a separate Turbo task, so
+# a source-only edit does not re-copy the SDK closure on a host build).
 # The vendored SDKs (dist/node_modules) are moved to /opt/bridge-deps, so the
 # final stage can ship them in their own layers ahead of the bundles. They
 # change only when an SDK does; the bundles change nearly every release.
@@ -44,12 +46,12 @@ COPY packages/protocol packages/protocol
 # Pi: the SDK compiles extension TypeScript with jiti and reads themes and
 # templates from its package files, so `vendor` keeps it in dist/node_modules.
 COPY bridges/pi-bridge bridges/pi-bridge
-RUN cd bridges/pi-bridge && bun run build && rm -rf node_modules \
+RUN cd bridges/pi-bridge && bun run build && bun run vendor && rm -rf node_modules \
  && mkdir -p /opt/bridge-deps && mv dist/node_modules /opt/bridge-deps/pi-bridge
 # Cursor: `vendor` stages the SDK's Linux platform package (ripgrep, the
 # sandbox helper, tree-sitter grammars) into dist/node_modules.
 COPY bridges/cursor-bridge bridges/cursor-bridge
-RUN cd bridges/cursor-bridge && bun run build && rm -rf node_modules \
+RUN cd bridges/cursor-bridge && bun run build && bun run vendor && rm -rf node_modules \
  && mkdir -p /opt/bridge-deps && mv dist/node_modules /opt/bridge-deps/cursor-bridge
 # ACP, like Codex below, bundles every dependency into dist/index.js.
 COPY bridges/acp-bridge bridges/acp-bridge

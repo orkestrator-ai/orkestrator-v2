@@ -100,9 +100,10 @@ export class TmuxHookSignalManager {
 
   /**
    * Joins `containerId`'s doorbell, arming it if this is the first loop or the
-   * retry window has passed. `onRing` runs synchronously on every ring.
+   * retry window has passed. The callback runs synchronously on rings and
+   * when confirmation is withdrawn.
    */
-  attach(containerId: string, context: CommandContext, onRing: () => void): TmuxHookDoorbell {
+  attach(containerId: string, context: CommandContext, onWake: () => void): TmuxHookDoorbell {
     if (this.stopped || !this.installer) return NEVER_CONFIRMED;
     const join = (): ContainerDoorbell => {
       let doorbell = this.doorbells.get(containerId);
@@ -121,7 +122,7 @@ export class TmuxHookSignalManager {
       doorbell.listeners.add(listener);
       return doorbell;
     };
-    const listener = () => onRing();
+    const listener = () => onWake();
     let entry = join();
     let released = false;
     let ringOffset = 0;
@@ -158,8 +159,7 @@ export class TmuxHookSignalManager {
     const doorbell = this.doorbells.get(containerId);
     if (!doorbell) return;
     this.doorbells.delete(containerId);
-    doorbell.confirmed = false;
-    this.revoke(doorbell);
+    this.withdrawConfirmation(doorbell);
   }
 
   /** {@link forgetContainer} by a full or short container id. */
@@ -241,12 +241,11 @@ export class TmuxHookSignalManager {
     })()
       .catch((error: unknown) => {
         if (current()) {
-          doorbell.confirmed = false;
           doorbell.demoted = true;
           doorbell.armedAt = undefined;
           this.countDemotion("arm-failed");
         }
-        this.revoke(doorbell);
+        this.withdrawConfirmation(doorbell);
         log.warn("hook-signal.arm-failed", { containerId, error: formatLogError(error) });
       })
       .finally(() => {
@@ -272,13 +271,21 @@ export class TmuxHookSignalManager {
     doorbell: ContainerDoorbell,
     reason: Extract<SignalDemotionReason, "missed-change">,
   ): void {
-    doorbell.confirmed = false;
     doorbell.demoted = true;
     doorbell.armedAt = undefined;
     doorbell.lastAttemptAt = this.nowMs();
     this.countDemotion(reason);
-    this.revoke(doorbell);
+    this.withdrawConfirmation(doorbell);
     log.warn("hook-signal.degraded", { containerId, reason });
+  }
+
+  private withdrawConfirmation(doorbell: ContainerDoorbell): void {
+    const wasConfirmed = doorbell.confirmed;
+    doorbell.confirmed = false;
+    this.revoke(doorbell);
+    if (wasConfirmed) {
+      for (const listener of Array.from(doorbell.listeners)) listener();
+    }
   }
 
   private countDemotion(reason: SignalDemotionReason): void {

@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
 import { PullRequestOpenerProvider } from "@/lib/pull-request-opener";
-import { useEnvironmentStore, useFilesPanelStore, useUIStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { useUIStore } from "@/stores/uiStore";
 import type { FilesPanelPullRequestTab } from "@/stores/filesPanelStore";
 
 // The panel mounts at startup; the pull request views and their Markdown wait for these tabs.

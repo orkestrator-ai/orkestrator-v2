@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { NativeAgentLiveUpdate } from "@orkestrator/protocol/native-agent";
 import { NATIVE_AGENT_ACTIVITY_EVENT } from "@orkestrator/protocol/native-agent-observation";
-import { formatNativeSessionPushKey, type PushStamp } from "@orkestrator/protocol/push-events";
+import {
+  formatNativeSessionPushKey,
+  type PushStamp,
+  formatPushFrame,
+} from "@orkestrator/protocol/push-events";
 import { ManualClock, flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 import {
   NATIVE_SESSION_BRIDGE_BACKSTOP_MS,
@@ -575,7 +579,7 @@ describe("BackendPush end to end", () => {
       push.openConnection("owner", {
         write: (event, payload) => {
           frames.push({ viewer, event, payload });
-          return true;
+          return Buffer.byteLength(formatPushFrame(event, payload));
         },
         backpressured: () => false,
       });
@@ -627,9 +631,9 @@ describe("BackendPush end to end", () => {
     });
     const written: number[] = [];
     const stream = push.openConnection("owner", {
-      write: () => {
+      write: (event, payload) => {
         written.push(clock.now());
-        return true;
+        return Buffer.byteLength(formatPushFrame(event, payload));
       },
       backpressured: () => false,
     });
@@ -681,7 +685,7 @@ describe("BackendPush end to end", () => {
       sessionExists: async () => true,
       nativeAgents: () => undefined,
     });
-    const stream = push.openConnection("owner", { write: () => true, backpressured: () => false });
+    const stream = push.openConnection("owner", { write: () => 1, backpressured: () => false });
     const absent = await push.setSubscriptions("owner", {
       streamId: stream,
       setRevision: 1,

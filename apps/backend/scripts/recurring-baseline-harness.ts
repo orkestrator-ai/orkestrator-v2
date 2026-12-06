@@ -28,6 +28,7 @@ import {
   runWorkflowBaseline,
   type WorkflowBaselineResult,
 } from "./recurring-baseline-workflows.js";
+import { runTmuxTabBaseline, type TmuxTabBaselineResult } from "./recurring-baseline-tmux.js";
 
 /**
  * Deterministic recurring-work baseline.
@@ -238,6 +239,12 @@ export interface BaselineArtifact {
    * Absent from artifacts produced before step 08.
    */
   workflows?: WorkflowBaselineResult;
+  /**
+   * Driven claude-tmux tab poll loop of one idle tab, local and in a
+   * container, with mail presence beside it (efficiency plan 3003). Absent
+   * from artifacts produced before it.
+   */
+  tmuxTabs?: TmuxTabBaselineResult;
   /** Real-time measurements; excluded from comparisons. */
   overhead?: { observeEnabledNsPerOp: number; observeDisabledNsPerOp: number; iterations: number };
   limitations: string[];
@@ -268,6 +275,7 @@ export const BASELINE_LIMITATIONS = [
   "Local and container environments use a branch baseline (`main`), so every scan consults its fetch owner; environments created from an immutable commit skip that path. The modelled remote is idle: container fetches succeed and never move `origin/main`, so no fetch-triggered rescan occurs.",
   "No watcher change events occur in the idle window; burst edits, long reads, outages and approval/completion freshness need the live isolated profile (docs/todo/transcripts-and-observation/0048-recurring-work-qualification.md).",
   "Clients model the Files panel open on environment 0 with both the file list and file tree refreshing every 5 s; other renderer polling (native session views, meters) is not driven.",
+  "The tmuxTabs block (efficiency plan 3003) drives the real claude-tmux tab poll loop of one bound, idle tab per mode (local; container without a doorbell; container with a confirmed hook doorbell whose tmux server accepts the session-closed ring, and one whose server refuses it) for five minutes, with mail presence asking the tab's status every 2 s; tmux and docker exec are fakes, so spawns are counted, not run. Hook rings, transcript growth and an unbound tab's transcript search are not driven.",
 ];
 
 type Fixture = {
@@ -728,6 +736,8 @@ export async function runBaseline(options: {
   nativeObservation?: boolean;
   /** Include the driven workflow block (default true). */
   workflows?: boolean;
+  /** Include the driven tmux tab block (default true). */
+  tmuxTabs?: boolean;
 }): Promise<BaselineArtifact> {
   const phases = options.phases ?? DEFAULT_PHASES;
   const scenarios: ScenarioResult[] = [];
@@ -748,6 +758,7 @@ export async function runBaseline(options: {
       ? {}
       : { nativeObservation: await runNativeObservationBaseline() }),
     ...(options.workflows === false ? {} : { workflows: await runWorkflowBaseline() }),
+    ...(options.tmuxTabs === false ? {} : { tmuxTabs: await runTmuxTabBaseline() }),
     ...(options.overhead ? { overhead: measureOverhead() } : {}),
     limitations: [...BASELINE_LIMITATIONS],
   };
@@ -761,7 +772,8 @@ export interface BaselineDifference {
     | "modelledIdle"
     | "idlePhysicalPerMinute"
     | "nativeObservation"
-    | "workflows";
+    | "workflows"
+    | "tmuxTabs";
   kind: string;
   field: string;
   baseline: number;
@@ -857,6 +869,25 @@ export function compareBaselines(
       differences.push({
         scenario: "workflows",
         phase: "workflows",
+        kind: mode,
+        field: rest.join("."),
+        baseline: a,
+        candidate: b,
+      });
+    }
+  }
+  // Compared only when both artifacts carry the driven tmux tab block.
+  if (baseline.tmuxTabs && candidate.tmuxTabs) {
+    const left = flatten(baseline.tmuxTabs.modes as unknown as Record<string, unknown>);
+    const right = flatten(candidate.tmuxTabs.modes as unknown as Record<string, unknown>);
+    for (const key of new Set([...left.keys(), ...right.keys()])) {
+      const a = left.get(key) ?? 0;
+      const b = right.get(key) ?? 0;
+      if (a === b) continue;
+      const [mode = "", ...rest] = key.split(".");
+      differences.push({
+        scenario: "tmux-tabs",
+        phase: "tmuxTabs",
         kind: mode,
         field: rest.join("."),
         baseline: a,

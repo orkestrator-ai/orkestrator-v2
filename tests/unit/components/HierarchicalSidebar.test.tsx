@@ -472,9 +472,12 @@ describe("HierarchicalSidebar", () => {
   test("project search remains usable and mounted during bulk selection", async () => {
     environmentsValue = [{ ...createdEnvironment, id: "env-1" }];
     renderInAppCommandScope(<HierarchicalSidebar />);
-    const search = screen.getByRole("button", { name: "Search projects and environments" });
-    fireEvent.click(search);
+    fireEvent.click(screen.getByRole("button", { name: "Search projects and environments" }));
     const palette = await screen.findByRole("dialog", { name: "Search projects and environments" });
+    // The palette's code loads with the first open, and its trigger replaces
+    // the shell's (plan item 2003); bulk selection must keep this one mounted.
+    // The open modal hides it from role queries, so take it by its test id.
+    const search = screen.getByTestId("project-search-trigger");
     act(() => appCommandStore(uiStore).setState({ selectedEnvironmentIds: ["env-1"] }));
     expect(screen.getByRole("dialog", { name: "Search projects and environments" })).toBe(palette);
     fireEvent.keyDown(palette, { key: "Escape" });
@@ -2897,7 +2900,8 @@ describe("HierarchicalSidebar", () => {
     environmentsValue = [home, createdEnvironment];
     renderInAppCommandScope(<HierarchicalSidebar />);
     fireEvent.click(screen.getByRole("button", { name: "Search projects and environments" }));
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "project-home" } });
+    // The palette's code loads on its first open (plan item 2003).
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "project-home" } });
     expect(screen.queryByRole("option") === null).toBe(true);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     fireEvent.contextMenu(screen.getByRole("button", { name: "Project One 1" }));

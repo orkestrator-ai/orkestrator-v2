@@ -535,7 +535,9 @@ describe("build stage transcript reads while a turn runs", () => {
           );
           revision += 1;
           await service.advanceNow(pipelineId);
-          expect(provider.wholeReadsOf(sessionId)).toBe(mode === "v2" ? 2 : 3);
+          // v2: the revised row falls inside the bounded raw window, which
+          // refreshes it without a whole read (plan item 2005, T-9).
+          expect(provider.wholeReadsOf(sessionId)).toBe(mode === "v2" ? 1 : 3);
           expect(await committedTranscript(storage, pipelineId, sessionId)).toEqual(messages);
           const snapshot = await provider.transcriptSnapshot(sessionId, {
             limit: 8,

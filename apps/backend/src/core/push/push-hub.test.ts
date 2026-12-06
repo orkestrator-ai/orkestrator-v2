@@ -57,7 +57,7 @@ function harness(options: { limits?: PushHubOptions["limits"] } = {}) {
       write: (event, payload) => {
         if (state.refuse) return false;
         written.push({ event, payload });
-        return true;
+        return Buffer.byteLength(formatPushFrame(event, payload));
       },
       backpressured: () => state.backpressured,
     });
@@ -395,6 +395,44 @@ describe("PushHub frames", () => {
     expect(Math.max(...sizes)).toBeLessThanOrEqual(maxFrameBytes);
     expect(h.hub.metrics().frameBytes).toBe(sizes.reduce((sum, size) => sum + size, 0));
     expect(h.changes(c.written)).toHaveLength(keys.length);
+    h.hub.dispose();
+  });
+
+  test("a flush to N clients serialises each frame once, in the sink", async () => {
+    const h = harness();
+    const clients = Array.from({ length: 5 }, () => h.open());
+    for (const client of clients) await h.set("owner", client.streamId, 1, ["k1", "k2"]);
+    h.hub.publish(TOPIC, "k1", { generation: "g", revision: 1 }, ["state"]);
+    h.hub.publish(TOPIC, "k2", { generation: "g", revision: 1 }, ["state"]);
+
+    // Count every serialisation of a whole push frame while the flush runs.
+    // The harness sink formats each frame once, as the gateway's does; the
+    // hub itself must not format one again to measure it (G-7).
+    const stringify = JSON.stringify;
+    let frameSerialisations = 0;
+    JSON.stringify = ((value: unknown, ...rest: unknown[]) => {
+      if (
+        value !== null &&
+        typeof value === "object" &&
+        (value as { event?: unknown }).event === PUSH_CHANGED_EVENT
+      ) {
+        frameSerialisations += 1;
+      }
+      return (stringify as (...args: unknown[]) => string)(value, ...rest);
+    }) as typeof JSON.stringify;
+    try {
+      h.clock.advance(50);
+    } finally {
+      JSON.stringify = stringify;
+    }
+    for (const client of clients) expect(h.changes(client.written)).toHaveLength(2);
+    expect(frameSerialisations).toBe(clients.length);
+    const sizes = clients.flatMap((client) =>
+      client.written.map(({ event, payload }) =>
+        Buffer.byteLength(formatPushFrame(event, payload)),
+      ),
+    );
+    expect(h.hub.metrics().frameBytes).toBe(sizes.reduce((sum, size) => sum + size, 0));
     h.hub.dispose();
   });
 

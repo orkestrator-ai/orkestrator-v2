@@ -353,7 +353,11 @@ describe.skipIf(process.platform !== "linux")("rebuilding the 2.x configuration 
   test("with no host configuration, only our plugins and our own settings", async () => {
     const { root, exitCode } = await rebuild(async () => undefined);
     expect(exitCode).toBe(0);
-    expect(await readdir(path.join(root, "opencode"))).toEqual(["opencode.jsonc", "plugins"]);
+    // readdir order is the filesystem's (hashed on ext4), so compare as a set.
+    expect((await readdir(path.join(root, "opencode"))).sort()).toEqual([
+      "opencode.jsonc",
+      "plugins",
+    ]);
     // Automations (2.4.0) stay off whatever the user has (`OPENCODE2_FORCED_CONFIG`).
     const merged = await readFile(path.join(root, "opencode", "opencode.jsonc"), "utf8");
     expect(Bun.JSONC.parse(merged)).toEqual({ automations: false });

@@ -22,14 +22,12 @@ import { AGENT_SERVERS_COMMANDS } from "@orkestrator/protocol/contract/domains/a
 import { CONFIG_COMMANDS } from "@orkestrator/protocol/contract/domains/config";
 import { DOCKER_COMMANDS } from "@orkestrator/protocol/contract/domains/docker";
 import { ENVIRONMENTS_COMMANDS } from "@orkestrator/protocol/contract/domains/environments";
-import { GRAPHS_COMMANDS } from "@orkestrator/protocol/contract/domains/graphs";
 import { KANBAN_COMMANDS } from "@orkestrator/protocol/contract/domains/kanban";
 import { MCP_COMMANDS } from "@orkestrator/protocol/contract/domains/mcp";
 import { NODES_COMMANDS } from "@orkestrator/protocol/contract/domains/nodes";
 import { PREVIEWS_COMMANDS } from "@orkestrator/protocol/contract/domains/previews";
 import { PROJECTS_COMMANDS } from "@orkestrator/protocol/contract/domains/projects";
 import { SYSTEM_COMMANDS } from "@orkestrator/protocol/contract/domains/system";
-import { WEB_ANNOTATIONS_COMMANDS } from "@orkestrator/protocol/contract/domains/web-annotations";
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
@@ -44,6 +42,10 @@ import { portalStore } from "./portal-store";
  * profile and host maintenance) reach. `kanban` is here for the Linear
  * connect dialog, which sends the key to each machine on its own scope when
  * the window holds one, so it does not pass through the command node.
+ *
+ * `graphs` and `web-annotations` are not here: their contract modules load
+ * with the first call that needs them, not with the shell (plan item 2003),
+ * see {@link LAZY_MACHINE_DOMAINS}.
  */
 const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
   ReadonlyArray<{ readonly name: string; readonly access: string }>
@@ -53,26 +55,80 @@ const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
   CONFIG_COMMANDS,
   DOCKER_COMMANDS,
   ENVIRONMENTS_COMMANDS,
-  GRAPHS_COMMANDS,
   KANBAN_COMMANDS,
   MCP_COMMANDS,
   NODES_COMMANDS,
   PREVIEWS_COMMANDS,
   PROJECTS_COMMANDS,
   SYSTEM_COMMANDS,
-  WEB_ANNOTATIONS_COMMANDS,
 ];
 
-let workspaceCommands: ReadonlySet<string> | null = null;
+/**
+ * Machine domains whose definitions load on the first call that needs them,
+ * each with the prefix every one of its command names starts with
+ * (`machine-scope.test.ts` pins the prefixes). A command with neither prefix
+ * is answered from the eager domains alone, synchronously.
+ */
+export const LAZY_MACHINE_DOMAINS = [
+  {
+    prefix: "graph_",
+    load: async () =>
+      (await import("@orkestrator/protocol/contract/domains/graphs")).GRAPHS_COMMANDS,
+  },
+  {
+    prefix: "web_annotation",
+    load: async () =>
+      (await import("@orkestrator/protocol/contract/domains/web-annotations"))
+        .WEB_ANNOTATIONS_COMMANDS,
+  },
+] as const;
 
-/** Whether a workspace grant admits `command` (its definition says `access: "workspace"`). */
-export function isWorkspaceGrantCommand(command: string): boolean {
-  workspaceCommands ??= new Set(
-    MACHINE_DOMAIN_COMMANDS.flat()
+function workspaceCommandNames(
+  domains: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly access: string }>>,
+): ReadonlySet<string> {
+  return new Set(
+    domains
+      .flat()
       .filter((definition) => definition.access === "workspace")
       .map((definition) => definition.name),
   );
-  return workspaceCommands.has(command);
+}
+
+let eagerWorkspaceCommands: ReadonlySet<string> | null = null;
+type LazyMachineDomain = (typeof LAZY_MACHINE_DOMAINS)[number];
+type LoadMachineCommands = LazyMachineDomain["load"];
+const lazyWorkspaceCommands = new WeakMap<LoadMachineCommands, ReadonlySet<string>>();
+const loadingWorkspaceCommands = new WeakMap<LoadMachineCommands, Promise<ReadonlySet<string>>>();
+
+function loadLazyWorkspaceCommands(load: LoadMachineCommands): Promise<ReadonlySet<string>> {
+  let pending = loadingWorkspaceCommands.get(load);
+  if (!pending) {
+    pending = load()
+      .then((commands) => {
+        const names = workspaceCommandNames([commands]);
+        lazyWorkspaceCommands.set(load, names);
+        return names;
+      })
+      .finally(() => loadingWorkspaceCommands.delete(load));
+    loadingWorkspaceCommands.set(load, pending);
+  }
+  return pending;
+}
+
+/**
+ * Whether a workspace grant admits `command` (its definition says `access:
+ * "workspace"`). Synchronous unless the command belongs to a lazy domain
+ * whose definitions have not loaded yet.
+ */
+export function isWorkspaceGrantCommand(command: string): boolean | Promise<boolean> {
+  eagerWorkspaceCommands ??= workspaceCommandNames(MACHINE_DOMAIN_COMMANDS);
+  if (eagerWorkspaceCommands.has(command)) return true;
+  const domain = LAZY_MACHINE_DOMAINS.find(({ prefix }) => command.startsWith(prefix));
+  if (!domain) return false;
+  const names = lazyWorkspaceCommands.get(domain.load);
+  return names
+    ? names.has(command)
+    : loadLazyWorkspaceCommands(domain.load).then((set) => set.has(command));
 }
 
 /**
@@ -101,7 +157,11 @@ export async function invokeOnMachine<T>(
   command: string,
   args: Record<string, unknown> = {},
 ): Promise<T> {
-  const scope = isWorkspaceGrantCommand(command) ? hydratedMachineScope(nodeId) : null;
+  // Awaited only when it is a promise, so most calls reach the node in this tick.
+  const grant = isWorkspaceGrantCommand(command);
+  const scope = (typeof grant === "boolean" ? grant : await grant)
+    ? hydratedMachineScope(nodeId)
+    : null;
   if (!scope) return portalStore.invokeOnNode<T>(nodeId, command, args);
   const result = await scopeInvoker(scope)<T>(command, args);
   if (!isNodeReadCommand(command)) portalStore.scheduleRefresh(nodeId);

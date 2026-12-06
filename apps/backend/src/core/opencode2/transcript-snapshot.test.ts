@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ProviderTranscriptSnapshot } from "../agent-provider-contract.js";
+import { clearOpenCode2Revert, stageOpenCode2Revert } from "./revert.js";
 import { FakeOpenCode2Server } from "./fake-server.test-support.js";
 import {
   OpenCode2TranscriptState,
@@ -363,7 +364,8 @@ test("staged Undo hides an off-window boundary, expires retained pages and resto
     cursor: before.historyCursor!,
   });
   expect(pageBefore.status).toBe("page");
-  server.sessions.get(sessionId)!.revert = { messageID: ids[4]! };
+  const otherClient = server.client();
+  await stageOpenCode2Revert(otherClient, sessionId, ids[4]!);
   const undone = snapshot(
     await openCode2TranscriptSnapshot(client, state, sessionId, {
       ...options,
@@ -386,8 +388,13 @@ test("staged Undo hides an off-window boundary, expires retained pages and resto
     cursor: undone.historyCursor!,
   });
   expect(page).toMatchObject({ status: "page", messages: ids.slice(0, 2).map((id) => ({ id })) });
-  server.sessions.get(sessionId)!.revert = undefined;
-  const redone = snapshot(await openCode2TranscriptSnapshot(client, state, sessionId, options));
+  await clearOpenCode2Revert(otherClient, sessionId);
+  const redone = snapshot(
+    await openCode2TranscriptSnapshot(client, state, sessionId, {
+      ...options,
+      knownSourceToken: revised.sourceToken,
+    }),
+  );
   expect(redone.messages.map((row) => (row as { id: string }).id)).toEqual(ids.slice(-2));
   expect(redone.historyEpoch).not.toBe(undone.historyEpoch);
   expect(
@@ -499,4 +506,30 @@ test("an older revised launch consults live sessions outside the window", async 
       }),
     ]),
   );
+});
+
+test("a live, still-current token checks the session without listing messages", async () => {
+  const { server, client, state, sessionId, ids } = await setup(4);
+  const options = { limit: 2, targetBytes: 1e6 };
+  const first = snapshot(await openCode2TranscriptSnapshot(client, state, sessionId, options));
+  server.calls.length = 0;
+  expect(
+    await openCode2TranscriptSnapshot(client, state, sessionId, {
+      ...options,
+      knownSourceToken: first.sourceToken,
+    }),
+  ).toEqual({ unchanged: true, sourceToken: first.sourceToken! });
+  expect(server.calls.map((call) => call.path)).toEqual([`/api/session/${sessionId}`]);
+  server.calls.length = 0;
+  // The next conditional read sees a revert even without an event.
+  server.sessions.get(sessionId)!.revert = { messageID: ids[2]! };
+  const undone = snapshot(
+    await openCode2TranscriptSnapshot(client, state, sessionId, {
+      ...options,
+      knownSourceToken: first.sourceToken,
+    }),
+  );
+  expect(undone.historyEpoch).not.toBe(first.historyEpoch);
+  expect(undone.messages.map((row) => (row as { id: string }).id)).toEqual(ids.slice(0, 2));
+  expect(server.calls.filter((call) => call.path === `/api/session/${sessionId}`)).toHaveLength(1);
 });

@@ -12,7 +12,10 @@
  * `graph-builtin-templates.test.ts` pins this file to the engine.
  * Browser-safe.
  */
-import { MAX_BUILD_PIPELINE_REVIEWERS } from "../../build-pipeline.js";
+// The cap `build-pipeline.ts` names `MAX_BUILD_PIPELINE_REVIEWERS`, read from
+// its source so the graph library does not evaluate the pipeline module (and
+// its Effect schemas) where only the bound is needed (plan item 2003).
+import { REVIEW_FANOUT_MAX_REVIEWERS as MAX_BUILD_PIPELINE_REVIEWERS } from "../../review-fanout.js";
 import { ACCEPTANCE_CRITERION_STATUSES } from "../../ticket-sections.js";
 import type { ArtifactTypeDef } from "../artifact-type-def.js";
 import type { GraphTemplateV1 } from "../template-model.js";

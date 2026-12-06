@@ -6,7 +6,7 @@ import {
   type Collision,
   type DroppableContainer,
 } from "@dnd-kit/core";
-import { getAllLeaves, paneLayoutStore } from "@/stores";
+import { getAllLeaves, paneLayoutStore } from "@/stores/paneLayoutStore";
 import type { TabType } from "@/contexts";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { nativeComposeStore } from "@/stores/nativeComposeStore";

@@ -19,6 +19,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { environmentStore } from "@/stores/environmentStore";
 import { uiStore } from "@/stores/uiStore";
 import type { Environment } from "@/types";
+import { LazyArtifactLiveHost } from "./LazyArtifactLiveHost";
 import { ArtifactLiveHost, ArtifactLivePlaceholder } from "./ArtifactLiveHost";
 import { appCommandStore } from "@/test/app-command-store";
 
@@ -137,6 +138,53 @@ async function startA() {
 }
 
 describe("ArtifactLiveHost (browser mode)", () => {
+  test("releases an artifact session that arrives after switching away before the first host mount", async () => {
+    const opening = Promise.withResolvers<ReturnType<typeof liveSessionFor>>();
+    invokeMock.mockImplementation(async (command: string) =>
+      command === TRANSCRIPT_ARTIFACT_COMMANDS.openLiveSession ? opening.promise : undefined,
+    );
+    render(<LazyArtifactLiveHost />);
+    const store = useArtifactLiveHostStore.getState();
+    act(() => {
+      appCommandStore(uiStore).setState({ selectedEnvironmentId: "env-1" });
+      store.request(owner(), target("a"));
+    });
+    expect(useArtifactLiveHostStore.getState().active?.phase).toBe("opening");
+    expect(document.querySelectorAll("[data-artifact-live-host]")).toHaveLength(0);
+
+    act(() => {
+      appCommandStore(uiStore).setState({ selectedEnvironmentId: "env-2" });
+    });
+    expect(useArtifactLiveHostStore.getState().ended?.reason).toBe(
+      LIVE_HOST_INVALIDATION_REASONS.environmentChanged,
+    );
+
+    await act(async () => {
+      opening.resolve(liveSessionFor({ publicationId: "pub_aabcdefgh" }));
+      await import("./ArtifactLiveHost");
+    });
+    expect(calls(TRANSCRIPT_ARTIFACT_COMMANDS.closeLiveSession)).toContainEqual({
+      generation: "live-gen-1",
+    });
+    expect(useArtifactLiveHostStore.getState().active).toBeNull();
+    expect(document.querySelectorAll("[data-artifact-live-host]")).toHaveLength(0);
+  });
+
+  test("mounts for an active request and shows a switch queued before the host commits", async () => {
+    render(<LazyArtifactLiveHost />);
+    const store = useArtifactLiveHostStore.getState();
+    act(() => {
+      store.request(owner(), target("a"));
+      store.request(owner(), target("b"));
+    });
+    expect(
+      await screen.findByRole("dialog", { name: "Switch interactive artifact?" }),
+    ).toBeTruthy();
+    await waitFor(() => expect(frame().getAttribute("src")).toContain("/shell/a"));
+    fireEvent.click(screen.getByRole("button", { name: "Keep current" }));
+    expect(useArtifactLiveHostStore.getState().pendingSwitch).toBeNull();
+  });
+
   test("loads the trusted viewer shell, never the document, sandboxed with no referrer", async () => {
     await startA();
     const iframe = frame();

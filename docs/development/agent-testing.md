@@ -2755,8 +2755,8 @@ loads the web client's own gateway module into a blank page on a loopback link
 (`client-outage-support.ts`) and hands it the profile's gateway token as a page
 argument, so traces, screenshots and video are off. The link records each
 request's kind and open and close times. Seven terminals print for 20 s while
-the page times `/invoke` one at a time and in bursts; an eighth terminal then
-joins (one rebuild, a re-read for each earlier terminal), and a control opens
+the page times `/invoke` one at a time and in bursts. An eighth terminal then
+joins on the same stream without desyncing the earlier terminals. A control opens
 six per-terminal bearer streams by hand on a second link and checks that an
 `/invoke` behind them is held. Use any credential-free profile:
 
@@ -2772,8 +2772,8 @@ A blank page that imports renderer modules from Vite first runs
 `installReactRefreshPreamble` (`client-outage-support.ts`):
 `web-gateway.ts` reaches a `.tsx` module, which `@vitejs/plugin-react` refuses
 to run without the preamble the app's `index.html` installs. Evidence goes to
-`output/agent-testing/<run id>/bearer-terminal-stream.json`; the latest result
-is in
+`output/agent-testing/<run id>/bearer-terminal-stream.json`. The original
+HTTP/1.1 measurements are in
 [remote-gateway.md](../architecture/remote-gateway.md#event-stream-reconnects).
 
 ### Loopback plan-usage origin

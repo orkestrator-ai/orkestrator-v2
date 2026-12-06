@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { useFilesPanelStore } from "@/stores";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
 import type { ExternalFileDrop } from "@/lib/external-file-drop";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useTerminalContext, type CreateFileTabOptions } from "@/contexts";
@@ -25,7 +25,7 @@ import { CreateFileDialog } from "./CreateFileDialog";
 import { CreateFolderDialog } from "./CreateFolderDialog";
 import { RenameFileDialog } from "./RenameFileDialog";
 import { FilePlus, Loader2, Folder, FolderPlus, FolderTree } from "lucide-react";
-import { useMediaQuery } from "@/hooks";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import {
   Dialog,
   DialogContent,

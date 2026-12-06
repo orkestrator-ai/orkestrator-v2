@@ -249,9 +249,17 @@ test("real standalone startup retains a toolchain lease failure before backend i
   expect(result.code).toBe(1);
   expect(result.stderr).toContain("ENOTDIR");
   const text = await readFile(path.join(dataDir, "logs", "essential", "essential.jsonl"), "utf8");
-  const crash = records(text).filter((record) => record.event === "uncaught-exception");
-  expect(crash).toHaveLength(1);
-  expect(crash[0]?.fields?.["error.code"]).toBe("ENOTDIR");
+  // The lease runs inside main.ts's first lifetime stage, so the failure ends
+  // startup through the lifetime's own failure record rather than escaping as
+  // an uncaught exception; either way it must reach the essential log.
+  const written = records(text);
+  const failure = written.filter(
+    (record) => record.area === "backend" && record.event === "startup.failed",
+  );
+  expect(failure).toHaveLength(1);
+  expect(failure[0]?.level).toBe("error");
+  expect(failure[0]?.fields?.["error.code"]).toBe("ENOTDIR");
+  expect(written.map((record) => record.event)).not.toContain("uncaught-exception");
   expect(text).not.toContain(dataDir);
   expect(text).not.toContain("block lease creation");
 });

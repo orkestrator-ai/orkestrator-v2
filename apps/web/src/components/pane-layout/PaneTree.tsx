@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { type Layout } from "react-resizable-panels";
-import { useMediaQuery } from "@/hooks";
-import { usePaneLayoutStore } from "@/stores";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import {
   isPaneLeaf,
   isPaneSplit,

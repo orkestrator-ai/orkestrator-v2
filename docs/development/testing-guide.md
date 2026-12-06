@@ -466,9 +466,11 @@ group.
 
 CI uses it to run `mise run test:full` as three shards on separate runners:
 `backend`; `workspace`; and `root,bridges,codex-protocol`, which also carries the
-paired Claude AppArmor qualification. The `Unit and integration tests` job passes
-only when every shard passed, so it stays the suite's single status.
-`tests/unit/ci-workflows.test.ts` checks that the shards cover every group once.
+paired Claude AppArmor qualification. The `Unit and integration tests` job needs
+every other CI job and passes only when each passed or was skipped by its path
+flag (below), so it stays the run's single status; it has no path condition of
+its own. `tests/unit/ci-workflows.test.ts` checks that the shards cover every
+group once and that the gate reports on every pull request.
 
 GitHub Actions runs on the organisation's Free plan: at most 20 jobs at once,
 5 of them on macOS. When every merge kept its own full run and the packaged
@@ -478,6 +480,21 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
 - A newer push to a pull request, or a newer commit on `main`, cancels the
   older run of CI. A regression on `main` shows on the next completed run.
 - Draft pull requests run no jobs; marking one ready for review starts them.
+- A first `changes` job lists what a pull request's merge commit changes and
+  `scripts/ci-changes.ts` turns the NUL-delimited paths into flags. The six
+  narrow job runs (the preview worker context and its two parity hosts, the
+  mobile shell in two browsers, Claude's Windows hook-only qualification) run
+  only when their flag is set, so a documentation-only pull request skips them. Lint,
+  typecheck and the test shards always run, and a push to `main` runs every
+  job, so a missing pattern costs one pull request's signal at most.
+- Every job installs through `.github/actions/install-dependencies`, which
+  restores and saves Bun's install cache keyed on the lockfiles. The backend
+  and workspace shards and the typecheck job restore Turbo's local cache
+  (`.turbo/cache`) from an earlier run, keyed on the lockfiles with a per-run
+  suffix, and save it when pruning succeeds and keeps at least one entry
+  named by that run's Turbo summaries (`scripts/ci-turbo-cache-prune.ts`). A
+  failed test can still leave reusable build entries. Test tasks are
+  `"cache": false`, so every test still runs.
 - `validate-bun-runtime.yml` (packaged desktop app and container image, on
   four platforms including two macOS runners) runs on pull requests and merges
   only when Bun, dependencies, Docker or packaging inputs change, and nightly
@@ -1150,7 +1167,13 @@ Generate the reference before making the change; no artifact is committed
   (reuse of already-decoded records) and `storageBytes` (what those reads
   fetched from SQLite; cache-served reads fetch nothing). The test holds every attempt to a
   per-domain budget (`STORAGE_PER_ATTEMPT` in `recurring-baseline.test.ts`),
-  so one extra read per pass fails it.
+  so one extra read per pass fails it. `tmuxTabs`
+  (`recurring-baseline-tmux.ts`) runs the real claude-tmux tab loop
+  (`TmuxSession`) of one bound idle tab, local and in a container (no
+  doorbell, a confirmed doorbell, and a confirmed doorbell on a tmux that
+  refuses the `session-closed` ring), with mail presence asking every 2 s,
+  and reports spawns per idle minute and presence's answers (efficiency plan
+  3003).
 
 It is a call-count model, not a profile. It does not measure durations, CPU,
 RSS or I/O bytes; provider, transcript and storage cost behind the modelled
@@ -2219,8 +2242,20 @@ Turborepo 2.8 automatically shares its local cache across linked Git worktrees
 when no explicit cache directory is configured. Do not add a relative
 `--cache-dir .turbo` or `cacheDir` setting: an explicit relative directory
 disables that worktree sharing and turns each new agent worktree into a cold
-build. CI still needs to restore a local cache or use remote caching because a
-fresh checkout has no local cache to share.
+build. A fresh CI checkout has no local cache to share, so CI restores
+`.turbo/cache` with `actions/cache` (see the CI notes above); there is no
+remote cache.
+
+Bundle-only builds (the backend, the CLI and the bridges) leave test files
+out of their Turbo `inputs` (`*.test.ts`, `*.test.tsx`, `__snapshots__/`,
+`tests/`, `test-fixtures/`, `tsconfig.test.json`), so a test-only edit leaves
+their file inputs unchanged. A clean-to-dirty edit also clears the build
+commit stamp, which changes the backend build key and the desktop build that
+depends on it. A package whose `build` depends on its own `typecheck` (web,
+desktop, web-public, protocol) still rebuilds when its typecheck reruns. The Pi and Cursor bridges vendor their
+SDK closure in a separate `vendor` task keyed on their manifest, vendor script
+and the lockfile, so a source-only edit re-bundles without re-copying
+`dist/node_modules`.
 
 The aggregate groups pass `--output-logs=new-only`, which streams the output of
 every executing task and hides only replayed build logs. Streaming is what keeps

@@ -92,7 +92,9 @@ describe("stat-stamp reuse (ST-1)", () => {
     expect(executor.reads).toEqual({ contentRead: 5, stampReused: 3 });
     expect(second.manifestId).toBe(first.manifestId);
     expect(second.manifest).toEqual(first.manifest);
-    expect(second.coverage.metadataReused).toBe(4);
+    // Metadata reuse counts only what was accepted without a content read
+    // (efficiency plan 3003): the three regular files, not the read symlink.
+    expect(second.coverage.metadataReused).toBe(3);
     expect(second.consistency).toBe("stable-observation");
     expect(second.statCache).toEqual(first.statCache);
 
@@ -143,7 +145,8 @@ describe("stat-stamp reuse (ST-1)", () => {
     );
     expect(executor.reads).toEqual({ contentRead: 8, stampReused: 0 });
     expect(second.manifestId).toBe(first.manifestId);
-    expect(second.coverage.metadataReused).toBe(4);
+    // Every file was read and hashed again, so nothing counts as metadata reuse.
+    expect(second.coverage.metadataReused).toBe(0);
   });
 
   test("a reused file still counts against the per-file size limit", async () => {

@@ -38,6 +38,49 @@ ones are recomputed after each settled environment scan for
 `gitScopeDemandTtlMs` (2 min) after the last read. Their resource keys are
 `<scope>/environment/<environmentId>/live` (`commit/environment/<id>@<sha>/pinned`).
 
+The scopes one scan refreshes share their reads (`GitScanShare`, efficiency
+plan 3003): `HEAD` and, when a `pull-request` scope is demanded, its base
+branch's refs resolve in one `git cat-file --batch-check`, and the diff inputs
+are read once (`git-scope-inputs.ts`). That read is the configuration
+(`git config --list`, which also names the filter drivers) and a fingerprint
+of what else a tree comparison depends on besides its two commits:
+`info/attributes`, the global and system attributes files, `shallow`,
+`info/grafts` and `refs/replace/`, with the Git version and worktree
+incarnation. A shared, attribute-only `git ls-files` read includes ignored
+worktree files and the staged entries Git uses as fallback. Each scope also
+checks the attribute files above its measured paths, including directories
+Git omits from the inventory. On the host,
+the backend reads the files directly with a size limit and deadline. In a
+container, one inline helper runs both Git commands and fingerprints the files.
+
+A tree-mode scope (`committed-net`, `pull-request`) skips its diff when a
+scan finds the same commits, fingerprint and scan base. The scan must also
+report no changed attributes and must be complete. A merge base is kept by
+its tips and fingerprint. Tree comparisons and merge bases are checked again
+at least every ten minutes. An unavailable fingerprint forces a measurement. This includes `attr.tree`,
+whose ref can move while both comparison tips stay fixed.
+
+A scan with a tree-mode scope demanded also stamps where its shared reads
+came from (`git-scope-stamps.ts`): the type, size, mtime, ctime, inode and
+device of `HEAD`, every loose ref candidate and its parent directories,
+`packed-refs`, the index, every configuration file Git reads or would read
+(the origins `git config --show-origin` names, the standard locations and
+include targets), the attribute and history files above, the root
+`.gitattributes` and the attribute files above measured paths. The next scan
+stats those paths (one `docker exec` of a stat-only helper in a container)
+and, if every stamp matches, reuses the revisions, configuration and
+fingerprint without running Git. Stamps are kept only when each recorded
+ctime predates the read by more than a timestamp tick (two seconds for a
+whole-second ctime). A deleted loose ref leaves a recent parent directory
+ctime, which prevents the scan from caching the earlier revision. An
+include the stamps cannot follow (`~user`, `%(prefix)`) or `attr.tree`
+disables them, and reuse lasts at most ten minutes. Untracked attribute
+files elsewhere in the worktree are not stamped: they cannot change the
+answer for paths the scope measured. A warm scan with only tree-mode scopes
+demanded runs no Git process; with `uncommitted-net` and `staged` also
+demanded it runs their two diffs and the untracked listing, three in all,
+down from ten before sharing.
+
 A view reads a resource once and then follows its events, so reads say nothing
 about whether it is still open. The first scan past the window therefore does
 not recompute: it marks the resource stale and sends a `reset` event
@@ -1044,8 +1087,10 @@ measurements for tuning, not guarantees:
 | ten environment aliases (symlinks) | 1 physical owner |
 | raw-lines count, 100,000 lines ~1% changed | 50 ms p50 |
 
-Warm captures reuse stat-identical blobs (`metadataReused` in coverage) and
-store only the changed blob and the new manifest.
+Warm captures reuse stat-identical blobs and store only the changed blob and
+the new manifest. `metadataReused` in coverage counts the files accepted from
+their settled stamp without a content read, on the host and in a container
+(efficiency plan 3003); a file read and found unchanged is not counted.
 
 `--only=measurement-rows` runs one environment through the whole service on a
 temporary database: a turn adds `--bulk-files` files under one directory, runs 6
@@ -1138,8 +1183,16 @@ mtime and ctime were already `STAT_SETTLE_WINDOW_MS` (2 s) old when it was
 read. A younger file is read on every capture, because a same-size rewrite
 inside one filesystem timestamp tick leaves the stamp unchanged (Git's
 "racily clean" case). A watcher hint for a path drops that path's entry, so
-the next capture reads it whatever its stamp says. Container captures still
-hash every file in place. Comparisons memoise line counts by blob pair in a
+the next capture reads it whatever its stamp says. Container captures apply
+the same rule inside the container (efficiency plan 3003, S-8): the capture
+helper receives each settled regular file's previous stamp and blob id and
+answers a matching file unread. A container read counts as settled only if
+its mtime also has a sub-second part, because a filesystem with whole-second
+timestamps cannot tell two writes in one second apart, and one capture every
+ten minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) trusts no stamp across all describe
+batches. An interrupted full pass leaves verification due on retry. Snapshot
+coverage counts only retained blobs whose content read was skipped. The helper
+travels with every `docker exec`, so it needs no image capability. Comparisons memoise line counts by blob pair in a
 bounded LRU (`snapshot-diff.ts`; 8,192 entries, 4 MiB estimated); a hit is
 used only while the store still holds both blobs, and unavailable bodies and
 `cpu-budget` limits are never cached.
@@ -1300,7 +1353,17 @@ Recorded so no capability is advertised beyond what is implemented:
   paths `git-filter-unsupported`.
 - Two live identities whose counts are equal share one measurement row; the
   identity id hashes the endpoint blobs, so bodies never mix.
-- A thread segment's recorded edit activity (`operation-volume`) is summed from
+- A thread segment's recorded edit activity (`operation-volume`) is folded
+  from each turn's items in thread order (`operation-volume.ts`). A turn's
+  items are cached until the ledger writes one of their inputs (its operation
+  list, an operation row, a selection, any retirement), bounded at 4,096
+  turns and 16 MiB. Segment publication extends an ordered prefix accumulator
+  with the newest turn. A late edit to that prefix or retirement forces a rebuild.
+  Up to eight prefixes keep exact touched-path membership. Each spills from
+  memory to a private temporary SQLite database after 2 MiB. Prefix rebuilds
+  page through the retained turns, and a historical walk can reuse cached turns
+  without evicting live ones (efficiency plan 3003, S-5).
+  The volume is summed from
   the operations still retained, so a thread older than the archive window reports
   only its recent activity once it next publishes one. Its net result is
   unaffected, because that comes from the pinned baseline.

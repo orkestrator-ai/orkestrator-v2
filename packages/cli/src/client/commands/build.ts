@@ -2,7 +2,7 @@ import { AGENT_PLATFORMS } from "@orkestrator/protocol/agent-platforms";
 import {
   BUILD_STEP_KEYS,
   MAX_BUILD_PIPELINE_ITERATIONS,
-} from "@orkestrator/protocol/build-pipeline";
+} from "@orkestrator/protocol/build-pipeline-steps";
 import {
   isBuildStepInstructions,
   MAX_BUILD_STEP_INSTRUCTIONS_BYTES,

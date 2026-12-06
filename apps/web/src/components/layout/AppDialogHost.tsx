@@ -12,7 +12,7 @@ import {
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { toast } from "sonner";
 import type { BackendId } from "@orkestrator/protocol/federation";
-import { CreateEnvironmentFlowDialog } from "@/components/environments/CreateEnvironmentFlowDialog";
+import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
 import {
   prepareCreateEnvironmentTarget,
   type CreateEnvironmentTarget,
@@ -29,7 +29,7 @@ import {
   createProjectUpdateHandler,
   deleteProjectAndEnvironments,
 } from "@/components/sidebar/HierarchicalSidebar";
-import { useEnvironmentActions } from "@/hooks";
+import { useEnvironmentActions } from "@/hooks/useEnvironments";
 import { useProjects } from "@/hooks/useProjects";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import {
@@ -290,7 +290,7 @@ function CommandCreateEnvironmentHost({ requestSequence, projectId }: CreateEnvi
 
   if (!project || !ready) return null;
   return (
-    <CreateEnvironmentFlowDialog
+    <LazyCreateEnvironmentFlowDialog
       open
       onOpenChange={(open) => {
         if (!open) closeCreateRequest(requestSequence);
@@ -373,7 +373,7 @@ function MachineCreateEnvironmentDialog({
     target.dockerAvailable;
   return (
     <DockerAvailabilityProvider available={dockerAvailable}>
-      <CreateEnvironmentFlowDialog
+      <LazyCreateEnvironmentFlowDialog
         open
         onOpenChange={(open) => {
           if (!open) onClose();

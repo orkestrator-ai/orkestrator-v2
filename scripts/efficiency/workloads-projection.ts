@@ -258,6 +258,7 @@ export function v2Methods(
         historyEpoch: "g1:1",
         freshness: "current",
         representation: "summary",
+        revision: value.revision,
         ...(value.historyCursor
           ? {
               historyCursor: value.historyCursor,

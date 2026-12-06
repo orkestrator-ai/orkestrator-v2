@@ -105,7 +105,11 @@ import {
   type OpenCode2CoordinatorAuthority,
 } from "./coordinator.js";
 import { checkOpenCode2Admission, mintOpenCode2InputId } from "./steer.js";
-import { openCode2RunId } from "./session-state.js";
+import {
+  OpenCode2SessionRound,
+  openCode2RunId,
+  type OpenCode2SessionState,
+} from "./session-state.js";
 import { asRecord } from "../agent-provider-runtime.js";
 import {
   OPENCODE2_RESTART_CUT_MESSAGE,
@@ -129,6 +133,14 @@ const MAX_REFUSED_REQUESTS = 512;
 const JOB_GAP_RECONCILE_MS = 2_000;
 /** How long an activity read may be served from cache when no event arrived. */
 const ACTIVITY_CACHE_MS = 2_000;
+/**
+ * Bounds on the kept state views (efficiency 2005, T-2): sessions, encoded
+ * bytes per view, and the age past which a view is read again even with no
+ * event, a backstop like the bridges' observation backstop.
+ */
+const OPENCODE2_STATE_VIEW_MAX_ENTRIES = 256;
+const OPENCODE2_STATE_VIEW_MAX_BYTES = 64 * 1024;
+const OPENCODE2_STATE_VIEW_MAX_AGE_MS = 30_000;
 const MAX_TEXT_BYTES = 1024 * 1024;
 
 export interface OpenCode2ProviderDependencies {
@@ -182,6 +194,11 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   private readonly monitor = new AbortController();
   private readonly monitorTask: Promise<void> | undefined;
   private activityCache: { at: number; running: ReadonlySet<string> } | undefined;
+  /** {@link sessionState} answers kept while the event stream vouches for them. */
+  private readonly stateViews = new Map<
+    string,
+    { key: string; at: number; value: OpenCode2SessionState }
+  >();
   private disposed = false;
   /** The event stream is open now, so a change reaches the read side as a hint. */
   private streamConnected = false;
@@ -254,6 +271,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
 
   releaseSession(sessionId: string): void {
     this.sessions.delete(sessionId);
+    this.stateViews.delete(sessionId);
     this.features.forget(sessionId);
     this.tracker.forget(sessionId);
     this.reads.forget(sessionId);
@@ -406,12 +424,21 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   }
 
   async status(sessionId: string): Promise<ProviderStatus> {
+    return this.statusOf(sessionId);
+  }
+
+  /** {@link status}, reading the session through a state round's shared read when given. */
+  private async statusOf(
+    sessionId: string,
+    round?: OpenCode2SessionRound,
+  ): Promise<ProviderStatus> {
     // The session's own run: a background sub-agent's leaves the turn idle.
     if ((await this.runningSessions([sessionId])).has(sessionId)) {
       const waiting = await this.waitingOnUser(sessionId).catch(() => false);
       return waiting ? "blocked" : "running";
     }
-    const session = await this.client.getSession(sessionId).catch((error: unknown) => {
+    const read = round ? round.session() : this.client.getSession(sessionId);
+    const session = await read.catch((error: unknown) => {
       if (error instanceof OpenCode2RequestError && error.status === 404) return undefined;
       throw error;
     });
@@ -449,9 +476,12 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     );
   }
 
-  private async lifecycleStatus(sessionId: string): Promise<ProviderStatus> {
+  private async lifecycleStatus(
+    sessionId: string,
+    round?: OpenCode2SessionRound,
+  ): Promise<ProviderStatus> {
     try {
-      return await this.status(sessionId);
+      return await this.statusOf(sessionId, round);
     } catch (error) {
       if (error instanceof ProviderSessionFailedError) return "idle";
       throw error;
@@ -548,11 +578,74 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     return this.reads.transcriptPage(...args);
   }
 
-  /** Status, usage, model and terminal outcome; never the transcript. */
-  async sessionState(sessionId: string) {
-    // The run boundary first, then the status (`openCode2RunBoundary`).
+  /**
+   * Status, usage, model and terminal outcome; never the transcript.
+   *
+   * `round` shares this read's one session read with the composer
+   * (`environment-provider.ts`); without one the status and the state share
+   * a round of their own. While the event stream is connected the answer is
+   * kept against the session's event revision ({@link stateViewKey}) and
+   * reused until anything that could change it moves (efficiency 2005, T-2).
+   */
+  async sessionState(sessionId: string, round?: OpenCode2SessionRound) {
+    const key = this.stateViewKey(sessionId);
+    const kept = key ? this.stateViews.get(sessionId) : undefined;
+    if (kept && kept.key === key && this.now() - kept.at < OPENCODE2_STATE_VIEW_MAX_AGE_MS) {
+      this.stateViewReuses += 1;
+      return kept.value;
+    }
+    const shared = round ?? new OpenCode2SessionRound(this.client, sessionId);
+    // The run boundary first, then the status (`openCode2RunBoundary`), then
+    // the session: the status's read is the round's, so the state reuses it.
     const runBoundary = await this.reads.runBoundary(sessionId);
-    return this.reads.sessionState(sessionId, await this.lifecycleStatus(sessionId), runBoundary);
+    const value = await this.reads.sessionState(
+      sessionId,
+      await this.lifecycleStatus(sessionId, shared),
+      runBoundary,
+      shared,
+    );
+    // Kept only when nothing moved while it was read: an event that arrived
+    // in between belongs to a newer view than this one.
+    if (runBoundary !== false && key && key === this.stateViewKey(sessionId)) {
+      this.keepStateView(sessionId, key, value);
+    }
+    return value;
+  }
+
+  /** A state round's shared session read, for a caller that adds its own reads to the round. */
+  sessionRound(sessionId: string): OpenCode2SessionRound {
+    return new OpenCode2SessionRound(this.client, sessionId);
+  }
+
+  /** Content-free count of state reads answered from a kept view (tests, diagnostics). */
+  stateViewReuses = 0;
+
+  /**
+   * What a kept state view is valid for: the session's event revision and
+   * history epoch, and the background jobs' version. Undefined, so nothing is
+   * kept or reused, unless the stream is connected (only it moves the
+   * revision), the session is registered (its events are the only ones
+   * observed) and the job tracker is served from events.
+   */
+  private stateViewKey(sessionId: string): string | undefined {
+    if (!this.streamConnected || !this.sessions.has(sessionId) || !this.jobs.current) {
+      return undefined;
+    }
+    const transcript = this.reads.transcript;
+    return `${transcript.historyEpoch(sessionId)}:${transcript.revision(sessionId)}:${this.jobs.version}`;
+  }
+
+  private keepStateView(sessionId: string, key: string, value: OpenCode2SessionState): void {
+    // Byte bound per entry; the count bound below makes the whole bounded.
+    if (JSON.stringify(value).length > OPENCODE2_STATE_VIEW_MAX_BYTES) {
+      this.stateViews.delete(sessionId);
+      return;
+    }
+    this.stateViews.delete(sessionId);
+    this.stateViews.set(sessionId, { key, at: this.now(), value });
+    while (this.stateViews.size > OPENCODE2_STATE_VIEW_MAX_ENTRIES) {
+      this.stateViews.delete(this.stateViews.keys().next().value!);
+    }
   }
 
   /** {@link sessionState} plus the newest normalized rows. */
@@ -1000,6 +1093,13 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   }
 
   private markDirty(sessionId: string): void {
+    // A local action can finish before the stream reports it. Move the key
+    // even if another read clears the activity dirty flag in the meantime.
+    this.reads.transcript.invalidate(sessionId);
+    this.markActivityDirty(sessionId);
+  }
+
+  private markActivityDirty(sessionId: string): void {
     const state = this.sessions.get(sessionId);
     if (state) state.dirty = true;
     this.activityCache = undefined;
@@ -1075,7 +1175,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
               this.reconcileJobsAfterGap();
             }
             this.reads.observe(sessionId, signal.event);
-            if (durable) this.markDirty(sessionId);
+            if (durable) this.markActivityDirty(sessionId);
           },
           connection.signal,
           (heartbeat) => watchdog.frame(heartbeat),

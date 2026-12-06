@@ -17,6 +17,7 @@
  *   `capabilityLimits`, which the projection uses to narrow the tab to what
  *   its session offers.
  */
+import { shareOpenCode2ObserverSession } from "./observer-round.js";
 import {
   AGENT_INTERACTION_CONTRACT_VERSION,
   type AgentInteractionSnapshot,
@@ -325,13 +326,27 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
     return { ...stateSnapshot(state, features), messages, messagesComplete };
   }
 
+  /**
+   * One state round reads the session once (efficiency 2005, T-2): the
+   * composer waits for the state's own read, which comes after the run
+   * boundary and the running set, and reads it only if the state answered
+   * from its kept view. The round ends with this call.
+   */
   async sessionStateSnapshot(sessionId: string): Promise<ProviderSessionStateSnapshot> {
     const provider = await this.required();
-    const [state, features] = await Promise.all([
-      provider.sessionState(sessionId),
-      provider.features.sessionState(sessionId),
+    const round = provider.sessionRound(sessionId);
+    const state = provider.sessionState(sessionId, round);
+    const afterState = () =>
+      state.then(
+        () => round.session(),
+        () => round.session(),
+      );
+    shareOpenCode2ObserverSession(provider.reads, sessionId, afterState);
+    const [settled, features] = await Promise.all([
+      state,
+      provider.features.sessionState(sessionId, afterState),
     ]);
-    return stateSnapshot(state, features);
+    return stateSnapshot(settled, features);
   }
 
   /** 2.x keeps the lifetime ledger on the session. */

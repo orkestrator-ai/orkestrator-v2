@@ -722,9 +722,8 @@ export class NativeAgentLaunchActivityReconciler {
      * probe — stay gated on the `owner` this records.
      *
      * Deliberately one pass over the coordinator store rather than one resolve
-     * per runtime id: this runs every two seconds, and that store is read
-     * uncached, so a per-id resolve would re-read and re-parse it once per
-     * conversation per tick. Nothing is read at all when no coordinator session
+     * per runtime id: this runs every two seconds, so a per-id resolve would
+     * re-read the store once per conversation per tick. Nothing is read at all when no coordinator session
      * exists, which is the common case.
      */
     const coordinatorEnvironmentIds = new Set<string>();
@@ -735,7 +734,10 @@ export class NativeAgentLaunchActivityReconciler {
     );
     if (coordinatorRuntimeIds.size > 0) {
       const projects = new Map<string, Awaited<ReturnType<StorageService["getProject"]>>>();
-      for (const workspace of await this.storage.coordinators.listCoordinatorWorkspaces()) {
+      // A shared snapshot keyed on the store revision: decoded only when the
+      // store has changed since the last tick (efficiency 2001, S-10).
+      const { workspaces } = await this.storage.coordinators.readCoordinatorSnapshot();
+      for (const workspace of workspaces) {
         if (workspace.lifecycleState !== "ready") continue;
         if (!projects.has(workspace.projectId)) {
           projects.set(workspace.projectId, await this.storage.getProject(workspace.projectId));

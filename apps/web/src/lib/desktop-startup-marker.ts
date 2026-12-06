@@ -14,6 +14,6 @@ import {
  */
 export function emitDesktopStartupMarker(event: DesktopStartupEvent): void {
   const message = desktopStartupMessage(event);
-  if (event === "checking" || event === "ready") console.info(message);
+  if (event === "checking" || event === "ready" || event === "mounted") console.info(message);
   else console.error(message);
 }

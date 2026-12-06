@@ -17,6 +17,8 @@ const layouts: Record<string, StoreLayout> = {
   mail: { kind: "envelope", collections: ["mailboxes", "idempotency", "counterparts"] },
   owned: { kind: "record", owner: (value) => (value as { owner?: string }).owner },
   items: { kind: "array" },
+  board: { kind: "array", owner: (value) => (value as { projectId?: string }).projectId },
+  plain: { kind: "document" },
 };
 
 async function database(
@@ -342,7 +344,42 @@ describe("updateStoreRows", () => {
     expect(() => db.updateStoreRows("owned", [], { document: () => undefined })).toThrow(
       "has no envelope document",
     );
-    expect(() => db.updateStoreRows("items", [])).toThrow("record or envelope store");
+    expect(() => db.updateStoreRows("plain", [])).toThrow("record, keyed array or envelope store");
+    expect(() => db.updateStoreRows("items", [{ collection: "x", key: "a", value: {} }])).toThrow(
+      "has no collection x",
+    );
+  });
+
+  test("writes keyed array rows in place, appends new ones and keeps the owner", async () => {
+    const db = await database();
+    db.writeStore("board", [
+      { id: "a", projectId: "p1", n: 1 },
+      { id: "b", projectId: "p1", n: 2 },
+      { id: "c", projectId: "p2", n: 3 },
+    ]);
+    const writes = countRowWrites(db);
+    expect(
+      db.updateStoreRows("board", [
+        { key: "a", value: { id: "a", projectId: "p1", n: 10 } },
+        { key: "b", value: undefined },
+        { key: "d", value: { id: "d", projectId: "p2", n: 4 } },
+      ]),
+    ).toBe(true);
+    // Only the named rows changed; c was neither read for writing nor rewritten.
+    expect(writes()).toEqual(["DELETE b", "INSERT d", "UPDATE a"]);
+    expect(db.readStore("board")?.value).toEqual([
+      { id: "a", projectId: "p1", n: 10 },
+      { id: "c", projectId: "p2", n: 3 },
+      { id: "d", projectId: "p2", n: 4 },
+    ]);
+    expect(db.readStoreRowsByOwner("board", "p2")).toEqual([
+      { id: "c", projectId: "p2", n: 3 },
+      { id: "d", projectId: "p2", n: 4 },
+    ]);
+    // An item must carry its row's key in the key field.
+    expect(() => db.updateStoreRows("board", [{ key: "e", value: { id: "f" } }])).toThrow(
+      "must equal its non-blank key",
+    );
   });
 
   test("rolls back every row when one write throws", async () => {

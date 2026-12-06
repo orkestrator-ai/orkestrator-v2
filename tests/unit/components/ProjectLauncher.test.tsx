@@ -161,7 +161,7 @@ describe("ProjectLauncher", () => {
     expect(screen.queryByText("Loading projects...") === null).toBe(true);
   });
 
-  test("integrates recent project selection and opens and closes the shared create flow", () => {
+  test("integrates recent project selection and opens and closes the shared create flow", async () => {
     projectsValue = [makeProject(1), makeProject(2)];
     appCommandStore(uiStore).setState({ recentProjectIds: ["project-2"] });
 
@@ -178,7 +178,8 @@ describe("ProjectLauncher", () => {
     expect(appCommandStore(uiStore).getState().recentProjectIds[0]).toBe("project-2");
 
     fireEvent.click(screen.getByRole("button", { name: "Create environment for Project 1" }));
-    expect(screen.getByRole("button", { name: "Close create flow" })).toBeTruthy();
+    // The flow loads with its first open (plan item 2003).
+    expect(await screen.findByRole("button", { name: "Close create flow" })).toBeTruthy();
     expect(flowProps).toMatchObject({
       open: true,
       projectId: "project-1",

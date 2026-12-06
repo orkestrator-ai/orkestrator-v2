@@ -350,11 +350,20 @@ export async function readProviderStatus(
   >,
   sessionId: string,
   requestId?: string,
+  /**
+   * `provider.observeSession(sessionId)` already in flight, started by a
+   * caller that reads it beside another read of the same session (the
+   * build-pipeline pass, `observePipelinePass`). Its failure is handled here
+   * exactly as a failure of the read made here would be.
+   */
+  started?: Promise<ProviderSessionObservation>,
 ): Promise<ProviderSessionObservation & { error?: string; failureKind?: TurnFailureKind }> {
   try {
-    const observation = provider.observeSession
-      ? await provider.observeSession(sessionId)
-      : { status: await provider.status(sessionId) };
+    const observation = started
+      ? await started
+      : provider.observeSession
+        ? await provider.observeSession(sessionId)
+        : { status: await provider.status(sessionId) };
     if (await interruptionSuperseded(provider, sessionId, observation, requestId)) {
       return supersededInterruption(observation);
     }
@@ -906,7 +915,12 @@ export interface AgentSessionProvider {
    * snapshot. Providers should implement this only when both values come from
    * the same upstream read; callers otherwise fall back to status().
    */
-  observeSession?(sessionId: string): Promise<ProviderSessionObservation>;
+  observeSession?(
+    sessionId: string,
+    options?: { fresh?: boolean },
+  ): Promise<ProviderSessionObservation>;
+  /** Whether an interaction read can share a concurrent status observation. */
+  canJoinInteractionObservation?(): boolean;
   /**
    * Ask the provider for its most detailed usage/account snapshot.
    * Optional because several providers expose usage only on ordinary status reads.

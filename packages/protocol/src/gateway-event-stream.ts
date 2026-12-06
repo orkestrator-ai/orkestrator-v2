@@ -36,6 +36,32 @@ export const TERMINAL_EVENT_STREAM_CONNECTED_EVENT = "terminal-event-stream-conn
 export const GATEWAY_CONNECTED_EVENT = "gateway.connected";
 export const GATEWAY_RECONCILE_REQUIRED_EVENT = "gateway.reconcile-required";
 export const GATEWAY_CURSOR_EVENT = "gateway.cursor";
+/**
+ * The first frame of a terminal-only stream from a backend that can change
+ * the stream's filter in place: `{ streamId }`, the id that
+ * `set_terminal_stream_events` names (G-2). A backend that cannot never sends
+ * it, so its client keeps replacing the stream to change the filter.
+ */
+export const GATEWAY_TERMINAL_STREAM_EVENT = "gateway.terminal-stream";
+/**
+ * Query parameter saying the `includeEvents` names of a terminal-only stream
+ * are exact event names, so the gateway matches them with a set lookup
+ * instead of a prefix scan.
+ */
+export const GATEWAY_INCLUDE_EVENTS_EXACT_PARAM = "includeEventsExact";
+/**
+ * Replaces the event names of an open terminal-only stream (G-2). Its
+ * contract is `contract/domains/system/terminal-stream-events.ts`.
+ */
+export const SET_TERMINAL_STREAM_EVENTS_COMMAND = "set_terminal_stream_events";
+/** At most this many event names on one terminal stream. */
+export const MAX_TERMINAL_STREAM_EVENTS = 1024;
+/** At most this many characters in one terminal stream event name. */
+export const MAX_TERMINAL_STREAM_EVENT_NAME_LENGTH = 512;
+export type SetTerminalStreamEventsResult =
+  | { status: "applied" }
+  | { status: "stale" }
+  | { status: "refused"; reason: "unknown-stream" | "invalid" | "unavailable" };
 /** Query parameter a fetch-based client uses to resume from its cursor. */
 export const GATEWAY_EVENT_CURSOR_PARAM = "since";
 /**
@@ -120,6 +146,7 @@ export function isGatewayTransportEvent(event: string): boolean {
     event === PUSH_STREAM_STATE_EVENT ||
     event === GATEWAY_RECONCILE_REQUIRED_EVENT ||
     event === GATEWAY_CURSOR_EVENT ||
+    event === GATEWAY_TERMINAL_STREAM_EVENT ||
     event === NATIVE_EVENT_STREAM_CONNECTED_EVENT ||
     event === TERMINAL_EVENT_STREAM_CONNECTED_EVENT
   );
@@ -127,20 +154,39 @@ export function isGatewayTransportEvent(event: string): boolean {
 
 /**
  * Parses one SSE block. The last `id:` and `event:` lines win; `data:` lines
- * join with `\n`.
+ * join with `\n`. Lines end at `\n` or `\r\n`.
+ *
+ * One pass over the block, slicing each field straight out of it (G-9): a
+ * gateway frame is usually a single `data:` line, and that costs one slice
+ * rather than a split, filter, map and join per frame. A multi-line frame
+ * takes the same loop; its result is the same as splitting the block.
  */
 export function parseSseBlock(block: string): SseFrame {
-  const lines = block.split(/\r?\n/);
-  const idLine = lines.findLast((line) => line.startsWith("id:"));
-  const eventLine = lines.findLast((line) => line.startsWith("event:"));
-  const data = lines
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice(5).trimStart())
-    .join("\n");
-  const event = eventLine?.slice(6).trimStart();
+  let data: string | null = null;
+  let id: string | null = null;
+  let event: string | undefined;
+  let start = 0;
+  const length = block.length;
+  while (start <= length) {
+    let end = block.indexOf("\n", start);
+    const next = end === -1 ? length + 1 : end + 1;
+    if (end === -1) end = length;
+    else if (end > start && block.charCodeAt(end - 1) === 13) end -= 1;
+    // Only `data:`, `id:` and `event:` lines matter; each check reads the
+    // block in place, so a comment or unknown field allocates nothing.
+    if (block.startsWith("data:", start)) {
+      const value = block.slice(start + 5, end).trimStart();
+      data = data === null ? value : `${data}\n${value}`;
+    } else if (block.startsWith("id:", start)) {
+      id = block.slice(start + 3, end).trimStart();
+    } else if (block.startsWith("event:", start)) {
+      event = block.slice(start + 6, end).trimStart();
+    }
+    start = next;
+  }
   return {
     data: data || null,
-    id: idLine ? idLine.slice(3).trimStart() : null,
+    id,
     ...(event ? { event } : {}),
   };
 }

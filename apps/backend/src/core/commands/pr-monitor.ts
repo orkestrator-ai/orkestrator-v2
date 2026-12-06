@@ -50,55 +50,131 @@ import {
 export type StoredKanbanTask = Awaited<ReturnType<KanbanStorage["getKanbanTasks"]>>[number];
 
 /**
+ * What one environment's task lookup found, and the Kanban and build-pipeline
+ * store revisions it was read at. While neither revision moves, the answer is
+ * still current and the next check reads nothing (efficiency 2001, S-3).
+ */
+interface TaskLookup {
+  projectId: string;
+  kanbanRevision: number | null;
+  pipelineRevision: number | null;
+  task: PrMonitorKanbanTask | null;
+}
+
+/** Lookups per storage instance, bounded: entries are cheap to rebuild. */
+const taskLookups = new WeakMap<StorageService, Map<string, TaskLookup>>();
+const MAX_TASK_LOOKUPS = 512;
+
+function lookupsFor(storage: StorageService): Map<string, TaskLookup> {
+  let lookups = taskLookups.get(storage);
+  if (!lookups) {
+    lookups = new Map();
+    taskLookups.set(storage, lookups);
+  }
+  return lookups;
+}
+
+function monitorTask(task: StoredKanbanTask): PrMonitorKanbanTask {
+  return {
+    taskId: task.id,
+    status: task.status,
+    prUrl: task.prUrl ?? null,
+    prState: task.prState ?? null,
+    prMergeCommented: task.prMergeCommented === true,
+    prMergeDoneUrl: task.prMergeDoneUrl ?? null,
+    hasCommentText: (text) => task.comments.some((comment) => comment.text === text),
+  };
+}
+
+/** A fresh copy of a remembered answer, so a caller cannot change the cache. */
+function copyTask(task: PrMonitorKanbanTask | null): PrMonitorKanbanTask | null {
+  return task ? { ...task } : null;
+}
+
+/**
  * Finds the kanban task linked to an environment: directly via the task's
  * `environmentId`, or through a persisted build pipeline for tasks launched by
  * the build flow (which associates the pipeline, not the task, with the
  * environment). Mirrors the renderer's `findTaskForEnvironment`.
+ *
+ * The answer is remembered with the Kanban and pipeline store revisions it was
+ * read at, and reused while both are unchanged: every ticket write moves the
+ * Kanban revision, so a PR state the monitor itself stored is seen on the next
+ * check. When either revision moves, reselect the first link in stored order
+ * from the project's link fields before reading the ticket body.
  */
 export async function findKanbanTaskForEnvironment(
   storage: StorageService,
   environmentId: string,
 ): Promise<PrMonitorKanbanTask | null> {
   const environment = await storage.getEnvironment(environmentId);
-  if (!environment) return null;
-  const tasks = await storage.kanban.getKanbanTasks(environment.projectId);
-  let task: StoredKanbanTask | undefined = tasks.find(
-    (candidate) => candidate.environmentId === environmentId,
-  );
-  if (!task) {
-    const pipelines = await storage.listBuildPipelines(environment.projectId);
-    for (const pipeline of pipelines) {
-      if (pipeline.environmentId !== environmentId) continue;
-      const snapshot = pipeline.snapshot as Record<string, unknown> | null | undefined;
-      if (typeof snapshot?.taskId !== "string" || !snapshot.taskId) continue;
-      const source = snapshot.source as Record<string, unknown> | undefined;
-      if (source !== undefined && source?.type !== "kanban") continue;
-      task = tasks.find((candidate) => candidate.id === snapshot.taskId);
-      if (task) break;
-      // The pipeline knows the task id but the task body is not in this
-      // project's board (or was pruned); operate on the id alone.
-      return {
-        taskId: snapshot.taskId,
-        status: null,
-        prUrl: null,
-        prState: null,
-        prMergeCommented: false,
-        prMergeDoneUrl: null,
-        hasCommentText: () => false,
-      };
-    }
+  const lookups = lookupsFor(storage);
+  if (!environment) {
+    lookups.delete(environmentId);
+    return null;
   }
-  if (!task) return null;
-  const located = task;
-  return {
-    taskId: located.id,
-    status: located.status,
-    prUrl: located.prUrl ?? null,
-    prState: located.prState ?? null,
-    prMergeCommented: located.prMergeCommented === true,
-    prMergeDoneUrl: located.prMergeDoneUrl ?? null,
-    hasCommentText: (text) => located.comments.some((comment) => comment.text === text),
-  };
+  const projectId = environment.projectId;
+  // Revisions are read before the content, so a write landing in between
+  // reads as a change on the next check rather than being missed.
+  const kanbanRevision = storage.kanban.kanbanStoreRevision();
+  const pipelineRevision = storage.buildPipelineStoreRevision();
+  const cached = lookups.get(environmentId);
+  if (
+    cached &&
+    cached.projectId === projectId &&
+    cached.kanbanRevision === kanbanRevision &&
+    cached.pipelineRevision === pipelineRevision
+  ) {
+    return copyTask(cached.task);
+  }
+
+  const direct = await storage.kanban.findKanbanTaskForEnvironment(projectId, environmentId);
+
+  let task: PrMonitorKanbanTask | null = direct ? monitorTask(direct) : null;
+  if (!task) task = await findPipelineTask(storage, projectId, environmentId);
+
+  lookups.delete(environmentId);
+  lookups.set(environmentId, {
+    projectId,
+    kanbanRevision,
+    pipelineRevision,
+    task,
+  });
+  while (lookups.size > MAX_TASK_LOOKUPS) {
+    lookups.delete(lookups.keys().next().value!);
+  }
+  return copyTask(task);
+}
+
+/** The task a build pipeline of this environment was launched for, oldest pipeline first. */
+async function findPipelineTask(
+  storage: StorageService,
+  projectId: string,
+  environmentId: string,
+): Promise<PrMonitorKanbanTask | null> {
+  const pipelines = (await storage.listBuildPipelinesForEnvironment(projectId, environmentId)).sort(
+    (left, right) => left.updatedAt.localeCompare(right.updatedAt),
+  );
+  for (const pipeline of pipelines) {
+    const snapshot = pipeline.snapshot as Record<string, unknown> | null | undefined;
+    if (typeof snapshot?.taskId !== "string" || !snapshot.taskId) continue;
+    const source = snapshot.source as Record<string, unknown> | undefined;
+    if (source !== undefined && source?.type !== "kanban") continue;
+    const task = await storage.kanban.getKanbanTask(snapshot.taskId, projectId);
+    if (task) return monitorTask(task);
+    // The pipeline knows the task id but the task body is not in this
+    // project's board (or was pruned); operate on the id alone.
+    return {
+      taskId: snapshot.taskId,
+      status: null,
+      prUrl: null,
+      prState: null,
+      prMergeCommented: false,
+      prMergeDoneUrl: null,
+      hasCommentText: () => false,
+    };
+  }
+  return null;
 }
 
 export interface PrMonitorDetectionRequest {
@@ -267,8 +343,9 @@ function parseMonitorDetection(
 /**
  * The batch group of a local known-PR lookup: one per GitHub host and
  * Settings credential source. Every local `gh` run uses that credential
- * (`gitHubCliEnv`), so members provably share it; containers never batch.
- * Null for a PR a batch cannot name (another host).
+ * (`gitHubCliEnv`), so members provably share it. A container's PR asks this
+ * group first ({@link detectEnvironmentPullRequest}). Null for a PR a batch
+ * cannot name (another host).
  */
 export async function localPrBatchGroup(
   prUrl: string,
@@ -279,6 +356,87 @@ export async function localPrBatchGroup(
   const global = (await storage?.loadConfig())?.global;
   const source = global ? gitHubCredentialSource(global) : "host-cli";
   return { key: `local-gh:${repository.host}:${source}`, host: repository.host };
+}
+
+/**
+ * The batch group of a container's known-PR lookups: the container's own
+ * runtime credential, so the query runs in that container (`containerId`)
+ * and no other environment shares it. One query reads the PR and its head's
+ * check rollup, where the per-PR path cost two login-shell `docker exec`s.
+ */
+export function containerPrBatchGroup(containerId: string, prUrl: string): PrBatchGroup | null {
+  const repository = prViewerRepository(prUrl);
+  if (!repository || !prBatchMember(prUrl)) return null;
+  return {
+    key: `container:${containerId}:${repository.host}`,
+    host: repository.host,
+    containerId,
+  };
+}
+
+/** `gh <args>` in a container, with its runtime credential, through a login shell. */
+export function runContainerGh(
+  containerId: string,
+  args: readonly string[],
+  timeoutMs: number,
+): Promise<string> {
+  return dockerExec(
+    containerId,
+    withContainerRuntimeCredential(["gh", ...args].map(quoteShell).join(" ")),
+    timeoutMs,
+  );
+}
+
+// Leave the container its own detection budget even if host gh is slow.
+export const CONTAINER_PR_HOST_PROBE_MS = 1_000;
+
+async function opportunisticHostPrBatch(
+  batch: PrMonitorBatchReader,
+  prUrl: string,
+  options: { storage?: StorageService; fresh?: boolean },
+): Promise<PrBatchReading | null> {
+  let host: PrBatchGroup | null = null;
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve(null);
+      }, CONTAINER_PR_HOST_PROBE_MS);
+    });
+    const lookup = async () => {
+      host = await localPrBatchGroup(prUrl, options.storage);
+      if (!host || expired) return null;
+      return batch.read(host, prUrl, { fresh: options.fresh, respectRateLimit: true });
+    };
+    const reading = await Promise.race([deadline, lookup()]).catch(() => null);
+    if (!reading && host) batch.forget(host, prUrl);
+    return reading;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Prefer the host batch when it can answer the requested fields in time.
+ * Fall back to the container batch, then to individual reads if needed.
+ */
+async function containerPrBatchReading(
+  batch: PrMonitorBatchReader,
+  containerId: string,
+  prUrl: string,
+  options: { storage?: StorageService; fresh?: boolean; includeCheckSummary?: boolean },
+): Promise<PrBatchReading | null> {
+  const host = await opportunisticHostPrBatch(batch, prUrl, options);
+  if (host && (!options.includeCheckSummary || host.pullRequest.state !== "OPEN" || host.rollup)) {
+    return host;
+  }
+  const own = containerPrBatchGroup(containerId, prUrl);
+  if (!own) return host;
+  const reading = await batch.read(own, prUrl, { fresh: options.fresh });
+  if (!reading) batch.forget(own, prUrl);
+  return reading ?? host;
 }
 
 export function parsePrMonitorDetectionResponse(
@@ -415,9 +573,10 @@ export async function detectEnvironmentPullRequest(
     /** Fills the check summary's `requiredFailed` when a check fails; omitted, it stays absent. */
     requiredChecks?: PrRequiredChecksCache;
     /**
-     * Reads a local open PR together with the others of its host and
-     * credential (`pr-monitor-batch.ts`); omitted, every lookup is
-     * its own `gh pr view`. Containers never batch.
+     * Reads a known PR together with the others of its host and credential
+     * (`pr-monitor-batch.ts`); omitted, every lookup is its own `gh pr view`.
+     * A container's PR is read by the host's group when the host can read
+     * it, else by a group of its own container.
      */
     batch?: PrMonitorBatchReader;
     /** Skip a shared reading: someone is waiting on GitHub's current answer. */
@@ -455,16 +614,20 @@ export async function detectEnvironmentPullRequest(
       reading = await options.batch.read(batch, request.knownPrUrl, { fresh: options.fresh });
       if (!reading) options.batch.forget(batch, request.knownPrUrl);
     }
+    const worktreePath = target.worktreePath;
+    const read = async () =>
+      (
+        await runCommand(gitHubCli(options.gitHubCli), request.args, {
+          cwd: worktreePath,
+          timeoutMs: PR_DETECTION_TIMEOUT_MS,
+          env: await gitHubCliEnv(options.storage),
+        })
+      ).stdout;
     const stdout = reading
       ? JSON.stringify(reading.pullRequest)
-      : (
-          await runCommand(gitHubCli(options.gitHubCli), request.args, {
-            cwd: target.worktreePath,
-            timeoutMs: PR_DETECTION_TIMEOUT_MS,
-            env: await gitHubCliEnv(options.storage),
-          })
-        ).stdout;
-    const worktreePath = target.worktreePath;
+      : batch && options.batch
+        ? await options.batch.readUnbatched(batch, read)
+        : await read();
     const parsed = parseMonitorDetection(request, stdout);
     if (!parsed) return null;
     const detection = await withViewerPermission(
@@ -524,14 +687,20 @@ export async function detectEnvironmentPullRequest(
     }
   }
   if (!target.containerId) throw new Error("Container environment has no container id");
+  const containerId = target.containerId;
+  const reading =
+    options.batch && request.knownPrUrl
+      ? await containerPrBatchReading(options.batch, containerId, request.knownPrUrl, options)
+      : null;
   // Same budget as the local `gh` call. The generic docker exec default is two
   // minutes, which would hold one of the two shared detection slots that long.
-  const output = await dockerExec(
-    target.containerId,
-    withContainerRuntimeCredential(request.shellCommand),
-    PR_DETECTION_TIMEOUT_MS,
-  );
-  const containerId = target.containerId;
+  const output = reading
+    ? JSON.stringify(reading.pullRequest)
+    : await dockerExec(
+        containerId,
+        withContainerRuntimeCredential(request.shellCommand),
+        PR_DETECTION_TIMEOUT_MS,
+      );
   const parsed = parseMonitorDetection(request, output);
   if (!parsed) return null;
   const detection = await withViewerPermission(parsed, target, options.viewerPermissions, (args) =>
@@ -545,16 +714,25 @@ export async function detectEnvironmentPullRequest(
     return { ...detection, checkSummaryStatus: "skipped" };
   }
   const checkRequest = getPrMonitorCheckRequest(detection.url);
+  // The batch read the rollup with the head it describes, as for a local PR.
+  const batchRollup =
+    reading?.rollup && reading.pullRequest.headRefOid === detection.headSha
+      ? JSON.stringify({
+          headRefOid: reading.pullRequest.headRefOid,
+          statusCheckRollup: reading.rollup,
+        })
+      : null;
   try {
     recurringWorkMetrics.requested("pr-check-rollup");
     const checkSummary = await recurringWorkMetrics.observe("pr-check-rollup", async () =>
       withRequiredFailures(
         parsePrMonitorCheckRollup(
-          await dockerExec(
-            containerId,
-            withContainerRuntimeCredential(checkRequest.shellCommand),
-            10_000,
-          ),
+          batchRollup ??
+            (await dockerExec(
+              containerId,
+              withContainerRuntimeCredential(checkRequest.shellCommand),
+              10_000,
+            )),
           detection.headSha,
         ),
         detection.url,

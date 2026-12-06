@@ -643,10 +643,17 @@ async function runCommandBytes(
     commandInvocations.set(command, (commandInvocations.get(command) ?? 0) + 1);
   }
   const observers = commandObservers.get(command);
-  const duration = observers?.size ? Promise.withResolvers<number>() : undefined;
+  // Built by hand rather than with Promise.withResolvers (ES2024): the bridges
+  // that import this module typecheck against an ES2022 lib.
+  let resolveDuration: ((durationMs: number) => void) | undefined;
+  const duration = observers?.size
+    ? new Promise<number>((resolve) => {
+        resolveDuration = resolve;
+      })
+    : undefined;
   const startedAt = duration ? performance.now() : 0;
   if (observers && duration) {
-    for (const observer of observers) observer(args, duration.promise);
+    for (const observer of observers) observer(args, duration);
   }
   // The one boundary every `runCommand` spawn crosses, so each process is
   // counted exactly once and charged to whichever recurring job caused it.
@@ -706,7 +713,7 @@ async function runCommandBytes(
     }
     throw error;
   } finally {
-    duration?.resolve(performance.now() - startedAt);
+    resolveDuration?.(performance.now() - startedAt);
   }
 }
 

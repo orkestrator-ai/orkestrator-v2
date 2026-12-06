@@ -7,11 +7,29 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!**/__snapshots__/**",
+        "!tests/**",
+        "!test-fixtures/**",
+        "!tsconfig.test.json"
+      ],
       "outputs": ["dist/**"]
     },
     "@orkestrator/backend#build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/docker/artifact-preview-worker/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!**/__snapshots__/**",
+        "!tests/**",
+        "!test-fixtures/**",
+        "!tsconfig.test.json",
+        "$TURBO_ROOT$/docker/artifact-preview-worker/**"
+      ],
       "env": ["ORKESTRATOR_BUILD_COMMIT"],
       "outputs": ["dist/**"]
     },
@@ -32,6 +50,7 @@
     },
     "test": {
       "dependsOn": ["build"],
+      "cache": false,
       "outputs": []
     },
     "test:workspace": {

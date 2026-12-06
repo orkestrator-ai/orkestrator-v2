@@ -96,6 +96,21 @@ under load and 0.8 to 0.9 ms at idle. The [per-round request timings](../../deve
 include both percentiles. Frame quantization may explain why these request
 timing differences produced little change in measured echo latency.
 
+On 2026-12-06 efficiency item 2008 (finding G-4,
+[plan](../../../plans/efficiency/2008-gateway-and-terminal-per-frame-work.md))
+cut the serialiser passes per checkpoint without moving any of them off the
+loop. Before, every checkpoint and snapshot serialised the screen alone once
+only to measure it, then at the full 2,000-row depth, then once per halving
+while over the target: two passes for a session within the target, three or
+more for one over it, on every checkpoint. Now `serializedState` starts at the
+depth that fitted last time and measures each output once: one pass in the
+steady state, whether the session is within the target or over it; one pass
+plus one per halving on the checkpoint where a session outgrows its depth;
+and one extra pass per doubling when probing for more retained history. A
+rejected depth waits for further parsed output, a decrease in scrollback
+rows, or a resize before the next probe. The change removes headless work, so
+the rule above does not ask for a rerun of the heavy cells.
+
 **Decisions.**
 
 - **Where the headless terminals run.**

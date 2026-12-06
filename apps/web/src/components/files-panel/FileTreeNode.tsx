@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { FileIcon } from "./FileIcon";
-import { useFilesPanelStore } from "@/stores";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { FileNode } from "@/lib/backend";
 import {

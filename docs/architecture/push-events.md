@@ -227,12 +227,23 @@ provider's mode decides the observer's timer
   approvals, interactions, approvals, Codex `/config`, Pi `/queue`) are read
   after it moves. If Pi's queue read fails, the next state read retries it even
   at the same revision. Pi's composer still uses its own revision.
+- A build-pipeline pass can start a conditional, body-only status read
+  beside its interaction snapshot once the bridge reports revisions
+  (efficiency item 2005, L-1). An unchanged session with a warm cache costs
+  one request. The interaction gate only joins observations already in
+  flight, with a single 100 ms budget per pending observation. Standalone
+  interaction polls go directly to the side routes.
 - A connect, a gap (`replay.required`, Codex's sessionless
   `session.reconcile-required`) or a lost stream wakes every observer of that
   provider at once; each re-reads and, if the stream is no longer live with
   revisions, returns to the cadence.
 - OpenCode has no bridge stream here: its sessions keep the cadence (its own
-  `/api/event` stream is not yet wired as a signal).
+  `/api/event` stream is not yet wired as a signal). Each round is cheap
+  instead (efficiency item 2005, T-2). The combined read shares the ordered
+  session read from state with the transcript, which reconciles the revert
+  marker before accepting a matching token. While the event stream is live,
+  state views are keyed on the session event revision, history epoch and job
+  version (256 views, 64 KiB each, 30 s).
 
 The cadence: every 500 ms while the turn is running, blocked, cancelling or
 recovering, every 1.5 s idle, and through 3, 5, 10 and 15 s while idle for a

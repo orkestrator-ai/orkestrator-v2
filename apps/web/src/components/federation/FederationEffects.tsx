@@ -14,7 +14,7 @@ import { requestGlobalSettings } from "@/lib/settings-navigation";
 import type { MachineView } from "@/lib/federation/aggregate";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { environmentStore } from "@/stores/environmentStore";
-import { uiStore } from "@/stores";
+import { uiStore } from "@/stores/uiStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useFederationScope } from "./FederationProvider";
 import { useMachineViews } from "./useMachineViews";

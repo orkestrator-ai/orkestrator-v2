@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { AppShell } from "@/components/layout";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TerminalProvider } from "@/contexts";
-import { useConfigStore } from "@/stores";
+import { useConfigStore } from "@/stores/configStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { setReadCoordinatorConnection } from "@/lib/read-coordinator";
 import { connectionListDisconnected, setTransportDisconnected } from "@/lib/transport-connectivity";
@@ -17,7 +17,7 @@ import { noteRichContentConnection } from "@/lib/chat/rich-content-reset";
 import { COMMAND_SCOPE_SERVICES, startScopeServices } from "@/lib/scope-services";
 import { hydrateCommandScopeFromSnapshot } from "@/lib/node-snapshots";
 import { Toaster } from "@/components/ui/sonner";
-import { ArtifactLiveHost } from "@/components/chat/rich/ArtifactLiveHost";
+import { LazyArtifactLiveHost } from "@/components/chat/rich/LazyArtifactLiveHost";
 import { ErrorDetailsDialog } from "@/components/errors";
 import { HostPathPickerDialog } from "@/components/host-path/HostPathPickerDialog";
 import { ContainerHostReachabilityNotice } from "@/components/docker/ContainerHostReachabilityNotice";
@@ -968,7 +968,7 @@ function ConnectedApp() {
           </DockerAvailabilityProvider>
           <Toaster />
           {/* The window's single live interactive-artifact host, owned outside every transcript. */}
-          <ArtifactLiveHost />
+          <LazyArtifactLiveHost />
           <ErrorDetailsDialog />
           <HostPathPickerDialog />
           <ContainerHostReachabilityNotice />

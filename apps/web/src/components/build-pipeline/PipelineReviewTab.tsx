@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { hydrateBuildPipeline } from "@/lib/build-pipeline-persistence";
-import { StackedEyes } from "@/components/review/MultiReviewLaunchDialog";
+import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { PipelineFlowView } from "./PipelineFlowView";
 import { usePipelineControls } from "./usePipelineControls";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";

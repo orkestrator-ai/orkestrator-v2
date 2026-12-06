@@ -46,8 +46,46 @@ import {
   metadataMessage,
   promoteStoredMessages,
   type AgentMailSender,
+  type PersistedAgentMailStore,
   type PersistedMailbox,
 } from "./agent-mail-store.js";
+
+interface MailboxMessageCounts {
+  userUnseenCount: number;
+  agentUnackedCount: number;
+  pendingInjectCount: number;
+  failedInjectCount: number;
+}
+
+/**
+ * Message counts of frozen snapshot mailboxes (efficiency 2001, L-8). A
+ * snapshot rebuild keeps the object of every mailbox whose row did not
+ * change, so an unchanged mailbox is counted once, not on every 2 s presence
+ * pass. A mailbox that is not frozen is a mutable copy and is counted afresh.
+ */
+const messageCountsCache = new WeakMap<PersistedMailbox, MailboxMessageCounts>();
+
+function mailboxMessageCounts(mailbox: PersistedMailbox): MailboxMessageCounts {
+  const cached = messageCountsCache.get(mailbox);
+  if (cached) return cached;
+  const counts: MailboxMessageCounts = {
+    userUnseenCount: 0,
+    agentUnackedCount: 0,
+    pendingInjectCount: 0,
+    failedInjectCount: 0,
+  };
+  for (const message of mailbox.messages) {
+    if (message.toIncarnationId !== mailbox.incarnationId) continue;
+    if (!message.userSeenAt && !message.discardedAt) counts.userUnseenCount += 1;
+    if (!message.ackedAt && !message.discardedAt) counts.agentUnackedCount += 1;
+    if (countsAsPendingInject(message)) counts.pendingInjectCount += 1;
+    if (message.placement === "inject_failed") counts.failedInjectCount += 1;
+  }
+  if (Object.isFrozen(mailbox) && Object.isFrozen(mailbox.messages)) {
+    messageCountsCache.set(mailbox, counts);
+  }
+  return counts;
+}
 
 const TERMINAL_TYPES = new Set(["claude", "codex", "opencode"]);
 
@@ -68,8 +106,8 @@ const WORKFLOW_TYPES = new Set(["claude-build", "multi-review"]);
  * first message it sends to "coordinator" starts a new main.
  */
 function coordinatorOriginsByEnvironment(
-  workspaces: CoordinatorWorkspace[],
-  workflows: CoordinatorWorkflowAssociation[],
+  workspaces: readonly CoordinatorWorkspace[],
+  workflows: readonly CoordinatorWorkflowAssociation[],
 ): Map<string, string> {
   const originByCoordinator = new Map<string, string>();
   for (const workspace of workspaces) {
@@ -215,6 +253,12 @@ export class AgentMailboxDirectory {
   ) {}
 
   private readonly agentMailLayoutRevisions = new Map<string, number>();
+  /** The last whole-directory listing and the snapshot and filters it was selected from. */
+  private listingCache: {
+    store: PersistedAgentMailStore;
+    key: string;
+    filtered: readonly PersistedMailbox[];
+  } | null = null;
 
   /** Per environment, the pipeline workers and statuses the last sync published. */
   private pipelineWorkerFingerprints = new Map<string, string>();
@@ -382,23 +426,17 @@ export class AgentMailboxDirectory {
   }
 
   async synchronizeAgentMailboxes(): Promise<void> {
-    const [
-      projects,
-      environments,
-      layoutsResult,
-      coordinators,
-      coordinatorWorkflows,
-      config,
-      pipelineWorkerSets,
-    ] = await Promise.all([
-      this.repos.projects.loadProjects(),
-      this.repos.projects.loadEnvironments(),
-      this.repos.sessions.loadPaneLayoutsForReconciliation(),
-      this.repos.coordinators.listCoordinatorWorkspaces(),
-      this.repos.coordinators.listAllCoordinatorWorkflowAssociations(),
-      this.repos.config.loadConfig(),
-      this.workflowWorkers(),
-    ]);
+    const [projects, environments, layoutsResult, coordinatorSnapshot, config, pipelineWorkerSets] =
+      await Promise.all([
+        this.repos.projects.loadProjects(),
+        this.repos.projects.loadEnvironments(),
+        this.repos.sessions.loadPaneLayoutsForReconciliation(),
+        this.repos.coordinators.readCoordinatorSnapshot(),
+        this.repos.config.loadConfig(),
+        this.workflowWorkers(),
+      ]);
+    // Shared and frozen, decoded once per coordinator store revision.
+    const { workspaces: coordinators, workflows: coordinatorWorkflows } = coordinatorSnapshot;
     const coordinatorOrigins = coordinatorOriginsByEnvironment(coordinators, coordinatorWorkflows);
     if (!layoutsResult.available) return;
     const sessionsByEnvironment = new Map(
@@ -768,18 +806,8 @@ export class AgentMailboxDirectory {
   }
 
   descriptor(mailbox: PersistedMailbox, defaultPolicy: "off" | "idle"): MailboxDescriptor {
-    const userUnseenCount = mailbox.messages.filter(
-      (message) =>
-        message.toIncarnationId === mailbox.incarnationId &&
-        !message.userSeenAt &&
-        !message.discardedAt,
-    ).length;
-    const agentUnackedCount = mailbox.messages.filter(
-      (message) =>
-        message.toIncarnationId === mailbox.incarnationId &&
-        !message.ackedAt &&
-        !message.discardedAt,
-    ).length;
+    const { userUnseenCount, agentUnackedCount, pendingInjectCount, failedInjectCount } =
+      mailboxMessageCounts(mailbox);
     const runtime = this.agentMailRuntimeProvider?.(mailbox);
     const worker = mailbox.pipelineWorker;
     const presence =
@@ -821,15 +849,8 @@ export class AgentMailboxDirectory {
       unreadCount: userUnseenCount,
       userUnseenCount,
       agentUnackedCount,
-      pendingInjectCount: mailbox.messages.filter(
-        (message) =>
-          message.toIncarnationId === mailbox.incarnationId && countsAsPendingInject(message),
-      ).length,
-      failedInjectCount: mailbox.messages.filter(
-        (message) =>
-          message.toIncarnationId === mailbox.incarnationId &&
-          message.placement === "inject_failed",
-      ).length,
+      pendingInjectCount,
+      failedInjectCount,
       capabilities: agentMailCapabilities(mailbox.tabType, mailbox.agent, mailbox.locked),
       ...(mailbox.ownerKind ? { ownerKind: mailbox.ownerKind } : {}),
       ...(mailbox.coordinatorId ? { coordinatorId: mailbox.coordinatorId } : {}),
@@ -857,10 +878,10 @@ export class AgentMailboxDirectory {
   ): Promise<{ mailboxes: MailboxDescriptor[]; total: number; offset: number; limit: number }> {
     // One environment's directory (an MCP handshake, a merge notice) reads
     // only that environment's mailboxes by key.
-    const [persisted, config] = await Promise.all([
+    const [source, config] = await Promise.all([
       options.environmentId
         ? this.store.environmentMailboxes(options.environmentId)
-        : this.store.snapshot().then((store) => Object.values(store.mailboxes)),
+        : this.store.snapshot(),
       options.config ?? this.repos.config.loadConfig(),
     ]);
     const settings = normalizeAgentMessagingSettings(config.global.agentMessaging);
@@ -870,37 +891,61 @@ export class AgentMailboxDirectory {
       AGENT_MAIL_MAX_LIST_LIMIT,
       Math.max(1, options.limit ?? AGENT_MAIL_DEFAULT_LIST_LIMIT),
     );
-    const filtered = persisted
-      .filter((mailbox) => options.includeTombstoned || !mailbox.tombstonedAt)
-      .filter(
-        (mailbox) => !options.environmentId || mailbox.environmentId === options.environmentId,
-      )
-      .filter(
-        (mailbox) =>
-          !options.projectId ||
-          options.allowCrossProject ||
-          mailbox.projectId === options.projectId,
-      )
-      .filter((mailbox) => {
-        if (!query) return true;
-        return [mailbox.projectName, mailbox.environmentName, mailbox.title, mailbox.tabId]
-          .filter((value): value is string => typeof value === "string")
-          .some((value) => value.toLocaleLowerCase().includes(query));
-      })
-      .filter(
-        (mailbox) => agentMailCapabilities(mailbox.tabType, mailbox.agent, mailbox.locked).canPull,
-      )
-      .sort((a, b) => {
-        const aCurrent = a.environmentId === options.currentEnvironmentId ? 0 : 1;
-        const bCurrent = b.environmentId === options.currentEnvironmentId ? 0 : 1;
-        return (
-          aCurrent - bCurrent ||
-          a.projectName.localeCompare(b.projectName) ||
-          a.environmentName.localeCompare(b.environmentName) ||
-          (a.tabOrdinal ?? 0) - (b.tabOrdinal ?? 0) ||
-          a.tabId.localeCompare(b.tabId)
-        );
-      });
+    const select = (persisted: PersistedMailbox[]) =>
+      persisted
+        .filter((mailbox) => options.includeTombstoned || !mailbox.tombstonedAt)
+        .filter(
+          (mailbox) => !options.environmentId || mailbox.environmentId === options.environmentId,
+        )
+        .filter(
+          (mailbox) =>
+            !options.projectId ||
+            options.allowCrossProject ||
+            mailbox.projectId === options.projectId,
+        )
+        .filter((mailbox) => {
+          if (!query) return true;
+          return [mailbox.projectName, mailbox.environmentName, mailbox.title, mailbox.tabId]
+            .filter((value): value is string => typeof value === "string")
+            .some((value) => value.toLocaleLowerCase().includes(query));
+        })
+        .filter(
+          (mailbox) =>
+            agentMailCapabilities(mailbox.tabType, mailbox.agent, mailbox.locked).canPull,
+        )
+        .sort((a, b) => {
+          const aCurrent = a.environmentId === options.currentEnvironmentId ? 0 : 1;
+          const bCurrent = b.environmentId === options.currentEnvironmentId ? 0 : 1;
+          return (
+            aCurrent - bCurrent ||
+            a.projectName.localeCompare(b.projectName) ||
+            a.environmentName.localeCompare(b.environmentName) ||
+            (a.tabOrdinal ?? 0) - (b.tabOrdinal ?? 0) ||
+            a.tabId.localeCompare(b.tabId)
+          );
+        });
+    let filtered: readonly PersistedMailbox[];
+    if (Array.isArray(source)) {
+      filtered = select(source);
+    } else {
+      // The whole directory, selected and ordered once per frozen snapshot
+      // and set of filters (efficiency 2001, L-8): the presence pass lists it
+      // every 2 s, and the snapshot object only changes with the store.
+      const key = JSON.stringify([
+        options.includeTombstoned === true,
+        options.projectId ?? null,
+        options.allowCrossProject === true,
+        query ?? null,
+        options.currentEnvironmentId ?? null,
+      ]);
+      const cached = this.listingCache;
+      if (cached?.store === source && cached.key === key) {
+        filtered = cached.filtered;
+      } else {
+        filtered = select(Object.values(source.mailboxes));
+        this.listingCache = Object.isFrozen(source) ? { store: source, key, filtered } : null;
+      }
+    }
     return {
       mailboxes: filtered
         .slice(offset, offset + limit)

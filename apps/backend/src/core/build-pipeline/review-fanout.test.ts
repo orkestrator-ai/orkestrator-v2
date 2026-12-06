@@ -931,6 +931,63 @@ describe("build pipeline multi-model review", () => {
   });
 
   test.each([false, true])(
+    "samples consolidation status again only after an interaction is answered (%s)",
+    async (pending) => {
+      await withPipeline(async ({ service, provider, read }) => {
+        provider.runningConsolidation = true;
+        const originalObserve = provider.observeSession.bind(provider);
+        const events: string[] = [];
+        const started = await service.start(
+          startInput([
+            { agent: "claude", model: "opus" },
+            { agent: "claude", model: "sonnet" },
+          ]),
+        );
+        await advanceUntil(service, read, started.id, "reviewing");
+        for (let attempt = 0; attempt < 20; attempt++) {
+          if ((await read(started.id)).reviewFanout?.consolidation?.state === "sent") break;
+          await service.advanceNow(started.id);
+        }
+        const consolidation = (await read(started.id)).reviewFanout?.consolidation;
+        expect(consolidation?.state).toBe("sent");
+        const id = consolidation!.providerSessionId;
+        const held = Promise.withResolvers<Awaited<ReturnType<typeof originalObserve>>>();
+        Object.assign(provider, { canJoinInteractionObservation: () => true });
+        provider.observeSession = async (sessionId, options?: { fresh?: boolean }) => {
+          if (sessionId !== id) return originalObserve(sessionId);
+          events.push(options?.fresh ? "fresh status" : "status");
+          if (pending && !options?.fresh) return held.promise;
+          return originalObserve(sessionId);
+        };
+        Object.assign(provider, {
+          interactions: {
+            listPendingInteractions: async (sessionId: string) => {
+              if (sessionId !== id) return { requests: [] };
+              events.push("interactions");
+              return { requests: pending ? [{ id: "approval", kind: "command-approval" }] : [] };
+            },
+            resolveInteraction: async (sessionId: string, interactionId: string) => {
+              expect(sessionId).toBe(id);
+              expect(interactionId).toBe("approval");
+              events.push("answer");
+            },
+          },
+        });
+        try {
+          await service.advanceNow(started.id);
+          expect(events).toEqual(
+            pending
+              ? ["status", "interactions", "answer", "fresh status"]
+              : ["status", "interactions"],
+          );
+        } finally {
+          held.resolve({ status: "running" });
+        }
+      });
+    },
+  );
+
+  test.each([false, true])(
     "bounds delayed consolidation usage (never finalizes: %s)",
     async (neverFinalizes) => {
       await withPipeline(async ({ service, read, provider }) => {

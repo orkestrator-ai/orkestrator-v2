@@ -10,9 +10,10 @@ import {
 } from "@/components/ui/context-menu";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { cn } from "@/lib/utils";
-import { useEnvironmentStore, useFilesPanelStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
-import type { FilesPanelTab } from "@/stores";
+import type { FilesPanelTab } from "@/stores/filesPanelStore";
 import { isFilesPanelFileTab } from "@/stores/filesPanelStore";
 import { PullRequestStateIcon } from "@/components/pull-requests/PullRequestStateIcon";
 import { useFilesPanelPullRequestTabs } from "./FilesPanelPullRequests";

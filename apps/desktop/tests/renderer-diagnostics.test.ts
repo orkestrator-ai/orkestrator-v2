@@ -183,11 +183,12 @@ describe("what a renderer's console can place in the saved log", () => {
       expect(info.mock.calls).toEqual([
         [desktopStartupMessage("checking")],
         [desktopStartupMessage("ready")],
+        [desktopStartupMessage("mounted")],
       ]);
       expect(error.mock.calls.flat()).toEqual(
-        DESKTOP_STARTUP_EVENTS.filter((event) => event !== "checking" && event !== "ready").map(
-          desktopStartupMessage,
-        ),
+        DESKTOP_STARTUP_EVENTS.filter(
+          (event) => event !== "checking" && event !== "ready" && event !== "mounted",
+        ).map(desktopStartupMessage),
       );
 
       configureLogger({ level: "info" });

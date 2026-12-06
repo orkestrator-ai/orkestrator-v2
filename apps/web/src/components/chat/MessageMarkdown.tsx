@@ -56,7 +56,7 @@ import {
 } from "@/lib/chat/rich-markdown/incremental-parse";
 import { SourceViewerDialog } from "@/components/chat/rich/CodeBlockViewer";
 import { cn } from "@/lib/utils";
-import { ParsedMarkdownCache, parsedMarkdownCache } from "@/lib/chat/rich-render-cache";
+import { parsedMarkdownCache } from "@/lib/chat/rich-render-cache";
 
 const log = createLogger("web.chat");
 
@@ -385,7 +385,7 @@ function parseSettledMarkdown(
     children: source,
     remarkPlugins: plugins,
   });
-  parsedMarkdownCache.set(key, parsed, ParsedMarkdownCache.estimateBytes(source));
+  parsedMarkdownCache.storeParse(key, source, parsed);
   return parsed;
 }
 

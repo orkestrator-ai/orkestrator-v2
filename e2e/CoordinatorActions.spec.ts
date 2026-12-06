@@ -121,7 +121,7 @@ test("the narrow overlay's card menu marks a card done", async ({ page }) => {
   });
 });
 
-test("real shell measures viewport cutoff, excludes overscan, navigates and resolves live questions", async ({
+test("real shell tracks viewport cutoff, navigates and resolves live questions", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
@@ -146,6 +146,52 @@ test("real shell measures viewport cutoff, excludes overscan, navigates and reso
   await expect(
     page.getByRole("button", { name: "Live blocking question", exact: true }),
   ).toBeVisible();
+});
+
+test("a mounted overscan row cannot displace the tenth Actions card until it enters the viewport", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/coordinator-actions-transcript?viewport-cutoff");
+  await page.getByRole("button", { name: "Find cutoff row" }).click();
+
+  const actions = page.getByRole("region", { name: "Actions", exact: true });
+  const earliest = actions.getByRole("button", { name: "Question at 5", exact: true });
+  const newest = actions.getByRole("button", { name: "Question at 15", exact: true });
+  const row = page.locator('[data-chat-message-key="row-15"]');
+  const position = async (gap: number) => {
+    await expect
+      .poll(() =>
+        row.evaluate((element, offset) => {
+          const scroller = element.closest<HTMLElement>("[data-transcript-scroller]")!;
+          const distance =
+            element.getBoundingClientRect().top - scroller.getBoundingClientRect().bottom;
+          if (Math.abs(distance - offset) <= 1) return true;
+          scroller.scrollTop += distance - offset;
+          return false;
+        }, gap),
+      )
+      .toBe(true);
+  };
+
+  await position(8);
+  await expect(row).not.toBeInViewport();
+  await expect(newest).toHaveCount(0);
+  await expect(earliest).toBeVisible();
+  await page.screenshot({
+    path: path.resolve("output/visual-previews/actions-cutoff-outside.png"),
+  });
+
+  await position(-8);
+  await expect(row).toBeInViewport();
+  await expect(newest).toBeVisible();
+  await expect(earliest).toHaveCount(0);
+  await page.screenshot({ path: path.resolve("output/visual-previews/actions-cutoff-inside.png") });
+
+  await position(8);
+  await expect(newest).toHaveCount(0);
+  await expect(earliest).toBeVisible();
 });
 
 /** The jumped-to item's glow, measured against its row and the scroller. */

@@ -19,7 +19,7 @@ import {
 import "@/lib/chat/rich-markdown/markdown-search";
 import "@/lib/chat/rich-markdown/media-resolver";
 import { richBlockViewKey, richCacheKey, type RichTranscriptScope } from "@/lib/chat/rich-identity";
-import { richRenderScheduler } from "@/lib/chat/rich-render-cache";
+import { parsedMarkdownCache, richRenderScheduler } from "@/lib/chat/rich-render-cache";
 import { useRichContentViewStore } from "@/stores/richContentViewStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { createBrowserGatewayApi, installBrowserGatewayApi } from "@/lib/native/web-gateway";
@@ -29,6 +29,7 @@ import { FakeNodeClient } from "@/test/render-in-node-scope";
 import {
   clearProtectedRichContent,
   clearRichConversationContent,
+  clearRichEnvironmentContent,
   noteRichBackendIdentity,
   noteRichContentConnection,
   registerProtectedRichCache,
@@ -110,6 +111,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("protected rich content clearing", () => {
+  test.each([
+    ["logout", () => clearProtectedRichContent("logout")],
+    ["node", () => clearProtectedRichContent("credentials", { nodeId: "backend-A" })],
+    ["environment", () => clearRichEnvironmentContent("env-1")],
+    ["conversation", () => clearRichConversationContent(scope("env-1"))],
+  ] as const)("%s clears the shared parsed Markdown lane", (_label, clear) => {
+    parsedMarkdownCache.clear();
+    const source = "Protected Markdown";
+    const key = parsedMarkdownCache.key(source);
+    parsedMarkdownCache.storeParse(key, source, <p>{source}</p>);
+    expect(parsedMarkdownCache.get(key)).toBeDefined();
+
+    clear();
+
+    expect(parsedMarkdownCache.get(key)).toBeUndefined();
+    expect(parsedMarkdownCache.stats()).toEqual({ entries: 0, bytes: 0 });
+  });
+
   test("every cache of protected content is registered with the central reset", () => {
     expect(registeredProtectedRichCaches().sort()).toEqual(
       [

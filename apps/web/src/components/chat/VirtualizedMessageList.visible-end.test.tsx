@@ -1,16 +1,23 @@
-/**
- * The coordinator's visible end comes from Virtuoso's range report, not from
- * measuring rows (efficiency plan item 2004, U-5): a streamed token mutates the
- * DOM without moving the range, and must cost no layout read.
- */
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
-import { createRef, useEffect, type ReactNode } from "react";
+import { createRef, useEffect, useRef, type ReactNode } from "react";
 import * as realVirtuoso from "react-virtuoso";
 import type { ListRange } from "react-virtuoso";
 
-/** The rows on screen, as local indices; the stand-in reports them absolutely. */
-let visible: ListRange = { startIndex: 0, endIndex: 4 };
+/** Mounted rows include overscan. Report only changed absolute ranges. */
+let rendered: ListRange = { startIndex: 0, endIndex: 6 };
+let rangeReports: number;
+let reportIntersections: (entries: IntersectionObserverEntry[]) => void;
+const realObserver = globalThis.IntersectionObserver;
+
+class FakeObserver {
+  constructor(callback: (entries: IntersectionObserverEntry[]) => void) {
+    reportIntersections = callback;
+  }
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
 const realVirtuosoSnapshot = { ...realVirtuoso };
 
 function FakeVirtuoso({
@@ -26,10 +33,19 @@ function FakeVirtuoso({
   computeItemKey: (index: number, item: unknown) => string;
   rangeChanged?: (range: ListRange) => void;
 }) {
-  const start = visible.startIndex;
-  const end = Math.min(data.length - 1, visible.endIndex);
+  const start = rendered.startIndex;
+  const end = Math.min(data.length - 1, rendered.endIndex);
+  const last = useRef<ListRange | null>(null);
   useEffect(() => {
-    rangeChanged?.({ startIndex: firstItemIndex + start, endIndex: firstItemIndex + end });
+    const absolute = { startIndex: firstItemIndex + start, endIndex: firstItemIndex + end };
+    if (
+      last.current?.startIndex === absolute.startIndex &&
+      last.current.endIndex === absolute.endIndex
+    )
+      return;
+    last.current = absolute;
+    rangeReports++;
+    rangeChanged?.(absolute);
   }, [firstItemIndex, start, end, rangeChanged]);
   const rows: ReactNode[] = [];
   for (let index = start; index <= end; index++) {
@@ -85,19 +101,43 @@ function list(messages: Row[], onVisibleEnd: (index: number) => void) {
 let rectReads: ReturnType<typeof spyOn>;
 
 beforeEach(() => {
-  visible = { startIndex: 0, endIndex: 4 };
+  rendered = { startIndex: 0, endIndex: 6 };
+  rangeReports = 0;
+  globalThis.IntersectionObserver = FakeObserver as unknown as typeof IntersectionObserver;
   rectReads = spyOn(HTMLElement.prototype, "getBoundingClientRect");
 });
 
 afterEach(() => {
   rectReads.mockRestore();
   cleanup();
+  globalThis.IntersectionObserver = realObserver;
 });
 
-test("the visible end is the end of the range Virtuoso reports", () => {
+function intersect(container: HTMLElement, id: string, height: number) {
+  const target = container.querySelector(`[data-chat-message-key="${id}"]`)!;
+  expect(target).toBeTruthy();
+  act(() =>
+    reportIntersections([
+      {
+        target,
+        isIntersecting: height >= 0,
+        intersectionRect: new DOMRect(0, 0, 1, Math.max(0, height)),
+      } as IntersectionObserverEntry,
+    ]),
+  );
+}
+
+test("the viewport cutoff changes while Virtuoso's expanded range stays still", () => {
   const ends: number[] = [];
-  render(list(rows(20), (end) => ends.push(end)));
+  const { container } = render(list(rows(20), (end) => ends.push(end)));
+  intersect(container, "m-4", 1);
+  intersect(container, "m-5", 0);
   expect(ends.at(-1)).toBe(4);
+  intersect(container, "m-5", 1);
+  expect(ends.at(-1)).toBe(5);
+  intersect(container, "m-5", 0);
+  expect(ends.at(-1)).toBe(4);
+  expect(rangeReports).toBe(1);
 });
 
 test("a DOM mutation that leaves the range alone reads no row geometry", async () => {
@@ -106,6 +146,7 @@ test("a DOM mutation that leaves the range alone reads no row geometry", async (
   const report = (end: number) => ends.push(end);
   const messages = rows(20);
   const view = render(list(messages, report));
+  intersect(view.container, "m-4", 1);
   rectReads.mockClear();
   const reported = ends.length;
 
@@ -123,22 +164,16 @@ test("a DOM mutation that leaves the range alone reads no row geometry", async (
   expect(ends.length).toBe(reported);
 });
 
-test("a scroll that moves the range reports the new end", () => {
+test("a prepend updates the cutoff without a new absolute range or intersection report", () => {
   const ends: number[] = [];
-  const messages = rows(20);
-  const view = render(list(messages, (end) => ends.push(end)));
-  visible = { startIndex: 5, endIndex: 9 };
-  view.rerender(list(messages.slice(), (end) => ends.push(end)));
-  expect(ends.at(-1)).toBe(9);
-});
-
-test("earlier history paged in front keeps the end on the same row", () => {
-  const ends: number[] = [];
+  const report = (end: number) => ends.push(end);
   const messages = rows(20, 10);
-  const view = render(list(messages, (end) => ends.push(end)));
+  const view = render(list(messages, report));
+  intersect(view.container, "m-14", 1);
   expect(ends.at(-1)).toBe(4);
-  // Ten earlier rows arrive in front; the reader still sees the same rows.
-  visible = { startIndex: 10, endIndex: 14 };
-  view.rerender(list([...rows(10), ...messages], (end) => ends.push(end)));
+
+  rendered = { startIndex: 10, endIndex: 16 };
+  view.rerender(list([...rows(10), ...messages], report));
+  expect(rangeReports).toBe(1);
   expect(ends.at(-1)).toBe(14);
 });

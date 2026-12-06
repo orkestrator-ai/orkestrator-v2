@@ -45,10 +45,13 @@ function share<T>(previous: unknown, next: T, depth: number): T {
     return (reused ? result : next) as T;
   }
   if (isPlainObject(previous) && isPlainObject(next)) {
+    const prototype = Object.getPrototypeOf(next);
     const nextKeys = Object.keys(next);
-    let equal = nextKeys.length === Object.keys(previous).length;
+    let equal =
+      prototype === Object.getPrototypeOf(previous) &&
+      nextKeys.length === Object.keys(previous).length;
     let reused = false;
-    const result: Record<string, unknown> = {};
+    const result: Record<string, unknown> = Object.create(null);
     for (const key of nextKeys) {
       const held = Object.prototype.hasOwnProperty.call(previous, key);
       const before = held ? previous[key] : undefined;
@@ -59,7 +62,8 @@ function share<T>(previous: unknown, next: T, depth: number): T {
     }
     if (equal) return previous as T;
     // Nothing of the previous value survives: the new value as it came.
-    return (reused ? result : next) as T;
+    // Writes to the null-prototype copy create own data properties, even "__proto__".
+    return reused ? (Object.setPrototypeOf(result, prototype) as T) : next;
   }
   return next;
 }

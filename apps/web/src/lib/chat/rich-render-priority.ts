@@ -175,6 +175,22 @@ export class TranscriptRowVisibilityTracker implements RichBlockObserver {
   private readonly rows = new Map<string, RowVisibility>();
   private readonly elements = new Map<string, Element>();
   private readonly keysByElement = new WeakMap<Element, string>();
+  private readonly intersectingRows = new Set<Element>();
+  private readonly intersectionListeners = new Set<() => void>();
+
+  /** Rows confirmed by the browser, excluding the virtualizer's expanded range. */
+  getIntersectingRows(): ReadonlySet<Element> {
+    return this.intersectingRows;
+  }
+
+  subscribeToIntersections(listener: () => void): () => void {
+    this.intersectionListeners.add(listener);
+    return () => this.intersectionListeners.delete(listener);
+  }
+
+  private notifyIntersections(): void {
+    for (const listener of this.intersectionListeners) listener();
+  }
   /** Observed block elements (one block per element). */
   private readonly blockElements = new Map<Element, BlockVisibility>();
 
@@ -192,6 +208,7 @@ export class TranscriptRowVisibilityTracker implements RichBlockObserver {
     if (typeof IntersectionObserver === "undefined") return null;
     this.observer = new IntersectionObserver(
       (entries) => {
+        let changed = false;
         for (const entry of entries) {
           const block = this.blockElements.get(entry.target);
           if (block) {
@@ -199,10 +216,23 @@ export class TranscriptRowVisibilityTracker implements RichBlockObserver {
             continue;
           }
           const key = this.keysByElement.get(entry.target);
-          if (key !== undefined) this.rows.get(key)?.set(entry.isIntersecting);
+          if (key === undefined || this.elements.get(key) !== entry.target) continue;
+          this.rows.get(key)?.set(entry.isIntersecting);
+          // The implicit root also clips to the transcript scroller. An
+          // edge contact has no visible pixels, even when isIntersecting is true.
+          if (entry.isIntersecting && entry.intersectionRect.height > 0) {
+            if (!this.intersectingRows.has(entry.target)) {
+              this.intersectingRows.add(entry.target);
+              changed = true;
+            }
+          } else if (this.intersectingRows.delete(entry.target)) {
+            changed = true;
+          }
         }
+        if (changed) this.notifyIntersections();
       },
-      { threshold: 0 },
+      // Report movement from edge contact to a positive intersection too.
+      { threshold: [0, 1e-7] },
     );
     return this.observer;
   }
@@ -251,7 +281,7 @@ export class TranscriptRowVisibilityTracker implements RichBlockObserver {
   /** Observe a mounted row element; returns the unobserve function. */
   observe(key: string, element: Element): () => void {
     const previous = this.elements.get(key);
-    if (previous && previous !== element) this.observer?.unobserve(previous);
+    if (previous && previous !== element) this.unobserveRow(previous);
     this.elements.set(key, element);
     this.keysByElement.set(element, key);
     // A synchronous first answer (layout is clean when a row's ref attaches),
@@ -263,11 +293,20 @@ export class TranscriptRowVisibilityTracker implements RichBlockObserver {
     return () => {
       if (this.elements.get(key) !== element) return;
       this.elements.delete(key);
-      this.observer?.unobserve(element);
+      this.unobserveRow(element);
       // A row that leaves the render window keeps no state behind.
       this.rows.get(key)?.set(true);
       this.rows.delete(key);
     };
+  }
+
+  private unobserveRow(element: Element): void {
+    this.observer?.unobserve(element);
+    if (this.intersectingRows.delete(element)) {
+      // Ref cleanup can run during commit. Publish after the remaining rows
+      // have their current indices and the parent has had a chance to unmount.
+      queueMicrotask(() => this.notifyIntersections());
+    }
   }
 
   private intersectsRoot(element: Element): boolean | null {
@@ -294,6 +333,7 @@ export class TranscriptRowVisibilityTracker implements RichBlockObserver {
     this.observer?.disconnect();
     this.observer = null;
     this.elements.clear();
+    this.intersectingRows.clear();
     this.rows.clear();
     this.blockElements.clear();
   }

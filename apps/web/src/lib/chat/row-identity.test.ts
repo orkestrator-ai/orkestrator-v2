@@ -103,6 +103,21 @@ describe("shareEqual", () => {
     expect(shareEqual({ a: 1 }, next)).toBe(next);
   });
 
+  test("partially shared JSON preserves its own __proto__ key and prototype", () => {
+    const previous = JSON.parse('{"__proto__":{"value":1},"retained":{"a":1}}');
+    const next = JSON.parse('{"__proto__":{"value":2},"retained":{"a":1}}');
+    const shared = shareEqual(previous, next);
+    expect(shared.retained).toBe(previous.retained);
+    expect(Object.keys(shared)).toEqual(Object.keys(next));
+    expect(Object.getPrototypeOf(shared)).toBe(Object.getPrototypeOf(next));
+    expect(JSON.stringify(shared)).toBe(JSON.stringify(next));
+
+    Object.setPrototypeOf(next, null);
+    const withoutPrototype = shareEqual(shared, next);
+    expect(Object.getPrototypeOf(withoutPrototype)).toBeNull();
+    expect(JSON.stringify(withoutPrototype)).toBe(JSON.stringify(next));
+  });
+
   test("class instances and functions compare by identity", () => {
     const fn = () => 1;
     expect(shareEqual({ fn }, { fn: () => 1 }).fn).not.toBe(fn);

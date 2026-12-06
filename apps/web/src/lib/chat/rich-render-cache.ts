@@ -15,7 +15,7 @@
  *   revision; transient ones are not, so a retry can succeed.
  * - Counters are content-free.
  */
-import { useSyncExternalStore } from "react";
+import { isValidElement, useSyncExternalStore, type ReactElement } from "react";
 import { FRONTEND_RENDER_POLICY } from "@orkestrator/protocol/rich-content-policy";
 
 export type RichRenderLane = "highlight" | "diagram";
@@ -422,9 +422,8 @@ export interface ParsedMarkdownCounters {
  *
  * Synchronous, unlike the highlight and diagram lanes, and bounded on both
  * axes: at most `maxEntries` entries and `maxBytes` estimated bytes, least
- * recently used first out. The estimate charges each entry for its source
- * twice over (the source, and the text nodes and elements built from it) plus
- * a fixed overhead. The cache holds message text, so the protected-content
+ * recently used first out. The estimate includes the source key and the
+ * retained element tree. The cache holds message text, so the protected-content
  * resets clear it (`rich-content-reset.ts`). Counters are content-free.
  */
 export class ParsedMarkdownCache {
@@ -447,9 +446,30 @@ export class ParsedMarkdownCache {
     },
   ) {}
 
-  /** Estimated retained bytes of a parsed block (UTF-16 source, element tree). */
-  static estimateBytes(source: string): number {
-    return 512 + source.length * 4;
+  storeParse(key: string, source: string, parsed: ReactElement): void {
+    // Count the source key and charge separately for the objects, arrays
+    // and strings retained by the rendered tree. Short markup (such as
+    // repeated emphasis) can produce many elements per source character.
+    let bytes = 512 + source.length * 2;
+    const pending: unknown[] = [parsed];
+    const seen = new WeakSet<object>();
+    while (pending.length > 0 && bytes <= this.limits.maxBytes / 4) {
+      const value = pending.pop();
+      if (typeof value === "string") {
+        bytes += 32 + value.length * 2;
+      } else if (typeof value === "object" && value !== null && !seen.has(value)) {
+        seen.add(value);
+        if (isValidElement(value)) {
+          bytes += 256;
+          pending.push(value.key, value.props);
+        } else {
+          const children = Object.values(value);
+          bytes += 64 + children.length * 16;
+          for (const child of children) pending.push(child);
+        }
+      }
+    }
+    this.set(key, parsed, bytes);
   }
 
   private optionId(option: object): number {

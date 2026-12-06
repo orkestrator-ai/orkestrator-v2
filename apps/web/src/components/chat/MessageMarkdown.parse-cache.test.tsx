@@ -6,6 +6,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cleanup, screen } from "@testing-library/react";
 import { renderInAppCommandScope as render } from "@/test/render-in-node-scope";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
 import type { PluggableList } from "unified";
 import { ParsedMarkdownCache, parsedMarkdownCache } from "@/lib/chat/rich-render-cache";
 import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
@@ -97,6 +100,31 @@ describe("ParsedMarkdownCache bounds", () => {
     cache.set(cache.key("huge", OPTIONS), "H", 26);
     expect(cache.counters.oversized).toBe(1);
     expect(cache.get(cache.key("huge", OPTIONS))).toBeUndefined();
+  });
+
+  test("dense parsed elements reach the byte bound before equal-length plain text", () => {
+    const limits = { maxEntries: 256, maxBytes: 512 * 1024 };
+    const denseCache = new ParsedMarkdownCache(limits);
+    const plainCache = new ParsedMarkdownCache(limits);
+    const plugins = [remarkGfm, remarkBreaks];
+    for (let index = 0; index < 12; index++) {
+      const dense = `${index} ${"*a* ".repeat(220)}`;
+      const plain = dense.replaceAll("*", "x");
+      for (const [source, cache] of [
+        [dense, denseCache],
+        [plain, plainCache],
+      ] as const) {
+        cache.storeParse(
+          cache.key(source, plugins),
+          source,
+          Markdown({ children: source, remarkPlugins: plugins }),
+        );
+      }
+    }
+    expect(denseCache.counters.evicted).toBeGreaterThan(0);
+    expect(denseCache.counters.oversized).toBe(0);
+    expect(denseCache.stats().entries).toBeLessThan(10);
+    expect(plainCache.stats().entries).toBe(12);
   });
 
   test("options are compared by identity", () => {

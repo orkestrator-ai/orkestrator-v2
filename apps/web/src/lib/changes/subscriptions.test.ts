@@ -6,6 +6,7 @@ import {
   type ChangeProjection,
   type ChangeProjectionEvent,
   type ChangeViewResult,
+  type CanonicalToolPresentation,
 } from "@orkestrator/protocol/change-resources";
 import { invoke } from "@/lib/native/backend";
 import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
@@ -365,13 +366,13 @@ describe("change projection subscriptions", () => {
   describe("tool rows a change event names (plan item 2004, R-3)", () => {
     const scope = { environmentId: "env-1", provider: "codex", conversationId: "s" };
     const effectKey = (operationId: string) => `tool-effect/operation/${operationId}/live`;
-    const presentationOf = (operationId: string, revision = 1) => ({
+    const presentationOf = (operationId: string, revision = 1): CanonicalToolPresentation => ({
       schemaVersion: 1,
       operationId,
       attemptId: "attempt-1",
       revision,
       toolKind: "file-edit",
-      lifecycle: { phase: "completed", executionOccurrence: "executed" },
+      lifecycle: { phase: "succeeded", executionOccurrence: "started" },
       changes: [{ role: "effect", resourceKey: effectKey(operationId), prominence: "primary" }],
     });
     let requested: string[][];
@@ -417,6 +418,64 @@ describe("change projection subscriptions", () => {
       await settle();
       expect(requested).toEqual([]);
       release();
+    });
+
+    test("an unrelated projection retries the failed final effect refresh for an attributed row", async () => {
+      const key = "env-1\0codex\0s\0a";
+      const store = appCommandStore(changeProjectionStore);
+      const payload: CanonicalToolPresentation = {
+        ...presentationOf("op-a"),
+        changes: [
+          {
+            role: "payload",
+            resourceKey: "tool-payload/operation/op-a/live",
+            prominence: "primary",
+          },
+        ],
+      };
+      invokeMock.mockResolvedValueOnce({ presentations: { a: payload }, projections: {} });
+      const release = await mountRows(["a"]);
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(payload.changes);
+      invokeMock.mockRejectedValueOnce(new Error("Temporary transport failure"));
+
+      emit({ kind: "projection", projection: projection(2, { resourceKey: effectKey("op-a") }) });
+      await settle();
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(payload.changes);
+
+      const refreshed = presentationOf("op-a", 2);
+      invokeMock.mockResolvedValueOnce({ presentations: { a: refreshed }, projections: {} });
+      emit({ kind: "projection", projection: projection(3, { resourceKey: effectKey("op-b") }) });
+      await settle();
+      expect(store.getState().toolPresentations.get(key)?.changes).toEqual(refreshed.changes);
+
+      emit({ kind: "projection", projection: projection(4, { resourceKey: effectKey("op-b") }) });
+      await settle();
+      expect(requested).toEqual([]);
+      release();
+    });
+
+    test("a projection refreshes a row whose initial presentation is still pending", async () => {
+      let resolveInitial!: (answer: unknown) => void;
+      invokeMock.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInitial = resolve;
+          }),
+      );
+      const release = await mountRows(["a"]);
+      const key = "env-1\0codex\0s\0a";
+      const store = appCommandStore(changeProjectionStore);
+      try {
+        expect(store.getState().toolPresentations.has(key)).toBe(false);
+        emit({ kind: "projection", projection: projection(2) });
+        await settle();
+        expect(requested).toEqual([["a"]]);
+        expect(store.getState().toolPresentations.get(key)?.operationId).toBe("op-a");
+      } finally {
+        resolveInitial({ presentations: { a: presentationOf("op-a") }, projections: {} });
+        await settle();
+        release();
+      }
     });
 
     test("an equal-revision reply keeps the held entry's identity", async () => {

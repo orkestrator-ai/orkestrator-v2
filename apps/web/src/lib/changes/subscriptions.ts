@@ -96,7 +96,10 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
   /** Keys with a read in flight, by the connection epoch it started in. */
   const reading = new Map<string, number>();
 
-  const toolInterest = new Map<string, { scope: ToolScope; callId: string; count: number }>();
+  const toolInterest = new Map<
+    string,
+    { scope: ToolScope; callId: string; count: number; refresh?: symbol; retry?: boolean }
+  >();
   const batches = new Map<string, PendingBatch>();
   const requestedTools = new Set<string>();
   let batchScheduled = false;
@@ -189,6 +192,7 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
           if (disposed) return;
           connectionEpoch++;
           store.getState().resync();
+          for (const entry of toolInterest.values()) entry.retry = false;
           reconcileToolPresentations();
           for (const key of interest.keys()) requestChangeRead(key);
         },
@@ -261,9 +265,10 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
     const parts = parseChangeResourceKey(resourceKey);
     const operationId = parts?.ownerKind === "operation" ? parts.ownerId : null;
     const presentations = store.getState().toolPresentations;
-    for (const [key, { scope, callId }] of toolInterest) {
+    for (const [key, { scope, callId, retry }] of toolInterest) {
       const presentation = presentations.get(key);
       if (
+        retry ||
         !presentation ||
         presentation.operationId === operationId ||
         presentation.changes.some((change) => change.resourceKey === resourceKey)
@@ -282,6 +287,19 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
       for (let index = 0; index < callIds.length; index += 200) {
         const slice = callIds.slice(index, index + 200);
         const epoch = connectionEpoch;
+        const refresh = Symbol();
+        const keys = slice.map((callId) =>
+          toolPresentationKey(batch.environmentId, batch.provider, batch.conversationId, callId),
+        );
+        for (const key of keys) {
+          const entry = toolInterest.get(key);
+          if (entry) {
+            entry.refresh = refresh;
+            // Consume the pending retry when its request starts. A failed
+            // retry re-arms it, while unrelated events during it do no work.
+            entry.retry = false;
+          }
+        }
         void api()
           .getToolChangePresentations({
             environmentId: batch.environmentId,
@@ -293,32 +311,20 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
             if (epoch !== connectionEpoch || disposed) return;
             const state = store.getState();
             state.applyToolPresentations(
-              slice.map((callId) => [
-                toolPresentationKey(
-                  batch.environmentId,
-                  batch.provider,
-                  batch.conversationId,
-                  callId,
-                ),
-                result.presentations[callId] ?? null,
-              ]),
+              slice.map((callId, offset) => [keys[offset]!, result.presentations[callId] ?? null]),
             );
             for (const projection of Object.values(result.projections)) {
               if (isChangeProjection(projection)) state.applyProjection(projection);
             }
           })
           .catch(() => {
-            // A failed read: rows keep the transcript's presentation, and a
-            // later request asks again.
-            for (const callId of slice) {
-              requestedTools.delete(
-                toolPresentationKey(
-                  batch.environmentId,
-                  batch.provider,
-                  batch.conversationId,
-                  callId,
-                ),
-              );
+            if (epoch !== connectionEpoch || disposed) return;
+            // A later projection can retry a mounted row even if that event
+            // names a different operation. Keep one flag per mounted row.
+            for (const key of keys) {
+              const entry = toolInterest.get(key);
+              if (entry?.refresh === refresh) entry.retry = true;
+              if (!entry || entry.refresh === refresh) requestedTools.delete(key);
             }
           });
       }
@@ -358,7 +364,7 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
     queue.length = 0;
     queued.clear();
     reading.clear();
-    connectionEpoch = 0;
+    connectionEpoch++;
     batches.clear();
     requestedTools.clear();
     toolInterest.clear();

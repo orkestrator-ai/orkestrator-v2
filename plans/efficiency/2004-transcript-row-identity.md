@@ -3,7 +3,7 @@ id: 2004
 title: "Transcript row identity and per-update passes"
 phase: 2
 plan: "U-1, U-5, U-7, U-8, R-3"
-status: done
+status: in-progress
 depends_on: [1004]
 blocked_by: ""
 owner: "pipeline df7fc0cc5836"
@@ -43,8 +43,8 @@ derived from an unchanged source row keeps its object identity, so
 - [x] **Baseline.** With the Profiler fixture the earlier E12 batch used (or a new one beside it), record commits and rendered-row counts for a streaming turn over a transcript that contains mail, a goal turn, a sub-agent carrier, a background task and an artifact. This item is structural enough to need the baseline.
 - [x] **U-1, source-keyed caches.** Cache the peer-mail, goal-turn and sub-agent presentations in a `WeakMap` keyed on the source row object. Use the existing cached `presentPeerMailRows` in the native tab.
 - [x] **U-1, decorating stages.** Make the four decorating stages (background tasks, pinned agent parts, artifact publication merge, sub-agent request text) return the previous output object when the source row and the decoration inputs are identical.
-- [x] **U-5.** Derive the visible end from the existing `rangeChanged` handler and drop the per-mutation re-observe and measure.
-- [x] **U-7.** Fold adjacent passes over the transcript, and split settled rows from the live tail so settled rows are processed once. Do this after U-1 so the baseline separates the two effects.
+- [x] **U-5.** Derive the visible end from observed row intersections and drop the per-mutation re-observe and measure.
+- [ ] **U-7.** Fold adjacent passes over the transcript, and split settled rows from the live tail so settled rows are processed once. Do this after U-1 so the baseline separates the two effects.
 - [x] **U-8.** Add a bounded parsed-markdown lane to `rich-render-cache` (byte and count bounds), keyed on the settled text and render options.
 - [x] **R-3.** Reconcile only the tool rows whose presentation references the event's resource key (or debounce the reconcile); skip store replacement when the reply's revision equals the stored one; select only the hook's own projections with `useShallow`.
 
@@ -144,30 +144,30 @@ No box was struck.
   - A replaced source row (a `revisedMessages` copy) is a new key and is
     built afresh; a changed row's content makes `shareEqual` return a new
     object, so it re-renders.
-- **U-5.** The visible end comes from Virtuoso's `rangeChanged`
-  (`range.endIndex`), kept absolute so a history prepend re-expresses it
-  against the new `firstItemIndex`. The observer effect is gone.
+- **U-5.** The coordinator reads the last intersecting row from the existing
+  transcript IntersectionObserver. A history prepend re-reads the local
+  indices of those rows even if no observer or virtualizer event fires.
 - **U-7 (plain folds, Decision 3).**
   - `collectRenderedBackgroundTaskIds` and `createNativeAgentSettleAnchors`
     are cached per transcript array, so each runs once per update.
   - The authoritative-ids pass and the has-user check are one memoised pass.
   - The display-ids filter and map are one loop.
   - Mail, goal and `/subork` presentation are one pass, cached per row.
-  - Settled rows are derived once: every per-row derivation is now a cache
-    hit for an unchanged source row, so a token batch builds no new settled
-    row (60 → 0 objects in the fixture below). The remaining linear walks are
-    identity lookups; restructuring them is left to 3002, as Decision 3
-    recommends.
+  - 2026-12-06 review: the folds and identity reuse are in place. Background
+    task decoration and pinned-part extraction still process settled rows on
+    live updates. Skipping that work and measuring it separately from U-1
+    remain open.
 - **U-8.** `ParsedMarkdownCache` in `rich-render-cache.ts`: an LRU of parsed
   markdown element trees keyed on the settled text and the identity of the
-  plugin and component options. Bounds: 256 entries and 8 MiB (estimated as
-  `512 + 4 × source length`); an entry over a quarter of the byte bound is
+  plugin and component options. Bounds: 256 entries and 8 MiB, with an
+  estimated charge for the source key, elements, props, arrays and strings.
+  An entry over a quarter of the byte bound is
   never stored. A streaming (`live`) block is not cached. Every rich-content
   clear (logout, node, environment, conversation) empties it.
 - **R-3.** A projection event re-requests only tool rows whose presentation
   names the event's operation or lists the event's resource key, plus rows
-  that have no presentation yet (so delayed evidence still converges). A
-  resync still reconciles every row. An equal-revision reply with equal
+  that have no presentation or whose latest refresh failed. A resync still
+  reconciles every mounted row. An equal-revision reply with equal
   content keeps the store entry, and the store state when nothing changed.
   `useToolChangePresentation` selects only its own projections with
   `useShallow`.
@@ -212,9 +212,8 @@ Other findings, from their tests:
 - The native tab now uses the shared peer-mail presenter, which strips system
   instructions before the carrier check and dedupes mail by id, as the tmux
   tab already did.
-- The coordinator's visible end is Virtuoso's rendered range, which can
-  include a row inside its bottom overscan; before, it was the last row whose
-  rectangle intersected the viewport.
+- Coordinator Actions use the actual viewport cutoff, so rows mounted in
+  bottom overscan cannot displace cards from the ten-card list.
 - `collectRenderedBackgroundTaskIds` now returns a `ReadonlySet`.
 - The render-count test counts `NativeMessage` row renders. A settled
   `MailTile` or `ArtifactPart` renders only inside its row, so a row that
@@ -225,9 +224,25 @@ Other findings, from their tests:
 - Run on this branch (2026-12-06): web typecheck, `bun fmt --check` and
   oxlint on the touched files, the 50 owning test files (1,291 tests, all
   passing) and `mise run test:browser` (passed, 922 s).
-- Not run here: the `dev:test` frontend cycle with a fake model (stream a
-  turn, scroll away and back, switch environment mid-turn, reload). No visual
-  change is intended. Review preparation should run it.
+- Address Findings (2026-12-06): the 27 owning test files passed all 782
+  tests. Web and browser-spec typechecks passed. The real Virtuoso browser
+  regression confirmed that an overscan row leaves the tenth card in place
+  until its row enters the viewport, and that scrolling back restores the
+  displaced card.
+- The credential-free `dev:test --fixture --headless --agent-platforms pi`
+  profile `address-transcript-2004-df7fc0` passed the real browser gateway
+  smoke and the loopback-model transcript cycle at 1440 × 950. The test
+  streamed a reply, scrolled away and back, switched to a second fixture
+  environment while the reply was in flight, released the final chunk there,
+  then returned and reloaded. The settled reply and idle controls persisted.
+  The profile was stopped and reset.
+- A production-mode Bun heap probe with 32 distinct Markdown parses per case
+  held 32 plain entries (about 1.79 MiB heap growth) and seven dense entries
+  (about 3.00 MiB heap growth after 25 evictions). Each of the larger dense
+  parses exceeded the per-entry estimate limit and was skipped. This was an
+  isolated parser probe.
+- The item remains in progress for the remaining U-7 settled-row processing
+  work.
 
 ## Work log
 

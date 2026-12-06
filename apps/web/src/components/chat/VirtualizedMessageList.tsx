@@ -423,16 +423,6 @@ export function VirtualizedMessageList<TMessage>({
   annotation,
 }: VirtualizedMessageListProps<TMessage>) {
   const rootRef = useRef<HTMLDivElement>(null);
-  // The visible end comes from Virtuoso's own range report (`handleRangeChanged`
-  // below), not from measuring rows: re-observing and measuring every mounted
-  // row on each DOM mutation cost a layout read per row per streamed token
-  // (efficiency plan item 2004, U-5).
-  const onVisibleEndRef = useRef(onVisibleEnd);
-  useLayoutEffect(() => {
-    onVisibleEndRef.current = onVisibleEnd;
-  }, [onVisibleEnd]);
-  /** The last reported end, as Virtuoso's absolute index (stable across prepends). */
-  const visibleEndAbsoluteRef = useRef<number | null>(null);
   const findInstanceId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const matchHighlightName = `agent-chat-find-match-${findInstanceId}`;
   const currentHighlightName = `agent-chat-find-current-${findInstanceId}`;
@@ -583,6 +573,21 @@ export function VirtualizedMessageList<TMessage>({
   // in Virtuoso's overscan request idle prefetch rather than visible work.
   const [tracker] = useState(() => new TranscriptRowVisibilityTracker());
   useEffect(() => () => tracker.dispose(), [tracker]);
+  useLayoutEffect(() => {
+    if (!onVisibleEnd) return;
+    const report = () => {
+      let end = -1;
+      for (const row of tracker.getIntersectingRows()) {
+        const index = Number(row.getAttribute("data-chat-message-index"));
+        if (Number.isSafeInteger(index) && index < messages.length) end = Math.max(end, index);
+      }
+      onVisibleEnd(end);
+    };
+    // A history prepend shifts the visible rows' local indices without
+    // changing their intersection or Virtuoso's absolute rendered range.
+    report();
+    return tracker.subscribeToIntersections(report);
+  }, [firstItemIndex, messages.length, onVisibleEnd, tracker]);
 
   // The row holding the reader's selection or focus: kept mounted (bounded)
   // and, for a selection, a reason to pause auto-follow.
@@ -746,8 +751,6 @@ export function VirtualizedMessageList<TMessage>({
         }
       }
       latestRangeRef.current = range;
-      visibleEndAbsoluteRef.current = range.endIndex + firstItemIndex;
-      if (range.endIndex >= 0) onVisibleEndRef.current?.(range.endIndex);
 
       if (protectedRow === null) return;
       if (keepMountedOverscan(protectedRow, range) === null) {
@@ -766,13 +769,6 @@ export function VirtualizedMessageList<TMessage>({
     },
     [appliedOverscan, firstItemIndex, messages.length],
   );
-  // Earlier history paged in front moves every local index without a new
-  // range report; re-express the last end, and report it to a late listener.
-  useEffect(() => {
-    const absolute = visibleEndAbsoluteRef.current;
-    if (absolute === null || !onVisibleEnd || messages.length === 0) return;
-    onVisibleEnd(Math.max(0, Math.min(absolute - firstItemIndex, messages.length - 1)));
-  }, [firstItemIndex, messages.length, onVisibleEnd]);
   // A bounded navigation's target row stays mounted while it converges,
   // within the same bound as a selection; beyond it the target is released
   // (the navigation then re-navigates by index rather than holding it).

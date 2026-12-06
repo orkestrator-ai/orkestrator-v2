@@ -1672,7 +1672,7 @@ export function startAssignedContainerRuntimeTask(
   environmentId: string,
   context: CommandContext,
   identity: ContainerMutationIdentity = {},
-): Promise<string | null> {
+): Promise<{ containerId: string; labels?: ContainerStartLabels } | null> {
   return enqueueEnvironmentLifecycleOperation(environmentId, context, async () => {
     const environment = await context.storage.getEnvironment(environmentId);
     if (!environment) throw new Error(`Environment not found: ${environmentId}`);
@@ -1680,7 +1680,7 @@ export function startAssignedContainerRuntimeTask(
     assertEnvironmentDeletionNotRequested(environment, environment.id);
     if (!environment.containerId) return null;
     const runtime = await startContainerRuntime(environment, context, identity);
-    return runtime.replayed ? environment.containerId : runtime.containerId;
+    return runtime.replayed ? { containerId: environment.containerId } : runtime;
   });
 }
 

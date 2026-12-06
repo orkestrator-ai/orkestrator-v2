@@ -2317,6 +2317,71 @@ describe("NativeAgentService", () => {
     },
   );
 
+  test.each([false, true])(
+    "OpenCode validates cold-catalogue controls when changing model: %s",
+    async (changeModel) => {
+      const heldModel = "opencode-go/held";
+      const targetModel = "opencode-go/target";
+      const models = [heldModel, targetModel].map((id) => ({
+        platform: "opencode" as const,
+        id,
+        label: id,
+        reasoning: [{ id: "high", label: "High" }],
+      }));
+      const catalogRequested = Promise.withResolvers<void>();
+      const catalog = Promise.withResolvers<typeof models>();
+      let windowReads = 0;
+      const stub = createProviderStub("opencode", {
+        sessionStateSnapshot: async () => ({ status: "idle", sessionModelId: heldModel }),
+        interactiveSnapshot: async () => {
+          windowReads += 1;
+          return { status: "idle", messages: [], sessionModelId: heldModel };
+        },
+      });
+      const invoke: Invoke = async <T>(command: string): Promise<T> => {
+        if (command !== "get_native_agent_model_catalog") {
+          throw new Error(`Unexpected backend command: ${command}`);
+        }
+        catalogRequested.resolve();
+        return (await catalog.promise) as T;
+      };
+      await withService(
+        { prefix: "ork-cold-control-catalogue-", provider: async () => stub.provider, invoke },
+        async ({ service }) => {
+          const identity = {
+            environmentId: "env-1",
+            agent: "opencode" as const,
+            logicalSessionKey: "cold-controls",
+          };
+          await service.ensureSession(identity);
+          const initial = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+          expect(
+            initial.status === "snapshot" && initial.value.composer?.models.map(({ id }) => id),
+          ).toEqual([heldModel]);
+
+          const update = {
+            ...(changeModel ? { modelId: targetModel } : {}),
+            reasoningId: "high",
+          };
+          const before = windowReads;
+          const pending = service.updateProjectionControls({ ...identity, update });
+          // Attach a rejection handler before yielding to the state read.
+          const outcome = pending.catch((error: unknown) => error);
+          try {
+            await catalogRequested.promise;
+            await Bun.sleep(0);
+            expect(windowReads).toBe(before);
+          } finally {
+            catalog.resolve(models);
+            await outcome;
+          }
+          await expect(pending).resolves.toBeDefined();
+          expect(windowReads).toBe(before + 1);
+        },
+      );
+    },
+  );
+
   test("progressive OpenCode state persists compact last-assistant evidence", async () => {
     const stub = createProviderStub("opencode", {
       sessionStateSnapshot: async () => ({

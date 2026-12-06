@@ -364,16 +364,18 @@ echo "Verifying firewall rules..."
 # These checks ask for names off the allowlist on purpose. The name-check
 # daemon does not count refusals while this marker exists (and ignores one
 # older than two minutes), so the report's counts are the workload's own.
-if [ "$FILTER_STATE" = enforced ]; then
-    trap 'rm -f "$ORK_FILTER_QUIET"' EXIT
-    : > "$ORK_FILTER_QUIET"
-fi
 # The readiness probes below are independent, so they run together and are
 # judged afterwards in a fixed order (efficiency report D-6): a boot waits for
 # the slowest probe rather than their sum. Each runs in its own subshell with
 # errexit and the fail-closed trap off, because a probe that is meant to fail
 # must not end the boot; its verdict is the status it records.
 PROBE_DIR=$(mktemp -d)
+cleanup_probes() {
+    rm -rf -- "$PROBE_DIR"
+    if [ "$FILTER_STATE" = enforced ]; then rm -f "$ORK_FILTER_QUIET"; fi
+}
+trap cleanup_probes EXIT
+if [ "$FILTER_STATE" = enforced ]; then : > "$ORK_FILTER_QUIET"; fi
 PROBE_PIDS=()
 run_probe() {
     local name="$1"
@@ -386,7 +388,7 @@ run_probe() {
     ) &
     PROBE_PIDS+=("$!")
 }
-probe_status() { cat "$PROBE_DIR/$1" 2>/dev/null || echo 99; }
+probe_status() { cat "$PROBE_DIR/$1" 2>/dev/null; }
 
 # Probe a reserved example host the allowlist does not name: a user may allow
 # example.com itself, which must not make every boot fail.
@@ -443,10 +445,18 @@ wait_probes
 if [ -z "$BLOCKED_PROBE" ]; then
     iptables -C OUTPUT -j REJECT --reject-with icmp-admin-prohibited
     echo "Firewall verification passed - every example host is allowed; the final REJECT rule is in place"
-elif [ "$(probe_status blocked)" = 0 ]; then
-    echo "ERROR: Firewall verification failed - was able to reach https://$BLOCKED_PROBE"
-    exit 1
 else
+    blocked_status=$(probe_status blocked || true)
+    if [[ ! "$blocked_status" =~ ^(0|[1-9][0-9]{0,2})$ ]] || [ "$blocked_status" -gt 255 ]; then
+        echo "ERROR: Firewall verification failed - the blocked-host probe did not record a valid status"
+        firewall_fail_closed
+        exit 1
+    fi
+    if [ "$blocked_status" = 0 ]; then
+        echo "ERROR: Firewall verification failed - was able to reach https://$BLOCKED_PROBE"
+        firewall_fail_closed
+        exit 1
+    fi
     echo "Firewall verification passed - unable to reach https://$BLOCKED_PROBE as expected"
 fi
 
@@ -483,7 +493,6 @@ if [ "$(probe_status github)" != 0 ]; then
 else
     echo "Firewall verification passed - able to reach https://github.com as expected"
 fi
-rm -rf "$PROBE_DIR"
 
 NOW=$(ork_now)
 NEXT_DELAY=$(ork_next_delay 0)

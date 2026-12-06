@@ -366,6 +366,19 @@ describe("NativeSessionPushTopic", () => {
     expect(reads.at(-1)!.parts).toBeUndefined();
     expect(topic.metrics().narrowedReads).toBe(2);
 
+    // A single hint late in the window must preserve the original full-read
+    // deadline even when there are no more bridge events.
+    await advance(NATIVE_SESSION_BRIDGE_BACKSTOP_MS - 1_000);
+    model.transcript += 1;
+    const beforeLateHint = reads.length;
+    hint(["transcript"]);
+    await advance(0);
+    expect(reads).toHaveLength(beforeLateHint + 1);
+    expect(reads.at(-1)!.parts).toEqual(["transcript"]);
+    await advance(1_000);
+    expect(reads).toHaveLength(beforeLateHint + 2);
+    expect(reads.at(-1)!.parts).toBeUndefined();
+
     // A steady run of transcript hints never postpones the state backstop:
     // once the last full read is a backstop old, the next hint reads both.
     const fullAt = clock.now();

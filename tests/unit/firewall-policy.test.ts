@@ -1,5 +1,13 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -531,66 +539,93 @@ esac`,
   });
 
   test.each([
-    [2, "example.org,example.com", "example.net"],
-    [3, "example.org,example.com", "example.net"],
-    [3, "example.com:443", "example.net"],
-    [3, "example.com:443/tcp", "example.net"],
-    [3, " EXAMPLE.COM:443/tcp ", "example.net"],
-    [3, "example.com:80", "example.com"],
-    [3, "example.com:443/udp", "example.com"],
-    [3, "example.com,example.net:443,example.org:443/tcp", ""],
-  ])("policy %i allowlist %s chooses blocked HTTPS probe %s", (version, domains, probe) => {
-    const dir = mkdtempSync(join(tmpdir(), "ork-firewall-probe-"));
-    try {
-      const script = fixtureScript(dir, "init-firewall.sh");
-      const policy = join(dir, "policy");
-      const bin = join(dir, "bin");
-      mkdirSync(policy);
-      mkdirSync(bin);
-      writeFileSync(join(policy, "network-mode"), "restricted\n");
-      writeFileSync(join(policy, "allowed-domains"), `${domains}\n`);
-      writeFileSync(join(policy, "network-policy"), `${version}\n`);
-      writeStub(bin, "iptables", 'printf "iptables %s\\n" "$*" >> "$CALL_LOG"');
-      writeStub(bin, "ip6tables", "exit 0");
-      writeStub(bin, "iptables-save", "exit 0");
-      writeStub(bin, "ipset", "exit 0");
-      writeStub(
-        bin,
-        "dig",
-        "if [ \"$1\" = +short ]; then printf '192.0.2.10\\n'; exit; fi\nprintf 'x. 60 IN A 192.0.2.11\\n'",
-      );
-      // Only the expected blocked probe fails; allowed HTTPS probes succeed.
-      writeStub(
-        bin,
-        "curl",
-        `printf 'curl %s\\n' "$*" >> "$CALL_LOG"; case "$*" in *api.github.com/meta*) printf '{}\\n' ;; *https://${probe || "unused.invalid"}*) exit 7 ;; *) exit 0 ;; esac`,
-      );
-      writeStub(
-        bin,
-        "jq",
-        "cat >/dev/null; case \"$*\" in *'.web and'*) exit 0 ;; *) printf '192.0.2.10/32\\n' ;; esac",
-      );
-      writeStub(bin, "aggregate", "cat");
-      writeStub(bin, "ip", "printf 'default via 172.20.0.1 dev eth0\\n'");
-      writeStub(bin, "getent", "exit 2");
-      const result = Bun.spawnSync({
-        cmd: ["bash", script],
-        env: { ...process.env, PATH: `${bin}:${gnuToolPath}`, CALL_LOG: join(dir, "calls") },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(result.exitCode).toBe(0);
-      const calls = readFileSync(join(dir, "calls"), "utf8");
-      for (const candidate of ["example.com", "example.net", "example.org"]) {
-        expect(calls.includes(`curl --connect-timeout 5 https://${candidate}`)).toBe(
-          candidate === probe,
+    [3, "example.org", "example.com", true],
+    [2, "example.org,example.com", "example.net", false],
+    [3, "example.org,example.com", "example.net", false],
+    [3, "example.com:443", "example.net", false],
+    [3, "example.com:443/tcp", "example.net", false],
+    [3, " EXAMPLE.COM:443/tcp ", "example.net", false],
+    [3, "example.com:80", "example.com", false],
+    [3, "example.com:443/udp", "example.com", false],
+    [3, "example.com,example.net:443,example.org:443/tcp", "", false],
+  ])(
+    "policy %i allowlist %s chooses blocked HTTPS probe %s (interrupted: %s)",
+    (version, domains, probe, interrupted) => {
+      const dir = mkdtempSync(join(tmpdir(), "ork-firewall-probe-"));
+      try {
+        const script = fixtureScript(dir, "init-firewall.sh");
+        if (interrupted) {
+          // Exit the probe subshell before the runner can record a verdict.
+          const source = readFileSync(script, "utf8");
+          const replaced = source.replace(/^blocked_probe\(\).*$/m, "blocked_probe() { exit 7; }");
+          expect(replaced).not.toBe(source);
+          writeFileSync(script, replaced);
+        }
+        const probeTmp = join(dir, "probe-tmp");
+        mkdirSync(probeTmp);
+        const policy = join(dir, "policy");
+        const bin = join(dir, "bin");
+        mkdirSync(policy);
+        mkdirSync(bin);
+        writeFileSync(join(policy, "network-mode"), "restricted\n");
+        writeFileSync(join(policy, "allowed-domains"), `${domains}\n`);
+        writeFileSync(join(policy, "network-policy"), `${version}\n`);
+        writeStub(bin, "iptables", 'printf "iptables %s\\n" "$*" >> "$CALL_LOG"');
+        writeStub(bin, "ip6tables", "exit 0");
+        writeStub(bin, "iptables-save", "exit 0");
+        writeStub(bin, "ipset", "exit 0");
+        writeStub(
+          bin,
+          "dig",
+          "if [ \"$1\" = +short ]; then printf '192.0.2.10\\n'; exit; fi\nprintf 'x. 60 IN A 192.0.2.11\\n'",
         );
+        // Only the expected blocked probe fails; allowed HTTPS probes succeed.
+        writeStub(
+          bin,
+          "curl",
+          `printf 'curl %s\\n' "$*" >> "$CALL_LOG"; case "$*" in *api.github.com/meta*) printf '{}\\n' ;; *https://${probe || "unused.invalid"}*) exit 7 ;; *) exit 0 ;; esac`,
+        );
+        writeStub(
+          bin,
+          "jq",
+          "cat >/dev/null; case \"$*\" in *'.web and'*) exit 0 ;; *) printf '192.0.2.10/32\\n' ;; esac",
+        );
+        writeStub(bin, "aggregate", "cat");
+        writeStub(bin, "ip", "printf 'default via 172.20.0.1 dev eth0\\n'");
+        writeStub(bin, "getent", "exit 2");
+        const result = Bun.spawnSync({
+          cmd: ["bash", script],
+          env: {
+            ...process.env,
+            PATH: `${bin}:${gnuToolPath}`,
+            TMPDIR: probeTmp,
+            CALL_LOG: join(dir, "calls"),
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(readdirSync(probeTmp)).toEqual([]);
+        if (interrupted) {
+          expect(result.exitCode).toBe(1);
+          expect(result.stdout.toString()).toContain(
+            "blocked-host probe did not record a valid status",
+          );
+          expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).state).toBe("failed");
+          return;
+        }
+        expect(result.exitCode).toBe(0);
+        const calls = readFileSync(join(dir, "calls"), "utf8");
+        for (const candidate of ["example.com", "example.net", "example.org"]) {
+          expect(calls.includes(`curl --connect-timeout 5 https://${candidate}`)).toBe(
+            candidate === probe,
+          );
+        }
+        if (!probe) expect(calls).toContain("iptables -C OUTPUT -j REJECT");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
-      if (!probe) expect(calls).toContain("iptables -C OUTPUT -j REJECT");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   test.skipIf(NO_GNU_DATE !== undefined)(
     titleWithSkip(

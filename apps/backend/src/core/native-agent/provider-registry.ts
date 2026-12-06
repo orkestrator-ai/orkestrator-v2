@@ -89,6 +89,8 @@ export function bridgeConnectionIdentity(connection: BridgeConnection): string {
     .update(connection.authToken)
     .update("\0")
     .update(connection.accountId ?? "unknown")
+    .update("\0")
+    .update(connection.containerId ?? "")
     .digest("hex");
 }
 

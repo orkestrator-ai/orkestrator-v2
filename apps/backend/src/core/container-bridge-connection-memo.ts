@@ -5,8 +5,8 @@
  * Every native read of a container session used to resolve its bridge
  * through the start command: an account reconcile, a login sync, the
  * agent-tools fingerprint, the token file, `docker port` and health probes,
- * about nine Docker processes and two HTTP probes each time, twice per live
- * update. A read inside {@link CONTAINER_BRIDGE_CONNECTION_REUSE_MS} of a
+ * eight to ten Docker processes and one or two HTTP probes each time, twice
+ * per live update. A read inside {@link CONTAINER_BRIDGE_CONNECTION_REUSE_MS} of a
  * passed check reuses its `{hostPort, authToken}` instead; prompt dispatch
  * and every other mutation keep the full path.
  *
@@ -62,11 +62,33 @@ function connectionOf(value: unknown): CheckedContainerBridge | undefined {
 export class ContainerBridgeConnectionMemo {
   private readonly entries = new Map<string, Entry>();
 
+  // Keep fences only while work can still publish a result. Invalidation
+  // matches the same scopes and Docker ID prefixes as the memo itself.
+  private readonly checking = new Set<{ agent: string; containerId: string }>();
+
   constructor(
     private readonly now: () => number = Date.now,
     private readonly reuseMs = CONTAINER_BRIDGE_CONNECTION_REUSE_MS,
     private readonly maxEntries = CONTAINER_BRIDGE_CONNECTION_MEMO_MAX_ENTRIES,
   ) {}
+
+  async check<T>(
+    agent: LocalServerKind,
+    containerId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const id = containerId.trim();
+    this.forget(agent, id);
+    const check = { agent, containerId: id };
+    this.checking.add(check);
+    try {
+      const answer = await operation();
+      if (this.checking.delete(check)) this.rememberStart(agent, id, answer);
+      return answer;
+    } finally {
+      this.checking.delete(check);
+    }
+  }
 
   /**
    * Records a start command's answer for `agent` on `containerId`, if it
@@ -103,12 +125,17 @@ export class ContainerBridgeConnectionMemo {
   }
 
   /**
-   * Drops the entries for `containerId`: one agent's, or every agent's when
+   * Invalidates entries and pending checks for `containerId`: one agent's, or every agent's when
    * `agent` is undefined.
    */
   forget(agent: string | undefined, containerId: string): void {
     const id = containerId.trim();
     if (!id) return;
+    for (const check of Array.from(this.checking)) {
+      if ((agent === undefined || check.agent === agent) && sameContainer(check.containerId, id)) {
+        this.checking.delete(check);
+      }
+    }
     for (const [key, entry] of Array.from(this.entries)) {
       if ((agent === undefined || entry.agent === agent) && sameContainer(entry.containerId, id)) {
         this.entries.delete(key);
@@ -116,8 +143,11 @@ export class ContainerBridgeConnectionMemo {
     }
   }
 
-  /** Drops every container's entry for one agent platform. */
+  /** Invalidates entries and pending checks for one agent platform. */
   forgetAgent(agent: string): void {
+    for (const check of Array.from(this.checking)) {
+      if (check.agent === agent) this.checking.delete(check);
+    }
     for (const [key, entry] of Array.from(this.entries)) {
       if (entry.agent === agent) this.entries.delete(key);
     }

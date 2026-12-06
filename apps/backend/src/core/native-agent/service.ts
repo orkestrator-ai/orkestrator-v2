@@ -579,32 +579,8 @@ export class NativeAgentService {
       observeBridgeConnection: (agent, environment) =>
         this.observeBridgeConnection(agent, environment),
       createProvider: (connection, environmentId, cacheKey) =>
-        createNativeAgentProvider(connection, {
-          onObservationHint: (providerSessionId, parts) => {
-            this.observations.wakeGroup(cacheKey, "provider-event");
-            options.onPushObservationHint?.(
-              environmentId,
-              connection.agent,
-              providerSessionId,
-              parts,
-            );
-          },
-          stageImages: (images) => this.stageImages(environmentId, images),
-          environment: this.providerEnvironment(environmentId),
-          planUsage: options.planUsage,
-          ...this.openCodeServer(environmentId),
-          ...(this.containerBridgeIds.has(cacheKey)
-            ? {
-                fetch: fetchReportingBridgeFailures(() =>
-                  this.forgetCheckedContainerBridge(cacheKey, connection.agent),
-                ),
-              }
-            : {}),
-        }),
-      forgetGroup: (cacheKey) => {
-        this.containerBridgeIds.delete(cacheKey);
-        this.launches.forgetActivityGroup(cacheKey);
-      },
+        this.createBridgeProvider(connection, environmentId, cacheKey),
+      forgetGroup: (cacheKey) => this.launches.forgetActivityGroup(cacheKey),
     });
     this.turnRecovery = new NativeAgentTurnRecovery({
       storage,
@@ -971,16 +947,34 @@ export class NativeAgentService {
     return this.providerRegistry.resolve(input, purpose);
   }
 
-  /**
-   * Container each container bridge's provider group was last resolved
-   * for, so a failed request can clear that container's remembered
-   * connection. One entry per environment and agent; dropped with the group.
-   */
-  private readonly containerBridgeIds = new Map<string, string>();
-
-  private forgetCheckedContainerBridge(cacheKey: string, agent: BuildPipelineAgent): void {
-    const containerId = this.containerBridgeIds.get(cacheKey);
-    if (containerId) this.options.forgetContainerBridgeConnection?.(agent, containerId);
+  private createBridgeProvider(
+    connection: BridgeConnection,
+    environmentId: string,
+    cacheKey: string,
+  ): NativeAgentRuntimeProvider {
+    const { containerId } = connection;
+    return createNativeAgentProvider(connection, {
+      onObservationHint: (providerSessionId, parts) => {
+        this.observations.wakeGroup(cacheKey, "provider-event");
+        this.options.onPushObservationHint?.(
+          environmentId,
+          connection.agent,
+          providerSessionId,
+          parts,
+        );
+      },
+      stageImages: (images) => this.stageImages(environmentId, images),
+      environment: this.providerEnvironment(environmentId),
+      planUsage: this.options.planUsage,
+      ...this.openCodeServer(environmentId),
+      ...(containerId
+        ? {
+            fetch: fetchReportingBridgeFailures(() =>
+              this.options.forgetContainerBridgeConnection?.(connection.agent, containerId),
+            ),
+          }
+        : {}),
+    });
   }
 
   /**
@@ -1130,7 +1124,6 @@ export class NativeAgentService {
     if (!environment.containerId) {
       throw new Error("Native agent container is unavailable");
     }
-    this.containerBridgeIds.set(providerCacheKey(environment.id, agent), environment.containerId);
     // A read inside the reuse window of a passed start check takes that
     // check's answer; OpenCode's provider does not report failed requests
     // through `fetch`, so it always runs the start.
@@ -1148,6 +1141,7 @@ export class NativeAgentService {
     }
     return {
       agent,
+      containerId: environment.containerId,
       baseUrl: `http://127.0.0.1:${result.hostPort}`,
       authToken: result.authToken,
       ...(agent === "claude" || agent === "codex" ? { accountId: "unknown" } : {}),
@@ -1199,6 +1193,7 @@ export class NativeAgentService {
     if (!result?.authToken) return undefined;
     return {
       agent,
+      containerId: environment.containerId,
       baseUrl: `http://127.0.0.1:${result.hostPort}`,
       authToken: result.authToken,
       ...(agent === "claude" || agent === "codex" ? { accountId: "unknown" } : {}),
@@ -2952,12 +2947,7 @@ export class NativeAgentService {
         provider = cached;
       } else {
         this.assertAcceptingWork();
-        provider = createNativeAgentProvider(connection, {
-          stageImages: (images) => this.stageImages(environmentId, images),
-          environment: this.providerEnvironment(environmentId),
-          planUsage: this.options.planUsage,
-          ...this.openCodeServer(environmentId),
-        });
+        provider = this.createBridgeProvider(connection, environmentId, cacheKey);
         this.providerRegistry.cache(cacheKey, provider, identity);
       }
     }
@@ -2998,10 +2988,7 @@ export class NativeAgentService {
           const cached = this.providerRegistry.cachedForConnection(key, identity);
           if (cached) provider = cached;
           else {
-            provider = createNativeAgentProvider(connection, {
-              planUsage: this.options.planUsage,
-              ...this.openCodeServer(environmentId),
-            });
+            provider = this.createBridgeProvider(connection, environmentId, key);
             this.providerRegistry.cache(key, provider, identity);
           }
         }

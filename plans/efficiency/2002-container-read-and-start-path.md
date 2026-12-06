@@ -45,7 +45,8 @@ together or not at all.
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] **Baseline, read path.** Add a spawn-count seam on container connection resolution and a harness workload (or a focused test) that counts Docker process spawns and HTTP probes per progressive read of a container session. Record the count before changing anything.
 - [x] **T-1.** Remember the last fully checked `{hostPort, authToken}` per `agent:container` and return it without Docker calls for a short window. Invalidate on stop or restart, account or credential-mode change, container lifecycle change, and any failed or 401 bridge request. Mutations that dispatch keep the full path.
-- [x] **T-3.** Validate a control change against the progressive state view's composer and return a tail-limited projection, so a change does one bounded read.
+- [x] **T-3 fast path.** Validate a control change against the progressive state view's composer and preserve the caller's transcript window in the response.
+- [ ] **T-3 tail limit.** Return only a tail after both renderer callers can merge it without shrinking the visible transcript.
 - [x] **T-4.** On a bridge hint, read only the parts the hint named.
 - [x] **Baseline, start path.** Point `container-benchmarks.test.ts` (or a new case beside it) at the real start path, from the start command to the last post-ready step, and record the figure.
 - [x] **D-1.** Read the container label once and pass it on; run the five post-ready groups together; skip the project-files exec when nothing was staged.
@@ -59,7 +60,8 @@ together or not at all.
 
 - [x] N consecutive reads of a healthy container session inside the window spawn no Docker process; the first read after the window, after a container restart, after an account change and after a 401 each run the full check.
 - [x] A replaced bridge (new host port or token) is noticed by the first read after a failed request.
-- [x] A control change does one bounded projection read.
+- [x] A control change with an available state composer does one bounded projection read.
+- [ ] A control change with unavailable state or an empty model catalogue after discovery does at most one bounded projection read. The current fallback reads the projection to validate and then reads it again for the response.
 - [x] A transcript-only hint issues no state read.
 - [x] The post-ready groups run concurrently and one failing group does not hide another's result.
 - [x] `init-firewall.sh` produces the same sets through `ipset restore` as through per-entry adds (compare `ipset save` output in the image test).
@@ -142,7 +144,7 @@ all read as the report describes.
 
 **T-1, read path.** `apps/backend/tests/commands-process-coverage.test.ts`
 ("efficiency 2002") pins one healthy container bridge resolution through the
-start command: Claude 9 Docker processes (7 `docker exec`) and 2 HTTP probes,
+start command: Claude 10 Docker processes (8 `docker exec`, including the host-login restriction in the credential-free fixture) and 2 HTTP probes,
 Codex 8 (6 `docker exec`) and 1 probe. Before, every progressive read paid one
 resolution, and a live round makes two reads. After, a read within 2 s of a
 passed check runs no start command and no Docker process
@@ -152,8 +154,9 @@ start; the first read after the window, one more).
 **T-3.** Before: two reads of the session's projection window (up to 513
 rows) per control change. After: one body-free state view read (HTTP bridges
 and OpenCode answer it from `sessionStateSnapshot`) and one window read. The
-full read is still used to validate when the state view is unavailable or has
-not loaded the model catalogue yet.
+model-dependent validation waits for cold discovery in the state read. An
+unavailable state view or an empty catalogue after discovery still falls back
+to the full projection for validation.
 
 **D-1, start path** (`container-benchmarks.test.ts`, new `start_environment`
 case, warm restart of a restricted runtime whose setup already ran, n=5 per

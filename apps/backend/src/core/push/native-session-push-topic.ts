@@ -618,8 +618,14 @@ export class NativeSessionPushTopic implements PushTopicProvider {
       observer.bridgeWakeAgain = true;
       observer.owed = "all";
     }
-    const delay = this.nextDelay(observer, update, parts.length > 0);
-    observer.bridgeBackoff = delay === NATIVE_SESSION_BRIDGE_BACKSTOP_MS;
+    const cadence = this.nextDelay(observer, update, parts.length > 0);
+    observer.bridgeBackoff = cadence === NATIVE_SESSION_BRIDGE_BACKSTOP_MS;
+    const delay = narrowed
+      ? Math.min(
+          cadence,
+          Math.max(0, observer.lastFullReadAt + NATIVE_SESSION_BRIDGE_BACKSTOP_MS - this.now()),
+        )
+      : cadence;
     const bridgeAgain = observer.bridgeWakeAgain && observer.bridgeBackoff;
     observer.bridgeWakeAgain = false;
     const next = observer.wakeAgain

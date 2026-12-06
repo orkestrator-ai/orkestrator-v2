@@ -585,6 +585,17 @@ describe("process and platform command behavior", () => {
     });
   });
 
+  test.each(["container-a", "container-existing"])(
+    "raw Docker start reads the inputs revision once for %s",
+    async (containerId) => {
+      fixture.context.runtimeFlavor = "agent-test";
+      await invoke("docker_start_container", { containerId });
+      const calls = (await readCommandLog()).split("\n");
+      expect(calls.filter((call) => call.includes("orkestrator-inputs-revision"))).toHaveLength(1);
+      expect(calls.filter((call) => call.includes("chgrp -R node /project-files"))).toHaveLength(1);
+    },
+  );
+
   test("provisions and controls a container with validated arguments", async () => {
     fixture.environment.containerId = null;
     expect(await invoke("provision_environment", { environmentId: "environment-1" })).toBe(
@@ -1184,7 +1195,8 @@ describe("process and platform command behavior", () => {
     // Recorded 2026-12-06 (plans/efficiency/2002, Notes). A change to the
     // healthy path that moves these updates them there too.
     expect(counts).toEqual({
-      claude: { docker: 9, dockerExec: 7, probes: 2 },
+      // Includes the host-login restriction exec in this credential-free fixture.
+      claude: { docker: 10, dockerExec: 8, probes: 2 },
       codex: { docker: 8, dockerExec: 6, probes: 1 },
     });
   });

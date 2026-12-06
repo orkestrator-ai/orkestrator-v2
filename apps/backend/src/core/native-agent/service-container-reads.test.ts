@@ -2,7 +2,7 @@
  * Reads of a container session reuse the bridge connection a start just
  * checked instead of running the start command again (efficiency report T-1,
  * plans/efficiency/2002-container-read-and-start-path.md). A start command
- * costs about nine Docker processes and two HTTP probes on the healthy path
+ * costs ten Docker processes and two HTTP probes in the Claude fixture
  * (`tests/commands-process-coverage.test.ts`, "efficiency 2002"), so the
  * count of start invocations here is the count of that work.
  */
@@ -15,7 +15,10 @@ import path from "node:path";
 import { LocalServerRuntime } from "../local-server-runtime.js";
 import { CONTAINER_BRIDGE_CONNECTION_REUSE_MS } from "../container-bridge-connection-memo.js";
 import { ContainerBridgeConnectionMemo } from "../container-bridge-connection-memo.js";
-import { beginContainerOperation } from "../containers/lifecycle-service.js";
+import {
+  beginContainerOperation,
+  completeContainerOperation,
+} from "../containers/lifecycle-service.js";
 import type { CommandContext } from "../commands/context.js";
 import { NativeAgentService, type EnsureNativeAgentSessionInput } from "./service.js";
 import type { NativeAgentRuntimeProvider } from "./service-shared.js";
@@ -31,6 +34,9 @@ const INPUT: EnsureNativeAgentSessionInput = {
 } as EnsureNativeAgentSessionInput;
 
 type Internals = {
+  observeProvider(
+    input: EnsureNativeAgentSessionInput,
+  ): Promise<NativeAgentRuntimeProvider | undefined>;
   provider(
     input: EnsureNativeAgentSessionInput,
     purpose?: ProviderResolution,
@@ -74,13 +80,19 @@ async function containerService(bridge: { hostPort: number; authToken: string })
     worktreePath: undefined,
   });
   let starts = 0;
+  let beforeStartReturns: (() => Promise<void>) | undefined;
   const invoke = async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
+    if (command === "peek_container_agent_bridge") return { ...bridge } as T;
     if (command !== "start_claude_server") throw new Error(`Unexpected command: ${command}`);
     starts += 1;
     return runtime.enqueueContainerBridgeOperation(
       "claude",
       String(args?.containerId),
-      async () => ({ ...bridge, wasRunning: true }),
+      async () => {
+        const answer = { ...bridge, wasRunning: true };
+        await beforeStartReturns?.();
+        return answer;
+      },
     ) as Promise<T>;
   };
   const service = new NativeAgentService(storage, invoke, {
@@ -99,6 +111,16 @@ async function containerService(bridge: { hostPort: number; authToken: string })
     memo,
     internals: service as unknown as Internals,
     starts: () => starts,
+    pauseNextStart: () => {
+      const started = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      beforeStartReturns = async () => {
+        beforeStartReturns = undefined;
+        started.resolve();
+        await resume.promise;
+      };
+      return { started: started.promise, resume: resume.resolve };
+    },
     advance: (ms: number) => {
       now += ms;
     },
@@ -134,18 +156,27 @@ describe("container session reads", () => {
     const bridge = await fakeBridge(() => 200);
     const fixture = await containerService({ hostPort: bridge.port, authToken: "okb_first" });
     await fixture.internals.provider(INPUT, "read");
-    const admission = await beginContainerOperation(
-      {
-        storage: fixture.storage,
-        emit: () => undefined,
-        runtime: { localServers: fixture.runtime },
-      } as unknown as Pick<CommandContext, "storage" | "emit" | "runtime">,
-      "env-1",
-      "start",
-    );
-    expect(admission.kind).toBe("begun");
+    const context = {
+      storage: fixture.storage,
+      emit: () => undefined,
+      runtime: { localServers: fixture.runtime },
+    } as unknown as Pick<CommandContext, "storage" | "emit" | "runtime">;
+    const admission = await beginContainerOperation(context, "env-1", "start");
+    if (admission.kind !== "begun") throw new Error("Expected a new operation");
+    expect(fixture.memo.checked("claude", CONTAINER)).toBeUndefined();
+
     await fixture.internals.provider(INPUT, "read");
     expect(fixture.starts()).toBe(2);
+    expect(fixture.memo.checked("claude", CONTAINER)).toBeDefined();
+    await completeContainerOperation(
+      context,
+      "env-1",
+      admission.operation.operationId,
+      "succeeded",
+    );
+    expect(fixture.memo.checked("claude", CONTAINER)).toBeUndefined();
+    await fixture.internals.provider(INPUT, "read");
+    expect(fixture.starts()).toBe(3);
   });
 
   test("an account or login change clears the checked connection", async () => {
@@ -159,6 +190,40 @@ describe("container session reads", () => {
     fixture.memo.forgetAgent("claude");
     await fixture.internals.provider(INPUT, "read");
     expect(fixture.starts()).toBe(3);
+  });
+
+  test("an account switch fences the result of an in-flight start", async () => {
+    const bridge = await fakeBridge(() => 200);
+    const fixture = await containerService({ hostPort: bridge.port, authToken: "okb_first" });
+    const pause = fixture.pauseNextStart();
+    const pending = fixture.internals.provider(INPUT, "read");
+    await pause.started;
+    fixture.memo.forgetAgent("claude");
+    pause.resume();
+    await pending;
+    expect(fixture.memo.checked("claude", CONTAINER)).toBeUndefined();
+    await fixture.internals.provider(INPUT, "read");
+    expect(fixture.starts()).toBe(2);
+  });
+
+  test("a provider cached by observation invalidates a checked connection on 401", async () => {
+    let status = 200;
+    const bridge = await fakeBridge(() => status);
+    const fixture = await containerService({ hostPort: bridge.port, authToken: "okb_first" });
+    const observed = await fixture.internals.observeProvider(INPUT);
+    if (!observed) throw new Error("Expected observation to cache a provider");
+    expect(fixture.starts()).toBe(0);
+
+    const provider = await fixture.internals.provider(INPUT, "read");
+    expect(provider).toBe(observed);
+    expect(await fixture.internals.provider(INPUT, "read")).toBe(observed);
+    expect(fixture.starts()).toBe(1);
+    status = 401;
+    await provider.messages("session-1").catch(() => undefined);
+    expect(bridge.requests()).toBeGreaterThan(0);
+    expect(fixture.memo.checked("claude", CONTAINER)).toBeUndefined();
+    await fixture.internals.provider(INPUT, "read");
+    expect(fixture.starts()).toBe(2);
   });
 
   test("a 401 clears the connection and the next read finds the replaced bridge", async () => {

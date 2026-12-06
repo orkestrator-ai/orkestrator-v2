@@ -3,6 +3,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  lstat,
   readFile,
   rename,
   rm,
@@ -184,8 +185,7 @@ export async function ensureGithubRangesSeedDirectory(dataDir: string): Promise<
     () => false,
   );
   if (!present) {
-    // A rename keeps the old seed's mtime, so its age still decides whether
-    // it is refreshed.
+    // The dated header carries the legacy seed’s original fetch time.
     await rename(path.join(dataDir, LEGACY_GITHUB_RANGES_FILE), file).catch(() => undefined);
   }
   return directory;
@@ -241,11 +241,12 @@ export function pendingGithubRangesSeedRefresh(
   return inFlight.get(githubRangesSeedFile(dataDir));
 }
 
-function seedAge(file: string, now: () => number): Promise<number> {
-  return stat(file).then(
-    (info) => now() - info.mtimeMs,
-    () => Number.POSITIVE_INFINITY,
-  );
+async function seedAge(file: string, now: () => number): Promise<number> {
+  const info = await lstat(file).catch(() => undefined);
+  if (!info?.isFile() || info.size > MAX_RANGES * 19 + 64) return Number.POSITIVE_INFINITY;
+  const seed = await readGithubRangesSeed(file);
+  const age = now() - Date.parse(seed?.fetchedAt ?? "");
+  return seed?.ranges.length && age >= 0 ? age : Number.POSITIVE_INFINITY;
 }
 
 function refreshOnce(

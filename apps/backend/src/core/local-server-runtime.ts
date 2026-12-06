@@ -513,20 +513,16 @@ export class LocalServerRuntime {
    *
    * Every operation may replace or reconfigure the bridge, so it clears the
    * remembered connection as it begins; one that answers with a connection
-   * (a start) records it as it finishes, before the next operation on the
-   * queue can begin.
+   * (a start) records it as it finishes if no invalidation arrived in flight.
    */
   enqueueContainerBridgeOperation<T>(
     agent: LocalServerKind,
     containerId: string,
     operation: () => Promise<T>,
   ): Promise<T> {
-    return enqueue(this.containerBridgeOperations, `${agent}:${containerId}`, async () => {
-      this.containerConnections.forget(agent, containerId);
-      const answer = await operation();
-      this.containerConnections.rememberStart(agent, containerId, answer);
-      return answer;
-    });
+    return enqueue(this.containerBridgeOperations, `${agent}:${containerId}`, () =>
+      this.containerConnections.check(agent, containerId, operation),
+    );
   }
 
   hasEnvironmentOperations(): boolean {

@@ -491,8 +491,9 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   restores and saves Bun's install cache keyed on the lockfiles. The backend
   and workspace shards and the typecheck job restore Turbo's local cache
   (`.turbo/cache`) from an earlier run, keyed on the lockfiles with a per-run
-  suffix, and save it after pruning it to the entries that run's Turbo
-  summaries name (`scripts/ci-turbo-cache-prune.ts`). Test tasks are
+  suffix, and save it when pruning succeeds and keeps at least one entry
+  named by that run's Turbo summaries (`scripts/ci-turbo-cache-prune.ts`). A
+  failed test can still leave reusable build entries. Test tasks are
   `"cache": false`, so every test still runs.
 - `validate-bun-runtime.yml` (packaged desktop app and container image, on
   four platforms including two macOS runners) runs on pull requests and merges

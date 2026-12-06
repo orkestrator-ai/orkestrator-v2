@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { allFlags, CHANGE_FLAGS, changeFlags } from "../../scripts/ci-changes";
 import { pruneTurboCache, summaryTaskHashes } from "../../scripts/ci-turbo-cache-prune";
-import { GUARD_STAGE_TEST_FILES, TEST_GROUP_KEYS } from "../../scripts/test-all";
+import {
+  buildConcurrentGroups,
+  GUARD_STAGE_TEST_FILES,
+  selectedTestGroups,
+  TEST_GROUP_KEYS,
+} from "../../scripts/test-all";
 
 const read = (relativePath: string) =>
   readFileSync(join(import.meta.dir, "..", "..", relativePath), "utf8");
@@ -604,6 +609,11 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
       changeFlags(["apps/backend/src/core/transcript-artifacts/preview-jobs.ts"])["worker-context"],
     ).toBe(true);
     expect(changeFlags(["e2e/MobileAppShellLayout.spec.ts"])["mobile-shell"]).toBe(true);
+    expect(changeFlags(["apps/backend/src/core/permission-rules/request-detail.ts"])).toEqual({
+      "worker-context": false,
+      "mobile-shell": true,
+      "claude-windows": false,
+    });
     expect(changeFlags(["packages/protocol/src/index.ts"])).toEqual(allFlags());
     expect(changeFlags(["bridges/claude-bridge/src/index.ts"])["claude-windows"]).toBe(true);
     expect(changeFlags(["tests/setup-node.ts"])["claude-windows"]).toBe(true);
@@ -638,6 +648,7 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
         "e2e/playwright.config.ts",
         "e2e/fixture-server-setup.ts",
         "apps/web/vite.fixture.config.ts",
+        "e2e/fixture/browser-entry.ts",
       ],
     ],
     [
@@ -650,13 +661,15 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     ],
   ] as const)("%s runs for each local import of its entry points", (flag, entryPoints) => {
     const root = join(import.meta.dir, "..", "..");
-    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const ts = new Bun.Transpiler({ loader: "ts" });
+    const tsx = new Bun.Transpiler({ loader: "tsx" });
     const seen = new Set<string>();
     function checkInputs(file: string): void {
       if (seen.has(file)) return;
       seen.add(file);
       expect(changeFlags([file])[flag], file).toBe(true);
-      for (const { path } of transpiler.scanImports(read(file))) {
+      if (!/\.[cm]?tsx?$/.test(file)) return;
+      for (const { path } of (file.endsWith(".tsx") ? tsx : ts).scanImports(read(file))) {
         if (!path.startsWith(".")) continue;
         const resolved = Bun.resolveSync(path, join(root, dirname(file)));
         checkInputs(relative(root, resolved).split(sep).join("/"));
@@ -731,8 +744,14 @@ describe("CI caches (efficiency item 2007, V-3)", () => {
       });
       expect(save.with).toEqual({ path: ".turbo/cache", key });
       expect(prune.run).toBe("bun scripts/ci-turbo-cache-prune.ts");
-      expect(save.if).toContain("!cancelled()");
-      expect(save.if).toContain("steps.turbo-cache-prune.outputs.kept != '0'");
+      const enabled = id === "test-shard" ? "matrix.turbo-cache && " : "";
+      // An explicit status function lets these steps run after a failed suite.
+      expect(prune.if).toBe(`\${{ ${enabled}!cancelled() }}`);
+      // Actions coerces the string output numerically against 0 (missing and
+      // empty outputs coerce to 0), and checks the prune's own outcome.
+      expect(save.if).toBe(
+        `\${{ ${enabled}!cancelled() && steps.turbo-cache-prune.outcome == 'success' && steps.turbo-cache-prune.outputs.kept > 0 }}`,
+      );
       expect(steps.indexOf(restore)).toBeLessThan(work);
       expect(work).toBeLessThan(steps.indexOf(prune));
       expect(steps.indexOf(prune)).toBeLessThan(steps.indexOf(save));
@@ -745,9 +764,16 @@ describe("CI caches (efficiency item 2007, V-3)", () => {
       "backend",
       "workspace",
     ]);
-    // The typecheck step's Turbo runs write the summaries the prune reads.
     const typecheck = jobs.typecheck!.steps!.find((step) => step.run === "mise run typecheck");
     expect(typecheck?.env?.TURBO_RUN_SUMMARY).toBe("true");
+    const runShard = jobs["test-shard"]!.steps!.find((step) => step.run === "mise run test:full");
+    expect(runShard?.env?.TURBO_RUN_SUMMARY).toBe("${{ matrix.turbo-cache || 'false' }}");
+    for (const shard of shards.filter((shard) => shard["turbo-cache"])) {
+      const selection = selectedTestGroups({ ORKESTRATOR_TEST_GROUPS: shard.groups });
+      const groups = buildConcurrentGroups(4, false, undefined, "all", selection);
+      const buildGroup = groups.find((group) => group.args.includes("build"));
+      expect(buildGroup?.args, shard.shard).toContain("--summarize");
+    }
   });
 
   test("test tasks stay uncached and worker counts stay outside the Turbo hash", () => {
@@ -792,6 +818,47 @@ describe("CI caches (efficiency item 2007, V-3)", () => {
         kept: 0,
         removed: 1,
       });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the prune publishes its retained count only after a successful pass", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-turbo-prune-output-"));
+    try {
+      const cache = join(dir, "cache");
+      const runs = join(dir, "runs");
+      const output = join(dir, "output");
+      const prune = () =>
+        Bun.spawnSync({
+          cmd: [
+            process.execPath,
+            join(import.meta.dir, "../../scripts/ci-turbo-cache-prune.ts"),
+            "--cache-dir",
+            cache,
+            "--runs-dir",
+            runs,
+          ],
+          env: { ...process.env, GITHUB_OUTPUT: output },
+        });
+      const hash = "0123456789abcdef";
+      mkdirSync(cache);
+      writeFileSync(join(cache, `${hash}.tar.zst`), "cached build");
+      writeFileSync(output, "");
+      writeFileSync(runs, "not a directory");
+      expect(prune().exitCode).not.toBe(0);
+      expect(readFileSync(output, "utf8")).toBe("");
+
+      rmSync(runs);
+      mkdirSync(runs);
+      writeFileSync(join(runs, "run.json"), JSON.stringify({ tasks: [{ hash }] }));
+      expect(prune().exitCode).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe("kept=1\n");
+
+      rmSync(join(runs, "run.json"));
+      writeFileSync(output, "");
+      expect(prune().exitCode).toBe(0);
+      expect(readFileSync(output, "utf8")).toBe("kept=0\n");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

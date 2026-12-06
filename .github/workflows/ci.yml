@@ -366,7 +366,7 @@ jobs:
         run: bun scripts/ci-turbo-cache-prune.ts
 
       - name: Save Turbo cache
-        if: ${{ !cancelled() && steps.turbo-cache-prune.outputs.kept != '0' }}
+        if: ${{ !cancelled() && steps.turbo-cache-prune.outcome == 'success' && steps.turbo-cache-prune.outputs.kept > 0 }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo/cache
@@ -530,19 +530,20 @@ jobs:
           # A known place for the failing groups' full logs, uploaded below.
           ORKESTRATOR_TEST_LOG_DIR: ${{ runner.temp }}/orkestrator-test-logs
           ORKESTRATOR_TEST_GROUPS: ${{ matrix.groups }}
+          TURBO_RUN_SUMMARY: ${{ matrix.turbo-cache || 'false' }}
           # The lint job already ran `mise run guards`.
           ORKESTRATOR_TEST_SKIP_GUARDS: "1"
         run: mise run test:full
 
-      # A failed test does not invalidate the builds Turbo stored, so the
-      # cache is saved whatever the suite's result.
+      # A failed test does not invalidate the builds Turbo stored. Prune them
+      # even after a test failure, and save only if pruning kept entries.
       - name: Keep only the Turbo cache entries this run used
         id: turbo-cache-prune
         if: ${{ matrix.turbo-cache && !cancelled() }}
         run: bun scripts/ci-turbo-cache-prune.ts
 
       - name: Save Turbo cache
-        if: ${{ matrix.turbo-cache && !cancelled() && steps.turbo-cache-prune.outputs.kept != '0' }}
+        if: ${{ matrix.turbo-cache && !cancelled() && steps.turbo-cache-prune.outcome == 'success' && steps.turbo-cache-prune.outputs.kept > 0 }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .turbo/cache

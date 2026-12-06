@@ -56,6 +56,8 @@ export const CHANGE_FLAGS = {
   /** `mobile-shell-browser` (two runs): the web app served from the e2e fixture. */
   "mobile-shell": [
     "apps/web/**",
+    // The shared browser fixture renders the permission-rule panel.
+    "apps/backend/src/core/permission-rules/request-detail.ts",
     "e2e/**",
     "packages/**",
     "scripts/stage-playwright-apt-archives.ts",

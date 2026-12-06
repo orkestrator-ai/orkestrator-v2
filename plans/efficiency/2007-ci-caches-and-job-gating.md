@@ -7,7 +7,7 @@ status: done
 depends_on: [1005]
 blocked_by: ""
 owner: claude (build pipeline)
-branch: ci-cache-optimization-fd80a45dfdfe-r1
+branch: 2007-ci-cache-optimization-fd80a45dfdfe-r1
 pr: ""
 updated: 2026-12-06
 ---
@@ -52,7 +52,7 @@ in the 30 days before the review.
 
 - [x] `tests/unit/ci-workflows.test.ts` passes, and gains a case that the required gate job has no path condition.
 - [x] `tests/unit/bridge-packaging.test.ts` passes: every bridge that builds is still in `build.extraResources`, and a packaged Pi and Cursor bridge still contain their vendored modules.
-- [x] A second local `mise run build` after a test-only edit is a full Turbo cache hit for bundle-only packages. Observed 2026-12-06 from a clean tree, across the clean-to-dirty transition (see Notes, "Build replay").
+- [ ] ~~A second local `mise run build` after a test-only edit is a full Turbo cache hit for bundle-only packages.~~ Struck 2026-12-06: open for a fresh cache. The measured replay reused a pre-existing empty-stamp entry, and `mise run build` does not cover Cursor or the CLI. The dry runs confirm that test-file inputs leave bundle hashes stable when the build stamp is held fixed (see Notes, "V-6 dry runs" and "Build replay").
 - [ ] ~~A documentation-only pull request skips the six narrow jobs and still gets a passing `test` gate (observe on the item's own pull request, or a throwaway one).~~ Struck 2026-12-06: open. This pull request touches CI, so its own run runs every job, and the ticket forbids throwaway pull requests. The gate logic is covered by `tests/unit/ci-workflows.test.ts` (a documentation-only change sets every flag false, and the gate passes with the six runs skipped); the live observation is left open for the maintainer in Notes.
 
 ## Invariants to keep
@@ -242,9 +242,9 @@ with `@cursor/sdk-linux-x64`).
 
 ### Other notes
 
-- **Branch name.** The build pipeline created the branch
-  (`ci-cache-optimization-fd80a45dfdfe-r1`) without the ID; the pull request
-  title carries 2007.
+- **Delivery.** Use `2007-ci-cache-optimization-fd80a45dfdfe-r1` as the pull
+  request head and include 2007 in the title, for example
+  `perf(ci): 2007 CI caches, job gating and build cache keys`.
 - **Pre-existing failures on the base commit, not caused here.**
   `mise run typecheck` fails in `acp-bridge` and `cursor-bridge` on
   `packages/protocol/src/node/command-capture.ts:646`
@@ -288,3 +288,7 @@ with `@cursor/sdk-linux-x64`).
   across the clean-to-dirty transition. Ticked the replay Tests box and the
   V-6 Done-when box on that evidence, and recorded the build stamp's one-off
   rebuild per commit as provenance rather than a test input.
+- 2026-12-06, review fixes: include the browser fixture's backend dependency
+  in the mobile-shell paths, request Turbo summaries explicitly in cache-enabled
+  shards, and save a cache only after a successful prune with retained entries.
+  Reopened full replay with a fresh cache and added the item ID to the delivery branch.

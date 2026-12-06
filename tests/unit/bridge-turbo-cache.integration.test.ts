@@ -34,6 +34,7 @@ test("restores both bridge SDKs after a source edit and prunes obsolete real Tur
     ...process.env,
     GIT_CONFIG_GLOBAL: join(dir, "empty-git-config"),
     GIT_CONFIG_NOSYSTEM: "1",
+    TURBO_RUN_SUMMARY: "true",
     TURBO_TELEMETRY_DISABLED: "1",
   };
   function run(args: string[], cwd = checkout) {
@@ -50,7 +51,6 @@ test("restores both bridge SDKs after a source edit and prunes obsolete real Tur
       "--filter=cursor-bridge",
       "--cache=local:rw",
       `--cache-dir=${cache}`,
-      "--summarize",
     ]);
     const [name, ...others] = readdirSync(runs);
     expect(others).toEqual([]);

@@ -95,19 +95,24 @@ function workspaceCommandNames(
 }
 
 let eagerWorkspaceCommands: ReadonlySet<string> | null = null;
-let lazyWorkspaceCommands: ReadonlySet<string> | null = null;
-let lazyWorkspaceCommandsLoading: Promise<ReadonlySet<string>> | null = null;
+type LazyMachineDomain = (typeof LAZY_MACHINE_DOMAINS)[number];
+type LoadMachineCommands = LazyMachineDomain["load"];
+const lazyWorkspaceCommands = new WeakMap<LoadMachineCommands, ReadonlySet<string>>();
+const loadingWorkspaceCommands = new WeakMap<LoadMachineCommands, Promise<ReadonlySet<string>>>();
 
-function loadLazyWorkspaceCommands(): Promise<ReadonlySet<string>> {
-  lazyWorkspaceCommandsLoading ??= Promise.all(LAZY_MACHINE_DOMAINS.map(({ load }) => load())).then(
-    (domains) => (lazyWorkspaceCommands = workspaceCommandNames(domains)),
-    (error: unknown) => {
-      // A chunk that failed to load is retried on the next call.
-      lazyWorkspaceCommandsLoading = null;
-      throw error;
-    },
-  );
-  return lazyWorkspaceCommandsLoading;
+function loadLazyWorkspaceCommands(load: LoadMachineCommands): Promise<ReadonlySet<string>> {
+  let pending = loadingWorkspaceCommands.get(load);
+  if (!pending) {
+    pending = load()
+      .then((commands) => {
+        const names = workspaceCommandNames([commands]);
+        lazyWorkspaceCommands.set(load, names);
+        return names;
+      })
+      .finally(() => loadingWorkspaceCommands.delete(load));
+    loadingWorkspaceCommands.set(load, pending);
+  }
+  return pending;
 }
 
 /**
@@ -118,9 +123,12 @@ function loadLazyWorkspaceCommands(): Promise<ReadonlySet<string>> {
 export function isWorkspaceGrantCommand(command: string): boolean | Promise<boolean> {
   eagerWorkspaceCommands ??= workspaceCommandNames(MACHINE_DOMAIN_COMMANDS);
   if (eagerWorkspaceCommands.has(command)) return true;
-  if (!LAZY_MACHINE_DOMAINS.some(({ prefix }) => command.startsWith(prefix))) return false;
-  if (lazyWorkspaceCommands) return lazyWorkspaceCommands.has(command);
-  return loadLazyWorkspaceCommands().then((names) => names.has(command));
+  const domain = LAZY_MACHINE_DOMAINS.find(({ prefix }) => command.startsWith(prefix));
+  if (!domain) return false;
+  const names = lazyWorkspaceCommands.get(domain.load);
+  return names
+    ? names.has(command)
+    : loadLazyWorkspaceCommands(domain.load).then((set) => set.has(command));
 }
 
 /**

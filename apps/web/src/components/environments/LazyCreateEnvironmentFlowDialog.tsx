@@ -15,7 +15,11 @@ export function LazyCreateEnvironmentFlowDialog(
   props: ComponentProps<typeof CreateEnvironmentFlowDialogType>,
 ) {
   return (
-    <LazyDialogSlot open={props.open} label="Loading environment options…">
+    <LazyDialogSlot
+      onCancel={() => props.onOpenChange(false)}
+      open={props.open}
+      label="Loading environment options…"
+    >
       <CreateEnvironmentFlowDialog {...props} />
     </LazyDialogSlot>
   );

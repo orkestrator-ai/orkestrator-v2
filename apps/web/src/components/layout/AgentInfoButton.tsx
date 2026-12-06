@@ -580,6 +580,9 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
   // Read only by action continuations, which always resume after a commit.
   useLayoutEffect(() => {
     currentSessionIdentityRef.current = sessionIdentity;
+    return () => {
+      currentSessionIdentityRef.current = null;
+    };
   }, [sessionIdentity]);
   /*
    * One component instance serves every tab, so everything typed or latched
@@ -1265,8 +1268,9 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
                         disabled={busyAction !== null}
                         className="justify-start gap-2"
                         onClick={() =>
-                          void runAction("rewind", async () => {
+                          void runAction("rewind", async ({ isCurrent }) => {
                             const target = await latestUserMessage();
+                            if (!isCurrent()) return;
                             if (!target?.id) throw new Error("No file checkpoint is available");
                             const { preview } = await backendForScope(
                               nodeScope,
@@ -1286,6 +1290,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
                              * will touch. It used to paste a truncated
                              * `JSON.stringify` of the dry run into the dialog.
                              */
+                            if (!isCurrent()) return;
                             const { files, fileCount } = summarizeRewindPreview(preview);
                             const shown = files.slice(0, 10);
                             const body =
@@ -1319,6 +1324,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
                             // Report what the real rewind did, not the dry run's
                             // count: only the real result says which files it skipped.
                             const result = summarizeRewindResult(applied);
+                            if (!isCurrent()) return;
                             if (result.tone === "warning") toast.warning(result.message);
                             else toast.success(result.message);
                           })
@@ -1377,15 +1383,16 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
                         disabled={busyAction !== null}
                         className="justify-start gap-2"
                         onClick={() =>
-                          void runAction("undo", async () => {
+                          void runAction("undo", async ({ isCurrent }) => {
                             const messageId = (await latestUserMessage())?.id;
+                            if (!isCurrent()) return;
                             await backendForScope(nodeScope).performNativeAgentSessionAction({
                               environmentId: activeSession.environmentId,
                               agent: activeSession.provider,
                               logicalSessionKey: activeSession.sessionKey,
                               action: { kind: "undo", messageId },
                             });
-                            toast.success("Session reverted");
+                            if (isCurrent()) toast.success("Session reverted");
                           })
                         }
                       >

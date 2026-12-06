@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Suspense } from "react";
+import { LazyLoadBoundary } from "./LazyLoadBoundary";
 import { lazyWithPreload } from "./lazy-with-preload";
 
 function Loaded() {
@@ -46,5 +47,31 @@ describe("lazyWithPreload", () => {
     render(host(Component));
     expect(screen.getByText("loaded")).toBeTruthy();
     expect(attempt).toBe(2);
+  });
+
+  test("a render-started chunk failure recovers through Reload application", async () => {
+    const load = mock(async () => Loaded);
+    load.mockRejectedValueOnce(new Error("Failed to fetch dynamically imported module"));
+    const Failed = lazyWithPreload(load);
+    const reload = mock(() => {
+      const Fresh = lazyWithPreload(load);
+      view.rerender(
+        <LazyLoadBoundary key="reloaded">
+          <Fresh />
+        </LazyLoadBoundary>,
+      );
+    });
+    const view = render(
+      <LazyLoadBoundary onReload={reload}>
+        <Failed />
+      </LazyLoadBoundary>,
+    );
+
+    const reloadButton = await screen.findByRole("button", { name: "Reload application" });
+    expect(screen.queryAllByRole("button", { name: "Retry view" })).toHaveLength(0);
+    expect(load).toHaveBeenCalledTimes(1);
+    fireEvent.click(reloadButton);
+    expect(await screen.findByText("loaded")).toBeTruthy();
+    expect(load).toHaveBeenCalledTimes(2);
   });
 });

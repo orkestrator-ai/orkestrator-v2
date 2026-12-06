@@ -1,4 +1,13 @@
-import { Component, Suspense, type ErrorInfo, type ReactNode } from "react";
+import {
+  Component,
+  Suspense,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  type ErrorInfo,
+  type ReactNode,
+} from "react";
+import { flushSync } from "react-dom";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { Button } from "@/components/ui/button";
@@ -233,16 +242,58 @@ export function LazyLoadBoundary({
   );
 }
 
-export function LazyDialogLoadingFallback({ label = "Loading…" }: { label?: string }) {
+export function LazyDialogLoadingFallback({
+  label = "Loading…",
+  onCancel,
+  getReturnFocus,
+}: {
+  label?: string;
+  onCancel?: () => void;
+  getReturnFocus?: () => HTMLElement | null;
+}) {
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const cancel = () => {
+    // Remove the focused loading control before moving focus back. Escape
+    // arrives through a native listener, where React can batch the close.
+    flushSync(() => onCancel?.());
+    const previous = previousFocus.current;
+    if (previous?.isConnected && previous !== document.body && previous.getClientRects().length) {
+      previous.focus();
+    } else {
+      getReturnFocus?.()?.focus();
+    }
+  };
+  const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") cancel();
+    }
+  });
+  const cancellable = onCancel !== undefined;
+  useLayoutEffect(() => {
+    if (!cancellable) return;
+    previousFocus.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    cancelButton.current?.focus();
+    const keyDown = (event: KeyboardEvent) => onKeyDown(event);
+    window.addEventListener("keydown", keyDown, true);
+    return () => window.removeEventListener("keydown", keyDown, true);
+  }, [cancellable]);
+
   return (
-    <div
-      role="status"
-      aria-label={label}
-      className="fixed inset-0 z-[100] grid place-items-center bg-background/70 backdrop-blur-sm"
-    >
-      <div className="flex items-center gap-2 rounded-md border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-        <Loader2 className="h-4 w-4 animate-spin" />
-        <span>{label}</span>
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-background/70 backdrop-blur-sm">
+      <div className="flex items-center gap-3 rounded-md border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+        <div role="status" aria-label={label} className="flex items-center gap-2">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span>{label}</span>
+        </div>
+        {cancellable && (
+          <Button ref={cancelButton} type="button" variant="outline" size="sm" onClick={cancel}>
+            Cancel
+          </Button>
+        )}
       </div>
     </div>
   );

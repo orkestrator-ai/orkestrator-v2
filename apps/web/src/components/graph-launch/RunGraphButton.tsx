@@ -43,7 +43,7 @@ export function RunGraphButton({
         {showLabel && <span className="truncate text-xs">Run graph…</span>}
       </Button>
       {environmentId && projectId && (
-        <LazyDialogSlot open={open} label="Loading graph launch…">
+        <LazyDialogSlot onCancel={() => setOpen(false)} open={open} label="Loading graph launch…">
           <GraphLaunchDialog
             open={open}
             onOpenChange={setOpen}

@@ -18,6 +18,11 @@ import type { BackendClient } from "@/lib/backend/client";
 import { domainApi } from "./domain-api";
 
 type DomainMethod = (...args: unknown[]) => Promise<unknown>;
+export type LazyDomainMethods<Api> = {
+  [
+    Key in keyof Api as Api[Key] extends (...args: never[]) => Promise<unknown> ? Key : never
+  ]: Api[Key];
+};
 /** Any domain: `DomainClientDef`'s own default for its first parameter. */
 type AnyDomain = DomainClientDef["domain"];
 type AnyClientDef = DomainClientDef<AnyDomain, object>;
@@ -29,16 +34,19 @@ const loading = new WeakMap<Loader, Promise<AnyClientDef>>();
 function loadOnce(load: Loader): Promise<AnyClientDef> {
   let pending = loading.get(load);
   if (!pending) {
-    pending = load().then(
-      (def) => {
-        loaded.set(load, def);
-        return def;
-      },
-      (error: unknown) => {
-        loading.delete(load);
-        throw error;
-      },
-    );
+    pending = Promise.resolve()
+      .then(load)
+      .then(
+        (def) => {
+          loading.delete(load);
+          loaded.set(load, def);
+          return def;
+        },
+        (error: unknown) => {
+          loading.delete(load);
+          throw error;
+        },
+      );
     loading.set(load, pending);
   }
   return pending;
@@ -57,10 +65,10 @@ function call(client: BackendClient, def: AnyClientDef, name: string, args: unkn
 export function lazyDomainApi<Api extends object>(
   client: BackendClient,
   load: () => Promise<DomainClientDef<AnyDomain, Api>>,
-): Api {
+): LazyDomainMethods<Api> {
   const loader = load as unknown as Loader;
   const methods = new Map<string, DomainMethod>();
-  return new Proxy({} as Api, {
+  return new Proxy({} as LazyDomainMethods<Api>, {
     get(_target, name) {
       // Not a thenable: an API returned from an async function stays an API.
       if (typeof name !== "string" || name === "then") return undefined;

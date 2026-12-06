@@ -135,6 +135,12 @@ export function preloadActionBarDialogs(): Promise<unknown> {
 
 const ToolbarTooltipsEnabledContext = createContext(true);
 
+function launchReturnFocus(button: HTMLButtonElement | null): HTMLButtonElement | null {
+  return window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
+    ? (document.querySelector<HTMLButtonElement>(MOBILE_TOOLS_TRIGGER_SELECTOR) ?? button)
+    : button;
+}
+
 /** A branch name styled like inline code in a transcript, so it stands out from the prose. */
 function BranchName({ children, mismatch = false }: { children: ReactNode; mismatch?: boolean }) {
   return (
@@ -296,6 +302,8 @@ interface ActionBarProps {
  */
 
 export function ActionBar({ presentation = "bar" }: ActionBarProps) {
+  const reviewButtonRef = useRef<HTMLButtonElement>(null);
+  const multiReviewButtonRef = useRef<HTMLButtonElement>(null);
   const {
     isGrid,
     selectedEnvironmentId,
@@ -773,6 +781,22 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
     />
   );
 
+  const closeScriptDialog = () => {
+    setScriptDialogEnvironmentId(null);
+    setScriptLaunchError(null);
+  };
+  const closePrDialog = () => {
+    setPrDialogTarget(null);
+    setPrLaunchError(null);
+  };
+  const closeResolveDialog = () => {
+    // Keep the target while a launch is pending so a refused createTab still
+    // has a surface for the error after the attempt resolves.
+    if (resolveLaunchEnvironmentIdRef.current !== null) return;
+    setResolveDialogTarget(null);
+    setResolveLaunchError(null);
+  };
+
   return (
     <>
       <ToolbarTooltipsEnabledContext.Provider value={!isGrid}>
@@ -1007,6 +1031,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                     }
                   >
                     <Button
+                      ref={reviewButtonRef}
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 touch-manipulation"
@@ -1046,6 +1071,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                     }
                   >
                     <Button
+                      ref={multiReviewButtonRef}
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 touch-manipulation"
@@ -1659,7 +1685,12 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         )}
       </ToolbarTooltipsEnabledContext.Provider>
 
-      <LazyDialogSlot open={reviewDialogOpen} label="Loading review options…">
+      <LazyDialogSlot
+        open={reviewDialogOpen}
+        label="Loading review options…"
+        getReturnFocus={() => launchReturnFocus(reviewButtonRef.current)}
+        onCancel={() => setReviewDialogOpen(false)}
+      >
         <ReviewLaunchDialog
           open={reviewDialogOpen}
           onOpenChange={setReviewDialogOpen}
@@ -1678,7 +1709,12 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           onConfirm={handleConfiguredReview}
         />
       </LazyDialogSlot>
-      <LazyDialogSlot open={multiReviewDialogOpen} label="Loading Multi Review options…">
+      <LazyDialogSlot
+        open={multiReviewDialogOpen}
+        label="Loading Multi Review options…"
+        getReturnFocus={() => launchReturnFocus(multiReviewButtonRef.current)}
+        onCancel={() => setMultiReviewDialogOpen(false)}
+      >
         <MultiReviewLaunchDialog
           open={multiReviewDialogOpen}
           onOpenChange={(open) => {
@@ -1699,15 +1735,17 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           onConfirm={(selection) => void handleMultiReview(selection)}
         />
       </LazyDialogSlot>
-      <LazyDialogSlot open={scriptDialogOpen} label="Loading script options…">
+      <LazyDialogSlot
+        open={scriptDialogOpen}
+        label="Loading script options…"
+        onCancel={closeScriptDialog}
+        getReturnFocus={() => launchReturnFocus(createScriptButtonRef.current)}
+      >
         <AgentLaunchDialog
           kind="create-script"
           open={scriptDialogOpen}
           onOpenChange={(open) => {
-            if (!open) {
-              setScriptDialogEnvironmentId(null);
-              setScriptLaunchError(null);
-            }
+            if (!open) closeScriptDialog();
           }}
           defaultAgent={scriptLaunchDefaults.defaultAgent}
           catalog={reviewModelCatalog}
@@ -1726,14 +1764,16 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           onConfirm={handleConfiguredCreateScript}
         />
       </LazyDialogSlot>
-      <LazyDialogSlot open={prDialogOpen} label="Loading pull request options…">
+      <LazyDialogSlot
+        open={prDialogOpen}
+        label="Loading pull request options…"
+        onCancel={closePrDialog}
+        getReturnFocus={() => launchReturnFocus(createPrButtonRef.current)}
+      >
         <AgentLaunchDialog
           open={prDialogOpen}
           onOpenChange={(open) => {
-            if (!open) {
-              setPrDialogTarget(null);
-              setPrLaunchError(null);
-            }
+            if (!open) closePrDialog();
           }}
           defaultAgent={prLaunchDefaults.defaultAgent}
           catalog={reviewModelCatalog}
@@ -1760,18 +1800,17 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           onConfirm={handleConfiguredCreatePR}
         />
       </LazyDialogSlot>
-      <LazyDialogSlot open={resolveDialogOpen} label="Loading conflict resolution options…">
+      <LazyDialogSlot
+        open={resolveDialogOpen}
+        label="Loading conflict resolution options…"
+        onCancel={closeResolveDialog}
+        getReturnFocus={() => launchReturnFocus(resolveButtonRef.current)}
+      >
         <AgentLaunchDialog
           kind="resolve-conflicts"
           open={resolveDialogOpen}
           onOpenChange={(open) => {
-            // The dialog also refuses dismiss while busy; keep the target so a
-            // refused createTab still has a surface after the arm resolves.
-            if (!open && resolveLaunchEnvironmentIdRef.current !== null) return;
-            if (!open) {
-              setResolveDialogTarget(null);
-              setResolveLaunchError(null);
-            }
+            if (!open) closeResolveDialog();
           }}
           defaultAgent={resolveLaunchDefaults.defaultAgent}
           catalog={reviewModelCatalog}

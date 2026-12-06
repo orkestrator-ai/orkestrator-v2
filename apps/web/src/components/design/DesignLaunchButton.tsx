@@ -45,7 +45,11 @@ export function DesignLaunchButton({
         <Paintbrush className="size-4" />
       </Button>
       {environmentId && (
-        <LazyDialogSlot open={open} label="Loading design workspaces…">
+        <LazyDialogSlot
+          onCancel={() => setOpen(false)}
+          open={open}
+          label="Loading design workspaces…"
+        >
           <DesignWorkspaceDialog
             open={open}
             onOpenChange={setOpen}

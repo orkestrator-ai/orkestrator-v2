@@ -1,4 +1,13 @@
-import { lazy, useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
+import {
+  lazy,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { onAppShortcut } from "@/lib/app-shortcuts";
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
@@ -17,7 +26,7 @@ type ProjectSearchBarProps = Omit<
 
 /** Reports once the content of its Suspense boundary has committed. */
 function Committed({ onCommit }: { onCommit: () => void }) {
-  useEffect(onCommit, [onCommit]);
+  useLayoutEffect(onCommit, [onCommit]);
   return null;
 }
 
@@ -50,38 +59,53 @@ export function LazyProjectSearchBar(props: ProjectSearchBarProps) {
     setActivation((current) => current ?? { restoreFocusTo });
   }, []);
   const markLoaded = useCallback(() => setLoaded(true), []);
+  const getReturnFocus = () =>
+    activation?.restoreFocusTo === "trigger"
+      ? triggerRef.current
+      : (activation?.restoreFocusTo ?? null);
+  const cancel = () => {
+    const target = getReturnFocus();
+    setActivation(null);
+    if (target?.isConnected) target.focus();
+  };
 
-  // Until the palette has mounted (and registered its own handler), the
-  // shortcut activates it. A second press while it loads is absorbed: the
-  // palette opens once, as asked.
+  const toggle = useEffectEvent(() => {
+    if (activation) {
+      cancel();
+      return;
+    }
+    const chrome = useUIChromeStore.getState();
+    if (!window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches && !chrome.sidebarOpen) {
+      chrome.toggleSidebar();
+    }
+    activate();
+  });
   useEffect(() => {
     if (loaded) return;
-    return onAppShortcut("search-projects", () => {
-      const chrome = useUIChromeStore.getState();
-      if (!window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches && !chrome.sidebarOpen) {
-        chrome.toggleSidebar();
-      }
-      activate();
-    });
-  }, [activate, loaded]);
+    return onAppShortcut("search-projects", () => toggle());
+  }, [loaded]);
 
-  const trigger = (
-    <div data-testid="project-search-bar" className={projectSearchBarClassName(iconOnly)}>
-      <ProjectSearchTrigger ref={triggerRef} iconOnly={iconOnly} onClick={activate} />
-    </div>
-  );
-  if (!activation) return trigger;
   return (
-    <LazyLoadBoundary
-      loadingFallback={
-        <>
-          {trigger}
-          <LazyDialogLoadingFallback label="Loading search…" />
-        </>
-      }
-    >
-      <ProjectSearchBar {...props} defaultOpen restoreFocusTo={activation.restoreFocusTo} />
-      <Committed onCommit={markLoaded} />
-    </LazyLoadBoundary>
+    <>
+      {!loaded && (
+        <div data-testid="project-search-bar" className={projectSearchBarClassName(iconOnly)}>
+          <ProjectSearchTrigger ref={triggerRef} iconOnly={iconOnly} onClick={activate} />
+        </div>
+      )}
+      {activation && (
+        <LazyLoadBoundary
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              label="Loading search…"
+              onCancel={() => setActivation(null)}
+              getReturnFocus={getReturnFocus}
+            />
+          }
+        >
+          <ProjectSearchBar {...props} defaultOpen restoreFocusTo={activation.restoreFocusTo} />
+          <Committed onCommit={markLoaded} />
+        </LazyLoadBoundary>
+      )}
+    </>
   );
 }

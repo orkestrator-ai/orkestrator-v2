@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";
 import {
   isPublicNamespace,
   isPublicRequestId,
@@ -24,6 +26,7 @@ export const MAX_LOCAL_RECEIPTS_PER_INSTALLATION = 1_000;
  * past the cap (plan item 2003, finding D-13).
  */
 export const LOCAL_RECEIPTS_PRUNED_TO = 900;
+const RECEIPT_LOCK_TIMEOUT_MS = 10_000;
 const MAX_RECEIPT_BYTES = 8 * 1024;
 
 export interface LocalReceipt {
@@ -78,14 +81,10 @@ export class LocalReceiptStore {
 
   /** Records a new receipt, then prunes the installation's oldest if it is over the cap. */
   async save(receipt: LocalReceipt): Promise<void> {
-    const file = await this.write(receipt);
-    if (file) await this.prune(receipt.installationId, file);
+    await this.write(receipt, (file) => this.prune(receipt.installationId, file));
   }
 
-  /**
-   * Rewrites a saved receipt with the backend's answer. It adds no receipt,
-   * so it never prunes: the next `save` does.
-   */
+  /** Records the backend's answer even if a save pruned the original in the meantime. */
   async update(receipt: LocalReceipt, remote: PublicReceipt): Promise<void> {
     await this.write({
       ...receipt,
@@ -97,13 +96,29 @@ export class LocalReceiptStore {
     });
   }
 
-  /** Writes `receipt` and returns its file, or `null` when it is over the size bound. */
-  private async write(receipt: LocalReceipt): Promise<string | null> {
+  /** Keeps atomic replacement and pruning under the same process-owned lock. */
+  private async write(
+    receipt: LocalReceipt,
+    afterWrite?: (file: string) => Promise<void>,
+  ): Promise<void> {
     const text = `${JSON.stringify(receipt)}\n`;
-    if (Buffer.byteLength(text) > MAX_RECEIPT_BYTES) return null;
+    if (Buffer.byteLength(text) > MAX_RECEIPT_BYTES) return;
     const file = this.file(receipt.installationId, receipt.action, receipt.requestId, receipt.node);
-    await writePrivateFile(file, text);
-    return file;
+    // Use a dedicated directory so acquiring the lock never scans the receipts.
+    const acquire = createProcessOwnerLock(path.join(path.dirname(file), ".locks"), "receipts");
+    const deadline = performance.now() + RECEIPT_LOCK_TIMEOUT_MS;
+    let release = acquire();
+    while (!release) {
+      if (performance.now() >= deadline) throw new Error("Timed out locking local receipts");
+      await setTimeout(20);
+      release = acquire();
+    }
+    try {
+      await writePrivateFile(file, text);
+      await afterWrite?.(file);
+    } finally {
+      release();
+    }
   }
 
   async list(installationId?: string, limit = 50): Promise<LocalReceipt[]> {

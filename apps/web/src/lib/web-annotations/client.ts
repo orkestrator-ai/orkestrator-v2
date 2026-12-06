@@ -39,11 +39,11 @@ import {
 } from "@/lib/backend/client";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { defineScopedSlot, isAppCommandScope } from "@/lib/node-scope-slots";
-import { lazyDomainApi } from "@/lib/node-scope/domains/lazy-domain-api";
+import { lazyDomainApi, type LazyDomainMethods } from "@/lib/node-scope/domains/lazy-domain-api";
 
 export type WebAnnotationCommandName = keyof WebAnnotationCommandArgs;
 
-type WebAnnotationsApiGetter = () => WebAnnotationsApi;
+type WebAnnotationsApiGetter = () => LazyDomainMethods<WebAnnotationsApi>;
 
 // The domain's schemas load with the first annotation call, not with the
 // shell (plan item 2003); its constants and error parsing stay static.

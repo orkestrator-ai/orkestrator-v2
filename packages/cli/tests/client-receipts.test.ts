@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -57,6 +57,13 @@ async function receiptFiles(directory: string): Promise<string[]> {
   return (await fs.readdir(directory)).filter((name) => name.endsWith(".json")).sort();
 }
 
+const successfulReceipt = {
+  namespace: NAMESPACE,
+  operationId: "operation-1",
+  state: "succeeded",
+  resources: {},
+} as unknown as PublicReceipt;
+
 describe("local receipt pruning", () => {
   test("a save over the cap removes the oldest down to the lower mark and keeps the newest", async () => {
     const { receipts, directory } = await store();
@@ -99,12 +106,7 @@ describe("local receipt pruning", () => {
     await fill(directory, MAX_LOCAL_RECEIPTS_PER_INSTALLATION);
     const before = (await receiptFiles(directory)).length;
 
-    const remote = {
-      namespace: NAMESPACE,
-      operationId: "operation-1",
-      state: "succeeded",
-      resources: {},
-    } as unknown as PublicReceipt;
+    const remote = successfulReceipt;
     await receipts.update(original, remote);
 
     expect(await receiptFiles(directory)).toHaveLength(before);
@@ -116,5 +118,54 @@ describe("local receipt pruning", () => {
     await receipts.save(receipt("request-next"));
     expect(await receiptFiles(directory)).toHaveLength(LOCAL_RECEIPTS_PRUNED_TO);
     expect(await receipts.find(INSTALLATION, "project.add", "request-updated")).not.toBeNull();
+  });
+
+  test("a second store waits to refresh a receipt while a prune is about to remove it", async () => {
+    const { receipts, directory } = await store();
+    const original = receipt("request-concurrent");
+    await receipts.save(original);
+    const [name] = await receiptFiles(directory);
+    const candidate = path.join(directory, name!);
+    // Put the receipt just inside the oldest batch, so the scan has selected it.
+    await fs.utimes(candidate, 1_700_000_099.5, 1_700_000_099.5);
+    await fill(directory, MAX_LOCAL_RECEIPTS_PER_INSTALLATION - 1);
+
+    const reachedRemoval = Promise.withResolvers<void>();
+    const allowRemoval = Promise.withResolvers<void>();
+    const removeFile = fs.rm;
+    const remove = spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      if (file === candidate) {
+        reachedRemoval.resolve();
+        await allowRemoval.promise;
+      }
+      await removeFile(file, options);
+    });
+
+    const saving = receipts.save(receipt("request-trigger"));
+    let refreshing: Promise<void> | undefined;
+    try {
+      await Promise.race([
+        reachedRemoval.promise,
+        saving.then(() => {
+          throw new Error("Prune never selected the receipt");
+        }),
+      ]);
+      const secondStore = new LocalReceiptStore(path.dirname(directory));
+      refreshing = secondStore.update(original, successfulReceipt);
+      // Give the independent store a chance to complete the write while the
+      // first store is holding the candidate's unlink.
+      const completedWhilePruning = await Promise.race([
+        refreshing.then(() => true),
+        Bun.sleep(60).then(() => false),
+      ]);
+      expect(completedWhilePruning).toBe(false);
+    } finally {
+      allowRemoval.resolve();
+      await Promise.all([saving, refreshing]);
+      remove.mockRestore();
+    }
+    expect(await receipts.find(INSTALLATION, "project.add", original.requestId)).toMatchObject({
+      operationId: "operation-1",
+    });
   });
 });

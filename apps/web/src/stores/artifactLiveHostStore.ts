@@ -2,8 +2,8 @@ import {
   registerProtectedRichCache,
   type RichConversationScope,
 } from "@/lib/chat/rich-content-reset";
-import { create } from "zustand";
-import type { BackendId } from "@orkestrator/protocol/federation";
+import { create, type StoreApi } from "zustand";
+import { environmentKey, environmentRef, type BackendId } from "@orkestrator/protocol/federation";
 import { artifactErrorInfo } from "@/lib/chat/artifact-requests";
 import type { ArtifactLiveSessionResponse } from "@orkestrator/protocol/transcript-artifact-commands";
 import { FRONTEND_RENDER_POLICY } from "@orkestrator/protocol/rich-content-policy";
@@ -16,6 +16,10 @@ import {
 } from "@/lib/backend/transcript-artifacts";
 import type { ByteBudget } from "@/lib/node-scope/byte-budget";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { windowScopeOf } from "@/lib/node-scope/window-scope";
+import { environmentStore, type EnvironmentState } from "@/stores/environmentStore";
+import { uiStore, type UIState } from "@/stores/uiStore";
+import { selectionOnScope } from "@/stores/windowSelectionStore";
 
 /**
  * The single live interactive-artifact host of this application window.
@@ -218,6 +222,12 @@ function releasePreview(target: LiveArtifactTarget | null | undefined): void {
 }
 
 export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get) => {
+  let unwatchScope: (() => void) | undefined;
+  const stopWatchingScope = () => {
+    unwatchScope?.();
+    unwatchScope = undefined;
+  };
+
   /**
    * Reserves the target's saved preview from the window `artifacts` budget
    * under its node. A refused reservation drops the preview (the live view
@@ -259,6 +269,13 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
   const start = (target: LiveArtifactTarget, sessionNumber: number) => {
     const hostId = nextHostId();
     const ended = get().ended;
+    const owner = owners.get(target.nodeId);
+    stopWatchingScope();
+    if (owner) {
+      unwatchScope = watchLiveHostScope(owner, target.scope.environmentId, (reason) => {
+        if (get().active?.hostId === hostId) get().invalidate(reason);
+      });
+    }
     set({
       active: {
         hostId,
@@ -274,7 +291,6 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
       pendingSwitch: null,
       ended: isLiveOccurrence(ended, target.nodeId, target.occurrenceKey) ? null : ended,
     });
-    const owner = owners.get(target.nodeId);
     if (!owner) {
       const current = get().active;
       if (current?.hostId === hostId) {
@@ -284,6 +300,7 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
       }
       return;
     }
+    if (get().active?.hostId !== hostId) return;
     liveApi(owner)
       .openTranscriptArtifactLiveSession({
         environmentId: target.scope.environmentId,
@@ -328,6 +345,7 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
   /** Releases the active view's session and preview, and a pending target's preview. */
   const releaseActive = (active: LiveHostSession | null) => {
     if (!active) return;
+    stopWatchingScope();
     releaseSession(active.session, active.target.nodeId);
     releasePreview(active.target);
   };
@@ -457,6 +475,7 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
       if (Object.keys(next).length > 0) set(next);
     },
     resetForTests: () => {
+      stopWatchingScope();
       const { active, pendingSwitch } = get();
       releasePreview(active?.target);
       releasePreview(pendingSwitch);
@@ -465,6 +484,60 @@ export const useArtifactLiveHostStore = create<ArtifactLiveHostState>((set, get)
     },
   };
 });
+
+/**
+ * The owner node's environments and the window's selection as the guard
+ * compares them. The selection is node-qualified (plan item 3006): an
+ * environment selected on another node is named by its node-qualified key,
+ * which never equals one of the owner's environment ids, so moving to it is
+ * a switch away, while selecting only another node's project is not.
+ */
+function environmentScopeSnapshot(
+  owner: NodeScope,
+  environmentsStore: StoreApi<EnvironmentState>,
+  ui: StoreApi<UIState>,
+) {
+  const environments = environmentsStore.getState();
+  const selection = windowScopeOf(owner)?.selection.get() ?? null;
+  const onOwner = selectionOnScope(owner, selection) !== null;
+  const selectedEnvironmentId =
+    selection?.environmentId == null
+      ? null
+      : onOwner
+        ? selection.environmentId
+        : environmentKey(environmentRef(selection.nodeId, selection.environmentId));
+  return {
+    environmentIds: new Set(environments.environments.map((environment) => environment.id)),
+    deletingIds: environments.deletingEnvironments,
+    selectedEnvironmentId,
+    selectedEnvironmentIds: ui.getState().selectedEnvironmentIds,
+  };
+}
+
+/** Subscribe as soon as the store owns a live view, including during its first chunk load. */
+function watchLiveHostScope(
+  owner: NodeScope,
+  environmentId: string,
+  invalidate: (reason: string) => void,
+) {
+  const environments = owner.store(environmentStore);
+  const ui = owner.store(uiStore);
+  let previous = environmentScopeSnapshot(owner, environments, ui);
+  const check = () => {
+    const next = environmentScopeSnapshot(owner, environments, ui);
+    const reason = liveHostScopeInvalidation(environmentId, previous, next);
+    previous = next;
+    if (reason) invalidate(reason);
+  };
+  const offEnvironments = environments.subscribe(check);
+  const offUi = ui.subscribe(check);
+  const offSelection = windowScopeOf(owner)?.selection.subscribe(check);
+  return () => {
+    offEnvironments();
+    offUi();
+    offSelection?.();
+  };
+}
 
 export const LIVE_HOST_INVALIDATION_REASONS = {
   environmentDeleted: "The conversation's environment was deleted.",

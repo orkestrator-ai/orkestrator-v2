@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 
 /**
@@ -14,6 +14,11 @@ export function useOpenedOnce(open: boolean): boolean {
   return opened || open;
 }
 
+function DialogCommitted({ onCommit }: { onCommit: () => void }) {
+  useLayoutEffect(onCommit, [onCommit]);
+  return null;
+}
+
 /**
  * Mounts a `React.lazy` dialog only once it has been opened, inside the lazy
  * boundary its neighbours use: the shared loading overlay while the chunk is
@@ -23,18 +28,35 @@ export function useOpenedOnce(open: boolean): boolean {
 export function LazyDialogSlot({
   open,
   label,
+  onCancel,
+  getReturnFocus,
   children,
 }: {
   open: boolean;
   /** Accessible label of the loading overlay, e.g. "Loading review options…". */
   label: string;
+  onCancel: () => void;
+  getReturnFocus?: () => HTMLElement | null;
   children: ReactNode;
 }) {
-  const opened = useOpenedOnce(open);
-  if (!opened) return null;
+  const [mounted, setMounted] = useState(false);
+  // If cancelled before commit, remove the boundary too. A failed load that
+  // settles after dismissal must not replace the user's current view.
+  if (!open && !mounted) return null;
   return (
-    <LazyLoadBoundary loadingFallback={open ? <LazyDialogLoadingFallback label={label} /> : null}>
+    <LazyLoadBoundary
+      loadingFallback={
+        open ? (
+          <LazyDialogLoadingFallback
+            label={label}
+            onCancel={onCancel}
+            getReturnFocus={getReturnFocus}
+          />
+        ) : null
+      }
+    >
       {children}
+      {!mounted && <DialogCommitted onCommit={() => setMounted(true)} />}
     </LazyLoadBoundary>
   );
 }

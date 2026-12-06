@@ -263,8 +263,8 @@ No option needing maintainer or user sign-off was taken or is open.
   `f5f7606ab`; committed the budget at that size first (`68a4b7ad5`).
 - 2026-12-06: Deferred the launch dialogs, the create-environment flow, the
   search palette and the artifact host behind `React.lazy` with
-  `LazyDialogSlot` (mount on first open, loading overlay while the chunk
-  arrives, stay mounted afterwards); moved shell imports off the `@/stores`
+  `LazyDialogSlot` (start loading on first open, keep the dialog mounted
+  once it has appeared, allow cancellation while loading); moved shell imports off the `@/stores`
   and `@/hooks` barrels; moved small shared helpers out of feature modules;
   made three domain adapters lazy. CLI: `build-pipeline-steps.ts`, pruning on
   save to a lower mark of 900.

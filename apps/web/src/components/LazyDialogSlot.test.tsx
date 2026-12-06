@@ -28,7 +28,7 @@ function slowDialog() {
 
 function Host({ open, Dialog }: { open: boolean; Dialog: ComponentType<DialogProps> }) {
   return (
-    <LazyDialogSlot open={open} label="Loading thing options…">
+    <LazyDialogSlot onCancel={() => undefined} open={open} label="Loading thing options…">
       <Dialog open={open} />
     </LazyDialogSlot>
   );
@@ -58,7 +58,7 @@ describe("LazyDialogSlot", () => {
     expectDomAbsent(screen.queryByRole("status"));
   });
 
-  test("closing while the chunk loads drops the overlay, and the dialog mounts closed", async () => {
+  test("closing while the chunk loads drops the overlay until the dialog is reopened", async () => {
     const { Dialog, arrive } = slowDialog();
     const view = render(<Host open Dialog={Dialog} />);
     expect(screen.getByRole("status", { name: "Loading thing options…" })).toBeTruthy();
@@ -67,8 +67,10 @@ describe("LazyDialogSlot", () => {
     expectDomAbsent(screen.queryByRole("status"));
 
     await act(async () => arrive());
-    expect(await screen.findByTestId("closed")).toBeTruthy();
+    expectDomAbsent(screen.queryByTestId("closed"));
     expectDomAbsent(screen.queryByRole("dialog"));
+    view.rerender(<Host open Dialog={Dialog} />);
+    expect(await screen.findByRole("dialog", { name: "Configure thing" })).toBeTruthy();
   });
 
   test("stays mounted after closing, so a reopen renders in the same commit", async () => {

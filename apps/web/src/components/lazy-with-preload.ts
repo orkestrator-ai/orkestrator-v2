@@ -17,7 +17,10 @@ export type PreloadableLazy<T extends AnyComponent> = LazyExoticComponent<T> & {
  * first mount of a `React.lazy` component suspends for at least a microtask,
  * however long ago its chunk loaded.
  *
- * A failed fetch is not cached: the next `preload` or render tries again.
+ * A failed standalone preload can be attempted again. If a render has already
+ * observed the rejection, React caches it on the component type. The loading
+ * boundary's Reload application action creates a fresh type and fetches the
+ * current chunks.
  */
 export function lazyWithPreload<T extends AnyComponent>(
   load: () => Promise<T>,

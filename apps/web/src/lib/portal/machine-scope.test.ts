@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { listAgentAccounts } from "@/lib/backend/agent-accounts";
 import { getMcpManagementSnapshot } from "@/lib/backend/mcp-management";
@@ -145,6 +145,43 @@ describe("machineInvoke per tier (plan item 5004)", () => {
     await invokeOnMachine(LEAF, "graph_runs_list", {});
     expect(client.calls("graph_runs_list")).toHaveLength(1);
   });
+
+  test.each([0, 1] as const)(
+    "routing one lazy domain survives a failed loader for domain %i",
+    async (failingIndex) => {
+      const commands = [GRAPHS_COMMANDS, WEB_ANNOTATIONS_COMMANDS] as const;
+      const failingDomain = LAZY_MACHINE_DOMAINS[failingIndex];
+      const otherIndex = failingIndex === 0 ? 1 : 0;
+      const otherDomain = LAZY_MACHINE_DOMAINS[otherIndex];
+      const command = commands[failingIndex].find(({ access }) => access === "workspace")!.name;
+      const otherCommand = commands[otherIndex].find(({ access }) => access === "workspace")!.name;
+      const error = new Error("Contract chunk unavailable");
+      const unavailable = Promise.withResolvers<never>();
+      const failingLoader = spyOn(failingDomain, "load").mockImplementationOnce(
+        () => unavailable.promise,
+      );
+      const otherLoader = spyOn(otherDomain, "load");
+      const { client } = openLeaf();
+      client.respond(command, "retried on leaf");
+      client.respond(otherCommand, "routed on leaf");
+      try {
+        const failed = invokeOnMachine(LEAF, command).catch((reason: unknown) => reason);
+        const routedOther = invokeOnMachine(LEAF, otherCommand).catch((reason: unknown) => reason);
+        unavailable.reject(error);
+        expect(await failed).toBe(error);
+        expect(await routedOther).toBe("routed on leaf");
+        expect(client.calls(command)).toHaveLength(0);
+        expect(client.calls(otherCommand)).toHaveLength(1);
+        expect(await invokeOnMachine(LEAF, command)).toBe("retried on leaf");
+        expect(failingLoader).toHaveBeenCalledTimes(2);
+        expect(otherLoader).toHaveBeenCalledTimes(1);
+        expect(routedCommands()).toEqual([]);
+      } finally {
+        failingLoader.mockRestore();
+        otherLoader.mockRestore();
+      }
+    },
+  );
 
   test("a write on a scope refreshes the portal's summaries, a read does not", async () => {
     openLeaf();

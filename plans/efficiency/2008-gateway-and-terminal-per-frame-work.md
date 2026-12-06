@@ -3,13 +3,13 @@ id: 2008
 title: "Gateway and terminal: per-frame and per-chunk work"
 phase: 2
 plan: "G-2, G-4, G-7, G-8, G-9, G-10, U-11"
-status: not-started
+status: done
 depends_on: [1001]
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-05
+owner: "build pipeline (efficiency 2008)"
+branch: "gateway-terminal-work-79e4287be5c5-r1"
+pr: "opened by this branch's pipeline"
+updated: 2026-12-06
 ---
 
 # 2008 · Gateway and terminal: per-frame and per-chunk work
@@ -41,25 +41,25 @@ and measured once on its way out.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **G-2, small part.** Send `includeEventsExact=1` from the web client so the gateway uses a set lookup.
-- [ ] **G-2, main part.** Update the terminal stream's filter in place, keyed by stream id, the way `push_set_subscriptions` does for push topics. Widening must not close the connection, so already-connected terminals are not marked desynced.
-- [ ] **G-4.** Remember the last scrollback depth that fitted per session and start from it; skip the measuring-only `scrollback: 0` pass.
-- [ ] **G-7.** Have the sink return the bytes it wrote, so the hub does not re-serialise to measure.
-- [ ] **G-8.** Resolve the metric key once in `emit` and pass it to each client write.
-- [ ] **G-9.** Slice the single data line directly; keep the general path for multi-line frames.
-- [ ] **G-10.** Compute the chunk's byte length once and pass it down; use `timer.refresh()`.
-- [ ] **U-11.** Skip the encode when `length * 3` is already under the cap.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **G-2, small part.** Send `includeEventsExact=1` from the web client so the gateway uses a set lookup.
+- [x] **G-2, main part.** Update the terminal stream's filter in place, keyed by stream id, the way `push_set_subscriptions` does for push topics. Widening must not close the connection, so already-connected terminals are not marked desynced.
+- [x] **G-4.** Remember the last scrollback depth that fitted per session and start from it; skip the measuring-only `scrollback: 0` pass.
+- [x] **G-7.** Have the sink return the bytes it wrote, so the hub does not re-serialise to measure.
+- [x] **G-8.** Resolve the metric key once in `emit` and pass it to each client write.
+- [x] **G-9.** Slice the single data line directly; keep the general path for multi-line frames.
+- [x] **G-10.** Compute the chunk's byte length once and pass it down; use `timer.refresh()`.
+- [x] **U-11.** Skip the encode when `length * 3` is already under the cap.
 
 ## Tests
 
-- [ ] Opening a second terminal leaves the first terminal's connection open and issues no snapshot read or acknowledgement for it.
-- [ ] A terminal whose filter was widened in place receives events for the new session, and one narrowed stops receiving them; an event emitted during the change is not lost (subscribe before flush).
-- [ ] An older backend without the in-place update still works through the reconnect path.
-- [ ] A checkpoint of an unchanged-size session calls the serialiser once; one that outgrew its depth still converges under the target.
-- [ ] A push flush to N clients serialises each frame once.
-- [ ] `parseSseBlock` returns identical results for single-line, multi-line, comment-only and empty frames (table test against the old implementation).
-- [ ] The byte accounting for terminal history and backpressure is unchanged for multi-byte chunks.
+- [x] Opening a second terminal leaves the first terminal's connection open and issues no snapshot read or acknowledgement for it.
+- [x] A terminal whose filter was widened in place receives events for the new session, and one narrowed stops receiving them; an event emitted during the change is not lost (subscribe before flush).
+- [x] An older backend without the in-place update still works through the reconnect path.
+- [x] A checkpoint of an unchanged-size session calls the serialiser once; one that outgrew its depth still converges under the target.
+- [x] A push flush to N clients serialises each frame once.
+- [x] `parseSseBlock` returns identical results for single-line, multi-line, comment-only and empty frames (table test against the old implementation).
+- [x] The byte accounting for terminal history and backpressure is unchanged for multi-byte chunks.
 
 ## Invariants to keep
 
@@ -81,9 +81,9 @@ and measured once on its way out.
 
 ## Done when
 
-- [ ] Opening a terminal causes no request on behalf of any other terminal.
-- [ ] A steady-state checkpoint serialises the screen once.
-- [ ] Each remaining box is ticked or struck with a dated reason.
+- [x] Opening a terminal causes no request on behalf of any other terminal.
+- [x] A steady-state checkpoint serialises the screen once.
+- [x] Each remaining box is ticked or struck with a dated reason.
 
 ## Validation
 
@@ -100,4 +100,73 @@ preparation runs `mise run test`.
 
 ## Notes
 
+### Re-check of the cited sites (2026-12-06, against `064bbf4bb`)
+
+No finding was wrong or already fixed, so no box is struck. Drift:
+
+- **G-2:** `node-transport.ts` unchanged at the cited lines (`eventStreamPath`
+  547, `refreshSharedTerminalConnection` 941); `useTerminal.ts`
+  `reconcileOnce` 708 with the acknowledgement at 758; `gateway-handlers.ts`
+  `includeEventsExact` at 346; `eventMatchesSubscription` at
+  `gateway-support-extra.ts:725`.
+- **G-4:** 1001 moved `history.ts`: `serializedState` is at 655-678 (cited
+  608-631), `enqueueOutput` at 1180-1230 and `captureCheckpoint` at 1232.
+- **G-7:** as cited, plus the `JSON.stringify(change)` per change at
+  `push-hub.ts:967`, which measures one change, not a frame, and stays: it is
+  what keeps a frame exactly under `maxFrameBytes` when a key needs escaping.
+- **G-8, G-9:** as cited (`recordEvent` at `gateway-support-core.ts:1141`).
+- **G-10:** `runtime.ts:410`, `:417`, `:952-962` as cited; the `history.ts`
+  measurements moved to `:1196`, `:1199`, `:1304` and `:1324`. The chunk was
+  also decoded from a `Buffer` twice (`appendOutput` and `emitOutput`).
+- **U-11:** as cited (`PersistentTerminal.tsx:90`, `:124-141`, callers at
+  `:1643` and `:2197`).
+- Not in the item: Electron main's leaf terminal router
+  (`apps/desktop/electron/terminal-output-router.ts`) also reopens its
+  fallback stream to change its filter. It carries output only while a leaf's
+  terminal WebSocket cannot, so it was left as it is.
+
+### Decisions taken (2026-12-06)
+
+- **G-2 transport (Decision 1):** the recommended option. A new command,
+  `set_terminal_stream_events` (`system` domain, `since: 2`, `workspace`
+  access), replaces an open terminal-only stream's names by stream id. The
+  gateway answers it like `push_set_subscriptions`: only for the credential
+  that opened the stream, ordered by a per-stream `revision` (`stale` for an
+  older one), refused when empty or outside `terminal-output-`. The stream id
+  is the stream's first frame, `gateway.terminal-stream`, a transport event an
+  older renderer drops. A backend that sends no id, and any refused, stale or
+  failed change, take the old reconnect path; the register row is in
+  `version-compatibility.md`. The command's name, bounds and result type live
+  in `gateway-event-stream.ts` so the renderer's transport does not load
+  Effect Schema.
+- **G-2 readiness:** an added terminal's stream is announced only after the
+  gateway answers `applied`, so its snapshot read (which waits for that) covers
+  everything before the change. A terminal that comes back from its WebSocket
+  channel is told it reconnected and reads its snapshot, as before.
+- **G-4 (Decision 2):** the recommended option; nothing moved off the loop.
+  The search starts at the depth that fitted last time and halves as before.
+  To get depth back after output shrinks, it doubles while the output is at
+  most half the target and scrollback beyond the depth exists. In the case
+  where doubling would have fitted but the output is just over half the
+  target, a checkpoint keeps less scrollback than the old search did and may
+  set `historyTruncated` where the old one would not; the flag still tells the
+  truth about the checkpoint.
+- **G-7:** `PushConnectionSink.write` answers the bytes written (`number`) or
+  `false`; the hub counts frame bytes from that, and measures a batch's empty
+  frame arithmetically.
+- **G-10:** the byte length stays that of the decoded text, as every bound
+  always counted it, not of the raw buffer.
+
 ## Work log
+
+- 2026-12-06: build pipeline on branch `gateway-terminal-work-79e4287be5c5-r1`
+  (the pipeline names the branch; the ID is in the PR title). Every Work, Tests
+  and Done-when box done. New tests:
+  `apps/web/src/lib/native/web-gateway-terminal-stream-filter.test.ts`,
+  `apps/backend/tests/gateway-terminal-stream-filter.test.ts`,
+  `apps/backend/src/core/terminals/history-checkpoint.test.ts`,
+  `apps/backend/src/core/terminals/runtime-output-bytes.test.ts`,
+  `apps/web/src/components/terminal/legacy-terminal-buffer.test.ts`, the
+  frame-count test in `push-hub.test.ts` and the parser table test in
+  `gateway-event-stream.test.ts`. To-do 8312 task 1 records the pass counts;
+  its status is unchanged.

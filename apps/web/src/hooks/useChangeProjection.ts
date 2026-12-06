@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   environmentChangeResourceKey,
   type CanonicalToolPresentation,
@@ -89,13 +90,19 @@ export function useToolChangePresentation(
       for (const release of releases) release();
     };
   }, [changeKeys, nodeScope]);
-  const projections = useChangeProjectionStore((state) => state.projections);
+  // Only this row's own projections: a change to any other resource on the
+  // node must not render it (plan item 2004, R-3).
+  const projections = useChangeProjectionStore(
+    useShallow((state) =>
+      (presentation?.changes ?? []).map((change) => state.projections.get(change.resourceKey)),
+    ),
+  );
   return {
     presentation,
-    projections: (presentation?.changes ?? []).map((change) => ({
+    projections: (presentation?.changes ?? []).map((change, index) => ({
       role: change.role,
       prominence: change.prominence,
-      projection: projections.get(change.resourceKey),
+      projection: projections[index],
     })),
   };
 }

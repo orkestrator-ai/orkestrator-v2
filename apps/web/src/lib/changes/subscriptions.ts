@@ -3,6 +3,7 @@ import type { AnyEventDef } from "@orkestrator/protocol/contract/event";
 import {
   isChangeProjection,
   isChangeProjectionEvent,
+  parseChangeResourceKey,
 } from "@orkestrator/protocol/change-resources";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
@@ -163,7 +164,7 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
         const state = store.getState();
         switch (payload.kind) {
           case "projection":
-            reconcileToolPresentations();
+            reconcileToolPresentationsFor(payload.projection.resourceKey);
             if (interest.has(payload.projection.resourceKey))
               state.applyProjection(payload.projection);
             break;
@@ -239,6 +240,36 @@ function createChangeSubscriptions(nodeScope: NodeScope): ChangeSubscriptions {
   function reconcileToolPresentations(): void {
     for (const { scope, callId } of toolInterest.values())
       requestToolPresentation(scope, callId, true);
+  }
+
+  /**
+   * Re-request only the tool rows a projection event can change (plan item
+   * 2004, R-3), not every mounted row:
+   *
+   * - rows with no presentation yet: the backend records an operation for
+   *   every tool call it ingests, so a row is unattributed only until its call
+   *   is ingested, and any event may be the one that follows it;
+   * - rows whose presentation names the event's operation, or references the
+   *   event's resource, where a new role (an effect measured after the
+   *   payload) can appear.
+   *
+   * A row presenting another operation is left alone: its own events, its
+   * transcript part moving on (`revisionHint`) and a resync still re-request it.
+   */
+  function reconcileToolPresentationsFor(resourceKey: string): void {
+    if (toolInterest.size === 0) return;
+    const parts = parseChangeResourceKey(resourceKey);
+    const operationId = parts?.ownerKind === "operation" ? parts.ownerId : null;
+    const presentations = store.getState().toolPresentations;
+    for (const [key, { scope, callId }] of toolInterest) {
+      const presentation = presentations.get(key);
+      if (
+        !presentation ||
+        presentation.operationId === operationId ||
+        presentation.changes.some((change) => change.resourceKey === resourceKey)
+      )
+        requestToolPresentation(scope, callId, true);
+    }
   }
 
   function flushBatches(): void {

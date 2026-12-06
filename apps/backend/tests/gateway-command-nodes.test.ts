@@ -501,7 +501,7 @@ describe("DP-03 relay through the command node", () => {
     expect((await relayed("status", "wrong-token-123456")).status).toBe(401);
   });
 
-  test("relays a compressed leaf answer as the decoded body it read", async () => {
+  test("relays a compressed leaf answer decoded, compressed again only for the client hop", async () => {
     const payload = JSON.stringify({ result: { text: "x".repeat(64 * 1024) } });
     const leaf = createServer((_request, response) => {
       response.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" });
@@ -529,7 +529,9 @@ describe("DP-03 relay through the command node", () => {
           body: JSON.stringify({ command: "get_projects", args: {} }),
         },
       );
-      expect(relayed.headers.get("content-encoding")).toBeNull();
+      // The leaf's own encoding is never repeated over bytes `fetch` decoded;
+      // the encoding the client sees is this command node's (plan item 2009).
+      expect(relayed.headers.get("content-encoding")).toBe("gzip");
       expect(await relayed.text()).toBe(payload);
     } finally {
       leaf.close();

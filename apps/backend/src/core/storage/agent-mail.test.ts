@@ -1604,4 +1604,56 @@ describe("StorageService agent mail", () => {
       await fs.rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  test("a mail change in one project names that project for the rows' mail badges (G-3)", async () => {
+    const { storage, dataDir } = await fixture();
+    try {
+      const summaries: Array<string | undefined> = [];
+      storage.addResourceChangeListener((change) => {
+        if (change.resource === "agent-mail-summary") summaries.push(change.projectId);
+      });
+      await storage.sendAgentMail(
+        { kind: "tab", environmentId: "e1", projectId: "p1", tabId: "agent" },
+        { requestId: "badge-p1", toEnvironmentId: "e2", toTabId: "agent", body: "p1" },
+      );
+      expect(summaries.length).toBeGreaterThan(0);
+      expect(new Set(summaries)).toEqual(new Set(["p1"]));
+
+      summaries.length = 0;
+      await storage.sendAgentMail(
+        { kind: "user" },
+        { requestId: "badge-p2", toEnvironmentId: "e3", toTabId: "agent", body: "p2" },
+      );
+      expect(new Set(summaries)).toEqual(new Set(["p2"]));
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a summary change spanning projects, or naming none, names no project", async () => {
+    const { storage, dataDir } = await fixture();
+    try {
+      const seen: Array<{ id: string; projectId?: string }> = [];
+      storage.addResourceChangeListener((change) => {
+        if (change.resource === "agent-mail-summary")
+          seen.push({
+            id: change.id,
+            ...(change.projectId ? { projectId: change.projectId } : {}),
+          });
+      });
+      const changes = storageInternals(storage).context.changes;
+      changes.announceAgentMailSummary(["p1", "p1"]);
+      changes.announceAgentMailSummary(["p1", "p2"]);
+      changes.announceAgentMailSummary(["p1", undefined]);
+      changes.announceAgentMailSummary([]);
+      expect(seen).toEqual([
+        { id: "all", projectId: "p1" },
+        { id: "all" },
+        { id: "all" },
+        { id: "all" },
+      ]);
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
 });

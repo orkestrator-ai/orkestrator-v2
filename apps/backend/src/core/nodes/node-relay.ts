@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import type { Duplex } from "node:stream";
 import { Readable } from "node:stream";
+import { isIP } from "node:net";
 
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import {
@@ -73,10 +74,156 @@ const DROPPED_RESPONSE_HEADERS = new Set([
 ]);
 
 const MAX_RELAYED_INVOKE_BYTES = 48 * 1024 * 1024;
+/** The most a relayed response is held to be compressed whole (the gateway's own source bound). */
+const MAX_RELAY_BUFFERED_BYTES = 48 * 1024 * 1024;
+/** Too small to be worth holding back: `prepareCompressedBody` would leave it identity anyway. */
+const MIN_RELAY_BUFFERED_BYTES = 1024;
+/**
+ * What is first reserved for a body the leaf sent coded, whose decoded size
+ * is not known up front. The reservation doubles as the body grows, up to
+ * {@link MAX_RELAY_BUFFERED_BYTES}; a body the budget cannot hold is sent
+ * identity.
+ */
+const CODED_UPSTREAM_EXPANSION = 4;
+const CODED_UPSTREAM_MIN_RESERVATION = 64 * 1024;
+const CODED_UPSTREAM_DEFAULT_RESERVATION = 1024 * 1024;
+/** A held body the leaf stops sending for this long is abandoned (502). */
+const RELAY_BODY_IDLE_TIMEOUT_MS = 30_000;
 
 export interface RelayTarget {
   baseUrl: string;
   headers: Record<string, string>;
+  /**
+   * The route to the node is a LAN or tailnet address (not an SSH tunnel and
+   * not the open internet). The relay then asks the node for identity bytes:
+   * compressing them there would only be undone here, since `fetch` decodes.
+   */
+  localNetwork?: boolean;
+}
+
+/**
+ * One streaming response to a relay client: identity, or gzip with a sync
+ * flush per write so a frame is never held back waiting for the next one.
+ */
+export interface RelayEventSink {
+  /** False when the caller should wait for {@link drained} before writing more. */
+  write(chunk: Uint8Array | string): boolean;
+  /** Bytes accepted but not yet handed to the socket, compressed or not. */
+  readonly writableLength: number;
+  readonly needsDrain: boolean;
+  /** Resolves on the next drain, or when the response closes. */
+  drained(): Promise<void>;
+  end(): void;
+  /**
+   * Ends the response with what was written delivered, then lets it go: a
+   * compressed sink waits for its codec to flush, but never longer than a
+   * short grace, so a stalled client cannot hold the response.
+   */
+  close(): void;
+  destroy(): void;
+}
+
+/**
+ * How the relay answers its client (G-1 of the 2026-12-05 efficiency review):
+ * the gateway's own negotiation and bounded compressors, injected so this
+ * module stays free of gateway imports. Without one the relay sends identity,
+ * as it always did.
+ */
+export interface RelayClientEncoder {
+  /** The client asked for a coded body of this type and the gateway would give one. */
+  wantsCodedBody(contentType: string | null): boolean;
+  /** Reserves room for a held body in the gateway's shared buffer budget; null when full. */
+  reserveBody(bytes: number): (() => void) | null;
+  /** Sends a whole body, compressed when the client asked and it pays; sets length and encoding. */
+  sendBody(
+    response: ServerResponse,
+    status: number,
+    headers: Record<string, string>,
+    body: Buffer,
+    contentType: string | null,
+  ): Promise<void>;
+  /**
+   * Writes the head of an event stream and returns its sink: gzip when the
+   * client asked for it and a streaming compressor slot is free, identity
+   * otherwise.
+   */
+  openEventStream(
+    response: ServerResponse,
+    status: number,
+    headers: Record<string, string>,
+  ): RelayEventSink;
+}
+
+/** An identity sink over `response`; the caller has written the head. */
+export function identityEventSink(response: ServerResponse): RelayEventSink {
+  let drained: Promise<void> | null = null;
+  return {
+    write: (chunk) => response.write(chunk),
+    get writableLength() {
+      return response.writableLength;
+    },
+    get needsDrain() {
+      return response.writableNeedDrain;
+    },
+    drained: () =>
+      (drained ??= new Promise<void>((resolve) => {
+        const done = () => {
+          response.off("drain", done);
+          response.off("close", done);
+          drained = null;
+          resolve();
+        };
+        response.on("drain", done);
+        response.on("close", done);
+      })),
+    end: () => {
+      if (!response.writableEnded) response.end();
+    },
+    close: () => {
+      if (!response.writableEnded) response.end();
+      response.destroy();
+    },
+    destroy: () => response.destroy(),
+  };
+}
+
+const IPV4_LOCAL_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x7f000000, 8], // 127.0.0.0/8 loopback
+  [0x0a000000, 8], // 10.0.0.0/8
+  [0xac100000, 12], // 172.16.0.0/12
+  [0xc0a80000, 16], // 192.168.0.0/16
+  [0xa9fe0000, 16], // 169.254.0.0/16 link-local
+  [0x64400000, 10], // 100.64.0.0/10 (Tailscale's CGNAT range)
+];
+
+/**
+ * A host on this machine, the LAN or a tailnet: loopback, private and
+ * link-local addresses, Tailscale's CGNAT and ULA ranges, and the `.local`,
+ * `.lan`, `.home.arpa` and `.ts.net` names. Anything else is treated as a
+ * WAN hop, where the node's own compression is worth keeping.
+ */
+export function isLocalNetworkHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if ([".local", ".lan", ".home.arpa", ".ts.net"].some((suffix) => host.endsWith(suffix))) {
+    return true;
+  }
+  const family = isIP(host);
+  if (family === 4) {
+    const value = host.split(".").reduce((total, part) => ((total << 8) | Number(part)) >>> 0, 0);
+    return IPV4_LOCAL_RANGES.some(
+      ([base, bits]) => (value & (bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0)) >>> 0 === base,
+    );
+  }
+  if (family === 6) {
+    if (host === "::1") return true;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
+    if (mapped) return isLocalNetworkHost(mapped[1]!);
+    const first = Number.parseInt(host.split(":")[0] || "0", 16);
+    // fc00::/7 unique local (Tailscale's fd7a:115c:a1e0::/48 is inside it), fe80::/10 link-local.
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+  }
+  return false;
 }
 
 export type RelayResolver = (nodeId: BackendId) => RelayTarget | null;
@@ -111,7 +258,146 @@ function forwardedHeaders(request: IncomingMessage, target: RelayTarget): Record
     if (value === undefined || DROPPED_REQUEST_HEADERS.has(name)) continue;
     headers[name] = Array.isArray(value) ? value.join(", ") : value;
   }
+  // On a LAN or tailnet hop the leaf's compression is pure cost: `fetch`
+  // decodes it here and the client hop is compressed again by this node.
+  if (target.localNetwork) headers["accept-encoding"] = "identity";
   return { ...headers, ...target.headers };
+}
+
+const COMMAND_PREFIX = Buffer.from('{"command":"');
+const COMMAND_KEY = Buffer.from('"command"');
+const UNICODE_ESCAPE = Buffer.from("\\u");
+const MAX_COMMAND_NAME_BYTES = 128;
+
+function isCommandNameByte(byte: number): boolean {
+  return (
+    (byte >= 0x30 && byte <= 0x39) || // 0-9
+    (byte >= 0x41 && byte <= 0x5a) || // A-Z
+    (byte >= 0x61 && byte <= 0x7a) || // a-z
+    byte === 0x5f || // _
+    byte === 0x2d || // -
+    byte === 0x2e || // .
+    byte === 0x3a // :
+  );
+}
+
+/**
+ * The command a relayed invoke names, read from the body's first bytes
+ * without parsing or copying it (G-6). Every client writes
+ * `{"command":"<name>",…}` (`JSON.stringify` with `command` first). The
+ * prefix is trusted only when nothing later in the body could make
+ * `JSON.parse` on the leaf see another `command`: no second `"command"` byte
+ * sequence anywhere, and no `\u` escape, the only way a key can spell
+ * `command` with other bytes. Anything else, including a body that does not
+ * end with `}`, falls back to the full parse, so the result is always the
+ * command the leaf will run. `undefined` means the body is not a JSON object
+ * with a string `command`.
+ */
+export function relayedInvokeCommand(body: Buffer): string | undefined {
+  if (body.subarray(0, COMMAND_PREFIX.length).equals(COMMAND_PREFIX)) {
+    let end = COMMAND_PREFIX.length;
+    const limit = Math.min(body.length, COMMAND_PREFIX.length + MAX_COMMAND_NAME_BYTES);
+    while (end < limit && isCommandNameByte(body[end]!)) end += 1;
+    const closed = end > COMMAND_PREFIX.length && body[end] === 0x22;
+    const next = body[end + 1];
+    let last = body.length - 1;
+    while (last > end && (body[last] === 0x20 || body[last] === 0x0a || body[last] === 0x0d)) {
+      last -= 1;
+    }
+    if (
+      closed &&
+      (next === 0x2c || next === 0x7d) &&
+      body[last] === 0x7d &&
+      body.indexOf(COMMAND_KEY, 2) === -1 &&
+      body.indexOf(UNICODE_ESCAPE) === -1
+    ) {
+      return body.toString("latin1", COMMAND_PREFIX.length, end);
+    }
+  }
+  try {
+    const parsed = JSON.parse(body.toString("utf8")) as { command?: unknown } | null;
+    return parsed && typeof parsed === "object" && typeof parsed.command === "string"
+      ? parsed.command
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function mediaType(contentType: string | null): string {
+  return contentType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
+function parseLength(value: string | null): number | null {
+  if (!/^(?:0|[1-9]\d*)$/.test(value ?? "")) return null;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+/** Writes `body` into `sink`, honouring backpressure; false when the client went away. */
+async function pump(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  sink: RelayEventSink,
+  signal: AbortSignal,
+): Promise<boolean> {
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return true;
+    if (signal.aborted) return false;
+    if (value.byteLength > 0 && !sink.write(value)) {
+      await sink.drained();
+      if (signal.aborted) return false;
+    }
+  }
+}
+
+type HeldBody =
+  | { kind: "complete"; body: Buffer }
+  | { kind: "overflow"; chunks: Uint8Array[] }
+  | { kind: "failed" };
+
+/**
+ * Reads the whole body while it fits `limit`, which `grow` may raise (it
+ * returns the new limit, or null when no more room is available); past it,
+ * returns what it has so the rest can stream.
+ */
+async function holdBody(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  initialLimit: number,
+  abort: AbortController,
+  grow: (needed: number) => number | null,
+): Promise<HeldBody> {
+  let limit = initialLimit;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let idle: ReturnType<typeof setTimeout> | null = null;
+  const arm = () => {
+    if (idle) idle.refresh();
+    else {
+      idle = setTimeout(() => abort.abort(), RELAY_BODY_IDLE_TIMEOUT_MS);
+      idle.unref?.();
+    }
+  };
+  try {
+    for (;;) {
+      arm();
+      const { done, value } = await reader.read();
+      if (done) {
+        return { kind: "complete", body: Buffer.concat(chunks, size) };
+      }
+      chunks.push(value);
+      size += value.byteLength;
+      if (size > limit) {
+        const raised = grow(size);
+        if (raised === null) return { kind: "overflow", chunks };
+        limit = raised;
+      }
+    }
+  } catch {
+    return { kind: "failed" };
+  } finally {
+    if (idle) clearTimeout(idle);
+  }
 }
 
 async function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
@@ -134,6 +420,7 @@ export async function relayHttp(
   resolve: RelayResolver,
   admits: (command: string) => boolean,
   fetchImpl: typeof fetch = fetch,
+  encoder?: RelayClientEncoder,
 ): Promise<boolean> {
   const parsed = parseRelayPath(url.pathname);
   if (!parsed || parsed.path === TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH) return false;
@@ -151,14 +438,12 @@ export async function relayHttp(
       return true;
     }
     if (parsed.path === "/__orkestrator/invoke") {
-      let command: unknown;
-      try {
-        ({ command } = JSON.parse(body.toString("utf8")) as { command?: unknown });
-      } catch {
+      const command = relayedInvokeCommand(body);
+      if (command === undefined) {
         json(response, 400, { error: "Expected a JSON command." });
         return true;
       }
-      if (typeof command !== "string" || !admits(command)) {
+      if (!admits(command)) {
         json(response, 403, { error: "That command cannot be relayed to another node." });
         return true;
       }
@@ -172,7 +457,12 @@ export async function relayHttp(
     upstream = await fetchImpl(destination, {
       method: request.method ?? "GET",
       headers: forwardedHeaders(request, target),
-      ...(body ? { body: new Uint8Array(body) } : {}),
+      // A view over the bytes as read, never a copy of up to 48 MiB.
+      ...(body
+        ? {
+            body: new Uint8Array(body.buffer as ArrayBuffer, body.byteOffset, body.byteLength),
+          }
+        : {}),
       redirect: "manual",
       signal: abort.signal,
     });
@@ -186,6 +476,10 @@ export async function relayHttp(
   upstream.headers.forEach((value, name) => {
     if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
   });
+  if (encoder && upstream.body) {
+    const handled = await relayEncoded(request, response, upstream, headers, encoder, abort);
+    if (handled) return true;
+  }
   response.writeHead(upstream.status, headers);
   if (!upstream.body) {
     response.end();
@@ -197,6 +491,128 @@ export async function relayHttp(
   stream.on("error", () => response.destroy());
   stream.pipe(response);
   return true;
+}
+
+/**
+ * The client hop of a relayed response, compressed for the client the way the
+ * gateway compresses its own (G-1). `fetch` has already decoded whatever the
+ * leaf sent and `content-encoding` was dropped, so every byte handled here is
+ * identity and every encoding written is this node's own. Returns false when
+ * the response is left to the plain identity pipe.
+ */
+async function relayEncoded(
+  request: IncomingMessage,
+  response: ServerResponse,
+  upstream: Response,
+  headers: Record<string, string>,
+  encoder: RelayClientEncoder,
+  abort: AbortController,
+): Promise<boolean> {
+  const status = upstream.status;
+  const contentType = upstream.headers.get("content-type");
+  const noTransform = (upstream.headers.get("cache-control") ?? "")
+    .toLowerCase()
+    .split(",")
+    .some((directive) => directive.trim() === "no-transform");
+  if (
+    request.method === "HEAD" ||
+    status === 204 ||
+    status === 206 ||
+    status === 304 ||
+    upstream.headers.has("content-range") ||
+    noTransform
+  ) {
+    return false;
+  }
+  const body = upstream.body!;
+  if (mediaType(contentType) === "text/event-stream") {
+    const sink = encoder.openEventStream(response, status, headers);
+    const reader = body.getReader();
+    try {
+      if (await pump(reader, sink, abort.signal)) sink.end();
+    } catch {
+      sink.destroy();
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+    return true;
+  }
+  if (!encoder.wantsCodedBody(contentType)) return false;
+  const leafEncoding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
+  const declared = parseLength(upstream.headers.get("content-length"));
+  // The leaf's gateway compresses only bodies it held whole, so a coded body
+  // is a complete one of unknown decoded size; an identity one says its size.
+  const coded = leafEncoding !== "" && leafEncoding !== "identity";
+  const reservation = coded
+    ? Math.min(
+        MAX_RELAY_BUFFERED_BYTES,
+        declared === null
+          ? CODED_UPSTREAM_DEFAULT_RESERVATION
+          : Math.max(CODED_UPSTREAM_MIN_RESERVATION, declared * CODED_UPSTREAM_EXPANSION),
+      )
+    : declared;
+  if (
+    reservation === null ||
+    reservation < MIN_RELAY_BUFFERED_BYTES ||
+    reservation > MAX_RELAY_BUFFERED_BYTES
+  ) {
+    return false;
+  }
+  let releaseHeld = encoder.reserveBody(reservation);
+  if (!releaseHeld) return false;
+  const release = () => releaseHeld?.();
+  // Only a coded body may grow: an identity one said its size, and a body
+  // longer than that is streamed as it comes.
+  const grow = (needed: number): number | null => {
+    if (!coded || needed > MAX_RELAY_BUFFERED_BYTES) return null;
+    const next = Math.min(MAX_RELAY_BUFFERED_BYTES, Math.max(needed, reservation * 2, needed * 2));
+    // The larger reservation is taken before the smaller one is let go, so the
+    // held bytes are never unaccounted for.
+    const raised = encoder.reserveBody(next);
+    if (!raised) return null;
+    releaseHeld?.();
+    releaseHeld = raised;
+    return next;
+  };
+  const reader = body.getReader();
+  try {
+    const held = await holdBody(reader, reservation, abort, grow);
+    if (held.kind === "complete") {
+      if (!response.destroyed) {
+        await encoder.sendBody(response, status, headers, held.body, contentType);
+      }
+      return true;
+    }
+    if (held.kind === "failed") {
+      // Nothing was written: the client gets an identity error, never a
+      // coded header over a body the leaf did not finish.
+      if (!response.headersSent && !response.destroyed) {
+        json(response, 502, { error: "The node did not answer through the command node." });
+      } else {
+        response.destroy();
+      }
+      return true;
+    }
+    // Larger than it said: send what was held and stream the rest, identity.
+    release();
+    response.writeHead(status, headers);
+    const sink = identityEventSink(response);
+    for (const chunk of held.chunks) {
+      if (!sink.write(chunk)) await sink.drained();
+    }
+    if (await pump(reader, sink, abort.signal)) sink.end();
+    return true;
+  } catch {
+    if (!response.headersSent && !response.destroyed) {
+      json(response, 502, { error: "The node did not answer through the command node." });
+    } else {
+      response.destroy();
+    }
+    return true;
+  } finally {
+    release();
+    await reader.cancel().catch(() => undefined);
+  }
 }
 
 /** Relay a WebSocket upgrade (terminal). Returns false when the path is not a relay path. */

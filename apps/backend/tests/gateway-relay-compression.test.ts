@@ -1,0 +1,352 @@
+/**
+ * The client hop of the command node's relay is compressed the way the
+ * gateway compresses its own responses (plan item 2009, G-1), and a relayed
+ * invoke body is forwarded as read (G-6).
+ */
+import { describe, expect, mock, test } from "bun:test";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import { brotliDecompressSync, createGunzip, gunzipSync, gzipSync } from "node:zlib";
+
+import type { BackendId } from "@orkestrator/protocol/federation";
+import { MULTIPLEXED_RELAY_EVENTS_PATH } from "@orkestrator/protocol/multiplexed-relay-events";
+
+import { auxiliaryServers, requestUrl, startGateway, waitUntil } from "./gateway-test-harness.js";
+
+const LEAF = "bk_leaf" as BackendId;
+
+type Seen = { url: string; headers: IncomingHttpHeaders; body: Buffer };
+
+async function fakeLeaf(
+  handler: (request: IncomingMessage, response: ServerResponse, body: Buffer) => void,
+) {
+  const seen: Seen[] = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      const body = Buffer.concat(chunks);
+      seen.push({ url: request.url ?? "", headers: request.headers, body });
+      handler(request, response, body);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  auxiliaryServers.push(server);
+  const port = (server.address() as { port: number }).port;
+  return { baseUrl: `http://127.0.0.1:${port}`, seen };
+}
+
+async function commandFor(baseUrl: string, target: { localNetwork?: boolean } = {}) {
+  return startGateway({
+    nodeHooks: {
+      isPortalOriginAllowed: mock(() => false),
+      noteControllerContact: mock(() => undefined),
+      relayTarget: (nodeId: string) =>
+        nodeId === LEAF ? { baseUrl, headers: {}, ...target } : null,
+      relayWorkspaceOpen: () => true,
+    },
+  });
+}
+
+const invokeUrl = (base: string) =>
+  new URL(`/__orkestrator/nodes/${LEAF}/__orkestrator/invoke`, base).toString();
+
+function relayedInvoke(
+  base: string,
+  token: string,
+  acceptEncoding: string | null,
+  body = JSON.stringify({ command: "get_projects", args: {} }),
+) {
+  return requestUrl(invokeUrl(base), {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      ...(acceptEncoding === null ? {} : { "accept-encoding": acceptEncoding }),
+    },
+    body,
+  });
+}
+
+function decoded(response: { headers: IncomingHttpHeaders; rawBody: Buffer }): string {
+  const encoding = response.headers["content-encoding"];
+  if (encoding === "gzip") return gunzipSync(response.rawBody).toString("utf8");
+  if (encoding === "br") return brotliDecompressSync(response.rawBody).toString("utf8");
+  expect(encoding).toBeUndefined();
+  return response.rawBody.toString("utf8");
+}
+
+const LARGE = JSON.stringify({ result: { text: "relayed transcript line\n".repeat(4096) } });
+
+describe("relayed buffered responses (G-1)", () => {
+  test("a JSON answer over the threshold is compressed for a client that asked, and decodes to the leaf's body", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(LARGE),
+      });
+      response.end(LARGE);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+
+    const gzip = await relayedInvoke(info.url, info.token, "gzip");
+    expect(gzip.status).toBe(200);
+    expect(gzip.headers["content-encoding"]).toBe("gzip");
+    expect(gzip.headers.vary).toContain("Accept-Encoding");
+    expect(gzip.rawBody.byteLength).toBeLessThan(Buffer.byteLength(LARGE) / 10);
+    expect(Number(gzip.headers["content-length"])).toBe(gzip.rawBody.byteLength);
+    expect(decoded(gzip)).toBe(LARGE);
+
+    const br = await relayedInvoke(info.url, info.token, "br, gzip");
+    expect(br.headers["content-encoding"]).toBe("br");
+    expect(decoded(br)).toBe(LARGE);
+
+    for (const identity of ["identity", null]) {
+      const plain = await relayedInvoke(info.url, info.token, identity);
+      expect(plain.status).toBe(200);
+      expect(plain.headers["content-encoding"]).toBeUndefined();
+      expect(plain.body).toBe(LARGE);
+    }
+  });
+
+  test("a body the leaf compressed is decoded once and compressed again for the client", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      const coded = gzipSync(LARGE);
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        "content-length": coded.byteLength,
+      });
+      response.end(coded);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const relayed = await relayedInvoke(info.url, info.token, "gzip");
+    expect(relayed.headers["content-encoding"]).toBe("gzip");
+    expect(decoded(relayed)).toBe(LARGE);
+    const plain = await relayedInvoke(info.url, info.token, "identity");
+    expect(plain.headers["content-encoding"]).toBeUndefined();
+    expect(plain.body).toBe(LARGE);
+  });
+
+  test("a small answer and an uncompressible one go out as they came", async () => {
+    let type = "application/json";
+    let payload: Buffer = Buffer.from('{"result":{"ok":true}}');
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": type, "content-length": payload.byteLength });
+      response.end(payload);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const small = await relayedInvoke(info.url, info.token, "gzip");
+    expect(small.headers["content-encoding"]).toBeUndefined();
+    expect(small.body).toBe('{"result":{"ok":true}}');
+
+    type = "image/png";
+    payload = Buffer.alloc(64 * 1024, 7);
+    const image = await relayedInvoke(info.url, info.token, "gzip");
+    expect(image.headers["content-encoding"]).toBeUndefined();
+    expect(image.rawBody.equals(payload)).toBe(true);
+  });
+
+  test("never sends a content-encoding that does not match its bytes, on errors and on a truncated leaf answer", async () => {
+    let mode: "error" | "truncated" = "error";
+    const leaf = await fakeLeaf((_request, response) => {
+      if (mode === "error") {
+        response.writeHead(500, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "x".repeat(8192) }));
+        return;
+      }
+      // Promises more than it sends, then drops the connection.
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(LARGE),
+      });
+      response.write(LARGE.slice(0, 4096));
+      setTimeout(() => response.socket?.destroy(), 20);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+
+    const error = await relayedInvoke(info.url, info.token, "gzip");
+    expect(error.status).toBe(500);
+    // Whatever it carries, the header describes the bytes.
+    expect(JSON.parse(decoded(error))).toEqual({ error: "x".repeat(8192) });
+
+    mode = "truncated";
+    const truncated = await relayedInvoke(info.url, info.token, "gzip");
+    expect(truncated.status).toBe(502);
+    expect(truncated.headers["content-encoding"]).toBeUndefined();
+    expect(truncated.json()).toEqual({
+      error: "The node did not answer through the command node.",
+    });
+  });
+
+  test("a LAN or tailnet leaf is asked for identity; another leaf gets the client's accept-encoding", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end('{"result":null}');
+    });
+    const local = await commandFor(leaf.baseUrl, { localNetwork: true });
+    await relayedInvoke(local.info.url, local.info.token, "gzip, br");
+    expect(leaf.seen.at(-1)?.headers["accept-encoding"]).toBe("identity");
+
+    const remote = await commandFor(leaf.baseUrl, { localNetwork: false });
+    await relayedInvoke(remote.info.url, remote.info.token, "gzip, br");
+    expect(leaf.seen.at(-1)?.headers["accept-encoding"]).toBe("gzip, br");
+  });
+});
+
+/** Opens a raw relayed stream and gunzips it as it arrives. */
+function openRawStream(url: string, token: string, acceptEncoding: string) {
+  const text: string[] = [];
+  let encoding: string | undefined;
+  let status = 0;
+  const request = httpRequest(
+    url,
+    {
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "text/event-stream",
+        "accept-encoding": acceptEncoding,
+      },
+    },
+    (response) => {
+      status = response.statusCode ?? 0;
+      encoding = response.headers["content-encoding"];
+      const source = encoding === "gzip" ? response.pipe(createGunzip()) : response;
+      source.on("data", (chunk: Buffer) => text.push(chunk.toString("utf8")));
+      source.on("error", () => undefined);
+    },
+  );
+  request.on("error", () => undefined);
+  request.end();
+  return {
+    text: () => text.join(""),
+    encoding: () => encoding,
+    status: () => status,
+    close: () => request.destroy(),
+  };
+}
+
+describe("relayed streams (G-1)", () => {
+  test("a relayed event stream is gzip and delivers each frame without waiting for the next", async () => {
+    let leafResponse: ServerResponse | null = null;
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write('data: {"event":"one","payload":1}\n\n');
+      leafResponse = response;
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const stream = openRawStream(
+      new URL(`/__orkestrator/nodes/${LEAF}/__orkestrator/events`, info.url).toString(),
+      info.token,
+      "gzip",
+    );
+    await waitUntil(() => stream.text().includes('"one"'), "the first frame arrived alone");
+    expect(stream.status()).toBe(200);
+    expect(stream.encoding()).toBe("gzip");
+    leafResponse!.write('data: {"event":"two","payload":2}\n\n');
+    await waitUntil(() => stream.text().includes('"two"'), "the second frame arrived");
+    expect(stream.text()).toBe(
+      'data: {"event":"one","payload":1}\n\ndata: {"event":"two","payload":2}\n\n',
+    );
+    stream.close();
+  });
+
+  test("a client that did not ask for gzip gets the stream identity", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write('data: {"event":"one","payload":1}\n\n');
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const stream = openRawStream(
+      new URL(`/__orkestrator/nodes/${LEAF}/__orkestrator/events`, info.url).toString(),
+      info.token,
+      "identity",
+    );
+    await waitUntil(() => stream.text().includes('"one"'), "the frame arrived");
+    expect(stream.encoding()).toBeUndefined();
+    stream.close();
+  });
+
+  test("the multiplexed leaf stream is gzip with every frame flushed", async () => {
+    let leafResponse: ServerResponse | null = null;
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        'id: g:1\ndata: {"event":"gateway.connected","payload":{"status":"fresh"}}\n\n',
+      );
+      leafResponse = response;
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const stream = openRawStream(
+      `${info.url.replace(/\/$/, "")}${MULTIPLEXED_RELAY_EVENTS_PATH}?nodes=${LEAF}&workspace.${LEAF}=w`,
+      info.token,
+      "gzip",
+    );
+    await waitUntil(() => stream.text().includes("gateway.connected"), "the leaf's first frame");
+    expect(stream.encoding()).toBe("gzip");
+    leafResponse!.write('id: g:2\ndata: {"event":"environment-changed","payload":{}}\n\n');
+    await waitUntil(() => stream.text().includes("environment-changed"), "the next frame alone");
+    stream.close();
+  });
+});
+
+describe("relayed invoke bodies (G-6)", () => {
+  test("a large body reaches the leaf byte-identical", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end('{"result":null}');
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const body = JSON.stringify({
+      command: "get_projects",
+      args: { text: "é ✓ payload ".repeat(400_000) },
+    });
+    const relayed = await relayedInvoke(info.url, info.token, "identity", body);
+    expect(relayed.status).toBe(200);
+    expect(leaf.seen.at(-1)?.body.equals(Buffer.from(body))).toBe(true);
+  });
+
+  test("malformed, refused and oversized bodies are refused before the leaf sees them", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end('{"result":null}');
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    expect((await relayedInvoke(info.url, info.token, null, "not json")).status).toBe(400);
+    expect((await relayedInvoke(info.url, info.token, null, '{"args":{}}')).status).toBe(400);
+    // A second `command` key is what the leaf would run, so it is what is checked.
+    expect(
+      (
+        await relayedInvoke(
+          info.url,
+          info.token,
+          null,
+          '{"command":"get_projects","args":{},"comm\\u0061nd":"create_client_grant"}',
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await relayedInvoke(
+          info.url,
+          info.token,
+          null,
+          '{"command":"get_projects","args":{},"command":"create_client_grant"}',
+        )
+      ).status,
+    ).toBe(403);
+    const oversized = await relayedInvoke(
+      info.url,
+      info.token,
+      null,
+      JSON.stringify({ command: "get_projects", args: { text: "x".repeat(49 * 1024 * 1024) } }),
+    ).catch(() => ({ status: 413 }));
+    expect(oversized.status).toBe(413);
+    expect(leaf.seen).toHaveLength(0);
+  });
+});

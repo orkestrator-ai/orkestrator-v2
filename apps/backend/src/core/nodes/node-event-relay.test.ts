@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 
 import type { NodeRoute } from "@orkestrator/protocol/command-nodes";
 import type { BackendId, RouteId } from "@orkestrator/protocol/federation";
+import { serializedJsonOf } from "@orkestrator/protocol/gateway-event-stream";
 import {
   NODE_EVENT_WATCH_TTL_MS,
   RELAYED_NODE_EVENT,
@@ -68,6 +69,18 @@ describe("relaying another node's events on request", () => {
         payload: { kind: "deleted", resourceKey: "k" },
       },
     ]);
+  });
+
+  test("a relayed frame carries the leaf's payload text, equal to serialising it again (G-11)", async () => {
+    const { command, leaf } = await commandWithLeaf();
+    command.portal.events.watch({ nodeId: "bk_leaf", prefixes: ["change-projection-changed"] });
+    await settle(40);
+    const payload = { kind: "deleted", resourceKey: "k\u00e9", nested: { list: [1, "two"] } };
+    leaf.emit("change-projection-changed", payload);
+    await settle(40);
+    const [frame] = relayed(command).filter((entry) => entry.kind === "event");
+    expect(frame).toBeDefined();
+    expect(serializedJsonOf(frame)).toBe(JSON.stringify(frame));
   });
 
   test("one stream per node for the union of watches; the last unwatch closes it", async () => {

@@ -6,7 +6,10 @@ import { CHANGE_PROJECTION_CHANGED_EVENT } from "@orkestrator/protocol/change-re
 import { NATIVE_AGENT_ACTIVITY_EVENT } from "@orkestrator/protocol/native-agent-observation";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
-import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@orkestrator/protocol/gateway-event-stream";
+import {
+  NATIVE_EVENT_STREAM_CONNECTED_EVENT,
+  withSerializedJson,
+} from "@orkestrator/protocol/gateway-event-stream";
 import {
   PUSH_CHANGED_EVENT,
   PUSH_RESYNC_EVENT,
@@ -293,6 +296,7 @@ export class NodeEventRelay {
       stream: new NodeEventStream({
         transport: () => (link.connected && link.view.epoch === epoch ? link.transport() : null),
         prefixes: subscribedPrefixes,
+        payloadJson: true,
         ...(this.options.fetchImpl ? { fetchImpl: this.options.fetchImpl } : {}),
         // A fresh or resumed stream may have missed events since the client read.
         onOpen: () => {
@@ -304,7 +308,7 @@ export class NodeEventRelay {
         onClosed: () => {
           if (this.relays.get(nodeId) === relay) this.push?.upstreamClosed(nodeId);
         },
-        onEvent: (event, payload) => {
+        onEvent: (event, payload, payloadJson) => {
           if (this.relays.get(nodeId) !== relay) return;
           if (event === NATIVE_EVENT_STREAM_CONNECTED_EVENT) {
             this.relayResync(nodeId);
@@ -325,6 +329,15 @@ export class NodeEventRelay {
             return;
           }
           const frame: RelayedNodeEvent = { nodeId, kind: "event", event, payload };
+          // Forwarded unchanged: the ring splices the node's own payload text
+          // into the frame instead of serialising the parsed copy (G-11). The
+          // text is in `JSON.stringify(frame)`'s key order.
+          if (payloadJson !== undefined) {
+            withSerializedJson(
+              frame,
+              `{"nodeId":${JSON.stringify(nodeId)},"kind":"event","event":${JSON.stringify(event)},"payload":${payloadJson}}`,
+            );
+          }
           this.options.emit(relayedNodeEvents.at(nodeId), frame);
         },
       }),

@@ -1,0 +1,199 @@
+import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
+import { pipeline } from "node:stream";
+import { constants as zlibConstants, createGzip, type Gzip } from "node:zlib";
+
+import {
+  identityEventSink,
+  type RelayClientEncoder,
+  type RelayEventSink,
+} from "./core/nodes/index.js";
+import {
+  DYNAMIC_GZIP_LEVEL,
+  SSE_COMPRESSION_CHUNK_BYTES,
+  appendVary,
+  dynamicProxyCompressionBufferBudget,
+  isCompressibleContentType,
+  negotiateEncoding,
+  prepareCompressedBody,
+  responseCompressionContexts,
+  writePreparedBody,
+  type GatewayMetricsStore,
+} from "./gateway-support-core.js";
+import { stripTransformedRepresentationHeaders } from "./gateway-support-extra.js";
+
+/**
+ * The client hop of the command node's relay (`node-relay.ts`,
+ * `node-event-multiplexer.ts`), compressed the way the gateway compresses its
+ * own responses (G-1 of the 2026-12-05 efficiency review):
+ *
+ * - a whole body goes through `prepareCompressedBody`, so it honours the
+ *   client's `accept-encoding`, the gateway's compression mode, the size
+ *   bounds and the eight dynamic compression slots;
+ * - an event stream is gzip with a sync flush per write, inside the eight
+ *   streaming compressor slots; a stream that gets no slot is identity.
+ *
+ * Every `content-encoding` written here is this node's own: the relay has
+ * already dropped the leaf's, whose bytes `fetch` decoded. One encoder serves
+ * one response, whose negotiated context the gateway recorded on arrival.
+ */
+export function createRelayClientEncoder(
+  metrics: GatewayMetricsStore,
+  response: ServerResponse,
+): RelayClientEncoder {
+  const context = () => responseCompressionContexts.get(response);
+  return {
+    wantsCodedBody(contentType) {
+      const negotiated = context();
+      return (
+        negotiated !== undefined &&
+        negotiated.mode !== "off" &&
+        isCompressibleContentType(contentType) &&
+        negotiateEncoding(negotiated.acceptEncoding) !== "identity"
+      );
+    },
+    reserveBody: (bytes) => dynamicProxyCompressionBufferBudget.tryReserve(bytes),
+    async sendBody(target, status, headers, body, contentType) {
+      const prepared = await prepareCompressedBody(body, contentType, context());
+      if (target.destroyed) return;
+      const out: OutgoingHttpHeaders = { ...headers };
+      // Validators and digests computed over the leaf's identity bytes cannot
+      // describe a body coded here.
+      if (prepared.encoding !== "identity") stripTransformedRepresentationHeaders(out);
+      writePreparedBody(target, status, out, prepared);
+    },
+    openEventStream(target, status, headers) {
+      const negotiated = context();
+      const out: Record<string, string> = { ...headers };
+      delete out["content-length"];
+      delete out["content-encoding"];
+      if (negotiated?.mode === "on") out.vary = appendVary(out.vary ?? null, "Accept-Encoding");
+      const release =
+        negotiated?.mode === "on" &&
+        negotiateEncoding(negotiated.acceptEncoding, ["gzip", "identity"]) === "gzip"
+          ? metrics.tryStartStreamingCompression()
+          : null;
+      if (!release) {
+        target.writeHead(status, out);
+        // A quiet stream still needs its head, or the client cannot tell it is open.
+        target.flushHeaders();
+        return identityEventSink(target);
+      }
+      out["content-encoding"] = "gzip";
+      try {
+        stripTransformedRepresentationHeaders(out);
+        target.writeHead(status, out);
+        target.flushHeaders();
+        return new GzipRelaySink(target, metrics, release);
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+  };
+}
+
+/** How long a closing compressed relay stream may take to flush what it was given. */
+const RELAY_SINK_CLOSE_GRACE_MS = 1_000;
+
+/**
+ * Gzip over one response, flushed after every write (`Z_SYNC_FLUSH`), so a
+ * relayed frame reaches the client as soon as it arrives. Its streaming slot
+ * is released once, when the response ends or closes.
+ */
+class GzipRelaySink implements RelayEventSink {
+  private readonly compressor: Gzip;
+  private waiting: Promise<void> | null = null;
+  private released = false;
+  private grace: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly response: ServerResponse,
+    private readonly metrics: GatewayMetricsStore,
+    private readonly releaseSlot: () => void,
+  ) {
+    // No `finishFlush`: a relayed stream that ends cleanly needs the gzip
+    // trailer, or a strict decoder fails the whole body at its end.
+    this.compressor = createGzip({
+      level: DYNAMIC_GZIP_LEVEL,
+      flush: zlibConstants.Z_SYNC_FLUSH,
+      chunkSize: SSE_COMPRESSION_CHUNK_BYTES,
+    });
+    this.compressor.on("data", (chunk: Buffer) =>
+      this.metrics.recordStreamingCompressionEncodedBytes(chunk.byteLength),
+    );
+    // Codec faults only; a client that leaves ends the pipeline with an error too.
+    this.compressor.once("error", () => {
+      if (!this.response.destroyed) this.metrics.recordStreamingCompressionFailure();
+    });
+    pipeline(this.compressor, response, () => this.release());
+    response.once("close", () => this.release());
+  }
+
+  write(chunk: Uint8Array | string): boolean {
+    if (this.released || this.compressor.destroyed) return false;
+    this.metrics.recordStreamingCompressionSourceBytes(
+      typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength,
+    );
+    return this.compressor.write(chunk);
+  }
+
+  get writableLength(): number {
+    return (
+      this.compressor.writableLength + this.compressor.readableLength + this.response.writableLength
+    );
+  }
+
+  get needsDrain(): boolean {
+    return this.compressor.writableNeedDrain || this.response.writableNeedDrain;
+  }
+
+  drained(): Promise<void> {
+    this.waiting ??= new Promise<void>((resolve) => {
+      const done = () => {
+        this.compressor.off("drain", done);
+        this.compressor.off("close", done);
+        this.response.off("drain", done);
+        this.response.off("close", done);
+        this.waiting = null;
+        resolve();
+      };
+      this.compressor.on("drain", done);
+      this.compressor.on("close", done);
+      this.response.on("drain", done);
+      this.response.on("close", done);
+    });
+    return this.waiting;
+  }
+
+  end(): void {
+    if (!this.compressor.writableEnded && !this.compressor.destroyed) this.compressor.end();
+  }
+
+  close(): void {
+    if (this.response.destroyed) {
+      this.destroy();
+      return;
+    }
+    if (!this.grace) {
+      // Cleared by the response's own close (constructor), or by finishing.
+      this.grace = setTimeout(() => this.destroy(), RELAY_SINK_CLOSE_GRACE_MS);
+      this.grace.unref?.();
+      this.response.once("finish", () => this.destroy());
+    }
+    this.end();
+  }
+
+  destroy(): void {
+    this.compressor.destroy();
+    if (!this.response.destroyed) this.response.destroy();
+    this.release();
+  }
+
+  private release(): void {
+    if (this.grace) clearTimeout(this.grace);
+    this.grace = null;
+    if (this.released) return;
+    this.released = true;
+    this.releaseSlot();
+  }
+}

@@ -3,15 +3,15 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createCommandRegistry } from "./registry.js";
 import type { CommandContext } from "./context.js";
 import { registerProjectCommands, withDefaultBranches } from "./registry-projects.js";
-import { HostCatalogSeeds } from "../host-catalog-seeds.js";
+import { HostCatalogSeeds } from "../host-model-catalog/seeds.js";
 import type { Project } from "../models.js";
 
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { agentAccountLoginKey } from "../agent-accounts/store.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import * as agentBridges from "./servers.js";
-import { persistHostCatalog } from "../host-model-catalog-seed.js";
-import type { HostCatalog } from "../host-model-catalog-refresh.js";
+import { persistHostCatalog } from "../host-model-catalog/seed.js";
+import type { HostCatalog } from "../host-model-catalog/refresh.js";
 import { seedStore, withTemporaryStorage } from "../storage/test-support.js";
 
 afterEach(() => mock.restore());
@@ -112,7 +112,7 @@ describe("get_projects includeDefaultBranch", () => {
 
 describe("projectless bug report catalogue", () => {
   test("seeds host OpenCode models and offers only the report providers", async () => {
-    const { HOST_OPENCODE_CATALOG_SCOPE } = await import("../host-model-catalog-seed.js");
+    const { HOST_OPENCODE_CATALOG_SCOPE } = await import("../host-model-catalog/seed.js");
     let openCode: unknown = null;
     const refresh = mock(async () => ({
       agent: "opencode",

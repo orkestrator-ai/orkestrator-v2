@@ -5,19 +5,21 @@
 Analysed 2026-11-26 against `main` at `8950e12e2`, with the `commands` move
 applied. From to-do 0012 (retired 2026-11-26), whose last step left this.
 Task 1 updated 2026-12-06 against `main` at `5124c9a58`, with the `graph-*`
-move applied, and again against `main` at `2693e8025`, with the `linear-*`
-move applied.
+move applied, again against `main` at `2693e8025`, with the `linear-*`
+move applied, and against `main` at `53f5e7098`, with the host model
+catalogue move applied.
 
 ### Tasks
 
-1. **Decide which remaining `core/` root groups become domain folders**, and move them one domain per pull request. Status: open (decided 2026-12-06; `graph-*` moved to `graph/`, and `linear-*` with `linear-files/` to `linear/`; the host model catalogue next).
+1. **Decide which remaining `core/` root groups become domain folders**, and move them one domain per pull request. Status: done (decided 2026-12-06; `graph-*` moved to `graph/`, `linear-*` with `linear-files/` to `linear/`, and the host model catalogue to `host-model-catalog/`, all on 2026-12-06).
 2. **Add the lint patterns five existing folders lack**: `capabilities/`, `credentials/`, `linear-files/`, `push/` and `rich-interactions/`. Status: done (2026-12-03).
 
 ### 1. Decide which remaining `core/` root groups become domain folders
 
-Decided 2026-12-06 (the recommended option below) and in progress:
-`graph-*` and `linear-*` are done (see "Assumptions and decisions"); the host
-model catalogue is next, in its own pull request.
+Decided 2026-12-06 (the recommended option below) and done: `graph-*`,
+`linear-*` and the host model catalogue each moved in their own pull request
+(see "Assumptions and decisions"). The decision covered those three groups
+only; the mixed groups stay at the root (see "What stays at the root").
 
 **Problem.** To-do 0012 moved every prefix group it planned into a
 lint-enforced domain folder, but its goal was a `core/` root that holds only
@@ -31,7 +33,8 @@ exceptions are chosen are in
 [`backend-domain-folders.md`](../../development/backend-domain-folders.md);
 the boundary rules are in [`linting.md`](../../development/linting.md)
 ("Module boundaries"). Thirty-seven domain folders exist, each with an
-`index.ts`; all 37 have both lint patterns (the first 36 since task 2,
+`index.ts`; all 37 have both lint patterns, and `host-model-catalog/`, the
+38th, has had both since it was created on 2026-12-06 (the first 36 since task 2,
 2026-12-03, and `graph/` since it was created on 2026-12-06).
 `linear-files/` became `linear/` on 2026-12-06, when the `linear-*` root
 files joined it. 0012 settled two placements before it was
@@ -194,6 +197,51 @@ The second slice, against `main` at `2693e8025`:
   `build-pipeline/linear-files.test.ts` file keep their names: they are not
   the backend folder. Flake records, plans and dated reports keep the old
   names, as earlier slices left them.
+
+### Task 1: the host model catalogue move, into `host-model-catalog/`
+
+The third and last slice, against `main` at `53f5e7098`:
+
+- **What moved.** Five sources and four tests, with a `--map` file by
+  `scripts/move-backend-modules.ts`, into `core/host-model-catalog/`, named
+  after the group the decision named:
+  `host-model-catalog-refresh.ts` is `refresh.ts`,
+  `host-model-catalog-seed.ts` is `seed.ts`,
+  `host-model-catalog-stale-refresh.test.ts` is `stale-refresh.test.ts`,
+  `host-catalog-seeds.ts` is `seeds.ts` (it holds `HostCatalogSeeds`),
+  `pi-model-catalog-seeding.ts` is `pi-seeding.ts` and
+  `pi-catalog-probes.ts` is `pi-probes.ts`, with their tests beside them.
+  This reverses 0012's placement of `pi-model-catalog-seeding.ts` at the
+  root, which it made because the model catalogue had no folder.
+  `codex-live-model-catalog.ts` and `models.ts` stay at the root: the
+  decision did not name the first, which reads an environment's
+  already-running Codex bridge for the model commands rather than starting a
+  host probe, and the second is shared by every domain.
+- **Surface.** `host-model-catalog/index.ts` re-exports the refresher, the
+  seed and stale-refresh functions and the Pi probe. Four production files
+  import it: `agent-accounts/accounts.ts`, `commands/registry.ts`,
+  `commands/registry-types.ts` and `commands/registry-projects.ts`.
+- **Exceptions.** `seeds.ts` and `pi-probes.ts`, for
+  `local-server-runtime.ts`, which owns the runtime's `catalogSeeds` and
+  `piCatalog`. Routing it through `index.ts` gives 33 `import(no-cycle)`
+  errors with oxlint, because `index.ts` reaches `commands/servers.ts`,
+  which imports `local-server-runtime.ts` at runtime; with it deep, none.
+  Both modules are leaves with no backend imports and no other production
+  importer outside the folder, so `index.ts` does not re-export them (the
+  `linear/files-tool.ts` precedent). No `tests/unit` file imports the
+  domain.
+- **References.** The codemod rewrote paths in code and tests; bare file
+  names in comments and living docs were rewritten by hand. Two flake
+  records the codemod rewrote were reverted, and dated reports and to-do
+  records of finished work keep the old names, as earlier slices left them.
+
+### What stays at the root
+
+The decision named three groups. The other root groups were not moved and
+are not planned: `agent-*`, `host-*` maintenance, `backend-*` and the
+smaller prefixes are not one domain each (the third option above), and
+`keyed-record-format.ts` and `auto-pipeline*.ts` stay where 0012 placed
+them. A later group that grows into a real subsystem gets its own to-do.
 
 ### Task 2: one change for the five folders, four exceptions
 

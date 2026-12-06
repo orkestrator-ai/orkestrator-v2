@@ -290,7 +290,8 @@ new.
     `agent-accounts/`, `workflows/`, `review/`, `build-pipeline/`,
     `native-agent/`, `recurring/`, `tmux/`, `terminals/`, `containers/`,
     `environments/`, `storage/`, `commands/`, `capabilities/`, `credentials/`,
-    `push/`, `rich-interactions/`, `graph/`, `linear/`) are
+    `push/`, `rich-interactions/`, `graph/`, `linear/`,
+    `host-model-catalog/`) are
     reached only
     through their
     `index.ts`, which re-exports by name (never `export *`); how a folder is laid out and how its exceptions are found is in [`backend-domain-folders.md`](backend-domain-folders.md). A new domain folder starts with an `index.ts`
@@ -368,6 +369,15 @@ new.
     `graph/agent-state.ts`. `run-errors.ts` and `run-launch.ts` are still
     re-exported from `graph/index.ts` for their other importers. Its
     `tests/unit/**` pattern has no exception.
+
+    The `host-model-catalog/` boundary has two exceptions, both for
+    `local-server-runtime.ts`, which imports `host-model-catalog/seeds.ts` and
+    `host-model-catalog/pi-probes.ts` directly: `host-model-catalog/index.ts`
+    reaches the bridge launchers (`commands/servers.ts`), which import
+    `local-server-runtime.ts` again at runtime. Both are leaves with no
+    backend imports and have no other importer outside the folder, so
+    `index.ts` does not re-export them. Its `tests/unit/**` pattern has no
+    exception.
 
     The `terminals/` boundary has no exception in either override either.
     `terminals/index.ts` re-exports every module its production importers

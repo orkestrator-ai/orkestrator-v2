@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { announceFakeBridgeReady } from "../../tests/fake-bridge-startup.js";
+import { announceFakeBridgeReady } from "../../../tests/fake-bridge-startup.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { EventEmitter } from "node:events";
@@ -7,15 +7,15 @@ import { promises as fs } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { agentAccountLoginKey } from "./agent-accounts/store.js";
-import { agentAccountHome } from "./agent-accounts/homes.js";
-import { BackendRuntime } from "./backend-runtime.js";
-import type { CommandContext } from "./commands/context.js";
-import { withShortLivedBridge, __testing as refreshTesting } from "./host-model-catalog-refresh.js";
-import { HOST_ACP_MODEL_FETCH_TIMEOUT_MS } from "./commands/servers.js";
-import { FakeOpenCode2Server, fakeOpenCode2Model } from "./opencode2/fake-server.test-support.js";
-import { spawnCommand } from "./shell.js";
-import { StorageService } from "./storage/service.js";
+import { agentAccountLoginKey } from "../agent-accounts/store.js";
+import { agentAccountHome } from "../agent-accounts/homes.js";
+import { BackendRuntime } from "../backend-runtime.js";
+import type { CommandContext } from "../commands/context.js";
+import { withShortLivedBridge, __testing as refreshTesting } from "./refresh.js";
+import { HOST_ACP_MODEL_FETCH_TIMEOUT_MS } from "../commands/servers.js";
+import { FakeOpenCode2Server, fakeOpenCode2Model } from "../opencode2/fake-server.test-support.js";
+import { spawnCommand } from "../shell.js";
+import { StorageService } from "../storage/service.js";
 
 type ProbeSpawn = {
   command: string;

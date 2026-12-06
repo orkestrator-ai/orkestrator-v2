@@ -11,7 +11,7 @@ export type PiCatalogProbesOptions = {
 /**
  * One backend's Pi catalogue probes: the single-flight promises, the
  * empty-result backoff and the probe generation counter. Owned by
- * `LocalServerRuntime` as `piCatalog`; `pi-model-catalog-seeding.ts` runs the
+ * `LocalServerRuntime` as `piCatalog`; `pi-seeding.ts` runs the
  * probe itself.
  */
 export class PiCatalogProbes {

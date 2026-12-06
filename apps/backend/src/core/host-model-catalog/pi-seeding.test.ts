@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { announceFakeBridgeReady } from "../../tests/fake-bridge-startup.js";
+import { announceFakeBridgeReady } from "../../../tests/fake-bridge-startup.js";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { promises as fs } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -7,18 +7,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
-import { discoverHostPiModelCatalog } from "./pi-model-catalog-seeding.js";
-import { PI_CATALOG_EMPTY_PROBE_BACKOFF_MS } from "./pi-catalog-probes.js";
+import { discoverHostPiModelCatalog } from "./pi-seeding.js";
+import { PI_CATALOG_EMPTY_PROBE_BACKOFF_MS } from "./pi-probes.js";
 import {
   acpModelFetchTimeoutMs,
   fetchAcpNormalizedModelsAtResult,
   HOST_ACP_MODEL_FETCH_TIMEOUT_MS,
-} from "./commands/servers.js";
-import { BackendRuntime } from "./backend-runtime.js";
-import { terminateProcessTree } from "./process-tree.js";
-import { spawnCommand } from "./shell.js";
-import type { CommandContext } from "./commands/context.js";
-import { LOCAL_SERVER_POLL_OVERRIDE_ENV } from "./commands/server-health.js";
+} from "../commands/servers.js";
+import { BackendRuntime } from "../backend-runtime.js";
+import { terminateProcessTree } from "../process-tree.js";
+import { spawnCommand } from "../shell.js";
+import type { CommandContext } from "../commands/context.js";
+import { LOCAL_SERVER_POLL_OVERRIDE_ENV } from "../commands/server-health.js";
 
 /**
  * The catalogue probe is the one path that spawns a bridge with no environment

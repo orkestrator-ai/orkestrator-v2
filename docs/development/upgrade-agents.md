@@ -3827,11 +3827,13 @@ at `main` `5124c9a58`, without credentials and with fake engines only:
 
 - **Image build: passed.** `mise run docker:build:dev` built
   `orkestrator-v2:dev-7fabb319e3db` (image id `sha256:54b133357b8c…`, amd64).
+  The Dockerfile installs Antigravity 1.5.23 and invokes `agy --version`
+  during the build to check that the CLI is runnable.
   Use the development image on a shared host: `mise run docker:build` retags
   `orkestrator-v2:latest`.
 - **Final-image smoke: passed.**
   `bash docker/tests/final-image-smoke.sh orkestrator-v2:dev-7fabb319e3db`
-  (26 s). Every agent reported its new pin: `claude` 2.1.335, `codex`
+  (26 s). The smoke verified the pinned versions of `claude` 2.1.335, `codex`
   0.173.0, `opencode2` 2.4.4, `grok` 1.0.100 and `pi` 1.8.0, with
   `playwright` 1.65.1, `bun` 1.4.4 and `node` 24.22.3. Codex's code-mode
   host was present beside it. All five bridges answered `/global/health` and
@@ -3850,8 +3852,10 @@ at `main` `5124c9a58`, without credentials and with fake engines only:
     Pi 1.8.0 bridges).
   - The failing case was `container-files-wiring.spec.ts` ("container Files
     panel follows changes across switch, hidden document, reload and two
-    windows"). It passed alone (`mise run test:agent:docker --
-    container-files-wiring.spec.ts --workers=1`, 2 of 2).
+    windows"). It passed alone (2 of 2). To reproduce, start the
+    [disposable fixture profile](../todo/containers-and-environments/8348-docker-fixture-files-panel-unread-toast-order.md#fixture-reproduction-setup)
+    and run `ORKESTRATOR_AGENT_TEST_PROFILE=files-toast-8348 mise run
+    test:agent:docker -- container-files-wiring.spec.ts --workers=1`.
   - It failed again when run after `container-fake-engines.spec.ts`. It
     also failed that way at #2629's parent `574501285`, whose image carried
     the old pins (`claude` 2.1.326, `codex` 0.169.0, `opencode2` 2.3.1,

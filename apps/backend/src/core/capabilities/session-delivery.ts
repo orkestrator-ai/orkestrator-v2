@@ -13,14 +13,12 @@
  * isolated by construction, and its skills are namespaced
  * (`orkestrator-session:<name>`), so a personal copy cannot shadow them.
  *
- * Pi on a host takes skills and prompt templates the same way: the same
- * directory, whose `skills/` and `commands/` the Pi bridge passes to that
- * session's resource loader as its own `additionalSkillPaths` and
- * `additionalPromptTemplatePaths` (per session in the pinned SDK). A Pi
- * session's directory holds only the kinds Pi takes, so `commands/` holds its
- * prompt templates alone. Pi names are not namespaced; the bridge gives the
- * session's own copy precedence over a shared namesake, and runtime proof
- * matches the loaded file's path, never a name (`runtime-proof.ts`).
+ * Pi uses the staged `skills/` as session skill paths and supplies verified
+ * bytes from `commands/` to the session's template loader. The bridge gives
+ * private templates precedence over shared namesakes, and runtime proof
+ * checks the exact staged path and the approved tree digest.
+ *
+ * Grok uses a verified copy of the session plugin on the native ACP route.
  *
  * The directory is frozen at launch: the launch record names its digest and
  * every later turn passes the same bytes, so a running session never gains or

@@ -114,9 +114,9 @@ export const PACKAGE_SOURCE_KINDS: readonly PackageSourceKind[] = Object.freeze(
  * Session-private delivery: the directory, under the backend's data
  * directory, that holds the plugins Orkestrator stages for one session
  * alone. The backend names it to a local bridge in this variable, and the
- * bridge passes a prompt's `capabilityPlugins` only from inside it: Claude
- * as inline plugins, Pi as the session's own skill and prompt template
- * paths (the plugin's `skills/` and `commands/`).
+ * bridge only accepts private plugins from inside it. Claude takes inline
+ * plugin paths, Pi takes private skills and templates, and Grok takes a
+ * verified plugin on native ACP.
  */
 export const CAPABILITY_SESSION_PLUGINS_DIR_ENV = "ORKESTRATOR_CAPABILITY_SESSION_PLUGINS_DIR";
 export const CAPABILITY_SESSION_PLUGINS_DIRECTORY = "capability-session-plugins";

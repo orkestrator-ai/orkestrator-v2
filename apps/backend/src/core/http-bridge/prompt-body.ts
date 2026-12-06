@@ -107,8 +107,7 @@ export function bridgePromptBody(
               reasoningEffort: options.effort ?? connection.effort,
               mode: options.mode,
               agentMcp,
-              // Pi loads a session's private plugin's skills as that session's
-              // own skill paths; a prompt that names none holds none.
+              // Pi and Grok verify private plugins against the launch's digest.
               ...((agent === "pi" || agent === "grok") &&
               options.capabilityPlugins &&
               options.capabilityPlugins.length > 0

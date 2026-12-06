@@ -2,6 +2,7 @@
 import {
   Cursor,
   JsonlLocalAgentStore,
+  type LocalAgentDocument,
   createAgentPlatform,
   getDefaultSdkStateRoot,
   type AgentOptions,
@@ -102,10 +103,18 @@ export function resetCursorSandboxBootstrapForTests(): void {
  * Read failures propagate; they are not evidence that a session is unused.
  */
 export async function hasUnusedInitialRun(agentId: string): Promise<boolean> {
-  const agent = await cursorLocalAgentStore.agents.get({ agentId });
+  return agentHasUnusedInitialRun(await cursorLocalAgentStore.agents.get({ agentId }));
+}
+
+/**
+ * {@link hasUnusedInitialRun} for a record the caller already read. `null`
+ * means the store has no such agent.
+ */
+export async function agentHasUnusedInitialRun(agent: LocalAgentDocument | null): Promise<boolean> {
   if (!agent || agent.status !== "idle" || !agent.activeRunId || agent.latestCheckpoint) {
     return false;
   }
+  const agentId = agent.agentId;
   const run = await cursorLocalAgentStore.runs.get({ agentId, runId: agent.activeRunId });
   return Boolean(
     run &&

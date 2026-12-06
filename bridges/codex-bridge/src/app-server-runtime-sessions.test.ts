@@ -1916,6 +1916,24 @@ describe("forking", () => {
     expect(h.child().requests.at(-1)?.params).toMatchObject({ lastTurnId: "turn-a" });
   });
 
+  test("a resume asks for no turn history and still hydrates from the rollout", async () => {
+    writeRolloutWithTurns("thread-exclude-turns", [
+      { turnId: "turn-a", user: "first question", assistant: "first answer" },
+    ]);
+    const h = await harness({
+      "thread/resume": () => ({ thread: threadPayload("thread-exclude-turns") }),
+    });
+
+    const resumed = await h.runtime.resumeSession({
+      threadId: "thread-exclude-turns",
+      mode: "build",
+    });
+    const resume = h.child().requests.find((request) => request.method === "thread/resume");
+    expect(resume?.params).toMatchObject({ threadId: "thread-exclude-turns", excludeTurns: true });
+    const messages = (await h.runtime.getMessages(resumed!.sessionId))!;
+    expect(messages.map((message) => message.content)).toEqual(["first question", "first answer"]);
+  });
+
   test("survives a detach and re-attach, which used to erase every turn id", async () => {
     writeRolloutWithTurns("thread-detached", [
       { turnId: "turn-a", user: "question", assistant: "answer" },

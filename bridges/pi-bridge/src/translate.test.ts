@@ -557,6 +557,130 @@ describe("tool cards", () => {
     expect(state.toolInputs.size).toBe(0);
   });
 
+  test("renders a call's title and arguments once across its streaming updates", () => {
+    const state = running();
+    // Pi hands the same arguments object to the start frame and every update.
+    // Counting reads of it is the spy: re-rendering the title or arguments
+    // reads `command` again.
+    let reads = 0;
+    const args = {
+      get command() {
+        reads += 1;
+        return "bun test\nmore";
+      },
+      timeout: 30,
+    };
+    applySessionEvent(state, {
+      type: "tool_execution_start",
+      toolCallId: "call-1",
+      toolName: "bash",
+      args,
+    });
+    const readsAfterStart = reads;
+    expect(readsAfterStart).toBeGreaterThan(0);
+    const firstArgs = parts(state)[0]!.toolArgs;
+
+    let output = "";
+    for (let index = 0; index < 5; index += 1) {
+      output += `line ${index}\n`;
+      applySessionEvent(state, {
+        type: "tool_execution_update",
+        toolCallId: "call-1",
+        toolName: "bash",
+        args,
+        partialResult: { content: [{ type: "text", text: output }] },
+      });
+    }
+    applySessionEvent(state, {
+      type: "tool_execution_end",
+      toolCallId: "call-1",
+      toolName: "bash",
+      result: { content: [{ type: "text", text: `${output}done` }] },
+      isError: false,
+    });
+
+    expect(reads).toBe(readsAfterStart);
+    expect(parts(state)).toHaveLength(1);
+    expect(parts(state)[0]).toMatchObject({
+      toolTitle: "bun test",
+      content: "bun test",
+      toolArgs: { command: "bun test\nmore", timeout: 30 },
+      toolOutput: `${output}done`,
+      toolState: "success",
+    });
+    expect(parts(state)[0]!.toolArgs).toBe(firstArgs);
+    // The rendering is freed with the call's remembered input.
+    expect(state.toolInputs.size).toBe(0);
+  });
+
+  test("re-renders the title when a reused call id starts with new arguments", () => {
+    const state = running();
+    applySessionEvent(state, {
+      type: "tool_execution_start",
+      toolCallId: "call-1",
+      toolName: "bash",
+      args: { command: "first" },
+    });
+    applySessionEvent(state, {
+      type: "tool_execution_update",
+      toolCallId: "call-1",
+      toolName: "bash",
+      args: { command: "second" },
+      partialResult: { content: [{ type: "text", text: "x" }] },
+    });
+
+    expect(parts(state)[0]).toMatchObject({ toolTitle: "second", toolArgs: { command: "second" } });
+  });
+
+  test("a custom tool's streaming card still degrades to a plain card", () => {
+    const state = running();
+    const args = { query: "where is it", payload: { nested: [1, 2, 3] } };
+    applySessionEvent(state, {
+      type: "tool_execution_start",
+      toolCallId: "custom-1",
+      toolName: "extension_search",
+      args,
+    });
+    for (let index = 0; index < 3; index += 1) {
+      applySessionEvent(state, {
+        type: "tool_execution_update",
+        toolCallId: "custom-1",
+        toolName: "extension_search",
+        args,
+        partialResult: { unexpected: { shape: index } },
+      });
+    }
+    // A call with no usable arguments at all, from a tool this bridge cannot know.
+    applySessionEvent(state, {
+      type: "tool_execution_start",
+      toolCallId: "custom-2",
+      toolName: "extension_opaque",
+      args: "not an object",
+    });
+    applySessionEvent(state, {
+      type: "tool_execution_update",
+      toolCallId: "custom-2",
+      toolName: "extension_opaque",
+      args: 42,
+      partialResult: 7,
+    });
+
+    expect(parts(state)).toHaveLength(2);
+    expect(parts(state)[0]).toMatchObject({
+      toolName: "extension_search",
+      toolTitle: "where is it",
+      toolArgs: args,
+      toolState: "pending",
+    });
+    expect(parts(state)[1]).toMatchObject({
+      toolName: "extension_opaque",
+      toolTitle: "extension_opaque",
+      content: "extension_opaque",
+      toolState: "pending",
+    });
+    expect(parts(state)[1]!.toolArgs).toBeUndefined();
+  });
+
   test("keeps the write card's file path across settlement", () => {
     const state = running();
     applySessionEvent(state, {

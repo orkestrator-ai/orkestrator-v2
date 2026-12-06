@@ -551,7 +551,7 @@ describe("thread lifecycle", () => {
     const watched: EngineTurnConfig = { ...BUILD, policy };
     await h.engine.start();
     await h.engine.startThread({ config: watched });
-    await h.engine.resumeThread("t1", { config: watched, includeTurns: true });
+    await h.engine.resumeThread("t1", { config: watched });
     await h.engine.forkThread("t1", watched);
     for (const method of ["thread/start", "thread/resume", "thread/fork"]) {
       expect(
@@ -587,7 +587,7 @@ describe("thread lifecycle", () => {
     const off: EngineTurnConfig = { ...BUILD, policy: { ...policy, projectResources: false } };
     await h.engine.start();
     await h.engine.startThread({ config: off });
-    await h.engine.resumeThread("t1", { config: off, includeTurns: true });
+    await h.engine.resumeThread("t1", { config: off });
     await h.engine.forkThread("t1", off);
 
     // A resumed or forked thread is rebuilt from its rollout with these
@@ -736,7 +736,7 @@ describe("thread lifecycle", () => {
     };
     await h.engine.start();
     await h.engine.startThread({ config });
-    await h.engine.resumeThread("t1", { config, includeTurns: true });
+    await h.engine.resumeThread("t1", { config });
     await h.engine.forkThread("t1", config);
 
     for (const method of ["thread/start", "thread/resume", "thread/fork"]) {
@@ -827,7 +827,7 @@ describe("thread lifecycle", () => {
     };
     await h.engine.start();
     const started = await h.engine.startThread({ config });
-    await h.engine.resumeThread("t1", { config, includeTurns: true });
+    await h.engine.resumeThread("t1", { config });
     await h.engine.forkThread("t1", config);
     await h.engine.startTurn({
       handle: started.handle,
@@ -993,7 +993,7 @@ describe("thread lifecycle", () => {
     };
     await h.engine.start();
     const started = await h.engine.startThread({ config });
-    await h.engine.resumeThread("t1", { config, includeTurns: true });
+    await h.engine.resumeThread("t1", { config });
     await h.engine.startTurn({
       handle: started.handle,
       input: [{ type: "text", text: "inspect it" }],
@@ -1402,8 +1402,9 @@ describe("thread lifecycle", () => {
     );
   });
 
-  test("resume returns reconstructed turns with their client ids", async () => {
+  test("resume and fork ask app-server to leave the turn history out", async () => {
     const h = harness({
+      // An app-server that ignored the flag would still send its history.
       "thread/resume": () => ({
         thread: thread("t1", {
           turns: [
@@ -1416,14 +1417,18 @@ describe("thread lifecycle", () => {
           ],
         }),
       }),
+      "thread/fork": () => ({ thread: thread("t2") }),
     });
     await h.engine.start();
-    const resumed = await h.engine.resumeThread("t1", { config: BUILD, includeTurns: true });
+    const resumed = await h.engine.resumeThread("t1", { config: BUILD });
+    await h.engine.forkThread("t1", BUILD, "turn-1");
 
-    expect(resumed.turns).toHaveLength(1);
-    expect(resumed.turns![0]).toMatchObject({ id: "turn-1", clientId: "req-1" });
-    // Unix seconds are converted to ISO for the bridge's own model.
-    expect(resumed.turns![0]!.startedAt).toBe("2023-11-14T22:13:20.000Z");
+    for (const method of ["thread/resume", "thread/fork"]) {
+      const request = h.child().requests.find((entry) => entry.method === method);
+      expect(request?.params).toMatchObject({ threadId: "t1", excludeTurns: true });
+    }
+    // Nothing reads a resume's history, so none is adapted.
+    expect(resumed.turns).toBeUndefined();
   });
 
   test("resume reads the model from the response envelope, not the raw thread", async () => {

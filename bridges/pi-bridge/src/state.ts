@@ -27,6 +27,7 @@ import { RuntimeHealthRecorder } from "@orkestrator/protocol/runtime-health";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import { bridgeGeneration, MAX_STEER_JOURNAL } from "./config.js";
 import { stateChanged } from "./observation.js";
+import type { ToolInputRendering } from "./tool-rendering.js";
 import type { ResponseUsage } from "./turn-usage.js";
 
 export type JsonObject = Record<string, unknown>;
@@ -365,6 +366,12 @@ export interface PendingDialog {
   settle: (answer: string | undefined) => void;
 }
 
+/** A tool call's arguments and, once rendered, the card parts derived from them. */
+export interface RememberedToolInput {
+  input: JsonObject;
+  rendering?: ToolInputRendering;
+}
+
 export interface SessionState {
   diagnostics?: BridgeRunDiagnostics;
   /** Workflow-owned tool restriction, independent of Pi thinking/composer modes. */
@@ -588,8 +595,13 @@ export interface SessionState {
    * the start frame's input is held here until the call settles. Runtime-only
    * and bounded: `toPersisted` does not carry it, and a restart re-renders
    * from the transcript it already wrote.
+   *
+   * Each entry also holds the card's title and bounded arguments once
+   * rendered, so a streaming `tool_execution_update` re-renders only its
+   * result. It lives and dies with the input it was rendered from: every
+   * delete or clear of this map frees it.
    */
-  toolInputs: Map<string, JsonObject>;
+  toolInputs: Map<string, RememberedToolInput>;
   /**
    * Measured shell changes whose card has not been rendered yet, by tool call
    * id. Pi emits `tool_execution_start` before the pre-tool hook, so the card

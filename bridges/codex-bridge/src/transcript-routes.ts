@@ -21,10 +21,11 @@ import type { NormalizedMessage } from "./messages/types.js";
 
 /** The runtime reads the transcript routes use; neither touches liveness or attaches. */
 export interface CodexTranscriptRuntime {
-  getStatus(
-    sessionId: string,
-    touch?: boolean,
-  ): {
+  /**
+   * The token's counters only. Not the full status: that sorts the dispatch
+   * journal, and most display polls answer `unchanged` from these four fields.
+   */
+  getTranscriptStamp(sessionId: string): {
     title?: string;
     engineGeneration: number;
     messageRevision: number;
@@ -68,8 +69,8 @@ export function codexTranscriptSource(
   sessionId: string,
 ): BridgeTranscriptSource<NormalizedMessage> | undefined {
   // Display polls are not user activity: they must not keep an idle thread
-  // attached, so status is read without touching liveness.
-  const status = runtime.getStatus(sessionId, false);
+  // attached, so the stamp is read without touching liveness.
+  const status = runtime.getTranscriptStamp(sessionId);
   const cached = runtime.getCachedMessages(sessionId);
   if (!status || !cached) return undefined;
   const revisedMessageIds = runtime.getRevisedMessageIds?.(sessionId);

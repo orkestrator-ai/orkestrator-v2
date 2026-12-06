@@ -156,3 +156,9 @@ task are unchanged.
 - [Agent engines: Antigravity](../../architecture/agent-engines.md#antigravity)
 - [Upgrading Antigravity](../../development/upgrade-agents.md#antigravity-acp)
 - [Manual test checklist](../manual-test/7568-manual-test-checklist.md)
+- Efficiency item [1003](../../../plans/efficiency/1003-bridges-small-fixes.md)
+  (2026-12-06): Antigravity's `GET /global/models` now reuses its last list for
+  30 s, ended early by a recorded sign-in change (B-9), and its
+  `session_message_chunk` and `compaction_summary_chunk` appends are linear
+  (B-8). A signed-in run (task 1) should notice if a sign-out leaves a stale
+  model list for up to 30 s.

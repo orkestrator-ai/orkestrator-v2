@@ -28,11 +28,13 @@ import { join } from "node:path";
 import {
   type AgentOptions,
   type LocalAgentRunDocument,
+  type LocalAgentDocument,
+  type LocalAgentStore,
   type SDKAgent,
   type SDKAgentInfo,
   type ToolName,
 } from "@cursor/sdk";
-import { MAX_RESUME_ENTRIES, workingDirectory } from "./config.js";
+import { workingDirectory } from "./config.js";
 import { CURSOR_AUTHENTICATION_REQUIRED_MESSAGE, resolveCredential } from "./credentials.js";
 import { schedulePersist } from "./persistence.js";
 import { sessionChanged, stateChanged } from "./state-revision.js";
@@ -64,6 +66,7 @@ import {
   type AgentMcpConnection,
 } from "./mcp.js";
 import {
+  agentHasUnusedInitialRun,
   cursorLocalAgentStore,
   hasUnusedInitialRun,
   prewarmCursorWorkspace,
@@ -948,6 +951,7 @@ export function applyComposerPatch(state: SessionState, patch: ComposerPatch | u
 
 /** Store reads in flight while the picker screens one page of agents. */
 const RESUME_SCREEN_CONCURRENCY = 8;
+const RESUME_AGENT_LIMIT = 2_000;
 
 /**
  * Drop agents that were warmed and replaced before they ever held a turn.
@@ -959,13 +963,17 @@ const RESUME_SCREEN_CONCURRENCY = 8;
  * offered. A read that fails keeps the row: an unreadable record is not
  * evidence that there is nothing behind it.
  */
-async function withoutUnusedWarmUps(items: SDKAgentInfo[]): Promise<SDKAgentInfo[]> {
+async function withoutUnusedWarmUps(
+  items: SDKAgentInfo[],
+  records: ReadonlyMap<string, LocalAgentDocument>,
+): Promise<SDKAgentInfo[]> {
   const empty = Array.from({ length: items.length }, () => false);
   let next = 0;
   const screen = async (): Promise<void> => {
     while (next < items.length) {
       const index = next++;
-      empty[index] = await hasUnusedInitialRun(items[index]!.agentId).catch(() => false);
+      const record = records.get(items[index]!.agentId);
+      empty[index] = await agentHasUnusedInitialRun(record ?? null).catch(() => false);
     }
   };
   await Promise.all(
@@ -988,23 +996,33 @@ export async function listResumableSessions(
 ): Promise<JsonObject[]> {
   const { apiKey } = await resolveCredential();
   if (!apiKey) return [];
-  const items: SDKAgentInfo[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await cursorAgentApi()
-      .list({
-        runtime: "local",
-        cwd: workingDirectory,
-        limit: MAX_RESUME_ENTRIES,
-        ...(cursor ? { cursor } : {}),
-      })
-      .catch(() => ({ items: [], nextCursor: undefined }));
-    items.push(...page.items);
-    cursor = page.nextCursor;
-  } while (cursor && items.length < 2_000);
-
+  const records = new Map<string, LocalAgentDocument>();
+  const { agents, runs, checkpoints, runEvents, persistRunEvents } = cursorLocalAgentStore;
+  const store: LocalAgentStore = {
+    agents: {
+      get: (input) => agents.get(input),
+      create: (input) => agents.create(input),
+      update: (input) => agents.update(input),
+      delete: (input) => agents.delete(input),
+      // Retain the documents from the SDK's workspace-scoped list so the
+      // warm-up screen shares that same read and the SDK projects the rows.
+      list: async (input) => {
+        const page = await agents.list(input);
+        for (const record of page.items) records.set(record.agentId, record);
+        return page;
+      },
+    },
+    runs,
+    checkpoints,
+    runEvents,
+    persistRunEvents,
+  };
+  const { items } = await cursorAgentApi()
+    .list({ runtime: "local", cwd: workingDirectory, limit: RESUME_AGENT_LIMIT, store })
+    .catch(() => ({ items: [] }));
   const offered = await withoutUnusedWarmUps(
-    items.slice(0, 2_000).filter((item) => options.includeArchived || item.archived !== true),
+    items.filter((item) => options.includeArchived || item.archived !== true),
+    records,
   );
   // After every live row: the backend caps the list it reads.
   offered.sort((a, b) => Number(a.archived === true) - Number(b.archived === true));

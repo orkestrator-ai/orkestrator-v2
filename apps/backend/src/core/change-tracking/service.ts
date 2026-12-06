@@ -50,6 +50,7 @@ import {
   turnResourceKeys,
 } from "./identities.js";
 import { ChangeMeasurementService } from "./measurement-service.js";
+import { OperationVolumeCache, type VolumeItem } from "./operation-volume.js";
 import { ObjectStore } from "./object-store.js";
 import { ChangeTrackingPolicyRegistry, type ChangeTrackingPolicy } from "./policy-registry.js";
 import { ChangeProjectionService } from "./projection-service.js";
@@ -148,6 +149,8 @@ export class ChangeTrackingService {
   readonly registry: WorktreeRegistry;
   readonly ingestion: ProviderEvidenceIngress;
   readonly measurements: ChangeMeasurementService;
+  /** Each turn's recorded edit activity items, until the ledger writes one of their inputs. */
+  readonly volumeItems = new OperationVolumeCache();
   readonly projections: ChangeProjectionService;
   readonly publisher: ChangeResourcePublisher;
   readonly environments: EnvironmentChangeProjector;
@@ -188,6 +191,7 @@ export class ChangeTrackingService {
   constructor(private readonly options: ChangeTrackingServiceOptions) {
     const root = path.join(options.dataDir, "change-tracking");
     this.ledger = new ChangeLedger(options.database);
+    this.ledger.observeVolumeInputs((write) => this.volumeItems.noteWrite(write));
     this.objects = new ObjectStore({
       root: path.join(root, "objects"),
       durable: options.durable,
@@ -1024,16 +1028,32 @@ export class ChangeTrackingService {
     this.publisher.drainOutbox();
   }
 
-  /** Recorded edit activity per turn and per thread segment (never net). */
+  /**
+   * Recorded edit activity per turn and per thread segment (never net). A
+   * segment folds every turn's items; unchanged turns come from
+   * {@link volumeItems}, so a pull reads only the turns that moved.
+   */
   private publishVolumes(
     turnIds: Iterable<string>,
     environmentId: string,
     fallback: { worktreeId: string; incarnation: string } | null,
   ): void {
-    const operationsOf = (turnId: string) =>
-      (JSON.parse(this.ledger.meta(`turnops:${turnId}`) ?? "[]") as string[])
-        .map((id) => this.ledger.operation(id))
-        .filter((row): row is NonNullable<typeof row> => row !== null);
+    const itemsOf = (turnId: string) =>
+      this.volumeItems.items(turnId, () => {
+        const operationIds: string[] = [];
+        const selectionKeys: string[] = [];
+        const items: Array<VolumeItem | null> = [];
+        for (const id of JSON.parse(this.ledger.meta(`turnops:${turnId}`) ?? "[]") as string[]) {
+          // A missing row is read again when it is written.
+          operationIds.push(id);
+          const op = this.ledger.operation(id);
+          if (!op) continue;
+          const read = this.measurements.operationVolumeItem(op);
+          selectionKeys.push(...read.selectionKeys);
+          items.push(read.item);
+        }
+        return { operationIds, selectionKeys, items };
+      });
     const segments = new Map<string, { worktreeId: string; incarnation: string }>();
     for (const turnId of turnIds) {
       const turn = this.ledger.turn(turnId);
@@ -1041,9 +1061,9 @@ export class ChangeTrackingService {
       const worktree = row
         ? { worktreeId: row.id, incarnation: row.incarnation }
         : (fallback ?? { worktreeId: `unresolved:${environmentId}`, incarnation: "unknown" });
-      this.measurements.publishOperationVolume(
+      this.measurements.publishVolumeItems(
         { kind: "turn", id: turnId },
-        operationsOf(turnId),
+        itemsOf(turnId),
         worktree,
         environmentId,
       );
@@ -1052,13 +1072,12 @@ export class ChangeTrackingService {
     for (const [segmentId, worktree] of segments) {
       const segment = this.ledger.segment(segmentId);
       if (!segment) continue;
-      const operations = this.ledger
-        .turnsForThread(segment.thread_id, 0, 10_000)
-        .filter((turn) => turn.segment_id === segmentId)
-        .flatMap((turn) => operationsOf(turn.turn_id));
-      this.measurements.publishOperationVolume(
+      const turns = this.ledger
+        .turnSegmentsForThread(segment.thread_id, 10_000)
+        .filter((turn) => turn.segment_id === segmentId);
+      this.measurements.publishVolumeItems(
         { kind: "segment", id: segmentId },
-        operations,
+        turns.flatMap((turn) => itemsOf(turn.turn_id)),
         worktree,
         environmentId,
       );

@@ -1,0 +1,320 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { exactCount } from "@orkestrator/protocol/change-measurements";
+import { ChangeEvidenceRecorder } from "@orkestrator/protocol/node/change-tracking/evidence-builders";
+import { ChangeEvidenceSpool } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
+import { operationVolumeResourceKey } from "./identities.js";
+import { foldVolumeItems, OperationVolumeCache, type VolumeItem } from "./operation-volume.js";
+import { createHarness, spoolSource, type Harness } from "./service-test-support.js";
+
+/**
+ * Efficiency plan 3003, S-5: a thread segment's recorded edit activity is
+ * folded from cached per-turn items. These tests hold the published volume
+ * to a full recomputation from the ledger after every pull.
+ */
+
+const harnesses: Harness[] = [];
+afterEach(() => {
+  for (const harness of harnesses.splice(0)) harness.cleanup();
+});
+
+const LOGICAL = "env-env-1:tab";
+
+/** Deterministic PRNG (mulberry32), so a failing seed reproduces. */
+function random(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+function thread(h: Harness) {
+  const spool = new ChangeEvidenceSpool();
+  const recorder = new ChangeEvidenceRecorder({
+    spool,
+    provider: "claude",
+    capabilities: {
+      resolution: "resolved",
+      beforeTurn: "controlled-dispatch",
+      afterTurn: "terminal-observed",
+      beforeTool: "awaited",
+      afterTool: "awaited",
+      historicalCallIdentity: "stable",
+      fileEvidence: { resolution: "confirmed", kinds: ["replacement"] },
+      turnDiff: "absent",
+      captureExecutor: "host-worker",
+      captureAvailability: "ready",
+      backgroundCompletion: "launch-only",
+    },
+  });
+  return { recorder, source: spoolSource(spool) };
+}
+
+/** The segment's volume recomputed from the ledger with no cache, as before S-5. */
+function recomputed(h: Harness, segmentId: string) {
+  const segment = h.service.ledger.segment(segmentId)!;
+  const items: Array<VolumeItem | null> = [];
+  for (const turn of h.service.ledger.turnsForThread(segment.thread_id, 0, 10_000)) {
+    if (turn.segment_id !== segmentId) continue;
+    const ids = JSON.parse(h.service.ledger.meta(`turnops:${turn.turn_id}`) ?? "[]") as string[];
+    for (const id of ids) {
+      const op = h.service.ledger.operation(id);
+      if (op) items.push(h.service.measurements.operationVolumeItem(op).item);
+    }
+  }
+  return foldVolumeItems(items);
+}
+
+function expectPublishedEqualsRecomputed(h: Harness, label: string) {
+  const segment = h.service.threadResource("env-1", LOGICAL);
+  if (!segment) return;
+  const published = h.service.projections.selectedMeasurement(
+    operationVolumeResourceKey(segment.segmentId, "segment"),
+  );
+  if (!published) return;
+  const full = recomputed(h, segment.segmentId);
+  expect({ label, totals: published.totals }).toEqual({
+    label,
+    totals: {
+      additions: full.additions,
+      deletions: full.deletions,
+      changedFiles: null,
+      touchedFiles: full.touchedFiles,
+    },
+  });
+  expect(published.completeness.reasons).toEqual([...full.reasons].sort());
+  expect(published.evidenceRefs).toEqual(full.evidenceRefs);
+}
+
+describe("cached operation volume (efficiency plan 3003, S-5)", () => {
+  for (const seed of [1, 7, 42]) {
+    test(`random turn sequences publish the full recomputation (seed ${seed})`, async () => {
+      const h = createHarness();
+      harnesses.push(h);
+      const { recorder, source } = thread(h);
+      const next = random(seed);
+      const pick = <T>(values: readonly T[]) => values[Math.floor(next() * values.length)]!;
+      const lines = new Map<string, number>();
+      const calls: Array<{ callId: string; path: string; before: string; after: string }> = [];
+      let call = 0;
+      const pending: typeof calls = [];
+      let finishedLate = 0;
+      for (let turn = 1; turn <= 24; turn++) {
+        const requestId = `r${turn}`;
+        await h.service.prepareTurnStart({
+          environmentId: "env-1",
+          logicalSessionKey: LOGICAL,
+          requestId,
+          provider: "claude",
+          providerSessionId: "s1",
+        });
+        h.service.markTurnDispatched("env-1", LOGICAL, requestId, "accepted");
+        const tools = Math.floor(next() * 4);
+        for (let index = 0; index < tools; index++) {
+          const callId = `c${++call}`;
+          const kind = pick(["edit", "edit", "edit", "shell", "failed", "denied"] as const);
+          if (kind === "shell") {
+            recorder.tool(
+              { conversationId: "s1", callId },
+              {
+                toolKind: "shell",
+                phase: "succeeded",
+                executionOccurrence: "started",
+                evidence: [],
+              },
+            );
+            continue;
+          }
+          const path = pick(["a.txt", "b.txt", "c.txt", "d/e.txt"]);
+          const was = lines.get(path) ?? 0;
+          const grow = 1 + Math.floor(next() * 3);
+          const before = Array.from({ length: was }, (_, line) => `${path} ${line}\n`).join("");
+          const after =
+            before +
+            Array.from({ length: grow }, (_, line) => `${path} +${turn}.${line}\n`).join("");
+          if (kind === "edit") {
+            lines.set(path, was + grow);
+            writeFileSync(join(h.repo, path.replace("/", "-")), after);
+          }
+          const record = { callId, path, before, after };
+          calls.push(record);
+          // Some edits are seen running first and finish in a later pull,
+          // often a later turn's: their own turn's volume moves after it was cached.
+          const running = kind === "edit" && next() < 0.4;
+          if (running) pending.push(record);
+          recorder.tool(
+            { conversationId: "s1", callId },
+            {
+              toolKind: "file-edit",
+              phase: running ? "running" : kind === "edit" ? "succeeded" : kind,
+              executionOccurrence: kind === "denied" ? "not-started" : "started",
+              evidence: [
+                {
+                  kind: "replacement",
+                  path,
+                  before,
+                  after,
+                  extent: "fragment",
+                  origin: "input",
+                  claim: "proposal",
+                },
+              ],
+            },
+          );
+        }
+        await h.service.pullEvidence(source);
+        expectPublishedEqualsRecomputed(h, `seed ${seed} turn ${turn} started`);
+        for (const finished of pending.filter(() => next() < 0.5)) {
+          pending.splice(pending.indexOf(finished), 1);
+          finishedLate += 1;
+          recorder.tool(
+            { conversationId: "s1", callId: finished.callId },
+            {
+              toolKind: "file-edit",
+              phase: "succeeded",
+              executionOccurrence: "started",
+              evidence: [
+                {
+                  kind: "replacement",
+                  path: finished.path,
+                  before: finished.before,
+                  after: finished.after,
+                  extent: "fragment",
+                  origin: "input",
+                  claim: "proposal",
+                },
+              ],
+            },
+          );
+        }
+        await h.service.pullEvidence(source);
+        expectPublishedEqualsRecomputed(h, `seed ${seed} turn ${turn}`);
+        await h.service.finalizeTurn({
+          environmentId: "env-1",
+          logicalSessionKey: LOGICAL,
+          requestId,
+        });
+      }
+      expect(finishedLate).toBeGreaterThan(0);
+      // The cache did its job: most turns were never read again.
+      expect(h.service.volumeItems.misses).toBeLessThan(24 * 3);
+    });
+  }
+
+  test("a pull late in a thread reads only the turn that moved", async () => {
+    const h = createHarness();
+    harnesses.push(h);
+    const { recorder, source } = thread(h);
+    const missesPerPull: number[] = [];
+    for (let turn = 1; turn <= 30; turn++) {
+      const requestId = `r${turn}`;
+      await h.service.prepareTurnStart({
+        environmentId: "env-1",
+        logicalSessionKey: LOGICAL,
+        requestId,
+        provider: "claude",
+        providerSessionId: "s1",
+      });
+      h.service.markTurnDispatched("env-1", LOGICAL, requestId, "accepted");
+      recorder.tool(
+        { conversationId: "s1", callId: `c${turn}` },
+        {
+          toolKind: "file-edit",
+          phase: "succeeded",
+          executionOccurrence: "started",
+          evidence: [
+            {
+              kind: "replacement",
+              path: `f${turn}.txt`,
+              before: "",
+              after: `${turn}\n`,
+              extent: "fragment",
+              origin: "input",
+              claim: "proposal",
+            },
+          ],
+        },
+      );
+      const before = h.service.volumeItems.misses;
+      await h.service.pullEvidence(source);
+      missesPerPull.push(h.service.volumeItems.misses - before);
+      await h.service.finalizeTurn({
+        environmentId: "env-1",
+        logicalSessionKey: LOGICAL,
+        requestId,
+      });
+    }
+    // Each pull re-reads at most the live turn (published as a turn and inside its segment).
+    expect(Math.max(...missesPerPull.slice(5))).toBeLessThanOrEqual(1);
+    const segment = h.service.threadResource("env-1", LOGICAL)!;
+    const volume = h.service.projections.selectedMeasurement(
+      operationVolumeResourceKey(segment.segmentId, "segment"),
+    )!;
+    expect(volume.totals.additions).toEqual(exactCount(30));
+    expect(volume.totals.touchedFiles).toBe(30);
+  });
+});
+
+describe("OperationVolumeCache", () => {
+  const item = (path: string): VolumeItem => ({
+    kind: "contribution",
+    measurementId: `m-${path}`,
+    additions: exactCount(1),
+    deletions: exactCount(0),
+    origin: "provider-counts",
+    evidenceRefs: [],
+    capped: false,
+    paths: [path],
+  });
+  const inputs = (turn: string) => ({
+    operationIds: [`op-${turn}`],
+    selectionKeys: [`effect-${turn}`, `payload-${turn}`],
+    items: [item(turn)],
+  });
+
+  test("keeps a turn until a write to one of its inputs", () => {
+    const cache = new OperationVolumeCache();
+    for (const turn of ["t1", "t2", "t3", "t4"]) cache.items(turn, () => inputs(turn));
+    expect(cache.misses).toBe(4);
+    cache.items("t1", () => inputs("t1"));
+    expect(cache.misses).toBe(4);
+
+    cache.noteWrite({ kind: "operation", operationId: "op-t1" });
+    cache.noteWrite({ kind: "selection", key: "payload-t2" });
+    cache.noteWrite({ kind: "turn-operations", turnId: "t3" });
+    cache.noteWrite({ kind: "selection", key: "unrelated" });
+    for (const turn of ["t1", "t2", "t3", "t4"]) cache.items(turn, () => inputs(turn));
+    expect(cache.misses).toBe(7);
+
+    cache.noteWrite({ kind: "retired" });
+    expect(cache.size).toEqual({ turns: 0, bytes: 0 });
+  });
+
+  test("is bounded by count and by bytes, least recently used first", () => {
+    const counted = new OperationVolumeCache({ turns: 3, bytes: 1 << 30 });
+    for (const turn of ["t1", "t2", "t3"]) counted.items(turn, () => inputs(turn));
+    counted.items("t1", () => inputs("t1"));
+    counted.items("t4", () => inputs("t4"));
+    expect(counted.size.turns).toBe(3);
+    // t2 was the least recently used.
+    counted.items("t2", () => inputs("t2"));
+    expect(counted.misses).toBe(5);
+
+    const sized = new OperationVolumeCache({ turns: 1_000, bytes: 4_096 });
+    for (let turn = 0; turn < 100; turn++) sized.items(`t${turn}`, () => inputs(`t${turn}`));
+    expect(sized.size.bytes).toBeLessThanOrEqual(4_096);
+    expect(sized.size.turns).toBeGreaterThan(0);
+    // A turn larger than the whole budget is answered and not kept.
+    const huge = {
+      ...inputs("big"),
+      items: [{ ...item("big"), paths: Array.from({ length: 1_000 }, (_, i) => `p${i}`) }],
+    };
+    expect(sized.items("big", () => huge)).toBe(huge.items);
+    expect(sized.size.bytes).toBeLessThanOrEqual(4_096);
+  });
+});

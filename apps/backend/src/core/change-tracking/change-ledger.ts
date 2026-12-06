@@ -268,6 +268,17 @@ const now = () => new Date().toISOString();
 /** `[age, turn id]` of the newest turn age-based retention has retired. */
 export const TURN_RETENTION_CURSOR_KEY = "retention:turn-cursor";
 
+/**
+ * A write that can change a turn's recorded edit activity, for
+ * `OperationVolumeCache` (`operation-volume.ts`). Notified after the
+ * statement runs; a rolled-back write only costs a re-read.
+ */
+export type VolumeInputWrite =
+  | { kind: "operation"; operationId: string }
+  | { kind: "selection"; key: string }
+  | { kind: "turn-operations"; turnId: string }
+  | { kind: "retired" };
+
 export class ChangeLedger {
   private readonly measurementReaders = new Map<string, number>();
 
@@ -290,6 +301,18 @@ export class ChangeLedger {
   }
 
   constructor(private readonly storage: () => StorageDatabase) {}
+
+  private readonly volumeInputObservers = new Set<(write: VolumeInputWrite) => void>();
+
+  /** Observe writes to volume inputs; returns the stop. */
+  observeVolumeInputs(observer: (write: VolumeInputWrite) => void): () => void {
+    this.volumeInputObservers.add(observer);
+    return () => this.volumeInputObservers.delete(observer);
+  }
+
+  noteVolumeInput(write: VolumeInputWrite): void {
+    for (const observer of this.volumeInputObservers) observer(write);
+  }
 
   get db(): Database {
     return this.storage().db;
@@ -350,6 +373,8 @@ export class ChangeLedger {
         "INSERT INTO change_ledger_meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
       )
       .run(key, value);
+    if (key.startsWith("turnops:"))
+      this.noteVolumeInput({ kind: "turn-operations", turnId: key.slice("turnops:".length) });
   }
 
   // -------------------------------------------------------------------------
@@ -600,6 +625,7 @@ export class ChangeLedger {
         row.first_seen_seq,
         row.updated_seq,
       );
+    this.noteVolumeInput({ kind: "operation", operationId: row.operation_id });
   }
 
   operationsForTurn(turnId: string): OperationRow[] {
@@ -1010,6 +1036,18 @@ export class ChangeLedger {
         "SELECT * FROM change_turn_boundaries WHERE thread_id = ? AND ordinal > ? ORDER BY ordinal LIMIT ?",
       )
       .all(threadId, afterOrdinal, limit) as TurnBoundaryRow[];
+  }
+
+  /** `turnsForThread(threadId, 0, limit)`'s turn and segment ids only. */
+  turnSegmentsForThread(
+    threadId: string,
+    limit: number,
+  ): Array<{ turn_id: string; segment_id: string }> {
+    return this.db
+      .query(
+        "SELECT turn_id, segment_id FROM change_turn_boundaries WHERE thread_id = ? ORDER BY ordinal LIMIT ?",
+      )
+      .all(threadId, limit) as Array<{ turn_id: string; segment_id: string }>;
   }
 
   recentTurnsForThread(threadId: string, beforeOrdinal: number, limit: number): TurnBoundaryRow[] {
@@ -1654,6 +1692,7 @@ export class ChangeLedger {
         input.ownerFence,
         now(),
       );
+    this.noteVolumeInput({ kind: "selection", key: input.key });
     return revision;
   }
 

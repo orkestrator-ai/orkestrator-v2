@@ -20,7 +20,6 @@ import {
   type WorkspaceObservationReport,
 } from "@orkestrator/protocol/change-evidence";
 import {
-  addLineCounts,
   CHANGE_MEASUREMENT_SCHEMA_VERSION,
   exactCount,
   FILE_ROWS_CAPPED_REASON,
@@ -65,6 +64,7 @@ import type {
 import type { EvidenceBodyStore } from "./evidence-body-store.js";
 import { operationVolumeResourceKey, toolResourceKeys, turnResourceKeys } from "./identities.js";
 import { capMeasurementFiles } from "./measurement-file-cap.js";
+import { foldVolumeItems, type VolumeItem } from "./operation-volume.js";
 import type { ObjectStore } from "./object-store.js";
 import { compareManifests } from "./snapshot-diff.js";
 
@@ -98,6 +98,14 @@ export const MEASUREMENTS_KEPT_PER_OWNER = 2;
 const MEASUREMENTS_PRUNED_PER_PUBLISH = 2;
 /** File rows deleted inside the publishing transaction; the rest drain after it commits. */
 const FILE_ROWS_PRUNED_PER_PUBLISH = 256;
+/** Tools whose contributions structured-edit-volume-v1 counts. */
+const STRUCTURED_EDIT_KINDS = new Set([
+  "file-edit",
+  "file-write",
+  "file-delete",
+  "file-move",
+  "notebook-edit",
+]);
 
 function digest(...parts: readonly unknown[]): string {
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 40);
@@ -749,62 +757,79 @@ export class ChangeMeasurementService {
     worktree: { worktreeId: string; incarnation: string },
     environmentId: string,
   ): string | null {
-    const STRUCTURED = new Set([
-      "file-edit",
-      "file-write",
-      "file-delete",
-      "file-move",
-      "notebook-edit",
-    ]);
-    let additions: LineCount = exactCount(0);
-    let deletions: LineCount = exactCount(0);
-    const touched = new Set<string>();
-    const evidenceRefs: Array<{ evidenceId: string; evidenceRevision: number }> = [];
-    const origins = new Set<ChangeMeasurement["origin"]>();
-    const reasons = new Set<string>();
-    let unknownTouched = false;
-    for (const op of operations) {
-      if (!STRUCTURED.has(op.tool_kind)) {
-        if (op.tool_kind === "shell") reasons.add("command-activity-excluded");
-        continue;
-      }
-      const keys = toolResourceKeys(op.operation_id);
-      const effectId = this.ledger.selection(keys.effect)?.measurement_id ?? null;
-      const payloadId =
-        op.phase === "succeeded"
-          ? (this.ledger.selection(keys.payload)?.measurement_id ?? null)
-          : null;
-      const contribution = effectId
-        ? this.ledger.measurement(effectId)
-        : payloadId
-          ? this.ledger.measurement(payloadId)
-          : null;
-      if (!contribution) {
-        if (op.phase === "succeeded" || op.phase === "failed") reasons.add("contribution-unknown");
-        continue;
-      }
-      additions = addLineCounts(additions, contribution.totals.additions);
-      deletions = addLineCounts(deletions, contribution.totals.deletions);
-      origins.add(contribution.origin);
-      evidenceRefs.push(...contribution.evidenceRefs);
-      if (contribution.completeness.reasons.includes(FILE_ROWS_CAPPED_REASON)) {
-        // Its rows name only some of the files it touched.
-        reasons.add(FILE_ROWS_CAPPED_REASON);
-        unknownTouched = true;
-        continue;
-      }
+    return this.publishVolumeItems(
+      owner,
+      operations.map((op) => this.operationVolumeItem(op).item),
+      worktree,
+      environmentId,
+    );
+  }
+
+  /**
+   * What one operation contributes to a volume, and the selection keys it
+   * was read through (`OperationVolumeCache` drops it when one moves).
+   */
+  operationVolumeItem(op: OperationRow): { item: VolumeItem | null; selectionKeys: string[] } {
+    if (!STRUCTURED_EDIT_KINDS.has(op.tool_kind)) {
+      return {
+        item: op.tool_kind === "shell" ? { kind: "command-excluded" } : null,
+        selectionKeys: [],
+      };
+    }
+    const keys = toolResourceKeys(op.operation_id);
+    const selectionKeys = [keys.effect, keys.payload];
+    const effectId = this.ledger.selection(keys.effect)?.measurement_id ?? null;
+    const payloadId =
+      op.phase === "succeeded"
+        ? (this.ledger.selection(keys.payload)?.measurement_id ?? null)
+        : null;
+    const contribution = effectId
+      ? this.ledger.measurement(effectId)
+      : payloadId
+        ? this.ledger.measurement(payloadId)
+        : null;
+    if (!contribution) {
+      return {
+        item: { kind: "unknown", counted: op.phase === "succeeded" || op.phase === "failed" },
+        selectionKeys,
+      };
+    }
+    const capped = contribution.completeness.reasons.includes(FILE_ROWS_CAPPED_REASON);
+    let paths: string[] | null = null;
+    if (!capped) {
       const count = this.ledger.measurementFileCount(contribution.measurementId);
-      if (count === 0) unknownTouched = true;
-      for (let offset = 0; offset < count; offset += 500) {
-        const rows = this.ledger.measurementFiles(contribution.measurementId, offset, 500);
-        for (const row of rows) touched.add(row.new_path ?? row.old_path ?? row.path_id);
+      if (count > 0) {
+        paths = [];
+        for (let offset = 0; offset < count; offset += 500) {
+          const rows = this.ledger.measurementFiles(contribution.measurementId, offset, 500);
+          for (const row of rows) paths.push(row.new_path ?? row.old_path ?? row.path_id);
+        }
       }
     }
-    if (reasons.has("contribution-unknown")) {
-      if (additions.value !== null) additions = partialCount(additions.value);
-      if (deletions.value !== null) deletions = partialCount(deletions.value);
-    }
-    if (origins.size > 1) reasons.add("mixed-origins");
+    return {
+      item: {
+        kind: "contribution",
+        measurementId: contribution.measurementId,
+        additions: contribution.totals.additions,
+        deletions: contribution.totals.deletions,
+        origin: contribution.origin,
+        evidenceRefs: contribution.evidenceRefs,
+        capped,
+        paths,
+      },
+      selectionKeys,
+    };
+  }
+
+  /** Publishes the fold of `items`, in order (see `operation-volume.ts`). */
+  publishVolumeItems(
+    owner: { kind: "turn" | "segment"; id: string },
+    items: Iterable<VolumeItem | null>,
+    worktree: { worktreeId: string; incarnation: string },
+    environmentId: string,
+  ): string | null {
+    const { additions, deletions, evidenceRefs, origins, reasons, unknownTouched, touchedFiles } =
+      foldVolumeItems(items);
     const draft = {
       ...this.base({
         scope: "operation-volume",
@@ -815,7 +840,7 @@ export class ChangeMeasurementService {
         worktreeId: worktree.worktreeId,
         worktreeIncarnation: worktree.incarnation,
       }),
-      evidenceRefs: evidenceRefs.slice(0, 200),
+      evidenceRefs,
       origin: (origins.size === 1
         ? [...origins][0]!
         : "provider-counts") as ChangeMeasurement["origin"],
@@ -840,7 +865,7 @@ export class ChangeMeasurementService {
         additions,
         deletions,
         changedFiles: null,
-        touchedFiles: unknownTouched ? null : touched.size,
+        touchedFiles,
       },
     };
     const ledgerOwner = { kind: `${owner.kind}-volume`, id: owner.id };

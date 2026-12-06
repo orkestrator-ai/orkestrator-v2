@@ -1248,7 +1248,8 @@ export class StorageDatabase {
       // Each written row's final state, to carry a cached store forward.
       const nextRows = new Map<string, StoreRow | null>();
       const markers = new Set<string>();
-      for (const { collection = "", key, value } of rows) {
+      for (const { collection = "", key: inputKey, value } of rows) {
+        const key = normalizeSqliteText(inputKey);
         let existing: { position: number; value: string } | null;
         const id = rowId(collection, key);
         if (known && !written.has(id)) {

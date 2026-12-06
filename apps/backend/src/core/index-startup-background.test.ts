@@ -7,6 +7,7 @@
  */
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
@@ -46,7 +47,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function backendWith(stubs: { sweep: () => Promise<unknown>; prune: () => Promise<void> }) {
+async function backendWith(stubs: { sweep: () => Promise<unknown>; prune?: () => Promise<void> }) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "ork-backend-startup-background-"));
   // A manual clock keeps the 2 s and 60 s jobs from running on their own, so
   // every call counted below is the one startup made.
@@ -69,15 +70,14 @@ async function backendWith(stubs: { sweep: () => Promise<unknown>; prune: () => 
   const sweep = mock(stubs.sweep);
   internals.commands.set("reconcile_orphaned_tab_resources", sweep);
   internals.commands.set("reconcile_tab_teardowns", async () => ({ completed: 0 }));
-  const prune = spyOn(internals.runtime.terminals.history, "pruneStorage").mockImplementation(
-    stubs.prune,
-  );
+  const prune = spyOn(internals.runtime.terminals.history, "pruneStorage");
+  if (stubs.prune) prune.mockImplementation(stubs.prune);
   internals.nativeAgents.init = mock(async () => undefined);
   internals.nativeAgents.reconcileAgentActivity = mock(async () => undefined);
   internals.promptQueues.drainAll = mock(async () => undefined);
   internals.agentMail.refreshPresence = mock(async () => undefined);
   internals.agentMail.drainInjects = mock(async () => undefined);
-  return { backend, sweep, prune, time };
+  return { backend, sweep, prune, time, dataDir };
 }
 
 function logs(): LogCapture {
@@ -141,6 +141,28 @@ describe("OrkestratorBackend startup background work (efficiency L-3, D-5)", () 
     );
     await new Promise((resolve) => setImmediate(resolve));
     expect(unhandled).toEqual([]);
+  });
+
+  test("logs a filesystem error from the enabled history scan while init succeeds", async () => {
+    const capture = logs();
+    const { backend, dataDir } = await backendWith({ sweep: async () => undefined });
+    const root = path.join(dataDir, "terminal-history");
+    const original = fsPromises.opendir;
+    const scan = spyOn(fsPromises, "opendir").mockImplementation(((
+      ...args: Parameters<typeof original>
+    ) => {
+      if (args[0] === root)
+        return Promise.reject(Object.assign(new Error("fixture opendir failed"), { code: "EIO" }));
+      return original(...args);
+    }) as typeof original);
+    cleanups.push(() => scan.mockRestore());
+
+    await backend.init();
+    await capture.waitForRecord(
+      (record) =>
+        record.event === "startup.step-failed" && record.fields?.step === "terminal-history-prune",
+    );
+    expect(scan.mock.calls.some(([directory]) => directory === root)).toBe(true);
   });
 
   test("a sweep handler that throws synchronously is logged too", async () => {

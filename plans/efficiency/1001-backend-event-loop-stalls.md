@@ -24,8 +24,8 @@ updated: 2026-12-06
 ## Goal
 
 The backend's one thread is never held for a whole worktree walk, and the
-gateway does not wait for maintenance scans before it listens. Work that runs
-on a timer with nothing to do stops running.
+gateway does not wait for maintenance scans before it listens. Idle maintenance checks revisions and skips the full sweeps while there is
+no work to advance.
 
 ## Findings covered
 
@@ -45,11 +45,11 @@ on a timer with nothing to do stops running.
 - [x] **S-1.** In the host describe loop, yield to the event loop (`setImmediate`) every N files or every few milliseconds of elapsed time. Keep byte-budget accounting sequential and the inventory recheck as the consistency decision. Do not change the container executor.
 - [x] **S-1.** Add a lateness probe test: a short timer keeps firing during a warm capture of a fixture worktree of a few thousand files.
 - [ ] **S-11.** Skip the ledger write when this process has already recorded the same key and nothing changed. See Decisions. *Open: needs maintainer sign-off (Decision 2); not changed. See Notes.*
-- [x] **S-12.** Add the `(worktree_id, closed_seq)` index through the ledger's schema migration path and split the query so it searches only open windows. Extend `ledger-scan-plans.test.ts` to assert the plan uses the new index.
+- [x] **S-12.** Add the `(worktree_id, closed_seq)` index through the ledger's startup index installer and split the overlap query into indexed seeks for open and recently closed windows. Extend `ledger-scan-plans.test.ts` to assert the plan uses the new index.
 - [x] **S-13.** Make `updateStoreRows` publish a copied row map with the written rows replaced, as `updateStoreRow` does.
 - [x] **L-3.** Start the startup tmux orphan sweep without awaiting it (or leave it to the first 60 s pass), and do the same for the presence refresh and the two drains that 2 s jobs repeat. Record why the order is safe: the sweep has a one-hour grace before it reaps anything.
 - [x] **D-5.** Do not await the startup `pruneStorage`; mark the root pruned when the prune starts so the first session does not repeat it.
-- [x] **L-10.** Arm one timer to the earliest outstanding expiry in each of the two services, with no timer when nothing is outstanding. Each keeps an explicit stop that its owner calls (invariant 15).
+- [x] **L-10.** Use one timer per service for due work and lightweight shared-store revision checks. Avoid full idle sweeps. Each keeps an explicit stop that its owner calls (invariant 15).
 
 ## Tests
 
@@ -57,7 +57,7 @@ on a timer with nothing to do stops running.
 - [x] A capture's result (manifest, byte budget, skipped set) is identical with and without the yield, on the existing capture tests.
 - [x] `init()` resolves while a stubbed tmux sweep and a stubbed history prune are still pending, and both still run to completion.
 - [x] A rejected background sweep or prune is logged and does not reach the fatal rejection guard.
-- [x] Each of the two sweep services creates no timer with nothing outstanding and fires at the earliest expiry.
+- [x] Outbox retries survive slow deliveries and pagination. Idle revision checks discover peer work. Credential expiries run when due and failed writes back off.
 - [x] `updateStoreRows` followed by a snapshot read issues no whole-store select.
 
 ## Invariants to keep
@@ -84,7 +84,7 @@ on a timer with nothing to do stops running.
 
 - [x] A timer keeps firing during a warm host capture.
 - [x] The gateway's ready line does not wait for the tmux sweep or the history prune.
-- [x] No timer of the two sweep services exists with nothing outstanding.
+- [x] An idle sweep checks shared-store revisions without scanning outstanding records.
 
 ## Validation
 
@@ -141,8 +141,8 @@ No finding was wrong or already fixed, so no box is struck. Drift:
   expires requests and grants, but also retries vault and run-directory
   cleanups, recovers unavailable connections, cancels running operations a
   remote cancel reached, and (for the registry writer) settles dead owners'
-  work, none of which has a due time. Both were built as "arm for what is
-  outstanding, no timer when nothing is"; see Decisions taken.
+  work, none of which has a due time. Idle revision checks also detect work
+  committed by a peer. See Decisions taken.
 
 ### Decisions taken (2026-12-06)
 
@@ -166,27 +166,18 @@ No finding was wrong or already fixed, so no box is struck. Drift:
   place (recommended), through the 60 s job's coalescing guard so the first job
   pass cannot run a second sweep beside it. The handler is wrapped in an async
   function so a synchronous throw is logged, not thrown out of `init()`.
-- **D-5:** `pruneStorage` marks the root pruned as it starts. Because a
-  terminal session can now start while the prune scans, the prune re-checks
-  live sessions right before each removal (it previously used only a snapshot
-  taken before the scan).
-- **L-10, rich interactions:** a pass at start; afterwards the timer is armed
-  by `deliver` when it leaves a receipt pending or queued (or fails), and by a
-  full outbox page. It is not re-read after a pass, because the outbox read
-  walks every receipt.
-- **L-10, credentials:** `credentials/sweep-schedule.ts` computes the next due
-  time: the earliest pending-request or active-grant expiry (a same-boot
-  grant's monotonic lifetime included), or one 5 s interval while work with no
-  due time is outstanding. Every committed credential transaction
-  (`CredentialRecordStore.onCommit`) and every operation that starts running
-  reschedules it; an armed timer that fires no later is kept, so writes cannot
-  push a polling pass back forever.
-- **L-10, a trade-off to know:** a receipt or credential record that another
-  backend process sharing the data directory writes no longer reaches this
-  process's sweep within 5 s. That process's own sweep handles it, and this
-  process's startup pass recovers it. Every credential use still checks expiry
-  itself (`grantUnusableReason`), so a later sweep never lets an expired grant
-  be used.
+- **D-5:** `pruneStorage` marks the root pruned as it starts. The prune
+  rechecks liveness before removal, and collector initialization waits for
+  removal already in flight for its directory. The explicit startup prune
+  reports unexpected filesystem errors to the backend startup logger.
+- **L-10, rich interactions:** delivery retries run at 5 s intervals while
+  outstanding. A pass preserves retry requests made during the pass and
+  checks from the beginning after a paginated traversal wraps. An idle
+  timer reads only the receipt store revision and sweeps on change.
+- **L-10, credentials:** the timer uses the earliest expiry or timed cleanup
+  poll. The registry writer also checks credential-store revisions every 5 s
+  to discover peer work, and a failed sweep write backs off for one interval.
+  Every credential use still checks expiry itself.
 
 ### Measurements
 
@@ -209,7 +200,7 @@ No finding was wrong or already fixed, so no box is struck. Drift:
 - **S-12, S-13, L-3, D-5, L-10:** no measurement (the item lists none; each
   mechanism is plain). Their tests assert the mechanism: the query plan, no
   whole-store fetch, `init()` resolving with the sweep and prune pending, and
-  no timer with nothing outstanding.
+  lightweight idle revision probes with no full sweep while the revisions are stable.
 
 ## Work log
 

@@ -255,6 +255,21 @@ export class CredentialRecordStore {
     return record?.id === id ? record : null;
   }
 
+  /** A cheap change token for detecting writes from another backend. */
+  revisionToken(): string {
+    const database = this.database();
+    return [
+      CREDENTIAL_CONNECTIONS_STORE,
+      CREDENTIAL_GRANTS_STORE,
+      CREDENTIAL_OPERATIONS_STORE,
+      CREDENTIAL_REQUESTS_STORE,
+      CREDENTIAL_RUN_CLEANUP_STORE,
+      CREDENTIAL_VAULT_CLEANUP_STORE,
+    ]
+      .map((store) => database.storeRevision(store))
+      .join(":");
+  }
+
   /** Runs `fn` in one transaction over the credential stores. */
   transaction<T>(fn: (rows: CredentialRows) => T): T {
     const database = this.database();

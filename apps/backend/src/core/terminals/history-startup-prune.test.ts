@@ -7,7 +7,7 @@ import * as fsPromises from "node:fs/promises";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { TerminalHistory } from "./history.js";
-import { useTerminalHistoryHarness } from "./history-test-support.js";
+import { readArchivedRows, useTerminalHistoryHarness } from "./history-test-support.js";
 
 let history: TerminalHistory;
 const { createHistory, temporaryDirectory } = useTerminalHistoryHarness(() => {
@@ -95,5 +95,48 @@ describe.serial("terminal history startup prune (efficiency D-5)", () => {
     }
     await history.settled();
     expect((await stat(path.join(directory, "kept-marker"))).isFile()).toBe(true);
+  });
+  test("a collector registered during removal waits and can persist its new archive", async () => {
+    const dataDir = await temporaryDirectory();
+    history.configureRetention({ sessionMb: 64, globalMb: 1024, days: 1 });
+    const directory = await dormantHistory(dataDir, "resumed-terminal");
+    const removing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const original = fsPromises.rm;
+    const rm = spyOn(fsPromises, "rm").mockImplementation(async (target, options) => {
+      if (target === directory) {
+        removing.resolve();
+        await release.promise;
+      }
+      await original(target, options);
+    });
+    const mkdir = spyOn(fsPromises, "mkdir");
+    const prune = history.pruneStorage(dataDir);
+    try {
+      await removing.promise;
+      history.configure({
+        sessionId: "resumed-session",
+        dataDir,
+        stableIdentity: "resumed-terminal",
+        cols: 80,
+        rows: 24,
+      });
+      history.append("resumed-session", "after pruning\r\n", 1, 1);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mkdir.mock.calls.some(([target]) => target === directory)).toBe(false);
+      release.resolve();
+      await prune;
+      expect(await readArchivedRows(history, "resumed-session")).toEqual(["after pruning"]);
+      expect(history.stats().configurations).toBe(1);
+      expect((await stat(path.join(directory, "manifest.json"))).isFile()).toBe(true);
+      await expect(stat(path.join(directory, "kept-marker"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      release.resolve();
+      await prune;
+      rm.mockRestore();
+      mkdir.mockRestore();
+    }
   });
 });

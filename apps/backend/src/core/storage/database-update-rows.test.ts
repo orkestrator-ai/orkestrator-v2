@@ -241,6 +241,32 @@ describe("updateStoreRows", () => {
     expect(db.storeRevision("mail")).toBe(before! + 1);
   });
 
+  test("normalizes SQLite-bound keys in warm snapshots, duplicate writes and deletes", async () => {
+    const db = await database();
+    seedMail(db);
+    db.readStoreSerialized("mail");
+    const malformed = "item-\uD800";
+    const storedKey = "item-\uFFFD";
+    const collection = "mailboxes";
+    db.updateStoreRows("mail", [
+      { collection, key: malformed, value: { n: 1 } },
+      { collection, key: storedKey, value: { n: 2 } },
+    ]);
+
+    const fresh = await database(path.dirname(db.path));
+    expect(db.readStore("mail")).toEqual(fresh.readStore("mail"));
+    const matchingRows = Array.from(db.readStoreSerialized("mail")!.rows).filter((row) =>
+      row.key.startsWith("item-"),
+    );
+    expect(matchingRows).toMatchObject([{ key: storedKey, value: JSON.stringify({ n: 2 }) }]);
+
+    db.updateStoreRows("mail", [{ collection, key: malformed, value: undefined }]);
+    expect(db.readStore("mail")).toEqual(fresh.readStore("mail"));
+    expect(
+      Array.from(db.readStoreSerialized("mail")!.rows).some((row) => row.key === storedKey),
+    ).toBe(false);
+  });
+
   test("tracks UTF-8 bytes across commits, rollbacks and another connection's writes", async () => {
     const db = await database();
     seedMail(db);

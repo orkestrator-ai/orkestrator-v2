@@ -1,9 +1,11 @@
-/**
- * Efficiency L-10 (report 2026-12-05): the credential sweep used to run every
- * 5 s with nothing outstanding. It is now armed for the earliest expiry, polls
- * only while work with no due time is outstanding, and `stop()` clears it.
- */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { access, mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout.js";
+import { StorageService } from "../storage/service.js";
+import { storageDatabase } from "../storage/test-support.js";
+import { CREDENTIAL_REQUESTS_STORE } from "./layout.js";
 import {
   createCredentialHarness,
   TEST_SECRET,
@@ -91,6 +93,111 @@ describe("credential sweep timer (efficiency L-10)", () => {
         restarted.nextSweepAt === null,
       "the armed sweep to expire the request and disarm",
     );
+  });
+
+  test("backs off a failed expiry write while deadline reads still work", async () => {
+    const h = await harness();
+    const timer = installControlledTimeout(INTERVAL_MS);
+    try {
+      const request = await requestToken(h);
+      const records = h.storage.credentialRecordStore();
+      const db = storageDatabase(h.storage).db;
+      db.exec(`CREATE TEMP TRIGGER fixture_fail_expiry BEFORE UPDATE ON store_rows
+        WHEN NEW.store = '${CREDENTIAL_REQUESTS_STORE}'
+        BEGIN SELECT RAISE(ABORT, 'fixture expiry transaction failed'); END`);
+      h.clock.now = request.expiresAt;
+
+      h.service.sweep();
+      await settle();
+      expect(records.getRequest(request.id)?.state).toBe("pending");
+      expect(h.service.nextSweepAt).toBe(h.clock.now + INTERVAL_MS);
+
+      db.exec("DROP TRIGGER fixture_fail_expiry");
+      h.advance(INTERVAL_MS);
+      expect(timer.advance()).toBe(1);
+      await settle();
+      expect(records.getRequest(request.id)?.state).toBe("expired");
+      expect(h.service.nextSweepAt).toBeNull();
+    } finally {
+      h.service.stop();
+      timer.restore();
+    }
+  });
+
+  test("the idle registry writer recovers a peer's abandoned reservation and files", async () => {
+    const h = await harness();
+    const timer = installControlledTimeout(INTERVAL_MS);
+    const peer = new StorageService(h.dataDir);
+    await peer.init();
+    const records = h.storage.credentialRecordStore();
+    const writer = h.service;
+    const sweep = spyOn(writer, "sweep");
+    let peerClosed = false;
+    try {
+      await writer.reconcileStartup();
+      h.advance(INTERVAL_MS);
+      expect(timer.advance()).toBe(1);
+      expect(sweep).not.toHaveBeenCalled();
+
+      const peerService = h.restart({ records: peer.credentialRecordStore(), sweepIntervalMs: 0 });
+      const request = await peerService.requestAccess(h.caller, {
+        label: "Token",
+        purpose: "fixture",
+        use: "command",
+        bindingName: "TOKEN",
+      });
+      const { grant } = await peerService.approve({
+        requestId: request.id,
+        revision: request.revision,
+        source: { kind: "value", value: TEST_SECRET },
+      });
+      const peerRecords = peer.credentialRecordStore();
+      const storedGrant = peerRecords.getGrant(grant.id)!;
+      const id = crypto.randomUUID();
+      const directory = path.join(h.dataDir, "credentials", "runs", id);
+      await mkdir(directory, { recursive: true });
+      const file = path.join(directory, "TOKEN");
+      await writeFile(file, TEST_SECRET);
+      const owner = { pid: fakePid(22), start: "exited-fixture" };
+      peerRecords.transaction((tx) => {
+        tx.putGrant({ ...storedGrant, uses: 1, internal: { ...storedGrant.internal, owner } });
+        tx.putOperation({
+          id,
+          environmentId: grant.environmentId,
+          tabId: grant.tabId,
+          grantId: grant.id,
+          kind: "command",
+          state: "reserved",
+          createdAt: h.clock.now,
+          cleanup: "none",
+          summary: "fixture",
+          internal: {
+            idempotencyKey: null,
+            fingerprint: "fixture",
+            bootId: storedGrant.internal.bootId,
+            owner,
+          },
+        });
+        tx.putRunCleanup({ id, environmentId: grant.environmentId, owner });
+      });
+      peerService.stop();
+      peer.close();
+      peerClosed = true;
+
+      h.advance(INTERVAL_MS);
+      expect(timer.advance()).toBe(1);
+      expect(sweep).toHaveBeenCalledTimes(1);
+      await until(() => records.getOperation(id)?.cleanup === "confirmed", "peer file cleanup");
+      expect(records.getOperation(id)?.state).toBe("cancelled_before_start");
+      expect(records.getGrant(grant.id)?.uses).toBe(0);
+      expect(records.listRunCleanup()).toEqual([]);
+      await expect(access(file)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      sweep.mockRestore();
+      writer.stop();
+      timer.restore();
+      if (!peerClosed) peer.close();
+    }
   });
 
   test("stop clears an armed timer and later writes do not re-arm it", async () => {

@@ -131,10 +131,11 @@ them.
    a new deliberate action gets a new key.
 5. Delivery runs after the commit; a sweep (`RichInteractionService.start`)
    pages `pending` and `queued` receipts separately, at startup and then
-   every 5 s only while a receipt is still outstanding. With nothing pending
-   or queued no timer exists; a delivery that leaves its receipt outstanding
-   arms it again.
-   A backend restart between commit and dispatch resumes delivery. An item
+   every 5 s while a receipt is still outstanding. After the cursor wraps,
+   the next pass checks for work left on earlier pages. While idle, the timer
+   reads only the receipt store revision and starts a sweep if it changed.
+   Startup and idle revision checks recover committed receipts left by an
+   exited backend. An item
    removed from the session queue is reported as failed. After five
    failed enqueue attempts a follow-up becomes `unknown` and is never resent
    automatically; the person may retry it explicitly, which re-enqueues the

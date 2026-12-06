@@ -1,8 +1,8 @@
 import type { CredentialRecordStore } from "./records.js";
 
 /**
- * When the credential sweep next has work (efficiency L-10). The sweep used to
- * run every 5 s whatever the records held; it is now armed only for this.
+ * When the credential sweep next has known work (efficiency L-10). The
+ * service schedules shared-store revision checks independently of this deadline.
  *
  * - Expiry is the one timed event: a pending request and an active grant each
  *   end at a known time, so the sweep is due at the earliest of them. A grant
@@ -14,9 +14,8 @@ import type { CredentialRecordStore } from "./records.js";
  *   was unavailable, and, for the registry writer, temporary grants and
  *   operations of other processes whose owner may die.
  *
- * Returns `null` when nothing is outstanding: no timer is needed, and the next
- * committed credential write schedules again. Every use still checks expiry
- * itself, so a late sweep never lets an expired grant be used.
+ * Returns `null` when nothing is outstanding. A committed credential write
+ * schedules again. Every use still checks expiry itself.
  */
 export function nextCredentialSweepAt(
   records: CredentialRecordStore,

@@ -1,13 +1,9 @@
-/**
- * Efficiency L-10 (report 2026-12-05): the outbox sweep used to run every 5 s
- * with nothing outstanding. Its timer is now armed only while a receipt is
- * pending or queued, and `stop()` clears it (invariant 15).
- */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { RICH_KIND_FIXTURES } from "@orkestrator/protocol/testing/rich-interaction-fixtures";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout.js";
 import { StorageService } from "../storage/service.js";
 import { ProductCommandRegistry } from "./product-commands.js";
 import { RichInteractionService, type FollowupDelivery } from "./service.js";
@@ -41,7 +37,7 @@ async function setup() {
     commands: new ProductCommandRegistry(),
   });
   services.push(service);
-  return { service, dispatched };
+  return { service, dispatched, delivery, storage, dataDir };
 }
 
 async function submitForm(service: RichInteractionService) {
@@ -69,7 +65,7 @@ async function until(condition: () => boolean, description: string): Promise<voi
 }
 
 describe("rich interaction outbox sweep timer (efficiency L-10)", () => {
-  test("arms no timer when nothing is outstanding", async () => {
+  test("schedules no delivery retry when nothing is outstanding", async () => {
     const { service } = await setup();
     service.start(INTERVAL_MS);
     await service.sweep();
@@ -105,6 +101,112 @@ describe("rich interaction outbox sweep timer (efficiency L-10)", () => {
     expect(service.sweepArmed).toBe(true);
     service.stop();
     expect(service.sweepArmed).toBe(false);
+  });
+
+  test("a firing during a slow sweep preserves the retry requested by an earlier delivery", async () => {
+    const { service, storage, delivery } = await setup();
+    const receipt = await submitForm(service);
+    const store = storage.richInteractionStore();
+    const stored = store.read((tx) => tx.getReceipt(receipt.receiptId))!;
+    store.atomic((tx) => {
+      tx.putReceipt({ ...stored, receiptId: "a-first", dispatchRequestId: "first" });
+      tx.putReceipt({ ...stored, receiptId: "z-last", dispatchRequestId: "last" });
+      tx.putReceipt({ ...stored, delivery: "delivered" });
+    });
+    const entered = Promise.withResolvers<void>();
+    const last = Promise.withResolvers<boolean>();
+    let firstAttempts = 0;
+    delivery.dispatched = async (_e, _a, _l, requestId) => {
+      if (requestId === "first") return ++firstAttempts > 1;
+      entered.resolve();
+      return last.promise;
+    };
+    const timer = installControlledTimeout(INTERVAL_MS);
+    try {
+      service.start(INTERVAL_MS);
+      await entered.promise;
+      expect(timer.advance()).toBe(1);
+      last.resolve(true);
+      await service.sweep();
+
+      expect(service.sweepArmed).toBe(true);
+      expect(timer.advance()).toBe(1);
+      await service.sweep();
+      expect(store.read((tx) => tx.getReceipt("a-first")?.delivery)).toBe("delivered");
+    } finally {
+      last.resolve(true);
+      service.stop();
+      await service.sweep();
+      timer.restore();
+    }
+  });
+
+  test("wraps to receipts left behind the cursor when the last page settles", async () => {
+    const { service, storage, dispatched } = await setup();
+    const receipt = await submitForm(service);
+    const store = storage.richInteractionStore();
+    const stored = store.read((tx) => tx.getReceipt(receipt.receiptId))!;
+    store.atomic((tx) => {
+      tx.putReceipt({ ...stored, delivery: "delivered" });
+      for (let i = 0; i <= 200; i++) {
+        const id = `page-${String(i).padStart(3, "0")}`;
+        tx.putReceipt({ ...stored, receiptId: id, dispatchRequestId: id });
+        if (i > 0) dispatched.add(id);
+      }
+    });
+    const timer = installControlledTimeout(INTERVAL_MS);
+    try {
+      service.start(INTERVAL_MS);
+      await service.sweep();
+      expect(timer.advance()).toBe(1);
+      await service.sweep();
+      expect(store.read((tx) => tx.getReceipt("page-200")?.delivery)).toBe("delivered");
+
+      dispatched.add("page-000");
+      expect(service.sweepArmed).toBe(true);
+      expect(timer.advance()).toBe(1);
+      await service.sweep();
+      expect(store.read((tx) => tx.getReceipt("page-000")?.delivery)).toBe("delivered");
+    } finally {
+      service.stop();
+      timer.restore();
+    }
+  });
+
+  test("an idle service recovers a peer's receipt committed before dispatch", async () => {
+    const { service, storage, dataDir, dispatched } = await setup();
+    const receipt = await submitForm(service);
+    const store = storage.richInteractionStore();
+    const stored = store.read((tx) => tx.getReceipt(receipt.receiptId))!;
+    store.atomic((tx) => tx.putReceipt({ ...stored, delivery: "delivered" }));
+    const timer = installControlledTimeout(INTERVAL_MS);
+    const peer = new StorageService(dataDir);
+    storages.push(peer);
+    try {
+      await peer.init();
+      service.start(INTERVAL_MS);
+      await service.sweep();
+      expect(service.sweepArmed).toBe(false);
+
+      const sweep = spyOn(service, "sweep");
+      expect(timer.advance()).toBe(1);
+      expect(sweep).not.toHaveBeenCalled();
+      peer.richInteractionStore().atomic((tx) => tx.putReceipt({ ...stored, delivery: "pending" }));
+      peer.close();
+      storages.splice(storages.indexOf(peer), 1);
+
+      expect(timer.advance()).toBe(1);
+      expect(sweep).toHaveBeenCalledTimes(1);
+      await service.sweep();
+      expect(store.read((tx) => tx.getReceipt(receipt.receiptId)?.delivery)).toBe("queued");
+      dispatched.add(stored.dispatchRequestId!);
+      expect(timer.advance()).toBe(1);
+      await service.sweep();
+      expect(store.read((tx) => tx.getReceipt(receipt.receiptId)?.delivery)).toBe("delivered");
+    } finally {
+      service.stop();
+      timer.restore();
+    }
   });
 
   test("before start, a delivery arms nothing", async () => {

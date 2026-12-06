@@ -305,6 +305,10 @@ the container see the write without a flush.
   beelink: `bash docker/tests/final-image-smoke.sh` passed. A labelled
   throwaway container from it reached `ready` with no flush warning in its
   log. The image and container were removed afterwards.
+- Image `orkestrator-v2:eff-signoffs-r2-ac15e7d3`, rebuilt on beelink after
+  the sync was narrowed to the one file: `final-image-smoke.sh` passed, and
+  the image's entrypoint carries the single-file line. The image was removed
+  afterwards.
 
 ### Open: needs live evidence
 

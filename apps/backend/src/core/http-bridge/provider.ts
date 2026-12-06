@@ -74,17 +74,11 @@ import { assertPromptOutcomeKnown, bridgeAgentMcp, bridgePromptBody } from "./pr
 import { cancelPromptDispatchHold, promptDispatchHold } from "../agent-test-dispatch-hold.js";
 import { withoutRetiredParameterValues } from "../native-agent/index.js";
 import { contextUsageWithPlanUsage, type PlanUsageState } from "../plan-usage/cache.js";
-import {
-  claudeBackgroundObservation,
-  claudeReadOnlySandboxObservation,
-  claudeTurnActivityFromPayload,
-  normalizeClaudeBackgroundTasks,
-} from "./claude-runtime.js";
+import { claudeTurnActivityFromPayload, normalizeClaudeBackgroundTasks } from "./claude-runtime.js";
 import { readHttpBridgeAuthoritativeSessionState } from "./progressive.js";
 import {
   assertOk,
   assertOkWithErrorDetail,
-  throwExplainedTurnFailure,
   boundedJson,
   promptDispatchUnavailableError,
   bridgeFetch,
@@ -109,6 +103,7 @@ import { bridgeChangeEvidenceSource } from "./change-evidence.js";
 import { readAcpTurnTerminalError } from "./turn-outcome.js";
 import { HttpBridgeObservationWakeup } from "./observation-stream.js";
 import { HttpBridgeStateReads } from "./state-revision.js";
+import { sessionObservationFromSnapshot } from "./session-observation.js";
 import { readBridgeResumableSessions } from "./resumable-sessions.js";
 import { readBridgeSessionBranches, switchBridgeSessionBranch } from "./session-branches.js";
 import { readBridgeHumanPrompts } from "./human-prompts.js";
@@ -519,28 +514,11 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   ): Promise<ProviderSessionObservation> {
     const read = await this.stateReads.readBody(sessionId, options?.fresh);
     if (read === "missing") return { status: "missing" };
-    const body = read.payload;
-    const failure = throwExplainedTurnFailure(this.agent, body);
-    const status =
-      body.status === "running" || body.status === "idle" || body.status === "error"
-        ? body.status
-        : "error";
-    const contextUsage = this.contextUsage(body.contextUsage);
-    return {
-      status,
-      ...failure,
-      // sessionTokens has explicit cumulative semantics. Do not expose an
-      // occupancy-only bridge snapshot as review consumption.
-      ...(contextUsage?.sessionTokens !== undefined ? { contextUsage } : {}),
-      ...(this.agent === "cursor" &&
-      status === "idle" &&
-      contextUsage !== undefined &&
-      contextUsage.sessionTokens === undefined
-        ? { usagePending: true }
-        : {}),
-      ...claudeBackgroundObservation(body, status),
-      ...claudeReadOnlySandboxObservation(body),
-    };
+    return sessionObservationFromSnapshot(
+      this.agent,
+      read.payload,
+      this.contextUsage(read.payload.contextUsage),
+    );
   }
 
   /** The no-touch `/activity` read; see {@link readProviderActivityObservation}. */

@@ -219,8 +219,9 @@ of it (plan item 2011). `apps/web/src/lib/logger.ts` re-exports `logger-core`,
 narrows `createLogger` to the renderer's areas (`RendererLogArea`), and loads
 `log-vocabulary/renderer.ts` (every `web.*` area plus `contract`, `environment`,
 `logging`, `terminal` and `terminal.setup`) with a dynamic import after the first committed application frame has had a
-chance to paint. If loading the application fails, bootstrap releases the load
-so startup errors can still flush. Renderer code
+chance to paint. In a hidden window, the commit itself releases the load. If
+startup fails, the recovery screen releases the load so startup errors can still
+flush. Renderer code
 imports `createLogger` from `@/lib/logger`; `startup-closure.test.ts` fails when
 first paint reaches `logger.ts` or a vocabulary file.
 

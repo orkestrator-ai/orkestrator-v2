@@ -22,12 +22,32 @@ if (import.meta.env.DEV && import.meta.env.VITE_ORKESTRATOR_PROFILE_FLAVOR === "
 
 function RendererApp() {
   useLayoutEffect(() => {
+    // Hidden Electron windows may never receive a frame. Keep their
+    // diagnostics available once the application commits.
+    if (document.hidden) {
+      startRendererLogVocabulary();
+      return;
+    }
     // The first callback runs before the committed frame paints. The second
     // starts the request after that frame has had a chance to reach the screen.
+    const load = () => {
+      document.removeEventListener("visibilitychange", loadIfHidden);
+      startRendererLogVocabulary();
+    };
+    const loadIfHidden = () => {
+      if (document.hidden) {
+        cancelAnimationFrame(frame);
+        load();
+      }
+    };
     let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(startRendererLogVocabulary);
+      frame = requestAnimationFrame(load);
     });
-    return () => cancelAnimationFrame(frame);
+    document.addEventListener("visibilitychange", loadIfHidden);
+    return () => {
+      document.removeEventListener("visibilitychange", loadIfHidden);
+      cancelAnimationFrame(frame);
+    };
   }, []);
   return <App />;
 }

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { Button } from "@/components/ui/button";
 import type { AgentInfoPopover, AgentInfoButtonProps } from "./AgentInfoPopover";
 import { AgentInfoFrame, AgentInfoTrigger } from "./AgentInfoTrigger";
@@ -55,10 +56,6 @@ export function AgentInfoButton({
   );
 
   const toggle = () => {
-    if (failed) {
-      setFailed(false);
-      return;
-    }
     if (panelRef.current) {
       panelRef.current.toggle();
       return;
@@ -68,6 +65,7 @@ export function AgentInfoButton({
       setOpen(false);
       return;
     }
+    setFailed(false);
     setOpen(true);
     const preloaded = loadPopover === preloadAgentInfoPopover ? loadedPopover : undefined;
     if (preloaded) {
@@ -105,12 +103,21 @@ export function AgentInfoButton({
         onClick={toggle}
       />
       {Panel && (
-        <Panel
-          ref={panelRef}
-          activeTab={activeTab}
-          onOpenChange={setOpen}
-          triggerRef={triggerRef}
-        />
+        <LazyLoadBoundary
+          renderError={() => null}
+          onError={() => {
+            setPanel(undefined);
+            setOpen(false);
+            setFailed(true);
+          }}
+        >
+          <Panel
+            ref={panelRef}
+            activeTab={activeTab}
+            onOpenChange={setOpen}
+            triggerRef={triggerRef}
+          />
+        </LazyLoadBoundary>
       )}
       {failed && (
         <div className="absolute right-0 top-full z-50 w-[min(calc(100vw-1rem),20rem)] rounded-md border bg-popover p-3 text-sm text-popover-foreground shadow-md">

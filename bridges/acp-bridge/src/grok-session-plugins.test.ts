@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { CAPABILITY_SESSION_PLUGINS_DIR_ENV } from "@orkestrator/protocol/capability-resources";
@@ -85,6 +85,7 @@ test("native Grok receives only its owning session's verified plugin on new and 
   expect((await post(`/session/${id}/fork`, {})).status).toBe(409);
 
   await stopChild(bridge.child);
+  await expect(access(ownerNew!.meta!.pluginDirs![0]!)).rejects.toMatchObject({ code: "ENOENT" });
   bridge = await spawnBridge(options);
   expect((await post(`/session/${id}/attach`, {})).status).toBe(200);
   const load = (await readRequests()).at(-1);

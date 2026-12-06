@@ -1065,6 +1065,7 @@ export class AcpProcess {
   >();
   #closed = false;
   #disposeSessionPlugins?: () => Promise<void>;
+  #sessionPluginCleanup?: Promise<void>;
   #readOnlyProfile?: ReturnType<typeof createReadOnlyProfile>;
   /** One shared teardown, including escalation after the leader exits. */
   #terminating: Promise<void> | undefined;
@@ -1408,6 +1409,7 @@ export class AcpProcess {
 
   async close(): Promise<void> {
     await this.#terminateChild("resolved");
+    await this.#sessionPluginCleanup;
   }
 
   async #terminateChild(outcome: "resolved" | "rejected"): Promise<void> {
@@ -1620,7 +1622,7 @@ export class AcpProcess {
   #close(error: Error, streamOutcome: "resolved" | "rejected" = "rejected"): void {
     if (this.#closed) return;
     this.#closed = true;
-    void this.#disposeSessionPlugins?.().catch(() => undefined);
+    this.#sessionPluginCleanup = this.#disposeSessionPlugins?.().catch(() => undefined);
     this.#disposeSessionPlugins = undefined;
     this.#readOnlyProfile?.dispose();
     this.#readOnlyProfile = undefined;

@@ -151,8 +151,8 @@ a cut in Pi's tree. Three rules hold it to what the reader picked:
 
 ## State revisions and the observe stream
 
-The backend learns that a session moved without reading it (to-do 8102 task
-2, design D7; `src/observation.ts`, `src/state-read.ts`):
+The backend learns that a session moved without reading it ([design D7](../../docs/architecture/push-events.md#d7-bridge-revisions-are-the-change-signal);
+`src/observation.ts`, `src/state-read.ts`):
 
 - **One state revision** (`stateRevision`, `<generation>:<counter>`) covers
   everything the backend's state read gets for a Pi session: the `/status`
@@ -370,6 +370,10 @@ The backend learns that a session moved without reading it (to-do 8102 task
   `SKILL.md` paths, for the no-touch
   `GET /session/:id/capability-evidence` route, which answers an unknown
   session in band as `missing` and must never touch, hydrate or attach.
+  Private prompt templates come from a verified snapshot of `commands/`. The
+  first catalogue and attached loader use the same bytes, refresh keeps them,
+  and proof includes the approved tree digest. A busy follow-up cannot change
+  the private resource set or read-only boundary.
   `src/capability-session-skills-conformance.test.ts` proves loading and
   isolation against the SDK with pi-ai's faux model.
 - Pi's SDK sessions load no MCP client (only its CLI loads the built-in `mcp`

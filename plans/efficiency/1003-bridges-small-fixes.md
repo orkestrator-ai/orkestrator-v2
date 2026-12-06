@@ -3,7 +3,7 @@ id: 1003
 title: "Bridges: small fixes"
 phase: 1
 plan: "B-3, B-4, B-5, B-8, B-9, B-10, B-12, B-13, B-14"
-status: in-progress
+status: done
 depends_on: []
 blocked_by: ""
 owner: "build pipeline db043bd4"
@@ -52,7 +52,7 @@ reads, and stop doing whole-history work per chunk. Read
 - [x] **B-8.** Use `BoundedTextAppender` for `session_message_chunk` and `compaction_summary_chunk`; check the last row before searching from the start.
 - [x] **B-9.** Reuse the model list for a short window, invalidated when sign-in state changes.
 - [x] **B-10.** Read `agents.ndjson` once per request and index it by id.
-- [ ] **B-12.** Put a short trailing delay on the command-change persist trigger. See Decisions.
+- [x] **B-12.** Put a short trailing delay on the command-change persist trigger. See Decisions. *Approved by the maintainer on 2026-12-06 (Decision 2, first option); see Notes.*
 - [x] **B-13.** Cache the tool card's title and argument rendering per call id.
 
 ## Tests
@@ -81,12 +81,12 @@ reads, and stop doing whole-history work per chunk. Read
    - Leave as is until a version that honours it: no change in behaviour. Con: keeps the adaptation cost.
    Record which case the pinned version is in; a real-provider check needs the user's approval and is not required here.
 2. **B-12, delaying a persist that follows a shell command.** This weakens how soon that state reaches disk.
-   - Short trailing delay on that trigger only (recommended, needs maintainer sign-off): coalesces a burst of commands. Con: a crash inside the delay loses the last command-change record, which the next persist would have rewritten anyway.
+   - Short trailing delay on that trigger only (recommended; **chosen, maintainer, 2026-12-06**): coalesces a burst of commands. Con: a crash inside the delay loses the last command-change record, which the next persist would have rewritten anyway.
    - Leave as is: no durability change. The cost is rated Low.
 
 ## Done when
 
-- [ ] Each box above is ticked or struck with a dated reason.
+- [x] Each box above is ticked or struck with a dated reason.
 
 ## Validation
 
@@ -105,15 +105,35 @@ streams only.
 
 ### Status (2026-12-06)
 
-Every box is done except **B-12**, which is deliberately left open: its only
-option needs maintainer sign-off (Decision 2), so the change was not made.
-The item stays `in-progress` until that decision is taken. If the maintainer
-chooses "leave as is", strike the B-12 box with that dated decision and set the
-item `done`; if they choose the delay, a follow-up makes it.
+Every box is done. B-12 was left open for the maintainer's sign-off on
+Decision 2; the maintainer approved the short trailing delay on 2026-12-06 and
+it was built then, so the item is `done`.
 
-### Open decision: B-12 (needs maintainer sign-off)
+### B-12: approved by the maintainer, 2026-12-06
 
-Re-checked 2026-12-06: `bridges/cursor-bridge/src/command-changes.ts:127`
+Decision 2, first option (a short trailing delay on the command-change trigger
+only), approved by the maintainer on 2026-12-06. What was built:
+
+- `persistence.ts` rearms a single 250 ms timer on each call to
+  `scheduleDelayedPersist()`. A burst shares a write after the last change.
+- `command-changes.ts` uses it in place of `schedulePersist()` when a
+  measured shell command changed files. No other trigger changed:
+  `schedulePersist()` and `persistBarrier()` still write at once.
+- An immediate write takes a snapshot that covers pending changes and
+  cancels their timer. If the write fails, one delayed attempt remains
+  unless a newer change already has a timer. `drainPersistence()` cancels it before
+  the final write, and `reopenPersistenceForTests()` cancels it, so the timer
+  has an explicit stop (invariant 15). The timer is `unref`ed.
+- Durability: a crash before the trailing write can lose pending
+  command-change badges; the dispatch, create, resume and attach barriers are
+  untouched.
+- Tests (`command-changes.test.ts`, all three fail on the old code): "B-12: a
+  burst of commands that change files persists once, after a short delay"
+  (eight commands, no write before the delay, one after); "B-12: any other
+  write covers a pending command change and cancels the delayed one"; "B-12:
+  shutdown drains a pending command change and disarms the delay".
+
+Before the sign-off, re-checked 2026-12-06: `bridges/cursor-bridge/src/command-changes.ts:127`
 still calls `schedulePersist()` directly when a measured shell command changes
 files, and `schedulePersist` (`persistence.ts:206`) queues a whole-state
 re-encode and fsync with no delay. The finding stands. Options are in
@@ -148,7 +168,7 @@ weakens how soon that record reaches disk, so it waits for the maintainer.
   `hasUnusedInitialRun` (`sdk-runtime.ts:97`), one `agents.get` per listed
   agent, each a whole re-read of `agents.ndjson` in the SDK's JSONL store,
   plus a `runs.get` for the few that pass the agent-level screen.
-- **B-12.** As cited; see above.
+- **B-12.** As cited; see "B-12: approved by the maintainer" above.
 - **B-13.** `translate.ts:457-541` (`applyToolExecution`), `:1183-1192`
   (`chargeToolPart`), `tool-rendering.ts:95-145` (`renderToolCall`) and
   `:317-340` (`boundArguments`) match.
@@ -257,3 +277,6 @@ changes"). Each test below counts the work the fix removes.
   physical read with over 10,000 foreign records and more than 2,000 workspace
   records. It covers the workspace cap and archive and warm-up filtering
   through the single-read path that replaced pagination and per-agent fallback.
+- 2026-12-06: B-12 built after the maintainer's sign-off (efficiency
+  sign-offs pipeline, branch `efficiency-signoffs-4e59ade519b4-r1`). Every
+  box is done; status `done`.

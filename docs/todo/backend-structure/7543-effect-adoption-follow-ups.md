@@ -75,7 +75,7 @@ the caller waiting without stopping the work. Six abortable sleeps disagree on
 whether abort resolves or rejects (`host-standalone-updater.ts`,
 `native-agent/goal-verifier.ts`, `native-agent/goal-check.ts`,
 `opencode-agent-tools.ts` resolve; `opencode-provider-helpers.ts` rejects).
-`graph-agent-guards.ts` (`listRemote`) retries every error immediately,
+`graph/agent-guards.ts` (`listRemote`) retries every error immediately,
 including authentication failures. The reconnect `delay` in
 `http-bridge/observation-stream.ts` ignores `close()`, and
 `commands/servers.ts` checks `isShuttingDown()` and then sleeps.

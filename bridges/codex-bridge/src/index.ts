@@ -281,7 +281,7 @@ let latestRevision = 0;
 
 /**
  * An observation frame's data: the session it names and its state and
- * transcript revisions (to-do 8102 task 2), never the payload. Computed when
+ * transcript revisions (push-events.md, design D7), never the payload. Computed when
  * the event is emitted, so the revisions are the ones it moved; both reads are
  * O(1) and touch nothing.
  */
@@ -1092,7 +1092,7 @@ app.get("/session/:id/status", (c) => {
   const status = appServerRuntime.getStatus(sessionId);
   if (!status) return c.json({ error: "Session not found" }, 404);
   // One revision for this body, `/config`, `/approvals` and `/interactions`
-  // (to-do 8102 task 2): a still-current `knownStateRevision` gets one small
+  // (push-events.md, design D7): a still-current `knownStateRevision` gets one small
   // `unchanged` answer and the backend reads none of the side routes.
   const answer = sessionStateRevisions.answer(
     sessionId,
@@ -1816,7 +1816,7 @@ app.get("/event/subscribe", (c) => {
           revision: subscribedAt,
           // Confirms observation mode; a backend refuses a bridge that does not.
           observe: true,
-          // Frames carry state and transcript revisions (to-do 8102 task 2).
+          // Frames carry state and transcript revisions (push-events.md, design D7).
           revisions: BRIDGE_STATE_REVISION_VERSION,
         }),
       });

@@ -26,7 +26,7 @@ the graph runtime (item 301; see
 
 Shared contracts are browser-safe modules under `packages/protocol/src/graphs/`
 (one `exports` entry each, `@orkestrator/protocol/graphs/<module>`); backend
-logic is in `apps/backend/src/core/graph-*.ts`; the UI in
+logic is in `apps/backend/src/core/graph/` (its surface is `graph/index.ts`); the UI in
 `apps/web/src/components/graph-designer/`, `graph-run/` and `graph-launch/`.
 
 | Part | Protocol | Backend | Web |
@@ -35,23 +35,23 @@ logic is in `apps/backend/src/core/graph-*.ts`; the UI in
 | Types (102) | `types.ts`, `artifact-type-def.ts`, `schema-subset.ts`, `type-assignability.ts`, `type-validators.ts`, `schema-from-example.ts` | | |
 | Result kinds (103) | `output-slots.ts`, `provenance.ts` | `workflows/result-registry.ts`, `workflows/result-graph-output.ts` | |
 | Predicates (104) | `predicates.ts`, `predicate-shape.ts`, `predicate-typecheck.ts`, `predicate-eval.ts` | | |
-| Prompts (105) | `prompts.ts`, `prompt-*.ts`, `system-contract.ts` | `graph-agent-prompt.ts`, `graph-agent-builtins.ts` | |
-| Capabilities (106, 209, 404) | `capability-profiles.ts`, `capability-enforcement.ts`, `agent-enforcement.ts` | `graph-agent-policy.ts`, `graph-agent-guards.ts` | |
+| Prompts (105) | `prompts.ts`, `prompt-*.ts`, `system-contract.ts` | `graph/agent-prompt.ts`, `graph/agent-builtins.ts` | |
+| Capabilities (106, 209, 404) | `capability-profiles.ts`, `capability-enforcement.ts`, `agent-enforcement.ts` | `graph/agent-policy.ts`, `graph/agent-guards.ts` | |
 | Compiler (107) | `compile.ts`, `compile-*.ts`, `plan.ts`, `cost.ts`, `lint.ts` | | |
-| Built-ins (108) | `builtins/`, `builtin-registry.ts`, `examples.ts` | `graph-builtin-templates.test.ts` | |
-| Library, trust, sharing (109, 405) | `library.ts`, `sharing.ts` | `graph-template-service.ts`, `storage/graph-templates.ts`, `graph-project-templates.ts`, `graph-template-sharing.ts`, `graph-template-signing.ts`, `commands/registry-graphs.ts`, `commands/registry-graph-sharing.ts` | `lib/backend/graph-templates.ts`, `lib/backend/graph-template-sharing.ts` |
-| Run record (201) | `run.ts`, `run-model.ts`, `run-identity.ts`, `run-guards.ts`, `run-lineage.ts`, `run-items.ts` | `storage/graph-runs.ts`, `graph-artifacts.ts`, `storage/graph-effects.ts` | |
-| Runtime (202–207) | `run-branches.ts`, `run-fanout.ts`, `system-actions.ts`, `run-agent-session.ts` | `graph-run-service.ts`, `graph-run-supervisor.ts`, `graph-run-pass.ts`, `graph-run-scheduling.ts`, `graph-run-ready-set.ts`, `graph-run-loops.ts`, `graph-run-executors.ts`, `graph-node-*.ts`, `graph-agent-*.ts`, `graph-system-*.ts`, `graph-edge-transforms.ts`, `agent-branch-runner.ts` | |
-| Human nodes (208) | `run-human.ts` | `graph-node-human.ts`, `graph-run-attention.ts`, `graph-run-coordinator-status.ts` | `components/graph-run/GraphHumanNodePanel.tsx` |
-| Restart and rewind (210) | `run-rewind.ts` | `graph-run-rewind.ts` | `lib/backend/graph-run-rewind.ts` |
-| Run view (211) | `run-view.ts` | `commands/registry-graph-runs.ts`, `graph-run-user-actions.ts`, `graph-run-transcripts.ts` | `components/graph-run/`, `stores/graphRunStore.ts`, `lib/backend/graph-runs.ts` |
+| Built-ins (108) | `builtins/`, `builtin-registry.ts`, `examples.ts` | `graph/builtin-templates.test.ts` | |
+| Library, trust, sharing (109, 405) | `library.ts`, `sharing.ts` | `graph/template-service.ts`, `storage/graph-templates.ts`, `graph/project-templates.ts`, `graph/template-sharing.ts`, `graph/template-signing.ts`, `commands/registry-graphs.ts`, `commands/registry-graph-sharing.ts` | `lib/backend/graph-templates.ts`, `lib/backend/graph-template-sharing.ts` |
+| Run record (201) | `run.ts`, `run-model.ts`, `run-identity.ts`, `run-guards.ts`, `run-lineage.ts`, `run-items.ts` | `storage/graph-runs.ts`, `graph/artifacts.ts`, `storage/graph-effects.ts` | |
+| Runtime (202–207) | `run-branches.ts`, `run-fanout.ts`, `system-actions.ts`, `run-agent-session.ts` | `graph/run-service.ts`, `graph/run-supervisor.ts`, `graph/run-pass.ts`, `graph/run-scheduling.ts`, `graph/run-ready-set.ts`, `graph/run-loops.ts`, `graph/run-executors.ts`, `graph/node-*.ts`, `graph/agent-*.ts`, `graph/system-*.ts`, `graph/edge-transforms.ts`, `agent-branch-runner.ts` | |
+| Human nodes (208) | `run-human.ts` | `graph/node-human.ts`, `graph/run-attention.ts`, `graph/run-coordinator-status.ts` | `components/graph-run/GraphHumanNodePanel.tsx` |
+| Restart and rewind (210) | `run-rewind.ts` | `graph/run-rewind.ts` | `lib/backend/graph-run-rewind.ts` |
+| Run view (211) | `run-view.ts` | `commands/registry-graph-runs.ts`, `graph/run-user-actions.ts`, `graph/run-transcripts.ts` | `components/graph-run/`, `stores/graphRunStore.ts`, `lib/backend/graph-runs.ts` |
 | Designer (110, 212) | | | `components/graph-designer/`, `stores/graphDesignerStore.ts` |
-| Mock runs (213) | `mock.ts`, `mock-pins.ts`, `mock-values.ts`, `schema-sample.ts` | `graph-mock-*.ts`, `commands/registry-graph-mock.ts` | `lib/backend/graph-mock.ts`, `lib/graph-run-navigation.ts`, `GraphMockPinsEditor.tsx` |
-| Launch (214) | `launch.ts` | `graph-run-launch.ts`, `commands/registry-graph-launch.ts`, `control-mcp/graph-tools.ts`, `coordinator/graph-actions.ts`, `public-api/actions-graphs.ts` | `components/graph-launch/`, `lib/backend/graph-launch.ts` |
-| Describe a graph (215) | `describe.ts`, `describe-prompt.ts` | `graph-describe-service.ts`, `graph-describe-host.ts`, `workflows/result-graph-template.ts`, `storage/graph-describe.ts` | `GraphDescribeControl.tsx`, `GraphDescribeDialog.tsx`, `stores/graphDescribeStore.ts` |
-| Items fan-out (401) | `run-fanout.ts` | `graph-run-fanout.ts` | |
+| Mock runs (213) | `mock.ts`, `mock-pins.ts`, `mock-values.ts`, `schema-sample.ts` | `graph/mock-*.ts`, `commands/registry-graph-mock.ts` | `lib/backend/graph-mock.ts`, `lib/graph-run-navigation.ts`, `GraphMockPinsEditor.tsx` |
+| Launch (214) | `launch.ts` | `graph/run-launch.ts`, `commands/registry-graph-launch.ts`, `control-mcp/graph-tools.ts`, `coordinator/graph-actions.ts`, `public-api/actions-graphs.ts` | `components/graph-launch/`, `lib/backend/graph-launch.ts` |
+| Describe a graph (215) | `describe.ts`, `describe-prompt.ts` | `graph/describe-service.ts`, `graph/describe-host.ts`, `workflows/result-graph-template.ts`, `storage/graph-describe.ts` | `GraphDescribeControl.tsx`, `GraphDescribeDialog.tsx`, `stores/graphDescribeStore.ts` |
+| Items fan-out (401) | `run-fanout.ts` | `graph/run-fanout.ts` | |
 | Sub-graphs (402) | `compile-subgraphs.ts`, `subgraphs.ts` | `GraphTemplateService.subgraphResolution` | `graph-designer-subgraphs.ts`, `GraphSubgraphEditor.tsx` |
-| Isolated branch worktrees (403) | `isolation.ts`, `testing/graph-isolation-template.ts` (fixture) | `graph-branch-worktrees.ts`, `graph-system-select.ts` | |
+| Isolated branch worktrees (403) | `isolation.ts`, `testing/graph-isolation-template.ts` (fixture) | `graph/branch-worktrees.ts`, `graph/system-select.ts` | |
 | Per-node user MCP (404) | `native-agent-capabilities.ts` (`userMcpServers`) | each bridge's MCP loader, `opencode2/policy-rules.ts` (`openCodeUserMcpRules`) | `GraphMcpServersEditor.tsx`, `graph-designer-mcp.ts` |
 | CLI (214) | `public-api-inputs-graph.ts` | `public-api/actions-graphs.ts` | `packages/cli/src/client/commands/graphs.ts` |
 
@@ -164,7 +164,7 @@ the retired plan item 401
 - **Expansion.** The ready set resolves the position once as a whole: its
   non-zip inputs through their edge transforms, then its `when` on the whole
   list. An absent input or a false `when` skips the position, a failed
-  delivery fails it. Otherwise `expandGraphItems` (`graph-run-fanout.ts`)
+  delivery fails it. Otherwise `expandGraphItems` (`graph/run-fanout.ts`)
   records a `GraphItemFanOut` on the run (`run.fanOuts`: the items that run,
   `total`, the truncated ids) and creates the branch activations in the same
   planning round. An empty list records an empty fan-out and one unbranched
@@ -229,7 +229,7 @@ restart and rewind only ever see ordinary nodes.
   inlined: its nodes run on the graph runtime (`subgraph-engine-copy`, info).
   The built-in has optional outputs `clean` and `fixed` so a parent can ship
   the result itself; the report §9.3 example does
-  (`graph-run-subgraphs.test.ts`).
+  (`graph/run-subgraphs.test.ts`).
 
 ### Isolation
 
@@ -361,7 +361,7 @@ rendering are bounded and never throw.
   with its recorded validation), `build`, `pipeline-rework`, `verify`,
   `pull-request-description` and
   `resolve-conflicts`; the backend binds them to today's builders
-  (`graph-agent-builtins.ts`; the last two are push-free).
+  (`graph/agent-builtins.ts`; the last two are push-free).
 - **The locked system contract** (`graphSystemContract`, `system-contract.ts`)
   is generated, never editable, and appended after the user part so the shared
   prefix stays cacheable across branches: the capability statement
@@ -574,7 +574,7 @@ the `autoAddressFindings` parameter is true) feeds the
 artifacts written under the former names (`fix`, `address`, `fixer`,
 `autoFix`, `fix-result@1`, `pipeline-fix`, `fix-review-issues`,
 `address-review`) were rewritten once by storage migration 13
-(`storage/graph-vocabulary-upgrade.ts`). Pinning tests (`graph-builtin-templates.test.ts`,
+(`storage/graph-vocabulary-upgrade.ts`). Pinning tests (`graph/builtin-templates.test.ts`,
 `builtins/*.test.ts`) fail when either the engine or the template changes
 alone. A built-in cannot be saved, launched or mock-run as a graph
 (`engine-template`); duplicating it drops `engine`, and the copy runs on the
@@ -620,7 +620,7 @@ template with its custom types, `digest` (`graphTemplateDigest`),
 included), `exportedAt`, an optional one-line `author`, and an optional
 Ed25519 `signature` over a fixed payload naming both digests. Each
 installation has one keypair, created on first use in the backend
-(`graph-template-signing.ts`, `node:crypto`; the private key is never returned
+(`graph/template-signing.ts`, `node:crypto`; the private key is never returned
 or logged), and a list of at most 64 trusted public keys with labels.
 
 - `graph_template_share_export {ref, sign?, author?}`. An untrusted project
@@ -699,7 +699,7 @@ sealed reference files are then removed from the workspace
 (`GraphArtifactStore.removeRunFiles`, best effort as for environment
 deletion; a stopped container's are left to environment deletion).
 
-**Artifacts** (`graph-artifacts.ts`, invariants 3 and 4). Every artifact is
+**Artifacts** (`graph/artifacts.ts`, invariants 3 and 4). Every artifact is
 validated against its type from the frozen plan before it is stored, and is
 immutable: a retry or rewind adds artifacts and marks old ones superseded.
 The digest hashes type and canonical payload; the id hashes digest, run,
@@ -722,7 +722,7 @@ idempotency key; a mock run records `simulated` rows. `graph_run_effects
 ### Supervisor domain
 
 Runs are driven by the shared `KeyedWorkflowSupervisor` as the `graph-run`
-domain (`graph-run-supervisor.ts`, `KEYED_SCHEDULING_DOMAINS`): one key per run
+domain (`graph/run-supervisor.ts`, `KEYED_SCHEDULING_DOMAINS`): one key per run
 that owes work, scoped wakes, admission through the `workflow-provider` pool,
 at most 8 passes at once and a 30 s safety discovery over the store. The
 obligations:
@@ -745,7 +745,7 @@ Environment and provider transitions wake the environment's runs.
 `ORKESTRATOR_KEYED_SCHEDULING_ROLLBACK=graph-run` disables graph runs: nothing
 is launched or advanced, stored runs stay readable and cancellable.
 
-`GraphRunService` (`graph-run-service.ts`) creates, reads, cancels, pauses,
+`GraphRunService` (`graph/run-service.ts`) creates, reads, cancels, pauses,
 resumes, restarts and rewinds runs; executors register on
 `GraphRunService.executors`.
 
@@ -759,15 +759,15 @@ before a prompt is sent and recovers through the bridge's dispatch journal
 (`recoveredDispatchAcceptance`): `dispatched` is promoted to sent, `absent` is
 re-sent under the same request id, `lost` fails the branch, anything else
 waits. System jobs restart under the effect journal. So a restart never
-re-dispatches blindly (`graph-run-journal.test.ts`,
-`graph-node-agent-interleaving.test.ts`, whose seeds include a replicated
+re-dispatches blindly (`graph/run-journal.test.ts`,
+`graph/node-agent-interleaving.test.ts`, whose seeds include a replicated
 node of 2–4 panel or lens branches collected by a fan-in, with the backend
 dying during the branches' dispatch). There is no controller lease;
 safety rests on compare-and-swap everywhere.
 
 ### A pass
 
-One pass (`graph-run-pass.ts`) runs under the run's lock and reads only its
+One pass (`graph/run-pass.ts`) runs under the run's lock and reads only its
 row:
 
 1. provisions the environment while `provisioning` (the
@@ -798,9 +798,9 @@ starts from the stored record.
 
 ### Scheduling
 
-Planning (`graph-run-scheduling.ts`, pure) applies retries and `onFailure`,
-loop progress (`graph-run-loops.ts`) and the **ready set**
-(`graph-run-ready-set.ts`), in the plan's topological order, so a skip
+Planning (`graph/run-scheduling.ts`, pure) applies retries and `onFailure`,
+loop progress (`graph/run-loops.ts`) and the **ready set**
+(`graph/run-ready-set.ts`), in the plan's topological order, so a skip
 propagates within one call:
 
 - An input resolves from its edges and carries. An edge delivers on all
@@ -815,7 +815,7 @@ propagates within one call:
   true; `failed` when a fan-in's collect policy cannot be met or an edge
   delivery fails; `ready` once every input resolves.
 - Edge transforms and unproven budgets go through `planGraphEdgeDelivery`
-  (`graph-edge-transforms.ts`): the same artifacts (filter, limit), new
+  (`graph/edge-transforms.ts`): the same artifacts (filter, limit), new
   artifacts the pass stores first (pick, flatten, adapt), or a failure.
 - At most 200 live activations and 2,000 in history; an append beyond them
   fails the run with `budget-exceeded`.
@@ -876,7 +876,7 @@ against both limits when the template sets them.
 
 ### Executors
 
-`GraphNodeExecutor` (`graph-run-executors.ts`) is `{kind, start, observe,
+`GraphNodeExecutor` (`graph/run-executors.ts`) is `{kind, start, observe,
 cancel(ctx, reason), recover?}`, each returning a `GraphActivationReport`:
 `unchanged`, `running`, `awaiting-human`, `complete {outputs, outlet?}`,
 `failed {error, cause}` or `cancelled`, with facts (session, policy,
@@ -892,7 +892,7 @@ facts under the run's lock.
 
 ### The agent executor
 
-`graph-node-agent.ts`. One activation is one branch of the shared
+`graph/node-agent.ts`. One activation is one branch of the shared
 `AgentBranchRunner` (`agent-branch-runner.ts`), extracted from Multi Review's
 reviewer fan-out: session creation, the dispatch journal, proof-based
 recovery, observation, repair, the result reminder, continuation and
@@ -904,7 +904,7 @@ graph executor adds:
   environment's real policy (its `automated-review` policy, `build-pipeline`
   for writers) and the project ceiling, the tier is judged for
   the binding's provider on the live host, and both are recorded on the
-  activation before the session exists (`graph-agent-policy.ts`). A
+  activation before the session exists (`graph/agent-policy.ts`). A
   read-only policy runs as a read-only turn (the Claude researcher is the
   exception). A tier that dropped below the node's floor since launch fails the
   activation with `guard-violation` before any session.
@@ -946,7 +946,7 @@ structured output get one combined schema per activation
 has a fixed tool list, results go through the generic `submit_graph_output`.
 Bridges learn per-port tool names per turn ([agent-engines.md](agent-engines.md)).
 
-The activation's credential (`graph-agent-tools.ts`) reaches only its own
+The activation's credential (`graph/agent-tools.ts`) reaches only its own
 activation and carries only granted tools: the result tools,
 `report_progress`, `read_artifact` (inputs rendered `on-demand`; at most 64
 KiB of JSON, only artifacts the activation was given, verified before each
@@ -959,18 +959,18 @@ A node with `askHuman: true` gets the `ask_human` tool (D15; at most 8
 questions per activation, up to 8 choices). The call holds for up to 45 s for
 an answer; otherwise the activation becomes `awaiting-human` (the run
 `waiting`), the agent is told to end its turn, and the answer is sent as the
-next turn once the asking turn has settled (`graph-agent-questions.ts`). Answers
+next turn once the asking turn has settled (`graph/agent-questions.ts`). Answers
 arrive through `graph_run_answer {runId, activationKey, questionId, kind:
 answered | declined, text?, choice?}` and are recorded under the run's lock.
 
 ### Gates, merges, loops and failure
 
-- **Gates** (`graph-node-gate.ts`) try their branches in order with the
+- **Gates** (`graph/node-gate.ts`) try their branches in order with the
   three-valued evaluator and take the first true one, else `otherwise`; with
   neither, the gate completes with no outlet and every outlet's consumers
   skip. Untaken outlets' consumers skip, so a whole untaken
   subtree skips; a consumer with another live producer still runs.
-- **Merges** (`graph-node-merge.ts`) are deterministic: `concat`, `dedupe`
+- **Merges** (`graph/node-merge.ts`) are deterministic: `concat`, `dedupe`
   (items with the same key fold together, keeping every source id; D11's
   default fan-in), `vote` (majority over decisions, ties fail or take the
   first), `best` (by a score path) and `collect` (the list unchanged). Input
@@ -1002,9 +1002,9 @@ answered | declined, text?, choice?}` and are recorded under the run's lock.
 
 ### System nodes
 
-System nodes (`graph-node-system.ts`, D12, D20) do every side effect in the
+System nodes (`graph/node-system.ts`, D12, D20) do every side effect in the
 backend, so no agent pushes or writes to GitHub. Each action is one module
-(`graph-system-*.ts`); its ports, parameters and `sideEffect` flag are
+(`graph/system-*.ts`); its ports, parameters and `sideEffect` flag are
 `GRAPH_SYSTEM_ACTION_SPECS` (`system-actions.ts`), which the compiler and the
 designer read too.
 
@@ -1031,7 +1031,7 @@ Every action but `wait-for-checks` runs as a background job: `start` launches
 it and waits up to 2 s, a job still running reports `running`, and when it
 settles it asks for an observation. `wait-for-checks` re-reads in-memory
 monitor state and is woken by the PR monitor's events. **Idempotency** is the
-effect journal's (`ctx.effect`, `graph-system-action.ts`): effects with one key
+effect journal's (`ctx.effect`, `graph/system-action.ts`): effects with one key
 are serialized; an `intended` row is written before the effect and `done` (with
 replay data) or `failed` after; a `done` row replays and never runs again; an
 earlier `intended` or `failed` row is reclaimed, and a probe of the remote
@@ -1042,7 +1042,7 @@ retry or a node restart never repeats a recorded effect. Cancel aborts the job
 and asks the action to stop work it left behind. A system node never uses an
 agent session.
 
-**Provisioning** (`GraphRunEnvironmentProvisioner`, `graph-system-prepare.ts`)
+**Provisioning** (`GraphRunEnvironmentProvisioner`, `graph/system-prepare.ts`)
 creates the environment a run without one needs: the kind from
 `run.launch.create`, else the template's `workspace.create`; found or created
 by `controlRequestId: graph-run:<runId>`, so a retried pass finds it; a
@@ -1053,7 +1053,7 @@ returns the branch and HEAD for deferred `workspace@1` inputs.
 ### Human nodes
 
 A person takes part at an explicit point (P2.8, D15). Shapes are in
-`run-human.ts`; the executor in `graph-node-human.ts`.
+`run-human.ts`; the executor in `graph/node-human.ts`.
 
 - **Forms.** `approve` takes `approved` or `rejected`; `edit` does the same,
   and an approval may carry an edited value of the form's `edit` input;
@@ -1081,7 +1081,7 @@ A person takes part at an explicit point (P2.8, D15). Shapes are in
   "timeout")`, the planner routes the error and the outlets' consumers skip.
   An answer recorded before the deadline still wins.
 - **Where a wait shows.** The run view (the face reads "waiting for you",
-  `GraphHumanNodePanel`); the sidebar (`graph-run-attention.ts`: the
+  `GraphHumanNodePanel`); the sidebar (`graph/run-attention.ts`: the
   environment's `graph-run` activity source is `working`, `waiting` or `idle`,
   and each new wait records one content-free attention key, lighting the
   unread badge with reason `agent_question` once); and the coordinator
@@ -1091,7 +1091,7 @@ A person takes part at an explicit point (P2.8, D15). Shapes are in
 
 What a capability profile promises is either enforced by the provider or
 detected by a guard, and the activation records which (P2.9, D4, D12;
-`graph-agent-guards.ts`, `agent-enforcement.ts`).
+`graph/agent-guards.ts`, `agent-enforcement.ts`).
 
 - **The tier.** `graphAgentNodeEnforcement(compiled, platform, host)` judges a
   node with the shared matrix. The launch compile re-probes the host and
@@ -1128,7 +1128,7 @@ detected by a guard, and the activation records which (P2.9, D4, D12;
   id. When another activation whose turn overlapped (any run;
   `graphGuardPeerSource`, at most 16) created the same commit, the push is
   attributed through each repository's own record of it
-  (`graph-agent-remote-attribution.ts`): the remote-tracking ref's reflog
+  (`graph/agent-remote-attribution.ts`): the remote-tracking ref's reflog
   entry "update by push" to that commit within the step's window, or the
   local tag. The step whose repository recorded the push is failed and the
   other passes, its result naming the peer. Where Git cannot tell, the guard
@@ -1212,7 +1212,7 @@ the retired plan item 403
 
 ### Restart and rewind
 
-`graph-run-rewind.ts` (P2.10, D8).
+`graph/run-rewind.ts` (P2.10, D8).
 
 - **Restart** an activation: it, every activation that transitively consumed
   its artifacts or read its position (gate consumers, skipped nodes, later loop
@@ -1251,7 +1251,7 @@ the retired plan item 403
 A mock run tests a graph's control flow for free (report §7.5): the same
 scheduler as a real run (admission, retries, `onFailure`, loops, the record's
 bounds; gates and merges are the live executors), but agent, system and human
-nodes are answered by mock executors (`graph-mock-provider.ts`). `GraphRun.mock`
+nodes are answered by mock executors (`graph/mock-provider.ts`). `GraphRun.mock`
 is true and `GraphRun.mockOptions` freezes the effective pins and step delay.
 
 - **Answers.** Each output port takes the activation's pin, else the type's
@@ -1281,7 +1281,7 @@ is true and `GraphRun.mockOptions` freezes the effective pins and step delay.
   them node by node; `graphMockPinIssues` checks them (`mock-pin-*` codes).
   Keys are plan node ids, so a pin may target a node inlined from a sub-graph.
 - **Launching.** `graph_run_mock {ref, projectId, environmentId?, inputs?,
-  params?, roles?, pins?, panel?, stepMs?}` (`graph-mock-launch.ts`) compiles
+  params?, roles?, pins?, panel?, stepMs?}` (`graph/mock-launch.ts`) compiles
   the stored template under the ceiling; compile errors and built-ins are
   refused, trust and acknowledgements are not needed. Unbound roles get
   placeholders, missing inputs their type's example. Without `environmentId`
@@ -1294,7 +1294,7 @@ is true and `GraphRun.mockOptions` freezes the effective pins and step delay.
 ## Launching
 
 Every entry point launches through one service, `GraphRunLaunchService`
-(`graph-run-launch.ts`), with the request shape in `launch.ts`
+(`graph/run-launch.ts`), with the request shape in `launch.ts`
 (`GraphLaunchRequest`: `ref`, `projectId`, `environment` (`{kind: "existing",
 environmentId}` or `{kind: "new", create: "worktree" | "container"}`), `roles?`, `params?`, `inputs?`,
 `ticket?`, `saveDefaults?`, `requestId?`). The surface supplies the origin
@@ -1365,7 +1365,7 @@ defaults). `graph_run_launch` launches as `user`.
   `coordinator/graph-actions.ts`), launched as `coordinator`. No tool creates,
   saves, edits, duplicates, imports or describes a template. A launch reserves
   a `graph-run` workflow association before it acts; the status wake
-  (`graph-run-coordinator-status.ts`, observed by `coordinator/status-wakes.ts`)
+  (`graph/run-coordinator-status.ts`, observed by `coordinator/status-wakes.ts`)
   sends one notice per wait for a person and one when the run ends
   ([coordinator.md](coordinator.md)).
 - **Schedules** (behind the experimental scheduling switch,
@@ -1395,7 +1395,7 @@ in the designer **unsaved** and runs only after the user saves it (item 215).
   running environment and an agent the result-tool rollout admits for
   `graph-template`.
 - **The session.** One unattended, read-only branch of the shared agent branch
-  runner (`graph-describe-host.ts`) with the environment's `automated-review`
+  runner (`graph/describe-host.ts`) with the environment's `automated-review`
   policy. The prompt (`renderGraphDescribePrompt`) explains the model from the
   live registries (node kinds, types, built-in prompts, system actions,
   predicates, loops, replicate, profiles, bounds), quotes the §9 examples that
@@ -1412,7 +1412,7 @@ in the designer **unsaved** and runs only after the user saves it (item 215).
   job opens it with `openDraft` (asking first over unsaved edits) and
   dismisses the job; an inactive tab opens it when shown.
 - **Not for the coordinator (D6).** The `graph_describe_*` commands are app
-  commands, not public actions (`graph-describe-coordinator.test.ts`).
+  commands, not public actions (`graph/describe-coordinator.test.ts`).
 
 ## The designer
 
@@ -1614,7 +1614,7 @@ worktree, and the artifacts rendered by type (a built-in formatter, else the
 type's markdown, else its summary fields, else JSON). The Transcript view
 renders the stored transcript with the build pipeline's stack.
 
-**Transcripts.** `graph-run-transcripts.ts` stores each activation's provider
+**Transcripts.** `graph/run-transcripts.ts` stores each activation's provider
 messages in the build pipeline's content-addressed transcript store (owner
 `graph-run:<run id>`, one session per activation key) when a turn settles and
 at most every 15 s while it runs, only when changed, never failing the
@@ -1682,7 +1682,7 @@ what the graph runtime gained for it.
 - **`targetBranch` parameter and the review instruction input.** A string
   parameter `targetBranch` in an agent node's scope names the branch its
   prompt reviews against, ahead of the environment's base branch
-  (`graph-agent-host.ts`). The `discovery-review` built-in reads an optional
+  (`graph/agent-host.ts`). The `discovery-review` built-in reads an optional
   `instruction` input (`text@1` or `markdown@1`) as the review's own
   instruction, where today's reviewer prompt has it, so a template can
   instruct its reviewers without turning its Address Findings into a custom Address Findings. It must
@@ -1741,7 +1741,7 @@ Every bound below is enforced by a guard or the runtime, not only documented
 | `GRAPH_PROMPT_RENDER_LIMITS` output/iterations; `GRAPH_PROMPT_MAX_DIAGNOSTICS` | 8 MiB/100,000; 64 | P`prompt-template.ts` |
 | `GRAPH_PROMPT_INPUT_CEILING_BYTES` | 160 KiB | P`prompt-size.ts` |
 | `GRAPH_COMPILE_MAX_DIAGNOSTICS` | 500 | P`compile-diagnostics.ts` |
-| `COMPILE_CACHE_ENTRIES` | 256 | B`graph-template-service.ts` |
+| `COMPILE_CACHE_ENTRIES` | 256 | B`graph/template-service.ts` |
 
 **Run record and artifacts** (`GRAPH_RUN_BOUNDS`, `GRAPH_ARTIFACT_BUDGETS`, P`run-model.ts`):
 
@@ -1761,43 +1761,43 @@ Every bound below is enforced by a guard or the runtime, not only documented
 
 | Bound | Value | Where |
 | --- | --- | --- |
-| `MAX_CONCURRENT_GRAPH_RUN_PASSES`; supervisor discovery | 8; 30 s | `graph-run-supervisor.ts`, `workflows/supervisor.ts` |
-| `GRAPH_RUN_OBSERVATION_MS`, `GRAPH_RUN_PROGRESS_MS`, `GRAPH_RUN_HUMAN_WAIT_MS` | 3 s, 1 s, 30 s | `graph-run-pass.ts` |
-| `GRAPH_RUN_MAX_CANCEL_ATTEMPTS`, `MAX_PASS_ROUNDS`, `MAX_VALUE_LOADS` | 3, 16, 32 | `graph-run-pass.ts` |
-| Executor calls per pass: starting, observing, per provider, ceiling | 4, 8, 4, 16 | `graph-run-pass.ts` |
-| `MAX_PLANNING_ROUNDS`, routed error message | 1,000, 1,300 chars | `graph-run-scheduling.ts` |
-| `GRAPH_EDGE_TRANSFORM_MAX_ELEMENTS`, `GRAPH_EDGE_DELIVERY_MAX_ARTIFACTS` | 10,000, 256 | `graph-edge-transforms.ts` |
-| `GRAPH_MERGE_MAX_ITEMS` | 10,000 | `graph-node-merge.ts` |
+| `MAX_CONCURRENT_GRAPH_RUN_PASSES`; supervisor discovery | 8; 30 s | `graph/run-supervisor.ts`, `workflows/supervisor.ts` |
+| `GRAPH_RUN_OBSERVATION_MS`, `GRAPH_RUN_PROGRESS_MS`, `GRAPH_RUN_HUMAN_WAIT_MS` | 3 s, 1 s, 30 s | `graph/run-pass.ts` |
+| `GRAPH_RUN_MAX_CANCEL_ATTEMPTS`, `MAX_PASS_ROUNDS`, `MAX_VALUE_LOADS` | 3, 16, 32 | `graph/run-pass.ts` |
+| Executor calls per pass: starting, observing, per provider, ceiling | 4, 8, 4, 16 | `graph/run-pass.ts` |
+| `MAX_PLANNING_ROUNDS`, routed error message | 1,000, 1,300 chars | `graph/run-scheduling.ts` |
+| `GRAPH_EDGE_TRANSFORM_MAX_ELEMENTS`, `GRAPH_EDGE_DELIVERY_MAX_ARTIFACTS` | 10,000, 256 | `graph/edge-transforms.ts` |
+| `GRAPH_MERGE_MAX_ITEMS` | 10,000 | `graph/node-merge.ts` |
 | `GRAPH_AGENT_SESSION_BOUNDS` repair prompt, continuation prompt, repair attempts, polls | 192 KiB, 16 KiB, 16, 64 | P`run-agent-session.ts` |
 | `GRAPH_AGENT_PROGRESS_BOUNDS` items, item bytes | 50, 8 KiB | P`run-agent-session.ts` |
 | `GRAPH_AGENT_QUESTION_BOUNDS` questions, question chars, choices, answer chars | 8, 4,000, 8, 8,000 | P`run-agent-session.ts` |
-| `GRAPH_ASK_HUMAN_HOLD_MS`, held calls per process | 45 s, 256 | `graph-agent-questions.ts` |
-| `GRAPH_READ_ARTIFACT_MAX_BYTES` | 64 KiB | `graph-agent-tools.ts` |
+| `GRAPH_ASK_HUMAN_HOLD_MS`, held calls per process | 45 s, 256 | `graph/agent-questions.ts` |
+| `GRAPH_READ_ARTIFACT_MAX_BYTES` | 64 KiB | `graph/agent-tools.ts` |
 | `GRAPH_PROVENANCE_BOUNDS` sources, issues | 4,096, 32 | P`provenance.ts` |
-| `GRAPH_RUN_TRANSCRIPT_CAPTURE_INTERVAL_MS` | 15 s | `graph-run-transcripts.ts` |
-| Remote-ref guard: remotes, `ls-remote` attempts, listed refs, created commits, reflog entries | 8, 3, 100,000, 1,000, 200 | `graph-agent-guards.ts` |
-| Remote-ref attribution: peers, refs attributed one by one, tracking-ref reflog entries | 16, 20, 50 | `graph-agent-remote-attribution.ts` |
-| `GRAPH_WAIT_FOR_CHECKS_DEFAULT_MINUTES`/`MAX_MINUTES`; `GRAPH_CHECKS_NONE_GRACE_MS` | 60/360 min; 120 s | P`system-actions.ts`, `graph-system-checks.ts` |
+| `GRAPH_RUN_TRANSCRIPT_CAPTURE_INTERVAL_MS` | 15 s | `graph/run-transcripts.ts` |
+| Remote-ref guard: remotes, `ls-remote` attempts, listed refs, created commits, reflog entries | 8, 3, 100,000, 1,000, 200 | `graph/agent-guards.ts` |
+| Remote-ref attribution: peers, refs attributed one by one, tracking-ref reflog entries | 16, 20, 50 | `graph/agent-remote-attribution.ts` |
+| `GRAPH_WAIT_FOR_CHECKS_DEFAULT_MINUTES`/`MAX_MINUTES`; `GRAPH_CHECKS_NONE_GRACE_MS` | 60/360 min; 120 s | P`system-actions.ts`, `graph/system-checks.ts` |
 | `run-validation` `outputBytes`; `GRAPH_SYSTEM_PARAM_BOUNDS` comment, message, subject | 1–32 KiB (8 KiB); 2,000, 2,000, 200 chars | P`system-actions.ts` |
-| System job inline wait, safety observation | 2 s, 30 s | `graph-node-system.ts` |
+| System job inline wait, safety observation | 2 s, 30 s | `graph/node-system.ts` |
 | `GRAPH_HUMAN_BOUNDS` note, edit bytes/depth, pending interactions | 2,000 chars, 512 KiB/32, 64 | P`run-human.ts` |
 | `GRAPH_CODE_REWIND_PREVIEW_COMMITS`, `_PATHS`, `GRAPH_REWIND_PREVIEW_NODES` | 50, 20, 64 | P`run-rewind.ts` |
-| `GRAPH_RESTART_CANCEL_ATTEMPTS` | 3 | `graph-run-rewind.ts` |
+| `GRAPH_RESTART_CANCEL_ATTEMPTS` | 3 | `graph/run-rewind.ts` |
 | `GRAPH_ISOLATION_BOUNDS` branches, live worktrees per environment | 8, 16 | P`isolation.ts` |
-| `GRAPH_RUN_ATTENTION_DEBOUNCE_MS` | 500 ms | `graph-run-attention.ts` |
+| `GRAPH_RUN_ATTENTION_DEBOUNCE_MS` | 500 ms | `graph/run-attention.ts` |
 
 **Surfaces:**
 
 | Bound | Value | Where |
 | --- | --- | --- |
 | `GRAPH_LIBRARY_BOUNDS` project files, file bytes, project bytes, user templates, user bytes, trust records | 64, 1 MiB, 16 MiB, 200, 32 MiB, 128 | P`library.ts` |
-| Project template watcher: settle, watched projects | 250 ms, 32 | B`graph-project-templates.ts` |
+| Project template watcher: settle, watched projects | 250 ms, 32 | B`graph/project-templates.ts` |
 | `GRAPH_SHARING_BOUNDS` bundle, author, trusted keys, approved text per template/project, diff lines | 2 MiB, 120, 64, 256 KiB/4 MiB, 400 | P`sharing.ts` |
 | `GRAPH_LAUNCH_BOUNDS` saved defaults, request id, input bytes, environment-less runs, retention, finished runs per environment | 64, 128, 256 KiB, 20, 7 days, 100 | P`launch.ts` |
 | `GRAPH_MOCK_PIN_BOUNDS` nodes, pins per node, pin bytes, all pins, `maxStepMs` | 100, 20, 64 KiB, 256 KiB, 10 s | P`mock-pins.ts` |
-| `GRAPH_MOCK_RUNS_RETAINED`, `GRAPH_MOCK_DEFAULT_PANEL`, `GRAPH_RUN_EFFECTS_LIMIT` | 20, 2, 500 | B`graph-mock-launch.ts`, `commands/registry-graph-mock.ts` |
+| `GRAPH_MOCK_RUNS_RETAINED`, `GRAPH_MOCK_DEFAULT_PANEL`, `GRAPH_RUN_EFFECTS_LIMIT` | 20, 2, 500 | B`graph/mock-launch.ts`, `commands/registry-graph-mock.ts` |
 | `GRAPH_DESCRIBE_BOUNDS` description, base draft, examples, issues | 8,000 chars, 64 KiB, 16 KiB, 32 | P`describe.ts` |
-| `GRAPH_DESCRIBE_POLL_MS`, `MAX_PASS_FAILURES` | 3 s, 20 | B`graph-describe-service.ts` |
+| `GRAPH_DESCRIBE_POLL_MS`, `MAX_PASS_FAILURES` | 3 s, 20 | B`graph/describe-service.ts` |
 | `GRAPH_RUN_VIEW_BOUNDS` listed runs, inline artifact, transcript window default/max | 200, 512 KiB, 2/4 MiB | P`run-view.ts` |
 | `PUBLIC_GRAPH_VALIDATE_TEXT_MAX_BYTES`, `PUBLIC_GRAPH_DIAGNOSTICS_MAX` | 512 KiB, 50 | `packages/protocol/src/public-api-inputs-graph.ts` |
 | Coordinator status positions listed | 16 | B`coordinator/graph-actions.ts` |

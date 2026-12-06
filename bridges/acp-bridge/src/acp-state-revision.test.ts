@@ -1,5 +1,5 @@
 /**
- * The change signal (to-do 8102 task 2, D7), in process over the real router:
+ * The change signal (push-events.md, design D7), in process over the real router:
  *
  * - the revision harness: every mutation path the bridge's tests drive, with
  *   the state read as the backend gets it (`/status` + `/approvals` +

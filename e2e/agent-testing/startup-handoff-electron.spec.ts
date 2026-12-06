@@ -1,12 +1,23 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { _electron as electron } from "playwright";
-import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
-import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
-import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
+import {
+  listenEphemeral,
+  retryOnAddressInUse,
+  type EphemeralListener,
+} from "@orkestrator/protocol/testing/ports";
+import { initializeProfile } from "../../apps/desktop/scripts/dev/profile-io";
+import {
+  AGENT_TEST_HIDDEN_WINDOWS_ENV,
+  resolveRuntimeProfile,
+} from "../../apps/desktop/electron/runtime-profile";
+import { ownProcessGroup, stopProcessGroup, withCleanup } from "../process-cleanup";
 import { closeElectronWithin } from "./design-electron-cleanup";
 import { recordElectronDiagnostics, recordProcessOutput } from "./electron-diagnostics";
 import { expect, test } from "./electron-fixtures";
@@ -17,6 +28,11 @@ import { dismissStartupDialogs } from "./electron-startup-dialogs";
 const repository = path.resolve(import.meta.dirname, "../..");
 const desktop = path.join(repository, "apps/desktop");
 const web = path.join(repository, "apps/web");
+
+/** The part of the preload's connections API this spec reads. */
+type Connections = {
+  list(): Promise<{ startupState?: "starting" | "failed" }>;
+};
 
 function shellWord(word: string): string {
   return "'" + word.replaceAll("'", "'\\''") + "'";
@@ -71,52 +87,190 @@ process.exit(12);
   );
 }
 
+/**
+ * Starts the web package's Vite dev server for the startup document. Vite must
+ * be given its port (`VITE_DEV_PORT`, with `strictPort`), so the gap between
+ * choosing the port and Vite binding it cannot be closed: the port is chosen
+ * afresh on every attempt and a port another process takes in that gap costs
+ * a retry. The instance header identifies the Vite server for this attempt.
+ */
+async function startVite(
+  profileId: string,
+  collision?: { port: number; requestPending: Promise<void> },
+): Promise<{ vite: ChildProcess; url: string }> {
+  return retryOnAddressInUse(async (attempt) => {
+    const firstCollision = attempt === 1 ? collision : undefined;
+    // Released before Vite binds it; a loss is retried with a fresh port.
+    let port = firstCollision?.port;
+    if (port === undefined) {
+      const probe = createNetServer();
+      port = await new Promise<number>((resolve, reject) => {
+        probe.once("error", reject);
+        probe.listen(0, "127.0.0.1", () => resolve((probe.address() as AddressInfo).port));
+      });
+      await new Promise<void>((resolve) => probe.close(() => resolve()));
+    }
+    const instance = randomUUID();
+    const url = `http://127.0.0.1:${port}`;
+    // In the regression case, let the blocker receive the probe before Vite
+    // attempts to bind. The pipe gates the real command without a sleep.
+    const viteOptions: SpawnOptions = {
+      cwd: web,
+      detached: true,
+      stdio: [firstCollision ? "pipe" : "ignore", "pipe", "pipe"],
+      env: electronSpecEnvironment(process.env, {
+        VITE_DEV_HOST: "127.0.0.1",
+        VITE_DEV_PORT: String(port),
+        VITE_ORKESTRATOR_PROFILE: profileId,
+        ORKESTRATOR_RENDERER_INSTANCE: instance,
+      }),
+    };
+    const vite = firstCollision
+      ? spawn("sh", ["-c", "read -r start && exec bun run dev"], viteOptions)
+      : spawn("bun", ["run", "dev"], viteOptions);
+    ownProcessGroup(vite);
+    if (firstCollision && vite.stdin) {
+      const stdin = vite.stdin;
+      // Teardown can close the pipe before the blocker sees the request.
+      stdin.on("error", () => abortReadiness());
+      void firstCollision.requestPending.then(() => stdin.end("\n"));
+    }
+    recordProcessOutput("vite", vite);
+    let output = "";
+    const keep = (chunk: Buffer) => {
+      output = (output + chunk.toString("utf8")).slice(-8_192);
+    };
+    vite.stdout?.on("data", keep);
+    vite.stderr?.on("data", keep);
+    const closed = new Promise<void>((resolve) => vite.once("close", resolve));
+    const readiness = new AbortController();
+    const abortReadiness = () => readiness.abort();
+    let spawnError: Error | undefined;
+    vite.once("error", (error) => {
+      spawnError = error;
+      abortReadiness();
+    });
+    vite.once("exit", abortReadiness);
+    const timer = setTimeout(abortReadiness, 60_000);
+    const { signal } = readiness;
+    try {
+      while (!signal.aborted) {
+        const response = await fetch(url, { signal }).catch(() => undefined);
+        void response?.body?.cancel().catch(() => undefined);
+        if (
+          !signal.aborted &&
+          response?.ok &&
+          response.headers.get("x-orkestrator-renderer-instance") === instance
+        ) {
+          return { vite, url };
+        }
+        await delay(100, undefined, { signal }).catch(() => undefined);
+      }
+    } finally {
+      clearTimeout(timer);
+      vite.off("exit", abortReadiness);
+    }
+    await stopProcessGroup(vite);
+    // The child can exit before the last stderr chunk reaches the parent.
+    await closed;
+    if (spawnError) throw spawnError;
+    // Vite reports a taken port as "Port N is already in use"; name it the way
+    // `retryOnAddressInUse` recognises.
+    const inUse = /Port \d+ is already in use/i.test(output);
+    throw Object.assign(
+      new Error(
+        `Vite was not ready on port ${port}${inUse ? " (EADDRINUSE)" : ""}; ` +
+          `output ends: ${output.slice(-400)}`,
+      ),
+      inUse ? { code: "EADDRINUSE" } : {},
+    );
+  });
+}
+
+async function withStartupFixture(
+  root: string,
+  renderer: Server,
+  run: (rendererPort: number) => Promise<void>,
+  cleanups: Array<() => Promise<void>> = [],
+): Promise<void> {
+  let listener: EphemeralListener<Server> | undefined;
+  await withCleanup(async () => {
+    await fakeBackend(root);
+    listener = await listenEphemeral(renderer);
+    await run(listener.port);
+  }, [
+    ...cleanups,
+    async () => {
+      if (!listener) return;
+      renderer.closeAllConnections();
+      await listener.close();
+    },
+    () => rm(root, { force: true, recursive: true }),
+  ]);
+}
+
 test.beforeAll(() => {
   execFileSync("bun", ["scripts/electron-bundle.ts"], { cwd: desktop, stdio: "pipe" });
 });
 
+test("Vite retries on a fresh port when the first listener sends no headers", async () => {
+  test.setTimeout(30_000);
+  const pending = Promise.withResolvers<void>();
+  let answered = false;
+  const blocker = createServer((_request, response) => {
+    if (!answered) {
+      answered = true;
+      response.end("Unrelated loopback server");
+      return;
+    }
+    pending.resolve();
+  });
+  const occupied = await listenEphemeral(blocker);
+  let vite: ChildProcess | undefined;
+  await withCleanup(async () => {
+    const started = await startVite("electron-startup-handoff", {
+      port: occupied.port,
+      requestPending: pending.promise,
+    });
+    vite = started.vite;
+    expect(new URL(started.url).port).not.toBe(String(occupied.port));
+  }, [
+    async () => {
+      if (vite) await stopProcessGroup(vite);
+    },
+    async () => {
+      blocker.closeAllConnections();
+      await occupied.close();
+    },
+  ]);
+});
+
+test("a renderer bind failure removes the startup fixture and surfaces the error", async () => {
+  const occupied = await listenEphemeral(createServer());
+  try {
+    const root = await mkdtemp(path.join(os.tmpdir(), "startup-handoff-"));
+    await expect(
+      withStartupFixture(root, occupied.server, async () => {
+        throw new Error("The renderer bound successfully");
+      }),
+    ).rejects.toMatchObject({ code: "ERR_SERVER_ALREADY_LISTEN" });
+    await expect(stat(root)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await occupied.close();
+  }
+});
+
 for (const mode of ["start failure", "exit after ready"] as const) {
   test(`the startup document reports a backend ${mode} before Electron quits`, async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "startup-handoff-"));
-    const [vitePort, rendererPort, gatewayPort] = (await reserveLoopbackPorts(3)) as [
-      number,
-      number,
-      number,
-    ];
-    const viteUrl = `http://127.0.0.1:${vitePort}`;
-    const rendererUrl = `http://127.0.0.1:${rendererPort}`;
-    const profile = resolveRuntimeProfile({
-      repositoryRoot: repository,
-      requestedId: "electron-startup-handoff",
-      flavor: "agent-test",
-      rendererPort,
-      gatewayPort,
-      roots: {
-        developmentRoot: path.join(root, "dev"),
-        productionDataDir: path.join(root, "production"),
-        homeDir: root,
-      },
-    });
-    const profilePath = await initializeProfile(profile);
-    await fakeBackend(root);
-
-    const vite = spawn("bun", ["run", "dev"], {
-      cwd: web,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        VITE_DEV_HOST: "127.0.0.1",
-        VITE_DEV_PORT: String(vitePort),
-        VITE_ORKESTRATOR_PROFILE: profile.id,
-      },
-    });
-    ownProcessGroup(vite);
-    recordProcessOutput("vite", vite);
+    // Each server binds its own port and stays bound: the renderer proxy here
+    // listens on port 0 before its port is written into the profile, the
+    // backend binds its own gateway port (`gatewayPort` 0), and Vite, which
+    // must be told its port, starts under `retryOnAddressInUse`.
+    let viteUrl = "";
     let releaseLoad: (() => void) | undefined;
     const renderer = createServer((request, response) => {
       void (async () => {
-        const url = new URL(request.url ?? "/", rendererUrl);
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
         if (url.pathname === "/startup-hold") {
           releaseLoad = () => {
             releaseLoad = undefined;
@@ -142,13 +296,27 @@ for (const mode of ["start failure", "exit after ready"] as const) {
         }
       })().catch(() => response.destroy());
     });
+    let vite: ChildProcess | undefined;
     let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
-    try {
-      await new Promise<void>((resolve, reject) => {
-        renderer.once("error", reject);
-        renderer.listen(rendererPort, "127.0.0.1", resolve);
+    const root = await mkdtemp(path.join(os.tmpdir(), "startup-handoff-"));
+    const run = async (rendererPort: number) => {
+      const rendererUrl = `http://127.0.0.1:${rendererPort}`;
+      const profile = resolveRuntimeProfile({
+        repositoryRoot: repository,
+        requestedId: "electron-startup-handoff",
+        flavor: "agent-test",
+        rendererPort,
+        gatewayPort: 0,
+        roots: {
+          developmentRoot: path.join(root, "dev"),
+          productionDataDir: path.join(root, "production"),
+          homeDir: root,
+        },
       });
-      await expect.poll(async () => (await fetch(viteUrl).catch(() => undefined))?.ok).toBe(true);
+      const profilePath = await initializeProfile(profile);
+      const started = await startVite(profile.id);
+      vite = started.vite;
+      viteUrl = started.url;
       const running = await electron.launch({
         executablePath: path.join(desktop, "node_modules/.bin/electron"),
         args: [...ELECTRON_TEST_SWITCHES, path.join(desktop, "dist/electron/main.js")],
@@ -160,6 +328,8 @@ for (const mode of ["start failure", "exit after ready"] as const) {
           ORKESTRATOR_RUNTIME_PROFILE_FILE: profilePath,
           PATH: root + path.delimiter + process.env.PATH,
           ORKESTRATOR_LOG_LEVEL: "debug",
+          // macOS: no Dock icon and every window hidden (agent-test profiles only).
+          ...(process.platform === "darwin" ? { [AGENT_TEST_HIDDEN_WINDOWS_ENV]: "1" } : {}),
         }),
       });
       app = running;
@@ -195,7 +365,11 @@ for (const mode of ["start failure", "exit after ready"] as const) {
       });
       for (let poll = 0; poll < 3; poll += 1) {
         const state = await page.evaluate(async () => {
-          return (await window.orkestrator?.connections.list())?.startupState;
+          return (
+            await (
+              globalThis as unknown as { orkestrator?: { connections: Connections } }
+            ).orkestrator?.connections.list()
+          )?.startupState;
         });
         expect(state).toBe("starting");
       }
@@ -237,20 +411,24 @@ for (const mode of ["start failure", "exit after ready"] as const) {
         )
         .toBe(true);
       if (previewDir && mode === "start failure") {
-        await page.screenshot({ path: path.join(previewDir, "startup-review-failed-desktop.png") });
+        await page.screenshot({
+          path: path.join(previewDir, "startup-review-failed-desktop.png"),
+        });
       }
       if (mode === "exit after ready") {
         await expect(stat(path.join(root, "unexpected-read"))).rejects.toMatchObject({
           code: "ENOENT",
         });
       }
-    } finally {
-      releaseLoad?.();
-      if (app) await closeElectronWithin(app);
-      renderer.closeAllConnections();
-      await new Promise<void>((resolve) => renderer.close(() => resolve()));
-      await stopProcessGroup(vite);
-      await rm(root, { force: true, recursive: true });
-    }
+    };
+    await withStartupFixture(root, renderer, run, [
+      async () => {
+        releaseLoad?.();
+        if (app) await closeElectronWithin(app);
+      },
+      async () => {
+        if (vite) await stopProcessGroup(vite);
+      },
+    ]);
   });
 }

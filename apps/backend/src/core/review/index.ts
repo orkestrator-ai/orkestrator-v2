@@ -26,13 +26,13 @@
 // - `service.ts`, `address-findings-dispatch.ts` and
 //   `retired-looped-review-cleanup.ts` (imported only by the composition
 //   root, `core/index.ts`), `graph-engine.ts` (imported by the composition
-//   root and `graph-agent-host.ts`), `fanout.ts` (imported by
+//   root and `graph/agent-host.ts`), `fanout.ts` (imported by
 //   `build-pipeline/review-fanout.ts`) and `validation-service.ts` (imported
 //   by the review commands, the build pipeline supervisor, graph validation
 //   and environment teardown) reach the graph runtime, the workflow result
 //   contracts and the coordinator's status wakes. Re-exporting any of them
 //   would put importers of the modules re-exported here
-//   (`graph-run-pass.ts`, `workflows/result-contracts.ts`,
+//   (`graph/run-pass.ts`, `workflows/result-contracts.ts`,
 //   `coordinator/status-wakes.ts`, …) inside this file's own graph.
 // - `validation-prompts.ts` and `consolidation-scope.ts` are leaves, but
 //   `build-pipeline/prompts.ts` imports both, and `multi-review-prompts.ts`,

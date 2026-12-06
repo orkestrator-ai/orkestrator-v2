@@ -1,7 +1,7 @@
 # Terminal resume environment entry misses its startup deadline
 
 - **ID:** 1320
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-30
 - **Test:** `Electron keeps a lost terminal write fenced until Resume, without restarting the PTY`
 - **File:** `e2e/agent-testing/terminal-input-resume-electron.spec.ts:100`
@@ -68,3 +68,60 @@ An intervening adjacent-port setup failure is tracked separately as
 ## Partial change, 2026-11-15 (unverified, case stays open)
 
 `terminal-input-resume-electron.spec.ts`: the page's default action timeout was 20 s and is now 60 s (actions auto-wait for actionability, so it only guards a hang); `openEnvironment` now waits for the environment entry to be visible after expanding the project (60 s) before it dismisses overlays and clicks. The recorded failure was `entry.click()` hitting its 20 s budget while a startup dialog handler ran; this removes that fixed budget, but the cause was never established and nothing was run, so the case is not marked resolved. The spec's `waitForTimeout(1_000)` before the lost-write fault is a pacing sleep and was not changed (there is no editor-idle signal to wait on yet).
+
+## Recurrence (2026-12-06)
+
+**Recurrence.** On `arktech-mini` (macOS 27.2, Apple silicon, 1920x1080
+display, load average 11 to 21), branch based on `main` at `5124c9a58`
+(`mise run flaky:recurrence -- 1320 --base 5124c9a58`: open, record as a
+recurrence), with the spec's window hidden (`a55a1aebd`). The command was
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off ORKESTRATOR_AGENT_TEST_RUN_ID=resume-mac-x10
+mise run test:logged -- --name resume-electron-x10 -- mise run test:agent:electron
+terminal-input-resume-electron.spec.ts --repeat-each=10`, one worker. 9 passed
+and 1 failed (run 7, 65.5 s; the others about 12 s each). `openEnvironment`
+timed out after 60 s waiting for the environment entry, and the call log shows
+the `Continue without GitHub CLI` handler running during that wait (gh is not
+installed on this host). The failure screenshot shows the project row still
+collapsed, with `Expand project origin` present.
+
+**Root cause.** The trace (`output/agent-testing/resume-mac-x10/electron/`
+artifacts, `repeat6`) shows `expect(expand.or(entry)).toBeVisible()` passing
+at 80.20 s, then `expand.isVisible()` returning false at 80.21 s, so no
+click was sent; the dialog handler clicked at 80.22 s. The startup dialog
+opened between the two checks. A Radix modal marks the rest of the page
+`aria-hidden`, which hides the sidebar button from `getByRole`, and
+`isVisible()` neither waits nor runs locator handlers. So the spec skipped
+the expand, the handler then dismissed the dialog, and nothing expanded the
+project again. This is a spec race, not a product one: a startup dialog that
+opens over the sidebar and takes the next click is how a modal behaves for a
+user too.
+
+**Reproduction.** A temporary edit (not committed) opened a stand-in modal
+right after the `or` check: every `body` child `aria-hidden` and a
+`Continue without GitHub CLI` button that removes it, which the spec's own
+handler clicks. With the unchanged `openEnvironment`, 2 of 2 runs failed with
+the recorded error and call log (`--repeat-each=2`, about 66 s each). With
+the fix and the same injection, 2 of 2 passed. Waiting for the real dialog
+instead did not reproduce: it does not open at that point in most runs.
+
+## Resolution (2026-12-06)
+
+**Fix** (`a16fe76cc`). `openEnvironment` retries inside
+`expect(...).toPass({ timeout: 60_000 })`: click `Expand project` when it is
+visible, then expect the entry visible within 5 s. The button is named
+`Expand` only while the project is collapsed, so a retry cannot collapse it.
+The 60 s budget, the entry assertion and every later check are unchanged.
+
+**Verification.** On the fix (`a16fe76cc`), the same command with run ID
+`resume-mac-final-x10`: 10 passed, 0 failed, 0 flaky (122.4 s; each run
+11.6 to 12.1 s). Evidence: `output/agent-testing/resume-mac-final-x10/electron/results.json`.
+
+The spec now opens a stand-in modal between the ready check and the first
+expand attempt. It verifies that Expand drops out of role queries and that
+the first environment can still be opened after the modal is dismissed.
+
+The same one-shot `if (await expand.isVisible()) await expand.click()`
+pattern is at about 50 other call sites under `e2e/` (`local-gateway-transport-electron.spec.ts`,
+`terminal-mobile-panes.spec.ts`, `native-draft-attachments.spec.ts`,
+`container-wiring-support.ts` and others); they were not changed here. A
+Kanban ticket tracks them.

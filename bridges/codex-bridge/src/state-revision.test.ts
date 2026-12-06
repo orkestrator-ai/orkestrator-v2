@@ -1,4 +1,4 @@
-// The state revision's harness (to-do 8102 task 2, design D7): every mutation
+// The state revision's harness (push-events.md, design D7): every mutation
 // path these tests drive must move the revision the observe stream carries
 // whenever it changes what the backend's state read returns (`/status`,
 // `/config`, `/approvals`, `/interactions`). Driven through the real runtime

@@ -249,8 +249,9 @@ an earlier boot can never release work.
   costs one Docker call per 2 s window rather than one per 250 ms. A probe
   that comes back early with no final state is spaced 250 ms apart, and an
   unreachable container backs off as before. The rechecks before dispatch
-  stay single reads. (Todo
-  [0870](../todo/containers-and-environments/0870-container-start-poll-quantisation.md).)
+  stay single reads. (Todo 0870, retired 2026-12-06; its measurements and the calls target
+  are in
+  [container qualification](../development/container-qualification.md#benchmarks).)
 - A boot that fails closed usually exits within the probe's window, which
   ends the exec. Once the
   container has stopped, the backend reads its final boot record with

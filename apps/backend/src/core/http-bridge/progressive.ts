@@ -252,7 +252,7 @@ export interface HttpBridgeSessionStateReadInput {
   fetchImpl: typeof fetch;
   sessionId: string;
   planUsage?: PlanUsageState;
-  /** The conditional reader (to-do 8102 task 2); without it every read is full. */
+  /** The conditional reader (push-events.md, design D7); without it every read is full. */
   stateReads?: { read(sessionId: string): Promise<HttpBridgeSessionStateSource | "missing"> };
 }
 

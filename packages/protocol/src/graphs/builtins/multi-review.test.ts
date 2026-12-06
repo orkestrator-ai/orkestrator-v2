@@ -11,8 +11,8 @@ import { compile, type GraphPlanAgentNode } from "../compile.js";
 import { GRAPH_TEMPLATE_BOUNDS } from "../grammar.js";
 import { MULTI_REVIEW_TEMPLATE_STAGES, multiReviewBuiltInTemplate } from "./multi-review.js";
 
-// The engine-side pins (steps, routing, turns, role defaults) are in the
-// backend's graph-builtin-templates.test.ts.
+// The engine-side pins (steps, routing, turns, role defaults) are in
+// apps/backend/src/core/graph/builtin-templates.test.ts.
 describe("Multi Review built-in ↔ the protocol's Multi Review contract", () => {
   const template = multiReviewBuiltInTemplate();
   const plan = compile(template).plan!;

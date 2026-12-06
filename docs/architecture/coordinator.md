@@ -3265,7 +3265,7 @@ stable key; a key is sent once, recorded on the association
 | Delegated tab | turn ended: the worker's report, or `completed`/`failed`/`stopped` with its last message | always (the delegation wake) |
 
 A graph run is reduced to two statuses only (`graphRunCoordinatorStatus` in
-`graph-run-coordinator-status.ts`): it ended, or it waits for a person.
+`graph/run-coordinator-status.ts`): it ended, or it waits for a person.
 Anything else, nodes finishing included, is progress. A wait's key is
 `waiting:<openedAt>:<id>` of the newest open wait, and a wait is sent only when
 it opened after the one last reported (`graphRunWaitNoticeIsNew`). So one wait
@@ -4186,7 +4186,7 @@ starts with its stable code (`GRAPH_LAUNCH_ERROR_CODES` in
 deletes, trusts or describes a template. "Describe a graph"
 (`graph_describe_*`) are app commands only: neither a coordinator
 credential, the operator profile nor a public action reaches them
-(`graph-describe-coordinator.test.ts`, `control-mcp/graph-tools.test.ts`).
+(`graph/describe-coordinator.test.ts`, `control-mcp/graph-tools.test.ts`).
 
 **Launching.** `launch_graph` goes through the same `GraphRunLaunchService`
 as the app and the CLI, recorded as `requestedBy: "coordinator"`. Omitted
@@ -4344,7 +4344,7 @@ guarantee, not by one end-to-end scenario replayed per platform:
   `nodes/node-service.test.ts`, `nodes/node-handover.test.ts`
 - status wakes (ownership, one wake per settled transition per resource kind,
   coalescing, budgets, restart, bounds): `coordinator/status-wakes.test.ts`;
-  graph runs: `graph-run-coordinator-status.test.ts`,
+  graph runs: `graph/run-coordinator-status.test.ts`,
   `coordinator/status-wakes-graph.test.ts`; feature plans and kinds a reader
   does not know: `coordinator/status-wakes-feature-plan.test.ts`,
   `control-mcp/feature-plan-workflows.test.ts`; pull requests (the reducer and
@@ -4369,7 +4369,7 @@ guarantee, not by one end-to-end scenario replayed per platform:
   launch, refusal codes, project scoping and scheduling
   (`control-mcp/graph-tools.test.ts`); no describe or authoring tool for a
   coordinator, the operator profile or a public action
-  (`graph-describe-coordinator.test.ts`)
+  (`graph/describe-coordinator.test.ts`)
 - single-turn mail batching: `agent-mail-service.test.ts`
 - build pipeline worker mailboxes (one per worker and per parallel reviewer,
   discovery, delivery at turn end, `deliverNow`, the environment-only and

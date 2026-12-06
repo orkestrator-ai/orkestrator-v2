@@ -42,7 +42,7 @@ import { ProjectCheckoutMergeFollower } from "../project-checkout-merge-follow.j
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { deliverPrMergeTabNotices } from "./pr-merge-tab-notices.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import type { LinearMergedLabels } from "../linear-merged-label.js";
+import type { LinearMergedLabels } from "../linear/index.js";
 
 const log = createLogger("pull-request");
 
@@ -78,7 +78,7 @@ export type PrMonitorRuntimeOptions = {
   /**
    * Told of every merge the monitor confirms, and swept once per process, so
    * a Linear-sourced build's issue gets its `merged` label
-   * (`linear-merged-label.ts`). Set by `BackendRuntime`.
+   * (`linear/merged-label.ts`). Set by `BackendRuntime`.
    */
   mergeObserver?: Pick<LinearMergedLabels, "recordEnvironmentMergeById" | "sweepOnce">;
   /**

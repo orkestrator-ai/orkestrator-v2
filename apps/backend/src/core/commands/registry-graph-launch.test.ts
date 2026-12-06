@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { GraphLaunchOrigin, GraphLaunchRequest } from "@orkestrator/protocol/graphs/launch";
 import type { CommandContext } from "./context.js";
 import { createCommandRegistry } from "./registry.js";
-import type { GraphRunLaunchService } from "../graph-run-launch.js";
+import type { GraphRunLaunchService } from "../graph/run-launch.js";
 
 const commands = createCommandRegistry();
 

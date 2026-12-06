@@ -319,7 +319,7 @@ A ticket linked to a build pipeline moves through the board on its own. The
 events and their columns are one table,
 `apps/backend/src/core/build-pipeline/kanban-lifecycle.ts`, read by the
 pipeline (`build-pipeline/service-supervisor.ts`, `-recovery.ts`) and the graph
-`update-ticket` node (`graph-system-ticket.ts`):
+`update-ticket` node (`graph/system-ticket.ts`):
 
 | Event | Column | Writer |
 | --- | --- | --- |
@@ -811,7 +811,7 @@ coordinator's Linear tools say so.
 stored on each machine that uses it (`linear-auth`, sensitive). It is never
 returned to a renderer, a log or the model. Connection status carries a
 16-character SHA-256 fingerprint of the key (`keyFingerprint`, from
-`linearKeyFingerprint` in `linear-boards.ts`) so machines can tell whether
+`linearKeyFingerprint` in `linear/boards.ts`) so machines can tell whether
 they hold the same key without exposing it. The connect dialog in a
 project's Linear tab lists the machines the window can reach that have a
 project for the same repository, and the window sends the key to each one
@@ -1027,14 +1027,14 @@ again.
 
 **Verification.** Every path has deterministic tests with real storage and a
 faked Linear API and node link (`linear-boards.test.ts`, `linear.test.ts`,
-`linear-merged-label.test.ts`, `environments/delete-tickets.test.ts`,
+`linear/merged-label.test.ts`, `environments/delete-tickets.test.ts`,
 `commands-registry-linear.test.ts`, `nodes/node-linear-sync.test.ts`,
 `control-mcp/linear-tools*.test.ts`), and `linear-two-machines.test.ts` runs
 the whole two-machine sequence through the real command handlers and the
 command node's real sync: connect and link on a leaf, a sync pass, Use it
 here, a board read, disconnect everywhere and reconnect. It also runs a leaf
 without a key whose label and comment the command node writes, and
-`linear-completion-comments.test.ts` covers the comment queue. The same sequence on
+`linear/completion-comments.test.ts` covers the comment queue. The same sequence on
 two live profiles with a throwaway Linear key, and the board labels and the
 `merged` label in the user's real workspace, are in the
 [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
@@ -1048,7 +1048,8 @@ Markdown (or an attachment there). That host answers 401 without the
 workspace's key, and a restricted container cannot reach it at all. Only the
 backend holds the key, so the backend reads the files and never hands the key
 out. Code: `packages/protocol/src/linear-files.ts` (recognising links) and
-`apps/backend/src/core/linear-files/`.
+`apps/backend/src/core/linear/` (`issue-files.ts` and the `files-*.ts`
+modules).
 
 **What may be read.** Nobody names an arbitrary file. Each read fetches the
 issue live and serves only the files that its description, comments or
@@ -1124,8 +1125,8 @@ item "8174 task 3".
 
 When a build started from a Linear issue (pipeline source `linear`) has its
 pull request merged, the issue gets a label named `merged` in Linear. The
-rule is in `apps/backend/src/core/linear-merged-label.ts` and the Linear calls
-in `linear-issue-labels.ts`.
+rule is in `apps/backend/src/core/linear/merged-label.ts` and the Linear calls
+in `linear/issue-labels.ts`.
 
 - **Which label.** The issue's labels are read first; if one is already named
   `merged` in any case, nothing is written. Otherwise the label is looked up
@@ -1212,7 +1213,7 @@ completes (with what was delivered) or `❌` when it fails or is cancelled
 A Linear issue's launcher can build on any connected machine, but the Linear
 key is only on the machines the user connected. What a machine without a key
 owes Linear (labels and completion comments) stays in its own queues, and its
-command node writes it (`linear-write-relay.ts`):
+command node writes it (`linear/write-relay.ts`):
 
 - **The command node takes, writes and reports.** A leaf never reaches its
   command node, so after each Linear sync pass (a reconnect, or the minute

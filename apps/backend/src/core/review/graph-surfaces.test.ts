@@ -12,7 +12,7 @@ import {
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import { multiReviewStatus } from "../coordinator/status-wakes.js";
-import { graphEnvironmentFixture } from "../graph-run-test-support.js";
+import { graphEnvironmentFixture } from "../graph/run-test-support.js";
 import { multiReviewGraphRunId } from "./graph-engine.js";
 import {
   graphCoordinatorWorld,

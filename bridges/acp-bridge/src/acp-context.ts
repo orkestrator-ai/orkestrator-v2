@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import {
   createBridgeDiagnostics,
   type BridgeRunDiagnostics,
@@ -331,6 +332,7 @@ export interface AcpSessionMessageView {
 }
 
 export interface SessionState {
+  capabilityPlugins?: CapabilitySessionPlugin[];
   id: string;
   clientSessionKey?: string;
   acpSessionId: string;
@@ -669,6 +671,7 @@ export type AcpInteractionState =
     });
 
 export interface PersistedSession {
+  capabilityPlugins?: CapabilitySessionPlugin[];
   id: string;
   policy?: NativeAgentExecutionPolicy;
   readOnly?: boolean;
@@ -803,6 +806,7 @@ export interface AgentMcpConnection {
 }
 
 export interface AcpSpawnOptions {
+  capabilityPlugins?: CapabilitySessionPlugin[];
   model?: string;
   effort?: string;
   policy?: NativeAgentExecutionPolicy;
@@ -1060,6 +1064,8 @@ export class AcpProcess {
     }
   >();
   #closed = false;
+  #disposeSessionPlugins?: () => Promise<void>;
+  #sessionPluginCleanup?: Promise<void>;
   #readOnlyProfile?: ReturnType<typeof createReadOnlyProfile>;
   /** One shared teardown, including escalation after the leader exits. */
   #terminating: Promise<void> | undefined;
@@ -1393,8 +1399,17 @@ export class AcpProcess {
     if (!this.#closed) this.#write({ jsonrpc: "2.0", id, result });
   }
 
+  async ownSessionPluginCopy(dispose: () => Promise<void>): Promise<void> {
+    if (this.#closed) {
+      await dispose();
+      throw new HttpError(409, "Grok exited while preparing session capabilities");
+    }
+    this.#disposeSessionPlugins = dispose;
+  }
+
   async close(): Promise<void> {
     await this.#terminateChild("resolved");
+    await this.#sessionPluginCleanup;
   }
 
   async #terminateChild(outcome: "resolved" | "rejected"): Promise<void> {
@@ -1607,6 +1622,8 @@ export class AcpProcess {
   #close(error: Error, streamOutcome: "resolved" | "rejected" = "rejected"): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#sessionPluginCleanup = this.#disposeSessionPlugins?.().catch(() => undefined);
+    this.#disposeSessionPlugins = undefined;
     this.#readOnlyProfile?.dispose();
     this.#readOnlyProfile = undefined;
     this.#diagnostics?.streamSettled(streamOutcome);

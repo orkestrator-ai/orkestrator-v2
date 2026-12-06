@@ -1,6 +1,6 @@
 /**
  * Bridge state revisions: the change signal between an HTTP bridge and the
- * backend (to-do 8102 task 2, design D7). Browser-safe: the wire shapes and
+ * backend (push-events.md, design D7). Browser-safe: the wire shapes and
  * their bounded parsers. The bridge-side tracker and observe-stream hub are in
  * `@orkestrator/protocol/node/bridge-state-revision` and
  * `@orkestrator/protocol/node/bridge-observation-stream`.

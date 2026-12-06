@@ -41,7 +41,7 @@ import {
 } from "@orkestrator/protocol/capability-resources";
 import { graphSharingKeyId } from "@orkestrator/protocol/graphs/sharing";
 
-import { verifyGraphBundleSignature } from "../graph-template-signing.js";
+import { verifyGraphBundleSignature } from "../graph/template-signing.js";
 import {
   CapabilityError,
   readPackageTree,

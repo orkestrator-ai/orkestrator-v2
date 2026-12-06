@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 /**
  * The contract of the shared agent branch runner (`agent-branch-runner.ts`).
  *
@@ -46,7 +47,7 @@ export type AgentBranchDispatchState = "prepared" | "dispatching" | "sent";
 /**
  * The durable fields of one branch the runner reads and writes. A Multi
  * Review `ReviewerRecord` is one (it adds the review's own fields); a graph
- * activation keeps them in its session (`graph-agent-state.ts`).
+ * activation keeps them in its session (`graph/agent-state.ts`).
  */
 export interface AgentBranchRecord {
   /** Stable within the owner; scopes poll gates. */
@@ -166,7 +167,7 @@ export interface AgentBranchHost<B extends AgentBranchRecord = AgentBranchRecord
    * delivered to its session alone (Agent Capabilities). Throws when they
    * can no longer be produced; the turn then does not dispatch.
    */
-  capabilityPlugins?(branch: B): Promise<string[]>;
+  capabilityPlugins?(branch: B): Promise<CapabilitySessionPlugin[]>;
   /**
    * Preflight for a turn that resolves no workflow-result connection
    * (structured output): throws when the branch's container cannot reach the

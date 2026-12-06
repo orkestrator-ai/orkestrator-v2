@@ -2742,7 +2742,7 @@ export class NativeAgentService {
 
   /**
    * How the push layer's observer of a session of this provider may be woken
-   * by the bridge's observe stream (to-do 8102 task 2): `revisions` when the
+   * by the bridge's observe stream (push-events.md, design D7): `revisions` when the
    * stream is live and announces every state and transcript change, so the
    * observer reads on its hints with a backstop, running or idle; `hints`
    * when it is live without revisions (an older Claude or Codex bridge), which
@@ -3252,8 +3252,17 @@ export class NativeAgentService {
       logicalSessionKey: input.logicalSessionKey,
       ...(input.policy ? { policy: input.policy } : {}),
     });
+    const capabilityPlugins =
+      input.agent === "pi" || input.agent === "grok"
+        ? await this.options.capabilitySessionPlugins?.(
+            input.logicalSessionKey,
+            input.environmentId,
+            input.agent,
+          )
+        : undefined;
     const options = {
       clientSessionKey: input.logicalSessionKey,
+      ...(capabilityPlugins?.length ? { capabilityPlugins } : {}),
       model: input.model,
       effort: input.reasoningEffort,
       mode: input.sessionMode,

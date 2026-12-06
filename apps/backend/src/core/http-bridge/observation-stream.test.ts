@@ -262,7 +262,7 @@ describe("HttpBridgeProvider observation stream", () => {
     claude.dispose();
     expect(aborted).toBe(1);
 
-    // Cursor, Pi and the ACP bridge serve the same stream (to-do 8102 task 2).
+    // Cursor, Pi and the ACP bridge serve the same stream (push-events.md, design D7).
     for (const agent of ["cursor", "pi", "grok"] as const) {
       const provider = new HttpBridgeProvider({ ...connection, agent }, fetchImpl, undefined, hint);
       expect(provider.observationStreamRevisions()).toBe(false);

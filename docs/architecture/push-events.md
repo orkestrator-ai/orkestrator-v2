@@ -683,7 +683,9 @@ observation latency under 250 ms on a local fixture. All three were met.
 
 Taken with the two live specs the efficiency rules name for transport
 changes, on isolated `dev:test` profiles on arktech-mini (macOS, Apple
-silicon, other work running) at `a8b89f154`. Before push, a visible running
+silicon, other work running). The baseline used `a8b89f154` as its base,
+with the live-tab spec edits for workload A. Those edits, including the
+two-viewer case, landed in `0b89e9be4`. Before push, a visible running
 Claude tab sent about 2.1 requests a second (to-do 1202, retired, task 4),
 one combined read (`get_native_agent_live_update`) per 500 ms round.
 
@@ -756,8 +758,12 @@ What the baseline showed, and what the design took from it:
   worth more as a change signal than as a saving.
 
 Raw results were git-ignored under `output/agent-testing/push-quiet/`,
-`push-baseline-claude/` and `push-baseline-codex/`. To repeat it (on the old
-commit and the new one, same host), then stop and reset each profile:
+`push-baseline-claude/` and `push-baseline-codex/`. For a before-and-after
+comparison, run on the baseline and push revisions on the same host. For
+baseline workload A, apply the changes to
+`e2e/agent-testing/agent-tab-requests-live.spec.ts` from `0b89e9be4` to
+`a8b89f154` so the `running-quiet` filter also selects the two-viewer case.
+Stop and reset each profile after the run.
 
 ```bash
 # A: real Claude (billed), the host's Claude login
@@ -797,8 +803,9 @@ manual clock drives the hub, the observer, the polls and the bridge.
 "Before" is a backend whose streams offer no push, so the view keeps the old
 cadence. Push runs against two bridges:
 
-- **Cadence bridge:** a bridge before task 2, with no observe stream and no
-  state revision. The observer reads at the old cadence.
+- **Cadence bridge:** a bridge with no observe stream or state revisions
+  ([D7](#d7-bridge-revisions-are-the-change-signal)). The observer reads at
+  the old cadence.
 - **Revisions bridge:** its `?observe=1` frames carry `stateRevision` and
   `transcriptRevision`, one frame per change, and its state route answers
   `unchanged`. The observer is in `revisions` mode: it reads on the bridge's
@@ -1020,12 +1027,13 @@ content-free shape (`running-quiet-discovery` and
 
 ### Two profiles, one leaf (2026-12-03)
 
-The [Relayed nodes](#relayed-nodes) controller, qualified on macOS (arm64)
-at `7bf5f8aee` by the case "relayed push subscriptions survive a replaced
-leaf stream and a departing client" in
-`e2e/agent-testing/federation-two-profile.spec.ts`
-(`mise run test:agent:federation:two-profile`, credential-free: the leaf's Pi
-turns go to the loopback fake model). Two command-node windows, A and B, in
+The [Relayed nodes](#relayed-nodes) controller was qualified on macOS
+(arm64) using `7bf5f8aee` as the base, plus the qualifying test changes.
+The case "relayed push subscriptions survive a replaced leaf stream and
+a departing client" landed in `e2738acbe` in
+`e2e/agent-testing/federation-two-profile.spec.ts`. The credential-free
+harness (`mise run test:agent:federation:two-profile`) sends the leaf's Pi
+turns to a loopback fake model. Two command-node windows, A and B, in
 separate browser contexts each view their own Pi session on the leaf. The
 spec reads their push frames off their main streams, their
 `push_set_subscriptions` calls for the leaf off the network, and the relay's
@@ -1296,8 +1304,8 @@ settled answer ([Sharing the observer's read](#sharing-the-observers-read)).
 
 Bridge revisions landed the same day, so on a bridge that announces them the
 observer reads only on its hints plus the 30 s backstop, and the cadence is
-the fallback. OpenCode is not an HTTP bridge and stays on the cadence (open
-question 5).
+the fallback. OpenCode uses its own API and stays on the cadence. See
+[Open questions](#open-questions) for its event stream.
 
 ### D8. The recovery poll
 
@@ -1415,8 +1423,10 @@ the same lookup, and a key the caller could not read answers `denied` or
    2005 a combined round shares one session read with the stream live or
    down: the live round makes three requests (session, permission, form) and
    reconciles the revert marker before a matching transcript token is
-   accepted, and the stream-down round makes eight. The cadence stays at
-   500 ms running and 1.5 s idle.
+   accepted, and the stream-down round makes eight. Running rounds are
+   500 ms apart. The base idle interval is 1.5 s, and successive unchanged
+   idle rounds back off through 3, 5, 10 and 15 s. Use the interval in effect
+   when estimating traffic from the per-round counts.
 
 The draft's other open questions are settled: the throttle (D6), and
 window-level subscriptions in Electron, where each window keeps its own push

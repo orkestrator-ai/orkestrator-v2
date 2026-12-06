@@ -144,6 +144,34 @@ export class KanbanBoardStore {
     return facts;
   }
 
+  /**
+   * The first ticket of a project's board linked to an environment, in board
+   * order, found from the `id` and `environmentId` fields alone. A board held
+   * whole, or buffered by an atomic scope, reads its rows instead.
+   */
+  projectTaskIdForEnvironment(projectId: string, environmentId: string): string | null {
+    const fields = this.context.loadStoreRowFieldsByOwner(this.files.kanbanFile(), projectId, [
+      "id",
+      "projectId",
+      "environmentId",
+    ]);
+    const rows: ReadonlyArray<{ id?: unknown; projectId?: unknown; environmentId?: unknown }> =
+      fields ?? this.projectRows(projectId);
+    const match = rows.find(
+      (row) =>
+        row.projectId === projectId &&
+        row.environmentId === environmentId &&
+        typeof row.id === "string",
+    );
+    return match ? (match.id as string) : null;
+  }
+
+  /** The board's committed revision, read without loading it; null before its first write. */
+  revision(): number | null {
+    const store = this.context.storeForFile(this.files.kanbanFile());
+    return store ? this.context.database.storeRevision(store) : null;
+  }
+
   /** One project's rows, normalized; indexed, so it reads one board without parsing every project's. */
   projectTasks(projectId: string): KanbanTask[] {
     return this.projectRows(projectId).map(normalizeKanbanTask);

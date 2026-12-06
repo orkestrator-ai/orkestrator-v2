@@ -165,6 +165,27 @@ export class KanbanRepository {
     return task ? normalizeKanbanTask(task) : null;
   }
 
+  /**
+   * The ticket of a project linked to an environment by its `environmentId`,
+   * or null. Reads the link fields of that project's rows and then one row.
+   */
+  async findKanbanTaskForEnvironment(
+    projectId: string,
+    environmentId: string,
+  ): Promise<KanbanTask | null> {
+    const taskId = this.board.projectTaskIdForEnvironment(projectId, environmentId);
+    return taskId ? this.getKanbanTask(taskId) : null;
+  }
+
+  /**
+   * The Kanban store's committed revision, read without loading it. Every
+   * ticket write moves it, so a value read at an unchanged revision is still
+   * current. Null before the first write.
+   */
+  kanbanStoreRevision(): number | null {
+    return this.board.revision();
+  }
+
   getKanbanTaskCreatedAt(taskId: string): string | undefined {
     const task = this.context.loadStoreRow(this.files.kanbanFile(), taskId) as
       Pick<KanbanTask, "createdAt"> | undefined;
@@ -1619,6 +1640,8 @@ export type KanbanStorage = Pick<
   | "getKanbanTasks"
   | "getKanbanTask"
   | "getKanbanTaskCreatedAt"
+  | "findKanbanTaskForEnvironment"
+  | "kanbanStoreRevision"
   | "addKanbanTask"
   | "findKanbanTaskByRequestId"
   | "updateKanbanTask"

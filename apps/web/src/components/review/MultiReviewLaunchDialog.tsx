@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Eye, Plus, Trash2, Wrench } from "lucide-react";
+import { Plus, Trash2, Wrench } from "lucide-react";
 import type { MultiReviewModelSelection } from "@orkestrator/protocol/multi-review";
 import { MULTI_REVIEW_MAX_REVIEWERS } from "@orkestrator/protocol/multi-review";
 import {
@@ -37,6 +37,7 @@ import {
   type LaunchAgent,
 } from "@/lib/agent-launch";
 import { createUuid } from "@/lib/uuid";
+import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import type { ReviewLens, ReviewLensPreset } from "@orkestrator/protocol/review-lens";
 import {
   ReviewLensField,
@@ -101,15 +102,6 @@ interface MultiReviewLaunchDialogProps extends MultiReviewLaunchDefaults {
   onConfirm: (selection: MultiReviewLaunchSelection) => void;
   /** Omitted (closed, or no environment to ask), the dialog keeps the rows built from the props. */
   resolvedDefaults?: MultiReviewResolvedDefaults;
-}
-
-export function StackedEyes({ className = "size-5" }: { className?: string }) {
-  return (
-    <span className={`relative inline-block ${className}`} aria-hidden="true">
-      <Eye className="absolute left-0 top-0 size-[72%] opacity-45" />
-      <Eye className="absolute bottom-0 right-0 size-[72%]" />
-    </span>
-  );
 }
 
 function initialRow(

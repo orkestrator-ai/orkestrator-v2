@@ -5,7 +5,7 @@ import {
   isActiveHostUpdateJob,
 } from "@orkestrator/protocol/host-maintenance";
 import { useFederationScope } from "@/components/federation/FederationProvider";
-import { describeHostUpdateJob } from "@/components/settings/HostUpdatesPanel";
+import { describeHostUpdateJob } from "@/components/settings/host-update-job-text";
 import { useHostMaintenance } from "@/components/settings/useHostMaintenance";
 import { BUNDLED_APP_VERSION } from "@/lib/app-version";
 import * as backend from "@/lib/backend";

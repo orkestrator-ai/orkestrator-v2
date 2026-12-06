@@ -10,7 +10,7 @@ import {
   isEditorFileMissing,
   type FileWritePrecondition,
 } from "@orkestrator/protocol/file-write-precondition";
-import { useFileDirtyStore } from "@/stores";
+import { useFileDirtyStore } from "@/stores/fileDirtyStore";
 import { fileDirtyStore, fileSaveBaseline, fileSaveConflict } from "@/stores/fileDirtyStore";
 
 const log = createLogger("web.files");

@@ -18,7 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { AutoSwitchBadge } from "@/components/settings/AutoSwitchBadge";
-import { accountOptionLabel } from "@/components/settings/machines/MachineAgentAccountsSection";
+import { accountOptionLabel } from "@/components/settings/machines/account-option-label";
 import { useFederationScope, usePortalNode } from "@/components/federation/FederationProvider";
 import { useAgentAccountsChanged } from "@/hooks/useAgentAccountsChanged";
 import { backendForScope } from "@/lib/backend/scope-backend";

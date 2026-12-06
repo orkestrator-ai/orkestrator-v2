@@ -24,7 +24,6 @@ import { agentSettingsTiers } from "@/lib/agent-settings";
 import { activateFeatureBuildEnvironment } from "@/lib/feature-build-activation";
 import { armStartupAgentTabActivation } from "@/lib/pane-layout-authoritative";
 import { useClaudeOptionsStore, useConfigStore, useProjectStore, useUIStore } from "@/stores";
-import type { StartEnvironmentOptions } from "@/hooks/useEnvironments";
 import type { AppConfig, EnvironmentType } from "@/types";
 import { CreateEnvironmentDialog, type ClaudeOptions } from "./CreateEnvironmentDialog";
 import { preloadLaunchViews } from "@/components/native-agent/LazyLaunchPromptPending";
@@ -41,6 +40,7 @@ import { useCreateEnvironmentTarget } from "./useCreateEnvironmentTarget";
 import { useEnvironmentActions } from "@/hooks";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { startEnvironmentInBackground } from "./start-environment-in-background";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import {
   NodeScopeProvider,
@@ -52,12 +52,6 @@ import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { noteNodeSelectionRecents } from "@/stores/windowSelectionStore";
 
 const log = createLogger("web.environment");
-
-type StartEnvironment = (
-  environmentId: string,
-  initialPrompt?: string,
-  options?: StartEnvironmentOptions,
-) => Promise<unknown>;
 
 interface CreateEnvironmentFlowDialogProps {
   open: boolean;
@@ -94,6 +88,8 @@ interface PendingGitHubCredentialPreflight {
 }
 
 const PREFLIGHT_CANCELLED = Symbol("preflight-cancelled");
+
+export { startEnvironmentInBackground };
 
 export function resolveEnvironmentCreateRequest(options: ClaudeOptions) {
   const initialPromptForNaming = options.initialPrompt.trim();
@@ -149,27 +145,6 @@ export function usesNativeStartupAgentTab(
     isTmuxModeEnabled(config.global),
   );
   return launch.mode === "native" && !(launch.agent === "claude" && backend === "tmux");
-}
-
-/**
- * Start accepted work without treating a renderer transport failure as an
- * authoritative admission refusal.
- */
-export function startEnvironmentInBackground(
-  startEnvironment: StartEnvironment,
-  environmentId: string,
-  initialPrompt?: string,
-): void {
-  void startEnvironment(environmentId, initialPrompt, {
-    background: true,
-    silent: true,
-  }).catch((startError) => {
-    // The backend detaches accepted background work before replying. A
-    // rejected renderer request can therefore mean the response was lost, not
-    // that admission failed. Durable lifecycle failure and deletion paths
-    // retire the bounded handoff marker authoritatively.
-    log.error("auto-start.failed", { environmentId, error: formatLogError(startError) });
-  });
 }
 
 /**

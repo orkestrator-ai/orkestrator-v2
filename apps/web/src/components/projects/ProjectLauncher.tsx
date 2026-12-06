@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { ChevronRight, FolderGit2, Plus } from "lucide-react";
-import { CreateEnvironmentFlowDialog } from "@/components/environments/CreateEnvironmentFlowDialog";
+import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
 import { Button } from "@/components/ui/button";
 import { useProjects } from "@/hooks/useProjects";
-import { useUIStore } from "@/stores";
+import { useUIStore } from "@/stores/uiStore";
 import type { Project } from "@/types";
 
 const RECENT_PROJECT_LIMIT = 5;
@@ -143,7 +143,7 @@ export function ProjectLauncher() {
         onCreateEnvironment={setCreateEnvironmentProjectId}
       />
 
-      <CreateEnvironmentFlowDialog
+      <LazyCreateEnvironmentFlowDialog
         open={createEnvironmentProjectId !== null}
         onOpenChange={(open) => {
           if (!open) setCreateEnvironmentProjectId(null);

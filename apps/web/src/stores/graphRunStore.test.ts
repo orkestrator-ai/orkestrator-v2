@@ -104,6 +104,10 @@ describe("graphRunStore", () => {
   });
 
   test("a burst of change events costs one read in flight and one after it", async () => {
+    // The graphs contract loads with the first call (plan item 2003), after
+    // which calls go out in the same tick; this test counts those.
+    install({ graph_run_get: () => ({ status: "changed", run: runOf("multi-review") }) });
+    await appCommandStore(graphRunStore).getState().loadRun("warm-up");
     let resolve: (() => void) | null = null;
     install({
       graph_run_get: () =>

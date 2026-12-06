@@ -1,12 +1,12 @@
 import type { ChangeFileRow } from "@orkestrator/protocol/change-resources";
-import { useFilesPanelStore } from "@/stores";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useTerminalContext, type CreateFileTabOptions } from "@/contexts";
 import { ChangedFileItem } from "./ChangedFileItem";
 import { ChangeFileRowItem, changeRowPath, changeRowStatusLetter } from "./ChangeFileRowItem";
 import { useEnvironmentChangeRows } from "./useEnvironmentChangeRows";
 import { Loader2, GitBranch } from "lucide-react";
-import { useMediaQuery } from "@/hooks";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { changeReason, formatFileCount, projectionTitle } from "@/lib/changes/labels";
 import { Button } from "@/components/ui/button";
 

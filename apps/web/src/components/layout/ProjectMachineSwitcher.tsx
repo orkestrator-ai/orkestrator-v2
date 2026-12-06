@@ -15,7 +15,7 @@ import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { usePortalLayout } from "@/lib/portal/portal-layout";
 import { portalStore } from "@/lib/portal/portal-store";
 import { cn } from "@/lib/utils";
-import type { ProjectBoardTab } from "@/stores";
+import type { ProjectBoardTab } from "@/stores/uiStore";
 import { CloseMobileToolsContext } from "./mobile-tools-context";
 import { projectMachineOptions, type ProjectMachineOption } from "./project-machine-options";
 

@@ -18,7 +18,8 @@ import {
   normalizeOpenCodeModelProviders,
   openCodeModelDisplayLabel,
 } from "@orkestrator/protocol/native-agent";
-import { useConfigStore, useProjectStore } from "@/stores";
+import { useConfigStore } from "@/stores/configStore";
+import { useProjectStore } from "@/stores/projectStore";
 import { useAgentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { DeclaredAptPackages } from "@orkestrator/protocol/apt-packages";

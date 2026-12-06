@@ -1,4 +1,4 @@
-import { formatErrorContext, useErrorDialogStore } from "@/stores";
+import { formatErrorContext, useErrorDialogStore } from "@/stores/errorDialogStore";
 import {
   AlertDialog,
   AlertDialogAction,

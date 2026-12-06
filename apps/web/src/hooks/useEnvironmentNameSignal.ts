@@ -12,7 +12,7 @@ import type {
   PrMergeState,
   ReadyToMergeEnvironment,
 } from "@/lib/pr-merge-readiness";
-import { useEnvironmentStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useConfigStore } from "@/stores/configStore";
 import { usePrMonitorStore } from "@/stores/prMonitorStore";
 

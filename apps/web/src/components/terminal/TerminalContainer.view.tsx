@@ -34,18 +34,12 @@ import {
   type CreateTabOptions,
   type CreateFileTabOptions,
 } from "@/contexts";
-import {
-  createSessionKey,
-  environmentStore,
-  useClaudeOptionsStore,
-  paneLayoutStore,
-  usePaneLayoutStore,
-  useEnvironmentStore,
-  useConfigStore,
-  terminalSessionStore,
-  useFilesPanelStore,
-  getAllLeaves,
-} from "@/stores";
+import { createSessionKey, terminalSessionStore } from "@/stores/terminalSessionStore";
+import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
+import { useClaudeOptionsStore } from "@/stores/claudeOptionsStore";
+import { paneLayoutStore, usePaneLayoutStore, getAllLeaves } from "@/stores/paneLayoutStore";
+import { useConfigStore } from "@/stores/configStore";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
 import { filesPanelStore } from "@/stores/filesPanelStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { useShallow } from "zustand/react/shallow";

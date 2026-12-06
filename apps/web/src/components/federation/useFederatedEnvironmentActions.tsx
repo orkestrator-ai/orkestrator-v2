@@ -19,7 +19,7 @@ import {
 } from "@/lib/federation/federated-actions";
 import { OutcomeUnknownError, type PortalStore } from "@/lib/portal/portal-store";
 import { incompatibilityNotice, updatableMachine } from "@/lib/federation/fleet-currency";
-import { useUIStore } from "@/stores";
+import { useUIStore } from "@/stores/uiStore";
 import { noteDrawerNavigation } from "@/lib/mobile-shell";
 import { useFederationScope } from "./FederationProvider";
 

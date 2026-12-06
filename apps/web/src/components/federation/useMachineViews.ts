@@ -17,7 +17,8 @@ import {
   type NodeSummary,
 } from "@orkestrator/protocol/node-summaries";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
-import { useEnvironmentStore, useProjectStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { useProjectStore } from "@/stores/projectStore";
 import type { MachineView } from "@/lib/federation/aggregate";
 import { orderMachines, registryOrder } from "@/lib/federation/sidebar-layout";
 import { usePortalLayout } from "@/lib/portal/portal-layout";

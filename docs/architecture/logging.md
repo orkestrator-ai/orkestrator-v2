@@ -790,7 +790,12 @@ the main process started) and `stepMs` (since the previous mark), then one
 `complete` line holding every stage once the first window has loaded, painted
 and mounted its workspace (`apps/desktop/electron/launch-timeline.ts`).
 `workspace-mounted` is the renderer's `[DesktopStartup] mounted` marker: the
-workspace's first React commit replacing the startup screen. Between
+workspace's first React commit replacing the startup screen. Since plan item
+[3005](../../plans/efficiency/3005-window-during-backend-start.md) the first
+window is created alongside `backend-spawned` and paints its connecting
+state (`first-window-shown`) while the backend starts; `first-window-bound`
+marks main binding it to its initialised connection, and `first-window-loaded`
+its workspace document loading. Between
 `backend-spawned` and `backend-ready-line` it marks each backend startup
 phase (`backend.storage`, `backend.gateway`, …) as its stdout line arrives.
 `backend-connected` records the first successful Local event-stream response

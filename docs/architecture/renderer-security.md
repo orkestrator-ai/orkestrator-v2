@@ -157,6 +157,16 @@ preview attachments (flake 0622). So every listener is installed through
   static name. The error's message is never logged: it may hold a URL or a
   credential.
 
+The first window is created while the Local backend starts (efficiency plan
+item [3005](../../plans/efficiency/3005-window-during-backend-start.md)). Its
+permission policy and file boundary are installed before its first document
+loads, like every window's; its gateway credential hooks, previews and
+artifact host are installed when main binds it to its connection, before it
+loads the workspace document. The startup document before that has no gateway,
+no window context and no identity, and main refuses to let it mount
+(`startup-connection-gate.ts`), so it can send no request those hooks would
+have answered.
+
 The `raw-webrequest-listener` source guard
 ([linting.md](../development/linting.md#source-guards)) fails on a
 `webRequest.on*(...)` call in `apps/desktop/electron` whose listener is not

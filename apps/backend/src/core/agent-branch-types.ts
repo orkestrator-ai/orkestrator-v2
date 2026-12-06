@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 /**
  * The contract of the shared agent branch runner (`agent-branch-runner.ts`).
  *
@@ -166,7 +167,7 @@ export interface AgentBranchHost<B extends AgentBranchRecord = AgentBranchRecord
    * delivered to its session alone (Agent Capabilities). Throws when they
    * can no longer be produced; the turn then does not dispatch.
    */
-  capabilityPlugins?(branch: B): Promise<string[]>;
+  capabilityPlugins?(branch: B): Promise<CapabilitySessionPlugin[]>;
   /**
    * Preflight for a turn that resolves no workflow-result connection
    * (structured output): throws when the branch's container cannot reach the

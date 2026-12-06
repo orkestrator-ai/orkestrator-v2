@@ -231,7 +231,7 @@ describe("runtime proof", () => {
         packages: [{ id: pkg.id, artifactDigest: pkg.artifactDigest }],
         privatePlugin: {
           digest: "0123456789abcdef0123",
-          treeDigest: "sha256:t",
+          treeDigest: `sha256:${"a".repeat(64)}`,
           items: [
             {
               packageId: pkg.id,
@@ -378,7 +378,11 @@ describe("runtime proof", () => {
   });
 
   /** A Pi session's report: each loaded prompt template with the file it came from. */
-  const piPromptLoaded = (promptPath: string, incomplete = false): CapabilitySessionEvidenceRead =>
+  const piPromptLoaded = (
+    promptPath: string,
+    incomplete = false,
+    treeDigest = `sha256:${"a".repeat(64)}`,
+  ): CapabilitySessionEvidenceRead =>
     parseCapabilitySessionEvidence({
       state: "evidence",
       generation: 4,
@@ -386,7 +390,7 @@ describe("runtime proof", () => {
       plugins: [],
       skills: [],
       loadedSkills: [],
-      loadedPrompts: [{ name: "review", path: promptPath }],
+      loadedPrompts: [{ name: "review", path: promptPath, treeDigest }],
       loadedPromptsIncomplete: incomplete,
       usedSkills: [],
     });
@@ -404,6 +408,21 @@ describe("runtime proof", () => {
       }),
     ]);
     expect(result.checks[0]?.detail).toContain("own prompt template directory");
+  });
+
+  test("the expected Pi path alone cannot confirm an unverified or different template revision", async () => {
+    let loadedPath = "";
+    let treeDigest = "";
+    const node = await withPrivateLaunch(
+      () => piPromptLoaded(loadedPath, false, treeDigest),
+      "pi",
+      "prompt",
+    );
+    loadedPath = path.join(node.stagingRoot, "0123456789abcdef0123/commands/review.md");
+    for (const digest of ["", `sha256:${"b".repeat(64)}`]) {
+      treeDigest = digest;
+      expect((await node.verify()).checks[0]).toMatchObject({ level: "present", status: "failed" });
+    }
   });
 
   test("a Pi prompt template reported from a shared directory, or as a skill, is never confirmed", async () => {

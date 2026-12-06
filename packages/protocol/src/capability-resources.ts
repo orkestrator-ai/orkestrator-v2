@@ -120,12 +120,19 @@ export const PACKAGE_SOURCE_KINDS: readonly PackageSourceKind[] = Object.freeze(
  */
 export const CAPABILITY_SESSION_PLUGINS_DIR_ENV = "ORKESTRATOR_CAPABILITY_SESSION_PLUGINS_DIR";
 export const CAPABILITY_SESSION_PLUGINS_DIRECTORY = "capability-session-plugins";
+/** Private bytes staged for a launch and their expected on-disk digest. */
+export interface CapabilitySessionPlugin {
+  directory: string;
+  treeDigest: string;
+}
+
 /** How many plugin directories one prompt may pass. */
 export const MAX_CAPABILITY_SESSION_PLUGINS = 4;
 /** The providers whose bridges take a session's private plugin on its prompts. */
 export const CAPABILITY_SESSION_PLUGIN_PROVIDERS: readonly AgentPlatform[] = Object.freeze([
   "claude",
   "pi",
+  "grok",
 ]);
 
 /** Whether `agent`'s bridge takes a session's private plugin (`capabilityPlugins`). */

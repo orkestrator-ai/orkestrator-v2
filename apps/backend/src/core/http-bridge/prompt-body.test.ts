@@ -3,6 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { bridgePromptBody } from "./prompt-body.js";
 
 const connection = {} as never;
+const directory = "/data/capability-session-plugins/abc";
+const binding = { directory, treeDigest: `sha256:${"a".repeat(64)}` };
 
 describe("capabilityPlugins in the prompt body", () => {
   test("a Claude prompt carries its session's private capability plugins", () => {
@@ -10,7 +12,7 @@ describe("capabilityPlugins in the prompt body", () => {
       "claude",
       connection,
       "hi",
-      { requestId: "r1", capabilityPlugins: ["/data/capability-session-plugins/abc"] },
+      { requestId: "r1", capabilityPlugins: [binding] },
       [],
     );
     expect(body.capabilityPlugins).toEqual(["/data/capability-session-plugins/abc"]);
@@ -21,10 +23,21 @@ describe("capabilityPlugins in the prompt body", () => {
       "pi",
       connection,
       "hi",
-      { requestId: "r1", capabilityPlugins: ["/data/capability-session-plugins/abc"] },
+      { requestId: "r1", capabilityPlugins: [binding] },
       [],
     );
     expect(body.capabilityPlugins).toEqual(["/data/capability-session-plugins/abc"]);
+  });
+
+  test.each(["pi", "grok"] as const)("%s receives the staged tree's approved digest", (agent) => {
+    const body = bridgePromptBody(
+      agent,
+      connection,
+      "hi",
+      { requestId: "r1", capabilityPlugins: [binding] },
+      [],
+    );
+    expect(body.capabilityPluginBindings).toEqual([binding]);
   });
 
   test("an empty list is not sent, and no other bridge receives the field", () => {
@@ -39,7 +52,7 @@ describe("capabilityPlugins in the prompt body", () => {
           agent,
           connection,
           "hi",
-          { requestId: "r1", capabilityPlugins: ["/x/abc"] },
+          { requestId: "r1", capabilityPlugins: [binding] },
           [],
         ),
       ).not.toHaveProperty("capabilityPlugins");

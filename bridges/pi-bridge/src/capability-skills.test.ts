@@ -1,3 +1,7 @@
+import {
+  capabilityTreeDigest,
+  readSessionPluginTree,
+} from "@orkestrator/protocol/node/capability-session-plugin";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -97,9 +101,17 @@ describe("capabilitySessionResourcePaths", () => {
   });
 });
 
+async function readApprovedPrompts(plugin: string, root: string, env: NodeJS.ProcessEnv) {
+  const { files } = await readSessionPluginTree(plugin, root);
+  const resources = await capabilitySessionResourcePaths([], env, [
+    { directory: plugin, treeDigest: capabilityTreeDigest(files) },
+  ]);
+  return preferCapabilityPrompts(resources.templates!, resources.prompts);
+}
+
 describe("preferCapabilityPrompts", () => {
   test("the staged template wins over a shared namesake, read the way Pi reads it", async () => {
-    const { plugin } = await fixture();
+    const { plugin, root, env } = await fixture();
     const commands = join(plugin, "commands");
     await mkdir(join(commands, "nested.md"), { recursive: true });
     await writeFile(
@@ -122,7 +134,7 @@ describe("preferCapabilityPrompts", () => {
     } as const;
     const other = { ...shared, name: "other", filePath: "/shared/other.md" };
     const diagnostics = [{ type: "warning" as const, message: "kept", path: "/x" }];
-    const result = preferCapabilityPrompts([commands])({
+    const result = (await readApprovedPrompts(plugin, root, env))({
       prompts: [shared, other],
       diagnostics,
     });
@@ -144,8 +156,8 @@ describe("preferCapabilityPrompts", () => {
     expect(result.diagnostics).toBe(diagnostics);
   });
 
-  test("Pi's own reading of a staged template it kept is reused", async () => {
-    const { plugin } = await fixture();
+  test("SDK fallback rows from the staged directory are discarded", async () => {
+    const { plugin, root, env } = await fixture();
     const commands = join(plugin, "commands");
     await mkdir(commands, { recursive: true });
     const filePath = join(commands, "ork-kept.md");
@@ -153,12 +165,16 @@ describe("preferCapabilityPrompts", () => {
     const kept = {
       name: "ork-kept",
       description: "From Pi",
-      content: "Body\n",
+      content: "Stale body",
       sourceInfo: { path: filePath, source: "local", scope: "temporary", origin: "top-level" },
       filePath,
     } as const;
-    const result = preferCapabilityPrompts([commands])({ prompts: [kept], diagnostics: [] });
-    expect(result.prompts).toEqual([kept]);
+    const result = (await readApprovedPrompts(plugin, root, env))({
+      prompts: [kept],
+      diagnostics: [],
+    });
+    expect(result.prompts).toHaveLength(1);
+    expect(result.prompts[0]?.content).toBe("Body\n");
   });
 });
 

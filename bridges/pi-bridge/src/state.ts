@@ -398,6 +398,9 @@ export interface SessionState {
   capabilityPromptPaths?: string[];
   /** The private prompt template directories the attached session was built with. */
   capabilityPromptPathsLoaded?: string[];
+  /** Private template bytes captured at admission, never persisted. */
+  capabilityTemplates?: import("./capability-skills.js").CapabilityPromptSnapshot;
+  capabilityTemplatesLoaded?: SessionState["capabilityTemplates"];
   /**
    * What the latest resource load resolved, for the no-touch
    * `/capability-evidence` route. Names and paths only. Runtime-only.
@@ -407,7 +410,7 @@ export interface SessionState {
     loadedAt: string;
     loadedSkills: Array<{ name: string; path: string }>;
     loadedSkillsIncomplete?: true;
-    loadedPrompts: Array<{ name: string; path: string }>;
+    loadedPrompts: Array<{ name: string; path: string; treeDigest?: string }>;
     loadedPromptsIncomplete?: true;
   };
   /**

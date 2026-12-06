@@ -89,14 +89,17 @@ describe("session: continue", () => {
   test.each(["claude", "pi"] as const)(
     "the continuing step sends each activation's staged skills to its %s session",
     async (agent) => {
-      const approved = new Map<string, string>();
+      const approved = new Map<string, { directory: string; treeDigest: string }>();
       const lookups: Array<[string, string]> = [];
       world = await graphAgentWorld({
         agent,
         script: submittingScript(),
         capabilityPreflight: async ({ sessionKey, graphNode, provider }) => {
           expect(provider).toBe(agent);
-          approved.set(sessionKey, `/approved/${graphNode}`);
+          approved.set(sessionKey, {
+            directory: `/approved/${graphNode}`,
+            treeDigest: "sha256:test",
+          });
           return null;
         },
         capabilitySessionPlugins: async (sessionKey, _environmentId, provider) => {

@@ -38,6 +38,10 @@ import {
   type CapabilityTarget,
   type EffectiveAgentResources,
 } from "@orkestrator/protocol/capability-resources";
+import {
+  readSessionPluginTree,
+  SESSION_PLUGIN_LIMITS,
+} from "@orkestrator/protocol/node/capability-session-plugin";
 import { canonicalCapabilityJson } from "@orkestrator/protocol/capability-resources-resolve";
 
 import type { CapabilityArtifactStore } from "./artifact-store.js";
@@ -46,7 +50,6 @@ import { installName } from "./native-ownership.js";
 import { sha256 } from "./planning.js";
 import {
   CapabilityError,
-  readPackageTree,
   replaceDirectoryAtomically,
   sha256Hex,
   treeDigest,
@@ -61,8 +64,6 @@ export const SESSION_PLUGIN_NAME = "orkestrator-session";
 export const SESSION_PLUGINS_DIRECTORY = CAPABILITY_SESSION_PLUGINS_DIRECTORY;
 /** Bumped whenever the layout changes, so an old directory is never reused. */
 const SESSION_PLUGIN_FORMAT = 1;
-/** Bytes one session's plugin may hold. */
-export const SESSION_PLUGIN_LIMITS = { files: 2_000, bytes: 32 * 1024 * 1024 } as const;
 /** Unreferenced plugin directories younger than this are kept (a launch in flight). */
 const PRUNE_GRACE_MS = 60 * 60 * 1000;
 
@@ -84,6 +85,7 @@ const PRIVATE_KINDS_BY_PROVIDER: Partial<
   Record<CapabilityTarget["provider"], ReadonlySet<CapabilityComponent["kind"]>>
 > = {
   claude: PRIVATE_KINDS,
+  grok: PRIVATE_KINDS,
   pi: new Set<CapabilityComponent["kind"]>(["skill", "prompt"]),
 };
 
@@ -268,15 +270,7 @@ export async function stageSessionPlugin(input: {
 
 async function readBack(root: string, directory: string): Promise<string | null> {
   try {
-    const stat = await fs.lstat(directory);
-    if (!stat.isDirectory()) return null;
-    return treeDigest(
-      await readPackageTree(directory, {
-        within: root,
-        maxFiles: SESSION_PLUGIN_LIMITS.files + 1,
-        maxBytes: SESSION_PLUGIN_LIMITS.bytes + 64 * 1024,
-      }),
-    );
+    return treeDigest((await readSessionPluginTree(directory, root)).files);
   } catch {
     return null;
   }

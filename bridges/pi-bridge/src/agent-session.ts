@@ -648,9 +648,6 @@ export async function createPiSessionServices(
             ),
           }
         : {}),
-      ...(capabilityResources.prompts.length > 0
-        ? { promptsOverride: preferCapabilityPrompts(capabilityResources.prompts) }
-        : {}),
       // Kept after any `APPEND_SYSTEM.md` Pi discovers, which passing
       // `appendSystemPrompt` itself would switch off. Re-run on every reload,
       // after `preparePiMcp`, so it sees this attach's MCP connections.
@@ -963,6 +960,7 @@ function reloadSessionCommands(
         {
           skills: state.capabilitySkillPathsLoaded ?? [],
           prompts: state.capabilityPromptPathsLoaded ?? [],
+          templates: state.capabilityTemplatesLoaded,
         },
         loadedResources(session),
       );
@@ -1088,16 +1086,17 @@ export function coordinatorProjectSkillPaths(cwd: string = workingDirectory): st
 export function piResourceLoaderPolicy(
   state: Pick<
     SessionState,
-    "policy" | "readOnly" | "capabilitySkillPaths" | "capabilityPromptPaths"
+    "policy" | "readOnly" | "capabilitySkillPaths" | "capabilityPromptPaths" | "capabilityTemplates"
   >,
   cwd: string = workingDirectory,
   privateResources: CapabilityResourcePaths = effectiveCapabilityResources(state),
 ): {
   discovery: ReturnType<typeof projectResourceDiscoveryOptions> & {
     additionalSkillPaths?: string[];
-    additionalPromptTemplatePaths?: string[];
+    promptsOverride?: ReturnType<typeof preferCapabilityPrompts>;
   };
   projectTrusted: boolean;
+  capabilityTemplateRevision?: string;
 } {
   const discovery = projectResourceDiscoveryOptions(
     state.policy?.projectResources,
@@ -1131,11 +1130,17 @@ export function piResourceLoaderPolicy(
       ...(privateResources.skills.length > 0
         ? { additionalSkillPaths: privateResources.skills }
         : {}),
-      ...(privateResources.prompts.length > 0
-        ? { additionalPromptTemplatePaths: privateResources.prompts }
+      ...(privateResources.templates
+        ? {
+            promptsOverride: preferCapabilityPrompts(
+              privateResources.templates,
+              privateResources.prompts,
+            ),
+          }
         : {}),
     },
     projectTrusted: state.policy?.projectResources === true,
+    capabilityTemplateRevision: privateResources.templates?.revision,
   };
 }
 

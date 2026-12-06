@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 /**
  * Verification and launch preflight for `CapabilityService`
  * (docs/architecture/agent-capabilities-management.md, "Launching a
@@ -618,11 +619,11 @@ export class CapabilityPreflight {
    * the launch record, re-staged when it went missing. Empty for a session
    * launched without one.
    */
-  async sessionPlugins(
+  async sessionPluginBindings(
     sessionKey: string,
     environmentId: string,
     provider: AgentPlatform,
-  ): Promise<string[]> {
+  ): Promise<CapabilitySessionPlugin[]> {
     const state = await this.ctx.deps.storage.capabilities.loadCapabilityState();
     const record = matchingCapabilityLaunch(state, {
       nodeId: await this.ctx.deps.selfId(),
@@ -655,7 +656,7 @@ export class CapabilityPreflight {
           : undefined;
       },
     });
-    return [directory];
+    return [{ directory, treeDigest: record.treeDigest }];
   }
 
   /**

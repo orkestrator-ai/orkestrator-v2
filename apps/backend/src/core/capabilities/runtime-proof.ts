@@ -81,7 +81,12 @@ function privateFileEvidence(
   pluginDirectory: string,
   item: { kind?: string; name?: string; pathOrKey?: string },
 ):
-  { rows: Array<{ path: string }> | undefined; incomplete: boolean; expected: string } | undefined {
+  | {
+      rows: Array<{ path: string; treeDigest?: string }> | undefined;
+      incomplete: boolean;
+      expected: string;
+    }
+  | undefined {
   if (item.kind === "skill") {
     const directory = installName(item.name ?? "", item.pathOrKey ?? "", "directory");
     return {
@@ -134,7 +139,11 @@ export function gradeSessionEvidence(input: {
           ? privateFileEvidence(evidence, input.privatePluginDirectory, item)
           : undefined;
       const loaded = perFile
-        ? files?.rows?.some((row) => row.path === files.expected) === true
+        ? files?.rows?.some(
+            (row) =>
+              row.path === files.expected &&
+              (item.kind !== "prompt" || row.treeDigest === privateRecord.treeDigest),
+          ) === true
         : pluginLoaded;
       const what = item.kind === "prompt" ? "prompt template" : "skill";
       if (!loaded) {

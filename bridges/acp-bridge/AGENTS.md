@@ -148,6 +148,12 @@ the record would be dropped).
 Where standard ACP has no surface, Grok's own are used, each confirmed against
 the real binary (see the Grok section of `docs/development/upgrade-agents.md`).
 
+- **Private capability plugins use native stdio.** Verify the recorded tree,
+  copy its approved files into the child's private directory and send
+  `_meta.pluginDirs` on native new and load. The child runs with `--no-leader`
+  and must advertise `x.ai/pluginDirs`. The owning session keeps its binding
+  across detach and restart. Refuse a changed binding, read-only transition or
+  fork, and clean up the copy when the child exits.
 - **MCP elicitation is `_x.ai/mcp/elicit`.** `parkGrokElicitation` parks it as
   `mcp-form` or `mcp-url` and answers with `outcome`, never MCP's `action`, which
   Grok reads as malformed and cancels. A form the shared card cannot collect

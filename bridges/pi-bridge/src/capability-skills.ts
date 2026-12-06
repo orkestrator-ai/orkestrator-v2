@@ -8,9 +8,8 @@
  * (the same Orkestrator session plugin a Claude session receives) and names
  * it on each of that session's prompts as `capabilityPlugins`. This bridge
  * passes the directory's `skills/` folder to Pi's resource loader as the
- * session's own `additionalSkillPaths`, and its `commands/` folder (where the
- * plugin keeps prompts; a Pi session's plugin holds no other command kind) as
- * its own `additionalPromptTemplatePaths`. The pinned SDK keeps both per
+ * session's own `additionalSkillPaths`. The bridge snapshots its `commands/`
+ * templates at admission and supplies them through `promptsOverride`. The SDK keeps both per
  * session. Nothing is written into the shared Pi home, so no other Pi
  * session, provider or account sees them.
  *
@@ -28,7 +27,7 @@
  * inside the content-addressed directory it staged, which binds the loaded
  * bytes rather than a name.
  */
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type {
@@ -39,6 +38,7 @@ import type {
 import {
   CAPABILITY_SESSION_PLUGINS_DIR_ENV,
   MAX_CAPABILITY_SESSION_PLUGINS,
+  type CapabilitySessionPlugin,
 } from "@orkestrator/protocol/capability-resources";
 import {
   MAX_CAPABILITY_EVIDENCE_BYTES,
@@ -47,13 +47,15 @@ import {
   MAX_CAPABILITY_EVIDENCE_PATH,
   type CapabilitySessionEvidence,
 } from "@orkestrator/protocol/capability-evidence";
+import {
+  canonicalSessionPluginDirectory,
+  readVerifiedSessionPlugin,
+} from "@orkestrator/protocol/node/capability-session-plugin";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { loadSkills, parseFrontmatter } from "./pi-sdk.js";
 import type { SessionState } from "./state.js";
 
 const log = createLogger("bridge.pi");
-
-const DIGEST_NAME = /^[0-9a-f]{16,64}$/;
 
 /** The prompt body's `capabilityPlugins`, bounded; anything else is dropped. */
 export function parseCapabilityPlugins(value: unknown): string[] {
@@ -72,6 +74,13 @@ export interface CapabilityResourcePaths {
   skills: string[];
   /** Each accepted plugin's `commands/`, where the plugin keeps prompt templates. */
   prompts: string[];
+  templates?: CapabilityPromptSnapshot;
+}
+
+export interface CapabilityPromptSnapshot {
+  readonly revision: string;
+  readonly prompts: readonly PromptTemplate[];
+  readonly proof: ReadonlyMap<string, { content: string; treeDigest: string }>;
 }
 
 /**
@@ -82,22 +91,30 @@ export interface CapabilityResourcePaths {
 export async function capabilitySessionResourcePaths(
   plugins: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
+  bindings: readonly CapabilitySessionPlugin[] = [],
 ): Promise<CapabilityResourcePaths> {
   const accepted: CapabilityResourcePaths = { skills: [], prompts: [] };
-  if (plugins.length === 0) return accepted;
+  if (plugins.length === 0 && bindings.length === 0) return accepted;
   const root = env[CAPABILITY_SESSION_PLUGINS_DIR_ENV];
   if (!root || !isAbsolute(root)) {
+    if (bindings.length) throw new Error("No session capability root");
     log.warn("capability-skills.refused", { reason: "no-root", count: plugins.length });
     return accepted;
   }
   const realRoot = await realpath(root).catch(() => undefined);
   if (!realRoot) {
+    if (bindings.length) throw new Error("Missing session capability root");
     log.warn("capability-skills.refused", { reason: "root-missing", count: plugins.length });
     return accepted;
   }
-  for (const plugin of plugins) {
+  const verified = await Promise.all(
+    bindings.map((binding) => readVerifiedSessionPlugin(binding, realRoot)),
+  );
+  const privatePaths = bindings.length ? verified.map((plugin) => plugin.directory) : plugins;
+  for (const plugin of privatePaths) {
     const resources = await acceptableResources(plugin, realRoot);
     if (resources === "refused") {
+      if (bindings.length) throw new Error("Session capability directory changed");
       log.warn("capability-skills.refused", { reason: "outside-root", count: 1 });
       continue;
     }
@@ -106,6 +123,9 @@ export async function capabilitySessionResourcePaths(
     if (resources.prompts && !accepted.prompts.includes(resources.prompts))
       accepted.prompts.push(resources.prompts);
   }
+  if (accepted.prompts.length > 0 && verified.length > 0)
+    accepted.templates = verifiedPromptSnapshot(accepted.prompts, verified);
+
   return accepted;
 }
 
@@ -117,15 +137,8 @@ async function acceptableResources(
   path: string,
   realRoot: string,
 ): Promise<{ skills?: string; prompts?: string } | "refused"> {
-  if (!isAbsolute(path) || !DIGEST_NAME.test(basename(path))) return "refused";
-  try {
-    if ((await realpath(dirname(path))) !== realRoot) return "refused";
-    const entry = await lstat(path);
-    if (!entry.isDirectory() || entry.isSymbolicLink()) return "refused";
-  } catch {
-    return "refused";
-  }
-  const plugin = join(realRoot, basename(path));
+  const plugin = await canonicalSessionPluginDirectory(path, realRoot).catch(() => undefined);
+  if (!plugin) return "refused";
   const directory = async (name: string): Promise<string | undefined | "refused"> => {
     const target = join(plugin, name);
     try {
@@ -145,7 +158,7 @@ async function acceptableResources(
 
 type PrivateSetState = Pick<
   SessionState,
-  "capabilitySkillPaths" | "capabilityPromptPaths" | "readOnly" | "policy"
+  "capabilitySkillPaths" | "capabilityPromptPaths" | "capabilityTemplates" | "readOnly" | "policy"
 >;
 
 /** A read-only turn or a coordinator holds none: its boundary admits only what it already reads. */
@@ -172,6 +185,9 @@ export function effectiveCapabilityResources(state: PrivateSetState): Capability
   return {
     skills: effectiveCapabilitySkillPaths(state),
     prompts: effectiveCapabilityPromptPaths(state),
+    ...(holdsPrivateResources(state) && state.capabilityTemplates
+      ? { templates: state.capabilityTemplates }
+      : {}),
   };
 }
 
@@ -182,12 +198,16 @@ function samePaths(a: readonly string[], b: readonly string[]): boolean {
 /** True when the live session was built with another private set than it should hold. */
 export function capabilitySkillsNeedRebuild(
   state: PrivateSetState &
-    Pick<SessionState, "capabilitySkillPathsLoaded" | "capabilityPromptPathsLoaded">,
+    Pick<
+      SessionState,
+      "capabilitySkillPathsLoaded" | "capabilityPromptPathsLoaded" | "capabilityTemplatesLoaded"
+    >,
+  wanted = effectiveCapabilityResources(state),
 ): boolean {
-  const wanted = effectiveCapabilityResources(state);
   return (
     !samePaths(wanted.skills, state.capabilitySkillPathsLoaded ?? []) ||
-    !samePaths(wanted.prompts, state.capabilityPromptPathsLoaded ?? [])
+    !samePaths(wanted.prompts, state.capabilityPromptPathsLoaded ?? []) ||
+    wanted.templates?.revision !== state.capabilityTemplatesLoaded?.revision
   );
 }
 
@@ -217,11 +237,15 @@ export function preferCapabilitySkills(
  * non-empty line cut to 60 characters, the frontmatter `argument-hint`, and
  * the body. Undefined for a file Pi would skip.
  */
-function readPromptTemplate(filePath: string, baseDir: string): PromptTemplate | undefined {
+function readPromptTemplate(
+  filePath: string,
+  baseDir: string,
+  text: string,
+): PromptTemplate | undefined {
   let frontmatter: Record<string, unknown>;
   let body: string;
   try {
-    ({ frontmatter, body } = parseFrontmatter(readFileSync(filePath, "utf8")));
+    ({ frontmatter, body } = parseFrontmatter(text));
   } catch {
     return undefined;
   }
@@ -249,49 +273,51 @@ function readPromptTemplate(filePath: string, baseDir: string): PromptTemplate |
 }
 
 /**
- * Pi keeps the first prompt template by name and loads the session's own
- * directories last, so a shared namesake (`~/.pi/agent/prompts`) would win.
- * Put the session's templates first: Pi's own reading when it kept one, and
- * otherwise the file read the way Pi reads it. Only plain `.md` files directly
- * in the staged directory count; the backend writes no links or folders there.
+ * Capture private templates at admission. The SDK's shared-resource reload
+ * only uses this snapshot, even if the staged files are replaced meanwhile.
  */
-export function preferCapabilityPrompts(promptPaths: readonly string[]): (base: {
-  prompts: PromptTemplate[];
-  diagnostics: ResourceDiagnostic[];
-}) => {
-  prompts: PromptTemplate[];
-  diagnostics: ResourceDiagnostic[];
-} {
-  return (base) => {
-    const byPath = new Map(base.prompts.map((prompt) => [prompt.filePath, prompt]));
-    const selected: PromptTemplate[] = [];
-    const names = new Set<string>();
-    for (const directory of promptPaths) {
-      let entries: string[];
-      try {
-        entries = readdirSync(directory).sort();
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (!entry.endsWith(".md")) continue;
-        const filePath = join(directory, entry);
-        try {
-          if (!lstatSync(filePath).isFile()) continue;
-        } catch {
-          continue;
-        }
-        const template = byPath.get(filePath) ?? readPromptTemplate(filePath, directory);
-        if (!template || names.has(template.name)) continue;
-        names.add(template.name);
-        selected.push(template);
-      }
+function verifiedPromptSnapshot(
+  promptPaths: readonly string[],
+  plugins: readonly Awaited<ReturnType<typeof readVerifiedSessionPlugin>>[],
+): CapabilityPromptSnapshot {
+  const prompts: PromptTemplate[] = [];
+  const names = new Set<string>();
+  const proof = new Map<string, { content: string; treeDigest: string }>();
+  const hash = createHash("sha256");
+  for (const plugin of plugins) {
+    const commands = join(plugin.directory, "commands");
+    if (!promptPaths.includes(commands)) continue;
+    for (const file of plugin.files.sort((a, b) => a.path.localeCompare(b.path))) {
+      if (!/^commands\/[^/]+\.md$/.test(file.path)) continue;
+      const filePath = join(plugin.directory, file.path);
+      const template = readPromptTemplate(filePath, commands, file.content.toString("utf8"));
+      if (!template || names.has(template.name)) continue;
+      names.add(template.name);
+      const binding = plugin.treeDigest;
+      proof.set(filePath, { content: template.content, treeDigest: binding });
+      hash.update(JSON.stringify([filePath, binding]));
+      prompts.push(template);
     }
-    return {
-      prompts: [...selected, ...base.prompts.filter((prompt) => !names.has(prompt.name))],
-      diagnostics: base.diagnostics,
-    };
-  };
+  }
+  return { prompts, proof, revision: hash.digest("hex") };
+}
+
+/** Private copies win by name. The SDK is never given their directories to scan. */
+export function preferCapabilityPrompts(
+  snapshot: CapabilityPromptSnapshot,
+  directories: readonly string[],
+) {
+  const names = new Set(snapshot.prompts.map((prompt) => prompt.name));
+  const roots = new Set(directories);
+  return (base: { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] }) => ({
+    prompts: [
+      ...snapshot.prompts.map((prompt) => ({ ...prompt, sourceInfo: { ...prompt.sourceInfo } })),
+      ...base.prompts.filter(
+        (prompt) => !names.has(prompt.name) && !roots.has(dirname(prompt.filePath)),
+      ),
+    ],
+    diagnostics: base.diagnostics,
+  });
 }
 
 function text(value: unknown, limit: number): string | undefined {
@@ -299,7 +325,7 @@ function text(value: unknown, limit: number): string | undefined {
 }
 
 /** A resolved skill or template as the SDK reports it; only the name and file are read. */
-type LoadedFile = { name?: unknown; filePath?: unknown };
+type LoadedFile = { name?: unknown; filePath?: unknown; content?: unknown };
 
 /**
  * Records the private sets the resource loader used and the skills and
@@ -315,6 +341,7 @@ export function noteCapabilityLoad(
 ): void {
   state.capabilitySkillPathsLoaded = [...loadedWith.skills];
   state.capabilityPromptPathsLoaded = [...loadedWith.prompts];
+  state.capabilityTemplatesLoaded = loadedWith.templates;
   const snapshot: NonNullable<SessionState["capabilityEvidence"]> = {
     generation: (state.capabilityEvidence?.generation ?? 0) + 1,
     loadedAt: now(),
@@ -329,7 +356,14 @@ export function noteCapabilityLoad(
     const name = text(file.name, MAX_CAPABILITY_EVIDENCE_NAME);
     const path = text(file.filePath, MAX_CAPABILITY_EVIDENCE_PATH);
     if (name && path && rows.length < MAX_CAPABILITY_EVIDENCE_ENTRIES) {
-      const row = { name, path };
+      const approved = kind === "prompt" ? loadedWith.templates?.proof.get(path) : undefined;
+      const row = {
+        name,
+        path,
+        ...(approved && approved.content === file.content
+          ? { treeDigest: approved.treeDigest }
+          : {}),
+      };
       const bytes =
         Buffer.byteLength(JSON.stringify(row)) +
         (kind === "skill" ? Buffer.byteLength(JSON.stringify(name)) + 2 : 1);

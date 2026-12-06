@@ -49,9 +49,10 @@ export interface CapabilitySessionEvidence {
   loadedSkillsIncomplete?: true;
   /**
    * The prompt templates the load resolved with the file each one loads
-   * from, for a provider that reports them (Pi). Bound like `loadedSkills`.
+   * from, for a provider that reports them (Pi). A private template carries
+   * the verified digest of the staged tree its bytes came from.
    */
-  loadedPrompts?: Array<{ name: string; path: string }>;
+  loadedPrompts?: Array<{ name: string; path: string; treeDigest?: string }>;
   /** Some loaded prompt template rows could not fit the bridge or reader budget. */
   loadedPromptsIncomplete?: true;
   /** Skill names the agent invoked in this bridge process, oldest first. */
@@ -80,15 +81,24 @@ function names(value: unknown): string[] {
 }
 
 /** `{ name, path }` rows from an untrusted list, bounded; malformed rows are dropped. */
-function loadedFiles(value: unknown): Array<{ name: string; path: string }> {
-  const rows: Array<{ name: string; path: string }> = [];
+function loadedFiles(
+  value: unknown,
+  includeDigest = false,
+): NonNullable<CapabilitySessionEvidence["loadedPrompts"]> {
+  const rows: NonNullable<CapabilitySessionEvidence["loadedPrompts"]> = [];
   if (!Array.isArray(value)) return rows;
   for (const candidate of value.slice(0, MAX_CAPABILITY_EVIDENCE_ENTRIES)) {
     if (!candidate || typeof candidate !== "object") continue;
     const row = candidate as Record<string, unknown>;
     const name = text(row.name, MAX_CAPABILITY_EVIDENCE_NAME);
     const path = text(row.path, MAX_CAPABILITY_EVIDENCE_PATH);
-    if (name && path) rows.push({ name, path });
+    const treeDigest =
+      includeDigest &&
+      typeof row.treeDigest === "string" &&
+      /^sha256:[0-9a-f]{64}$/.test(row.treeDigest)
+        ? row.treeDigest
+        : undefined;
+    if (name && path) rows.push({ name, path, ...(treeDigest ? { treeDigest } : {}) });
   }
   return rows;
 }
@@ -125,7 +135,7 @@ export function parseCapabilitySessionEvidence(body: unknown): CapabilitySession
     }
   }
   const loadedSkills = loadedFiles(record.loadedSkills);
-  const loadedPrompts = loadedFiles(record.loadedPrompts);
+  const loadedPrompts = loadedFiles(record.loadedPrompts, true);
   const providerVersion = text(record.providerVersion, 128);
   return {
     state: "evidence",

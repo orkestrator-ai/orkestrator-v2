@@ -570,6 +570,23 @@ describe("session launch on a host", () => {
     expect(entry?.liveSemantics).toBe("new-session-required");
   });
 
+  test("a Grok host launch records an approved session-only skill binding", async () => {
+    const { command } = await fleet();
+    await sessionToolkit(command, true);
+    const effective = await command.service.preflightSession({
+      environmentId: "env-1",
+      provider: "grok",
+      sessionKey: "s1",
+    });
+    expect(effective?.launchBlockers).toEqual([]);
+    const [binding] = await command.service.sessionPluginBindings("s1", "env-1", "grok");
+    expect(binding?.treeDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(
+      await fs.readFile(path.join(binding!.directory, "skills/private-skill/SKILL.md"), "utf8"),
+    ).toContain("Only for this session.");
+    expect(await command.service.sessionPluginBindings("s2", "env-1", "grok")).toEqual([]);
+  });
+
   test("a required session-only skill reaches that Pi session alone, as its own skill folder", async () => {
     const { command } = await fleet();
     const { inspection } = await sessionToolkit(command, true);

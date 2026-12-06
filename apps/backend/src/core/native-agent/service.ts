@@ -3252,8 +3252,17 @@ export class NativeAgentService {
       logicalSessionKey: input.logicalSessionKey,
       ...(input.policy ? { policy: input.policy } : {}),
     });
+    const capabilityPlugins =
+      input.agent === "pi" || input.agent === "grok"
+        ? await this.options.capabilitySessionPlugins?.(
+            input.logicalSessionKey,
+            input.environmentId,
+            input.agent,
+          )
+        : undefined;
     const options = {
       clientSessionKey: input.logicalSessionKey,
+      ...(capabilityPlugins?.length ? { capabilityPlugins } : {}),
       model: input.model,
       effort: input.reasoningEffort,
       mode: input.sessionMode,

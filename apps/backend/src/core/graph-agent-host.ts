@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { isGraphReviewConsolidationNode } from "./graph-agent-builtins.js";
@@ -468,7 +469,7 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
     );
   }
 
-  async capabilityPlugins(branch: AgentBranchRecord): Promise<string[]> {
+  async capabilityPlugins(branch: AgentBranchRecord): Promise<CapabilitySessionPlugin[]> {
     if (!isAgentPlatform(branch.agent)) return [];
     const launchKey = graphAgentSessionKey(this.context.run.id, this.context.activation.key);
     return (

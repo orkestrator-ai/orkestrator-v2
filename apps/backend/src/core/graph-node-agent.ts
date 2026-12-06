@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 /**
  * The graph agent node executor (plan P2.4, report §5.5, §6.5, §8.3; D12,
  * D15).
@@ -105,7 +106,7 @@ export interface GraphAgentExecutorDependencies {
     sessionKey: string,
     environmentId: string,
     provider: import("@orkestrator/protocol/agent-platforms").AgentPlatform,
-  ) => Promise<string[]>;
+  ) => Promise<CapabilitySessionPlugin[]>;
   storage: { getEnvironment(environmentId: string): Promise<Environment | null> };
   providers: GraphAgentProviders;
   questions: GraphAgentQuestions;

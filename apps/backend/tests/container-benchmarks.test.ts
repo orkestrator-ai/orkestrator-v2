@@ -28,8 +28,11 @@ import {
 import { startDockerContainer } from "../src/core/containers/start";
 import {
   attributeCalls,
+  callDurations,
+  callKey,
   collectBreakdowns,
   freshIdentities,
+  gatewayShareMs,
   totalsBy,
   type CallIdentities,
 } from "./container-benchmark-attribution";
@@ -79,13 +82,16 @@ async function timed<T>(
 
 /**
  * The Docker calls made while it runs, each tagged with the step that was
- * current. Arguments are held only until `attributeCalls` reduces them to a
- * verb and a target; nothing else reads or keeps them.
+ * current and timed through its own completion. Arguments are held only until
+ * `attributeCalls` or `callDurations` reduces them to a verb and a target;
+ * nothing else reads or keeps them.
  */
 function recordDockerCalls() {
-  const calls: Array<{ step: string; args: readonly string[] }> = [];
+  const calls: Array<{ step: string; args: readonly string[]; durationMs: Promise<number> }> = [];
   let step = "";
-  const stop = observeCommandInvocations("docker", (args) => calls.push({ step, args: [...args] }));
+  const stop = observeCommandInvocations("docker", (args, durationMs) =>
+    calls.push({ step, args: [...args], durationMs }),
+  );
   return {
     calls,
     stop,
@@ -100,7 +106,7 @@ function recordDockerTimings(step: string, ids: CallIdentities) {
   const timings: Array<{ key: string; durationMs: Promise<number> }> = [];
   const seen: Record<string, number> = {};
   const stop = observeCommandInvocations("docker", (args, durationMs) => {
-    const call = Object.keys(attributeCalls([{ step, args }], ids))[0]!;
+    const call = callKey({ step, args }, ids);
     seen[call] = (seen[call] ?? 0) + 1;
     timings.push({ key: `${call} #${seen[call]}`, durationMs });
   });
@@ -334,16 +340,23 @@ async function freshRuntime(id: string, mode: "restricted" | "full", attribute =
       outcomes: [],
     },
   });
-  return {
-    fixture,
-    containerId,
-    mode,
-    phases,
-    dockerCalls,
-    callBreakdown: recorder
-      ? attributeCalls(recorder.calls, freshIdentities(recorder.calls, containerId))
-      : null,
-  };
+  let attribution: {
+    callBreakdown: Record<string, number>;
+    dockerCallMs: Record<string, number>;
+    gatewayShareMs: number;
+  } | null = null;
+  if (recorder) {
+    const ids = freshIdentities(recorder.calls, containerId);
+    const calls = await Promise.all(
+      recorder.calls.map(async (call) => ({ ...call, durationMs: await call.durationMs })),
+    );
+    attribution = {
+      callBreakdown: attributeCalls(calls, ids),
+      dockerCallMs: callDurations(calls, ids),
+      gatewayShareMs: gatewayShareMs(calls, ids, phases["startToReady.gateway"]!),
+    };
+  }
+  return { fixture, containerId, mode, phases, dockerCalls, attribution };
 }
 
 describe("container baselines", () => {
@@ -367,17 +380,27 @@ describe("container baselines", () => {
       };
       const freshCalls: number[] = [];
       const freshBreakdowns: Array<Record<string, number>> = [];
+      const freshCallMs: Record<string, number[]> = {};
+      const gatewayShare: number[] = [];
+      const runtimePath: number[] = [];
       let last: Awaited<ReturnType<typeof freshRuntime>> | null = null;
       const incomplete: string[] = [];
       for (let index = 0; index < 5; index += 1) {
         const started = performance.now();
         try {
           const runtime = await freshRuntime(`env-${RUN}-fresh-${index}`, "restricted", true);
+          const total = performance.now() - started;
           last = runtime;
-          fresh.total!.push(performance.now() - started);
+          fresh.total!.push(total);
           for (const [phase, ms] of Object.entries(runtime.phases)) fresh[phase]!.push(ms);
           freshCalls.push(runtime.dockerCalls);
-          if (runtime.callBreakdown) freshBreakdowns.push(runtime.callBreakdown);
+          const attribution = runtime.attribution!;
+          freshBreakdowns.push(attribution.callBreakdown);
+          for (const [key, ms] of Object.entries(attribution.dockerCallMs)) {
+            (freshCallMs[key] ??= []).push(ms);
+          }
+          gatewayShare.push(attribution.gatewayShareMs);
+          runtimePath.push(total - attribution.gatewayShareMs);
         } catch (error) {
           // Recorded, not retried: a fail-closed firewall start is a result.
           incomplete.push(
@@ -396,6 +419,14 @@ describe("container baselines", () => {
         dockerCallsByPhase: collectBreakdowns(freshBreakdowns.map((entry) => totalsBy(entry, 0))),
         dockerCallsByTarget: collectBreakdowns(freshBreakdowns.map((entry) => totalsBy(entry, 1))),
         dockerCallBreakdown: collectBreakdowns(freshBreakdowns),
+        // Each call's duration (`<step> <container> <verb> #n`), and the
+        // fresh start split into the egress gateway's share (its boot step
+        // and its create) and the runtime's own path (the rest of `total`).
+        dockerCallMs: Object.fromEntries(
+          Object.entries(freshCallMs).map(([key, samples]) => [key, summarize(samples)]),
+        ),
+        gatewayShare: summarize(gatewayShare),
+        runtimePath: summarize(runtimePath),
         incomplete,
       };
 

@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   attributeCalls,
+  callDurations,
   collectBreakdowns,
   createdName,
   dockerVerb,
   freshIdentities,
+  gatewayShareMs,
   totalsBy,
 } from "./container-benchmark-attribution";
 
@@ -122,5 +124,49 @@ describe("benchmark Docker call attribution", () => {
     }
     expect(collectBreakdowns([])).toEqual({});
     expect(attributeCalls([], { runtime: [], gateway: [] })).toEqual({});
+  });
+
+  test("times each call content-free and splits off the egress gateway's share", () => {
+    const calls = [
+      { step: "storage", args: ["volume", "create", "/private/path"], durationMs: 40 },
+      { step: "create", args: ["create", "--name", "runtime-egress", "image"], durationMs: 170 },
+      {
+        step: "create",
+        args: ["create", "--name", "runtime", "--network", "container:gateway-id", "image"],
+        durationMs: 160,
+      },
+      { step: "boot.gateway", args: ["inspect", "runtime-id"], durationMs: 30 },
+      { step: "boot.gateway", args: ["start", "runtime-egress"], durationMs: 200 },
+      {
+        step: "boot.gateway",
+        args: ["exec", "runtime-egress", "sh", "-c", "secret"],
+        durationMs: 900,
+      },
+      { step: "boot.runtimeStart", args: ["start", "runtime-id"], durationMs: 140 },
+      { step: "boot.ready", args: ["exec", "runtime-id", "sh"], durationMs: 700 },
+      { step: "boot.ready", args: ["exec", "runtime-id", "sh"], durationMs: 600 },
+      { step: "copy", args: ["cp", "runtime-egress:/seed", "/out"], durationMs: 25 },
+    ];
+    const ids = freshIdentities(calls, "runtime-id");
+    const durations = callDurations(calls, ids);
+    expect(durations).toEqual({
+      "storage other volume create #1": 40,
+      "create gateway create #1": 170,
+      "create runtime create #1": 160,
+      "boot.gateway runtime inspect #1": 30,
+      "boot.gateway gateway start #1": 200,
+      "boot.gateway gateway exec #1": 900,
+      "boot.runtimeStart runtime start #1": 140,
+      "boot.ready runtime exec #1": 700,
+      "boot.ready runtime exec #2": 600,
+      "copy gateway cp #1": 25,
+    });
+    // Keys carry only the step, the container and the verb.
+    expect(JSON.stringify(durations)).not.toMatch(/private|secret|image|seed/);
+    // The gateway boot step's wall time counts whole, runtime inspect included;
+    // outside it only calls on the gateway count (its create, the copy).
+    expect(gatewayShareMs(calls, ids, 1_150)).toBe(1_150 + 170 + 25);
+    expect(gatewayShareMs(calls, { runtime: ["runtime-id"], gateway: [] }, 0)).toBe(0);
+    expect(callDurations([], ids)).toEqual({});
   });
 });

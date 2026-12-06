@@ -236,7 +236,7 @@ export class OpenCode2TranscriptState {
     this.sessions.delete(sessionId);
   }
 
-  /** Only a live stream can vouch that nothing changed. */
+  /** REST checks the revert marker; a live stream covers message changes. */
   canAnswerUnchanged(): boolean {
     return this.live();
   }
@@ -402,18 +402,22 @@ export async function openCode2TranscriptSnapshot(
   options: OpenCode2TranscriptReadOptions,
   onUnknown?: (type: string) => void,
   liveSessions?: OpenCode2LiveSessions,
+  readSession = () => client.getSession(sessionId),
 ): Promise<ProviderTranscriptSnapshot | { unchanged: true; sourceToken: string }> {
-  const session = await client.getSession(sessionId).catch((error: unknown) => {
+  const count = readLimit(options.limit);
+  const tokenOf = () =>
+    `opencode2:${state.historyEpoch(sessionId)}:${state.revision(sessionId)}:${count}:${options.targetBytes}`;
+  const session = await readSession().catch((error: unknown) => {
     if (error instanceof OpenCode2RequestError && error.status === 404) return undefined;
     throw error;
   });
   const revert = openCode2RevertMarker(session);
+  // A revert marker this state had not seen moves the revision and the epoch.
   state.syncRevert(sessionId, revert?.messageId);
   const revision = state.revision(sessionId);
   const historyEpoch = state.historyEpoch(sessionId);
-  const count = readLimit(options.limit);
-  const sourceToken = `opencode2:${historyEpoch}:${revision}:${count}:${options.targetBytes}`;
-  if (state.canAnswerUnchanged() && options.knownSourceToken === sourceToken) {
+  const sourceToken = tokenOf();
+  if (session && state.canAnswerUnchanged() && options.knownSourceToken === sourceToken) {
     return { unchanged: true, sourceToken };
   }
   let page;

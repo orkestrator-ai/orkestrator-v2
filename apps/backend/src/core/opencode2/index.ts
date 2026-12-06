@@ -81,6 +81,7 @@ export {
   type OpenCodeServerKind,
 } from "./listener-identity.js";
 export { readOpenCode2ModelCatalogue } from "./models.js";
+export { withOpenCode2ObserverRound } from "./observer-round.js";
 export { OpenCodeProviderLoginSlot } from "./provider-login-slot.js";
 export {
   OPENCODE2_CREDENTIAL_PLUGIN_ID,

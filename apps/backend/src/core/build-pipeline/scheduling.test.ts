@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { InteractionDeadline } from "@orkestrator/protocol/agent-interaction-deadline";
+import { HttpBridgeProvider } from "../http-bridge/provider.js";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
@@ -302,6 +304,144 @@ describe("build pipeline obligations", () => {
 });
 
 describe("BuildPipelineService keyed scheduling", () => {
+  test.each([false, true])(
+    "answers an approval on the next scheduled pass while status is slow (revisions: %s)",
+    async (revisions) => {
+      const context = await fixture({ completed: 0, active: 1 });
+      const base = [...context.providers.values()][0]!;
+      const time = new ManualTime(Date.now());
+      const heldStatus = deferred();
+      let approval: InteractionDeadline | undefined;
+      let expired = false;
+      const decisions: Array<{ at: number; body: unknown }> = [];
+      const statusTimes: number[] = [];
+      const sideTimes: number[] = [];
+      const delays = new Map<number, () => void>();
+      let closing = false;
+      const sleep = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (closing) return resolve();
+          const handle = time.setTimeout(() => {
+            delays.delete(handle);
+            resolve();
+          }, ms);
+          delays.set(handle, resolve);
+        });
+      const updateJournal = context.storage.updateAgentInteractionResolutionJournal.bind(
+        context.storage,
+      );
+      const journal = spyOn(
+        context.storage,
+        "updateAgentInteractionResolutionJournal",
+      ).mockImplementation(async (...args) => {
+        if (approval && decisions.length === 0) await sleep(50);
+        return updateJournal(...args);
+      });
+      const bridge = new HttpBridgeProvider(
+        { agent: "codex", baseUrl: "http://bridge.invalid", authToken: "fixture" },
+        (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input));
+          if (url.pathname.endsWith("/status")) {
+            statusTimes.push(time.now());
+            if (approval) await heldStatus.promise;
+            return Response.json({
+              status: "running",
+              ...(revisions ? { stateRevision: "fixture:1" } : {}),
+            });
+          }
+          if (url.pathname.endsWith("/approvals")) {
+            if (approval) {
+              sideTimes.push(time.now());
+              await sleep(75);
+            }
+            return Response.json({
+              approvals:
+                approval && !expired && decisions.length === 0
+                  ? [
+                      {
+                        approvalId: "short-approval",
+                        threadId: "fixture",
+                        kind: "command",
+                        command: "ls",
+                        cwd: "/work",
+                        actionable: true,
+                        requestedAt: approval.requestedAt,
+                        expiresAt: approval.expiresAt,
+                      },
+                    ]
+                  : [],
+            });
+          }
+          if (url.pathname.endsWith("/approvals/short-approval") && init?.method === "POST") {
+            await sleep(25);
+            if (expired) return new Response(null, { status: 409 });
+            decisions.push({ at: time.now(), body: JSON.parse(String(init.body)) });
+            approval!.settle();
+            return Response.json({ status: "resolved" });
+          }
+          if (url.pathname.endsWith("/interactions")) return Response.json({ interactions: [] });
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+        undefined,
+        undefined,
+        undefined,
+        { setTimeout: time.timerFactory.set, clearTimeout: time.timerFactory.clear },
+      );
+      const supervisor = service(context, "keyed", time, {
+        provider: async () =>
+          Object.assign(base, {
+            observeSession: bridge.observeSession.bind(bridge),
+            canJoinInteractionObservation: bridge.canJoinInteractionObservation.bind(bridge),
+            interactions: bridge.interactions,
+          }),
+      });
+      try {
+        await supervisor.init();
+        await settleKeyedWork(time, [supervisor]);
+        expect(statusTimes).toHaveLength(1);
+        const raisedAt = time.now();
+        approval = new InteractionDeadline({
+          windowMs: 2_000,
+          onExpire: () => {
+            expired = true;
+          },
+          clock: {
+            now: time.now,
+            setTimeout: (callback, ms) => time.setTimeout(callback, ms),
+            clearTimeout: (handle) => time.clear(handle),
+          },
+        });
+        await advanceKeyedWork(time, [supervisor], 1_499, 1_499);
+        expect(decisions).toEqual([]);
+        await advanceKeyedWork(time, [supervisor], 1, 1, { allowInFlight: 1 });
+        // Advance past the gate, three side reads, journal writes and POST on
+        // the very same clock as the approval's deadline.
+        for (let elapsed = 0; elapsed < 500 && decisions.length === 0; elapsed += 5) {
+          await time.advance(5);
+          await settleKeyedWork(time, [supervisor], { allowInFlight: 1, maxRounds: 2 });
+        }
+        expect(statusTimes).toEqual(revisions ? [raisedAt, raisedAt + 1_500] : [raisedAt]);
+        expect(heldStatus.settled).toBe(false);
+        expect(sideTimes.slice(0, 3)).toHaveLength(3);
+        expect(sideTimes[0]).toBe(raisedAt + (revisions ? 1_600 : 1_500));
+        expect(decisions).toEqual([{ at: expect.any(Number), body: { decision: "deny" } }]);
+        expect(decisions[0]!.at).toBeLessThan(approval.expiresAt);
+        expect(expired).toBe(false);
+      } finally {
+        closing = true;
+        for (const [handle, resolve] of delays) {
+          time.clear(handle);
+          resolve();
+        }
+        delays.clear();
+        journal.mockRestore();
+        approval?.settle();
+        approval = undefined;
+        heldStatus.resolve();
+      }
+    },
+  );
+
   test("old and new drivers make the same transitions from one persisted fixture", async () => {
     const outcomes: Record<string, unknown> = {};
     const seeded = await fixture({ completed: 30, active: 2 });

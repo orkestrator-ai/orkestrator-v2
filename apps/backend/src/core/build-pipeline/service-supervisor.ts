@@ -37,7 +37,6 @@ import {
   type BuildPipelineProvider,
   ProviderUnavailableError,
   AmbiguousPromptDispatchError,
-  readProviderStatus,
   type ProviderExecutionMode,
 } from "./provider.js";
 import { buildPipelineKanbanUpdate } from "./kanban-lifecycle.js";
@@ -117,11 +116,8 @@ import {
   deferPipelineSessionUsage,
   sharedTranscriptRead,
 } from "./session-usage.js";
-import {
-  hasProgressSnapshot,
-  readTranscriptProgressSample,
-  type ProgressSample,
-} from "../native-agent/index.js";
+import type { ProgressSample } from "../native-agent/index.js";
+import { refreshMovedPipelineTranscript } from "./transcript-bounded-refresh.js";
 import type { BuildPipelineContext } from "./context.js";
 import type { BuildPipelineAgents } from "./service-agents.js";
 import type { BuildPipelineRecovery } from "./service-recovery.js";
@@ -156,6 +152,7 @@ import {
   undeliveredLongChecks,
 } from "./long-checks.js";
 import { detachedLongCheckPolicyAllows } from "../native-agent/index.js";
+import { observePipelinePass } from "./pass-observation.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("build-pipeline");
@@ -702,9 +699,20 @@ export class BuildPipelineSupervisor {
     }
     const currentAgent = sessionAgent(pipeline, session);
     const provider = await this.agents.provider(pipeline, currentAgent);
-    if (await this.interactions.enforcePendingInteraction(pipeline, provider, session)) {
-      return;
-    }
+    // The interaction snapshot and the status read share one conditional
+    // bridge request where the bridge reports state revisions (L-1).
+    const observed = await observePipelinePass({
+      provider,
+      sessionId: session.sdkSessionId,
+      requestId:
+        session.structuredRequestId ??
+        (pipeline.activePromptContext?.sessionId === session.sdkSessionId
+          ? pipeline.activePromptContext.requestId
+          : undefined),
+      enforcePendingInteraction: () =>
+        this.interactions.enforcePendingInteraction(pipeline, provider, session),
+    });
+    if (observed.handled) return;
     // Read as data. A bridge that answers with a terminal turn error is
     // reachable, so this must reach both the reconnect-clearing block below —
     // otherwise a stale `reconnectAttempt` outlives the harness it accused —
@@ -720,14 +728,7 @@ export class BuildPipelineSupervisor {
       interruption,
       contextUsage,
       usagePending,
-    } = await readProviderStatus(
-      provider,
-      session.sdkSessionId,
-      session.structuredRequestId ??
-        (pipeline.activePromptContext?.sessionId === session.sdkSessionId
-          ? pipeline.activePromptContext.requestId
-          : undefined),
-    );
+    } = observed.status;
     // Only the harness that was recorded as unreachable can clear its own
     // reconnect attempt. A stage transition resolves the *next* step's provider
     // before it records that step's session, so a failure there belongs to a
@@ -1385,18 +1386,22 @@ export class BuildPipelineSupervisor {
 
   /**
    * {@link refreshTranscript}, but the whole transcript is read only when it
-   * may have moved since the committed copy.
+   * may have moved since the committed copy, and then only the part that
+   * moved where the provider can prove the rest did not.
    *
    * A bounded progress probe goes first: a conditional read of the newest
    * messages, answered `unchanged` from the provider's source token without a
    * body. Only summary probes track revisions outside the tail; legacy probes
    * cannot skip a checkpoint read. When a summary matches the probe the
    * committed copy was read under, nothing
-   * else is read and the answer is "unchanged". Otherwise — a moved probe, no
-   * baseline yet (a new session, a backend restart), or a probe that failed
-   * and so taught nothing — the whole transcript is read as before, and the
-   * probe becomes the new baseline. The probe always precedes the read, so a
-   * baseline never describes content newer than the copy it vouches for.
+   * else is read and the answer is "unchanged". A moved probe refreshes the
+   * copy the last refresh observed from a bounded raw window when the probe
+   * certifies every older row unchanged (`transcript-bounded-refresh.ts`).
+   * Otherwise — no copy yet (a new session, a backend restart), a probe that
+   * failed and so taught nothing, or one that cannot certify the splice —
+   * the whole transcript is read as before, and the probe becomes the new
+   * baseline. The probe always precedes the read, so a baseline never
+   * describes content newer than the copy it vouches for.
    *
    * `force` reads the whole transcript even when the probe matches (the pass
    * that sees a turn end). `read` supplies the whole read, so a caller that
@@ -1408,28 +1413,12 @@ export class BuildPipelineSupervisor {
     provider: BuildPipelineProvider,
     options: { force?: boolean; read?: () => Promise<readonly unknown[]> } = {},
   ): Promise<boolean> {
-    let whole: Promise<readonly unknown[]> | undefined;
-    const readWhole = () =>
-      (whole ??= options.read ? options.read() : provider.messages(session.sdkSessionId));
-    if (!hasProgressSnapshot(provider)) {
-      return this.refreshTranscript(session, provider, await readWhole());
-    }
-    const checkpoints = this.ctx.transcriptCheckpoints;
-    let probe: ProgressSample | undefined;
-    try {
-      probe = await readTranscriptProgressSample({
-        provider,
-        sessionId: session.sdkSessionId,
-        known: checkpoints.knownProbe(session),
-        // An oversized tail row is hashed from the exact tail; take it from the
-        // whole read this pass is about to need anyway.
-        fallbackRead: async () => Array.from(await readWhole()),
-      });
-    } catch {
-      // Nothing learned: the whole read below decides, as before the probe.
-    }
-    if (!options.force && probe && checkpoints.matchesProbe(session, probe)) return false;
-    return this.refreshTranscript(session, provider, await readWhole(), probe);
+    return refreshMovedPipelineTranscript({
+      checkpoints: this.ctx.transcriptCheckpoints,
+      session,
+      provider,
+      ...options,
+    });
   }
 
   shouldPersistTranscript(session: PipelineSession): boolean {

@@ -668,12 +668,30 @@ const TRANSCRIPT_FINGERPRINT_PREFIX = "tf3:";
  * Bounded probes gate these reads; once paid for, every retained row matters.
  */
 export function transcriptFingerprint(messages: readonly unknown[]): string {
+  return measuredTranscriptFingerprint(messages).fingerprint;
+}
+
+/**
+ * {@link transcriptFingerprint} and the UTF-16 length of the rows it
+ * serialized, from the same pass: a byte estimate for bounding a retained
+ * copy without serializing the transcript a second time.
+ */
+export function measuredTranscriptFingerprint(messages: readonly unknown[]): {
+  fingerprint: string;
+  serializedLength: number;
+} {
   const digest = createHash("sha256").update(String(messages.length));
+  let serializedLength = 0;
   for (const message of messages) {
+    const serialized = JSON.stringify(message) ?? "";
+    serializedLength += serialized.length;
     digest.update("\0");
-    digest.update(JSON.stringify(message) ?? "");
+    digest.update(serialized);
   }
-  return `${TRANSCRIPT_FINGERPRINT_PREFIX}${messages.length}:${digest.digest("hex").slice(0, 32)}`;
+  return {
+    fingerprint: `${TRANSCRIPT_FINGERPRINT_PREFIX}${messages.length}:${digest.digest("hex").slice(0, 32)}`,
+    serializedLength,
+  };
 }
 
 /**

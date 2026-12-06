@@ -1,3 +1,4 @@
+import { readOpenCode2ObserverSession } from "./observer-round.js";
 /**
  * The read side of an OpenCode 2.x provider: transcript windows and pages,
  * session state, the interactive snapshot, usage and interaction cards
@@ -26,6 +27,7 @@ import {
   openCode2RunBoundary,
   openCode2SessionState,
   type OpenCode2BackgroundTaskReader,
+  type OpenCode2SessionRound,
   type OpenCode2RunBoundary,
   type OpenCode2SessionState,
 } from "./session-state.js";
@@ -96,6 +98,7 @@ export class OpenCode2SessionReads {
       options,
       (type) => this.recordUnknown(type),
       this.liveSessions,
+      () => readOpenCode2ObserverSession(this, sessionId, () => this.client.getSession(sessionId)),
     );
   }
 
@@ -117,6 +120,7 @@ export class OpenCode2SessionReads {
     sessionId: string,
     status: ProviderStatus,
     runBoundary?: OpenCode2RunBoundary,
+    round?: OpenCode2SessionRound,
   ): Promise<OpenCode2SessionState> {
     return openCode2SessionState(
       this.client,
@@ -125,6 +129,7 @@ export class OpenCode2SessionReads {
       undefined,
       runBoundary,
       this.backgroundTasks,
+      round ? () => round.session() : undefined,
     );
   }
 

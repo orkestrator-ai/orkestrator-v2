@@ -73,9 +73,11 @@ mise exec -- bun test tests/unit/efficiency/harness.test.ts
 | `k` | Activity sweep over 1, 10 and 100 sessions, with the batch route and against an older bridge without it | Bridge requests by route, request and response bytes, sessions applied |
 | `l` | Files panel tree cache: 20 reads under qualified watcher coverage (unchanged, a hint, a mutation) and under the age bound | Walks, walked nodes, cache hits, misses and joins, revisions |
 | `m` | Progress probes and reviewer windows over 200 messages: unchanged, moved, and a provider without a snapshot surface | Reads by kind (`unchanged`, `snapshot`, `fallback`), provider calls, messages and bytes returned |
-| `n` | Build-pipeline transcript checkpoints over 20 passes: unchanged, moving, and no snapshot surface | Probes by kind, whole reads, saves, transcript-store commits, chunk writes and bytes |
+| `n` | Build-pipeline transcript checkpoints over 20 passes: unchanged, moving, and no snapshot surface, through the supervisor's own `refreshMovedPipelineTranscript` | Probes by kind, whole reads, bounded-window reads and splices, saves, transcript-store commits, chunk writes and bytes, whether the committed copy equals the provider's |
 | `o` | History cursor coverage: 40 seeded sessions each of tool steps with short, mixed and large outputs over a v2 bridge stub, plus OpenCode steps with short outputs | Live views with a direct cursor, views whose byte bound dropped rows the provider sent, joined mints (whole transcript reads) and messages they returned |
-| `p` | Row-level store writes: one Kanban ticket read, rename, column move and create on a store of 871 tickets of about 7.5 KB (761 on one board), and one pane-layout selection write among 200 layouts | Ticket rows and pane-layout rows parsed and serialized during the call (`JSON.parse` results and `JSON.stringify` inputs, one level down) |
+| `p` | Build-pipeline pass reads: 20 passes over one running session on a real `HttpBridgeProvider` and a stub bridge, Claude and Codex, with and without state revisions, unchanged and moving | Bridge requests per pass, conditional and unconditional state reads, side-route reads |
+| `q` | OpenCode observer round: one idle round (transcript, state and interactions together) against the fake OpenCode server, with the event stream live and down | Requests by route, `getSession` reads, transcript `unchanged` answers |
+| `r` | Row-level store writes: one Kanban ticket read, rename, column move and create on a store of 871 tickets of about 7.5 KB (761 on one board), and one pane-layout selection write among 200 layouts | Ticket rows and pane-layout rows parsed and serialized during the call (`JSON.parse` results and `JSON.stringify` inputs, one level down) |
 
 ## Method
 

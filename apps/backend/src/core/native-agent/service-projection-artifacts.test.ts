@@ -391,6 +391,59 @@ describe("artifact publications in the transcript projection", () => {
     );
   });
 
+  test("each transcript read reads the ledger revision once", async () => {
+    const ledger = ledgerDouble();
+    let revisionReads = 0;
+    const reader: ArtifactLedgerReader = {
+      ...ledger.reader,
+      ledgerRevision(environmentId, conversationKey) {
+        revisionReads += 1;
+        return ledger.reader.ledgerRevision(environmentId, conversationKey);
+      },
+    };
+    const history = {
+      messages: [message("m0"), message("m1", [publishCall("call-1")]), message("m2")],
+      epoch: 1,
+      revision: 1,
+    };
+    ledger.publish({ toolCallId: "call-1" });
+    const { stub } = summaryProvider(history);
+    await withService(
+      {
+        prefix: "orkestrator-artifact-ledger-reads-",
+        provider: async () => stub.provider,
+        artifactLedger: () => reader,
+      },
+      async ({ service }) => {
+        await service.ensureSession(sessionA);
+        const read = async (knownToken?: string) => {
+          const before = revisionReads;
+          const update = await service.getTranscriptUpdate({
+            ...sessionA,
+            viewVersion: 1,
+            liveWindow,
+            ...(knownToken ? { knownToken } : { forceSnapshot: true }),
+          });
+          if (update.status === "missing" || update.status === "unavailable") {
+            throw new Error(`unexpected ${update.status}`);
+          }
+          return { update, reads: revisionReads - before };
+        };
+        // The first read, an unchanged read and a changed read: one each.
+        const first = await read();
+        expect(first.reads).toBe(1);
+        const quiet = await read(first.update.token);
+        expect(quiet.update.status).toBe("unchanged");
+        expect(quiet.reads).toBe(1);
+        history.messages = [...history.messages, message("m3")];
+        history.revision = 2;
+        const moved = await read(first.update.token);
+        expect(moved.update.status).not.toBe("unchanged");
+        expect(moved.reads).toBe(1);
+      },
+    );
+  });
+
   test("a row outside the window reaches readers through revisedMessages and history pages", async () => {
     const ledger = ledgerDouble();
     const history = {

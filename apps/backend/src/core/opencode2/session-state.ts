@@ -17,7 +17,9 @@
  *
  * The state read costs `GET /api/session/:id` plus one-row reads of the
  * newest assistant row (and, after a failed run or while one runs, the newest
- * idle row), so it never reads the transcript itself.
+ * idle row), so it never reads the transcript itself. One state round reads
+ * the session once (`OpenCode2SessionRound`): the lifecycle status, this
+ * state and the composer share it.
  */
 import type {
   NativeAgentBackgroundTaskSummary,
@@ -35,6 +37,34 @@ import { OpenCode2RequestError, type OpenCode2Client } from "./client.js";
 import { normalizeOpenCode2Transcript } from "./transcript.js";
 import type { OpenCode2Message, OpenCode2Session } from "./types.js";
 import { openCode2ContextUsage } from "./usage.js";
+
+/**
+ * One `GET /api/session/:id` shared by the reads of one state round (efficiency
+ * 2005, T-2): the lifecycle status, {@link openCode2SessionState} and the
+ * composer. Lazy, so the first reader decides when it is read: the status reads
+ * it after the run boundary and the running set, as it always has. It lives
+ * only as long as the round that made it, so a shared answer never outlives
+ * the snapshot it belongs to. The memo holds the promise as answered, a
+ * rejection included; each reader maps a 404 its own way.
+ */
+export class OpenCode2SessionRound {
+  private read: Promise<OpenCode2Session> | undefined;
+  /** Requests this round sent: 0 or 1 (content-free, for tests). */
+  reads = 0;
+
+  constructor(
+    private readonly client: Pick<OpenCode2Client, "getSession">,
+    readonly sessionId: string,
+  ) {}
+
+  session(): Promise<OpenCode2Session> {
+    if (!this.read) {
+      this.reads += 1;
+      this.read = this.client.getSession(this.sessionId);
+    }
+    return this.read;
+  }
+}
 
 /** Children hydrated into sub-agent cards, and rows read per child. */
 const MAX_SUBAGENT_SESSIONS = 8;
@@ -140,10 +170,15 @@ export async function openCode2SessionState(
   recentRows?: readonly OpenCode2Message[],
   runBoundary?: OpenCode2RunBoundary,
   backgroundTasks?: OpenCode2BackgroundTaskReader,
+  /**
+   * The round's one session read (`OpenCode2SessionRound`), when the caller
+   * already read the session after the lifecycle status; else read here.
+   */
+  readSession?: () => Promise<OpenCode2Session>,
 ): Promise<OpenCode2SessionState> {
   let session: OpenCode2Session;
   try {
-    session = await client.getSession(sessionId);
+    session = await (readSession ? readSession() : client.getSession(sessionId));
   } catch (error) {
     if (error instanceof OpenCode2RequestError && error.status === 404) {
       return { status: "missing", phase: "idle" };

@@ -520,10 +520,16 @@ export class NativeAgentProjectionParts {
       this.toolDetailCacheBytes >
         (this.options.toolDetailCacheMaxBytes ?? NATIVE_TOOL_DETAIL_CACHE_MAX_BYTES)
     ) {
-      const oldest = [...this.toolDetailCache.keys()].find(
-        (candidate) => !this.pinnedToolDetailRefs.has(candidate),
-      );
-      if (!oldest) break;
+      // Walk the keys and stop at the first unpinned one: spreading every key
+      // (up to the entry bound) on each eviction cost an array per entry.
+      let oldest: string | undefined;
+      for (const candidate of this.toolDetailCache.keys()) {
+        if (!this.pinnedToolDetailRefs.has(candidate)) {
+          oldest = candidate;
+          break;
+        }
+      }
+      if (oldest === undefined) break;
       const entry = this.toolDetailCache.get(oldest);
       if (entry) this.toolDetailCacheBytes -= entry.bytes;
       this.toolDetailCache.delete(oldest);

@@ -667,9 +667,12 @@ export class NativeAgentProgressiveTranscript {
     snapshot: ProviderTranscriptSnapshot,
     providerSessionId: string,
     initialPromptPresentation: PersistedNativeAgentSession["initialPromptPresentation"],
+    /** The read's one ledger overlay; a background hydration reads its own. */
+    artifactOverlay?: ArtifactOverlay | null,
   ): ProjectedProgressiveTranscript {
     const previous = this.progressiveTranscriptCache.get(key);
-    const overlay = this.context.parts.artifactOverlay(input);
+    const overlay =
+      artifactOverlay === undefined ? this.context.parts.artifactOverlay(input) : artifactOverlay;
     const sourceGeneration = this.host.providerGeneration(input) ?? `in-process:${input.agent}`;
     const identity = this.context.reads.progressiveIdentity(
       input,
@@ -1279,11 +1282,15 @@ export class NativeAgentProgressiveTranscript {
     const resolved = await this.host.resolveProjectionSession(input);
     if (!resolved) return null;
     const previous = this.progressiveTranscriptCache.get(key);
+    // The artifact ledger is read once per transcript read and passed on
+    // (efficiency 2005, T-7), before the provider read: a publication that
+    // commits during it moves the revision past this view's, so the next
+    // read re-projects instead of trusting the provider's "unchanged".
+    const overlay = this.context.parts.artifactOverlay(input);
     // A publication committed since the previous view changes rows the
     // provider has not: its "unchanged" would keep the view without them.
     const ledgerMoved =
-      previous !== undefined &&
-      (previous.ledgerRevision ?? 0) !== (this.context.parts.artifactOverlay(input)?.revision ?? 0);
+      previous !== undefined && (previous.ledgerRevision ?? 0) !== (overlay?.revision ?? 0);
     phases?.sourceStarted();
     const providerResult = resolved.provider.transcriptSnapshot
       ? await resolved.provider.transcriptSnapshot(resolved.session.providerSessionId, {
@@ -1335,7 +1342,7 @@ export class NativeAgentProgressiveTranscript {
         sourceToken: providerResult.sourceToken,
       });
       this.progressiveSourceTokens.set(key, providerResult.sourceToken);
-      return this.keptProgressiveProjection(previous, this.context.parts.artifactOverlay(input));
+      return this.keptProgressiveProjection(previous, overlay);
     }
     const snapshot = this.resolveProgressiveSnapshot(key, providerResult);
     if (snapshot.sourceToken) this.progressiveSourceTokens.set(key, snapshot.sourceToken);
@@ -1375,7 +1382,7 @@ export class NativeAgentProgressiveTranscript {
       previous.value.messages.length > 0
     ) {
       if (!holdsPreview) scheduleHydration(false);
-      return this.keptProgressiveProjection(previous, this.context.parts.artifactOverlay(input));
+      return this.keptProgressiveProjection(previous, overlay);
     }
     let projection: ProjectedProgressiveTranscript;
     try {
@@ -1385,6 +1392,7 @@ export class NativeAgentProgressiveTranscript {
         snapshot,
         resolved.session.providerSessionId,
         resolved.session.initialPromptPresentation,
+        overlay,
       );
       const title = this.context.sessionTitles.resolve({
         sessionKey: resolved.key,
@@ -1686,7 +1694,11 @@ export class NativeAgentProgressiveTranscript {
           identity: entry.value.identity,
         };
       }
-      const delta = this.transcriptDeltaForReader(input, key, value, entry.bytes, previous);
+      // The push observer compares tokens only and drops the body, so its
+      // read skips computing a delta nobody reads (efficiency 2005, T-8).
+      const delta = input.pushObservation
+        ? null
+        : this.transcriptDeltaForReader(input, key, value, entry.bytes, previous);
       if (delta) {
         this.context.reads.recordProgressiveMetric(
           "transcript",

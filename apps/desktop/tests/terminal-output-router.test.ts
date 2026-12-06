@@ -179,3 +179,212 @@ describe("TerminalOutputRouter", () => {
     expect(setOutput.map(([sessionId]) => sessionId)).toEqual(["a", "b"]);
   });
 });
+
+/** A leaf that names its stream and answers filter changes as the test says. */
+function updatingHarness(options: Partial<TerminalOutputRouterOptions> = {}) {
+  const updates: Array<{
+    streamId: string;
+    revision: number;
+    events: readonly string[];
+    signal: AbortSignal;
+    answer: (result: { status: "applied" | "stale" } | null) => void;
+  }> = [];
+  const h = harness({
+    updateStream: (streamId, revision, events, signal) =>
+      new Promise((resolve) => {
+        updates.push({ streamId, revision, events, signal, answer: resolve });
+      }),
+    ...options,
+  });
+  /** Opens the stream carrying `sessionId` and has the leaf name it. */
+  const openNamed = async (sessionId: string, streamId = "stream-1") => {
+    h.router.setSessions([sessionId]);
+    h.router.socketRoute(sessionId, "unavailable");
+    await tick();
+    const stream = h.openStreams()[0]!;
+    stream.handlers.onOpen();
+    stream.handlers.onEvent("gateway.terminal-stream", { streamId });
+    await tick();
+    return stream;
+  };
+  return { ...h, updates, openNamed };
+}
+
+describe("TerminalOutputRouter: changing the stream's filter in place (efficiency item 2011)", () => {
+  test("a terminal added to a named stream widens it in place; the others neither reopen nor reconcile", async () => {
+    const h = updatingHarness();
+    const stream = await h.openNamed("a");
+    expect(h.reconciles("a")).toBe(1);
+
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    expect(
+      h.updates.map(({ streamId, revision, events }) => ({ streamId, revision, events })),
+    ).toEqual([
+      { streamId: "stream-1", revision: 1, events: ["terminal-output-a", "terminal-output-b"] },
+    ]);
+    const ready = h.router.ready("b");
+    expect(await settled(ready)).toBe(false);
+
+    h.updates[0]!.answer({ status: "applied" });
+    await tick();
+    expect(await settled(ready)).toBe(true);
+    expect(h.reconciles("b")).toBe(1);
+    expect(h.reconciles("a")).toBe(1);
+    expect(h.openStreams()).toEqual([stream]);
+    expect(h.router.getStats()).toMatchObject({ streamOpens: 1, filterUpdates: 1, onStream: 2 });
+
+    h.delivered.length = 0;
+    stream.handlers.onEvent("terminal-output-b", frame(1));
+    expect(h.delivered).toEqual([{ event: "terminal-output-b", payload: frame(1) }]);
+  });
+
+  test("a terminal back on its socket narrows the stream in place", async () => {
+    const h = updatingHarness();
+    const stream = await h.openNamed("a");
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    h.updates[0]!.answer({ status: "applied" });
+    await tick();
+
+    h.router.socketRoute("b", "ready", { continuous: true });
+    await tick();
+    expect(h.updates[1]).toMatchObject({ revision: 2, events: ["terminal-output-a"] });
+    h.updates[1]!.answer({ status: "applied" });
+    await tick();
+    expect(h.openStreams()).toEqual([stream]);
+    expect(h.reconciles("a")).toBe(1);
+  });
+
+  test("a change made while one is in flight is sent after its answer, at the next revision", async () => {
+    const h = updatingHarness();
+    await h.openNamed("a");
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    h.router.setSessions(["a", "b", "c"]);
+    h.router.socketRoute("c", "unavailable");
+    await tick();
+    expect(h.updates).toHaveLength(1);
+    h.updates[0]!.answer({ status: "applied" });
+    await tick();
+    expect(h.updates[1]).toMatchObject({
+      revision: 2,
+      events: ["terminal-output-a", "terminal-output-b", "terminal-output-c"],
+    });
+  });
+
+  test.each([
+    ["stale", { status: "stale" } as const],
+    ["refused", { status: "refused", reason: "unknown-stream" } as never],
+    ["failed", null],
+  ])("a %s change reopens the stream with the new filter", async (_name, answer) => {
+    const h = updatingHarness();
+    const stream = await h.openNamed("a");
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    h.updates[0]!.answer(answer);
+    await until(() => h.openStreams().length === 1 && h.openStreams()[0] !== stream, "No reopen");
+    expect(stream.closed).toBe(true);
+    expect(h.openStreams()[0]!.events).toEqual(["terminal-output-a", "terminal-output-b"]);
+    h.openStreams()[0]!.handlers.onOpen();
+    // The replacement's open reconciles every terminal it carries.
+    expect(h.reconciles("a")).toBe(2);
+    expect(h.reconciles("b")).toBe(1);
+  });
+
+  test("an unanswered change is abandoned at its deadline and the stream reopened", async () => {
+    const h = updatingHarness({ filterUpdateTimeoutMs: 5 });
+    const stream = await h.openNamed("a");
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    await until(() => stream.closed, "The unanswered change did not close the stream");
+    expect(h.updates[0]!.signal.aborted).toBe(true);
+    await until(() => h.openStreams().length === 1, "The stream did not reopen");
+    // A late answer for the closed stream changes nothing.
+    h.updates[0]!.answer({ status: "applied" });
+    await tick();
+    expect(h.router.getStats().filterUpdates).toBe(0);
+  });
+
+  test("a stream with no id (an older leaf) is reopened once the id window has passed", async () => {
+    let now = 1_000;
+    const h = updatingHarness({ now: () => now, streamIdentityWaitMs: 1_000 });
+    h.router.setSessions(["a"]);
+    h.router.socketRoute("a", "unavailable");
+    await tick();
+    const first = h.openStreams()[0]!;
+    first.handlers.onOpen();
+    now += 1_000;
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    expect(h.updates).toEqual([]);
+    expect(first.closed).toBe(true);
+    expect(h.openStreams().map((stream) => stream.events)).toEqual([
+      ["terminal-output-a", "terminal-output-b"],
+    ]);
+  });
+
+  test("a change soon after the open waits for the id, then applies in place", async () => {
+    const h = updatingHarness({ streamIdentityWaitMs: 60_000 });
+    h.router.setSessions(["a"]);
+    h.router.socketRoute("a", "unavailable");
+    await tick();
+    const stream = h.openStreams()[0]!;
+    stream.handlers.onOpen();
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    expect(h.updates).toEqual([]);
+    expect(stream.closed).toBe(false);
+    stream.handlers.onEvent("gateway.terminal-stream", { streamId: "late-id" });
+    await tick();
+    expect(h.updates).toHaveLength(1);
+    expect(h.updates[0]!.streamId).toBe("late-id");
+  });
+
+  test("the id wait ends without an id and the stream is reopened", async () => {
+    const h = updatingHarness({ streamIdentityWaitMs: 5 });
+    h.router.setSessions(["a"]);
+    h.router.socketRoute("a", "unavailable");
+    await tick();
+    const stream = h.openStreams()[0]!;
+    stream.handlers.onOpen();
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await until(() => stream.closed, "The stream was not reopened after the id window");
+    expect(h.updates).toEqual([]);
+  });
+
+  test("without updateStream the router ignores a stream id and reopens, as before", async () => {
+    const h = harness();
+    h.router.setSessions(["a"]);
+    h.router.socketRoute("a", "unavailable");
+    await tick();
+    const stream = h.openStreams()[0]!;
+    stream.handlers.onOpen();
+    stream.handlers.onEvent("gateway.terminal-stream", { streamId: "stream-1" });
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    expect(stream.closed).toBe(true);
+    expect(h.router.getStats()).toMatchObject({ streamOpens: 2, filterUpdates: 0 });
+  });
+
+  test("the last terminal leaving closes the stream and cancels a change in flight", async () => {
+    const h = updatingHarness();
+    const stream = await h.openNamed("a");
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    h.router.setSessions([]);
+    await tick();
+    expect(stream.closed).toBe(true);
+    expect(h.updates[0]!.signal.aborted).toBe(true);
+  });
+});

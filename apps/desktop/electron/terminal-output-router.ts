@@ -12,6 +12,13 @@
  * (`includeEvents`) holding just those terminals, as a browser's terminal
  * stream does. Terminals nobody shows travel on neither.
  *
+ * Changing which terminals that stream holds changes its filter in place
+ * (`set_terminal_stream_events`, efficiency items 2008 and 2011) once the
+ * leaf has named the stream (`gateway.terminal-stream`), so the terminals it
+ * already carries lose nothing and read no snapshot. An older leaf names no
+ * stream, and a change it cannot apply (refused, stale, failed or
+ * unanswered) closes the stream: both reopen it with the new filter.
+ *
  * Output is a live hint over the leaf's snapshot. Whenever a terminal's path
  * changes or reconnects without a continuous cursor, the router tells the
  * renderer with a `{ desynced: true }` frame, and the renderer reads its
@@ -20,6 +27,10 @@
  *
  * Every timer here stops on `dispose`.
  */
+import {
+  GATEWAY_TERMINAL_STREAM_EVENT,
+  type SetTerminalStreamEventsResult,
+} from "@orkestrator/protocol/gateway-event-stream";
 import { ReconnectBackoff } from "@orkestrator/protocol/reconnect-backoff";
 import type { TerminalOutputFrame, TerminalOutputRouteState } from "./terminal-input-socket.js";
 
@@ -36,6 +47,13 @@ export const TERMINAL_OUTPUT_ROUTER_DEFAULTS = {
   streamHealthyAfterMs: 30_000,
   /** Shown terminals one client carries; more are not routed. */
   maxSessions: 256,
+  /**
+   * The stream's id is its first frame, so it can trail the open. A change
+   * this soon after the open waits for it rather than reopening the stream.
+   */
+  streamIdentityWaitMs: 1_000,
+  /** An unanswered filter change leaves the live filter unknown: reopen. */
+  filterUpdateTimeoutMs: 4_000,
 } as const;
 
 export interface TerminalOutputStreamHandlers {
@@ -56,11 +74,25 @@ export interface TerminalOutputRouterOptions {
     events: readonly string[],
     handlers: TerminalOutputStreamHandlers,
   ): TerminalOutputStreamConnection;
+  /**
+   * Replaces the open stream's filter (`set_terminal_stream_events`). Without
+   * it every change reopens the stream. Resolves to null when there was no
+   * usable answer.
+   */
+  updateStream?(
+    streamId: string,
+    revision: number,
+    events: readonly string[],
+    signal: AbortSignal,
+  ): Promise<SetTerminalStreamEventsResult | null>;
   /** Hands a `terminal-output-<id>` event to the client's listener. */
   deliver(event: string, payload: unknown): void;
   fallbackDelayMs?: number;
   streamReconnectDelayMs?: number;
   maxSessions?: number;
+  streamIdentityWaitMs?: number;
+  filterUpdateTimeoutMs?: number;
+  now?: () => number;
 }
 
 type Route = {
@@ -80,6 +112,9 @@ export interface TerminalOutputRouterStats {
   pending: number;
   streamOpen: boolean;
   reconciles: number;
+  /** Streams opened, and filter changes the open stream applied in place. */
+  streamOpens: number;
+  filterUpdates: number;
 }
 
 export class TerminalOutputRouter {
@@ -93,14 +128,32 @@ export class TerminalOutputRouter {
   private streamOpen = false;
   private streamRefreshQueued = false;
   private streamReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The open stream's id, once its first frame named it. */
+  private streamId: string | null = null;
+  /** When the open stream opened, while its id may still be on the way. */
+  private streamOpenedAt: number | null = null;
+  private identityTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The open stream's filter revision; the leaf counts per stream. */
+  private filterRevision = 0;
+  private filterUpdate: { cancel(): void } | null = null;
   private suspended = false;
   private disposed = false;
   private reconciles = 0;
+  private streamOpens = 0;
+  private filterUpdates = 0;
+  private readonly identityWaitMs: number;
+  private readonly filterUpdateTimeoutMs: number;
+  private readonly now: () => number;
 
   constructor(private readonly options: TerminalOutputRouterOptions) {
     this.fallbackDelayMs =
       options.fallbackDelayMs ?? TERMINAL_OUTPUT_ROUTER_DEFAULTS.fallbackDelayMs;
     this.maxSessions = options.maxSessions ?? TERMINAL_OUTPUT_ROUTER_DEFAULTS.maxSessions;
+    this.identityWaitMs =
+      options.streamIdentityWaitMs ?? TERMINAL_OUTPUT_ROUTER_DEFAULTS.streamIdentityWaitMs;
+    this.filterUpdateTimeoutMs =
+      options.filterUpdateTimeoutMs ?? TERMINAL_OUTPUT_ROUTER_DEFAULTS.filterUpdateTimeoutMs;
+    this.now = options.now ?? Date.now;
     const reconnectDelayMs =
       options.streamReconnectDelayMs ?? TERMINAL_OUTPUT_ROUTER_DEFAULTS.streamReconnectDelayMs;
     this.backoff = new ReconnectBackoff({
@@ -206,6 +259,8 @@ export class TerminalOutputRouter {
       pending,
       streamOpen: this.streamOpen,
       reconciles: this.reconciles,
+      streamOpens: this.streamOpens,
+      filterUpdates: this.filterUpdates,
     };
   }
 
@@ -300,10 +355,22 @@ export class TerminalOutputRouter {
       .filter(([, route]) => route.path === "stream")
       .map(([sessionId]) => sessionId)
       .sort();
+    // The leaf may already serve a change in flight; its answer refreshes.
+    if (sessions.length > 0 && this.filterUpdate) return;
     const unchanged =
       sessions.length === this.streamSessions.length &&
       sessions.every((sessionId, index) => sessionId === this.streamSessions[index]);
-    if (unchanged && (this.stream || this.streamReconnectTimer)) return;
+    if (unchanged && (this.stream || this.streamReconnectTimer)) {
+      // A terminal hidden and shown again in one burst has a new route on a
+      // stream that already carries it, and no `onOpen` is coming for it.
+      if (this.streamOpen) this.announceUnannounced(sessions);
+      return;
+    }
+    if (sessions.length > 0 && this.awaitStreamIdentity()) return;
+    if (this.stream && this.streamOpen && this.streamId && sessions.length > 0) {
+      this.updateStreamInPlace(this.stream, this.streamId, sessions);
+      return;
+    }
     this.clearStreamReconnect();
     if (this.stream) {
       this.backoff.disconnected();
@@ -314,12 +381,14 @@ export class TerminalOutputRouter {
       this.backoff.reset();
       return;
     }
+    this.streamOpens += 1;
     const connection = this.options.openStream(
       sessions.map((sessionId) => `${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`),
       {
         onOpen: () => {
           if (this.stream !== connection) return;
           this.streamOpen = true;
+          this.streamOpenedAt = this.now();
           this.backoff.connected();
           // Terminal output is never replayed, so whatever the previous
           // connection had in flight is gone: every terminal it now carries
@@ -331,6 +400,15 @@ export class TerminalOutputRouter {
         },
         onEvent: (event, payload) => {
           if (this.stream !== connection) return;
+          if (event === GATEWAY_TERMINAL_STREAM_EVENT) {
+            const streamId = (payload as { streamId?: unknown } | null)?.streamId;
+            if (typeof streamId === "string" && streamId && this.options.updateStream) {
+              this.streamId = streamId;
+              this.clearIdentityTimer();
+              this.refreshStream();
+            }
+            return;
+          }
           if (!event.startsWith(TERMINAL_OUTPUT_EVENT_PREFIX)) return;
           const route = this.routes.get(event.slice(TERMINAL_OUTPUT_EVENT_PREFIX.length));
           // A terminal back on its socket channel gets nothing from here.
@@ -350,7 +428,121 @@ export class TerminalOutputRouter {
     const stream = this.stream;
     this.stream = null;
     this.streamOpen = false;
+    this.streamId = null;
+    this.streamOpenedAt = null;
+    this.clearIdentityTimer();
+    this.filterRevision = 0;
+    const update = this.filterUpdate;
+    this.filterUpdate = null;
+    update?.cancel();
     stream?.close();
+  }
+
+  private announceUnannounced(sessions: readonly string[]): void {
+    for (const sessionId of sessions) {
+      const route = this.routes.get(sessionId);
+      if (route?.path === "stream" && !route.announced) this.announce(sessionId, route, false);
+    }
+  }
+
+  /**
+   * Whether a change has to wait for the open stream's id: one within
+   * `streamIdentityWaitMs` of the open may be racing a current leaf's first
+   * frame, and reopening would cost every terminal on the stream a snapshot
+   * read. Past that window with no id, the leaf predates the in-place change.
+   */
+  private awaitStreamIdentity(): boolean {
+    if (this.identityTimer) return true;
+    if (
+      !this.options.updateStream ||
+      !this.stream ||
+      !this.streamOpen ||
+      this.streamId ||
+      this.streamOpenedAt === null
+    ) {
+      return false;
+    }
+    const remainingMs = this.streamOpenedAt + this.identityWaitMs - this.now();
+    if (remainingMs <= 0) return false;
+    this.identityTimer = setTimeout(() => {
+      this.identityTimer = null;
+      // No id in time: this leaf's stream is replaced to change its filter.
+      this.streamOpenedAt = null;
+      this.refreshStream();
+    }, remainingMs);
+    this.identityTimer.unref?.();
+    return true;
+  }
+
+  private clearIdentityTimer(): void {
+    if (this.identityTimer) clearTimeout(this.identityTimer);
+    this.identityTimer = null;
+  }
+
+  /**
+   * Replaces the open stream's filter without closing it; one change at a
+   * time, and its answer refreshes, so whatever the filter should be by then
+   * is sent next. A terminal the change adds is announced once the leaf
+   * applied it, which reconciles the output it had no path for. Anything but
+   * `applied` closes the stream: the leaf may have applied the change, so the
+   * last acknowledged filter is no longer known.
+   */
+  private updateStreamInPlace(
+    connection: TerminalOutputStreamConnection,
+    streamId: string,
+    sessions: string[],
+  ): void {
+    const updateStream = this.options.updateStream!;
+    const controller = new AbortController();
+    let deadline: ReturnType<typeof setTimeout> | null = null;
+    const update = {
+      cancel() {
+        if (deadline) clearTimeout(deadline);
+        controller.abort();
+      },
+    };
+    this.filterUpdate = update;
+    this.filterRevision += 1;
+    const settle = (result: SetTerminalStreamEventsResult | null) => {
+      // A closed or replaced stream's answer says nothing about its successor.
+      if (this.filterUpdate !== update || this.stream !== connection) return;
+      if (deadline) clearTimeout(deadline);
+      this.filterUpdate = null;
+      if (result?.status === "applied") {
+        this.filterUpdates += 1;
+        const previous = new Set(this.streamSessions);
+        this.streamSessions = sessions;
+        for (const sessionId of sessions) {
+          const route = this.routes.get(sessionId);
+          if (route?.path !== "stream") continue;
+          if (!previous.has(sessionId) || !route.announced) this.announce(sessionId, route, false);
+        }
+      } else {
+        this.backoff.disconnected();
+        this.closeStream();
+      }
+      this.refreshStream();
+    };
+    deadline = setTimeout(() => {
+      controller.abort();
+      settle(null);
+    }, this.filterUpdateTimeoutMs);
+    deadline.unref?.();
+    let answer: Promise<SetTerminalStreamEventsResult | null>;
+    try {
+      answer = updateStream(
+        streamId,
+        this.filterRevision,
+        sessions.map((sessionId) => `${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`),
+        controller.signal,
+      );
+    } catch {
+      answer = Promise.resolve(null);
+    }
+    answer.then(
+      (result) => settle(result ?? null),
+      () => settle(null),
+    );
   }
 
   private scheduleStreamReconnect(): void {

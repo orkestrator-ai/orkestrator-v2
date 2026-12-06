@@ -1,10 +1,10 @@
 import { afterAll } from "bun:test";
 import { realpathSync, rmSync } from "node:fs";
-import { createOwnedTempDir, sweepStaleTempDirs } from "./temp-sweep";
+import { createOwnedTempDir, tempDirsSweptByRunner } from "./temp-sweep";
+import { WORKTREE_DIRECTORY_PREFIX, sweepStaleWorktreeDirectories } from "./test-temp-sweeps";
 
-const WORKTREE_DIRECTORY_PREFIX = "orkestrator-test-worktrees-";
-
-sweepStaleTempDirs({ prefix: WORKTREE_DIRECTORY_PREFIX, maxAgeMs: 60 * 60 * 1_000 });
+// Unless the aggregate runner already swept for this whole run.
+if (!tempDirsSweptByRunner()) sweepStaleWorktreeDirectories();
 
 // Tests must never create worktrees in the user's real workspaces root. The
 // backend falls back to `ORKESTRATOR_WORKTREE_DIR` when a command context has

@@ -188,12 +188,28 @@ describe("mise task surface", () => {
     }
   });
 
-  test("the root manifest declares no scripts, so mise is the only command surface", () => {
+  test("the root manifest declares only Turbo root tasks, so mise is the only command surface", () => {
     const manifest = JSON.parse(read("package.json")) as { scripts?: Record<string, string> };
+    const turbo = JSON.parse(read("turbo.json")) as { tasks: Record<string, unknown> };
+    const tasks = miseTasks();
 
     // A script reintroduced here would work locally and silently diverge from
-    // the task every document, workflow, and error message points at.
-    expect(manifest.scripts).toBeUndefined();
+    // the task every document, workflow, and error message points at. The one
+    // exception is a script Turbo needs to cache a root-level check (`//#name`
+    // in turbo.json): it is reached only through the mise task that runs Turbo.
+    for (const name of Object.keys(manifest.scripts ?? {})) {
+      expect(
+        turbo.tasks[`//#${name}`],
+        `root script ${name} is not a Turbo root task`,
+      ).toBeDefined();
+      const runners = Object.values(tasks).filter((task) =>
+        [task.run ?? []]
+          .flat()
+          .some((command) => /\bturbo\b/.test(command) && command.includes(name)),
+      );
+      expect(runners.length, `no mise task runs the ${name} root task`).toBeGreaterThan(0);
+    }
+    expect(Object.keys(manifest.scripts ?? {})).toEqual(["typecheck:root"]);
   });
 
   test("every mise task a document names is defined", () => {

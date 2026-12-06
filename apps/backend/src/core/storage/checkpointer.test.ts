@@ -183,6 +183,41 @@ describe("startBackgroundCheckpoints", () => {
   });
 });
 
+describe("SharedCheckpointer failure handling", () => {
+  test("a failure reported for a connection whose file is gone does not throw from the message handler", async () => {
+    // A StorageService whose data directory was removed before `close()`
+    // (efficiency harness, M-1): the worker reports a failure, and restoring
+    // the threshold on the orphaned connection fails too. That used to throw
+    // out of the worker's message handler and skip every later connection.
+    const directory = await dataDir();
+    const orphaned = walDatabase(path.join(directory, "orphaned.sqlite"));
+    const healthy = walDatabase(path.join(directory, "healthy.sqlite"));
+    const { workers } = observeWorkers();
+    const missing = path.join(directory, "removed", "db.sqlite");
+    const releases = [orphaned, healthy].map((db) =>
+      startBackgroundCheckpoints(db, missing, "main", () => true),
+    );
+    cleanups.push(...releases);
+    expect(workers).toHaveLength(1);
+    expect(autocheckpoint(healthy)).toBe(BACKGROUND_CHECKPOINT_FALLBACK_PAGES);
+    const exec = spyOn(orphaned, "exec").mockImplementation(() => {
+      throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
+    });
+    cleanups.push(() => exec.mockRestore());
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    cleanups.push(() => void process.off("uncaughtException", onUncaught));
+
+    // The failure is handled (synchronously, in the message handler) before the worker exits.
+    await workers[0]!.exited;
+    expect(exec).toHaveBeenCalled();
+    expect(uncaught).toEqual([]);
+    // The orphaned connection is skipped; the others still degrade to inline checkpoints.
+    expect(autocheckpoint(healthy)).toBe(DEFAULT_AUTOCHECKPOINT_PAGES);
+  });
+});
+
 describe("StorageDatabase background checkpoints", () => {
   test("are off in the test environment unless asked for", async () => {
     const directory = await dataDir();

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -497,11 +497,28 @@ async function withFocusedFixture(run: (root: string) => Promise<void>): Promise
 
 test("the focused CLI suite builds its artifacts in a clean checkout", () =>
   withFocusedFixture(async (root) => {
+    // The build goes through Turbo (CLI_BUILD_ARGS), so the fixture is a
+    // workspace with the repository's own Turbo installed.
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        name: "focused-runner-fixture",
+        private: true,
+        packageManager: "bun@1.4.4",
+        workspaces: ["packages/*"],
+      }),
+    );
+    await writeFile(
+      path.join(root, "turbo.json"),
+      JSON.stringify({ tasks: { build: { outputs: ["dist/**"] } } }),
+    );
+    await symlink(path.join(repositoryRoot, "node_modules"), path.join(root, "node_modules"));
     const cli = path.join(root, "packages/cli");
     await mkdir(path.join(cli, "tests"), { recursive: true });
     await writeFile(
       path.join(cli, "package.json"),
       JSON.stringify({
+        name: "orkestrator",
         scripts: {
           build: "bun build.ts",
           "test:workspace": "bun ../../scripts/bun-test-tier.ts packages/cli tests --",

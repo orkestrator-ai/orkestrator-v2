@@ -35,11 +35,33 @@ function kib(bytes: number | undefined): number {
   return bytes === undefined ? -1 : Math.round(bytes / 1024);
 }
 
-async function withTempDir<T>(prefix: string, run: (directory: string) => Promise<T>): Promise<T> {
+/** Something a case opens inside its temporary directory, such as a `StorageService`. */
+interface Closable {
+  /** Optional: a `StorageService` at an older revision may have none. */
+  close?(): void;
+}
+
+/**
+ * Runs a case in a new temporary directory, then closes what it opened there
+ * (`opened`) before removing the directory. A `StorageService` left open keeps
+ * its background WAL checkpointer pointed at a file the removal deletes; the
+ * checkpointer then fails with `disk I/O error` on the orphaned connection,
+ * which made `efficiency:baseline` exit 1 after writing its report (M-1 of
+ * docs/reports/2026-12-05-efficiency.md).
+ */
+async function withTempDir<T>(
+  prefix: string,
+  run: (directory: string, opened: <R extends Closable>(resource: R) => R) => Promise<T>,
+): Promise<T> {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
+  const resources: Closable[] = [];
   try {
-    return await run(directory);
+    return await run(directory, (resource) => {
+      resources.push(resource);
+      return resource;
+    });
   } finally {
+    for (const resource of resources.reverse()) resource.close?.();
     await rm(directory, { recursive: true, force: true });
   }
 }
@@ -48,6 +70,7 @@ async function withTempDir<T>(prefix: string, run: (directory: string) => Promis
 
 interface StorageLike {
   init(): Promise<void>;
+  close?(): void;
   getNativeAgentDisplayTail(key: string): Promise<unknown>;
   putNativeAgentDisplayTail(key: string, tail: unknown): Promise<boolean>;
   nativeAgentDisplayTailStore?: () => {
@@ -118,8 +141,8 @@ export async function displayTailWorkload(context: WorkloadContext): Promise<Wor
     description: `${records} persisted tails of ~40 KiB; update one, then cold-read one`,
     repetitions: 3,
     run: () =>
-      withTempDir("orkestrator-efficiency-tails-", async (dataDir) => {
-        const storage = new storageModule.StorageService(dataDir);
+      withTempDir("orkestrator-efficiency-tails-", async (dataDir, opened) => {
+        const storage = opened(new storageModule.StorageService(dataDir));
         await storage.init();
         for (let index = 0; index < records; index += 1) {
           if (!(await storage.putNativeAgentDisplayTail(key(index), tail(index, 1)))) {
@@ -132,7 +155,7 @@ export async function displayTailWorkload(context: WorkloadContext): Promise<Wor
         const updateMs = performance.now() - started;
         const updateStats = statDelta(updateBefore, recordStats(storage));
 
-        const cold = new storageModule.StorageService(dataDir);
+        const cold = opened(new storageModule.StorageService(dataDir));
         await cold.init();
         const coldBefore = recordStats(cold);
         const read = await measureIo(() => cold.getNativeAgentDisplayTail(key(records - 1)));

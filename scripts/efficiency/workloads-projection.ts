@@ -56,6 +56,7 @@ export interface Modules {
   storage: new (dataDir: string) => {
     init(): Promise<void>;
     addEnvironment(value: Json): Promise<unknown>;
+    close?(): void;
   };
   bridgeTranscriptUpdate: Protocol;
   summary?: {
@@ -183,6 +184,9 @@ async function withService<T>(
     return await run(service);
   } finally {
     await service.shutdown();
+    // Closed before the directory goes, or its background WAL checkpointer
+    // fails on the deleted file (M-1 of docs/reports/2026-12-05-efficiency.md).
+    storage.close?.();
     await rm(dataDir, { recursive: true, force: true });
   }
 }

@@ -21,7 +21,11 @@ shows which config it picked up.
 Typechecking is [`bun check`](https://bun.com/docs/runtime/check), which reports
 the same errors as `tsc` from TypeScript 7 and uses every core. Each package's
 `typecheck` script runs `bun check -p <tsconfig>` per project, and `mise run
-typecheck` runs those through turbo plus the root `tests/` and `e2e/` projects.
+typecheck` runs those through turbo together with the root `tests/` and `e2e/`
+projects (the `//#typecheck:root` task, the root manifest's only script), so
+every check is cached. A package `build` that needs its types checked depends
+on that package's cached `typecheck` task rather than running `bun check`
+itself.
 `bun check` never emits, so the `typescript` dev dependency stays only so editors
 use the same TypeScript version (`bun -p process.versions.typescript`). A
 `package.json` `check` script would shadow the type checker (`bun check` runs

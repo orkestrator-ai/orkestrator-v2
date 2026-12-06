@@ -19,11 +19,33 @@ import { v2Methods, type Modules as ProjectionModules } from "./workloads-projec
 type Json = Record<string, unknown>;
 type Summary = NonNullable<ProjectionModules["summary"]>;
 
-async function withTempDir<T>(prefix: string, run: (directory: string) => Promise<T>): Promise<T> {
+/** Something a case opens inside its temporary directory, such as a `StorageService`. */
+interface Closable {
+  /** Optional: a `StorageService` at an older revision may have none. */
+  close?(): void;
+}
+
+/**
+ * Runs a case in a new temporary directory, then closes what it opened there
+ * (`opened`) before removing the directory. A `StorageService` left open keeps
+ * its background WAL checkpointer pointed at a file the removal deletes; the
+ * checkpointer then fails with `disk I/O error` on the orphaned connection,
+ * which made `efficiency:baseline` exit 1 after writing its report (M-1 of
+ * docs/reports/2026-12-05-efficiency.md).
+ */
+async function withTempDir<T>(
+  prefix: string,
+  run: (directory: string, opened: <R extends Closable>(resource: R) => R) => Promise<T>,
+): Promise<T> {
   const directory = await mkdtemp(path.join(tmpdir(), prefix));
+  const resources: Closable[] = [];
   try {
-    return await run(directory);
+    return await run(directory, (resource) => {
+      resources.push(resource);
+      return resource;
+    });
   } finally {
+    for (const resource of resources.reverse()) resource.close?.();
     await rm(directory, { recursive: true, force: true });
   }
 }
@@ -539,6 +561,7 @@ export async function probeWorkload(context: WorkloadContext): Promise<WorkloadD
 
 interface PipelineStorage {
   init(): Promise<void>;
+  close?(): void;
   saveBuildPipeline(
     pipelineId: string,
     projectId: string,
@@ -591,8 +614,8 @@ export async function pipelineCheckpointWorkload(
         : {
             repetitions: 3,
             run: () =>
-              withTempDir("orkestrator-efficiency-checkpoints-", async (dataDir) => {
-                const storage = new storageModule.StorageService(dataDir);
+              withTempDir("orkestrator-efficiency-checkpoints-", async (dataDir, opened) => {
+                const storage = opened(new storageModule.StorageService(dataDir));
                 await storage.init();
                 const checkpoints = new checkpointsModule.BuildPipelineTranscriptCheckpoints(
                   storage,

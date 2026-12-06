@@ -14,7 +14,7 @@ import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores/uiStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
-import type { AppConfig, Environment } from "@/types";
+import type { AppConfig, Environment, PersistedWorkflowRecord } from "@/types";
 import type { DockerAvailability } from "@orkestrator/protocol/docker-availability";
 import { PANE_LAYOUT_VERSION } from "@/types/paneLayout";
 import { mockToastError } from "../../../tests/mocks/sonner";
@@ -342,7 +342,12 @@ const mockSavePaneLayout = mock(
     revision: expectedRevision + 1,
   }),
 );
-const mockListMultiReviewWorkflows = mock(async (_environmentId: string): Promise<never[]> => []);
+const mockListMultiReviewWorkflows = mock(
+  async (_environmentId: string): Promise<PersistedWorkflowRecord<unknown>[]> => [],
+);
+const mockGetMultiReviewWorkflowConditional = mock(
+  async (_id: string, _revision: number): Promise<PersistedWorkflowRecord<unknown> | null> => null,
+);
 const mockListPromptQueues = mock(async (_environmentId: string) => []);
 const mockListBuildPipelines = mock(async (_projectId: string) => []);
 const appPersistenceLifecycle: string[] = [];
@@ -389,6 +394,7 @@ mock.module("@/lib/backend", () => ({
   prepareEnvironmentAgentLaunch: mockPrepareEnvironmentAgentLaunch,
   listBuildPipelines: mockListBuildPipelines,
   listMultiReviewWorkflows: mockListMultiReviewWorkflows,
+  getMultiReviewWorkflowConditional: mockGetMultiReviewWorkflowConditional,
   listPromptQueues: mockListPromptQueues,
   // As an older backend answers: the boot batcher falls back to the
   // per-environment reads above, which these tests assert on.
@@ -616,6 +622,8 @@ function resetAppMocks() {
   );
   mockSavePaneLayout.mockClear();
   mockApplyPaneLayoutIntent.mockClear();
+  mockGetMultiReviewWorkflowConditional.mockReset();
+  mockGetMultiReviewWorkflowConditional.mockResolvedValue(null);
   mockListMultiReviewWorkflows.mockReset();
   mockListMultiReviewWorkflows.mockResolvedValue([]);
   mockListPromptQueues.mockReset();
@@ -778,6 +786,75 @@ describe("App background processing mounts", () => {
     expect(appCommandStore(environmentStore).getState().getEnvironmentById("env-7")?.prState).toBe(
       "open",
     );
+  });
+
+  test("reconciles an inactive environment's review and restores it after a renderer remount", async () => {
+    const environments = ["review-env", "other-env"].map((id) => makeEnvironment(id, "project-1"));
+    const selection = {
+      environments,
+      selectedProjectId: "project-1",
+      selectedEnvironmentId: "review-env",
+    };
+    resetStores(selection);
+    const workflow = (revision: number): PersistedWorkflowRecord<unknown> => {
+      const id = "review-1";
+      const updatedAt = "2026-12-06T00:00:00.000Z";
+      const snapshot = {
+        version: 1,
+        controller: "backend",
+        id,
+        environmentId: "review-env",
+        projectId: "project-1",
+        targetBranch: "main",
+        reviewers: [{ id: "reviewer-1", agent: "claude", model: "opus", status: "running" }],
+        addressFindingsModel: { agent: "claude", model: "opus" },
+        phase: "reviewing",
+        createdAt: updatedAt,
+        updatedAt,
+        backendRevision: revision,
+      };
+      return {
+        id,
+        environmentId: snapshot.environmentId,
+        version: 1,
+        revision,
+        updatedAt,
+        snapshot,
+      };
+    };
+    let authoritative = workflow(1);
+    mockListMultiReviewWorkflows.mockImplementation(async (id) =>
+      id === "review-env" ? [authoritative] : [],
+    );
+    mockGetMultiReviewWorkflowConditional.mockImplementation(async () => authoritative);
+    const reviews = appCommandStore(multiReviewStore);
+    const revision = () => reviews.getState().workflows.get(authoritative.id)?.backendRevision;
+
+    const view = render(<App />);
+    await waitFor(() => expect(revision()).toBe(1));
+    act(() => appCommandStore(uiStore).setState({ selectedEnvironmentId: "other-env" }));
+    expect(await screen.findByTestId("terminal-other-env")).toBeTruthy();
+
+    authoritative = workflow(2);
+    act(() => {
+      const receive = appEventCallbacks.get("resource-changed");
+      expect(receive).toBeDefined();
+      receive!({ payload: { resource: "multi-review", id: authoritative.id, revision: 2 } });
+    });
+    await waitFor(() => expect(revision()).toBe(2));
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("other-env");
+
+    act(() => appCommandStore(uiStore).setState({ selectedEnvironmentId: "review-env" }));
+    expect(await screen.findByTestId("terminal-review-env")).toBeTruthy();
+    expect(revision()).toBe(2);
+
+    // A change while the renderer is gone produces no notification here.
+    view.unmount();
+    resetStores(selection);
+    expect(revision()).toBeUndefined();
+    authoritative = workflow(3);
+    render(<App />);
+    await waitFor(() => expect(revision()).toBe(3));
   });
 
   test("mounts the environment lifecycle service exactly once at the app root", () => {

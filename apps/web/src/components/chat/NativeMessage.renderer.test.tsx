@@ -9,6 +9,8 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { NativeMessagePart } from "@/lib/chat/native-message-types";
 import { MessagePart } from "./NativeMessage.renderer";
+import { NativeMessagePartRendererContext } from "./NativeMessage.shared";
+import { ToolGroupPart } from "./NativeMessage.tool-group";
 
 afterEach(cleanup);
 
@@ -111,4 +113,26 @@ describe("memoised message parts (U-4)", () => {
     );
     expect(screen.getByText("second answer")).toBeTruthy();
   });
+});
+
+test("expands a tool group through a memoised renderer supplied directly to the context", () => {
+  renderInAppCommandScope(
+    <NativeMessagePartRendererContext.Provider value={MessagePart}>
+      <ToolGroupPart
+        partKey="memo-renderer-group"
+        part={{
+          type: "tool-group",
+          content: "",
+          parts: ["git status", "git diff", "git log"].map((command) =>
+            toolPart({ command }, { toolName: "Bash" }),
+          ),
+        }}
+      />
+    </NativeMessagePartRendererContext.Provider>,
+  );
+  const group = screen.getByRole("button", { name: /^Show 3 tool calls:/ });
+  expect(group.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(group);
+  expect(group.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText("git diff")).toBeTruthy();
 });

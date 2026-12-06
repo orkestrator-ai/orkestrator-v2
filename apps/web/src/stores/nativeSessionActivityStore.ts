@@ -88,8 +88,13 @@ export const nativeSessionActivityStore = defineScopedStore<NativeSessionActivit
         stopBusyPoll = startCoordinatedPoll({
           resource: "native-session-activity",
           intervalMs: NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS,
-          // Each held environment's read; `read` shares one already running.
-          read: () => Promise.all(Array.from(retainers.keys(), (id) => read(id))),
+          // A slow environment must not hold the node's poll in flight. Its
+          // next periodic tick can be skipped while hints still queue a reread.
+          read: () => {
+            for (const id of retainers.keys()) {
+              if (!inFlight.has(id)) void read(id);
+            }
+          },
           scope,
         });
       } else if (!wanted && stopBusyPoll) {

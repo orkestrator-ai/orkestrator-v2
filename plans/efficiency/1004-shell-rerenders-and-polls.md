@@ -205,12 +205,10 @@ environment does not re-render the app root"),
     prompt is truncated and stops at the limit.
 - **U-6.** Each file tree node selects a boolean. The click, context-select
   and rename callbacks are stable.
-- **U-9.** The hunk and line components (`UnifiedHunk`, `SplitHunk`,
-  `UnifiedLine`, `SplitLine`) and each file (`DiffViewerFile`) are memoised,
-  with stable callbacks. Limitation: inside the one or two files that hunk
-  navigation touches in the commentable path, `CommentableHunks`
-  (`DiffComments.tsx`) builds a new `annotations` object per render, so line
-  memoisation does not hold there. Untouched files are skipped entirely.
+- **U-9.** Diff files, hunks and hunk bodies are memoised. Comment
+  annotations keep their identity while navigating between hunks. In both
+  unified and split views, only the two affected headers render again, and
+  line comments still open against their original anchors.
 - **U-10 (struck 2026-12-06).** react-virtuoso 4.18.19 publishes `data` and
   `itemContent` in one layout effect. Its `listState` re-emits on every data
   change, and the items render calls `itemContent` inline for every mounted
@@ -242,10 +240,9 @@ screenshots were taken from an isolated `dev:test` profile after the change.
 ### Open
 
 - Nothing needs maintainer or user sign-off in this item.
-- `CommentableHunks` annotations (U-9 limitation above) are outside this
-  item's findings. They are tracked as a Kanban ticket, "Diff viewer:
-  CommentableHunks rebuilds annotations each render, defeating line
-  memoisation".
+- The review round resolved the commentable hunk navigation issue tracked
+  in the Kanban ticket “Diff viewer: CommentableHunks rebuilds annotations
+  each render, defeating line memoisation”.
 
 ## Work log
 

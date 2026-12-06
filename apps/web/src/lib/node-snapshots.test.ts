@@ -345,6 +345,80 @@ describe("the writer", () => {
     stop();
   });
 
+  test("keeps changes made while the previous snapshot is being written", async () => {
+    const { first, every } = controlled();
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    const gate = Promise.withResolvers<void>();
+    const writes: NodeSnapshot[] = [];
+    const stop = startNodeSnapshotWriter(
+      scope,
+      {
+        ...store,
+        async write(snapshot) {
+          writes.push(snapshot);
+          if (writes.length === 1) await gate.promise;
+          return store.write(snapshot);
+        },
+      },
+      { firstWriteMs: FIRST, intervalMs: EVERY },
+    );
+    try {
+      first.advance();
+      expect(writes).toHaveLength(1);
+      scope
+        .store(projectStore)
+        .getState()
+        .setProjects([{ ...project, name: "New name" }]);
+      every.advance();
+      expect(writes).toHaveLength(1);
+      gate.resolve();
+      await flush();
+      every.advance();
+      await flush();
+      expect(writes.map((snapshot) => snapshot.projects[0]?.name)).toEqual([
+        "Checkout",
+        "New name",
+      ]);
+      expect((await store.read(LEAF))?.projects[0]?.name).toBe("New name");
+    } finally {
+      gate.resolve();
+      stop();
+    }
+  });
+
+  test("retries a failed snapshot write without requiring another store change", async () => {
+    const { first, every } = controlled();
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    let writes = 0;
+    const stop = startNodeSnapshotWriter(
+      scope,
+      {
+        ...store,
+        async write(snapshot) {
+          writes += 1;
+          if (writes === 1) throw new Error("Snapshot storage unavailable");
+          return store.write(snapshot);
+        },
+      },
+      { firstWriteMs: FIRST, intervalMs: EVERY },
+    );
+    try {
+      first.advance();
+      await flush();
+      expect(await store.read(LEAF)).toBeNull();
+      every.advance();
+      await flush();
+      expect((await store.read(LEAF))?.projects[0]?.name).toBe("Checkout");
+      every.advance();
+      await flush();
+      expect(writes).toBe(2);
+    } finally {
+      stop();
+    }
+  });
+
   test("a hydrated scope writes nothing while resyncing, and writes as soon as it is live", async () => {
     const { first } = controlled();
     const snapshot = savedSnapshot();

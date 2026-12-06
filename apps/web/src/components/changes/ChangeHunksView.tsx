@@ -144,8 +144,8 @@ function HunkHeader({
 
 /*
  * The hunk and line components are memoised: hunk navigation changes only the
- * `active` flag of the hunk it leaves and the one it reaches, so every other
- * hunk and every unannotated line keeps its rendered output.
+ * `active` flag of the hunk it leaves and the one it reaches, so the other
+ * hunks and every hunk body keep their rendered output.
  */
 const UnifiedLine = memo(function UnifiedLine({
   line,
@@ -170,6 +170,34 @@ const UnifiedLine = memo(function UnifiedLine({
   );
 });
 
+const UnifiedHunkBody = memo(function UnifiedHunkBody({
+  lines,
+  hunkIndex,
+  annotations,
+  gutterPadding,
+}: {
+  lines: readonly ChangeDiffLine[];
+  hunkIndex: number;
+  annotations?: ChangeHunksAnnotations;
+  gutterPadding: string;
+}) {
+  return (
+    <>
+      {annotations?.afterHeader?.(hunkIndex)}
+      {lines.map((line, index) => (
+        <Fragment key={index}>
+          <UnifiedLine
+            line={line}
+            gutterPadding={gutterPadding}
+            action={annotations?.lineAction?.(hunkIndex, line)}
+          />
+          {annotations?.afterLines?.(hunkIndex, [line])}
+        </Fragment>
+      ))}
+    </>
+  );
+});
+
 const UnifiedHunk = memo(function UnifiedHunk({
   hunk,
   hunkIndex,
@@ -185,17 +213,12 @@ const UnifiedHunk = memo(function UnifiedHunk({
         {...header}
         commentAction={annotations?.hunkAction?.(hunkIndex)}
       />
-      {annotations?.afterHeader?.(hunkIndex)}
-      {hunk.lines.map((line, index) => (
-        <Fragment key={index}>
-          <UnifiedLine
-            line={line}
-            gutterPadding={gutterPadding}
-            action={annotations?.lineAction?.(hunkIndex, line)}
-          />
-          {annotations?.afterLines?.(hunkIndex, [line])}
-        </Fragment>
-      ))}
+      <UnifiedHunkBody
+        lines={hunk.lines}
+        hunkIndex={hunkIndex}
+        annotations={annotations}
+        gutterPadding={gutterPadding}
+      />
     </>
   );
 });
@@ -239,22 +262,19 @@ const SplitLine = memo(function SplitLine({
   );
 });
 
-const SplitHunk = memo(function SplitHunk({
-  hunk,
+const SplitHunkBody = memo(function SplitHunkBody({
   rows,
   hunkIndex,
   annotations,
   gutterPadding,
-  ...header
-}: HunkRowProps & { hunk: ChangeDiffHunk; rows: readonly SplitRow[] }) {
+}: {
+  rows: readonly SplitRow[];
+  hunkIndex: number;
+  annotations?: ChangeHunksAnnotations;
+  gutterPadding: string;
+}) {
   return (
     <>
-      <HunkHeader
-        hunk={hunk}
-        hunkIndex={hunkIndex}
-        {...header}
-        commentAction={annotations?.hunkAction?.(hunkIndex)}
-      />
       {annotations?.afterHeader?.(hunkIndex)}
       {rows.map((row, index) => {
         const left = row.left?.type === "add" ? null : row.left;
@@ -278,6 +298,32 @@ const SplitHunk = memo(function SplitHunk({
           </Fragment>
         );
       })}
+    </>
+  );
+});
+
+const SplitHunk = memo(function SplitHunk({
+  hunk,
+  rows,
+  hunkIndex,
+  annotations,
+  gutterPadding,
+  ...header
+}: HunkRowProps & { hunk: ChangeDiffHunk; rows: readonly SplitRow[] }) {
+  return (
+    <>
+      <HunkHeader
+        hunk={hunk}
+        hunkIndex={hunkIndex}
+        {...header}
+        commentAction={annotations?.hunkAction?.(hunkIndex)}
+      />
+      <SplitHunkBody
+        rows={rows}
+        hunkIndex={hunkIndex}
+        annotations={annotations}
+        gutterPadding={gutterPadding}
+      />
     </>
   );
 });

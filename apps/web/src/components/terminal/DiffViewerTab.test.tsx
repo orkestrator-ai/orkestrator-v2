@@ -429,6 +429,56 @@ describe("DiffViewerTab historical targets", () => {
     }
   });
 
+  test.each(["Inline", "Side by side"] as const)(
+    "%s commentable hunk navigation re-renders only the two headers and keeps line anchors",
+    async (mode) => {
+      const hunks = [1, 10, 20].map((newLine) => ({
+        header: `@@ -${newLine},0 +${newLine},1 @@`,
+        oldStart: newLine,
+        oldLines: 0,
+        newStart: newLine,
+        newLines: 1,
+        lines: [{ ...line("add", `added ${newLine}`), newLine }],
+      }));
+      handlers.changes_get_diff = () =>
+        diffBody(fileIdentity("diff-h"), [fileBody("src/app.ts", [], { hunks })]);
+      renderInAppCommandScope(<DiffViewerTab environmentId="env-1" target={historical} isActive />);
+      await screen.findByText("+added 20");
+      fireEvent.click(screen.getByRole("button", { name: mode }));
+
+      const rendered = spyOn(utils, "cn");
+      try {
+        const headers = screen.getAllByTestId("change-hunk-header");
+        expect(headers[0]?.getAttribute("aria-current")).toBe("location");
+        fireEvent.click(headers[1]!);
+        expect(headers[1]?.getAttribute("aria-current")).toBe("location");
+        expect(headers[0]?.getAttribute("aria-current")).toBeNull();
+
+        const classes = rendered.mock.calls.map(([first]) => first);
+        expect(
+          classes.filter(
+            (value) => typeof value === "string" && value.startsWith("flex scroll-mt-1"),
+          ),
+        ).toHaveLength(2);
+        expect(
+          classes.filter(
+            (value) => typeof value === "string" && value.startsWith("group/diff-line"),
+          ),
+        ).toHaveLength(0);
+      } finally {
+        rendered.mockRestore();
+      }
+
+      const gutter = screen.getByRole("button", { name: "Comment on src/app.ts line 20" });
+      fireEvent.click(gutter);
+      expect(screen.getByRole("textbox", { name: "Comment on src/app.ts:20" })).toBeTruthy();
+      expect(screen.getAllByTestId("change-hunk-header")[1]?.getAttribute("aria-current")).toBe(
+        "location",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    },
+  );
+
   test("a comparison past the row cap says it does not list every file", async () => {
     const identity = comparisonIdentity("diff-capped");
     handlers.changes_get_diff = () =>

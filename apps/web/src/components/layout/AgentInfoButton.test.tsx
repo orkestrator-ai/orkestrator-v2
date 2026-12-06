@@ -612,6 +612,62 @@ describe("AgentInfoButton popover lifecycle", () => {
     expect(commits).toBeGreaterThan(openCommits);
   });
 
+  test("the closed panel retains its last model and reopening shows the live model", async () => {
+    const model = (selectedModelId: string) => ({
+      composer: composerState({ selectedModelId }),
+      contextUsage: projectionUsage(usage()),
+    });
+    seedOpenCodeProjection("opencode-session-1", model("initial-model"));
+    renderInAppCommandScope(<AgentInfoButton activeTab={openCodeTab()} />);
+    await act(async () => open());
+    await act(async () =>
+      seedOpenCodeProjection("opencode-session-1", {
+        ...model("last-open-model"),
+        revision: 2,
+      }),
+    );
+    expect(within(popover()).getByText("last-open-model")).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Close agent information" })[0]!);
+    expect(isPopoverOpen()).toBe(false);
+    await act(async () =>
+      seedOpenCodeProjection("opencode-session-1", {
+        ...model("current-model"),
+        revision: 3,
+      }),
+    );
+    expect(within(popover()).getByText("last-open-model")).toBeTruthy();
+    expect(within(popover()).queryByText("current-model")).toBeNull();
+
+    await act(async () => open());
+    expect(within(popover()).getByText("current-model")).toBeTruthy();
+  });
+
+  test("a new provider session closes the open panel and reopens on the new projection", async () => {
+    seedOpenCodeProjection("opencode-session-1", {
+      composer: composerState({ selectedModelId: "old-model" }),
+      contextUsage: projectionUsage(usage()),
+    });
+    renderInAppCommandScope(<AgentInfoButton activeTab={openCodeTab()} />);
+    await act(async () => open());
+    expect(within(popover()).getByText("old-model")).toBeTruthy();
+
+    await act(async () =>
+      seedOpenCodeProjection("opencode-session-2", {
+        composer: composerState({ selectedModelId: "new-model" }),
+        contextUsage: projectionUsage(usage()),
+        generation: "new-generation",
+        revision: 2,
+      }),
+    );
+    expect(isPopoverOpen()).toBe(false);
+    expect(screen.queryByRole("dialog", { name: "Agent information" })).toBeNull();
+
+    await act(async () => open());
+    expect(within(popover()).getByText("new-model")).toBeTruthy();
+    expect(within(popover()).queryByText("old-model")).toBeNull();
+  });
+
   test("the X button closes the panel and returns focus to the trigger", async () => {
     renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);
     const trigger = screen.getByRole("button", { name: "Open agent information" });

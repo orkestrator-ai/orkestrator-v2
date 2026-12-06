@@ -213,7 +213,10 @@ export function mergeArtifactPublications<T extends NativeMessage>(
           const extra = additions.get(index);
           if (!extra) return message;
           extra.sort((a, b) => a.conversationSequence - b.conversationSequence);
-          return artifactRows.keep(message, { ...message, parts: [...message.parts, ...extra] });
+          return artifactRows.keep(message, {
+            ...message,
+            parts: [...message.parts, ...extra],
+          }) as T;
         });
 
   const firstTime = messages.length > 0 ? timeOf(messages[0]!.createdAt) : Number.NaN;
@@ -362,7 +365,9 @@ export class ArtifactPublicationPlacements {
         if (held.has(part.artifact.publicationId)) changed = true;
       });
       return [
-        changed ? artifactRows.keep(message, { ...message, parts: strip(message.parts) }) : message,
+        changed
+          ? (artifactRows.keep(message, { ...message, parts: strip(message.parts) }) as T)
+          : message,
       ];
     });
     for (const [id, part] of held) {

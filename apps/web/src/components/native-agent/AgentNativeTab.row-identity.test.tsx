@@ -238,7 +238,7 @@ const SUBORKS: NativeAgentSuborkBatchView[] = [
     id: "batch-1",
     createdAt: AT,
     status: "settled",
-    delivery: "delivered",
+    delivery: "sent",
     settledAt: AT,
     suborks: [{ id: "a", name: "Parser review", agent: "codex", status: "finished" }],
   },

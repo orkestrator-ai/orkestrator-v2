@@ -12,6 +12,7 @@ import {
   useWebAnnotationScope,
 } from "@/hooks/useWebAnnotations";
 import { loadWebAnnotationCapture } from "@/lib/web-annotations/assets";
+import type { GroupSelectionOrigin } from "@/lib/web-annotations/component-groups";
 import { cn } from "@/lib/utils";
 import type { ListQuery } from "@/stores/webAnnotationStore";
 import type { BrowserAnnotationPanelFilter } from "@/types/paneLayout";
@@ -25,6 +26,7 @@ import {
   viewportLabel,
   type CurrentAnnotationPage,
 } from "./format";
+import { ComponentChip, ComponentGroupsScope } from "./ComponentGroups";
 import { useAnnotationPanel } from "./panel-context";
 
 export const ANNOTATION_PAGE_SIZE = 20;
@@ -37,11 +39,29 @@ export const DEFAULT_ANNOTATION_FILTER: BrowserAnnotationPanelFilter = Object.fr
 /** Selection persists across pagination and filters by id. */
 export type AnnotationSelection = ReadonlyMap<string, WebAnnotationSummary>;
 
+/**
+ * The scope the panel can show: a stored Components scope falls back to This
+ * page where the backend does not offer groups (an older backend, or a
+ * filter saved by a newer renderer).
+ */
+export function effectiveAnnotationFilter(
+  filter: BrowserAnnotationPanelFilter,
+  componentGroups: boolean,
+): BrowserAnnotationPanelFilter {
+  if (filter.scope === "component" && !componentGroups) {
+    const { componentKey: _ignored, ...rest } = filter;
+    return { ...rest, scope: "page" };
+  }
+  return filter;
+}
+
 export function listQueryFor(
   filter: BrowserAnnotationPanelFilter,
   currentPage: CurrentAnnotationPage | null,
   cursor: string | null,
 ): ListQuery | null {
+  // The Components scope reads groups, and each group's notes, instead.
+  if (filter.scope === "component") return null;
   if (filter.scope === "page" && !currentPage) return null;
   return {
     filter: {
@@ -72,6 +92,8 @@ export function AnnotationList({
   selectionLimit,
   onOpen,
   canSelect,
+  groupOrigin = null,
+  onSelectGroup,
 }: {
   environmentId: string;
   currentPage: CurrentAnnotationPage | null;
@@ -82,6 +104,58 @@ export function AnnotationList({
   selectionLimit: number;
   onOpen: (annotationId: string) => void;
   canSelect: boolean;
+  groupOrigin?: GroupSelectionOrigin | null;
+  onSelectGroup?: (items: WebAnnotationSummary[], origin: GroupSelectionOrigin) => void;
+}) {
+  const { pinResults, features } = useAnnotationPanel();
+  const effective = effectiveAnnotationFilter(filter, features.componentGroups);
+  return (
+    <AnnotationListBody
+      environmentId={environmentId}
+      currentPage={currentPage}
+      filter={effective}
+      onFilterChange={onFilterChange}
+      selection={selection}
+      onToggleSelection={onToggleSelection}
+      selectionLimit={selectionLimit}
+      onOpen={onOpen}
+      canSelect={canSelect}
+      groupOrigin={groupOrigin}
+      onSelectGroup={onSelectGroup}
+      componentGroups={features.componentGroups}
+      pinResults={pinResults}
+    />
+  );
+}
+
+function AnnotationListBody({
+  environmentId,
+  currentPage,
+  filter,
+  onFilterChange,
+  selection,
+  onToggleSelection,
+  selectionLimit,
+  onOpen,
+  canSelect,
+  groupOrigin,
+  onSelectGroup,
+  componentGroups,
+  pinResults,
+}: {
+  environmentId: string;
+  currentPage: CurrentAnnotationPage | null;
+  filter: BrowserAnnotationPanelFilter;
+  onFilterChange: (filter: BrowserAnnotationPanelFilter) => void;
+  selection: AnnotationSelection;
+  onToggleSelection: (summary: WebAnnotationSummary, selected: boolean) => void;
+  selectionLimit: number;
+  onOpen: (annotationId: string) => void;
+  canSelect: boolean;
+  groupOrigin: GroupSelectionOrigin | null;
+  onSelectGroup?: (items: WebAnnotationSummary[], origin: GroupSelectionOrigin) => void;
+  componentGroups: boolean;
+  pinResults: ReturnType<typeof useAnnotationPanel>["pinResults"];
 }) {
   // Cursor stack: index 0 is the first page.
   const [cursors, setCursors] = useState<Array<string | null>>([null]);
@@ -98,7 +172,7 @@ export function AnnotationList({
   const { state, items } = useWebAnnotationList(environmentId, query);
   const cache = useWebAnnotationCache(environmentId);
   const annotationScope = useWebAnnotationScope();
-  const { pinResults } = useAnnotationPanel();
+  const componentScope = filter.scope === "component";
 
   // A cursor from an older snapshot can be rejected: sync has already
   // refetched page one, so restart there.
@@ -147,12 +221,16 @@ export function AnnotationList({
             aria-label="Pages"
             className="h-6 rounded border border-border/70 bg-input-surface px-1"
             value={filter.scope}
-            onChange={(event) =>
-              onFilterChange({ ...filter, scope: event.target.value === "all" ? "all" : "page" })
-            }
+            onChange={(event) => {
+              const value = event.target.value;
+              const scope = value === "all" || value === "component" ? value : "page";
+              const { componentKey: _closed, ...rest } = filter;
+              onFilterChange({ ...rest, scope });
+            }}
           >
             <option value="page">This page</option>
             <option value="all">All pages</option>
+            {componentGroups && <option value="component">Components</option>}
           </select>
         </label>
         <select
@@ -223,123 +301,143 @@ export function AnnotationList({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {filter.scope === "page" && !currentPage ? (
-          <p className="p-3 text-xs text-muted-foreground">
-            Open a page in this preview, or choose “All pages”.
-          </p>
-        ) : !state || state.status === "loading" ? (
-          <p className="flex items-center gap-1.5 p-3 text-xs text-muted-foreground">
-            <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden /> Loading notes…
-          </p>
-        ) : items.length === 0 ? (
-          <p className="p-3 text-xs text-muted-foreground">
-            {filter.state === "open" && filter.scope === "page"
-              ? "No open notes on this page."
-              : "No notes match these filters."}
-          </p>
-        ) : (
-          <ul aria-label="Annotations" className="divide-y divide-border/60">
-            {items.map((item, index) => {
-              const selected = selection.has(item.id);
-              const title = annotationTitle(item);
-              const destination = destinationLabel(item);
-              const atLimit = !selected && selection.size >= selectionLimit;
-              const viewport = viewportLabel(
-                cache.captures.get(item.currentCaptureId)?.geometry?.viewport,
-              );
-              const pin = pinResults.get(item.id);
-              const archived = Boolean(item.archivedAt);
-              return (
-                <li
-                  key={item.id}
-                  className="flex items-start gap-2 px-3 py-2"
-                  data-annotation-row={item.id}
-                >
-                  {canSelect && !archived && (
-                    <Checkbox
-                      className="mt-0.5"
-                      checked={selected}
-                      aria-disabled={atLimit || undefined}
-                      aria-label={`Select note ${firstIndex + index + 1}: ${title}`}
-                      onCheckedChange={(checked) => onToggleSelection(item, checked === true)}
-                    />
-                  )}
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 rounded text-left outline-none focus-hairline"
-                    onClick={() => onOpen(item.id)}
-                    aria-label={`Open note: ${title}`}
-                  >
-                    <div className="truncate text-xs font-medium text-foreground">{title}</div>
-                    <div className="truncate text-[11px] text-muted-foreground">
-                      {TARGET_KIND_LABELS[item.targetKind]} · {pageLabel(item.page)}
-                      {viewport ? ` · ${viewport}` : ""}
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
-                      <span
-                        className={cn(
-                          item.state === "resolved" && "text-success",
-                          item.state === "open" && "text-foreground/80",
-                        )}
-                      >
-                        {item.activeRequest
-                          ? WEB_ANNOTATION_REQUEST_STATE_LABELS[item.activeRequest.state]
-                          : annotationStateLabel(item)}
-                      </span>
-                      <span>{lastActivity(item.lastActivityAt)}</span>
-                      {destination && <span>→ {destination}</span>}
-                      {item.imported && <span>Imported</span>}
-                      {archived && <span>Archived</span>}
-                      {pin && (pin.state !== "matched" || pin.historical) && (
-                        <span className="text-amber-200" data-pin-state={pin.state}>
-                          {anchorStateLabel(pin)}
-                        </span>
+      {componentScope ? (
+        <ComponentGroupsScope
+          filter={filter}
+          onFilterChange={onFilterChange}
+          selection={selection}
+          canSelect={canSelect && Boolean(onSelectGroup)}
+          groupOrigin={groupOrigin}
+          onSelectGroup={(items, origin) => onSelectGroup?.(items, origin)}
+          onOpen={onOpen}
+        />
+      ) : (
+        <>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {filter.scope === "page" && !currentPage ? (
+              <p className="p-3 text-xs text-muted-foreground">
+                Open a page in this preview, or choose “All pages”.
+              </p>
+            ) : !state || state.status === "loading" ? (
+              <p className="flex items-center gap-1.5 p-3 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden /> Loading
+                notes…
+              </p>
+            ) : items.length === 0 ? (
+              <p className="p-3 text-xs text-muted-foreground">
+                {filter.state === "open" && filter.scope === "page"
+                  ? "No open notes on this page."
+                  : "No notes match these filters."}
+              </p>
+            ) : (
+              <ul aria-label="Annotations" className="divide-y divide-border/60">
+                {items.map((item, index) => {
+                  const selected = selection.has(item.id);
+                  const title = annotationTitle(item);
+                  const destination = destinationLabel(item);
+                  const atLimit = !selected && selection.size >= selectionLimit;
+                  const viewport = viewportLabel(
+                    cache.captures.get(item.currentCaptureId)?.geometry?.viewport,
+                  );
+                  const pin = pinResults.get(item.id);
+                  const archived = Boolean(item.archivedAt);
+                  return (
+                    <li
+                      key={item.id}
+                      className="flex items-start gap-2 px-3 py-2"
+                      data-annotation-row={item.id}
+                    >
+                      {canSelect && !archived && (
+                        <Checkbox
+                          className="mt-0.5"
+                          checked={selected}
+                          aria-disabled={atLimit || undefined}
+                          aria-label={`Select note ${firstIndex + index + 1}: ${title}`}
+                          onCheckedChange={(checked) => onToggleSelection(item, checked === true)}
+                        />
                       )}
-                      {item.unavailable && (
-                        <span className="text-amber-200">Partly unavailable</span>
-                      )}
-                    </div>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <button
+                          type="button"
+                          className="w-full min-w-0 rounded text-left outline-none focus-hairline"
+                          onClick={() => onOpen(item.id)}
+                          aria-label={`Open note: ${title}`}
+                        >
+                          <div className="truncate text-xs font-medium text-foreground">
+                            {title}
+                          </div>
+                          <div className="truncate text-[11px] text-muted-foreground">
+                            {TARGET_KIND_LABELS[item.targetKind]} · {pageLabel(item.page)}
+                            {viewport ? ` · ${viewport}` : ""}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
+                            <span
+                              className={cn(
+                                item.state === "resolved" && "text-success",
+                                item.state === "open" && "text-foreground/80",
+                              )}
+                            >
+                              {item.activeRequest
+                                ? WEB_ANNOTATION_REQUEST_STATE_LABELS[item.activeRequest.state]
+                                : annotationStateLabel(item)}
+                            </span>
+                            <span>{lastActivity(item.lastActivityAt)}</span>
+                            {destination && <span>→ {destination}</span>}
+                            {item.imported && <span>Imported</span>}
+                            {archived && <span>Archived</span>}
+                            {pin && (pin.state !== "matched" || pin.historical) && (
+                              <span className="text-amber-200" data-pin-state={pin.state}>
+                                {anchorStateLabel(pin)}
+                              </span>
+                            )}
+                            {item.unavailable && (
+                              <span className="text-amber-200">Partly unavailable</span>
+                            )}
+                          </div>
+                        </button>
+                        {componentGroups && item.component && <ComponentChip summary={item} />}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
 
-      <div className="flex shrink-0 items-center justify-between border-t border-border/70 px-3 py-1 text-[11px] text-muted-foreground">
-        <span>
-          {total > 0 ? `${firstIndex + 1}–${firstIndex + items.length} of ${total}` : "0 notes"}
-        </span>
-        <div className="flex gap-1">
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="h-6 w-6"
-            aria-label="Previous page of notes"
-            disabled={cursors.length <= 1}
-            onClick={() => setCursors((current) => current.slice(0, -1))}
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="h-6 w-6"
-            aria-label="Next page of notes"
-            disabled={!state?.nextCursor}
-            onClick={() => {
-              const next = state?.nextCursor;
-              if (next) setCursors((current) => [...current, next]);
-            }}
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </div>
+          <div className="flex shrink-0 items-center justify-between border-t border-border/70 px-3 py-1 text-[11px] text-muted-foreground">
+            <span>
+              {total > 0 ? `${firstIndex + 1}–${firstIndex + items.length} of ${total}` : "0 notes"}
+            </span>
+            <div className="flex gap-1">
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="h-6 w-6"
+                aria-label="Previous page of notes"
+                disabled={cursors.length <= 1}
+                onClick={() => setCursors((current) => current.slice(0, -1))}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="h-6 w-6"
+                aria-label="Next page of notes"
+                disabled={!state?.nextCursor}
+                onClick={() => {
+                  const next = state?.nextCursor;
+                  if (next) setCursors((current) => [...current, next]);
+                }}
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -104,4 +104,16 @@ describe("web annotation client", () => {
       false,
     );
   });
+
+  test("component groups follow their own capability on every client that reads (to-do 8339)", () => {
+    // Older backends never name it, so the Components scope stays hidden.
+    expect(webAnnotationFeatures(fixtureCapabilities(), true).componentGroups).toBe(false);
+    const advertised = fixtureCapabilities({ componentGroups: true });
+    expect(webAnnotationFeatures(advertised, true).componentGroups).toBe(true);
+    // Web and iOS read groups without desktop capture.
+    expect(webAnnotationFeatures(advertised, false).componentGroups).toBe(true);
+    expect(webAnnotationFeatures({ ...advertised, mode: "disabled" }, true).componentGroups).toBe(
+      false,
+    );
+  });
 });

@@ -10,6 +10,7 @@ import {
   type WebAnnotationPreparation,
   type WebAnnotationRequest,
   type WebAnnotationRequestOperation,
+  type WebAnnotationSharedComponent,
 } from "@orkestrator/protocol/web-annotations";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -65,6 +66,22 @@ const OPERATION_LABEL: Record<WebAnnotationRequestOperation, string> = {
 const HISTORICAL_CODES = new Set(["stale-capture", "legacy-evidence", "missing-evidence"]);
 
 /**
+ * The "one shared component" option for a request of two or more notes
+ * (`operations.componentGroups`). `automatic` is the group's source-hint
+ * framing while the selection still qualifies; the box starts ticked only
+ * then. Ticking it for any other batch is the user's own framing. A new
+ * `resetKey` (the selection changed) drops the user's earlier choice.
+ */
+export interface SharedComponentOffer {
+  automatic: Extract<WebAnnotationSharedComponent, { source: "source-hint" }> | null;
+  /** The group's page-declared name, shown next to the automatic framing. */
+  name: string | null;
+  resetKey: string;
+  /** Start ticked without an automatic framing (a retarget of a user-framed request). */
+  startChecked?: boolean;
+}
+
+/**
  * Destination + brief preview + send. Discuss and Request changes are
  * separate actions; the preview shows exactly which agent receives which
  * trusted instruction and evidence. Send reuses one client-generated request
@@ -76,6 +93,7 @@ export function RequestComposer({
   onClose,
   onSent,
   reference,
+  sharedComponent: sharedOffer = null,
 }: {
   items: ComposerItem[];
   initialOperation?: WebAnnotationRequestOperation | null;
@@ -87,6 +105,7 @@ export function RequestComposer({
    * `followUpOf`: a follow-up of a settled request with `items`.
    */
   reference?: { retargetOf?: string; followUpOf?: string; previousTabId?: string } | null;
+  sharedComponent?: SharedComponentOffer | null;
 }) {
   // This node's annotations (plan item 4001); the command node outside a node scope.
   const annotationScope = useScopesWithCommandFallback().scope;
@@ -107,6 +126,15 @@ export function RequestComposer({
   // Stable until a send succeeds: a retry after a lost response re-sends it.
   const requestIdRef = useRef(newWebAnnotationOperationId("req"));
   const single = items.length === 1 ? items[0]!.annotation : null;
+  const [sharedChoice, setSharedChoice] = useState<{ for: string; checked: boolean } | null>(null);
+  const offer = features.componentGroups ? sharedOffer : null;
+  const sharedChecked = offer
+    ? sharedChoice?.for === offer.resetKey
+      ? sharedChoice.checked
+      : offer.automatic !== null || offer.startChecked === true
+    : false;
+  const sharedComponent: WebAnnotationSharedComponent | null =
+    offer && sharedChecked ? (offer.automatic ?? { source: "user" }) : null;
 
   const prepare = async (
     op: WebAnnotationRequestOperation,
@@ -141,6 +169,7 @@ export function RequestComposer({
               })),
           instruction,
           ...(useTextOnly ? { textOnly: true } : {}),
+          ...(sharedComponent ? { sharedComponent } : {}),
           ...(reference?.retargetOf ? { retargetOf: reference.retargetOf } : {}),
           ...(reference?.followUpOf ? { followUpOf: reference.followUpOf } : {}),
         },
@@ -258,6 +287,27 @@ export function RequestComposer({
         }
         className="text-xs"
       />
+      {offer && (
+        <label className="flex items-start gap-1.5 text-[11px]" data-shared-component-option>
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={sharedChecked}
+            onChange={(event) => {
+              setSharedChoice({ for: offer.resetKey, checked: event.target.checked });
+              setPreparation(null);
+            }}
+          />
+          <span>
+            Treat these notes as one shared component
+            {sharedChecked && offer.automatic && offer.name
+              ? ` (${offer.name}, named by the page's source hints)`
+              : ""}
+            . The agent is asked to make one change to it and check every page; you still review and
+            accept each note on its own.
+          </span>
+        </label>
+      )}
       <div className="flex flex-wrap gap-1.5">
         <Button
           type="button"
@@ -354,6 +404,15 @@ export function RequestComposer({
             <span className="font-medium">{destinationName(preparation.destination)}</span> (
             {preparation.destination.agent})
           </p>
+          {preparation.sharedComponent && (
+            <p data-preparation-shared-component={preparation.sharedComponent.source}>
+              Framed as one shared component
+              {preparation.sharedComponent.source === "source-hint"
+                ? " (from the page's source hints)"
+                : " (your choice)"}
+              .
+            </p>
+          )}
           <div>
             <p className="text-muted-foreground">Instruction the agent receives:</p>
             <p className="whitespace-pre-wrap break-words" data-trusted-instruction>

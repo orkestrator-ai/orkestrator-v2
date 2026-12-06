@@ -43,6 +43,7 @@ import type {
   BrowserPreviewSelectionStatus,
 } from "@orkestrator/protocol/browser-preview";
 import { invoke } from "@/lib/native/backend";
+import { fakeComponentGroups } from "./web-annotation-fake-components";
 
 export const invokeMock = invoke as unknown as ReturnType<typeof mock>;
 export const PNG = "data:image/png;base64,iVBORw0KGgo=";
@@ -329,6 +330,14 @@ export class FakeWebAnnotationBackend {
       }
       case "web_annotation_destinations":
         return { options: this.destinations };
+      case "web_annotation_component_groups":
+        return fakeComponentGroups(
+          this.annotations.values(),
+          args,
+          { generation: this.generation, revision: this.revision },
+          (annotation) => this.summary(annotation),
+          this.capabilities?.maxRequestAnnotations ?? 20,
+        );
       case "web_annotation_request_prepare":
         return this.prepare(args);
       case "web_annotation_request_send":
@@ -428,6 +437,8 @@ export class FakeWebAnnotationBackend {
         (state === "all" || annotation.state === state) &&
         (!filter.pageKey || webAnnotationPageKey(annotation.page) === filter.pageKey) &&
         (!filter.importedOnly || annotation.imported) &&
+        (!filter.componentKey || annotation.component?.key === filter.componentKey) &&
+        (!filter.componentKey || filter.includeArchived || !annotation.archivedAt) &&
         (!filter.destinationTabId ||
           annotation.defaultDestination?.tabId === filter.destinationTabId),
     );
@@ -686,6 +697,7 @@ export class FakeWebAnnotationBackend {
       textOnly: Boolean(input.textOnly),
       readOnly: input.operation === "discuss" ? "plan-mode" : "not-applicable",
       issues: [],
+      ...(input.sharedComponent ? { sharedComponent: input.sharedComponent } : {}),
       sendable: true,
     };
   }

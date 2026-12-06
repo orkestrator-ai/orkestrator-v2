@@ -6,6 +6,10 @@ import { Button } from "@/components/ui/button";
 import { useWebAnnotationCache } from "@/hooks/useWebAnnotations";
 import { sessionCaptureMode, setSessionCaptureMode } from "@/lib/web-annotations/capture-intents";
 import type { WebAnnotationFeatureFlags } from "@/lib/web-annotations/client";
+import {
+  componentGroupFilter,
+  type GroupSelectionOrigin,
+} from "@/lib/web-annotations/component-groups";
 import type { BrowserAnnotationPanelState } from "@/types/paneLayout";
 import { AnnotationEditor } from "./AnnotationEditor";
 import { AnnotationList, DEFAULT_ANNOTATION_FILTER } from "./AnnotationList";
@@ -65,6 +69,8 @@ export function AnnotationPanel({
   );
   const [selection, setSelection] = useState<Map<string, WebAnnotationSummary>>(new Map());
   const [overflow, setOverflow] = useState<string | null>(null);
+  // The component group the tray was filled from, for its automatic framing.
+  const [groupOrigin, setGroupOrigin] = useState<GroupSelectionOrigin | null>(null);
   const addNoteRef = useRef<HTMLButtonElement | null>(null);
   // No mode both this desktop and the backend support: nothing can be captured.
   const canCapture = features.capture && supportedModes.length > 0;
@@ -91,6 +97,15 @@ export function AnnotationPanel({
   const selectAnnotation = useCallback(
     (annotationId: string | null) => onViewChange({ selectedAnnotationId: annotationId }),
     [onViewChange],
+  );
+  const componentFilter = useMemo(() => componentGroupFilter(filter), [filter]);
+  const openComponentGroup = useCallback(
+    (key: string) =>
+      onViewChange({
+        selectedAnnotationId: null,
+        filter: { ...filter, scope: "component", componentKey: key },
+      }),
+    [filter, onViewChange],
   );
 
   // A save finished in the background (reconnect, reload) lands on its note.
@@ -123,10 +138,14 @@ export function AnnotationPanel({
       navigateToPage,
       showOnPage,
       pinResults,
+      componentFilter,
+      openComponentGroup,
     }),
     [
       announce,
       capture,
+      componentFilter,
+      openComponentGroup,
       currentPage,
       environmentId,
       features,
@@ -312,11 +331,24 @@ export function AnnotationPanel({
               selectionLimit={selectionLimit}
               onOpen={(annotationId) => selectAnnotation(annotationId)}
               canSelect={features.dispatch}
+              groupOrigin={groupOrigin}
+              onSelectGroup={(items, origin) => {
+                // Replaces the tray with the group's eligible picks, up to the cap.
+                setSelection(
+                  new Map(items.slice(0, selectionLimit).map((item) => [item.id, item])),
+                );
+                setGroupOrigin(origin);
+                setOverflow(null);
+                announce(
+                  `Selected ${items.length} note${items.length === 1 ? "" : "s"} on ${origin.name}`,
+                );
+              }}
             />
             {selection.size > 0 && (
               <BatchReviewTray
                 selection={selection}
                 limit={selectionLimit}
+                groupOrigin={groupOrigin}
                 overflow={overflow}
                 onDeselect={(annotationId) =>
                   setSelection((current) => {
@@ -327,6 +359,7 @@ export function AnnotationPanel({
                 }
                 onClear={() => {
                   setSelection(new Map());
+                  setGroupOrigin(null);
                   setOverflow(null);
                 }}
               />

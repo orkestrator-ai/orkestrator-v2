@@ -38,6 +38,7 @@ import {
   requestOutcomeNotes,
   stopFailed,
 } from "./request-labels";
+import { SharedComponentReview } from "./RequestSharedComponent";
 import { ResultReview } from "./ResultReview";
 
 const RUNNING_STATES = new Set(["dispatching", "running", "needs-input", "cancelling"]);
@@ -658,6 +659,19 @@ export function RequestCard({
         </div>
       )}
 
+      {reviewable && request.sharedComponent && (
+        <SharedComponentReview
+          request={request}
+          result={result}
+          currentAnnotationId={annotation.id}
+          componentName={
+            request.sharedComponent.source === "source-hint" &&
+            annotation.component?.key === request.sharedComponent.key
+              ? annotation.component.name
+              : null
+          }
+        />
+      )}
       {reviewable && (
         <div className="space-y-1.5 border-t border-border/60 pt-1.5">
           <ResultReview

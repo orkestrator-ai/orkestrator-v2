@@ -137,6 +137,7 @@ export function listQueryKey(query: ListQuery): string {
     filter.includeHidden ?? false,
     filter.importedOnly ?? false,
     filter.includeArchived ?? false,
+    filter.componentKey ?? null,
     query.cursor,
     query.limit,
   ]);

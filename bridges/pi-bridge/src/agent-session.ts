@@ -57,9 +57,11 @@ import { requestToolApproval } from "./interactions.js";
 import { excludeConfiguredPackages } from "./project-extensions.js";
 import {
   capabilitySkillsNeedRebuild,
-  effectiveCapabilitySkillPaths,
+  effectiveCapabilityResources,
   noteCapabilityLoad,
+  preferCapabilityPrompts,
   preferCapabilitySkills,
+  type CapabilityResourcePaths,
 } from "./capability-skills.js";
 import {
   closePiMcp,
@@ -510,14 +512,22 @@ export async function ensureSession(state: SessionState): Promise<AgentSession> 
   return state.attaching;
 }
 
+/** The skills and prompt templates a built session's resource loader resolved. */
+function loadedResources(session: AgentSession): Parameters<typeof noteCapabilityLoad>[2] {
+  return {
+    skills: session.resourceLoader?.getSkills?.().skills ?? [],
+    prompts: session.resourceLoader?.getPrompts?.().prompts ?? [],
+  };
+}
+
 async function attach(state: SessionState): Promise<AgentSession> {
-  // The private skill set this build's resource loader takes (read by
-  // `piResourceLoaderPolicy` below); recorded with what it resolved.
-  const capabilitySkills = effectiveCapabilitySkillPaths(state);
+  // The private skill and template sets this build's resource loader takes
+  // (read by `piResourceLoaderPolicy` below); recorded with what it resolved.
+  const capabilityResources = effectiveCapabilityResources(state);
   try {
     const session = agentSessionTestHooks.createAgentSession
       ? await agentSessionTestHooks.createAgentSession(state)
-      : await createPiAgentSession(state, capabilitySkills);
+      : await createPiAgentSession(state, capabilityResources);
 
     // Before `publishAttachedSession`, which is where the command list is read:
     // binding is what runs `resources_discover`, so an extension-contributed
@@ -525,7 +535,7 @@ async function attach(state: SessionState): Promise<AgentSession> {
     await bindSessionExtensions(state, session);
     applyPiToolPolicy(session, state.policy);
     const published = publishAttachedSession(state, session);
-    noteCapabilityLoad(state, capabilitySkills, session.resourceLoader?.getSkills?.().skills ?? []);
+    noteCapabilityLoad(state, capabilityResources, loadedResources(session));
     return published;
   } catch (error) {
     await closePiMcp(state);
@@ -578,9 +588,10 @@ export async function reconcileAgentMcp(
 }
 
 /**
- * Rebuild an attached session whose session-private skill set (Agent
- * Capabilities) differs from what the latest prompt named. Pi fixes a
- * session's skills when it builds the resource loader, so the set moves only
+ * Rebuild an attached session whose session-private skill or prompt template
+ * set (Agent Capabilities) differs from what the latest prompt named. Pi fixes
+ * a session's skills and templates when it builds the resource loader, so the
+ * set moves only
  * through a detach, and only at a turn's start, which the prompt path has
  * already claimed. A session with no live runtime takes the set on attach.
  */
@@ -612,9 +623,9 @@ export async function createPiSessionServices(
     Parameters<typeof createAgentSessionServices>[0],
     "resourceLoaderOptions" | "resourceLoaderReloadOptions"
   >,
-  capabilitySkills = effectiveCapabilitySkillPaths(state),
+  capabilityResources: CapabilityResourcePaths = effectiveCapabilityResources(state),
 ): ReturnType<typeof createAgentSessionServices> {
-  const loaderPolicy = piResourceLoaderPolicy(state, options.cwd, capabilitySkills);
+  const loaderPolicy = piResourceLoaderPolicy(state, options.cwd, capabilityResources);
   const settingsManager =
     options.settingsManager ??
     SettingsManager.create(options.cwd, options.agentDir, {
@@ -628,14 +639,17 @@ export async function createPiSessionServices(
       // Project resources can execute arbitrary code or replace built-in tools.
       // Read-only sessions exclude them even inside trusted containers.
       ...loaderPolicy.discovery,
-      ...(capabilitySkills.length > 0
+      ...(capabilityResources.skills.length > 0
         ? {
             skillsOverride: preferCapabilitySkills(
-              capabilitySkills,
+              capabilityResources.skills,
               options.cwd,
               options.agentDir ?? getAgentDir(),
             ),
           }
+        : {}),
+      ...(capabilityResources.prompts.length > 0
+        ? { promptsOverride: preferCapabilityPrompts(capabilityResources.prompts) }
         : {}),
       // Kept after any `APPEND_SYSTEM.md` Pi discovers, which passing
       // `appendSystemPrompt` itself would switch off. Re-run on every reload,
@@ -657,7 +671,7 @@ export async function createPiSessionServices(
 
 async function createPiAgentSession(
   state: SessionState,
-  capabilitySkills: string[],
+  capabilityResources: CapabilityResourcePaths,
 ): Promise<AgentSession> {
   // Checked before anything expensive: an environment with no authenticated
   // provider must say so, rather than failing inside the first turn the user
@@ -695,7 +709,7 @@ async function createPiAgentSession(
     const services = await createPiSessionServices(
       state,
       { cwd, agentDir: runtimeAgentDir, settingsManager, modelRuntime: runtime },
-      capabilitySkills,
+      capabilityResources,
     );
     const preferredModelIds = defaultModelIds(state, cwd, runtimeAgentDir);
     const model = await resolveModelForSession(state.composer.selectedModelId, preferredModelIds);
@@ -946,8 +960,11 @@ function reloadSessionCommands(
       }
       noteCapabilityLoad(
         state,
-        state.capabilitySkillPathsLoaded ?? [],
-        session.resourceLoader?.getSkills?.().skills ?? [],
+        {
+          skills: state.capabilitySkillPathsLoaded ?? [],
+          prompts: state.capabilityPromptPathsLoaded ?? [],
+        },
+        loadedResources(session),
       );
       // A reload rebuilds the tool registry; the session's tool policy must
       // not be widened by it.
@@ -1069,12 +1086,16 @@ export function coordinatorProjectSkillPaths(cwd: string = workingDirectory): st
 
 /** What a session's resource loader discovers, and whether it trusts the project. */
 export function piResourceLoaderPolicy(
-  state: Pick<SessionState, "policy" | "readOnly" | "capabilitySkillPaths">,
+  state: Pick<
+    SessionState,
+    "policy" | "readOnly" | "capabilitySkillPaths" | "capabilityPromptPaths"
+  >,
   cwd: string = workingDirectory,
-  privateSkills = effectiveCapabilitySkillPaths(state),
+  privateResources: CapabilityResourcePaths = effectiveCapabilityResources(state),
 ): {
   discovery: ReturnType<typeof projectResourceDiscoveryOptions> & {
     additionalSkillPaths?: string[];
+    additionalPromptTemplatePaths?: string[];
   };
   projectTrusted: boolean;
 } {
@@ -1101,11 +1122,19 @@ export function piResourceLoaderPolicy(
       projectTrusted: state.policy?.projectResources === true,
     };
   }
-  // Skills Agent Capabilities delivered to this session alone: per session in
-  // the SDK, never written into the shared Pi home (`capability-skills.ts`).
+  // Skills and prompt templates Agent Capabilities delivered to this session
+  // alone: per session in the SDK, never written into the shared Pi home
+  // (`capability-skills.ts`).
   return {
-    discovery:
-      privateSkills.length > 0 ? { ...discovery, additionalSkillPaths: privateSkills } : discovery,
+    discovery: {
+      ...discovery,
+      ...(privateResources.skills.length > 0
+        ? { additionalSkillPaths: privateResources.skills }
+        : {}),
+      ...(privateResources.prompts.length > 0
+        ? { additionalPromptTemplatePaths: privateResources.prompts }
+        : {}),
+    },
     projectTrusted: state.policy?.projectResources === true,
   };
 }

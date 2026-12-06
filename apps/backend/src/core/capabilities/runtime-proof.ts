@@ -12,10 +12,11 @@
  *   the query lists by name is `advertised` at most: a name cannot prove
  *   which bytes loaded.
  * - **Pi session evidence** (the same route): the bridge reports each skill
- *   the session's resource loader resolved with its `SKILL.md` path. A
- *   session-private skill is `load-confirmed` when that path is inside the
- *   launch's content-addressed directory under the owning backend's staging
- *   root. Pi has no skill tool, so nothing is `observed-in-use`.
+ *   and prompt template the session's resource loader resolved with the file
+ *   it loads from. A session-private skill or template is `load-confirmed`
+ *   when that path is inside the launch's content-addressed directory under
+ *   the owning backend's staging root. Pi has no skill tool, so nothing is
+ *   `observed-in-use`.
  * - **Grok discovery** (`grok inspect --json`): the pinned binary's own
  *   listing names the `SKILL.md` it would load. A listed path inside the
  *   receipt's installed directory, whose bytes the inventory just matched, is
@@ -69,18 +70,35 @@ export function loadedPrivatePlugin(evidence: CapabilitySessionEvidence, digest:
 }
 
 /**
- * True when the evidence lists `item`'s skill loaded from the launch's private
- * directory: `<digest>/skills/<install name>/SKILL.md` (Pi's report).
+ * The rows of Pi's report that can show `item` loaded, and the file it must
+ * load from inside the launch's private directory: a skill's
+ * `<digest>/skills/<install name>/SKILL.md`, a prompt template's
+ * `<digest>/commands/<install name>.md`. Undefined for a kind Pi does not
+ * take privately.
  */
-function loadedPrivateSkill(
+function privateFileEvidence(
   evidence: CapabilitySessionEvidence,
   pluginDirectory: string,
   item: { kind?: string; name?: string; pathOrKey?: string },
-): boolean {
-  if (item.kind !== "skill") return false;
-  const directory = installName(item.name ?? "", item.pathOrKey ?? "", "directory");
-  const expected = path.join(pluginDirectory, "skills", directory, "SKILL.md");
-  return evidence.loadedSkills?.some((skill) => skill.path === expected) ?? false;
+):
+  { rows: Array<{ path: string }> | undefined; incomplete: boolean; expected: string } | undefined {
+  if (item.kind === "skill") {
+    const directory = installName(item.name ?? "", item.pathOrKey ?? "", "directory");
+    return {
+      rows: evidence.loadedSkills,
+      incomplete: evidence.loadedSkillsIncomplete === true,
+      expected: path.join(pluginDirectory, "skills", directory, "SKILL.md"),
+    };
+  }
+  if (item.kind === "prompt") {
+    const file = installName(item.name ?? "", item.pathOrKey ?? "", "file");
+    return {
+      rows: evidence.loadedPrompts,
+      incomplete: evidence.loadedPromptsIncomplete === true,
+      expected: path.join(pluginDirectory, "commands", `${file}.md`),
+    };
+  }
+  return undefined;
 }
 
 /**
@@ -101,33 +119,35 @@ export function gradeSessionEvidence(input: {
   const provider = input.provider ?? "claude";
   const generation = `${provider}:${evidence.generation}:${evidence.loadedAt}`;
   const privateRecord = input.launch?.privatePlugin;
-  // Pi reports each loaded skill's file; Claude reports the plugin directory.
-  const perSkill = provider === "pi";
+  // Pi reports each loaded skill's and template's file; Claude reports the
+  // plugin directory.
+  const perFile = provider === "pi";
   const pluginLoaded =
-    privateRecord && !perSkill ? loadedPrivatePlugin(evidence, privateRecord.digest) : false;
+    privateRecord && !perFile ? loadedPrivatePlugin(evidence, privateRecord.digest) : false;
   const used = new Set(evidence.usedSkills);
   const listed = new Set(evidence.skills);
   for (const componentId of input.componentIds) {
     const item = privateRecord?.items.find((entry) => entry.componentId === componentId);
     if (item && privateRecord) {
-      const loaded = perSkill
-        ? input.privatePluginDirectory !== undefined &&
-          loadedPrivateSkill(evidence, input.privatePluginDirectory, item)
+      const files =
+        perFile && input.privatePluginDirectory !== undefined
+          ? privateFileEvidence(evidence, input.privatePluginDirectory, item)
+          : undefined;
+      const loaded = perFile
+        ? files?.rows?.some((row) => row.path === files.expected) === true
         : pluginLoaded;
+      const what = item.kind === "prompt" ? "prompt template" : "skill";
       if (!loaded) {
         const incomplete =
-          perSkill &&
-          (!input.privatePluginDirectory ||
-            !evidence.loadedSkills ||
-            evidence.loadedSkillsIncomplete === true);
+          perFile && (!input.privatePluginDirectory || !files?.rows || files.incomplete);
         proofs.set(componentId, {
           componentId,
           level: "present",
           status: incomplete ? "installed-next-session" : "failed",
           detail: incomplete
-            ? "The session's loaded skill path could not be verified from the available evidence."
-            : perSkill
-              ? "The session's latest load did not report this skill from its own directory (a shared skill of the same name may have taken its place), so it is not confirmed loaded."
+            ? `The session's loaded ${what} path could not be verified from the available evidence.`
+            : perFile
+              ? `The session's latest load did not report this ${what} from its own directory (a shared ${what} of the same name may have taken its place), so it is not confirmed loaded.`
               : "The session's latest load did not report its own plugin directory, so this component is not confirmed loaded.",
           source: "bridge-inventory",
           generation,
@@ -150,8 +170,8 @@ export function gradeSessionEvidence(input: {
         componentId,
         level: "load-confirmed",
         status: "ready",
-        detail: perSkill
-          ? `Loaded from this session's own skill directory ${privateRecord.digest.slice(0, 12)} (generation ${evidence.generation}).`
+        detail: perFile
+          ? `Loaded from this session's own ${what} directory ${privateRecord.digest.slice(0, 12)} (generation ${evidence.generation}).`
           : `Loaded from this session's own plugin directory ${privateRecord.digest.slice(0, 12)} (generation ${evidence.generation}).`,
         source: "bridge-inventory",
         generation,

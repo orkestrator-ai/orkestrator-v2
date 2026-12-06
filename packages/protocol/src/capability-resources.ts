@@ -115,8 +115,8 @@ export const PACKAGE_SOURCE_KINDS: readonly PackageSourceKind[] = Object.freeze(
  * directory, that holds the plugins Orkestrator stages for one session
  * alone. The backend names it to a local bridge in this variable, and the
  * bridge passes a prompt's `capabilityPlugins` only from inside it: Claude
- * as inline plugins, Pi as the session's own skill paths (the plugin's
- * `skills/`).
+ * as inline plugins, Pi as the session's own skill and prompt template
+ * paths (the plugin's `skills/` and `commands/`).
  */
 export const CAPABILITY_SESSION_PLUGINS_DIR_ENV = "ORKESTRATOR_CAPABILITY_SESSION_PLUGINS_DIR";
 export const CAPABILITY_SESSION_PLUGINS_DIRECTORY = "capability-session-plugins";

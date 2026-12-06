@@ -215,6 +215,7 @@ describe("runtime proof", () => {
   async function withPrivateLaunch(
     evidence: () => CapabilitySessionEvidenceRead,
     provider: "claude" | "pi" = "claude",
+    kind: "skill" | "prompt" = "skill",
   ) {
     const node = await machine({ evidence });
     const { inspection } = await addSkill(node.service, "review");
@@ -236,9 +237,11 @@ describe("runtime proof", () => {
               packageId: pkg.id,
               componentId,
               packageDigest: pkg.artifactDigest,
-              kind: "skill",
+              kind,
               name: "review",
-              pathOrKey: state.components[componentId]!.pathOrKey,
+              // A prompt template is a file: `commands/review.md` in the plugin.
+              pathOrKey:
+                kind === "prompt" ? "prompts/review.md" : state.components[componentId]!.pathOrKey,
             },
           ],
         },
@@ -372,6 +375,91 @@ describe("runtime proof", () => {
     const result = await node.verify();
     expect(result.checks[0]).toMatchObject({ level: "present", status: "installed-next-session" });
     expect(result.checks[0]?.detail).toContain("does not report which skills it loaded");
+  });
+
+  /** A Pi session's report: each loaded prompt template with the file it came from. */
+  const piPromptLoaded = (promptPath: string, incomplete = false): CapabilitySessionEvidenceRead =>
+    parseCapabilitySessionEvidence({
+      state: "evidence",
+      generation: 4,
+      loadedAt: "2026-12-06T10:01:00.000Z",
+      plugins: [],
+      skills: [],
+      loadedSkills: [],
+      loadedPrompts: [{ name: "review", path: promptPath }],
+      loadedPromptsIncomplete: incomplete,
+      usedSkills: [],
+    });
+
+  test("a Pi prompt template loaded from the session's own directory is load-confirmed", async () => {
+    let loadedPath = "";
+    const node = await withPrivateLaunch(() => piPromptLoaded(loadedPath), "pi", "prompt");
+    loadedPath = path.join(node.stagingRoot, "0123456789abcdef0123/commands/review.md");
+    const result = await node.verify();
+    expect(result.checks).toEqual([
+      expect.objectContaining({
+        componentId: node.componentId,
+        level: "load-confirmed",
+        status: "ready",
+      }),
+    ]);
+    expect(result.checks[0]?.detail).toContain("own prompt template directory");
+  });
+
+  test("a Pi prompt template reported from a shared directory, or as a skill, is never confirmed", async () => {
+    const shared = await withPrivateLaunch(
+      () => piPromptLoaded("/home/user/.pi/agent/prompts/review.md"),
+      "pi",
+      "prompt",
+    );
+    const sharedResult = await shared.verify();
+    expect(sharedResult.checks[0]).toMatchObject({ level: "present", status: "failed" });
+    expect(sharedResult.checks[0]?.detail).toContain("shared prompt template of the same name");
+
+    // The template's file reported among skills proves nothing about the template.
+    let skillPath = "";
+    const asSkill = await withPrivateLaunch(
+      () =>
+        parseCapabilitySessionEvidence({
+          state: "evidence",
+          generation: 4,
+          loadedAt: "2026-12-06T10:01:00.000Z",
+          plugins: [],
+          skills: ["review"],
+          loadedSkills: [{ name: "review", path: skillPath }],
+          loadedPrompts: [],
+          usedSkills: [],
+        }),
+      "pi",
+      "prompt",
+    );
+    skillPath = path.join(asSkill.stagingRoot, "0123456789abcdef0123/commands/review.md");
+    expect((await asSkill.verify()).checks[0]).toMatchObject({
+      level: "present",
+      status: "failed",
+    });
+  });
+
+  test("an incomplete or template-less Pi report leaves a private template unconfirmed", async () => {
+    const incomplete = await withPrivateLaunch(
+      () => piPromptLoaded("/home/user/.pi/agent/prompts/other.md", true),
+      "pi",
+      "prompt",
+    );
+    const result = await incomplete.verify();
+    expect(result.checks[0]).toMatchObject({ level: "present", status: "installed-next-session" });
+    expect(result.checks[0]?.detail).toContain("prompt template path could not be verified");
+
+    // A bridge that predates template evidence reports skills only.
+    const older = await withPrivateLaunch(
+      () => piLoaded("/x/skills/review/SKILL.md"),
+      "pi",
+      "prompt",
+    );
+    expect((await older.verify()).checks[0]).toMatchObject({
+      level: "present",
+      status: "installed-next-session",
+    });
   });
 
   test("Grok's own discovery listing of the installed path is advertised; a name alone is not", async () => {

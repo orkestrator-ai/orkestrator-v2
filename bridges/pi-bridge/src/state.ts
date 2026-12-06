@@ -392,6 +392,13 @@ export interface SessionState {
   /** The private skill directories the attached session was built with. */
   capabilitySkillPathsLoaded?: string[];
   /**
+   * The session-private prompt template directories the latest prompt named,
+   * held and rebuilt exactly like `capabilitySkillPaths`.
+   */
+  capabilityPromptPaths?: string[];
+  /** The private prompt template directories the attached session was built with. */
+  capabilityPromptPathsLoaded?: string[];
+  /**
    * What the latest resource load resolved, for the no-touch
    * `/capability-evidence` route. Names and paths only. Runtime-only.
    */
@@ -400,6 +407,8 @@ export interface SessionState {
     loadedAt: string;
     loadedSkills: Array<{ name: string; path: string }>;
     loadedSkillsIncomplete?: true;
+    loadedPrompts: Array<{ name: string; path: string }>;
+    loadedPromptsIncomplete?: true;
   };
   /**
    * The workflow-result attempt the current turn runs for, from its prompt.

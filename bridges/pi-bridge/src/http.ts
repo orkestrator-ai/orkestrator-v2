@@ -132,7 +132,7 @@ import {
 import { boundTranscript, boundTranscriptForRead, chargeTranscript } from "./transcript.js";
 import {
   capabilityEvidenceBody,
-  capabilitySessionSkillPaths,
+  capabilitySessionResourcePaths,
   parseCapabilityPlugins,
 } from "./capability-skills.js";
 import {
@@ -1712,11 +1712,14 @@ async function handleAdmittedPrompt(
     files = await resolvePromptFiles(attachments, workingDirectory);
     stopIfCancelled();
     if (typeof body.readOnly === "boolean") await setSessionReadOnly(state, body.readOnly);
-    // The skills this session's launch delivered to it alone. Every prompt of
-    // such a session names them; one that names none holds none.
-    state.capabilitySkillPaths = await capabilitySessionSkillPaths(
+    // The skills and prompt templates this session's launch delivered to it
+    // alone. Every prompt of such a session names them; one that names none
+    // holds none.
+    const capabilityResources = await capabilitySessionResourcePaths(
       parseCapabilityPlugins(body.capabilityPlugins),
     );
+    state.capabilitySkillPaths = capabilityResources.skills;
+    state.capabilityPromptPaths = capabilityResources.prompts;
     stopIfCancelled();
     applyComposerPatch(state, parseComposerPatch(body));
     // A rotated tab credential has to rebuild the SDK session before the turn

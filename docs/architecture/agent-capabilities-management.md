@@ -366,35 +366,46 @@ review), whose boundary admits no skill frontmatter hooks or tool grants.
   answering, and lists the items in its answer; the leaf stages the plugin
   from its own artifact cache. A transfer that fails drops an optional item
   (reported unsupported) and blocks a required one.
-- **Pi.** A Pi session on a host receives its launch-only skills the same way
-  (skills only: Pi has no plugin or command directory in the session plugin).
+- **Pi.** A Pi session on a host receives its launch-only skills and prompt
+  templates the same way (Pi has no plugin, command or subagent directory, so
+  nothing else).
   The backend stages the same directory and sends it on every Pi prompt as
   `capabilityPlugins`; the Pi bridge (`bridges/pi-bridge/src/capability-skills.ts`)
   accepts it only from inside the same root, as a content-addressed child that
   is neither a link nor outside it, and passes its `skills/` folder to that
-  session's resource loader as `additionalSkillPaths`, which the pinned SDK
-  keeps per session. Nothing is written into `~/.pi/agent` or
+  session's resource loader as `additionalSkillPaths` and its `commands/`
+  folder (where the staged plugin keeps prompts) as
+  `additionalPromptTemplatePaths`, which the pinned SDK keeps per session. A
+  linked `skills` or `commands` folder refuses the whole plugin. Nothing is
+  written into `~/.pi/agent` or
   `~/.agents/skills`, and another Pi session never sees it. Pi fixes a
-  session's skills when it builds the session, so the bridge rebuilds a live
-  session at the start of a turn whose set differs from the one it was built
-  with; a read-only turn or a coordinator loads none. The session's resource
-  loader gives private skills precedence over shared skills with the same
-  name, preserving both copies on disk. The conformance test
+  session's skills and templates when it builds the session, so the bridge
+  rebuilds a live session at the start of a turn whose set differs from the
+  one it was built with; a read-only turn or a coordinator loads none. The
+  session's resource loader gives private skills and templates precedence over
+  shared ones with the same name, preserving both copies on disk. Pi keeps the
+  first template of a name and reads additional paths last, so the bridge
+  passes a `promptsOverride` that puts the staged templates first, parsed the
+  way Pi's loader parses them (Pi 1.8 does not export it) and reusing Pi's own
+  object when Pi loaded the file. The conformance test
   (`capability-session-skills-conformance.test.ts`) drives the real bridge,
   SDK and pi-ai's faux model.
 - **Not delivered this way:** hooks and MCP servers (their own approval and
   lifecycle), native plugins, and any part a native plugin carries (the plugin
-  delivers it whole), and for Pi anything but skills. Other providers have no
-  per-session plugin channel in their pinned bridges, so a launch-only
+  delivers it whole), and for Pi anything but skills and prompt templates.
+  Other providers' bridges pass no per-session plugin, so a launch-only
   selection for Codex, Cursor, Grok or OpenCode, or for a container, is still
-  reported as unsupported and a required one stops the launch. Re-checked 2026-11-22 against the pins: Codex
-  app-server 0.169.0 has `skills/extraRoots/set`, but it sets one list per
-  app-server connection, and the bridge runs one app-server for every session
-  of an environment; the Cursor SDK 1.4.1 loads skills from `local.dirs` only
-  with the `project` setting source, which on the host also loads the
-  repository's rules and MCP servers and is off unless the environment trusts
-  project resources; Grok (ACP) and OpenCode 2 take no per-session skill or
-  plugin set.
+  reported as unsupported and a required one stops the launch. Re-checked
+  2026-12-06 against the pins: Codex app-server 0.173.0 has
+  `skills/extraRoots/set`, but it sets one list per app-server connection,
+  the bridge runs one app-server for every session of an environment, and a
+  thread's `skills.config` can only disable skills; the Cursor SDK 1.5.3 loads
+  skills from `local.dirs` only with the `project` setting source, which on
+  the host also loads the repository's rules and MCP servers and is off unless
+  the environment trusts project resources; OpenCode 2.4.4 registers skills
+  per location and only activates a registered one per session. Grok Build
+  1.0.100 documents a per-session `_meta.pluginDirs` on `session/new`; the ACP
+  bridge does not send it yet (to-do 8314, task 2).
 
 **Added accounts.** Added Claude and Codex accounts link their `skills`,
 `commands`, `agents` (Claude) and `skills`, `prompts` (Codex) directories to
@@ -592,6 +603,7 @@ credential-free listing. Run 2026-11-19 on Linux x64:
 | Pi SDK 1.5.2 (same version as the pinned `pi` binary) | Skills in `~/.pi/agent/skills` and `~/.agents/skills` and templates in `~/.pi/agent/prompts` are listed, also with project resources off; the repository's `.pi/` resources are not; `~/.claude/skills` is never read | the bridge's resource-only loader (`readResourceCommands`), `bridges/pi-bridge/src/capability-delivery-conformance.test.ts`, default tier | pass |
 | Claude Code 2.1.326 | The `init` event reports the session plugin's content-addressed directory, which `loadedPrivatePlugin` (`runtime-proof.ts`) matches; without `--plugin-dir` it does not | `init` event `plugins[].path` | pass |
 | Pi SDK 1.5.2 | A session plugin's `skills/` passed as that session's `additionalSkillPaths` is in its system prompt and resolved skills, at the staged path; another session and the shared Pi homes do not see it; the same set keeps the build, a turn naming none rebuilds without it; read-only turns, paths outside the root and links load nothing | the real bridge, SDK and pi-ai's faux model, `/session/:id/capability-evidence`, `bridges/pi-bridge/src/capability-session-skills-conformance.test.ts`, default tier | pass |
+| Pi SDK 1.8.0 | A session plugin's `commands/` passed as that session's `additionalPromptTemplatePaths` expands its template for that session alone and is reported in `loadedPrompts`; it wins over a shared namesake in `~/.pi/agent/prompts`, also after a command reload, while another session expands the shared one; nothing is written to the shared prompts folder; a turn naming none drops it; read-only turns load none | the real bridge, SDK and pi-ai's faux model, `bridges/pi-bridge/src/capability-session-skills-conformance.test.ts`, default tier | pass |
 | Grok Build 1.0.88 | Executor skills in `~/.grok/skills` and `~/.agents/skills` are listed at their installed `SKILL.md` paths, graded `advertised` by path, and gone after removal | `grok inspect --json` (no login needed) | pass |
 | Cursor SDK 1.4.1 | Executor skill in `~/.cursor/skills` (the isolated profile's own HOME) is in an authenticated run's skill list by its nonce name, with no tool used; after removal the directory is gone and a new session answers `NONE`. Rechecked on macOS arm64 in the `cap-cursor-review-8314` profile, two billed turns | an authenticated Cursor run (`e2e/agent-testing/capability-cursor-live.spec.ts`; the SDK has no credential-free listing) | pass |
 
@@ -755,11 +767,13 @@ Catalogue names are insufficient to identify the installed revision.
   from the owning backend, which grades it using the launch it actually recorded.
   The same read identifies the worktree or staged container incarnation for
   scoped checks. A container chip uses the manifest staged for that incarnation.
-- **Pi sessions.** The Pi bridge records the skills its resource loader
-  resolved on attach and on command reload, and serves their `SKILL.md`
-  paths on the same no-touch route as `loadedSkills`. A session-private skill
-  is `load-confirmed` when the reported path exactly matches the launch's
-  expected `SKILL.md` under the owning backend's canonical staging root.
+- **Pi sessions.** The Pi bridge records the skills and prompt templates its
+  resource loader resolved on attach and on command reload, and serves their
+  file paths on the same no-touch route as `loadedSkills` and
+  `loadedPrompts`. A session-private skill or template is `load-confirmed`
+  when the reported path exactly matches the launch's expected `SKILL.md` or
+  `commands/<name>.md` under the owning backend's canonical staging root; a
+  bridge that reports no `loadedPrompts` leaves a template unconfirmed.
   Private paths get priority in the bounded report. If rows were omitted,
   a missing path leaves the load unconfirmed. Pi has no skill tool to observe,
   so nothing is `observed-in-use`. A bridge that answers 404 or 405 cannot
@@ -829,7 +843,7 @@ private plugin stays frozen.
     unsupported for managed delivery.
   A session-only selection without a verified scoped copy is delivered to a
   Claude or Pi host session alone ("Session-private delivery" above; skills
-  only for Pi); for any other provider or a container it is reported as
+  and prompt templates only for Pi); for any other provider or a container it is reported as
   unsupported, and a required selection in that state stops the launch.
   The launch manifest records the selected revisions for diagnostics.
   Shared provider homes stay shared, but a write there waits while work that
@@ -1031,9 +1045,10 @@ Runtime
 proof for providers other than Claude and Pi sessions and Grok's machine listing, a live
 Orkestrator OpenCode 2 session loading delivered agents and commands, switching
 another machine's Codex plugins from this window, per-session delivery for
-providers other than Claude and Pi (Codex, Cursor, Grok and OpenCode bridges have
-no per-session plugin channel, so exclusive claims for them are reported as
-not enforceable), Pi prompt templates delivered per session, a session-private
+providers other than Claude and Pi (Codex, Cursor and OpenCode have no
+per-session plugin channel in their pins, and the ACP bridge does not yet pass
+Grok's `_meta.pluginDirs`, so exclusive claims for them are reported as
+not enforceable), a session-private
 plugin on a read-only turn,
 writing into a running container (a
 container takes a changed setup on its next rebuild, which the environment

@@ -5,9 +5,9 @@
  * A bridge answers `GET /session/:id/capability-evidence` from what its
  * provider itself reported: the plugins the latest query loaded (with their
  * directories, so a content-addressed directory names the exact bytes), the
- * skills it listed (Pi: with each skill's `SKILL.md` path, since its
- * session-private skills arrive as skill paths rather than a plugin), and the
- * skills the agent invoked. The Claude and Pi bridges serve it. The route is no-touch
+ * skills it listed (Pi: with each skill's `SKILL.md` path and each prompt
+ * template's file, since its session-private resources arrive as skill and
+ * template paths rather than a plugin), and the skills the agent invoked. The Claude and Pi bridges serve it. The route is no-touch
  * like `/activity`: it never resolves, hydrates or re-attaches a session, and
  * an unknown session is answered in band as `missing`, never 404.
  *
@@ -47,6 +47,13 @@ export interface CapabilitySessionEvidence {
   loadedSkills?: Array<{ name: string; path: string }>;
   /** Some loaded skill rows could not fit the bridge or reader budget. */
   loadedSkillsIncomplete?: true;
+  /**
+   * The prompt templates the load resolved with the file each one loads
+   * from, for a provider that reports them (Pi). Bound like `loadedSkills`.
+   */
+  loadedPrompts?: Array<{ name: string; path: string }>;
+  /** Some loaded prompt template rows could not fit the bridge or reader budget. */
+  loadedPromptsIncomplete?: true;
   /** Skill names the agent invoked in this bridge process, oldest first. */
   usedSkills: string[];
 }
@@ -70,6 +77,20 @@ function names(value: unknown): string[] {
     if (name) out.push(name);
   }
   return out;
+}
+
+/** `{ name, path }` rows from an untrusted list, bounded; malformed rows are dropped. */
+function loadedFiles(value: unknown): Array<{ name: string; path: string }> {
+  const rows: Array<{ name: string; path: string }> = [];
+  if (!Array.isArray(value)) return rows;
+  for (const candidate of value.slice(0, MAX_CAPABILITY_EVIDENCE_ENTRIES)) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const row = candidate as Record<string, unknown>;
+    const name = text(row.name, MAX_CAPABILITY_EVIDENCE_NAME);
+    const path = text(row.path, MAX_CAPABILITY_EVIDENCE_PATH);
+    if (name && path) rows.push({ name, path });
+  }
+  return rows;
 }
 
 /**
@@ -103,16 +124,8 @@ export function parseCapabilitySessionEvidence(body: unknown): CapabilitySession
       plugins.push({ name, ...(path ? { path } : {}) });
     }
   }
-  const loadedSkills: NonNullable<CapabilitySessionEvidence["loadedSkills"]> = [];
-  if (Array.isArray(record.loadedSkills)) {
-    for (const candidate of record.loadedSkills.slice(0, MAX_CAPABILITY_EVIDENCE_ENTRIES)) {
-      if (!candidate || typeof candidate !== "object") continue;
-      const row = candidate as Record<string, unknown>;
-      const name = text(row.name, MAX_CAPABILITY_EVIDENCE_NAME);
-      const path = text(row.path, MAX_CAPABILITY_EVIDENCE_PATH);
-      if (name && path) loadedSkills.push({ name, path });
-    }
-  }
+  const loadedSkills = loadedFiles(record.loadedSkills);
+  const loadedPrompts = loadedFiles(record.loadedPrompts);
   const providerVersion = text(record.providerVersion, 128);
   return {
     state: "evidence",
@@ -125,6 +138,11 @@ export function parseCapabilitySessionEvidence(body: unknown): CapabilitySession
     ...(record.loadedSkillsIncomplete === true ||
     (Array.isArray(record.loadedSkills) && loadedSkills.length !== record.loadedSkills.length)
       ? { loadedSkillsIncomplete: true }
+      : {}),
+    ...(Array.isArray(record.loadedPrompts) ? { loadedPrompts } : {}),
+    ...(record.loadedPromptsIncomplete === true ||
+    (Array.isArray(record.loadedPrompts) && loadedPrompts.length !== record.loadedPrompts.length)
+      ? { loadedPromptsIncomplete: true }
       : {}),
     usedSkills: names(record.usedSkills),
   };

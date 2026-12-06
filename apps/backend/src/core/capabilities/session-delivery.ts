@@ -13,12 +13,14 @@
  * isolated by construction, and its skills are namespaced
  * (`orkestrator-session:<name>`), so a personal copy cannot shadow them.
  *
- * Pi on a host takes skills the same way: the same directory, whose `skills/`
- * the Pi bridge passes to that session's resource loader as its own
- * `additionalSkillPaths` (per session in the pinned SDK). Pi skills are not
- * namespaced, and Pi keeps the first skill of a name it loads, so a shared
- * skill of the same name wins; runtime proof then reports the shared path,
- * never the private one (`runtime-proof.ts`).
+ * Pi on a host takes skills and prompt templates the same way: the same
+ * directory, whose `skills/` and `commands/` the Pi bridge passes to that
+ * session's resource loader as its own `additionalSkillPaths` and
+ * `additionalPromptTemplatePaths` (per session in the pinned SDK). A Pi
+ * session's directory holds only the kinds Pi takes, so `commands/` holds its
+ * prompt templates alone. Pi names are not namespaced; the bridge gives the
+ * session's own copy precedence over a shared namesake, and runtime proof
+ * matches the loaded file's path, never a name (`runtime-proof.ts`).
  *
  * The directory is frozen at launch: the launch record names its digest and
  * every later turn passes the same bytes, so a running session never gains or
@@ -73,14 +75,16 @@ const PRIVATE_KINDS = new Set<CapabilityComponent["kind"]>([
 
 /**
  * The kinds each provider's bridge loads from a session's private plugin:
- * Claude every kind a plugin carries, Pi skills (its bridge passes the
- * plugin's `skills/` as the session's skill paths).
+ * Claude every kind a plugin carries, Pi skills and prompt templates (its
+ * bridge passes the plugin's `skills/` and `commands/` as the session's skill
+ * and template paths). Pi has no command kind of its own (a reusable prompt
+ * is a template) and no subagents.
  */
 const PRIVATE_KINDS_BY_PROVIDER: Partial<
   Record<CapabilityTarget["provider"], ReadonlySet<CapabilityComponent["kind"]>>
 > = {
   claude: PRIVATE_KINDS,
-  pi: new Set<CapabilityComponent["kind"]>(["skill"]),
+  pi: new Set<CapabilityComponent["kind"]>(["skill", "prompt"]),
 };
 
 export interface SessionPrivateItem {

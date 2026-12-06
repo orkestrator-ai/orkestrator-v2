@@ -1,33 +1,41 @@
 /**
- * Agent Capabilities session-private skills for Pi
+ * Agent Capabilities session-private skills and prompt templates for Pi
  * (docs/architecture/agent-capabilities-management.md, "Session-private
  * delivery"; 8314 task 2).
  *
- * The backend stages the skills a session's setups select for that session
- * alone into a content-addressed directory it owns (the same Orkestrator
- * session plugin a Claude session receives) and names it on each of that
- * session's prompts as `capabilityPlugins`. This bridge passes the
- * directory's `skills/` folder to Pi's resource loader as the session's own
- * `additionalSkillPaths`, which the pinned SDK keeps per session. Nothing is
- * written into the shared Pi home, so no other Pi session, provider or
- * account sees the skills.
+ * The backend stages the skills and prompt templates a session's setups
+ * select for that session alone into a content-addressed directory it owns
+ * (the same Orkestrator session plugin a Claude session receives) and names
+ * it on each of that session's prompts as `capabilityPlugins`. This bridge
+ * passes the directory's `skills/` folder to Pi's resource loader as the
+ * session's own `additionalSkillPaths`, and its `commands/` folder (where the
+ * plugin keeps prompts; a Pi session's plugin holds no other command kind) as
+ * its own `additionalPromptTemplatePaths`. The pinned SDK keeps both per
+ * session. Nothing is written into the shared Pi home, so no other Pi
+ * session, provider or account sees them.
  *
  * A prompt names paths, so they are accepted only from inside the root the
  * backend named at launch (`ORKESTRATOR_CAPABILITY_SESSION_PLUGINS_DIR`),
  * only as that root's own content-addressed children (no link, no nesting),
- * and only when each holds a `skills/` directory. A read-only turn or a
- * coordinator loads none: their boundary admits only the skills they already
- * read.
+ * and only for the `skills/` and `commands/` directories each holds. A
+ * read-only turn or a coordinator loads none: their boundary admits only the
+ * skills they already read.
  *
- * Runtime proof comes from what the SDK itself loaded: each attach and resource reload records
- * the skills the session's resource loader resolved (names and `SKILL.md`
- * paths), served on the no-touch `GET /session/:id/capability-evidence`
- * route. The backend matches a path inside the content-addressed directory
- * it staged, which binds the loaded bytes rather than a name.
+ * Runtime proof comes from what the SDK itself loaded: each attach and
+ * resource reload records the skills and templates the session's resource
+ * loader resolved (names and files), served on the no-touch
+ * `GET /session/:id/capability-evidence` route. The backend matches a path
+ * inside the content-addressed directory it staged, which binds the loaded
+ * bytes rather than a name.
  */
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import type { LoadSkillsResult } from "@earendil-works/pi-coding-agent";
+import type {
+  LoadSkillsResult,
+  PromptTemplate,
+  ResourceDiagnostic,
+} from "@earendil-works/pi-coding-agent";
 import {
   CAPABILITY_SESSION_PLUGINS_DIR_ENV,
   MAX_CAPABILITY_SESSION_PLUGINS,
@@ -40,7 +48,7 @@ import {
   type CapabilitySessionEvidence,
 } from "@orkestrator/protocol/capability-evidence";
 import { createLogger } from "@orkestrator/protocol/logger";
-import { loadSkills } from "./pi-sdk.js";
+import { loadSkills, parseFrontmatter } from "./pi-sdk.js";
 import type { SessionState } from "./state.js";
 
 const log = createLogger("bridge.pi");
@@ -58,43 +66,57 @@ export function parseCapabilityPlugins(value: unknown): string[] {
     .slice(0, MAX_CAPABILITY_SESSION_PLUGINS);
 }
 
+/** The directories a session's private plugins give Pi, in the order they were named. */
+export interface CapabilityResourcePaths {
+  /** Each accepted plugin's `skills/`. */
+  skills: string[];
+  /** Each accepted plugin's `commands/`, where the plugin keeps prompt templates. */
+  prompts: string[];
+}
+
 /**
- * The skill directories a session's private plugins give Pi: each accepted
- * plugin's `skills/`. A path outside the backend's root, a link, or a plugin
- * without skills is refused and logged (content-free), never followed.
+ * The skill and prompt template directories a session's private plugins give
+ * Pi. A path outside the backend's root, a link, or a plugin without either
+ * folder is refused and logged (content-free), never followed.
  */
-export async function capabilitySessionSkillPaths(
+export async function capabilitySessionResourcePaths(
   plugins: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
-): Promise<string[]> {
-  if (plugins.length === 0) return [];
+): Promise<CapabilityResourcePaths> {
+  const accepted: CapabilityResourcePaths = { skills: [], prompts: [] };
+  if (plugins.length === 0) return accepted;
   const root = env[CAPABILITY_SESSION_PLUGINS_DIR_ENV];
   if (!root || !isAbsolute(root)) {
     log.warn("capability-skills.refused", { reason: "no-root", count: plugins.length });
-    return [];
+    return accepted;
   }
   const realRoot = await realpath(root).catch(() => undefined);
   if (!realRoot) {
     log.warn("capability-skills.refused", { reason: "root-missing", count: plugins.length });
-    return [];
+    return accepted;
   }
-  const accepted: string[] = [];
   for (const plugin of plugins) {
-    const skills = await acceptableSkills(plugin, realRoot);
-    if (skills === "refused") {
+    const resources = await acceptableResources(plugin, realRoot);
+    if (resources === "refused") {
       log.warn("capability-skills.refused", { reason: "outside-root", count: 1 });
       continue;
     }
-    if (skills && !accepted.includes(skills)) accepted.push(skills);
+    if (resources.skills && !accepted.skills.includes(resources.skills))
+      accepted.skills.push(resources.skills);
+    if (resources.prompts && !accepted.prompts.includes(resources.prompts))
+      accepted.prompts.push(resources.prompts);
   }
   return accepted;
 }
 
-/** The plugin's `skills/` directory, `null` when it has none, `refused` when not acceptable. */
-async function acceptableSkills(
+/**
+ * The plugin's `skills/` and `commands/` directories, each only when present
+ * and not a link; `refused` when the plugin itself is not acceptable.
+ */
+async function acceptableResources(
   path: string,
   realRoot: string,
-): Promise<string | null | "refused"> {
+): Promise<{ skills?: string; prompts?: string } | "refused"> {
   if (!isAbsolute(path) || !DIGEST_NAME.test(basename(path))) return "refused";
   try {
     if ((await realpath(dirname(path))) !== realRoot) return "refused";
@@ -103,39 +125,70 @@ async function acceptableSkills(
   } catch {
     return "refused";
   }
-  const skills = join(realRoot, basename(path), "skills");
-  try {
-    const entry = await lstat(skills);
-    if (entry.isSymbolicLink()) return "refused";
-    return entry.isDirectory() ? skills : null;
-  } catch {
-    // A plugin carrying only commands or subagents has nothing for Pi.
-    return null;
-  }
+  const plugin = join(realRoot, basename(path));
+  const directory = async (name: string): Promise<string | undefined | "refused"> => {
+    const target = join(plugin, name);
+    try {
+      const entry = await lstat(target);
+      if (entry.isSymbolicLink()) return "refused";
+      return entry.isDirectory() ? target : undefined;
+    } catch {
+      // A plugin carrying only skills, or only templates, has nothing else for Pi.
+      return undefined;
+    }
+  };
+  const skills = await directory("skills");
+  const prompts = await directory("commands");
+  if (skills === "refused" || prompts === "refused") return "refused";
+  return { ...(skills ? { skills } : {}), ...(prompts ? { prompts } : {}) };
 }
 
-/**
- * The private skill directories this session's resource loader takes now.
- * None on a read-only turn or for a coordinator, whose boundary admits only
- * the skills they already read.
- */
+type PrivateSetState = Pick<
+  SessionState,
+  "capabilitySkillPaths" | "capabilityPromptPaths" | "readOnly" | "policy"
+>;
+
+/** A read-only turn or a coordinator holds none: its boundary admits only what it already reads. */
+function holdsPrivateResources(state: Pick<SessionState, "readOnly" | "policy">): boolean {
+  return state.readOnly !== true && state.policy?.id !== "coordinator-read-only";
+}
+
+/** The private skill directories this session's resource loader takes now. */
 export function effectiveCapabilitySkillPaths(
   state: Pick<SessionState, "capabilitySkillPaths" | "readOnly" | "policy">,
 ): string[] {
-  if (state.readOnly === true || state.policy?.id === "coordinator-read-only") return [];
-  return state.capabilitySkillPaths ?? [];
+  return holdsPrivateResources(state) ? (state.capabilitySkillPaths ?? []) : [];
 }
 
-/** True when the live session was built with another private skill set than it should hold. */
+/** The private prompt template directories this session's resource loader takes now. */
+export function effectiveCapabilityPromptPaths(
+  state: Pick<SessionState, "capabilityPromptPaths" | "readOnly" | "policy">,
+): string[] {
+  return holdsPrivateResources(state) ? (state.capabilityPromptPaths ?? []) : [];
+}
+
+/** Both private sets this session's resource loader takes now. */
+export function effectiveCapabilityResources(state: PrivateSetState): CapabilityResourcePaths {
+  return {
+    skills: effectiveCapabilitySkillPaths(state),
+    prompts: effectiveCapabilityPromptPaths(state),
+  };
+}
+
+function samePaths(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((path, index) => b[index] === path);
+}
+
+/** True when the live session was built with another private set than it should hold. */
 export function capabilitySkillsNeedRebuild(
-  state: Pick<
-    SessionState,
-    "capabilitySkillPaths" | "capabilitySkillPathsLoaded" | "readOnly" | "policy"
-  >,
+  state: PrivateSetState &
+    Pick<SessionState, "capabilitySkillPathsLoaded" | "capabilityPromptPathsLoaded">,
 ): boolean {
-  const wanted = effectiveCapabilitySkillPaths(state);
-  const loaded = state.capabilitySkillPathsLoaded ?? [];
-  return wanted.length !== loaded.length || wanted.some((path, index) => loaded[index] !== path);
+  const wanted = effectiveCapabilityResources(state);
+  return (
+    !samePaths(wanted.skills, state.capabilitySkillPathsLoaded ?? []) ||
+    !samePaths(wanted.prompts, state.capabilityPromptPathsLoaded ?? [])
+  );
 }
 
 /**
@@ -157,49 +210,150 @@ export function preferCapabilitySkills(
   };
 }
 
+/**
+ * One prompt template file as Pi 1.8's loader reads it (`loadTemplateFromFile`
+ * in `core/prompt-templates.js`, which the SDK does not export): the file name
+ * without `.md`, the frontmatter `description` or else the body's first
+ * non-empty line cut to 60 characters, the frontmatter `argument-hint`, and
+ * the body. Undefined for a file Pi would skip.
+ */
+function readPromptTemplate(filePath: string, baseDir: string): PromptTemplate | undefined {
+  let frontmatter: Record<string, unknown>;
+  let body: string;
+  try {
+    ({ frontmatter, body } = parseFrontmatter(readFileSync(filePath, "utf8")));
+  } catch {
+    return undefined;
+  }
+  let description = typeof frontmatter.description === "string" ? frontmatter.description : "";
+  if (!description) {
+    const firstLine = body.split("\n").find((line) => line.trim());
+    if (firstLine) description = firstLine.length > 60 ? `${firstLine.slice(0, 60)}...` : firstLine;
+  }
+  const argumentHint =
+    typeof frontmatter["argument-hint"] === "string" ? frontmatter["argument-hint"] : undefined;
+  return {
+    name: basename(filePath).replace(/\.md$/, ""),
+    description,
+    ...(argumentHint ? { argumentHint } : {}),
+    content: body,
+    sourceInfo: {
+      path: filePath,
+      source: "local",
+      scope: "temporary",
+      origin: "top-level",
+      baseDir,
+    },
+    filePath,
+  };
+}
+
+/**
+ * Pi keeps the first prompt template by name and loads the session's own
+ * directories last, so a shared namesake (`~/.pi/agent/prompts`) would win.
+ * Put the session's templates first: Pi's own reading when it kept one, and
+ * otherwise the file read the way Pi reads it. Only plain `.md` files directly
+ * in the staged directory count; the backend writes no links or folders there.
+ */
+export function preferCapabilityPrompts(promptPaths: readonly string[]): (base: {
+  prompts: PromptTemplate[];
+  diagnostics: ResourceDiagnostic[];
+}) => {
+  prompts: PromptTemplate[];
+  diagnostics: ResourceDiagnostic[];
+} {
+  return (base) => {
+    const byPath = new Map(base.prompts.map((prompt) => [prompt.filePath, prompt]));
+    const selected: PromptTemplate[] = [];
+    const names = new Set<string>();
+    for (const directory of promptPaths) {
+      let entries: string[];
+      try {
+        entries = readdirSync(directory).sort();
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.endsWith(".md")) continue;
+        const filePath = join(directory, entry);
+        try {
+          if (!lstatSync(filePath).isFile()) continue;
+        } catch {
+          continue;
+        }
+        const template = byPath.get(filePath) ?? readPromptTemplate(filePath, directory);
+        if (!template || names.has(template.name)) continue;
+        names.add(template.name);
+        selected.push(template);
+      }
+    }
+    return {
+      prompts: [...selected, ...base.prompts.filter((prompt) => !names.has(prompt.name))],
+      diagnostics: base.diagnostics,
+    };
+  };
+}
+
 function text(value: unknown, limit: number): string | undefined {
   return typeof value === "string" && value.length > 0 && value.length <= limit ? value : undefined;
 }
 
+/** A resolved skill or template as the SDK reports it; only the name and file are read. */
+type LoadedFile = { name?: unknown; filePath?: unknown };
+
 /**
- * Records the private skill set the resource loader uses and
- * the skills its resource loader actually resolved. Names and paths only.
+ * Records the private sets the resource loader used and the skills and
+ * prompt templates it actually resolved. Names and files only. The session's
+ * own rows are reported first, so a bounded report never drops them for
+ * shared ones.
  */
 export function noteCapabilityLoad(
   state: SessionState,
-  loadedWith: readonly string[],
-  skills: ReadonlyArray<{ name?: unknown; filePath?: unknown }>,
+  loadedWith: CapabilityResourcePaths,
+  loaded: { skills: readonly LoadedFile[]; prompts?: readonly LoadedFile[] },
   now: () => string = () => new Date().toISOString(),
 ): void {
-  state.capabilitySkillPathsLoaded = [...loadedWith];
+  state.capabilitySkillPathsLoaded = [...loadedWith.skills];
+  state.capabilityPromptPathsLoaded = [...loadedWith.prompts];
   const snapshot: NonNullable<SessionState["capabilityEvidence"]> = {
     generation: (state.capabilityEvidence?.generation ?? 0) + 1,
     loadedAt: now(),
     loadedSkills: [],
+    loadedPrompts: [],
   };
-  // Reserve space for response metadata, delimiters and the truncation flag.
-  // Each row is encoded both as an object and as a name in the skills array.
+  // Reserve space for response metadata, delimiters and the truncation flags.
+  // A skill row is encoded both as an object and as a name in the skills array.
   let remaining = MAX_CAPABILITY_EVIDENCE_BYTES - 1024;
-  const add = (skill: (typeof skills)[number]) => {
-    const name = text(skill.name, MAX_CAPABILITY_EVIDENCE_NAME);
-    const path = text(skill.filePath, MAX_CAPABILITY_EVIDENCE_PATH);
-    if (name && path && snapshot.loadedSkills.length < MAX_CAPABILITY_EVIDENCE_ENTRIES) {
+  const add = (kind: "skill" | "prompt", file: LoadedFile) => {
+    const rows = kind === "skill" ? snapshot.loadedSkills : snapshot.loadedPrompts;
+    const name = text(file.name, MAX_CAPABILITY_EVIDENCE_NAME);
+    const path = text(file.filePath, MAX_CAPABILITY_EVIDENCE_PATH);
+    if (name && path && rows.length < MAX_CAPABILITY_EVIDENCE_ENTRIES) {
       const row = { name, path };
       const bytes =
-        Buffer.byteLength(JSON.stringify(row)) + Buffer.byteLength(JSON.stringify(name)) + 2;
+        Buffer.byteLength(JSON.stringify(row)) +
+        (kind === "skill" ? Buffer.byteLength(JSON.stringify(name)) + 2 : 1);
       if (bytes <= remaining) {
-        snapshot.loadedSkills.push(row);
+        rows.push(row);
         remaining -= bytes;
         return;
       }
     }
-    snapshot.loadedSkillsIncomplete = true;
+    if (kind === "skill") snapshot.loadedSkillsIncomplete = true;
+    else snapshot.loadedPromptsIncomplete = true;
   };
-  const privateRoots = new Set(loadedWith);
-  const isPrivate = (skill: (typeof skills)[number]) =>
-    typeof skill.filePath === "string" && privateRoots.has(dirname(dirname(skill.filePath)));
-  for (const skill of skills) if (isPrivate(skill)) add(skill);
-  for (const skill of skills) if (!isPrivate(skill)) add(skill);
+  const skillRoots = new Set(loadedWith.skills);
+  const promptRoots = new Set(loadedWith.prompts);
+  // A skill is `<root>/<name>/SKILL.md`; a template is `<root>/<name>.md`.
+  const privateSkill = (file: LoadedFile) =>
+    typeof file.filePath === "string" && skillRoots.has(dirname(dirname(file.filePath)));
+  const privatePrompt = (file: LoadedFile) =>
+    typeof file.filePath === "string" && promptRoots.has(dirname(file.filePath));
+  const prompts = loaded.prompts ?? [];
+  for (const skill of loaded.skills) if (privateSkill(skill)) add("skill", skill);
+  for (const prompt of prompts) if (privatePrompt(prompt)) add("prompt", prompt);
+  for (const skill of loaded.skills) if (!privateSkill(skill)) add("skill", skill);
+  for (const prompt of prompts) if (!privatePrompt(prompt)) add("prompt", prompt);
   state.capabilityEvidence = snapshot;
 }
 
@@ -219,6 +373,8 @@ export function capabilityEvidenceBody(
     skills: evidence.loadedSkills.map((skill) => skill.name),
     loadedSkills: evidence.loadedSkills.map((skill) => ({ ...skill })),
     ...(evidence.loadedSkillsIncomplete ? { loadedSkillsIncomplete: true } : {}),
+    loadedPrompts: evidence.loadedPrompts.map((prompt) => ({ ...prompt })),
+    ...(evidence.loadedPromptsIncomplete ? { loadedPromptsIncomplete: true } : {}),
     // Pi has no skill tool to observe; a skill is read like any file.
     usedSkills: [],
   };

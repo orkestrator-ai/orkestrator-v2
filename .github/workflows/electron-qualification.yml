@@ -70,7 +70,7 @@ jobs:
       - name: Build the backend and renderer
         run: |
           bun run --cwd apps/backend build
-          bun run --cwd apps/web build
+          bun x turbo run build --filter=@orkestrator/web
       - name: Run the Electron suite
         env:
           ORKESTRATOR_AGENT_TEST_RUN_ID: electron-qualification

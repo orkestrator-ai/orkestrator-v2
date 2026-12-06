@@ -20,6 +20,7 @@ import {
   type PublishedRowContent,
   type ThreadRuntimeState,
 } from "./app-server-runtime-base.js";
+import { codexSubagentCardSignature } from "./codex-collaboration.js";
 import {
   beginAssistantRowRenderState,
   renderTurn,
@@ -244,7 +245,7 @@ function trackedAgainRenderState(
     render.timelineOrder = released.subagents.timelineOrder;
     render.subagentParts = released.subagents.parts;
     for (const [key, part] of render.subagentParts) {
-      render.subagentFingerprints.set(key, JSON.stringify(part));
+      render.subagentFingerprints.set(key, codexSubagentCardSignature(part));
     }
   }
   return render;

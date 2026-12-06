@@ -10,7 +10,7 @@ import {
   outlivingProcessEnv,
   privateTmpdirRoot,
 } from "../private-tmpdir";
-import { PARENT_TMPDIR_ENV } from "../temp-sweep";
+import { PARENT_TMPDIR_ENV, TEST_TEMP_SWEPT_ENV } from "../temp-sweep";
 
 // Each case runs in a fresh process: this test process already has its own
 // private TMPDIR from the preload, which a nested call would reuse.
@@ -41,6 +41,8 @@ function runChild(
   delete inherited[PRIVATE_TMPDIR_ENV];
   delete inherited[PARENT_TMPDIR_ENV];
   delete inherited[KEEP_PRIVATE_TMPDIR_ENV];
+  // Under the aggregate runner the marker is set; these children must sweep.
+  delete inherited[TEST_TEMP_SWEPT_ENV];
   const script = `
     const { existsSync, mkdirSync, writeFileSync } = require("node:fs");
     const { tmpdir } = require("node:os");
@@ -244,6 +246,19 @@ describe("enterPrivateTestTmpdir", () => {
     const result = runChild(root, "", { TMPDIR: shared, [PRIVATE_TMPDIR_ENV]: shared });
     expect(result.inside).toBe(shared);
     expect(result.removed).toBe(false);
+  });
+
+  test("leaves the sweep to the aggregate runner when it already swept", () => {
+    const root = createRoot();
+    const sweptRoot = privateTmpdirRoot(root);
+    const dead = spawnSync(process.execPath, ["--eval", ""], { timeout: 5_000 }).pid;
+    const stale = aged(path.join(sweptRoot, `${PRIVATE_TMPDIR_PREFIX}${dead}-Stale2`), 2 * HOUR_MS);
+    const result = runChild(root, "", { [TEST_TEMP_SWEPT_ENV]: "1" });
+    // The child still gets and removes its own private directory.
+    expect(result.removed).toBe(true);
+    expect(existsSync(stale)).toBe(true);
+    runChild(root, "");
+    expect(existsSync(stale)).toBe(false);
   });
 
   test("sweeps directories of exited owners that are old and unused, and nothing else", async () => {

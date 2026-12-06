@@ -5,6 +5,7 @@ import {
   GITHUB_RANGES_FETCH_TOKEN_ENV,
   GITHUB_RANGES_RETRY_AFTER_FAILURE_MS,
   GITHUB_RANGES_SEED_FILENAME,
+  GITHUB_RANGES_SERVE_WHILE_REFRESHING_MS,
   LEGACY_GITHUB_RANGES_FILE,
   copyGithubRangesSeed,
   formatGithubRangesSeed,
@@ -13,6 +14,7 @@ import {
   githubRangesSeedFile,
   githubRangesSeedMountArguments,
   parseGithubMeta,
+  pendingGithubRangesSeedRefresh,
   prepareGithubRangesSeedBind,
   readGithubRangesSeed,
   validIpv4Cidr,
@@ -49,7 +51,8 @@ describe("GitHub ranges seed", () => {
     const meta = path.join(dir, "meta.json");
     const seed = path.join(dir, "seed.txt");
     await fs.writeFile(meta, META);
-    expect(await writeGithubRangesSeed(meta, seed, Date.parse("2026-11-10T00:00:00.000Z"))).toBe(2);
+    const fetchedAt = Date.parse("2026-11-10T00:00:00.000Z");
+    expect(await writeGithubRangesSeed(meta, seed, fetchedAt)).toBe(2);
     expect(await readGithubRangesSeed(seed)).toEqual({
       fetchedAt: "2026-11-10T00:00:00.000Z",
       ranges: ["192.30.252.0/22", "140.82.112.0/20"],
@@ -71,7 +74,7 @@ describe("GitHub ranges seed", () => {
       calls += 1;
       throw new Error("must not fetch");
     };
-    const served = await githubRangesSeed(dataDir, { fetcher });
+    const served = await githubRangesSeed(dataDir, { fetcher, now: () => fetchedAt });
     expect(served).toBe(githubRangesSeedFile(dataDir));
     expect((await readGithubRangesSeed(served!))?.ranges).toHaveLength(2);
     expect(calls).toBe(0);
@@ -122,6 +125,7 @@ describe("GitHub ranges seed", () => {
     const logs = captureLogs();
     try {
       expect(await githubRangesSeed(dir, { fetcher, now: () => now, token: "" })).toBe(first);
+      expect(await pendingGithubRangesSeedRefresh(dir)).toBe(first);
     } finally {
       logs.restore();
     }
@@ -175,6 +179,7 @@ describe("GitHub ranges seed", () => {
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
     await fs.utimes(oldLegacy, twoHoursAgo, twoHoursAgo);
     await githubRangesSeed(old, { fetcher });
+    await pendingGithubRangesSeedRefresh(old);
     expect(calls).toBe(1);
     expect((await readGithubRangesSeed(githubRangesSeedFile(old)))?.ranges).toEqual([
       "192.30.252.0/22",
@@ -323,6 +328,115 @@ describe("GitHub ranges seed", () => {
     }
   });
 
+  test("a seed under a day old is served without waiting and refreshed behind it", async () => {
+    const dir = await tempDir("ork-gh-seed-background-");
+    cleanup.push(dir);
+    const seed = githubRangesSeedFile(dir);
+    await fs.mkdir(githubRangesSeedDirectory(dir));
+    await fs.writeFile(seed, formatGithubRangesSeed(["192.30.252.0/22"], Date.now()));
+    const { mtimeMs } = await fs.stat(seed);
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const held = async () => {
+      calls += 1;
+      await gate;
+      return new Response(META);
+    };
+    const twoHoursLater = () => mtimeMs + 2 * 60 * 60_000;
+    // Answered while GitHub has not answered: the fetch is still held.
+    expect(await githubRangesSeed(dir, { fetcher: held, now: twoHoursLater })).toBe(seed);
+    expect(calls).toBe(1);
+    // A second start meanwhile shares the refresh and does not wait on it either.
+    expect(await githubRangesSeed(dir, { fetcher: held, now: twoHoursLater })).toBe(seed);
+    expect(calls).toBe(1);
+    const pending = pendingGithubRangesSeedRefresh(dir);
+    expect(pending).toBeDefined();
+    release();
+    expect(await pending).toBe(seed);
+    expect(pendingGithubRangesSeedRefresh(dir)).toBeUndefined();
+    expect((await readGithubRangesSeed(seed))?.ranges).toEqual([
+      "192.30.252.0/22",
+      "140.82.112.0/20",
+    ]);
+  });
+
+  test("a seed past the serve-at-once bound, or none, still waits for the fetch and fails closed without one", async () => {
+    const dir = await tempDir("ork-gh-seed-stale-");
+    cleanup.push(dir);
+    const seed = githubRangesSeedFile(dir);
+    await fs.mkdir(githubRangesSeedDirectory(dir));
+    const fetchedAt = Date.now();
+    await fs.writeFile(seed, formatGithubRangesSeed(["192.30.252.0/22"], fetchedAt));
+    let fetched = false;
+    const fetcher = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      fetched = true;
+      return new Response(META);
+    };
+    // Past the bound: the answer comes only after the fresh seed is written.
+    expect(
+      await githubRangesSeed(dir, {
+        fetcher,
+        now: () => fetchedAt + GITHUB_RANGES_SERVE_WHILE_REFRESHING_MS,
+      }),
+    ).toBe(seed);
+    expect(fetched).toBe(true);
+    expect((await readGithubRangesSeed(seed))?.ranges).toContain("140.82.112.0/20");
+
+    // No seed at all and GitHub unavailable: nothing to offer, so the
+    // container's own firewall fetches and fails closed without one.
+    const empty = await tempDir("ork-gh-seed-none-");
+    cleanup.push(empty);
+    const logs = captureLogs();
+    try {
+      expect(
+        await githubRangesSeed(empty, {
+          fetcher: async () => new Response("down", { status: 503 }),
+          token: "",
+        }),
+      ).toBeNull();
+    } finally {
+      logs.restore();
+    }
+  });
+
+  test("a recently copied seed with an expired header waits for refresh", async () => {
+    const dir = await tempDir("ork-gh-seed-copied-");
+    cleanup.push(dir);
+    const seed = githubRangesSeedFile(dir);
+    const now = Date.now();
+    await fs.mkdir(githubRangesSeedDirectory(dir));
+    await fs.writeFile(seed, formatGithubRangesSeed(["192.30.252.0/22"], now - 25 * 60 * 60_000));
+    const copiedAt = new Date(now - 2 * 60 * 60_000);
+    await fs.utimes(seed, copiedAt, copiedAt);
+    const started = Promise.withResolvers<void>();
+    const fetched = Promise.withResolvers<Response>();
+    let returned = false;
+    const result = githubRangesSeed(dir, {
+      now: () => now,
+      fetcher: () => {
+        started.resolve();
+        return fetched.promise;
+      },
+    }).then((value) => {
+      returned = true;
+      return value;
+    });
+    await started.promise;
+    try {
+      await Bun.sleep(0);
+      expect(returned).toBe(false);
+    } finally {
+      fetched.resolve(new Response(META));
+      await result;
+    }
+    expect(await result).toBe(seed);
+    expect((await readGithubRangesSeed(seed))?.fetchedAt).toBe(new Date(now).toISOString());
+  });
+
   test("a seed write failure logs the outcome and keeps serving the previous seed", async () => {
     const dir = await tempDir("ork-gh-seed-write-failed-");
     cleanup.push(dir);
@@ -342,6 +456,7 @@ describe("GitHub ranges seed", () => {
           token: "",
         }),
       ).toBe(seed);
+      expect(await pendingGithubRangesSeedRefresh(dir)).toBe(seed);
     } finally {
       logs.restore();
     }

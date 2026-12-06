@@ -83,7 +83,8 @@ describe("Electron packaging configuration", () => {
     );
 
     expect(packageJson.main).toBe("apps/desktop/dist/electron/main.js");
-    expect(packageJson.scripts).toBeUndefined();
+    // Only the Turbo root task that caches the root typecheck (mise-tasks.test.ts).
+    expect(Object.keys(packageJson.scripts ?? {})).toEqual(["typecheck:root"]);
     expect(taskCommands("build")).toContain("turbo");
     expect(tasks.package).toBeUndefined();
     expect(taskCommands("package:mac")).toContain("bun install --frozen-lockfile");
@@ -252,12 +253,12 @@ describe("Electron packaging configuration", () => {
     expect(desktopMain).toContain("createMacOsPermissionSplashWindow");
     expect(desktopMain).toContain("peekPersistedActiveConnectionId");
     expect(desktopMain).toContain("runtimeFlavor");
-    expect(desktopMain.indexOf("createMacOsPermissionSplashWindow")).toBeLessThan(
-      desktopMain.indexOf("await getMacOsPermissions()"),
-    );
-    expect(desktopMain.indexOf("await getMacOsPermissions()")).toBeGreaterThan(-1);
-    expect(desktopMain.indexOf("await getMacOsPermissions()")).toBeLessThan(
-      desktopMain.indexOf("backend = await startLocal()"),
+    const permissionGateStart = desktopMain.indexOf("startMacOsPermissionGate({");
+    const permissionGateSettled = desktopMain.indexOf("await permissionGate?.settled");
+    expect(permissionGateStart).toBeGreaterThan(-1);
+    expect(permissionGateSettled).toBeGreaterThan(permissionGateStart);
+    expect(desktopMain.indexOf("backend = await startLocal()")).toBeGreaterThan(
+      permissionGateSettled,
     );
   });
 

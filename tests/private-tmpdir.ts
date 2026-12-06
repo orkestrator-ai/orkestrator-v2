@@ -5,6 +5,7 @@ import {
   createOwnedTempDir,
   namedByLiveProcess,
   sweepStaleTempDirs,
+  tempDirsSweptByRunner,
 } from "./temp-sweep";
 
 // Anything a test process leaves in the shared temporary directory has no
@@ -39,6 +40,19 @@ export function privateTmpdirRoot(parent = tmpdir(), platform = process.platform
 }
 
 /**
+ * Removes private directories under `root` whose owner exited over an hour ago
+ * and that no live process still names (a browser that outlived its test).
+ */
+export function sweepStalePrivateTmpdirs(root = privateTmpdirRoot()): string[] {
+  return sweepStaleTempDirs({
+    prefix: PRIVATE_TMPDIR_PREFIX,
+    root,
+    maxAgeMs: STALE_AFTER_MS,
+    isInUse: namedByLiveProcess(),
+  });
+}
+
+/**
  * Points `TMPDIR` at a new private directory for this process and returns the
  * function that restores it and removes the directory. A process that
  * inherited its parent's private directory keeps using it and owns nothing.
@@ -66,12 +80,8 @@ export function enterPrivateTestTmpdir(root = privateTmpdirRoot()): () => void {
       return () => {};
     }
   }
-  sweepStaleTempDirs({
-    prefix: PRIVATE_TMPDIR_PREFIX,
-    root,
-    maxAgeMs: STALE_AFTER_MS,
-    isInUse: namedByLiveProcess(),
-  });
+  // The aggregate runner sweeps once per run instead of once per test file.
+  if (!tempDirsSweptByRunner()) sweepStalePrivateTmpdirs(root);
   const previous = {
     TMPDIR: process.env.TMPDIR,
     [PRIVATE_TMPDIR_ENV]: process.env[PRIVATE_TMPDIR_ENV],

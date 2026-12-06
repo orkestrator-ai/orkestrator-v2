@@ -118,6 +118,42 @@ describe("startWorktreeWatcher", () => {
     expect(changes).toBe(1);
   });
 
+  test("a content-only event keeps the tree snapshot valid; a rename invalidates it", async () => {
+    const { start, handle } = fakeWatcher();
+    const hints: Array<{ fileList: boolean; tree: boolean } | undefined> = [];
+    let delivered: () => void = () => {};
+    const nextHint = () => new Promise<void>((resolve) => (delivered = resolve));
+    const watcher = startWorktreeWatcher({
+      worktreePath: "/wt",
+      isRegularFile: (file) => file.endsWith("/a.ts"),
+      settleMs: 20,
+      startWatch: start,
+      onChange: (hint) => {
+        hints.push(hint && { fileList: hint.fileList, tree: hint.tree });
+        delivered();
+      },
+    });
+    cleanups.push(() => watcher.close());
+
+    for (const [eventType, filename] of [
+      ["change", "src/a.ts"],
+      ["change", "src/missing"],
+      ["rename", "src/b.ts"],
+      ["change", null],
+    ] as const) {
+      const hint = nextHint();
+      handle.emit(eventType, filename);
+      await hint;
+    }
+
+    expect(hints).toEqual([
+      { fileList: true, tree: false },
+      { fileList: true, tree: true },
+      { fileList: true, tree: true },
+      { fileList: true, tree: true },
+    ]);
+  });
+
   test("fires again for a later burst", async () => {
     const { start, handle } = fakeWatcher();
     let changes = 0;

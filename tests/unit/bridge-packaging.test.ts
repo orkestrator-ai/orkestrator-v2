@@ -112,15 +112,65 @@ describe("bridge packaging", () => {
 
   test("every buildable bridge is built by `setup` and by the container image", () => {
     const dockerfile = read("docker/Dockerfile");
+    expect(taskCommands("setup")).toContain("mise run build:bridges");
+    expect(taskCommands("build:bridges").split("\n")).toHaveLength(1);
+    expect(taskCommands("build:bridges")).toStartWith("bunx turbo --cwd . run build ");
 
     for (const bridge of buildableBridges) {
       // A bridge nobody builds is a bridge nobody can start, whichever lookup
       // finds its directory.
-      expect(taskCommands("setup"), `setup does not build ${bridge}`).toContain(`build:${bridge}`);
+      // In one Turbo call, so the five builds are scheduled together.
+      expect(taskCommands("build:bridges"), `setup does not build ${bridge}`).toContain(
+        `--filter=${bridge}`,
+      );
       expect(taskCommands(`build:${bridge}`)).toContain(`--filter=${bridge}`);
       expect(dockerfile, `the image does not install ${bridge}`).toContain(`--filter ${bridge}`);
       expect(dockerfile, `the image does not stage /opt/${bridge}`).toContain(`/opt/${bridge}`);
     }
+  });
+
+  test("Pi and Cursor vendor in their own cached Turbo task, and still package the modules", () => {
+    const manifest = JSON.parse(read("package.json")) as {
+      build?: { extraResources?: Array<{ from?: string; filter?: string[] }> };
+    };
+    const dockerfile = read("docker/Dockerfile");
+    for (const bridge of ["pi-bridge", "cursor-bridge"]) {
+      const scripts = (
+        JSON.parse(read(`bridges/${bridge}/package.json`)) as { scripts: Record<string, string> }
+      ).scripts;
+      const turbo = JSON.parse(read(`bridges/${bridge}/turbo.json`)) as {
+        extends: string[];
+        tasks: Record<string, { dependsOn?: string[]; inputs?: string[]; outputs?: string[] }>;
+      };
+      // A source-only edit re-bundles without re-copying the SDK closure
+      // (efficiency item 2007, V-5): vendoring is keyed on the manifests,
+      // the lockfile and its own script, and the build depends on it.
+      expect(scripts.build, bridge).not.toContain("vendor");
+      expect(scripts.vendor, bridge).toBe("bun scripts/vendor.ts");
+      expect(turbo.extends).toEqual(["//"]);
+      expect(turbo.tasks.build?.dependsOn).toEqual(["^build", "vendor"]);
+      // The bundle's cache entry leaves the vendored tree to the vendor task.
+      expect(turbo.tasks.build?.outputs).toEqual(["dist/**", "!dist/node_modules/**"]);
+      expect(turbo.tasks.vendor?.outputs).toEqual(["dist/node_modules/**"]);
+      for (const input of ["package.json", "scripts/vendor.ts", "$TURBO_ROOT$/bun.lock"])
+        expect(turbo.tasks.vendor?.inputs, `${bridge} vendor input ${input}`).toContain(input);
+      expect(turbo.tasks.vendor?.inputs?.some((input) => input.startsWith("src"))).toBe(false);
+      // The vendored modules still land under dist/, which the desktop app
+      // packs, and the container image still runs the vendor step.
+      const entry = manifest.build?.extraResources?.find(
+        (resource) => resource.from === `bridges/${bridge}`,
+      );
+      expect(entry?.filter).toContain("dist/**");
+      expect(entry?.filter?.some((pattern) => pattern.startsWith("!dist/node_modules"))).toBe(
+        false,
+      );
+      expect(dockerfile).toContain(
+        `RUN cd bridges/${bridge} && bun run build && bun run vendor && rm -rf node_modules`,
+      );
+    }
+    // Releases build every package through Turbo, so `vendor` runs first.
+    expect(read("scripts/release-desktop.ts")).toContain('run(["mise", "run", "build:all"]');
+    expect(taskCommands("build:all")).toContain("bunx turbo --cwd . run build");
   });
 
   test("ignores hidden agent directories and folders without a package manifest", async () => {

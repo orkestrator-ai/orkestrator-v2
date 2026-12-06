@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 
 /** Resolve existing ancestors too, including when the final directories do not exist. */
@@ -11,6 +11,26 @@ export function canonicalWorktreePath(value: string): string {
     const parent = path.dirname(resolved);
     if (parent === resolved) throw error;
     return path.join(canonicalWorktreePath(parent), path.basename(resolved));
+  }
+}
+
+/**
+ * {@link canonicalWorktreePath} without blocking the event loop: the same
+ * answer, through the asynchronous `realpath`. `realpath` is injectable so a
+ * caller's tests can count resolutions.
+ */
+export async function canonicalWorktreePathAsync(
+  value: string,
+  realpath: (value: string) => Promise<string> = fs.realpath,
+): Promise<string> {
+  const resolved = path.resolve(value);
+  try {
+    return await realpath(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const parent = path.dirname(resolved);
+    if (parent === resolved) throw error;
+    return path.join(await canonicalWorktreePathAsync(parent, realpath), path.basename(resolved));
   }
 }
 

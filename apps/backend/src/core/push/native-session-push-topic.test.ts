@@ -287,6 +287,120 @@ describe("NativeSessionPushTopic", () => {
     topic.dispose();
   });
 
+  test("a hint reads only the parts it names; anything else reads both (efficiency 2002 T-4)", async () => {
+    const clock = new ManualClock();
+    const model = { transcript: 1, state: 1, phase: "running" };
+    const reads: NativeSessionLiveRead[] = [];
+    const published: string[][] = [];
+    const topic = new NativeSessionPushTopic({
+      timers: clock,
+      now: () => clock.now(),
+      sessionExists: async () => true,
+      canWakeFromBridge: () => "revisions",
+      publish: (_key, _stamp, parts) => published.push([...parts]),
+      readLiveUpdate: async (input) => {
+        reads.push(input);
+        // Answers both parts whatever was asked: the observer must not apply
+        // the part it skipped.
+        const update = liveUpdate(model, input);
+        if (update.state.status === "snapshot") {
+          Object.assign(update.state.value, {
+            identity: { providerSessionId: "provider-1" },
+            turn: { phase: model.phase },
+          });
+        }
+        return update;
+      },
+    });
+    const advance = async (ms: number) => {
+      await clock.advanceAsync(ms);
+      await flushMicrotasks();
+    };
+    const hint = (parts?: Array<"state" | "transcript">) =>
+      topic.wakeProvider(KEY.environmentId, KEY.agent, "provider-1", parts);
+    topic.retain(PUSH_KEY);
+    await advance(0);
+    // The first read has no tokens to keep, so it reads both.
+    expect(reads.at(-1)!.parts).toBeUndefined();
+
+    // A transcript-only hint issues no state read.
+    model.transcript = 2;
+    hint(["transcript"]);
+    await advance(NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS);
+    expect(reads).toHaveLength(2);
+    expect(reads.at(-1)!.parts).toEqual(["transcript"]);
+    expect(published.at(-1)).toEqual(["transcript"]);
+
+    // A state-only hint issues no transcript read; a state change the stale
+    // transcript answer could not have hidden is still published.
+    model.state = 2;
+    model.transcript = 3;
+    hint(["state"]);
+    await advance(NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS);
+    expect(reads.at(-1)!.parts).toEqual(["state"]);
+    expect(published.at(-1)).toEqual(["state"]);
+    // The skipped `pending` part did not put the observer on the pending
+    // cadence: it is still waiting on hints.
+    await advance(NATIVE_SESSION_OBSERVE_PENDING_MS);
+    expect(reads).toHaveLength(3);
+    expect(topic.metrics().bridgeObservers).toBe(1);
+
+    // Hints for both parts inside the floor read both.
+    hint(["state"]);
+    hint(["transcript"]);
+    await advance(NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS);
+    expect(reads.at(-1)!.parts).toBeUndefined();
+    expect(published.at(-1)).toEqual(["transcript"]);
+
+    // A hint without parts reads both.
+    hint();
+    await advance(NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS);
+    expect(reads.at(-1)!.parts).toBeUndefined();
+
+    // A backend wake alongside a hint reads both.
+    hint(["transcript"]);
+    topic.wake(KEY);
+    await advance(NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS);
+    expect(reads.at(-1)!.parts).toBeUndefined();
+
+    // The backstop reads both.
+    const before = reads.length;
+    await advance(NATIVE_SESSION_BRIDGE_BACKSTOP_MS);
+    expect(reads.length).toBe(before + 1);
+    expect(reads.at(-1)!.parts).toBeUndefined();
+    expect(topic.metrics().narrowedReads).toBe(2);
+
+    // A single hint late in the window must preserve the original full-read
+    // deadline even when there are no more bridge events.
+    await advance(NATIVE_SESSION_BRIDGE_BACKSTOP_MS - 1_000);
+    model.transcript += 1;
+    const beforeLateHint = reads.length;
+    hint(["transcript"]);
+    await advance(0);
+    expect(reads).toHaveLength(beforeLateHint + 1);
+    expect(reads.at(-1)!.parts).toEqual(["transcript"]);
+    await advance(1_000);
+    expect(reads).toHaveLength(beforeLateHint + 2);
+    expect(reads.at(-1)!.parts).toBeUndefined();
+
+    // A steady run of transcript hints never postpones the state backstop:
+    // once the last full read is a backstop old, the next hint reads both.
+    const fullAt = clock.now();
+    while (clock.now() - fullAt < NATIVE_SESSION_BRIDGE_BACKSTOP_MS) {
+      hint(["transcript"]);
+      await advance(NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS);
+      const parts = reads.at(-1)!.parts;
+      if (clock.now() - fullAt <= NATIVE_SESSION_BRIDGE_BACKSTOP_MS) {
+        expect(parts === undefined || parts.join() === "transcript").toBe(true);
+      }
+    }
+    hint(["transcript"]);
+    await advance(NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS);
+    const recent = reads.slice(-3).map((read) => read.parts);
+    expect(recent).toContain(undefined);
+    topic.dispose();
+  });
+
   test("uses a hint received while the first read is establishing the bridge cadence", async () => {
     const clock = new ManualClock();
     const held = Promise.withResolvers<void>();

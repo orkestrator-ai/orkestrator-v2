@@ -17,6 +17,20 @@ import { join } from "node:path";
  */
 export const PARENT_TMPDIR_ENV = "ORKESTRATOR_TEST_PARENT_TMPDIR";
 
+/**
+ * Set to `1` by the aggregate runner (`scripts/test-all.ts`) once it has swept
+ * the test temporary directories itself (`tests/test-temp-sweeps.ts`). The
+ * test-process preloads then skip their own sweeps, which otherwise ran again
+ * for every test file (V-10 of docs/reports/2026-12-05-efficiency.md). A direct
+ * `bun test` leaves it unset, so its preloads still sweep.
+ */
+export const TEST_TEMP_SWEPT_ENV = "ORKESTRATOR_TEST_TEMP_SWEPT";
+
+/** Whether the aggregate runner already swept for this process ({@link TEST_TEMP_SWEPT_ENV}). */
+export function tempDirsSweptByRunner(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[TEST_TEMP_SWEPT_ENV] === "1";
+}
+
 /** Six characters `mkdtemp` appends to the template. */
 const OWNED_SUFFIX = /^([1-9]\d*)-[A-Za-z0-9]{6}$/;
 const LEGACY_SUFFIX = /^[A-Za-z0-9]{6}$/;

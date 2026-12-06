@@ -1906,8 +1906,9 @@ ports, drive happy-dom) rather than CPU, so it parallelizes well:
 - **Across groups** — `scripts/test-all.ts` runs the workspace, root, bridge and
   protocol groups concurrently, with bounded worker pools (`planWorkers`) so
   the three worker-consuming groups cannot oversubscribe a small CI runner.
-  Larger hosts give remaining capacity to the root long pole while keeping at
-  most two package tasks active. iOS is opt-in through `test:all` and runs
+  Larger hosts give their extra capacity to the package tasks (the backend up
+  to four workers) while keeping at most two active; root keeps one worker
+  there, because the workspace group, not root, is the long pole. iOS is opt-in through `test:all` and runs
   last and alone because the simulator is a single shared resource.
 
 Group output streams to private bounded files while only a failure tail stays in

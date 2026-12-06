@@ -111,8 +111,8 @@ export function isRelevantGitDirChange(relative: string | null): boolean {
 
 /**
  * A change inside the common dir that can move the comparison base:
- * `packed-refs` or one of {@link relevantRefPaths}. Lock files, objects, logs,
- * `FETCH_HEAD` and other branches cannot change what the diff reports.
+ * `packed-refs`, one of {@link relevantRefPaths}, or metadata that can change
+ * ancestry under fixed refs. Objects, logs and `FETCH_HEAD` do not move the base.
  */
 export function isRelevantCommonDirChange(
   relative: string | null,
@@ -120,5 +120,12 @@ export function isRelevantCommonDirChange(
 ): boolean {
   if (relative === null) return true;
   const name = normalize(relative);
-  return name === "packed-refs" || refs.includes(name);
+  return (
+    name === "packed-refs" ||
+    name === "shallow" ||
+    name === "info/grafts" ||
+    name === "refs/replace" ||
+    name.startsWith("refs/replace/") ||
+    refs.includes(name)
+  );
 }

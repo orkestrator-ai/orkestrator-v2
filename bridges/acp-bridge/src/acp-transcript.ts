@@ -717,8 +717,10 @@ export function contentBlockParts(
  * of silently dropping the chunk and presenting the shortened response as
  * complete.
  */
+export const ACP_TRUNCATION_NOTICE = "\n[output truncated by Orkestrator]";
+
 const appender = new BoundedTextAppender({
-  notice: "\n[output truncated by Orkestrator]",
+  notice: ACP_TRUNCATION_NOTICE,
   policy: "reserve-notice",
   saturated: saturatedText,
 });

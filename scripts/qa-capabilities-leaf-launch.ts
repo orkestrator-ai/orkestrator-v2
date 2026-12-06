@@ -222,7 +222,9 @@ async function qualify(signal: AbortSignal): Promise<boolean> {
   if (!skipBuild) {
     // The leaf backend starts the Pi bridge from this checkout's build.
     console.log("Building the Pi bridge from this checkout.");
+    // Vendoring is its own script (and Turbo task) since efficiency item 2007.
     runSetup(process.execPath, ["run", "build"], path.join(ROOT, "bridges", "pi-bridge"));
+    runSetup(process.execPath, ["run", "vendor"], path.join(ROOT, "bridges", "pi-bridge"));
   }
   model = startFakeModel();
 

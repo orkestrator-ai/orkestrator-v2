@@ -10,6 +10,8 @@
 # - every bridge the manifest lists starts from its built entry point and
 #   answers /global/health;
 # - Codex's code-mode host is installed beside it;
+# - each bridge directory holds only `dist`;
+# - the firewall's batched `ipset restore` builds the sets per-entry adds did;
 # - Chromium launches for the `node` user;
 # - root runs nothing the node user plants (root-boundary-smoke.sh).
 #
@@ -216,6 +218,19 @@ for bridge in $bridges; do
     fi
     echo "ok   $bridge /global/health"
 done
+
+# Only each bridge's runtime output ships, never its sources or tests (D-11).
+for bridge in $bridges; do
+    [ "$(in_container "ls -A /opt/$bridge")" = dist ] \
+        || fail "/opt/$bridge holds more than its dist directory"
+done
+echo "ok   bridges ship only dist"
+
+# The firewall's batched `ipset restore` builds the same sets as per-entry
+# adds. Its own throwaway namespace (--network none) with NET_ADMIN, as root.
+docker run --rm -i --network none --cap-add NET_ADMIN --user root \
+    --label "orkestrator-image-smoke=$RUN" --entrypoint bash "$IMAGE" -s \
+    <"$(dirname "$0")/firewall-restore-test.sh" || fail "ipset restore checks failed"
 
 # The GitHub credential helper answers from the token file, for github.com only.
 in_container 'f="$(mktemp)"; printf smoke-token > "$f"; export ORKESTRATOR_GITHUB_CREDENTIAL_FILE="$f"

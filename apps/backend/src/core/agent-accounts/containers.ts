@@ -38,7 +38,7 @@ import {
   AGENT_TEST_HOST_CLAUDE_CONFIG_DIR_ENV,
   CONTAINER_CLAUDE_CREDENTIAL_FILE,
 } from "../agent-credential-files.js";
-import { DOCKER_LABEL_INPUTS_REVISION } from "../constants.js";
+import { DOCKER_LABEL_INPUTS_REVISION, DOCKER_LABEL_PROJECT_FILES } from "../constants.js";
 import { runCommand } from "../shell.js";
 import {
   accessOnlyLoginText,
@@ -49,7 +49,11 @@ import {
   replaceStagedInputFile,
   type InputSourceRoots,
 } from "../portable-inputs.js";
-import { containerLabel, providerCredentialsAllowed } from "../portable-input-status.js";
+import {
+  containerLabel,
+  containerLabels,
+  providerCredentialsAllowed,
+} from "../portable-input-status.js";
 import { agentAccountHome, prepareAgentAccountHome } from "./homes.js";
 import { claudeContainerConfig } from "../claude-container-config.js";
 import {
@@ -112,6 +116,40 @@ export interface ContainerRunners {
   /** Run `command` with `stdin` piped in; the payload never reaches argv or logs. */
   pipe: (containerId: string, command: string, stdin: string) => Promise<void>;
   label: (containerId: string, label: string) => Promise<string | null>;
+  /** Several labels in one read; runners without it read them one by one. */
+  labels?: <Name extends string>(
+    containerId: string,
+    labels: readonly Name[],
+  ) => Promise<Record<Name, string | null> | undefined>;
+}
+
+/**
+ * The labels a container start needs, read once and passed on (efficiency
+ * report D-1): the staged inputs revision, which the login refresh and the
+ * account sync both need, and whether creation staged project files.
+ */
+export interface ContainerStartLabels {
+  inputsRevision: string | null;
+  /** `none` when creation staged nothing into `/project-files`. */
+  projectFiles: string | null;
+}
+
+async function readContainerStartLabels(
+  runners: ContainerRunners,
+  containerId: string,
+): Promise<ContainerStartLabels | undefined> {
+  const names = [DOCKER_LABEL_INPUTS_REVISION, DOCKER_LABEL_PROJECT_FILES] as const;
+  const read = runners.labels
+    ? await runners.labels(containerId, names)
+    : {
+        [DOCKER_LABEL_INPUTS_REVISION]: await runners.label(containerId, names[0]),
+        [DOCKER_LABEL_PROJECT_FILES]: await runners.label(containerId, names[1]),
+      };
+  if (!read) return undefined;
+  return {
+    inputsRevision: read[DOCKER_LABEL_INPUTS_REVISION],
+    projectFiles: read[DOCKER_LABEL_PROJECT_FILES],
+  };
 }
 
 const defaultRunners: ContainerRunners = {
@@ -144,6 +182,7 @@ const defaultRunners: ContainerRunners = {
     });
   },
   label: containerLabel,
+  labels: containerLabels,
 };
 
 function logFailure(what: string, error: unknown): void {
@@ -480,9 +519,12 @@ export async function refreshStagedAgentAccountLogins(
   environment: Environment,
   containerId: string,
   runners: ContainerRunners = defaultRunners,
+  known?: Pick<ContainerStartLabels, "inputsRevision">,
 ): Promise<void> {
   try {
-    const revision = await runners.label(containerId, DOCKER_LABEL_INPUTS_REVISION);
+    const revision = known
+      ? known.inputsRevision
+      : await runners.label(containerId, DOCKER_LABEL_INPUTS_REVISION);
     if (!revision) return;
     // Migrate raw pre-allowlist revisions even if provider/account checks below
     // skip refresh. Rewrite the existing inode: Docker may already bind it.
@@ -562,7 +604,7 @@ export async function startContainerWithAgentAccounts(
   environment: Environment | null,
   containerId: string,
   runners: ContainerRunners = defaultRunners,
-): Promise<void> {
+): Promise<ContainerStartLabels | undefined> {
   // A runtime behind an egress gateway starts only once the gateway's
   // firewall is applied; one left on a gateway's earlier boot is stopped here
   // and started below like any stopped runtime. Whichever container runs the
@@ -573,15 +615,15 @@ export async function startContainerWithAgentAccounts(
   // runtime behind a gateway or in full mode adds no Docker call.
   const dataDir = context.storage.getDataDir();
   const gateway = await prepareEgressGatewayWithSeed(dataDir, containerId);
-  const state = await runCommand("docker", [
-    "inspect",
-    "--format",
-    "{{.State.Running}}",
-    containerId,
+  // The labels never change, so they are read once here, beside the state,
+  // and returned for the steps after the start (efficiency report D-1).
+  const [state, labels] = await Promise.all([
+    runCommand("docker", ["inspect", "--format", "{{.State.Running}}", containerId]),
+    readContainerStartLabels(runners, containerId),
   ]);
   const wasRunning = state.stdout.trim() === "true";
-  if (!wasRunning && environment) {
-    await refreshStagedAgentAccountLogins(context, environment, containerId, runners);
+  if (!wasRunning && environment && labels) {
+    await refreshStagedAgentAccountLogins(context, environment, containerId, runners, labels);
   }
   if (!wasRunning) {
     await deliverRuntimeSeedBeforeBoot(dataDir, containerId, {
@@ -602,6 +644,7 @@ export async function startContainerWithAgentAccounts(
       );
     }
   }
+  return labels;
 }
 
 /**
@@ -759,6 +802,7 @@ export async function syncContainerLoginUnlocked(
   provider: PushedLoginProvider,
   containerId: string,
   runners: ContainerRunners = defaultRunners,
+  beforeRead?: () => Promise<void>,
 ): Promise<ContainerLoginSyncOutcome> {
   const login = PUSHED_LOGINS[provider];
   try {
@@ -771,6 +815,7 @@ export async function syncContainerLoginUnlocked(
     if (!providerCredentialsAllowed(context, global.enabledAgentPlatforms, environment, provider)) {
       return "skipped";
     }
+    if (beforeRead) await beforeRead();
     const source = login.hostFile(context);
     const host = source ? await readHostLoginFile(source) : { kind: "absent" as const };
     const payload = host.kind === "present" ? login.payload(host.text) : undefined;
@@ -1531,12 +1576,14 @@ export async function syncContainerAgentAccountsOnStart(
   containerId: string,
   global: AppConfig["global"],
   runners: ContainerRunners = defaultRunners,
+  known?: Pick<ContainerStartLabels, "inputsRevision">,
 ): Promise<void> {
   // An image without staged inputs copies the host homes at every boot, so
-  // nothing staged carries the active account across a restart.
-  const legacyHostMounts = !(await runners
-    .label(containerId, DOCKER_LABEL_INPUTS_REVISION)
-    .catch(() => null));
+  // nothing staged carries the active account across a restart. A start
+  // passes the label it already read.
+  const legacyHostMounts = !(known
+    ? known.inputsRevision
+    : await runners.label(containerId, DOCKER_LABEL_INPUTS_REVISION).catch(() => null));
   if (providerCredentialsAllowed(context, global.enabledAgentPlatforms, environment, "claude")) {
     try {
       // Capture before reading/copying: a concurrent renewal must not stamp
@@ -1818,7 +1865,9 @@ export async function markContainersForClaudeLoginRefresh(
   const { global } = await context.storage.loadConfig();
   if (global.useHostClaudeCredentials === false) return;
   for (const environment of await context.storage.loadEnvironments()) {
-    if (environment.containerId)
-      context.runtime.localServers.markContainerLoginStale(environment.id);
+    if (!environment.containerId) continue;
+    context.runtime.localServers.markContainerLoginStale(environment.id);
+    // The next read goes through the start, which hands over the new login.
+    context.runtime.localServers.containerConnections.forget("claude", environment.containerId);
   }
 }

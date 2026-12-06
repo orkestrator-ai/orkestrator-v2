@@ -37,6 +37,8 @@ RUN bun install --frozen-lockfile --filter claude-bridge --filter codex-bridge \
 # Each bridge's sources arrive just before its own build, least-changed first,
 # so an edit to one bridge rebuilds only it and the bridges after it.
 #
+# Pi and Cursor vendor in their own `vendor` script (a separate Turbo task, so
+# a source-only edit does not re-copy the SDK closure on a host build).
 # The vendored SDKs (dist/node_modules) are moved to /opt/bridge-deps, so the
 # final stage can ship them in their own layers ahead of the bundles. They
 # change only when an SDK does; the bundles change nearly every release.
@@ -44,12 +46,12 @@ COPY packages/protocol packages/protocol
 # Pi: the SDK compiles extension TypeScript with jiti and reads themes and
 # templates from its package files, so `vendor` keeps it in dist/node_modules.
 COPY bridges/pi-bridge bridges/pi-bridge
-RUN cd bridges/pi-bridge && bun run build && rm -rf node_modules \
+RUN cd bridges/pi-bridge && bun run build && bun run vendor && rm -rf node_modules \
  && mkdir -p /opt/bridge-deps && mv dist/node_modules /opt/bridge-deps/pi-bridge
 # Cursor: `vendor` stages the SDK's Linux platform package (ripgrep, the
 # sandbox helper, tree-sitter grammars) into dist/node_modules.
 COPY bridges/cursor-bridge bridges/cursor-bridge
-RUN cd bridges/cursor-bridge && bun run build && rm -rf node_modules \
+RUN cd bridges/cursor-bridge && bun run build && bun run vendor && rm -rf node_modules \
  && mkdir -p /opt/bridge-deps && mv dist/node_modules /opt/bridge-deps/cursor-bridge
 # ACP, like Codex below, bundles every dependency into dist/index.js.
 COPY bridges/acp-bridge bridges/acp-bridge
@@ -466,17 +468,19 @@ ENV MISE_SELF_UPDATE_AVAILABLE=false
 # paths the backend launches: /opt/<name>/dist/index.js. The vendored SDKs go
 # first, each in its own layer, so a release that changes only bridge code
 # re-pulls the small bundles and not the SDKs. Within each group the bridge
-# that changes least comes first.
+# that changes least comes first. Only `dist` ships: a bridge's sources, tests
+# and fixtures are never read at run time, and copying them made a test-only
+# edit re-pull these, the most-changed layers (efficiency report D-11).
 # Root-owned: code `node` could replace would see every token presented to the
 # bridge it next runs as.
 COPY --from=bridge-build --chown=root:root /opt/bridge-deps/pi-bridge /opt/pi-bridge/dist/node_modules
 COPY --from=bridge-build --chown=root:root /opt/bridge-deps/cursor-bridge /opt/cursor-bridge/dist/node_modules
 COPY --from=bridge-build --chown=root:root /opt/bridge-deps/claude-bridge /opt/claude-bridge/dist/node_modules
-COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/pi-bridge /opt/pi-bridge
-COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/cursor-bridge /opt/cursor-bridge
-COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/acp-bridge /opt/acp-bridge
-COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/claude-bridge /opt/claude-bridge
-COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/codex-bridge /opt/codex-bridge
+COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/pi-bridge/dist /opt/pi-bridge/dist
+COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/cursor-bridge/dist /opt/cursor-bridge/dist
+COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/acp-bridge/dist /opt/acp-bridge/dist
+COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/claude-bridge/dist /opt/claude-bridge/dist
+COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/codex-bridge/dist /opt/codex-bridge/dist
 # Every bridge entrypoint must exist in the final filesystem.
 RUN for bridge in claude codex acp pi cursor; do \
       test -s "/opt/${bridge}-bridge/dist/index.js" || { echo "missing ${bridge} bridge" >&2; exit 1; }; \

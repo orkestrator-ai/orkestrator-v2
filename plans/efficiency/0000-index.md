@@ -13,12 +13,14 @@ the work.
   the cited line). The code behind a finding marked *measured* or *re-checked*
   was also opened a second time. Findings marked *traced* were read by one
   reviewer only, so each item's first box is to re-open its sites.
-- **Item count:** 19 items in 3 phases. All 107 findings of the report are
-  assigned to exactly one item, except V-1, which is split between
+- **Item count:** 20 items in 3 phases. All 107 findings of the report are
+  assigned to exactly one item, with three splits. V-1 is split between
   [1005](1005-validation-plan-and-tooling.md) and
-  [3004](3004-test-concurrency.md), and R-4, which is split between
+  [3004](3004-test-concurrency.md). R-4 is split between
   [2009](2009-multi-machine-relay-and-projections.md) and
   [2010](2010-shell-federation-selectors.md) (added 2026-12-06).
+  D-4 is split between [3001](3001-launch-path.md) and
+  [3005](3005-window-during-backend-start.md) (added 2026-12-06).
 
 ## How to use this board
 
@@ -64,7 +66,7 @@ the work.
 | --- | --- | --- |
 | 1, small and local | Fixes whose mechanism is plain and whose change is confined to a few files each. No baseline needed. | 1001–1005 |
 | 2, medium projects | Changes across several files or with a new small mechanism. Most need a counter or a test seam first. | 2001–2010 |
-| 3, structural | Changes to ordering, cadence or build shape. Measure before changing. | 3001–3004 |
+| 3, structural | Changes to ordering, cadence or build shape. Measure before changing. | 3001–3005 |
 
 ## What can run in parallel
 
@@ -122,22 +124,22 @@ second.
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
 | 1001 | [1001-backend-event-loop-stalls.md](1001-backend-event-loop-stalls.md) | in-progress: every box done except S-11, which awaits maintainer sign-off | — | S-1, S-11, S-12, S-13, L-3, L-10, D-5 | Yield during a warm host capture; take the tmux sweep and terminal-history prune off the awaited start path; use indexed overlap seeks, retain row caches and avoid full idle sweeps. |
-| 1002 | [1002-backend-process-spawns-and-idle-sweeps.md](1002-backend-process-spawns-and-idle-sweeps.md) | not-started | — | S-6, S-9, S-14, S-15, L-6, L-9, G-5 | Memoise the diff baseline check, stop content edits re-walking the tree, bound PR-monitor git spawns, remember a missing `lsof`, back off two idle loops. |
-| 1003 | [1003-bridges-small-fixes.md](1003-bridges-small-fixes.md) | not-started | — | B-3, B-4, B-5, B-8, B-9, B-10, B-12, B-13, B-14 | Codex sub-agent cards, unused resume history and token-first routes; ACP usage updates and chunk appends; Cursor list and persist; Pi tool card. |
+| 1002 | [1002-backend-process-spawns-and-idle-sweeps.md](1002-backend-process-spawns-and-idle-sweeps.md) | done | — | S-6, S-9, S-14, S-15, L-6, L-9, G-5 | Memoise the diff baseline check, stop content edits re-walking the tree, bound PR-monitor git spawns, remember a missing `lsof`, back off two idle loops. |
+| 1003 | [1003-bridges-small-fixes.md](1003-bridges-small-fixes.md) | in-progress (B-12 open: waits on the maintainer's decision on a delayed persist) | — | B-3, B-4, B-5, B-8, B-9, B-10, B-12, B-13, B-14 | Codex sub-agent cards, unused resume history and token-first routes; ACP usage updates and chunk appends; Cursor list and persist; Pi tool card. |
 | 1004 | [1004-shell-rerenders-and-polls.md](1004-shell-rerenders-and-polls.md) | done | — | R-1, R-2, R-5, R-6, R-8, R-9, R-10, R-11, R-12, U-4, U-6, U-9, U-10 | Stop the root and sidebar re-rendering on every environment change; narrow broad subscriptions; gate three ungated polls; memoise message parts, file tree nodes and diff lines. |
-| 1005 | [1005-validation-plan-and-tooling.md](1005-validation-plan-and-tooling.md) | not-started | — | V-1 (root allowance), V-2, V-8, V-9, V-10, V-11, M-1 | Give the root test group more than one worker, size the CI workspace shard for its runner, remove duplicate builds and typechecks, make the efficiency harness exit 0. |
+| 1005 | [1005-validation-plan-and-tooling.md](1005-validation-plan-and-tooling.md) | done | — | V-1 (root allowance), V-2, V-8, V-9, V-10, V-11, M-1 | Measure a larger root test group allowance (it slowed the run, so root keeps one worker), size the CI workspace shard for its runner, remove duplicate builds and typechecks, make the efficiency harness exit 0. |
 
 ## Phase 2: medium projects
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
 | 2001 | [2001-row-level-store-writes.md](2001-row-level-store-writes.md) | not-started | 1001, 1002 | S-2, S-3, S-4, S-10, L-4, L-8 | Kanban and pane-layout writes touch one row; the PR monitor stops parsing the board; coordinator, prompt-queue and mailbox reads stop decoding whole stores on a 2 s timer. |
-| 2002 | [2002-container-read-and-start-path.md](2002-container-read-and-start-path.md) | not-started | — | T-1, T-3, T-4, D-1, D-6, D-7, D-8, D-11 | Reuse the checked bridge connection for container reads; shorten container start and the egress gateway boot; ship only `dist` in the bridge layers. |
+| 2002 | [2002-container-read-and-start-path.md](2002-container-read-and-start-path.md) | in-progress | — | T-1, T-3, T-4, D-1, D-6, D-7, D-8, D-11 | Reuse the checked bridge connection for container reads; shorten container start and the egress gateway boot; ship only `dist` in the bridge layers. |
 | 2003 | [2003-startup-bundle-and-cli-load.md](2003-startup-bundle-and-cli-load.md) | not-started | 1004 | U-2, D-12, D-13 | Bring the renderer startup closure back down, give its guard a size budget, keep Effect Schema out of the CLI's start. |
 | 2004 | [2004-transcript-row-identity.md](2004-transcript-row-identity.md) | not-started | 1004 | U-1, U-5, U-7, U-8, R-3 | Keep derived transcript row identity, stop re-measuring every coordinator row, reconcile only the tool rows a change event names. |
 | 2005 | [2005-pipeline-and-observer-reads.md](2005-pipeline-and-observer-reads.md) | not-started | 2002 | L-1, T-2, T-5, T-6, T-7, T-8, T-9 | Let pipeline passes use the state revision gate; cut OpenCode's requests per round; remove repeated hashing, sizing and ledger reads from each transcript read. |
-| 2006 | [2006-bridge-write-paths.md](2006-bridge-write-paths.md) | not-started | — | B-1, B-2, B-6, B-7, B-11 | Append-only run events for Cursor, no per-Bash-call preference rewrites for Claude, cached rollout metadata and environment reads for Codex. |
-| 2007 | [2007-ci-caches-and-job-gating.md](2007-ci-caches-and-job-gating.md) | not-started | 1005 | V-3, V-4, V-5, V-6 | Restore Turbo and install caches in CI, path-gate the narrow jobs, make bridge vendoring its own cached task, narrow build cache keys. |
+| 2006 | [2006-bridge-write-paths.md](2006-bridge-write-paths.md) | in-progress (B-2 and its Claude test wait on the user's sign-off for Decision 2) | — | B-1, B-2, B-6, B-7, B-11 | Append-only run events for Cursor, no per-Bash-call preference rewrites for Claude, cached rollout metadata and environment reads for Codex. |
+| 2007 | [2007-ci-caches-and-job-gating.md](2007-ci-caches-and-job-gating.md) | done: hosted CI evidence and full replay with a fresh cache remain open | 1005 | V-3, V-4, V-5, V-6 | Restore Turbo and install caches in CI, path-gate the narrow jobs, make bridge vendoring its own cached task, narrow build cache keys. |
 | 2008 | [2008-gateway-and-terminal-per-frame-work.md](2008-gateway-and-terminal-per-frame-work.md) | done | 1001 | G-2, G-4, G-7, G-8, G-9, G-10, U-11 | Update the terminal stream filter in place; serialise a terminal checkpoint once; remove repeated serialising and measuring per frame and per PTY chunk. |
 | 2009 | [2009-multi-machine-relay-and-projections.md](2009-multi-machine-relay-and-projections.md) | done | — | G-1, G-3, G-6, G-11, R-4 (except 2010's part), R-7 | Compress relayed responses, stop whole-node re-reads on one mail change, read only the node an event names, compute machine views once. |
 | 2010 | [2010-shell-federation-selectors.md](2010-shell-federation-selectors.md) | not-started | 2009 | R-4 (remainder) | Move the sidebar, agent info button and dialog host off the whole-state `useFederation()` onto selector hooks; empty the guard's baseline. Run after 1004. |
@@ -146,10 +148,11 @@ second.
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
-| 3001 | [3001-launch-path.md](3001-launch-path.md) | not-started | — | D-2, D-3, D-4, D-9, D-10 | Measure desktop launch end to end, then take the login shell, permission splash, double toolchain pass and double remote dial off the path to the first window. |
+| 3001 | [3001-launch-path.md](3001-launch-path.md) | done | — | D-2, D-3, D-4, D-9, D-10 | Measure desktop launch end to end, then take the login shell, permission splash, double toolchain pass and double remote dial off the path to the first window. |
 | 3002 | [3002-react-compiler-decision.md](3002-react-compiler-decision.md) | not-started | 2004 | U-3 | Decide whether the React Compiler is applied in the build or its rules stay lint-only, with a measurement. |
 | 3003 | [3003-idle-tabs-container-prs-and-scope-scans.md](3003-idle-tabs-container-prs-and-scope-scans.md) | not-started | 1001 | L-2, L-5, L-7, S-5, S-7, S-8 | Relax the idle tmux tab poll, batch container PR reads, memoise operation volume, share Git scope reads, stamp-skip container captures. |
 | 3004 | [3004-test-concurrency.md](3004-test-concurrency.md) | not-started | 1005 | V-1 (pressure gate), V-7 | Run the two-concurrent-runs experiment the pressure gate waits on, and split the root test group into DOM and node invocations. |
+| 3005 | [3005-window-during-backend-start.md](3005-window-during-backend-start.md) | not-started | 3001 | D-4 (large part) | Create the first window while the Local backend starts and show its connecting state, split from 3001 after its measurement. |
 
 ## Finding to item
 
@@ -184,6 +187,7 @@ second.
 | | D-1, D-6, D-7, D-8, D-11 | 2002 |
 | | D-12, D-13 | 2003 |
 | | D-2, D-3, D-4, D-9, D-10 | 3001 |
+| | D-4 (large part) | 3005 |
 | V, validation | V-1 (root allowance), V-2, V-8, V-9, V-10, V-11 | 1005 |
 | | V-3, V-4, V-5, V-6 | 2007 |
 | | V-1 (pressure gate), V-7 | 3004 |
@@ -228,6 +232,8 @@ node. Each item repeats its own.
 | [2006](2006-bridge-write-paths.md) | An upstream report to Cursor about the SDK's run-event store | Only the user files upstream reports; the item drafts it under `docs/upstream-issues/`. |
 | [2006](2006-bridge-write-paths.md), [1003](1003-bridges-small-fixes.md) | Real-provider confirmation of bridge behaviour (Cursor run recovery, Codex `excludeTurns`) | Paid provider turns need the user's approval each time; the items use fake or loopback models. |
 | [2009](2009-multi-machine-relay-and-projections.md) | Relay compression observed between two real machines | Needs two machines; two `dev:test` profiles on one host are the agent-side proof. |
+| [2007](2007-ci-caches-and-job-gating.md) | Per-job CI durations after the change, and a documentation-only pull request skipping the six narrow jobs | Observable only on CI runs after the pull request merges; the item adds no throwaway pull request. |
 | [3001](3001-launch-path.md) | Launch timings on the user's real install, and the macOS permission prompt path | The production install and macOS privacy prompts are the user's. |
 | [3003](3003-idle-tabs-container-prs-and-scope-scans.md) | Container PR batch reads with a host token entitled to the repository | Uses the user's GitHub account. |
 | [3004](3004-test-concurrency.md) | Raising or keeping the 8-worker ceiling | To-do 0030 records "keep the 8-worker aggregate ceiling" as a constraint; changing it is the maintainer's decision. |
+| [3005](3005-window-during-backend-start.md) | Launch timings on the user's real install | The production install is the user's. |

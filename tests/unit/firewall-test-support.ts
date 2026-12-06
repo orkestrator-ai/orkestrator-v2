@@ -64,9 +64,26 @@ export function fixtureScript(dir: string, name: string): string {
   return script;
 }
 
+/**
+ * The firewall loads entries with one `ipset -exist restore` (efficiency
+ * report D-6). Every `ipset` stub gets this prelude, which logs the restore
+ * once and replays each `add` line it reads as the `ipset add -exist` call
+ * the stub already models, so a stub's state and call log stay comparable
+ * with per-entry adds.
+ */
+const IPSET_RESTORE_PRELUDE = `if [ "$1" = -exist ] && [ "$2" = restore ]; then
+  [ -z "\${CALL_LOG:-}" ] || printf 'ipset -exist restore\\n' >> "$CALL_LOG"
+  while read -r op set entry rest; do
+    [ -n "$op" ] || continue
+    "$0" "$op" -exist "$set" "$entry" $rest || exit 1
+  done
+  exit 0
+fi`;
+
 export function writeStub(bin: string, name: string, body: string): void {
   const file = join(bin, name);
-  writeFileSync(file, `#!/bin/bash\n${body}\n`);
+  const prelude = name === "ipset" ? `${IPSET_RESTORE_PRELUDE}\n` : "";
+  writeFileSync(file, `#!/bin/bash\n${prelude}${body}\n`);
   chmodSync(file, 0o755);
 }
 

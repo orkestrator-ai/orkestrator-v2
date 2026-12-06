@@ -17,7 +17,8 @@ benchmark misses.
 ## Task analysis
 
 Analysed 2026-10-28 against `main` at `79f3bc97`; task 3's measurements
-recorded 2026-12-03 against `main` at `7bf5f8ae`.
+recorded 2026-12-03 against `main` at `7bf5f8ae`; the real-path benchmark
+noted 2026-12-06 against `main` at `cd59fada5`.
 
 ### Tasks
 
@@ -113,6 +114,14 @@ recorded 2026-12-03 against `main` at `7bf5f8ae`.
   October 28 Desktop runs after the 0729 cuts). Warm start now meets its
   2 s target on CI and the reference host (1.44 to 1.52 s). Fresh to ready
   still misses, and 0729 task 3 owns that target decision.
+- The benchmark's new `start_environment` case (efficiency item
+  [2002](../../../plans/efficiency/2002-container-read-and-start-path.md),
+  2026-12-06) times the real start command on a warm restart and gives
+  each Docker call's duration. On beelink the bounded readiness exec was
+  one call of about 1.1 s and the gateway's firewall wait one read of about
+  0.46 s, of a 2.5 to 2.7 s start with 16 calls. That confirms one readiness
+  exec and one firewall read on the full start path, not only in the
+  boot steps the warm-start figure covers.
 - Probe timings on omarchy-hp with `--network none` containers of the image
   are in
   [container-qualification.md](../../development/container-qualification.md#bounded-readiness-probe-on-omarchy-hp-and-a-blocked-reference-host-run-2026-10-30).
@@ -225,6 +234,16 @@ changing a target.
   runs, all 17 calls with the same per-phase split.
 - Task 3 is therefore `open` rather than blocked, and the folder index row
   says `backlog`.
+
+### Task 3: the real-path benchmark noted (2026-12-06)
+
+Done by efficiency item 2002, which names this to-do under its to-dos.
+
+- Added the `start_environment` figures to Current state as evidence that
+  the full start path makes one readiness exec and one firewall read. The
+  calls-target decision is unchanged and still open: the case measures a
+  different span from the fresh and warm-start targets, so it does not set
+  either. Status and Needs you are unchanged.
 
 ## Constraints and rationale
 

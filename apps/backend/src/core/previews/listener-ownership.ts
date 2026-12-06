@@ -141,6 +141,13 @@ export class LoopbackListenerOwnership {
   private readonly inflightLookups = new Map<string, Promise<number[] | null>>();
   private checks = 0;
   private unchecked = 0;
+  /**
+   * Set by the first `lsof` spawn that found no executable. Every new preview
+   * upstream connection runs a lookup, so without it a Linux host lacking
+   * `lsof` spawned a failing `lsof` before every `ss`. Remembered for the life
+   * of the process: a tool installed later is picked up on restart.
+   */
+  private lsofMissing = false;
 
   constructor(private readonly options: ListenerOwnershipOptions) {
     this.platform = options.platform ?? process.platform;
@@ -248,21 +255,24 @@ export class LoopbackListenerOwnership {
     port: number,
     family: "ipv4" | "ipv6",
   ): Promise<{ pids: number[]; anonymous: boolean } | { retryable: boolean }> {
-    try {
-      const { stdout } = await this.run(
-        "lsof",
-        ["-nP", "-a", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpftn"],
-        { timeoutMs: this.timeoutMs },
-      );
-      return parseLsofListeners(stdout, family);
-    } catch (error) {
-      // lsof exits 1 when nothing matches. A missing binary or a timeout means
-      // the backend cannot tell, which is not the same as "nobody".
-      if (!(error instanceof CommandFailedError) || error.timedOut) return { retryable: true };
-      if (!error.executableMissing) {
-        if (error.stdout) return parseLsofListeners(error.stdout, family);
-        if (error.exitCode === 1) return { pids: [], anonymous: false };
-        return { retryable: true };
+    if (!this.lsofMissing) {
+      try {
+        const { stdout } = await this.run(
+          "lsof",
+          ["-nP", "-a", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpftn"],
+          { timeoutMs: this.timeoutMs },
+        );
+        return parseLsofListeners(stdout, family);
+      } catch (error) {
+        // lsof exits 1 when nothing matches. A missing binary or a timeout means
+        // the backend cannot tell, which is not the same as "nobody".
+        if (!(error instanceof CommandFailedError) || error.timedOut) return { retryable: true };
+        if (!error.executableMissing) {
+          if (error.stdout) return parseLsofListeners(error.stdout, family);
+          if (error.exitCode === 1) return { pids: [], anonymous: false };
+          return { retryable: true };
+        }
+        this.lsofMissing = true;
       }
     }
     if (this.platform !== "linux") return { retryable: false };

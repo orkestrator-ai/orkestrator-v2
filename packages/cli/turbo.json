@@ -9,6 +9,8 @@
         "$TURBO_ROOT$/apps/backend/package.json",
         "$TURBO_ROOT$/apps/backend/tsconfig.json",
         "$TURBO_ROOT$/apps/backend/src/**",
+        "$TURBO_ROOT$/apps/backend/scripts/artifact-runtime.ts",
+        "$TURBO_ROOT$/docker/artifact-preview-worker/**",
         "$TURBO_ROOT$/bridges/claude-bridge/package.json",
         "$TURBO_ROOT$/bridges/claude-bridge/tsconfig.json",
         "$TURBO_ROOT$/bridges/claude-bridge/src/**",
@@ -27,7 +29,14 @@
         "$TURBO_ROOT$/patches/**",
         "$TURBO_ROOT$/packages/protocol/package.json",
         "$TURBO_ROOT$/packages/protocol/tsconfig.json",
-        "$TURBO_ROOT$/packages/protocol/src/**"
+        "$TURBO_ROOT$/packages/protocol/src/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!**/__snapshots__/**",
+        "!tests/**",
+        "!$TURBO_ROOT$/**/*.test.ts",
+        "!$TURBO_ROOT$/**/*.test.tsx",
+        "!$TURBO_ROOT$/**/__snapshots__/**"
       ],
       "env": ["ORKESTRATOR_BUILD_COMMIT"],
       "outputs": ["dist/**", "resources/**"]

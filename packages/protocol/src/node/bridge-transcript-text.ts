@@ -110,14 +110,16 @@ export class BoundedTextAppender {
   ): BoundedAppend {
     if (owner && saturate && this.saturated.has(owner)) return { value: current, truncated: true };
     if (!addition) return { value: current, truncated: false };
-    const currentBytes = this.byteLength(current, owner);
+    let currentBytes = this.byteLength(current, owner);
     const additionBytes = Buffer.byteLength(addition);
-    if (currentBytes + additionBytes <= maximumBytes) {
+    const splitPair = splitsSurrogatePair(current, addition);
+    const joinedBytes = currentBytes + additionBytes - (splitPair ? 2 : 0);
+    if (joinedBytes <= maximumBytes) {
       const value = current + addition;
       if (owner) {
         this.#lengths.set(owner, {
           value,
-          bytes: concatenatedBytes(current, currentBytes, addition, additionBytes),
+          bytes: joinedBytes,
         });
       }
       return { value, truncated: false };
@@ -126,6 +128,13 @@ export class BoundedTextAppender {
     if (owner) {
       this.#lengths.delete(owner);
       if (saturate) this.saturated.add(owner);
+    }
+    // Truncate the pair as one code point. The high surrogate cost three
+    // bytes on its own and now travels with the addition.
+    if (splitPair) {
+      addition = current.slice(-1) + addition;
+      current = current.slice(0, -1);
+      currentBytes -= 3;
     }
     if (this.policy === "append-notice") {
       const available = maximumBytes - currentBytes - this.#noticeBytes;
@@ -154,21 +163,9 @@ export class BoundedTextAppender {
   }
 }
 
-/**
- * UTF-8 bytes of `left + right` from the two lengths.
- *
- * A surrogate pair split across the join encodes as two replacement
- * characters (three bytes each) apart and as one four-byte code point
- * together, so the sum overcounts by two in exactly that case.
- */
-function concatenatedBytes(
-  left: string,
-  leftBytes: number,
-  right: string,
-  rightBytes: number,
-): number {
+/** Separate halves cost six UTF-8 bytes, while the joined pair costs four. */
+function splitsSurrogatePair(left: string, right: string): boolean {
   const high = left.charCodeAt(left.length - 1);
   const low = right.charCodeAt(0);
-  const splitPair = high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
-  return leftBytes + rightBytes - (splitPair ? 2 : 0);
+  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
 }

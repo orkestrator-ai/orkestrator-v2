@@ -259,6 +259,12 @@ export class BackgroundCheckpointer {
   }
 }
 
+/** SQLite's error code label (`SQLITE_IOERR`), never the message. */
+function sqliteErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : "error";
+}
+
 const sharedCheckpointers = new Map<string, SharedCheckpointer>();
 const pausedDirectories = new Map<string, number>();
 
@@ -350,9 +356,24 @@ class SharedCheckpointer {
     return completed;
   }
 
+  /**
+   * Never throws: it runs inside the worker's message handler (`onFailure`),
+   * where a throw is an uncaught exception. A connection whose file was
+   * removed under it (a data directory deleted before `close()`) fails even
+   * this pragma; it is unusable either way, so it is logged and skipped and
+   * the others still go back to SQLite's own checkpoints.
+   */
   private setThreshold(pages: number): void {
     for (const db of this.clients.keys()) {
-      db.exec(`PRAGMA wal_autocheckpoint = ${pages}`);
+      try {
+        db.exec(`PRAGMA wal_autocheckpoint = ${pages}`);
+      } catch (error) {
+        log.warn("checkpoint.threshold-failed", {
+          database: this.database,
+          pages,
+          code: sqliteErrorCode(error),
+        });
+      }
     }
   }
 }

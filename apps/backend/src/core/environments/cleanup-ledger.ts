@@ -289,17 +289,34 @@ export class EnvironmentCleanupLedger {
     return parseEnvironmentCleanupLedger(value);
   }
 
-  async get(environmentId: string): Promise<EnvironmentCleanupEntry | null> {
-    const database = readableCleanupDatabase(this.dataDir);
+  async get(
+    environmentId: string,
+    options?: { unreadable?: "throw" },
+  ): Promise<EnvironmentCleanupEntry | null> {
+    const strict = options?.unreadable === "throw";
+    if (strict) fs.statSync(this.dataDir);
+    const database = strict ? cleanupDatabase(this.dataDir) : readableCleanupDatabase(this.dataDir);
     if (!database) return null;
     let value: unknown;
     try {
       value = database.readStoreRow(ENVIRONMENT_CLEANUP_LEDGER_STORE, environmentId, "entries");
     } catch (error) {
-      if (isUnreadable(error)) return null;
+      if (isUnreadable(error) && !strict) return null;
       throw error;
     }
     const entry = parseEntry(value);
+    if (strict) {
+      const pending = (value as { pending?: unknown } | null | undefined)?.pending;
+      if (
+        value === undefined
+          ? database.readStoreHeader(ENVIRONMENT_CLEANUP_LEDGER_STORE)?.mode === "document"
+          : entry?.environmentId !== environmentId ||
+            !Array.isArray(pending) ||
+            !pending.every(isStep)
+      ) {
+        throw new Error("Environment cleanup record is unreadable");
+      }
+    }
     return entry?.environmentId === environmentId ? entry : null;
   }
 

@@ -783,18 +783,22 @@ export class DraftsRepository {
       throw new Error("Pane layout expected revision must be a non-negative integer");
     }
     return this.repos.sessions.enqueuePaneLayoutMutation(async () => {
-      const layouts = await this.context.loadJson<Record<string, PersistedPaneLayout>>(
+      // This environment's row alone, its revision checked in the same
+      // transaction (efficiency 2001, S-4).
+      const deleted = this.context.updateStoreRow(
         this.files.paneLayoutsFile(),
-        () => ({}),
+        environmentId,
+        (current) => {
+          const currentRevision =
+            (current as Partial<PersistedPaneLayout> | undefined)?.revision ?? 0;
+          if (expectedRevision !== undefined && currentRevision !== expectedRevision) {
+            throw paneLayoutRevisionConflict(expectedRevision, currentRevision);
+          }
+          return current === undefined ? { result: false } : { result: true, delete: true };
+        },
+        { unreadableRow: "replace" },
       );
-      const currentRevision = layouts[environmentId]?.revision ?? 0;
-      if (expectedRevision !== undefined && currentRevision !== expectedRevision) {
-        throw paneLayoutRevisionConflict(expectedRevision, currentRevision);
-      }
-      if (!(environmentId in layouts)) return;
-      delete layouts[environmentId];
-      await this.context.saveJson(this.files.paneLayoutsFile(), layouts);
-      this.context.changes.announce("pane-layout", environmentId);
+      if (deleted) this.context.changes.announce("pane-layout", environmentId);
     });
   }
 

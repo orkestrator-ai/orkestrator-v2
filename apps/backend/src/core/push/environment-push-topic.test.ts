@@ -14,6 +14,7 @@ import {
   PUSH_KEY_THROTTLE_MS,
   type PushChangedPayload,
   type PushStamp,
+  formatPushFrame,
 } from "@orkestrator/protocol/push-events";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 import { ManualClock, flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
@@ -318,7 +319,7 @@ function hubHarness() {
   const streamId = hub.openConnection("owner", {
     write: (event, payload) => {
       if (event === PUSH_CHANGED_EVENT) written.push(payload as PushChangedPayload);
-      return true;
+      return Buffer.byteLength(formatPushFrame(event, payload));
     },
     backpressured: () => false,
   });
@@ -438,7 +439,7 @@ describe("BackendPush environment topic", () => {
     const streamId = push.openConnection("owner", {
       write: (event, payload) => {
         if (event === PUSH_CHANGED_EVENT) written.push(payload as PushChangedPayload);
-        return true;
+        return Buffer.byteLength(formatPushFrame(event, payload));
       },
       backpressured: () => false,
     });

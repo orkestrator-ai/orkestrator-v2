@@ -21,7 +21,12 @@ import {
 import { PR_BATCH_TIMEOUT_MS, PrMonitorBatchReader } from "../commands/pr-monitor-batch.js";
 import { prMonitorChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import { WorkAdmissionPool } from "../work-admission.js";
-import { readCheckoutBranch, refreshProjectHomeBranch } from "../project-home-environment.js";
+import {
+  createProjectHomeCheckoutReads,
+  readCheckoutBranch,
+  refreshProjectHomeBranch,
+  type ProjectHomeCheckoutReads,
+} from "../project-home-environment.js";
 import {
   PrViewerPermissionCache,
   prViewerPermissionScope,
@@ -74,6 +79,11 @@ export type PrMonitorRuntimeOptions = {
    * (`linear-merged-label.ts`). Set by `BackendRuntime`.
    */
   mergeObserver?: Pick<LinearMergedLabels, "recordEnvironmentMergeById" | "sweepOnce">;
+  /**
+   * Makes the checkout reads one sync shares across its project homes;
+   * tests pass fakes. Absent, `createProjectHomeCheckoutReads()`.
+   */
+  checkoutReads?: () => ProjectHomeCheckoutReads;
 };
 
 /**
@@ -196,10 +206,13 @@ export class PrMonitorRuntime {
         // while storage was loading; applying this older snapshot would recreate
         // a poller the later lifecycle action deliberately removed.
         if (generation !== this.syncGeneration) return;
+        // A project home costs two `git` processes (its checkout root and
+        // branch). One pass reads each root and branch once, a few at a time.
+        const reads = (this.options.checkoutReads ?? createProjectHomeCheckoutReads)();
         const targets = await Promise.all(
           environments.map(async (environment) => {
             try {
-              return await projectHomePrTarget(environment, context.storage);
+              return await projectHomePrTarget(environment, context.storage, reads);
             } catch {
               return {
                 ...environmentToPrMonitorTarget(environment),

@@ -1179,6 +1179,83 @@ describe("native-agent activity reconciliation lifecycle", () => {
     }
   });
 
+  test("slows the tmux queue drain while nothing is pending and wakes it on a queue change", async () => {
+    // Efficiency 2001 (L-4): a pass that finds no tmux queue with work asks
+    // for the 30 s safety cadence; a prompt-queue change pulls it forward.
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "ork-backend-tmux-queue-cadence-"));
+    const time = new ManualTime(0);
+    const backend = new OrkestratorBackend({
+      dataDir,
+      toolchainBinDir: "",
+      appRoot: "",
+      resourceRoot: "",
+      activityJobClock: { now: time.now, timers: time.timerFactory },
+      emit: () => undefined,
+      agentTools: fakeAgentTools(),
+      startupReapers: {
+        localServers: async () => [],
+        claudeTmuxRuntimes: async () => [],
+      },
+    });
+    const internals = backend as unknown as {
+      buildPipelines: { init: () => Promise<void> };
+      nativeAgents: {
+        init: () => Promise<void>;
+        reconcileAgentActivity: () => Promise<void>;
+      };
+      promptQueues: {
+        drainAll: () => Promise<number>;
+        shutdown: () => Promise<void>;
+      };
+      context: {
+        storage: { context: { changes: { announce: (resource: string, id: string) => void } } };
+      };
+      agentMail: { refreshPresence: () => Promise<void>; drainInjects: () => Promise<void> };
+    };
+    internals.buildPipelines.init = mock(async () => undefined);
+    internals.nativeAgents.init = mock(async () => undefined);
+    internals.nativeAgents.reconcileAgentActivity = mock(async () => undefined);
+    let pending = 0;
+    internals.promptQueues.drainAll = mock(async () => pending);
+    internals.promptQueues.shutdown = mock(async () => undefined);
+    internals.agentMail.refreshPresence = mock(async () => undefined);
+    internals.agentMail.drainInjects = mock(async () => undefined);
+
+    try {
+      await backend.init();
+      // The startup pass, then the job's first pass.
+      expect(internals.promptQueues.drainAll).toHaveBeenCalledTimes(1);
+      await time.advance(2_000);
+      expect(internals.promptQueues.drainAll).toHaveBeenCalledTimes(2);
+
+      // Nothing pending: no pass for the next 2 s ticks.
+      await time.advance(10_000);
+      expect(internals.promptQueues.drainAll).toHaveBeenCalledTimes(2);
+
+      // A queued prompt arrives during the long interval and is drained now.
+      pending = 1;
+      internals.context.storage.context.changes.announce("prompt-queue", "tmux\0environment\0tab");
+      await time.advance(0);
+      expect(internals.promptQueues.drainAll).toHaveBeenCalledTimes(3);
+
+      // While it is pending the 2 s cadence is back.
+      await time.advance(2_000);
+      expect(internals.promptQueues.drainAll).toHaveBeenCalledTimes(4);
+
+      // Once drained, the safety pass still runs within 30 s.
+      pending = 0;
+      await time.advance(2_000);
+      expect(internals.promptQueues.drainAll).toHaveBeenCalledTimes(5);
+      await time.advance(28_000);
+      expect(internals.promptQueues.drainAll).toHaveBeenCalledTimes(5);
+      await time.advance(2_000);
+      expect(internals.promptQueues.drainAll).toHaveBeenCalledTimes(6);
+    } finally {
+      await backend.shutdown().catch(() => undefined);
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   test("isolates a rejected sweep and keeps reconciling on the next tick", async () => {
     // The activity job is a separate failure boundary from the awaited
     // hydration at startup: a bridge that is briefly unreachable rejects here

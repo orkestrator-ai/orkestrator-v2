@@ -313,6 +313,8 @@ describe("registered local file roots", () => {
     for (const root of [previousRoot, movedRoot]) {
       await fs.writeFile(path.join(root, "a.txt"), "unchanged");
     }
+    const alias = path.join(await worktree(), "worktree-alias");
+    await fs.symlink(previousRoot, alias, "dir");
     let currentRoot = previousRoot;
     let admitted!: () => void;
     const admission = new Promise<void>((resolve) => (admitted = resolve));
@@ -349,7 +351,7 @@ describe("registered local file roots", () => {
     const pending = rejection(() =>
       registry.get("write_local_file")!(
         {
-          worktreePath: previousRoot,
+          worktreePath: alias,
           filePath: "a.txt",
           base64Data: b64("changed"),
         },

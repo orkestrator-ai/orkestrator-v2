@@ -53,7 +53,10 @@ import { commandWorkspaceProbe } from "./workspace-read-only-guard.js";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
 import { randomUUID } from "node:crypto";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { cleanupRetiredLoopedReviews } from "./review/retired-looped-review-cleanup.js";
+import {
+  cleanupRetiredLoopedReviews,
+  RetiredReviewBackoff,
+} from "./review/retired-looped-review-cleanup.js";
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import {
   bugReportReaperEnvironments,
@@ -211,6 +214,11 @@ const ACTIVITY_JOB_MS = 2_000;
 const MAINTENANCE_JOB_MS = 60_000;
 /** Safety cadence for rename intent when none is pending. */
 const RENAME_SAFETY_MS = 30_000;
+/**
+ * Safety cadence for the tmux queue drain when its last pass found no queue
+ * with work; a prompt-queue change wakes it at once (efficiency 2001, L-4).
+ */
+const TMUX_QUEUE_SAFETY_MS = 30_000;
 import {
   compileWebAnnotationBrief,
   composeWebAnnotationDispatchText,
@@ -2775,6 +2783,8 @@ export class OrkestratorBackend {
     }
 
     let retiredReviewCleanup: Promise<void> | undefined;
+    // A stuck entry backs off on its own rather than starting a bridge every pass.
+    const retiredReviewBackoff = new RetiredReviewBackoff();
     const reconcileRetiredReviews = () => {
       if (retiredReviewCleanup) return retiredReviewCleanup;
       retiredReviewCleanup = cleanupRetiredLoopedReviews(
@@ -2785,6 +2795,7 @@ export class OrkestratorBackend {
           return (await handler(args, this.context)) as T;
         },
         this.runtime.accounts.planUsage,
+        retiredReviewBackoff,
       )
         .catch(() => {
           log.warn("startup.looped-review-pending");
@@ -3091,7 +3102,12 @@ export class OrkestratorBackend {
           priority: "progress",
           intervalMs: ACTIVITY_JOB_MS,
           fixedRate: true,
-          run: () => this.promptQueues.drainAll(),
+          // Every 2 s while a tmux queue holds work, else a 30 s safety pass;
+          // a prompt-queue change wakes it.
+          run: async () => {
+            const pending = await this.promptQueues.drainAll();
+            return pending === 0 ? TMUX_QUEUE_SAFETY_MS : undefined;
+          },
           ...jobLog("tmux-queues"),
         },
         {

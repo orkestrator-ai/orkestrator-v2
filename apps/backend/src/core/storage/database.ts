@@ -637,6 +637,11 @@ export class StorageDatabase {
     return result;
   }
 
+  /** Shares one SQLite snapshot across synchronous reads without taking a write lock. */
+  readSnapshot<T>(read: () => T): T {
+    return this.db.transaction(read).deferred();
+  }
+
   private setCache(store: string, entry: CachedStore | null): void {
     if (this.pendingCache) {
       this.pendingCache.set(store, entry);
@@ -764,6 +769,65 @@ export class StorageDatabase {
             .map((row) => row.key),
           unowned: this.listUnownedRows(store),
         };
+      })
+      .deferred();
+  }
+
+  /**
+   * Scalar fields of one owner's rows, extracted by SQLite (`json_extract`) so
+   * the rows are not parsed here: what a Kanban column's next order or a
+   * project's label spellings are decided against, without decoding every
+   * ticket of the board (efficiency 2001, S-2). Each field names a top-level
+   * property. Strings and numbers come back as themselves, booleans as 1 or
+   * 0, arrays and objects as JSON text, and null or missing fields as `null`.
+   * Fields selected in `jsonFields` instead return JSON text that preserves
+   * their type, or null when missing.
+   * Invalid JSON rows are skipped. Rows come in stored order. `null` when the store is
+   * absent or held whole as a document, where the caller reads the rows.
+   */
+  readStoreRowFieldsByOwner(
+    store: string,
+    owner: string,
+    fields: readonly string[],
+    jsonFields: readonly string[] = [],
+  ): Array<Record<string, unknown>> | null {
+    const selected = [...fields, ...jsonFields];
+    for (const field of selected) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)) throw new Error(`Invalid row field ${field}`);
+    }
+    this.timing.store = store;
+    return this.db
+      .transaction(() => {
+        const header = this.readStoreHeader(store);
+        if (!header || header.mode !== "rows") return null;
+        this.observe?.("read");
+        const columns = selected
+          .map((field, index) => {
+            const jsonPath = `'$.${field}'`;
+            const expression =
+              index < fields.length ? `json_extract(value, ${jsonPath})` : `value -> ${jsonPath}`;
+            return `${expression} AS f${index}`;
+          })
+          .join(", ");
+        const rows = this.db
+          .query(
+            `SELECT ${columns} FROM store_rows
+             WHERE store = ? AND collection = '' AND owner = ? AND json_valid(value)
+             ORDER BY position, key`,
+          )
+          .all(store, owner) as Array<Record<string, unknown>>;
+        let length = 0;
+        const result = rows.map((row) => {
+          const item: Record<string, unknown> = {};
+          selected.forEach((field, index) => {
+            const value = row[`f${index}`];
+            if (typeof value === "string") length += value.length;
+            item[field] = value ?? null;
+          });
+          return item;
+        });
+        this.fetched(length);
+        return result;
       })
       .deferred();
   }
@@ -1201,9 +1265,12 @@ export class StorageDatabase {
 
   /**
    * {@link updateStoreRow} for a change that spans several rows of a `record`
-   * store or of an `envelope`'s collections, plus (for an envelope) its
-   * document, in one IMMEDIATE transaction. The store's other rows are neither
-   * parsed nor reserialized. A row whose `value` is `undefined` is deleted.
+   * store, of a keyed `array` store or of an `envelope`'s collections, plus
+   * (for an envelope) its document, in one IMMEDIATE transaction. The store's
+   * other rows are neither parsed nor reserialized. A row whose `value` is
+   * `undefined` is deleted. An array item keeps its position when updated and
+   * a new one goes last, and its value must carry the row's key in the
+   * layout's key field.
    * `document` changes the envelope's non-collection fields in place. With
    * `maxBytes`, a write that grows the store (document and rows, UTF-8) past it
    * throws {@link StoreTooLargeError}; one that shrinks it always commits.
@@ -1216,12 +1283,17 @@ export class StorageDatabase {
     options: { document?: (envelope: Record<string, unknown>) => void; maxBytes?: number } = {},
   ): boolean {
     const layout = this.layoutFor(store);
-    if (layout.kind !== "record" && layout.kind !== "envelope") {
-      throw new Error(`updateStoreRows requires a record or envelope store: ${store}`);
+    if (layout.kind === "document") {
+      throw new Error(`updateStoreRows requires a record, keyed array or envelope store: ${store}`);
     }
-    for (const { collection = "" } of rows) {
-      if (layout.kind === "record" ? collection !== "" : !layout.collections.includes(collection)) {
+    for (const { collection = "", key, value } of rows) {
+      if (
+        layout.kind !== "envelope" ? collection !== "" : !layout.collections.includes(collection)
+      ) {
         throw new Error(`Store ${store} has no collection ${collection}`);
+      }
+      if (layout.kind === "array" && value !== undefined) {
+        assertArrayRowKey(store, layout, key, value);
       }
     }
     if (options.document && layout.kind !== "envelope") {
@@ -1278,7 +1350,8 @@ export class StorageDatabase {
               )
               .get(store, collection) as { next: number }
           ).next;
-        const owner = layout.kind === "record" ? layout.owner?.(value) : undefined;
+        const owner =
+          layout.kind === "record" || layout.kind === "array" ? layout.owner?.(value) : undefined;
         // Bound as SQLite stores it, so a cached row matches a fetched one.
         const boundOwner = owner == null ? null : normalizeSqliteText(owner);
         this.db

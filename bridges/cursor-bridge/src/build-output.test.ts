@@ -26,8 +26,15 @@ describe("the build script", () => {
     };
     expect(manifest.scripts.build).toContain("--external @cursor/sdk");
     // Vendoring is what makes "external" resolvable from `dist/index.js`;
-    // dropping it turns the same bug into a start-up failure instead.
-    expect(manifest.scripts.build).toContain("vendor");
+    // dropping it turns the same bug into a start-up failure instead. It is
+    // its own script and Turbo task (efficiency item 2007), which every Turbo
+    // build runs first, so a source-only edit does not re-copy the closure.
+    expect(manifest.scripts.vendor).toBe("bun scripts/vendor.ts");
+    const turbo = JSON.parse(await readFile(path.join(packageRoot, "turbo.json"), "utf8")) as {
+      tasks: Record<string, { dependsOn?: string[]; outputs?: string[] }>;
+    };
+    expect(turbo.tasks.build?.dependsOn).toContain("vendor");
+    expect(turbo.tasks.vendor?.outputs).toEqual(["dist/node_modules/**"]);
   });
 });
 

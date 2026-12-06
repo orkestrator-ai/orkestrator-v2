@@ -64,6 +64,17 @@ In the cap-over case most of the time is the per-session windowing in `boundPers
 
 ## Current state
 
+### Usage updates no longer take the whole-state path (2026-12-06)
+
+Efficiency item [1003](../../../plans/efficiency/1003-bridges-small-fixes.md)
+(finding B-4) moved ACP `usage_update` and `state_update` off the prompt
+write: they now move only the state revision (`markStateChanged`) and share
+the one-a-second streaming write (`scheduleStreamingPersist`) instead of
+asking for a whole-state write 25 ms later each. A burst of usage reports
+during a streaming turn therefore adds no writes beyond the streaming
+interval this to-do measured. The cost per write measured below is
+unchanged; only how often usage triggered one changed.
+
 ### Round 3: quiet host (2026-11-16)
 
 Same machine (about 48 GiB RAM available this time), Linux 7.1.8, Bun 1.4.4, state file on btrfs, at `c1fcc573b`, load 2.7 to 3.8. Six fresh processes per fixture and shape, 5 warm-up and 25 timed writes each. Figures are the median across runs of each run's median write, in ms, with the lowest and highest run median in brackets; the other columns are medians of run medians.

@@ -64,6 +64,7 @@ export {
 export {
   prepareOpenCodeHostLaunch,
   recordOpenCodeHostServer,
+  renewOpenCodeContainerHandoff,
   type PreparedOpenCodeHostLaunch,
 } from "./host-launch.js";
 export {

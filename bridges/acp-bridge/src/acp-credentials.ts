@@ -59,13 +59,28 @@ export function acpSignInRoute(provider: string): NativeAgentSignInRoute {
  */
 export const ANTIGRAVITY_SIGN_IN_RECHECK_MS = 60_000;
 let antigravitySignInRefusedAt: number | undefined;
+/**
+ * Moves whenever the recorded sign-in state changes: on every refusal, and on
+ * a success that clears one. What was learnt under an older epoch (the reused
+ * model list, `acp-persistence.ts`) is not trusted under a newer one.
+ */
+let antigravitySignInEpoch = 0;
 
 export function noteAcpSignInRefused(provider: string, now = Date.now()): void {
-  if (provider === ANTIGRAVITY_PROVIDER_ID) antigravitySignInRefusedAt = now;
+  if (provider !== ANTIGRAVITY_PROVIDER_ID) return;
+  antigravitySignInRefusedAt = now;
+  antigravitySignInEpoch += 1;
 }
 
 export function noteAcpSignedIn(provider: string): void {
-  if (provider === ANTIGRAVITY_PROVIDER_ID) antigravitySignInRefusedAt = undefined;
+  if (provider !== ANTIGRAVITY_PROVIDER_ID || antigravitySignInRefusedAt === undefined) return;
+  antigravitySignInRefusedAt = undefined;
+  antigravitySignInEpoch += 1;
+}
+
+/** The current sign-in epoch (see {@link antigravitySignInEpoch}). */
+export function acpSignInEpoch(): number {
+  return antigravitySignInEpoch;
 }
 
 export function antigravitySignInRecentlyRefused(now = Date.now()): boolean {
@@ -78,6 +93,7 @@ export function antigravitySignInRecentlyRefused(now = Date.now()): boolean {
 /** For tests: forget a recorded refusal. */
 export function resetAcpSignInStateForTests(): void {
   antigravitySignInRefusedAt = undefined;
+  antigravitySignInEpoch += 1;
 }
 
 type AcpEnvironment = Record<string, string | undefined>;

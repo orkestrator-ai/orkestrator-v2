@@ -85,24 +85,60 @@ export interface ToolCallSource {
 }
 
 /**
+ * The part of a card that depends only on the tool and its arguments.
+ *
+ * Pi sends a call's arguments on its start frame and the same object again on
+ * every `tool_execution_update`, so the translator renders this once per call
+ * and passes it back to {@link renderToolCall} for each later frame. Only the
+ * result-derived fields (output, error, diff, images, notice) change while a
+ * call streams.
+ */
+export interface ToolInputRendering {
+  toolName: string;
+  toolTitle: string;
+  toolArgs?: JsonObject;
+  /** Present when the arguments carried a whole todo list. */
+  todos?: TodoItem[];
+}
+
+/** Render the title, bounded arguments and todo list of a call. Never throws. */
+export function renderToolInput(toolName: string, input: unknown): ToolInputRendering {
+  const name = nonBlank(toolName) ? toolName : "tool";
+  const args = isObject(input) ? input : {};
+  const rendering: ToolInputRendering = {
+    toolName: name,
+    toolTitle: boundText(toolTitle(name, args), MAX_TOOL_TITLE_BYTES),
+    toolArgs: boundArguments(args),
+  };
+  const todos = readTodos(args.todos);
+  if (todos.length > 0) rendering.todos = todos;
+  return rendering;
+}
+
+/**
  * Render a tool call at whatever stage it has reached.
  *
  * Called for the start frame, every streaming update and the end frame, so it
  * must be stable: patching a card with a *worse* title than it already had is
  * a visible flicker, which is why an unresolvable title falls back to the tool
  * name rather than to an empty string.
+ *
+ * `inputRendering`, when given, must be {@link renderToolInput}'s result for
+ * this call's tool name and input; it saves re-rendering them per frame.
  */
-export function renderToolCall(source: ToolCallSource): RenderedToolCall {
+export function renderToolCall(
+  source: ToolCallSource,
+  inputRendering?: ToolInputRendering,
+): RenderedToolCall {
   const toolName = nonBlank(source.toolName) ? source.toolName : "tool";
   const input = isObject(source.input) ? source.input : {};
+  const head = inputRendering ?? renderToolInput(toolName, input);
   const rendered: RenderedToolCall = {
     toolName,
-    toolTitle: boundText(toolTitle(toolName, input), MAX_TOOL_TITLE_BYTES),
-    toolArgs: boundArguments(input),
+    toolTitle: head.toolTitle,
+    toolArgs: head.toolArgs,
   };
-
-  const todos = readTodos(input.todos);
-  if (todos.length > 0) rendered.todos = todos;
+  if (head.todos) rendered.todos = head.todos;
 
   const details = toolResultDetails(source.result);
   const text = toolResultText(source.result);

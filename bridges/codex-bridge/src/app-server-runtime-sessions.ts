@@ -197,7 +197,7 @@ export class CodexRuntimeSessions {
 
     let thread: EngineThread;
     try {
-      thread = await this.ctx.options.engine.resumeThread(threadId, { config, includeTurns: true });
+      thread = await this.ctx.options.engine.resumeThread(threadId, { config });
     } catch (error) {
       // A resume can fail because the rollout is gone. Fall back to the parser so
       // the user still sees their conversation; the next prompt starts a fresh
@@ -1544,6 +1544,30 @@ export class CodexRuntimeSessions {
       data: { contextUsage: usage },
     });
     return usage;
+  }
+
+  /**
+   * The counters a transcript read keys its token on, and nothing else.
+   *
+   * A display poll mostly answers `unchanged`; building the full status for it
+   * sorted the dispatch journal and read the account state on every poll only
+   * for the four fields here. Never touches liveness, like `getStatus(id, false)`.
+   */
+  getTranscriptStamp(sessionId: string): {
+    title?: string;
+    engineGeneration: number;
+    messageRevision: number;
+    contentEpoch: number;
+  } | null {
+    const session = this.ctx.registry.getSession(sessionId);
+    if (!session) return null;
+    return {
+      // As `getStatus` reports it: a prompt-derived label is not a title.
+      title: session.titleSource === "prompt" ? undefined : session.title,
+      engineGeneration: this.ctx.options.engine.info().generation,
+      messageRevision: session.messageRevision,
+      contentEpoch: session.contentEpoch,
+    };
   }
 
   getStatus(

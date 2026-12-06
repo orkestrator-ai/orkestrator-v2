@@ -62,8 +62,9 @@ export function markTranscriptChanged(state: SessionState): void {
 }
 
 /**
- * Only the state read changed, at a site that never moved the combined
- * `revision` (parked requests cleared, policy, read-only, a runtime notice).
+ * Only the state read changed, at a site that leaves the combined `revision`
+ * alone (parked requests cleared, policy, read-only, a runtime notice, an ACP
+ * `usage_update`/`state_update` usage report: none is in the transcript).
  */
 export function markStateChanged(state: SessionState): void {
   stateRevisions.bump(state.id);

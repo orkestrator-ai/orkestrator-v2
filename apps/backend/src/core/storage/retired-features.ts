@@ -186,45 +186,92 @@ export interface RetirementProvider {
 }
 
 /**
+ * What `providerFor` answers once the environment is confirmed absent and
+ * the cleanup ledger shows no outstanding container removal.
+ */
+export const RETIRED_REVIEW_ENVIRONMENT_GONE = "environment-gone";
+
+/**
+ * When each queued identity may be tried again. The queue is durable; this
+ * schedule is process memory, so a backend start tries every entry once.
+ */
+export interface RetirementSchedule {
+  /** Forget entries that are no longer queued. */
+  retain(keys: ReadonlySet<string>): void;
+  /** Whether this entry may be tried now. */
+  due(key: string): boolean;
+  /** It was tried and is still pending; true when this attempt should be logged. */
+  retry(key: string): boolean;
+  /** It left the queue. */
+  settled(key: string): void;
+}
+
+export function retiredLoopedReviewKey(target: RetiredLoopedReviewSession): string {
+  return `${target.environmentId}\0${target.agent}\0${target.providerSessionId}`;
+}
+
+/**
  * Abort is only a request. Keep the durable identity until an authoritative
  * observation confirms idle/missing; transport failures and busy turns retry.
  * Acknowledgements merge with the latest queue so concurrent archive recovery
  * cannot lose a newly discovered identity.
+ *
+ * With a `schedule`, an entry still pending is retried at its own growing
+ * interval, and its log line is throttled with it, rather than every pass
+ * starting a bridge for it.
  */
 export async function reconcileRetiredLoopedReviewSessions(
   database: StorageDatabase,
-  providerFor: (target: RetiredLoopedReviewSession) => Promise<RetirementProvider>,
+  providerFor: (
+    target: RetiredLoopedReviewSession,
+  ) => Promise<RetirementProvider | typeof RETIRED_REVIEW_ENVIRONMENT_GONE>,
+  schedule?: RetirementSchedule,
 ): Promise<void> {
   const pending = database.readStore(LOOPED_REVIEW_CLEANUP_STORE)?.value as
     RetiredLoopedReviewSession[] | undefined;
+  schedule?.retain(new Set((pending ?? []).map(retiredLoopedReviewKey)));
+  const remove = (target: RetiredLoopedReviewSession) => {
+    database.transaction(() => {
+      const latest = database.readStoreValueInTransaction(LOOPED_REVIEW_CLEANUP_STORE, {
+        unreadable: "throw",
+      })?.value as RetiredLoopedReviewSession[] | undefined;
+      const remaining = (latest ?? []).filter(
+        (entry) =>
+          entry.environmentId !== target.environmentId ||
+          entry.agent !== target.agent ||
+          entry.providerSessionId !== target.providerSessionId,
+      );
+      if (remaining.length > 0)
+        database.writeStoreInTransaction(LOOPED_REVIEW_CLEANUP_STORE, remaining);
+      else database.deleteStoreInTransaction(LOOPED_REVIEW_CLEANUP_STORE);
+    });
+    database.scrubDeletedContent();
+    schedule?.settled(retiredLoopedReviewKey(target));
+  };
   for (const target of pending ?? []) {
+    const key = retiredLoopedReviewKey(target);
+    if (schedule && !schedule.due(key)) continue;
     let provider: RetirementProvider | undefined;
     try {
-      provider = await providerFor(target);
+      const resolved = await providerFor(target);
+      if (resolved === RETIRED_REVIEW_ENVIRONMENT_GONE) {
+        remove(target);
+        continue;
+      }
+      provider = resolved;
       await provider.abort(target.providerSessionId).catch(() => {
         // A vanished session can reject abort. Only the observation below
         // may confirm that it is gone; an abort error alone proves nothing.
       });
       const status = await provider.status(target.providerSessionId);
-      if (status !== "idle" && status !== "missing") continue;
-      database.transaction(() => {
-        const latest = database.readStoreValueInTransaction(LOOPED_REVIEW_CLEANUP_STORE, {
-          unreadable: "throw",
-        })?.value as RetiredLoopedReviewSession[] | undefined;
-        const remaining = (latest ?? []).filter(
-          (entry) =>
-            entry.environmentId !== target.environmentId ||
-            entry.agent !== target.agent ||
-            entry.providerSessionId !== target.providerSessionId,
-        );
-        if (remaining.length > 0)
-          database.writeStoreInTransaction(LOOPED_REVIEW_CLEANUP_STORE, remaining);
-        else database.deleteStoreInTransaction(LOOPED_REVIEW_CLEANUP_STORE);
-      });
-      database.scrubDeletedContent();
+      if (status !== "idle" && status !== "missing") {
+        schedule?.retry(key);
+        continue;
+      }
+      remove(target);
     } catch {
       // No provider error text: it can include sensitive transcript content.
-      log.warn("retired.turn-cleanup-pending");
+      if (!schedule || schedule.retry(key)) log.warn("retired.turn-cleanup-pending");
     } finally {
       await Promise.resolve()
         .then(() => provider?.dispose?.())

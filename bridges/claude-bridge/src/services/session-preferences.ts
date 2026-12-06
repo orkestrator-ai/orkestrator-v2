@@ -485,6 +485,7 @@ async function recoverStaleLock(lockPath: string, candidate: LockSnapshot): Prom
 
 /** Reclaim only our staging names, keeping live or unverifiable writers intact. */
 async function reclaimOwnerStagingFiles(lockPath: string): Promise<void> {
+  stagingReclaims += 1;
   const directory = dirname(lockPath);
   const prefix = `${basename(lockPath)}.`;
   for (const name of await readdir(directory)) {
@@ -504,17 +505,52 @@ async function reclaimOwnerStagingFiles(lockPath: string): Promise<void> {
   }
 }
 
+/**
+ * Lock paths whose leftover staging files this process has already reclaimed.
+ *
+ * Reclaiming lists the whole shared preferences directory, which holds one
+ * file per session that ever stored a preference, and it ran on every write
+ * (two per Bash tool call). A leftover staging file only ever comes from a
+ * writer that died mid-publication and never blocks a lock, so it is reclaimed
+ * on this process's first lock of a path and again whenever the lock is
+ * contended (efficiency item 2006, B-2). Lock acquisition, recovery and
+ * durability are unchanged. Bounded: cleared when full.
+ */
+const reclaimedLockPaths = new Set<string>();
+const MAX_RECLAIMED_LOCK_PATHS = 4_096;
+
+async function reclaimOwnerStagingFilesOnce(lockPath: string): Promise<void> {
+  if (reclaimedLockPaths.has(lockPath)) return;
+  await reclaimOwnerStagingFiles(lockPath);
+  if (reclaimedLockPaths.size >= MAX_RECLAIMED_LOCK_PATHS) reclaimedLockPaths.clear();
+  reclaimedLockPaths.add(lockPath);
+}
+
+let stagingReclaims = 0;
+
+/** Directory listings taken to reclaim staging files; a test counter. */
+export function stagingReclaimsForTesting(): number {
+  return stagingReclaims;
+}
+
 async function withPreferenceFileLock<T>(path: string, operation: () => Promise<T>): Promise<T> {
   await mkdir(claudeSessionPreferencesDir(), { recursive: true });
   const lockPath = `${path}.lock`;
-  await reclaimOwnerStagingFiles(lockPath);
+  await reclaimOwnerStagingFilesOnce(lockPath);
   const startedAt = Date.now();
   let handle: Awaited<ReturnType<typeof open>> | undefined;
+  let contended = false;
   while (!handle) {
     try {
       handle = await createOwnedFile(lockPath);
     } catch (error) {
       if (errorCode(error) !== "EEXIST") throw error;
+      if (!contended) {
+        // Someone holds or left the lock: the moment a dead writer's staging
+        // file is most likely, so look once per contended acquisition.
+        contended = true;
+        await reclaimOwnerStagingFiles(lockPath);
+      }
       const lockSnapshot = await readLockSnapshot(lockPath);
       if (!lockSnapshot || (await recoverStaleLock(lockPath, lockSnapshot))) continue;
       if (Date.now() - startedAt >= preferenceLockTimeoutMs) {

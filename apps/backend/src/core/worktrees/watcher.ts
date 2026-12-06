@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { watchDirectory, type WatchHandle } from "../watch-host.js";
 import {
@@ -58,7 +59,7 @@ export const WATCH_BURST_OVERFLOW_EVENTS = 10_000;
 export interface WorktreeChangeHint {
   /** Git status / the changed-file list may differ. */
   fileList: boolean;
-  /** Tree membership may differ (created, deleted or renamed entries). */
+  /** Tree membership or directory readability may differ. */
   tree: boolean;
   /** The burst exceeded {@link WATCH_BURST_OVERFLOW_EVENTS}, or the platform lost events. */
   overflow: boolean;
@@ -125,6 +126,8 @@ export interface WorktreeWatcherOptions {
   comparisonRef?: string;
   /** Injected for tests; defaults to {@link watchDirectory}. */
   startWatch?: StartWatch;
+  /** Injected for tests; unknown paths conservatively invalidate the tree. */
+  isRegularFile?: (absolutePath: string) => boolean | Promise<boolean>;
   /**
    * Decides what may be left out. `null` watches the whole root. Defaults to real
    * Git and file system reads, or to `null` when `startWatch` is injected.
@@ -209,6 +212,9 @@ export function isIgnorableWorktreeChange(
  * event inside either cannot change the tree; a build directory can still
  * hold tracked or visible untracked files, so only Git's own metadata is ever
  * ignored for the file list.
+ *
+ * A `rename` can change names or kinds. A `change` can affect directory
+ * readability, so the burst handler checks named edits before delivery.
  */
 export function classifyWorktreeChange(
   filename: string | null,
@@ -226,12 +232,19 @@ export function classifyWorktreeChange(
     }
     return null;
   }
-  const tree = !normalized.split("/").some((segment) => segment === "node_modules");
+  const tree = !normalized.split("/").includes("node_modules");
   return { fileList: true, tree };
 }
 
 /** What lost events under a Git metadata watch may have changed. */
 const METADATA_LOST = { fileList: true, tree: false } as const;
+
+function isRegularFile(absolutePath: string): Promise<boolean> {
+  return lstat(absolutePath).then(
+    (stat) => stat.isFile(),
+    () => false,
+  );
+}
 
 const defaultStartWatch: StartWatch = (target, listener, options) =>
   watchDirectory(target, listener, options);
@@ -361,6 +374,8 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
   // A Git metadata event (or its lost-event signal) in this burst; see
   // `WorktreeChangeHint.gitMetadata`.
   let burstGitMetadata = false;
+  let burstHasTreeEdits = false;
+  let checkingTreePaths = false;
 
   const fail = (error: unknown) => {
     if (closed) return;
@@ -514,9 +529,11 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
   const schedule = (
     hint: { fileList: boolean; tree: boolean; overflow?: boolean },
     contentPath?: string | null,
+    treeEdit = false,
   ) => {
     if (closed) return;
     burstEvents += 1;
+    burstHasTreeEdits ||= treeEdit;
     if (contentPath === null) burstPaths = null;
     else if (contentPath === undefined) burstGitMetadata = true;
     else if (contentPath !== undefined && burstPaths) {
@@ -539,6 +556,7 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
         replanQueued = true;
         reconcile();
       }
+      const checkTreePaths = !pending.tree && burstHasTreeEdits;
       const settled: WorktreeChangeHint =
         burstPaths && burstPaths.size > 0 && !pending.overflow
           ? {
@@ -551,7 +569,40 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
       burstEvents = 0;
       burstPaths = new Set();
       burstGitMetadata = false;
-      if (!closed) options.onChange(settled);
+      burstHasTreeEdits = false;
+      if (!checkTreePaths) {
+        if (!closed) options.onChange(settled);
+        return;
+      }
+      // Keep one bounded batch of filesystem reads in flight. A subsequent
+      // burst, or a burst that exceeded the path limit, invalidates directly.
+      const paths = settled.paths;
+      if (!paths || checkingTreePaths) {
+        if (!closed) options.onChange({ ...settled, tree: true });
+        return;
+      }
+      checkingTreePaths = true;
+      const regularFile = options.isRegularFile ?? isRegularFile;
+      void (async () => {
+        let tree = false;
+        try {
+          for (const name of paths) {
+            if (closed) return;
+            if (
+              classifyWorktreeChange(name, refs)?.tree &&
+              !(await regularFile(path.join(options.worktreePath, name)))
+            ) {
+              tree = true;
+              break;
+            }
+          }
+        } catch {
+          tree = true;
+        } finally {
+          checkingTreePaths = false;
+        }
+        if (!closed) options.onChange(tree ? { ...settled, tree } : settled);
+      })();
     }, settleMs);
     // Never hold the process open for a debounce that only refreshes a badge.
     timer.unref?.();
@@ -633,6 +684,7 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
       }
     }
     const hint = classifyWorktreeChange(name, refs);
+    const treeEdit = eventType === "change" && name !== null && hint?.tree === true;
     if (plan && name !== null && canChangeExclusions(name)) {
       // A new `node_modules` must be left out before anything enters it. The
       // rest wait for the burst to settle, so a rebase costs one read.
@@ -643,12 +695,13 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
     }
     if (hint) {
       schedule(
-        hint,
+        treeEdit ? { fileList: true, tree: false } : hint,
         name === null || name === ".git" || name.startsWith(".git/")
           ? name === null
             ? null
             : undefined
           : name,
+        treeEdit,
       );
     }
     // Only a directory's own watch can say a child came or went: nothing below
@@ -934,7 +987,7 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
                 paths.commonDir,
                 false,
                 (_eventType, filename) => {
-                  if (filename === null || filename === "packed-refs") {
+                  if (isRelevantCommonDirChange(filename, refs)) {
                     schedule({ fileList: true, tree: false });
                   }
                 },

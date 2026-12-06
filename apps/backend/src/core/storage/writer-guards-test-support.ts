@@ -65,6 +65,9 @@ type WriteKind = "whole" | "transactional";
  */
 const LEASED_ROW_STORES = new Set([
   "environmentsFile",
+  // Every pane-layout write is one environment's row (efficiency 2001, S-4),
+  // still under the layout lease that orders it against the other writers.
+  "paneLayoutsFile",
   "projectsFile",
   "promptQueuesFile",
   // Admission writes one record row under the public operation store lock,
@@ -77,7 +80,8 @@ const LEASED_ROW_STORES = new Set([
  * classes implement the store primitives; scanned classes only call them.
  */
 type Primitive =
-  | { kind: "write"; write: WriteKind }
+  /** `synchronous`: a whole-value write that returns no promise, so nothing to await. */
+  | { kind: "write"; write: WriteKind; synchronous?: true }
   | { kind: "atomically" }
   | { kind: "lease" }
   | { kind: "path" }
@@ -88,6 +92,9 @@ type Primitive =
 const PRIMITIVES = new Map<string, Primitive>([
   ["StorageContext.saveJson", { kind: "write", write: "whole" }],
   ["StorageContext.saveSensitiveJson", { kind: "write", write: "whole" }],
+  // Synchronous, so it can commit in one `StorageDatabase.transaction` with
+  // another store's rows (a Kanban ticket's row and its sync document).
+  ["StorageContext.saveJsonNow", { kind: "write", write: "whole", synchronous: true }],
   ["StorageContext.deleteStore", { kind: "write", write: "whole" }],
   ["StorageContext.updateStore", { kind: "write", write: "transactional" }],
   ["StorageContext.updateDocumentArrayRows", { kind: "write", write: "transactional" }],
@@ -96,7 +103,7 @@ const PRIMITIVES = new Map<string, Primitive>([
   // A row diff of a value read earlier, like a whole-value save: it commits
   // what was planned from a read, so it must hold the lease every other writer
   // of the store holds (#2029, agent mail's environment delete).
-  ["StorageContext.updateStoreRows", { kind: "write", write: "whole" }],
+  ["StorageContext.updateStoreRows", { kind: "write", write: "whole", synchronous: true }],
   ["StorageContext.atomically", { kind: "atomically" }],
   ["StorageContext.serialize", { kind: "lease" }],
   ["StorageContext.file", { kind: "path" }],
@@ -888,7 +895,8 @@ export function analyzeStorageWriters(
         primitive.kind === "lease" ||
         (primitive.kind === "write" &&
           (resolved as { primitive: string }).primitive.startsWith("StorageContext.") &&
-          primitive.write === "whole") ||
+          primitive.write === "whole" &&
+          !primitive.synchronous) ||
         (primitive.kind === "other" && primitive.async)
       );
     }

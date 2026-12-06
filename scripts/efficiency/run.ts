@@ -59,6 +59,7 @@ async function workloadFactories(): Promise<Record<string, WorkloadFactory>> {
   const supervision = await import("./workloads-supervision.js");
   const pipelinePass = await import("./workloads-pipeline-pass.js");
   const opencode = await import("./workloads-opencode.js");
+  const rowStores = await import("./workloads-row-stores.js");
   return {
     a: transcripts.unchangedReadWorkload,
     b: transcripts.trimmingWorkload,
@@ -77,6 +78,7 @@ async function workloadFactories(): Promise<Record<string, WorkloadFactory>> {
     o: projection.historyCursorCoverageWorkload,
     p: pipelinePass.pipelinePassWorkload,
     q: opencode.openCodeObserverRoundWorkload,
+    r: rowStores.rowStoreWritesWorkload,
   };
 }
 

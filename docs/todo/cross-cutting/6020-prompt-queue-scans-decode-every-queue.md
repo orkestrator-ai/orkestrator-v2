@@ -26,6 +26,10 @@ Analysed 2026-11-05 against `main` at `6e796ca32`. Found while building 5100.
     - Pros: a scan never parses the message bodies.
     - Cons: a second source of truth an older backend's whole-value save would not maintain, so it fails the [version compatibility](../../architecture/version-compatibility.md) rule without a fallback.
 
+## Current state
+
+The drain cadence part is done (efficiency item 2001, finding L-4, 2026-12-06). The tmux `PromptQueueDrainer.drainAll` resolves to the number of tmux queues still holding work, and the backend's `tmux-queues` job asks for a 30 s safety pass when that is zero instead of scanning every 2 s; a prompt-queue change still wakes it at once (`core/index.ts`, `TMUX_QUEUE_SAFETY_MS`). Each scan it does run still decodes every queue, so task 1 is unchanged.
+
 ## Constraints and rationale
 
 A scan must apply the same legacy-claim restore and validation as `loadPromptQueues`, and one unreadable row must keep costing only that row.
@@ -40,3 +44,7 @@ A scan must apply the same legacy-claim restore and validation as `loadPromptQue
 ### Scan scope (task 1)
 
 Include environment deletion alongside listings when measuring the remaining scans. Its owner search parses every row today; retain corruption isolation and key-based ownership protection if that path changes. Single-queue writer performance is separate from this remaining scan work.
+
+### Drain cadence before the scan (task 1, efficiency 2001)
+
+Efficiency item 2001 (L-4) changed how often the tmux drain scans, not what a scan decodes: with no tmux queue holding work it scans every 30 s instead of every 2 s, and a queue change still wakes it. Task 1 keeps its status (blocked on 7568) because the per-scan decode of whole queues it is about is unchanged; the measurement it waits on now weighs one scan per 30 s for an idle tmux drain.

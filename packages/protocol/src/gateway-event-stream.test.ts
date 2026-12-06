@@ -3,6 +3,7 @@ import {
   GATEWAY_CONNECTED_EVENT,
   GATEWAY_CURSOR_EVENT,
   GATEWAY_RECONCILE_REQUIRED_EVENT,
+  GATEWAY_TERMINAL_STREAM_EVENT,
   GatewayEventFrameTooLargeError,
   GatewayEventStreamState,
   gatewayPayloadJson,
@@ -43,6 +44,57 @@ describe("SSE framing", () => {
     });
     expect(parseSseBlock(": comment")).toEqual({ id: null, data: null });
     expect(parseSseBlock("id: a:3")).toEqual({ id: "a:3", data: null });
+  });
+
+  test("parses every frame shape exactly as the split-and-join parser did (G-9)", () => {
+    // The implementation before G-9, kept as the reference.
+    const reference = (block: string): SseFrame => {
+      const lines = block.split(/\r?\n/);
+      const idLine = lines.findLast((line) => line.startsWith("id:"));
+      const eventLine = lines.findLast((line) => line.startsWith("event:"));
+      const data = lines
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart())
+        .join("\n");
+      const event = eventLine?.slice(6).trimStart();
+      return {
+        data: data || null,
+        id: idLine ? idLine.slice(3).trimStart() : null,
+        ...(event ? { event } : {}),
+      };
+    };
+    const blocks = [
+      // Single line.
+      `data: ${envelope("terminal-output-a", { text: "x" })}`,
+      "data:no-space",
+      "data:",
+      "data:    padded",
+      "data: trailing\r",
+      "id: 7",
+      "event: named",
+      "event:",
+      // Multi-line.
+      `id: g:1\ndata: ${envelope("a")}`,
+      "id: a:1\r\nid: a:2\r\ndata: one\r\ndata:two",
+      "event: one\nevent: session.idle\nid: 4\ndata: {}",
+      "data: one\n\ndata: two\n",
+      "data: a\r\r\ndata: b",
+      "data: first\n: comment\ndata: second\nretry: 10",
+      "\ndata: after-blank",
+      "data: x\n",
+      "data:\ndata:",
+      // Comment-only.
+      ": connected",
+      ": keepalive\n: second",
+      ": compression-priming\r\n",
+      // Empty.
+      "",
+      "\n",
+      "\r\n",
+      "\n\n",
+      "   ",
+    ];
+    for (const block of blocks) expect(parseSseBlock(block)).toEqual(reference(block));
   });
 
   test("keeps a named event, last line winning", () => {
@@ -210,6 +262,7 @@ describe("gateway event envelopes", () => {
       GATEWAY_CONNECTED_EVENT,
       GATEWAY_RECONCILE_REQUIRED_EVENT,
       GATEWAY_CURSOR_EVENT,
+      GATEWAY_TERMINAL_STREAM_EVENT,
       NATIVE_EVENT_STREAM_CONNECTED_EVENT,
     ]) {
       expect(isGatewayTransportEvent(event)).toBe(true);

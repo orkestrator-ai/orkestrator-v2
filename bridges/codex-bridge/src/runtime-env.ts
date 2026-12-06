@@ -15,6 +15,7 @@ import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { RUNTIME_ENV_REREAD_BACKSTOP_MS, runtimeEnvironmentInputs } from "./runtime-env-inputs.js";
 
 const log = createLogger("bridge.codex");
 
@@ -22,6 +23,8 @@ const execFile = promisify(execFileCallback);
 
 export const RUNTIME_ENV_SCRIPT_ENV = "ORKESTRATOR_RUNTIME_ENV_SCRIPT";
 export const DEFAULT_RUNTIME_ENV_SCRIPT = "/usr/local/bin/orkestrator-runtime-env.sh";
+// Shell-local status, emitted before env and never applied to process.env.
+const RUNTIME_ENV_READ_OK = "orkestrator-runtime-env-read-ok";
 
 /**
  * Credential variables whose absence is authoritative. Unlike optional PATH
@@ -101,20 +104,67 @@ export function applyRuntimeEnvironmentOutput(output: string): string[] {
   return updated;
 }
 
-export async function refreshRuntimeEnvironment(run: typeof execFile = execFile): Promise<void> {
+interface RuntimeEnvironmentRead {
+  files: string;
+  env: string;
+  at: number;
+}
+
+/**
+ * The inputs the last successful read saw, per executor (so a test's own
+ * executor never inherits another's), for skipping an unchanged re-read.
+ */
+const lastReads = new WeakMap<object, RuntimeEnvironmentRead>();
+
+/**
+ * Re-read the managed runtime environment into `process.env`.
+ *
+ * Runs before every prompt dispatch. The shell spawn is skipped when nothing
+ * the script reads or probes has changed since the last successful read
+ * (`runtime-env-inputs.ts`) and that read is younger than
+ * `RUNTIME_ENV_REREAD_BACKSTOP_MS` (efficiency item 2006, B-11).
+ */
+export async function refreshRuntimeEnvironment(
+  run: typeof execFile = execFile,
+  options: { now?: () => number } = {},
+): Promise<void> {
+  const now = options.now ?? Date.now;
+  const runtimeEnvScript = getRuntimeEnvironmentScriptPath();
+  const scriptEnv = (): NodeJS.ProcessEnv => ({
+    ...runtimeEnvironmentSnapshot(),
+    [RUNTIME_ENV_SCRIPT_ENV]: runtimeEnvScript,
+  });
+  // Never throws, but a refresh must not fail a dispatch even if it did.
+  const before = await runtimeEnvironmentInputs(runtimeEnvScript, scriptEnv()).catch(
+    () => undefined,
+  );
+  const previous = lastReads.get(run);
+  if (
+    before &&
+    previous &&
+    previous.files === before.files &&
+    previous.env === before.env &&
+    now() - previous.at < RUNTIME_ENV_REREAD_BACKSTOP_MS
+  ) {
+    return;
+  }
+  lastReads.delete(run);
   try {
-    const runtimeEnvScript = getRuntimeEnvironmentScriptPath();
     const { stdout } = await run(
       "/bin/sh",
       [
         "-c",
-        `if [ -f "$${RUNTIME_ENV_SCRIPT_ENV}" ]; then . "$${RUNTIME_ENV_SCRIPT_ENV}" 2>/dev/null || true; orkestrator_source_runtime_env 2>/dev/null || true; fi; env`,
+        `if [ ! -f "$${RUNTIME_ENV_SCRIPT_ENV}" ]; then
+           printf '%s\\n' '${RUNTIME_ENV_READ_OK}'
+         elif . "$${RUNTIME_ENV_SCRIPT_ENV}" 2>/dev/null &&
+              orkestrator_source_runtime_env 2>/dev/null &&
+              [ "\${orkestrator_github_credential_read:-}" = ok ]; then
+           printf '%s\\n' '${RUNTIME_ENV_READ_OK}'
+         fi
+         env`,
       ],
       {
-        env: {
-          ...runtimeEnvironmentSnapshot(),
-          [RUNTIME_ENV_SCRIPT_ENV]: runtimeEnvScript,
-        },
+        env: scriptEnv(),
         maxBuffer: 256 * 1024,
       },
     );
@@ -123,6 +173,17 @@ export async function refreshRuntimeEnvironment(run: typeof execFile = execFile)
     if (updated.length > 0) {
       // Names only. These values contain private paths and credentials.
       log.info("runtime-env.refreshed", { names: updated.join(", ") });
+    }
+    // Remembered as of after the read, because applying the output moves this
+    // process's own environment. When a file or directory moved while the
+    // script ran (the script itself may create `bash-env.sh`, or the applied
+    // PATH changes which directories are probed), nothing is remembered and
+    // the next dispatch reads again, rather than trusting a read that may
+    // predate the change.
+    if (!before || !stdout.startsWith(`${RUNTIME_ENV_READ_OK}\n`)) return;
+    const after = await runtimeEnvironmentInputs(runtimeEnvScript, scriptEnv());
+    if (after?.files === before.files) {
+      lastReads.set(run, { files: after.files, env: after.env, at: now() });
     }
   } catch (error) {
     log.warn("runtime-env.refresh-failed", { error: formatLogError(error) });

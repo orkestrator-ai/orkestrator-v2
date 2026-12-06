@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1100,
-    "defined": 1100,
+    "commands": 1101,
+    "defined": 1101,
     "untyped": 0,
     "events": 48
   },
@@ -8366,6 +8366,15 @@
       "critical": [],
       "argsDigest": "sha256:de4d75cbe39dc18c6ee98727cf0c2f18a6e99563caacfd2404dbff8bae09af9e",
       "resultDigest": "sha256:9b9987916995346cd68220ade0d275cd05723d27421bb990e9bba9f1187ade60"
+    },
+    "set_terminal_stream_events": {
+      "domain": "system",
+      "since": 2,
+      "access": "workspace",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:15a55b47c2bdcd95e0e1d9b5089615e82f71fd9d9ed68f0d5712e24ffe37308b",
+      "resultDigest": "sha256:7346775a916d918751c6c577a13030bd88340eeb3405efed58bc26d182695249"
     },
     "settle_linear_writes": {
       "domain": "ticket-sync",

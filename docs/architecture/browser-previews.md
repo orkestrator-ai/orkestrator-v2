@@ -94,7 +94,9 @@ targets (`worktree`, `backend-host`) are resolved with a listener check
 
 1. `lsof -nP -a -i4TCP:<port> -sTCP:LISTEN -Fp` (or `-i6`) for the one port the
    definition names, never a range. Linux hosts without `lsof` use
-   `ss -H -ltnp -4|-6 "sport = :<port>"`.
+   `ss -H -ltnp -4|-6 "sport = :<port>"`; the first `lsof` spawn that finds no
+   executable is remembered for the life of the backend, so later checks go
+   straight to `ss` (a later install is picked up on restart).
 2. `ps -A -o pid=,ppid=,lstart=`, then the listener's parent chain up to a
    *managed process root*: a local terminal shell (`TerminalRuntime`) or a local
    agent bridge (`LocalServerRuntime`) this backend started for an environment.

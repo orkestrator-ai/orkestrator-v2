@@ -78,6 +78,7 @@ export {
   type ContainerBridgeControl,
   type ContainerStartLabels,
   type PushedLoginProvider,
+  type ContainerRunners,
 } from "./containers.js";
 export {
   beginAgentAccountLogin,

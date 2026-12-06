@@ -131,9 +131,10 @@ export const FileTreeNode = memo(function FileTreeNode({
   onCreateFile,
   movePending = false,
 }: FileTreeNodeProps) {
-  const expandedFolders = useFilesPanelStore((state) => state.expandedFolders);
+  // A boolean per node: selecting the whole array re-rendered every node of
+  // the tree whenever any one folder was expanded or collapsed.
+  const isExpanded = useFilesPanelStore((state) => state.expandedFolders.includes(item.path));
   const setFolderExpanded = useFilesPanelStore((state) => state.setFolderExpanded);
-  const isExpanded = expandedFolders.includes(item.path);
   const isLoadingContents = useFilesPanelStore((state) => state.loadingFolders.includes(item.path));
   const failedContents = useFilesPanelStore((state) => state.failedFolders.includes(item.path));
   const retryFolderLoad = useFilesPanelStore((state) => state.retryFolderLoad);

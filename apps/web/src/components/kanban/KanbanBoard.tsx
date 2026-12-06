@@ -21,7 +21,13 @@ import {
   type KanbanStatus,
   type KanbanTask,
 } from "@/stores/kanbanStore";
-import { useConfigStore, useEnvironmentStore, useUIStore, type ProjectBoardTab } from "@/stores";
+import {
+  environmentStore,
+  useConfigStore,
+  useEnvironmentStore,
+  useUIStore,
+  type ProjectBoardTab,
+} from "@/stores";
 import {
   useBuildPipelineStore,
   isActiveBuildPhase,
@@ -39,7 +45,7 @@ import { FeaturesView } from "./FeaturesView";
 import { ProjectPullRequestsView } from "@/components/pull-requests";
 import { LinearTicketsView } from "@/components/linear";
 import { GitHubIssuesView } from "@/components/github";
-import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { useNodeScope, useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import type { Environment } from "@/types";
 
 const COLUMNS: { id: KanbanStatus; label: string; color: string }[] = [
@@ -277,7 +283,9 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const [runGraphTask, setRunGraphTask] = useState<KanbanTask | null>(null);
   // Graphs are experimental: a card offers Run graph… only while they are on.
   const graphsEnabled = useConfigStore((s) => s.config.global.experimentalGraphs === true);
-  const environmentNames = useEnvironmentStore((s) => s.environments);
+  // Read when a run launches, not subscribed: the board need not re-render on
+  // every field change of every environment of the node.
+  const environmentScope = useNodeScope();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
@@ -568,9 +576,11 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
             scope: launchScope,
             ...(result.environmentId
               ? {
-                  environmentName: environmentNames.find(
-                    (environment) => environment.id === result.environmentId,
-                  )?.name,
+                  environmentName: environmentScope
+                    .store(environmentStore)
+                    .getState()
+                    .environments.find((environment) => environment.id === result.environmentId)
+                    ?.name,
                 }
               : {}),
           })

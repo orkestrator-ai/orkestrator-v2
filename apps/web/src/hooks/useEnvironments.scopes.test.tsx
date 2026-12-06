@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, screen, waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
-import { useEffect } from "react";
+import { Profiler, useEffect } from "react";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { startEnvironmentCleanupSelectionSync } from "@/lib/environment-cleanup-selection";
@@ -14,7 +14,11 @@ import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores/uiStore";
 import type { Environment, Project } from "@/types";
-import { refreshEnvironmentSnapshot, useEnvironments } from "./useEnvironments";
+import {
+  refreshEnvironmentSnapshot,
+  useEnvironmentActions,
+  useEnvironments,
+} from "./useEnvironments";
 import { useProjects } from "./useProjects";
 
 const NODE_A = "bk_environments-a" as BackendId;
@@ -278,3 +282,46 @@ test.each(["older first", "newer first", "deletion announced"] as const)(
     }
   },
 );
+
+test("useEnvironmentActions does not re-render its caller when the environments change", async () => {
+  let actionCommits = 0;
+  let listCommits = 0;
+  const seenActions: ReturnType<typeof useEnvironmentActions>[] = [];
+  function ActionsOnly() {
+    const actions = useEnvironmentActions({ listenForRenameEvents: false });
+    useEffect(() => {
+      seenActions.push(actions);
+    });
+    return null;
+  }
+  function WithList() {
+    useEnvironments(null, { listenForRenameEvents: false });
+    return null;
+  }
+  const { scope } = renderInNodeScope(
+    <>
+      <Profiler id="actions" onRender={() => (actionCommits += 1)}>
+        <ActionsOnly />
+      </Profiler>
+      <Profiler id="list" onRender={() => (listCommits += 1)}>
+        <WithList />
+      </Profiler>
+    </>,
+    { windowScope: new WindowScope(), client: new FakeNodeClient({ nodeId: NODE_A }) },
+  );
+  await act(async () => undefined);
+  const actionsBefore = actionCommits;
+  const listBefore = listCommits;
+
+  act(() => scope.store(environmentStore).setState({ environments: [environment("env-a")] }));
+  act(() =>
+    scope.store(environmentStore).setState({
+      environments: [{ ...environment("env-a"), status: "stopped" }],
+    }),
+  );
+
+  expect(actionCommits).toBe(actionsBefore);
+  expect(listCommits).toBe(listBefore + 2);
+  // Every render the caller did make saw the same action identities.
+  expect(new Set(seenActions.map((actions) => actions.startEnvironment)).size).toBe(1);
+});

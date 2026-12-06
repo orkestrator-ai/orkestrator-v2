@@ -1,4 +1,4 @@
-import { Fragment, useMemo, type ReactNode } from "react";
+import { Fragment, memo, useMemo, type ReactNode } from "react";
 import type {
   ChangeDiffFileBody,
   ChangeDiffHunk,
@@ -92,16 +92,28 @@ export interface HunkNavigationProps {
   renderHunkActions?: (hunk: ChangeDiffHunk, hunkIndex: number) => ReactNode;
 }
 
+type HunkRowProps = Omit<HunkNavigationProps, "activeHunkIndex"> & {
+  hunkIndex: number;
+  /** Whether navigation has selected this hunk; a boolean so only the hunks it moves between re-render. */
+  active: boolean;
+  annotations?: ChangeHunksAnnotations;
+  gutterPadding: string;
+};
+
 function HunkHeader({
   hunk,
   hunkIndex,
   positionOffset,
-  activeHunkIndex,
+  active,
   onSelectHunk,
   renderHunkActions,
   commentAction,
-}: HunkNavigationProps & { hunk: ChangeDiffHunk; hunkIndex: number; commentAction?: ReactNode }) {
-  const active = activeHunkIndex === hunkIndex;
+}: Omit<HunkNavigationProps, "activeHunkIndex"> & {
+  hunk: ChangeDiffHunk;
+  hunkIndex: number;
+  active: boolean;
+  commentAction?: ReactNode;
+}) {
   const actions = renderHunkActions?.(hunk, hunkIndex);
   return (
     <div
@@ -130,11 +142,198 @@ function HunkHeader({
   );
 }
 
+/*
+ * The hunk and line components are memoised: hunk navigation changes only the
+ * `active` flag of the hunk it leaves and the one it reaches, so the other
+ * hunks and every hunk body keep their rendered output.
+ */
+const UnifiedLine = memo(function UnifiedLine({
+  line,
+  gutterPadding,
+  action,
+}: {
+  line: ChangeDiffLine;
+  gutterPadding: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "group/diff-line relative py-0.5 whitespace-pre-wrap break-all",
+        gutterPadding,
+        lineClass(line),
+      )}
+    >
+      {action}
+      {lineText(line)}
+    </div>
+  );
+});
+
+const UnifiedHunkBody = memo(function UnifiedHunkBody({
+  lines,
+  hunkIndex,
+  annotations,
+  gutterPadding,
+}: {
+  lines: readonly ChangeDiffLine[];
+  hunkIndex: number;
+  annotations?: ChangeHunksAnnotations;
+  gutterPadding: string;
+}) {
+  return (
+    <>
+      {annotations?.afterHeader?.(hunkIndex)}
+      {lines.map((line, index) => (
+        <Fragment key={index}>
+          <UnifiedLine
+            line={line}
+            gutterPadding={gutterPadding}
+            action={annotations?.lineAction?.(hunkIndex, line)}
+          />
+          {annotations?.afterLines?.(hunkIndex, [line])}
+        </Fragment>
+      ))}
+    </>
+  );
+});
+
+const UnifiedHunk = memo(function UnifiedHunk({
+  hunk,
+  hunkIndex,
+  annotations,
+  gutterPadding,
+  ...header
+}: HunkRowProps & { hunk: ChangeDiffHunk }) {
+  return (
+    <>
+      <HunkHeader
+        hunk={hunk}
+        hunkIndex={hunkIndex}
+        {...header}
+        commentAction={annotations?.hunkAction?.(hunkIndex)}
+      />
+      <UnifiedHunkBody
+        lines={hunk.lines}
+        hunkIndex={hunkIndex}
+        annotations={annotations}
+        gutterPadding={gutterPadding}
+      />
+    </>
+  );
+});
+
+const SplitLine = memo(function SplitLine({
+  row,
+  gutterPadding,
+  leftAction,
+  rightAction,
+}: {
+  row: SplitRow;
+  gutterPadding: string;
+  leftAction?: ReactNode;
+  rightAction?: ReactNode;
+}) {
+  const left = row.left?.type === "add" ? null : row.left;
+  const right = row.right?.type === "remove" ? null : row.right;
+  return (
+    <div className="grid grid-cols-2">
+      <div
+        className={cn(
+          "group/diff-line relative py-0.5 whitespace-pre-wrap break-all border-r border-border/30",
+          gutterPadding,
+          lineClass(row.left),
+        )}
+      >
+        {leftAction}
+        {left ? lineText(left) : ""}
+      </div>
+      <div
+        className={cn(
+          "group/diff-line relative py-0.5 whitespace-pre-wrap break-all",
+          gutterPadding,
+          lineClass(row.right),
+        )}
+      >
+        {rightAction}
+        {right ? lineText(right) : ""}
+      </div>
+    </div>
+  );
+});
+
+const SplitHunkBody = memo(function SplitHunkBody({
+  rows,
+  hunkIndex,
+  annotations,
+  gutterPadding,
+}: {
+  rows: readonly SplitRow[];
+  hunkIndex: number;
+  annotations?: ChangeHunksAnnotations;
+  gutterPadding: string;
+}) {
+  return (
+    <>
+      {annotations?.afterHeader?.(hunkIndex)}
+      {rows.map((row, index) => {
+        const left = row.left?.type === "add" ? null : row.left;
+        const right = row.right?.type === "remove" ? null : row.right;
+        // A context row shows one line on both sides; it is one line.
+        const rowLines =
+          left && right && left === right
+            ? [left]
+            : [left, right].filter((line): line is ChangeDiffLine => line !== null);
+        return (
+          <Fragment key={index}>
+            <SplitLine
+              row={row}
+              gutterPadding={gutterPadding}
+              leftAction={
+                left && left !== right ? annotations?.lineAction?.(hunkIndex, left) : undefined
+              }
+              rightAction={right ? annotations?.lineAction?.(hunkIndex, right) : undefined}
+            />
+            {annotations?.afterLines?.(hunkIndex, rowLines)}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+});
+
+const SplitHunk = memo(function SplitHunk({
+  hunk,
+  rows,
+  hunkIndex,
+  annotations,
+  gutterPadding,
+  ...header
+}: HunkRowProps & { hunk: ChangeDiffHunk; rows: readonly SplitRow[] }) {
+  return (
+    <>
+      <HunkHeader
+        hunk={hunk}
+        hunkIndex={hunkIndex}
+        {...header}
+        commentAction={annotations?.hunkAction?.(hunkIndex)}
+      />
+      <SplitHunkBody
+        rows={rows}
+        hunkIndex={hunkIndex}
+        annotations={annotations}
+        gutterPadding={gutterPadding}
+      />
+    </>
+  );
+});
+
 export function ChangeHunksView({
   file,
   mode = "unified",
   maxHeightClass = "max-h-64",
   annotations,
+  activeHunkIndex,
   ...navigation
 }: {
   file: ChangeDiffFileBody;
@@ -167,80 +366,30 @@ export function ChangeHunksView({
       {mode === "unified" || !split ? (
         <pre className="text-xs font-mono">
           {file.hunks.map((hunk, hunkIndex) => (
-            <Fragment key={hunkIndex}>
-              <HunkHeader
-                hunk={hunk}
-                hunkIndex={hunkIndex}
-                {...navigation}
-                commentAction={annotations?.hunkAction?.(hunkIndex)}
-              />
-              {annotations?.afterHeader?.(hunkIndex)}
-              {hunk.lines.map((line, index) => (
-                <Fragment key={index}>
-                  <div
-                    className={cn(
-                      "group/diff-line relative py-0.5 whitespace-pre-wrap break-all",
-                      gutterPadding,
-                      lineClass(line),
-                    )}
-                  >
-                    {annotations?.lineAction?.(hunkIndex, line)}
-                    {lineText(line)}
-                  </div>
-                  {annotations?.afterLines?.(hunkIndex, [line])}
-                </Fragment>
-              ))}
-            </Fragment>
+            <UnifiedHunk
+              key={hunkIndex}
+              hunk={hunk}
+              hunkIndex={hunkIndex}
+              active={activeHunkIndex === hunkIndex}
+              {...navigation}
+              annotations={annotations}
+              gutterPadding={gutterPadding}
+            />
           ))}
         </pre>
       ) : (
         <div className="text-xs font-mono">
           {split.map((rows, hunkIndex) => (
-            <Fragment key={hunkIndex}>
-              <HunkHeader
-                hunk={file.hunks[hunkIndex]!}
-                hunkIndex={hunkIndex}
-                {...navigation}
-                commentAction={annotations?.hunkAction?.(hunkIndex)}
-              />
-              {annotations?.afterHeader?.(hunkIndex)}
-              {rows.map((row, index) => {
-                const left = row.left?.type === "add" ? null : row.left;
-                const right = row.right?.type === "remove" ? null : row.right;
-                // A context row shows one line on both sides; it is one line.
-                const rowLines =
-                  left && right && left === right
-                    ? [left]
-                    : [left, right].filter((line): line is ChangeDiffLine => line !== null);
-                return (
-                  <Fragment key={index}>
-                    <div className="grid grid-cols-2">
-                      <div
-                        className={cn(
-                          "group/diff-line relative py-0.5 whitespace-pre-wrap break-all border-r border-border/30",
-                          gutterPadding,
-                          lineClass(row.left),
-                        )}
-                      >
-                        {left && left !== right && annotations?.lineAction?.(hunkIndex, left)}
-                        {left ? lineText(left) : ""}
-                      </div>
-                      <div
-                        className={cn(
-                          "group/diff-line relative py-0.5 whitespace-pre-wrap break-all",
-                          gutterPadding,
-                          lineClass(row.right),
-                        )}
-                      >
-                        {right && annotations?.lineAction?.(hunkIndex, right)}
-                        {right ? lineText(right) : ""}
-                      </div>
-                    </div>
-                    {annotations?.afterLines?.(hunkIndex, rowLines)}
-                  </Fragment>
-                );
-              })}
-            </Fragment>
+            <SplitHunk
+              key={hunkIndex}
+              hunk={file.hunks[hunkIndex]!}
+              rows={rows}
+              hunkIndex={hunkIndex}
+              active={activeHunkIndex === hunkIndex}
+              {...navigation}
+              annotations={annotations}
+              gutterPadding={gutterPadding}
+            />
           ))}
         </div>
       )}

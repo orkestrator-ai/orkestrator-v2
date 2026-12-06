@@ -908,15 +908,20 @@ export function SharedNativeAgentController({
    *
    * Memoized rather than rebuilt per render: this is read once per submit, and
    * a streaming turn re-renders on every projection frame, where an unmemoized
-   * pass over the whole transcript is pure cost.
+   * pass over the whole transcript is pure cost. The same pass answers whether
+   * any of them is the user's (plan item 2004, U-7).
    */
-  const visibleAuthoritativeMessageIds = useMemo(() => {
+  const authoritativeTranscript = useMemo(() => {
     const ids = new Set<string>();
+    let hasUserMessage = false;
     for (const message of normalizedMessages) {
-      if (!isClientOnlyNativeMessage(message)) ids.add(message.id);
+      if (isClientOnlyNativeMessage(message)) continue;
+      ids.add(message.id);
+      if (message.role === "user") hasUserMessage = true;
     }
-    return ids;
+    return { ids, hasUserMessage };
   }, [normalizedMessages]);
+  const visibleAuthoritativeMessageIds = authoritativeTranscript.ids;
   const projectedSessionId = projection?.sessionId;
   const reconciledPrompts = useMemo(
     () => reconcileOptimisticPrompts(optimisticPrompts, normalizedMessages, projectedSessionId),
@@ -956,9 +961,7 @@ export function SharedNativeAgentController({
     backendOwned: backendOwnsStartupPrompt,
     tabInitialPrompt: initialPrompt,
     hasAuthoritativeMessages: visibleAuthoritativeMessageIds.size > 0,
-    hasAuthoritativeUserMessage: normalizedMessages.some(
-      (message) => message.role === "user" && !isClientOnlyNativeMessage(message),
-    ),
+    hasAuthoritativeUserMessage: authoritativeTranscript.hasUserMessage,
     sendFailed: sendError !== null,
     launchFailed: startupAgentFailed && !pendingAgentLaunch,
   };
@@ -1036,17 +1039,15 @@ export function SharedNativeAgentController({
   ]);
   // Raw rendered IDs are for placement. The normalized authoritative IDs
   // above are for echo detection and can advance while preflight is running.
-  const visibleDisplayMessageIds = useMemo(
-    () =>
-      displayMessages
-        .filter(
-          (message) =>
-            message.id !== startupPromptPreviewMessageId(sessionKey) &&
-            (beforeSend !== undefined || message.id !== `optimistic-native:${sessionKey}`),
-        )
-        .map((message) => message.id),
-    [beforeSend, displayMessages, sessionKey],
-  );
+  const visibleDisplayMessageIds = useMemo(() => {
+    const previewId = startupPromptPreviewMessageId(sessionKey);
+    const optimisticId = beforeSend === undefined ? `optimistic-native:${sessionKey}` : null;
+    const ids: string[] = [];
+    for (const message of displayMessages) {
+      if (message.id !== previewId && message.id !== optimisticId) ids.push(message.id);
+    }
+    return ids;
+  }, [beforeSend, displayMessages, sessionKey]);
   /*
    * The transcript as last committed, for a submit that has waited on its
    * pre-send check: rows that arrived meanwhile (mail, another window's prompt)

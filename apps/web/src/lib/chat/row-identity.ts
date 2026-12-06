@@ -34,26 +34,32 @@ function share<T>(previous: unknown, next: T, depth: number): T {
   if (Object.is(previous, next) || depth > MAX_SHARE_DEPTH) return next;
   if (Array.isArray(previous) && Array.isArray(next)) {
     let equal = previous.length === next.length;
+    let reused = false;
     const result = next.map((item, index) => {
       const shared = share(previous[index], item, depth + 1);
       if (!Object.is(shared, previous[index])) equal = false;
+      if (!Object.is(shared, item)) reused = true;
       return shared;
     });
-    return (equal ? previous : result) as T;
+    if (equal) return previous as T;
+    return (reused ? result : next) as T;
   }
   if (isPlainObject(previous) && isPlainObject(next)) {
     const nextKeys = Object.keys(next);
     let equal = nextKeys.length === Object.keys(previous).length;
+    let reused = false;
     const result: Record<string, unknown> = {};
     for (const key of nextKeys) {
-      const before = Object.prototype.hasOwnProperty.call(previous, key)
-        ? previous[key]
-        : undefined;
+      const held = Object.prototype.hasOwnProperty.call(previous, key);
+      const before = held ? previous[key] : undefined;
       const shared = share(before, next[key], depth + 1);
-      if (!Object.is(shared, before) || !(key in previous)) equal = false;
+      if (!held || !Object.is(shared, before)) equal = false;
+      if (!Object.is(shared, next[key])) reused = true;
       result[key] = shared;
     }
-    return (equal ? previous : result) as T;
+    if (equal) return previous as T;
+    // Nothing of the previous value survives: the new value as it came.
+    return (reused ? result : next) as T;
   }
   return next;
 }

@@ -1543,9 +1543,21 @@ function collectBackgroundTaskIds(parts: readonly NativeMessagePart[], ids: Set<
  * authoritative snapshot instead. Only promoted launches count: an action row
  * that merely names a task offers nothing to act on.
  */
-export function collectRenderedBackgroundTaskIds(messages: readonly NativeMessage[]): Set<string> {
+/**
+ * One scan per transcript array: the rowless-task rows and the child-task map
+ * both read the same display transcript on every update (plan item 2004, U-7).
+ * Weakly keyed on the array, which callers never mutate after building it.
+ */
+const renderedBackgroundTaskIds = new WeakMap<readonly NativeMessage[], ReadonlySet<string>>();
+
+export function collectRenderedBackgroundTaskIds(
+  messages: readonly NativeMessage[],
+): ReadonlySet<string> {
+  const cached = renderedBackgroundTaskIds.get(messages);
+  if (cached) return cached;
   const ids = new Set<string>();
   for (const message of messages) collectBackgroundTaskIds(message.parts, ids);
+  renderedBackgroundTaskIds.set(messages, ids);
   return ids;
 }
 

@@ -192,6 +192,22 @@ export interface NativeAgentSettleAnchors {
 export function createNativeAgentSettleAnchors(
   timeline: readonly NativeMessage[],
 ): NativeAgentSettleAnchors {
+  const cached = settleAnchorsByTimeline.get(timeline);
+  if (cached) return cached;
+  const anchors = buildSettleAnchors(timeline);
+  settleAnchorsByTimeline.set(timeline, anchors);
+  return anchors;
+}
+
+/**
+ * One index per timeline array: the rowless-task rows, the resume-cleanup
+ * notices and the pinning pass all anchor against the same display transcript
+ * on every update (plan item 2004, U-7). Weakly keyed on the array, which
+ * callers never mutate after building it.
+ */
+const settleAnchorsByTimeline = new WeakMap<readonly NativeMessage[], NativeAgentSettleAnchors>();
+
+function buildSettleAnchors(timeline: readonly NativeMessage[]): NativeAgentSettleAnchors {
   const ids: string[] = [];
   const clocks: number[] = [];
   for (const message of timeline) {

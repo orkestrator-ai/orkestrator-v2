@@ -21,6 +21,7 @@ import { ClaudeAuthRecoveryCard } from "@/components/claude/ClaudeAuthRecoveryCa
 import { isClaudeAuthenticationFailureMessage } from "@/lib/claude-auth";
 import { OpenCodeAuthRecoveryAction } from "@/components/opencode/OpenCodeAuthRecoveryAction";
 import { openCodeCredentialFailureProvider } from "@/lib/opencode-auth";
+import { getNativeSourceMessageId } from "@/lib/chat/native-message-adapters";
 import { useHostOwnsSignIn } from "./transcript-sign-in-owner";
 import { formatElapsed } from "@/lib/format-elapsed";
 import { useLocalDay } from "@/lib/use-local-day";
@@ -146,7 +147,7 @@ export const NativeMessage = memo(function NativeMessage({
   const isPeerMail = message.id.startsWith(PEER_MAIL_MESSAGE_PREFIX);
   // A host that shows the sign-in itself (a pipeline step) keeps rows from
   // adding another; the failure explanation still renders.
-  const hostOwnsSignIn = useHostOwnsSignIn();
+  const hostOwnsSignIn = useHostOwnsSignIn(getNativeSourceMessageId(message.id));
   const isClaudeAuthError =
     !hostOwnsSignIn && platform === "claude" && isClaudeAuthenticationFailureMessage(message);
   const openCodeAuthProvider =

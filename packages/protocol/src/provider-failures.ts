@@ -151,6 +151,8 @@ const AUTHENTICATION_PATTERNS: readonly RegExp[] = [
   /\binvalid[_ ]api[_ ]key\b/i,
   /\b(?:incorrect|missing|expired|revoked) api key\b/i,
   /\bnot (?:logged|signed) in\b/i,
+  /\b(?:Claude|Grok Build|Antigravity) isn['’]t signed in\b/i,
+  /\bPi has no signed-in model provider\b/i,
   /\bplease (?:run \/login|log ?in again|sign in again)\b/i,
   // Codex's refused ChatGPT login and its failed token renewal ("… could not
   // be refreshed … Please log out and sign in again"), and Claude's
@@ -159,8 +161,11 @@ const AUTHENTICATION_PATTERNS: readonly RegExp[] = [
   /\blogin (?:was|has been) refused\b/i,
   /\b(?:access token|oauth session|session) (?:has )?(?:expired and )?could not be refreshed\b/i,
   /\b(?:oauth )?token (?:has )?(?:expired|been revoked|revoked)\b/i,
-  /\bunauthori[sz]ed\b/i,
   /\bProviderAuthError\b/,
+];
+
+const AMBIGUOUS_AUTHENTICATION_PATTERNS: readonly RegExp[] = [
+  /\bunauthori[sz]ed\b/i,
   /\b(?:api error|http|status(?: code)?)[: ]+401\b/i,
   /\(HTTP 401\)/,
 ];
@@ -224,9 +229,16 @@ const UNAVAILABLE_PATTERNS: readonly RegExp[] = [
  * the account auto-switch already acts on. ACP also forwards Grok's normalized
  * exhausted-credit refusal, which offers the same remedies.
  */
-function classifyText(text: string): ProviderFailureClassification | null {
+function classifyText(
+  text: string,
+  allowAmbiguousAuthentication: boolean,
+): ProviderFailureClassification | null {
   const usage = classifyUsageLimitError(text);
-  if (AUTHENTICATION_PATTERNS.some((pattern) => pattern.test(text))) {
+  if (
+    AUTHENTICATION_PATTERNS.some((pattern) => pattern.test(text)) ||
+    (allowAmbiguousAuthentication &&
+      AMBIGUOUS_AUTHENTICATION_PATTERNS.some((pattern) => pattern.test(text)))
+  ) {
     return { reason: "authentication", signal: "text" };
   }
   if (BILLING_PATTERNS.some((pattern) => pattern.test(text))) {
@@ -258,6 +270,8 @@ function classifyText(text: string): ProviderFailureClassification | null {
 export function classifyProviderFailure(input: {
   reason?: unknown;
   failureKind?: unknown;
+  /** Disable status-only authentication matches when the error may be from another service. */
+  allowAmbiguousAuthentication?: boolean;
   text?: unknown;
   /** A provider-reported reset time for an exhausted quota window. */
   resetsAt?: unknown;
@@ -268,7 +282,10 @@ export function classifyProviderFailure(input: {
     (turnFailureKind(input.failureKind) ? ("usage-limit" as const) : undefined);
   const classified: ProviderFailureClassification = structured
     ? { reason: structured, signal: "provider" }
-    : (text.trim() && classifyText(text)) || { reason: "turn-failed", signal: "none" };
+    : (text.trim() && classifyText(text, input.allowAmbiguousAuthentication !== false)) || {
+        reason: "turn-failed",
+        signal: "none",
+      };
   if (classified.reason !== "usage-limit") return classified;
   const hint = classified.resetHint ?? classifyUsageLimitError(text)?.resetHint;
   const resetsAt = validResetsAt(input.resetsAt) ?? epochResetFromText(text);

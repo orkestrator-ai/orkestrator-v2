@@ -7,8 +7,8 @@ import { createContext, useContext } from "react";
  * their own (Claude's card under a terminal error row, OpenCode's action in a
  * credential error row). Absent a host, rows keep theirs.
  */
-export const TranscriptSignInOwnerContext = createContext(false);
+export const TranscriptSignInOwnerContext = createContext<string | undefined>(undefined);
 
-export function useHostOwnsSignIn(): boolean {
-  return useContext(TranscriptSignInOwnerContext);
+export function useHostOwnsSignIn(rowId: string): boolean {
+  return useContext(TranscriptSignInOwnerContext) === rowId;
 }

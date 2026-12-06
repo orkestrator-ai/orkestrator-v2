@@ -24,6 +24,7 @@ describe("stepSignInNeed", () => {
     expect(stepSignInNeed([prompt, row("a1", "assistant", CLAUDE_REFUSAL)], "claude")).toEqual({
       text: CLAUDE_REFUSAL,
       failureAt: AT,
+      rowId: "a1",
     });
   });
 
@@ -76,8 +77,7 @@ describe("stepSignInNeed", () => {
     ).toBeUndefined();
   });
 
-  test("a step whose provider error is only in the pipeline's error", () => {
-    // The step transcript leaves out Codex's error status line.
+  test("a refusal after the last reply can exist only in the recorded error", () => {
     const reply = row("a1", "assistant", "I'll start with the parser.");
     expect(
       stepSignInNeed(
@@ -135,5 +135,54 @@ describe("stepSignInNeed", () => {
         "The build session failed: Claude ended the turn on an API error.",
       ),
     ).toBeUndefined();
+  });
+  test.each([
+    ["grok", "Grok Build isn't signed in. Run grok login in a terminal to keep working."],
+    [
+      "pi",
+      "Pi has no signed-in model provider. Sign in with /login in a Pi terminal tab, then try again.",
+    ],
+    [
+      "antigravity",
+      "Antigravity isn't signed in on this machine. Sign in with agy acp --login in a terminal, then try again.",
+    ],
+  ])("recognizes the %s admission refusal", (agent, error) => {
+    expect(stepSignInNeed([prompt], agent, error)).toEqual({ text: error });
+  });
+
+  test.each([
+    ["pi", "GitHub API request failed: HTTP 401 Unauthorized"],
+    ["codex", "GitHub request for repos/example/codex failed: 401 Unauthorized"],
+    ["codex", "The Build session failed: git push returned HTTP 401 Unauthorized"],
+    [
+      "codex",
+      "The Build session failed: fatal: Authentication failed for 'https://github.com/example/codex'",
+    ],
+    [
+      "codex",
+      "The Build session failed: codex rejected the prompt (HTTP 401): authentication required",
+    ],
+    ["codex", "The Build session failed: codex rejected the prompt (HTTP 401)"],
+    ["codex", "codex rejected the prompt (HTTP 401): Unauthorized"],
+  ])("ignores unproven authentication in a %s stage error", (agent, error) => {
+    expect(stepSignInNeed([prompt], agent, error, undefined, true)).toBeUndefined();
+  });
+
+  test("extracts the provider failure from an arbitrary step label", () => {
+    expect(
+      stepSignInNeed([], "codex", "The Review & Verify / 候補 session failed: Invalid API key"),
+    ).toEqual({ text: "Invalid API key" });
+  });
+
+  test.each(["user", "assistant"] as const)("a newer %s row retires a recorded refusal", (role) => {
+    const newer = row("new", role, "Continue.", { createdAt: "2026-12-06T20:34:00Z" });
+    const error = "The Build session failed: " + CLAUDE_REFUSAL;
+    expect(stepSignInNeed([prompt, newer], "claude", error, AT)).toBeUndefined();
+    expect(
+      stepSignInNeed([prompt, row("a1", "assistant", CLAUDE_REFUSAL), newer], "claude", error),
+    ).toBeUndefined();
+    expect(stepSignInNeed([prompt, newer], "claude", error, "2026-12-06T20:35:00Z")).toMatchObject({
+      text: CLAUDE_REFUSAL,
+    });
   });
 });

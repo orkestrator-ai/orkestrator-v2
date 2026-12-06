@@ -121,6 +121,7 @@ export interface PipelineNodeAction {
   label: string;
   icon: LucideIcon;
   onSelect: () => void;
+  retry?: () => Promise<string | null>;
   disabled?: boolean;
   /** Pipeline-wide controls sit after the node's own actions. */
   pipelineWide?: boolean;
@@ -441,7 +442,8 @@ export function PipelineFlowView({
         label: "Retry reviewer",
         icon: RefreshCw,
         disabled,
-        onSelect: () => controls.retryReviewer(node.reviewer!.id),
+        onSelect: () => void controls.retryReviewer(node.reviewer!.id),
+        retry: () => controls.retryReviewer(node.reviewer!.id),
       });
     } else if (
       canRetryStage &&
@@ -455,7 +457,8 @@ export function PipelineFlowView({
         label: "Retry failed step",
         icon: RefreshCw,
         disabled,
-        onSelect: () => controls.retryStage(),
+        onSelect: () => void controls.retryStage(),
+        retry: controls.retryStage,
       });
     }
     const stoppableReviewer = pipelineStoppableReviewerId(pipeline, node);
@@ -683,8 +686,8 @@ export function PipelineFlowView({
   const selectedRetry = (nodeActions.get(selected.id) ?? actionsFor(selected)).find(
     (action) => action.key === "retry-stage" || action.key === "retry-reviewer",
   );
-  const retryAfterSignIn = selectedRetry
-    ? { label: selectedRetry.label, run: selectedRetry.onSelect }
+  const retryAfterSignIn = selectedRetry?.retry
+    ? { label: selectedRetry.label, disabled: selectedRetry.disabled, run: selectedRetry.retry }
     : undefined;
   const graphToggleProps = {
     type: "button",
@@ -877,6 +880,9 @@ export function PipelineFlowView({
                 containerId={containerId}
                 composer={composer}
                 retryAfterSignIn={retryAfterSignIn}
+                reviewerFailure={
+                  selected.reviewer?.status === "failed" ? selected.reviewer : undefined
+                }
               />
             </FlowInspectorPanel>
           </div>

@@ -24,7 +24,7 @@ import { COMPOSE_DOCK_GROUND_CLASS_NAME } from "@/components/chat/NativeComposeD
 import { cn } from "@/lib/utils";
 import { NativeMessage } from "@/components/chat/NativeMessage";
 import { TranscriptSignInOwnerContext } from "@/components/chat/transcript-sign-in-owner";
-import { PipelineSignInCard } from "./PipelineSignInCard";
+import { PipelineSignInCard, type PipelineSignInCardProps } from "./PipelineSignInCard";
 import { stepSignInNeed } from "./pipeline-sign-in";
 import { AgentThinkingIndicator } from "@/components/chat/AgentThinkingIndicator";
 import { VirtualizedMessageList } from "@/components/chat/VirtualizedMessageList";
@@ -143,7 +143,8 @@ interface PipelineSessionTranscriptProps {
    * stage Claude refused for want of a login then shows its sign-in card,
    * and a sign-in made there retries the stage.
    */
-  retryAfterSignIn?: { label: string; run: () => void };
+  retryAfterSignIn?: PipelineSignInCardProps["retry"];
+  reviewerFailure?: { error?: string; completedAt?: string };
 }
 
 /**
@@ -166,6 +167,7 @@ export function PipelineSessionTranscript({
   containerId,
   composer,
   retryAfterSignIn,
+  reviewerFailure,
 }: PipelineSessionTranscriptProps) {
   // Keeping the last session while another view is shown keeps the list, and
   // the reader's place in it, rather than emptying and remounting it.
@@ -369,20 +371,55 @@ export function PipelineSessionTranscript({
     agentLabel,
   });
 
-  // A step its provider refused for want of a login offers the sign-in here,
-  // on the machine the pipeline runs on, rather than in Settings, while the
-  // refusal is the step's latest exchange and the pipeline can retry it.
-  const signInNeed =
-    visible && retryAfterSignIn !== undefined && session?.status !== "running"
-      ? stepSignInNeed(
-          messages,
-          displayedAgent,
-          session === currentStageSession(pipeline) ? pipeline.error : undefined,
-        )
-      : undefined;
+  const failureSessionId = pipeline.failureContext?.sessionId;
+  const ownsPipelineError =
+    pipeline.phase === "failed" &&
+    (failureSessionId
+      ? session?.sdkSessionId === failureSessionId
+      : session === currentStageSession(pipeline) && !reviewerFailure);
+  const ownedError = reviewerFailure?.error ?? session?.error;
+  const failureAt = reviewerFailure?.completedAt ?? session?.completedAt;
+  const canRetrySignIn = retryAfterSignIn !== undefined;
+  const signInNeed = useMemo(
+    () =>
+      visible &&
+      canRetrySignIn &&
+      session &&
+      session.status !== "running" &&
+      !isSupersededPipelineSession(session)
+        ? stepSignInNeed(
+            session.messages ?? [],
+            displayedAgent,
+            ownedError ?? (ownsPipelineError ? pipeline.error : undefined),
+            failureAt,
+            ownedError !== undefined,
+          )
+        : undefined,
+    [
+      visible,
+      canRetrySignIn,
+      session,
+      displayedAgent,
+      ownedError,
+      ownsPipelineError,
+      pipeline.error,
+      failureAt,
+    ],
+  );
   const signInCard =
     signInNeed && session && retryAfterSignIn ? (
       <PipelineSignInCard
+        key={JSON.stringify([
+          nodeScope.nodeId,
+          pipeline.id,
+          session.sessionKey,
+          session.sdkSessionId,
+          session.turnStartedAt,
+          signInNeed.rowId,
+          signInNeed.failureAt,
+          failureAt,
+          signInNeed.rowId ? undefined : signInNeed.text,
+        ])}
         platform={displayedAgent}
         environmentId={pipeline.environmentId}
         sessionKey={session.sessionKey}
@@ -425,7 +462,9 @@ export function PipelineSessionTranscript({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col">
           <RichTranscriptScopeContext.Provider value={scope}>
-            <TranscriptSignInOwnerContext.Provider value>
+            <TranscriptSignInOwnerContext.Provider
+              value={signInCard ? signInNeed?.rowId : undefined}
+            >
               <VirtualizedMessageList
                 messages={messages}
                 computeItemKey={(_index, message) => message.id}

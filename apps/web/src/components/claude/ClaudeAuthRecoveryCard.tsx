@@ -26,14 +26,14 @@ interface ClaudeAuthRecoveryCardProps {
    * the user to resend it.
    */
   resendsAfterSignIn?: boolean;
-  /**
-   * What the card does once the login is renewed, for a place with no prompt
-   * to resend: a failed pipeline step retries. `run` fires once, for a sign-in
-   * this card watched; a sign-in that finished before the card mounted (in
-   * another client, or before the reader looked away and back) offers a
-   * button with `label` instead, so opening a view never starts work.
-   */
-  afterSignIn?: { label: string; run: () => void };
+  /** Retry a pipeline step after the sign-in started here succeeds. */
+  afterSignIn?: {
+    label: string;
+    run: () => void;
+    disabled?: boolean;
+    pending?: boolean;
+    error?: string | null;
+  };
 }
 
 /**
@@ -66,19 +66,14 @@ export function ClaudeAuthRecoveryCard({
   // A terminal sign-in runs outside the backend's own, which is what triggers
   // the resend, so that path still asks the user to send it again.
   const automaticResend = !isolatedContainer && !terminalSignIn && resendsAfterSignIn;
-  const signedIn = !isolatedContainer && reauth.progress.state === "succeeded";
+  const signedIn = !isolatedContainer && !terminalSignIn && reauth.progress.state === "succeeded";
   const signingIn = reauth.progress.state === "pending";
-  // A terminal sign-in is invisible to the backend, so nothing can follow it.
   const followUp = isolatedContainer || terminalSignIn ? undefined : afterSignIn;
   const signInOperation = reauth.progress.operationId;
-  // The sign-in this card watched while it was pending. Only that one runs the
-  // follow-up on its own; one that finished before this card saw it asks.
-  const [watchedOperation, setWatchedOperation] = useState<string | undefined>(undefined);
-  if (signingIn && signInOperation && watchedOperation !== signInOperation) {
-    setWatchedOperation(signInOperation);
-  }
+  // A newly selected step may see an account login started by the previous one.
+  const [startedOperation, setStartedOperation] = useState<string | undefined>(undefined);
   const followsUpAutomatically = Boolean(
-    followUp && signedIn && signInOperation && watchedOperation === signInOperation,
+    followUp && signedIn && signInOperation && startedOperation === signInOperation,
   );
   const followedOperation = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -104,46 +99,43 @@ export function ClaudeAuthRecoveryCard({
     });
   };
 
-  const actions = signedIn ? (
-    followUp && !followsUpAutomatically ? (
-      <Button type="button" size="sm" className="gap-2" onClick={followUp.run}>
-        <RefreshCw aria-hidden="true" className="size-4" />
-        {followUp.label}
-      </Button>
-    ) : null
-  ) : signingIn ? null : isolatedContainer ? (
-    canOpenTerminal ? (
-      <Button type="button" size="sm" className="gap-2" onClick={openSignInTerminal}>
-        <LogIn aria-hidden="true" className="size-4" />
-        Sign in to Claude
-      </Button>
-    ) : null
-  ) : (
-    <>
-      {canOpenTerminal ? (
-        <Button type="button" size="sm" variant="ghost" onClick={openSignInTerminal}>
-          Use a terminal instead
-        </Button>
-      ) : null}
-      <Button
-        type="button"
-        size="sm"
-        className="gap-2"
-        disabled={reauth.starting}
-        onClick={() => {
-          setTerminalSignIn(false);
-          void reauth.start();
-        }}
-      >
-        {reauth.starting ? (
-          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-        ) : (
+  const signInAction =
+    signedIn || signingIn ? null : isolatedContainer ? (
+      canOpenTerminal ? (
+        <Button type="button" size="sm" className="gap-2" onClick={openSignInTerminal}>
           <LogIn aria-hidden="true" className="size-4" />
-        )}
-        Sign in to Claude
-      </Button>
-    </>
-  );
+          Sign in to Claude
+        </Button>
+      ) : null
+    ) : (
+      <>
+        {canOpenTerminal ? (
+          <Button type="button" size="sm" variant="ghost" onClick={openSignInTerminal}>
+            Use a terminal instead
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          size="sm"
+          className="gap-2"
+          disabled={reauth.starting}
+          onClick={() => {
+            setTerminalSignIn(false);
+            setStartedOperation(undefined);
+            void reauth.start().then((operationId) => {
+              if (operationId) setStartedOperation(operationId);
+            });
+          }}
+        >
+          {reauth.starting ? (
+            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+          ) : (
+            <LogIn aria-hidden="true" className="size-4" />
+          )}
+          Sign in to Claude
+        </Button>
+      </>
+    );
 
   // The same surface as the question and approval cards beside it: a neutral
   // panel with a header strip, a body, and a footer strip for the actions.
@@ -195,10 +187,8 @@ export function ClaudeAuthRecoveryCard({
         {signedIn ? (
           <p role="status" className="mt-3 flex items-center gap-2 text-xs text-success">
             <Check aria-hidden="true" className="size-3.5" />
-            {followUp
-              ? followsUpAutomatically
-                ? "Signed in. Retrying the step…"
-                : "Signed in."
+            {afterSignIn
+              ? "Signed in."
               : automaticResend
                 ? "Signed in. Continuing automatically…"
                 : "Signed in. Resend your message to continue."}
@@ -233,6 +223,12 @@ export function ClaudeAuthRecoveryCard({
           </p>
         ) : null}
 
+        {afterSignIn?.error ? (
+          <p role="alert" className="mt-2 text-xs text-failure">
+            {afterSignIn.error}
+          </p>
+        ) : null}
+
         <details className="mt-3 text-[11px] text-muted-foreground/70">
           <summary className="w-fit cursor-pointer select-none hover:text-muted-foreground">
             Claude&apos;s error
@@ -241,9 +237,22 @@ export function ClaudeAuthRecoveryCard({
         </details>
       </div>
 
-      {actions ? (
+      {signInAction || afterSignIn ? (
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 bg-white/[0.02] px-3 py-2.5">
-          {actions}
+          {afterSignIn ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="gap-2"
+              disabled={afterSignIn.disabled}
+              onClick={afterSignIn.run}
+            >
+              <RefreshCw aria-hidden="true" className="size-4" />
+              {afterSignIn.pending ? "Retrying…" : afterSignIn.label}
+            </Button>
+          ) : null}
+          {signInAction}
         </div>
       ) : null}
     </div>

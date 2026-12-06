@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Check, ExternalLink, KeyRound, Loader2, LogIn, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -29,7 +37,7 @@ export interface PipelineSignInCardProps {
   containerId?: string;
   need: StepSignInNeed;
   /** The pipeline's retry for this step. */
-  retry: { label: string; run: () => void };
+  retry: { label: string; disabled?: boolean; run: () => Promise<string | null> };
 }
 
 /**
@@ -42,18 +50,56 @@ export interface PipelineSignInCardProps {
  * model provider's own sign-in, and Grok, Pi and Antigravity in a terminal
  * running their fixed login command.
  */
-export function PipelineSignInCard(props: PipelineSignInCardProps) {
+export function PipelineSignInCard({ retry, ...props }: PipelineSignInCardProps) {
+  const mounted = useRef(false);
+  const inFlight = useRef(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  const run = async () => {
+    if (!mounted.current || inFlight.current) return;
+    if (retry.disabled) {
+      setError("Another pipeline control is still running. Retry when it finishes.");
+      return;
+    }
+    inFlight.current = true;
+    setPending(true);
+    setError(null);
+    try {
+      const failure = await retry.run();
+      if (mounted.current) setError(failure);
+    } catch (cause) {
+      if (mounted.current) setError(messageOf(cause));
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setPending(false);
+    }
+  };
+
+  const recovery = {
+    label: retry.label,
+    disabled: Boolean(retry.disabled || pending),
+    pending,
+    error,
+    run,
+  };
   if (props.platform === "claude") {
     return (
       <ClaudeAuthRecoveryCard
         error={props.need.text}
         failureAt={props.need.failureAt}
         containerId={props.containerId}
-        afterSignIn={props.retry}
+        afterSignIn={recovery}
       />
     );
   }
-  return <AgentSignInRecoveryCard {...props} />;
+  return <AgentSignInRecoveryCard {...props} retry={recovery} />;
 }
 
 type SignInMethod = "in-card" | "opencode-provider" | "terminal" | "settings";
@@ -80,7 +126,15 @@ function AgentSignInRecoveryCard({
   containerId,
   need,
   retry,
-}: PipelineSignInCardProps) {
+}: Omit<PipelineSignInCardProps, "retry"> & {
+  retry: {
+    label: string;
+    disabled: boolean;
+    pending: boolean;
+    error: string | null;
+    run: () => void;
+  };
+}) {
   const headingId = useId();
   const label = findNativeAgentAdapter(platform)?.label ?? platform;
   const machineName = useSessionMachineName();
@@ -90,62 +144,84 @@ function AgentSignInRecoveryCard({
   const method = signInMethod(platform, need, containerId);
   const terminalCommand = method === "terminal" ? agentTerminalSignInCommand(platform) : undefined;
 
-  const [started, setStarted] = useState(false);
+  const [openedTerminal, setOpenedTerminal] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [details, setDetails] = useState<{ url?: string; code?: string } | null>(null);
+  const [details, setDetails] = useState<{ url?: string; code?: string; expiresAt: number } | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [signedIn, setSignedIn] = useState(false);
-  const retried = useRef(false);
+  const operation = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      operation.current += 1;
+    },
+    [],
+  );
+  const retryAfterLogin = useEffectEvent(() => retry.run());
 
-  const retryOnce = () => {
-    if (retried.current) return;
-    retried.current = true;
-    retry.run();
-  };
-  const retryRef = useRef(retryOnce);
+  // Only an in-card login arms this poll. A pending record can disappear on
+  // cancellation or expiry, while an old credential still reads as signed in.
   useEffect(() => {
-    retryRef.current = retryOnce;
-  });
-
-  // Once a sign-in has started, ask the provider until it reports the login.
-  // Only a confirmed change counts: a reading that was not signed in (or had
-  // a sign-in still open) followed by a signed-in one. A provider that kept
-  // reporting the refused login as signed in leaves the retry to the button.
-  useEffect(() => {
-    if (!started || signedIn || !isAgentPlatform(platform)) return;
+    if (method !== "in-card" || !details || !isAgentPlatform(platform)) return;
+    const version = operation.current;
     let active = true;
     let sawSignedOut = false;
+    let deadline = details.expiresAt;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = Date.now() + NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS;
+    let expiry: ReturnType<typeof setTimeout>;
+    const current = () => active && operation.current === version;
+    const expire = () => {
+      if (!current()) return;
+      operation.current += 1;
+      setDetails(null);
+      setError("Sign-in expired or could not be confirmed. Start a new sign-in or retry the step.");
+    };
+    expiry = setTimeout(expire, Math.max(0, deadline - Date.now()));
     const poll = async () => {
+      if (!current()) return;
       try {
         const status = await nodeBackend.getNativeAgentAuthStatus({
           environmentId,
           agent: platform,
           logicalSessionKey: sessionKey,
         });
-        if (!active) return;
-        if (status) {
-          if (status.state !== "signed-in" || status.pendingSignIn) sawSignedOut = true;
-          else if (sawSignedOut) {
-            setSignedIn(true);
-            retryRef.current();
-            return;
-          }
+        if (!current()) return;
+        const providerExpiry = status?.pendingSignIn?.expiresAt;
+        if (providerExpiry !== undefined && providerExpiry < deadline) {
+          deadline = providerExpiry;
+          clearTimeout(expiry);
+          expiry = setTimeout(expire, Math.max(0, deadline - Date.now()));
+        }
+        if (Date.now() >= deadline) {
+          expire();
+          return;
+        }
+        if (
+          status?.state === "signed-out" ||
+          status?.state === "needs-auth" ||
+          status?.state === "expired"
+        ) {
+          sawSignedOut = true;
+        } else if (status?.state === "signed-in" && !status.pendingSignIn && sawSignedOut) {
+          operation.current += 1;
+          setDetails(null);
+          setSignedIn(true);
+          retryAfterLogin();
+          return;
         }
       } catch {
-        /* A transient read failure is retried on the next poll. */
+        /* A transient read failure is retried until expiry. */
       }
-      if (active && Date.now() < deadline) {
-        timer = setTimeout(() => void poll(), PIPELINE_SIGN_IN_POLL_MS);
-      }
+      if (current()) timer = setTimeout(() => void poll(), PIPELINE_SIGN_IN_POLL_MS);
     };
     timer = setTimeout(() => void poll(), PIPELINE_SIGN_IN_POLL_MS);
     return () => {
       active = false;
       clearTimeout(timer);
+      clearTimeout(expiry);
     };
-  }, [environmentId, nodeBackend, platform, sessionKey, signedIn, started]);
+  }, [details, environmentId, method, nodeBackend, platform, sessionKey]);
 
   const openLink = (url: string) => {
     void openInBrowser(url).catch((cause: unknown) => {
@@ -155,6 +231,7 @@ function AgentSignInRecoveryCard({
 
   const startInCard = async () => {
     if (!isAgentPlatform(platform)) return;
+    const version = ++operation.current;
     setStarting(true);
     setError(null);
     try {
@@ -166,6 +243,7 @@ function AgentSignInRecoveryCard({
         // backend's, so a remote connection signs in with a device code.
         ...(isRemoteGatewayConnection(scope) ? { deviceCode: true } : {}),
       });
+      if (operation.current !== version) return;
       let url: string | undefined;
       if (result.url) {
         const parsed = new URL(result.url);
@@ -174,41 +252,55 @@ function AgentSignInRecoveryCard({
         }
         url = parsed.href;
       }
-      setDetails({ ...(url ? { url } : {}), ...(result.code ? { code: result.code } : {}) });
-      setStarted(true);
+      setDetails({
+        url,
+        code: result.code,
+        expiresAt: Date.now() + NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS,
+      });
       if (url) openLink(url);
     } catch (cause) {
-      setError(`Could not start ${label} sign-in: ${messageOf(cause)}`);
+      if (operation.current === version)
+        setError(`Could not start ${label} sign-in: ${messageOf(cause)}`);
     } finally {
-      setStarting(false);
+      if (operation.current === version) setStarting(false);
     }
   };
 
-  const cancelInCard = () => {
-    setDetails(null);
-    setStarted(false);
+  const cancelInCard = async () => {
     if (!isAgentPlatform(platform)) return;
-    void nodeBackend
-      .cancelNativeAgentSignIn({ environmentId, agent: platform, logicalSessionKey: sessionKey })
-      .catch((cause: unknown) =>
-        setError(`Could not cancel ${label} sign-in: ${messageOf(cause)}`),
-      );
+    const version = ++operation.current;
+    setDetails(null);
+    setStarting(true);
+    setError(null);
+    try {
+      await nodeBackend.cancelNativeAgentSignIn({
+        environmentId,
+        agent: platform,
+        logicalSessionKey: sessionKey,
+      });
+    } catch (cause) {
+      if (operation.current === version)
+        setError(`Could not cancel ${label} sign-in: ${messageOf(cause)}`);
+    } finally {
+      if (operation.current === version) setStarting(false);
+    }
   };
 
   const openTerminal = () => {
     if (!terminalCommand || !createTab) return;
     createTab("plain", { displayTitle: `${label} sign-in`, initialCommands: [terminalCommand] });
-    setStarted(true);
+    setOpenedTerminal(true);
   };
 
   const openSettings = () => {
-    if (isAgentPlatform(platform)) requestGlobalSettings(platform);
-    setStarted(true);
+    requestGlobalSettings("opencode", scope.role === "command" ? null : scope.nodeId);
   };
 
   const intro =
     method === "opencode-provider"
-      ? "Once you sign in here, this step is retried automatically."
+      ? containerId
+        ? "After signing in here, restart this environment’s container to pick up the login, then retry this step."
+        : "Once you sign in here, this step is retried automatically."
       : method === "in-card"
         ? `Sign in here, and the step retries as soon as ${label} confirms the new login. You can also retry it yourself.`
         : method === "terminal"
@@ -222,7 +314,7 @@ function AgentSignInRecoveryCard({
     body = (
       <p role="status" className="mt-3 flex items-center gap-2 text-xs text-success">
         <Check aria-hidden="true" className="size-3.5" />
-        Signed in. Retrying the step…
+        Signed in.
       </p>
     );
   } else if (method === "opencode-provider") {
@@ -231,8 +323,9 @@ function AgentSignInRecoveryCard({
         <OpenCodeAuthRecoveryAction
           providerId={need.openCodeProviderId!}
           containerId={containerId}
-          onSignedIn={retryOnce}
-          signedInText="Signed in. Retrying the step…"
+          onSignedIn={retry.run}
+          signedInText="Signed in."
+          containerSignedInText="Signed in. Restart this environment’s container, then retry this step."
         />
       </div>
     );
@@ -270,7 +363,7 @@ function AgentSignInRecoveryCard({
     signedIn || method === "opencode-provider" ? null : method === "in-card" ? (
       details ? (
         <>
-          <Button type="button" size="sm" variant="ghost" onClick={cancelInCard}>
+          <Button type="button" size="sm" variant="ghost" onClick={() => void cancelInCard()}>
             Cancel sign-in
           </Button>
           {details.url ? (
@@ -308,11 +401,11 @@ function AgentSignInRecoveryCard({
           type="button"
           size="sm"
           className="gap-2"
-          variant={started ? "outline" : "default"}
+          variant={openedTerminal ? "outline" : "default"}
           onClick={openTerminal}
         >
           <LogIn aria-hidden="true" className="size-4" />
-          {started ? "Open the terminal again" : "Sign in from a terminal"}
+          {openedTerminal ? "Open the terminal again" : "Sign in from a terminal"}
         </Button>
       ) : null
     ) : (
@@ -321,16 +414,17 @@ function AgentSignInRecoveryCard({
         Open {label} settings
       </Button>
     );
-  const retryAction = signedIn ? null : (
+  const retryAction = (
     <Button
       type="button"
       size="sm"
-      variant={started && method !== "in-card" ? "default" : "ghost"}
+      variant={openedTerminal ? "default" : "ghost"}
       className="gap-2"
-      onClick={retryOnce}
+      disabled={retry.disabled}
+      onClick={retry.run}
     >
       <RefreshCw aria-hidden="true" className="size-4" />
-      {retry.label}
+      {retry.pending ? "Retrying…" : retry.label}
     </Button>
   );
 
@@ -364,6 +458,11 @@ function AgentSignInRecoveryCard({
             {error ? (
               <p role="alert" className="mt-2 text-xs text-failure">
                 {error}
+              </p>
+            ) : null}
+            {retry.error ? (
+              <p role="alert" className="mt-2 text-xs text-failure">
+                {retry.error}
               </p>
             ) : null}
             <details className="mt-3 text-[11px] text-muted-foreground/70">

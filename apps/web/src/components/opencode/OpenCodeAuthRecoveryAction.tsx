@@ -23,6 +23,7 @@ export function OpenCodeAuthRecoveryAction({
   containerId,
   onSignedIn,
   signedInText,
+  containerSignedInText,
 }: {
   providerId: string;
   containerId?: string;
@@ -30,6 +31,7 @@ export function OpenCodeAuthRecoveryAction({
   onSignedIn?: () => void;
   /** What the card says once signed in, in place of the resend reminder. */
   signedInText?: string;
+  containerSignedInText?: string;
 }) {
   const nodeBackend = useScopeBackend();
   const [provider, setProvider] = useState<OpenCodeProviderAuthEntry | null>(null);
@@ -65,7 +67,8 @@ export function OpenCodeAuthRecoveryAction({
       <p role="status" className="flex items-center gap-2 text-xs text-success">
         <Check aria-hidden="true" className="size-3.5" />
         {containerId
-          ? `Signed in to ${label}. This environment's container copies the login in when it starts, so restart it before resending.`
+          ? (containerSignedInText ??
+            `Signed in to ${label}. This environment's container copies the login in when it starts, so restart it before resending.`)
           : (signedInText ?? `Signed in to ${label}. Resend your message to continue.`)}
       </p>
     );

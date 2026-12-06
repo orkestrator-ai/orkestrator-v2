@@ -1,93 +1,127 @@
-import { classifyProviderFailure } from "@orkestrator/protocol/provider-failures";
+import {
+  classifyProviderFailure,
+  providerFailureReason,
+} from "@orkestrator/protocol/provider-failures";
+import { rowReportsProviderFailure } from "@orkestrator/protocol/native-terminal-rows";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
-import type { NativeMessage } from "@/lib/chat/native-message-types";
 import { isClaudeLoginRefusalNotice } from "@/lib/claude-auth";
 import { openCodeCredentialFailureProvider } from "@/lib/opencode-auth";
-import { isProviderFailureRow, messageReportsProviderFailure } from "@/lib/provider-failure";
 
-/** Why a pipeline step needs its provider signed in again. */
 export interface StepSignInNeed {
-  /** The provider's own words, shown under the card's details. */
   text: string;
-  /** When the refusal happened, when a transcript row says. */
   failureAt?: string;
-  /** OpenCode only: the model provider whose credential was refused. */
+  rowId?: string;
   openCodeProviderId?: string;
 }
 
-/** The provider's failure on a row that reports one: its words and any structured reason. */
-function failureOf(message: NativeMessage): { text: string; reason?: string } {
-  if (isProviderFailureRow(message)) {
-    return { text: message.content, reason: message.failure?.reason };
-  }
-  const status = message.parts?.findLast(
-    (part) => part.type === "status" && part.severity === "error",
-  );
-  return {
-    text: status?.content || message.content,
-    reason:
-      (status && "failure" in status ? status.failure?.reason : undefined) ??
-      message.failure?.reason,
-  };
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
-/**
- * The provider's own words in a step failure the pipeline recorded: the
- * backend writes `The <step> session failed: <provider error>` (and `… failed
- * before this prompt was sent: …` for a refused dispatch).
- */
-const SESSION_FAILURE =
-  /^The [\w .-]{1,60} session failed(?: before this prompt was sent)?: ([\s\S]+)$/;
+function string(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
 
-/**
- * Whether a failed step's provider refused its login, and with what words.
- *
- * Read from the transcript first: Claude answers a turn it cannot run with a
- * fixed reply, and OpenCode and the backend's terminal rows leave a failure
- * row whose reason classifies as `authentication`. A failure row for any
- * other reason settles it as not a sign-in.
- *
- * Otherwise the pipeline's own error decides. The step transcript leaves out
- * Codex's and Pi's error status lines, and a prompt the bridge refused before
- * any turn ran has no row at all, so for those this is the only evidence.
- * Pass it only for the session the failed pipeline is on. Only the provider's
- * part of a session failure, or an error that names the provider, counts, so
- * a Git or GitHub 401 is never offered a provider sign-in.
- */
+const SESSION_FAILURE = /^The [\s\S]+? session failed(?: before this prompt was sent)?: ([\s\S]+)$/;
+const SOURCE_CONTROL_ERROR =
+  /^(?:(?:git|gh)(?:\s|:)|github\s+(?:api|request)|fatal:\s+authentication failed for|remote:)/i;
+const BRIDGE_REJECTION = /^[\w-]+ rejected the prompt \(HTTP \d{3}\)/i;
+
+function recordedSignInNeed(
+  platform: string,
+  error: string | undefined,
+  failureAt: string | undefined,
+  owned: boolean,
+): StepSignInNeed | undefined {
+  const message = error?.trim();
+  if (!message) return undefined;
+  const detail = SESSION_FAILURE.exec(message)?.[1]?.trim();
+  const name = findNativeAgentAdapter(platform)?.label.split(" ")[0];
+  // A provider name in a path or in somebody else's error gives it no authority.
+  // Even a genuine session envelope may contain a bridge transport 401.
+  const namesProvider = name && new RegExp(`^${name}\\b`, "i").test(message);
+  const text = detail || (owned || namesProvider ? message : undefined);
+  if (
+    !text ||
+    SOURCE_CONTROL_ERROR.test(text) ||
+    BRIDGE_REJECTION.test(text) ||
+    classifyProviderFailure({ text, allowAmbiguousAuthentication: false }).reason !==
+      "authentication"
+  ) {
+    return undefined;
+  }
+  return { text, ...(failureAt ? { failureAt } : {}) };
+}
+
+/** Read failure evidence before the display projection drops status parts and metadata. */
 export function stepSignInNeed(
-  messages: readonly NativeMessage[],
+  messages: readonly unknown[],
   platform: string,
   pipelineError?: string,
+  failureAt?: string,
+  ownedError = false,
 ): StepSignInNeed | undefined {
+  const fallback = recordedSignInNeed(platform, pipelineError, failureAt, ownedError);
+  let exchange: { at?: string } | undefined;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]!;
-    if (message.role === "user") break;
-    if (platform === "claude" && isClaudeLoginRefusalNotice(message)) {
-      return { text: message.content, failureAt: message.createdAt };
-    }
-    if (messageReportsProviderFailure(message)) {
-      const { text, reason: structured } = failureOf(message);
+    const row = record(messages[index]);
+    if (!row) continue;
+    const role = row.role;
+    const rowId = string(row.id);
+    const at = string(row.createdAt) ?? string(row.timestamp);
+    const parts = Array.isArray(row.parts) ? row.parts.map(record) : [];
+    const status = parts.findLast((part) => part?.type === "status" && part.severity === "error");
+    const structured =
+      providerFailureReason(record(status?.failure)?.reason) ??
+      providerFailureReason(record(row.failure)?.reason);
+    const content =
+      string(row.content) || string(parts.find((part) => part?.type === "text")?.content) || "";
+    const refusal =
+      platform === "claude" &&
+      role === "assistant" &&
+      isClaudeLoginRefusalNotice({ role, content });
+    if (
+      role !== "user" &&
+      (refusal || structured !== undefined || rowReportsProviderFailure(row))
+    ) {
+      // A prior failure followed by more conversation cannot substantiate a
+      // legacy error with no time. A newly recorded refusal can have no row.
+      if (exchange) {
+        return fallback && Date.parse(failureAt ?? "") > Date.parse(exchange.at ?? "")
+          ? fallback
+          : undefined;
+      }
+      const text = string(status?.content) || content;
       const openCodeProviderId =
-        platform === "opencode" ? openCodeCredentialFailureProvider(message) : undefined;
-      const reason = openCodeProviderId
-        ? "authentication"
-        : classifyProviderFailure({ reason: structured, text }).reason;
-      if (reason !== "authentication") return undefined;
-      return {
-        text,
-        failureAt: message.createdAt,
-        ...(openCodeProviderId ? { openCodeProviderId } : {}),
-      };
+        platform === "opencode" && rowId
+          ? openCodeCredentialFailureProvider({
+              id: rowId,
+              content: text,
+              modelId: string(row.modelId),
+            })
+          : undefined;
+      const classified = classifyProviderFailure({ reason: structured, text });
+      if (
+        classified.signal === "provider"
+          ? classified.reason !== "authentication"
+          : !refusal && !openCodeProviderId && classified.reason !== "authentication"
+      )
+        return undefined;
+      return { text, failureAt: at, rowId, ...(openCodeProviderId ? { openCodeProviderId } : {}) };
     }
-    // An ordinary reply: what failed the step is in the pipeline's error.
-    if (message.role === "assistant") break;
+    if (
+      !exchange &&
+      (role === "user" ||
+        (role === "assistant" &&
+          (content.trim() ||
+            parts.some((part) => part?.type === "text" && string(part.content)?.trim()))))
+    ) {
+      if (!fallback) return undefined;
+      exchange = { at };
+      if (failureAt && Date.parse(at ?? "") > Date.parse(failureAt)) return undefined;
+    }
   }
-  const error = pipelineError?.trim();
-  if (!error) return undefined;
-  const detail = SESSION_FAILURE.exec(error)?.[1]?.trim();
-  // "Grok" for Grok Build, "Cursor" for Cursor Agent: the name errors use.
-  const name = findNativeAgentAdapter(platform)?.label.split(" ")[0]?.toLowerCase();
-  const text = detail || (name && error.toLowerCase().includes(name) ? error : undefined);
-  if (!text) return undefined;
-  return classifyProviderFailure({ text }).reason === "authentication" ? { text } : undefined;
+  return fallback;
 }

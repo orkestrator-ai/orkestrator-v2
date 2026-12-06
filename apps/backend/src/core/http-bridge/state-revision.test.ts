@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { BridgeConnection } from "../agent-provider-contract.js";
+import { observePipelinePass } from "../build-pipeline/pass-observation.js";
 import { HttpBridgeProvider } from "./provider.js";
+import { STATE_BODY_CACHE_ENTRY_MAX_BYTES, STATE_BODY_CACHE_MAX_BYTES } from "./state-revision.js";
 
 /**
  * A bridge serving the state route and its side routes, with the state
@@ -19,12 +21,15 @@ function fakeBridge(agent: "codex" | "claude" | "pi", options: { revisions: bool
     beforeState: undefined as (() => Promise<void>) | undefined,
     onSideSample: undefined as (() => void) | undefined,
     malformedApprovals: false,
+    decisions: [] as Array<{ id: string; body: string }>,
   };
   const composer = { models: [{ id: "m1", label: "M1" }], modes: [], selectedModelId: "m1" };
   const statePath = agent === "claude" ? "/session/s1" : "/session/s1/status";
-  const fetchImpl = (async (input: RequestInfo | URL) => {
+  const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
-    requests.push(url.pathname + url.search);
+    requests.push(
+      `${init.method && init.method !== "GET" ? `${init.method} ` : ""}${url.pathname}${url.search}`,
+    );
     const json = (body: unknown) =>
       new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
     if (url.pathname === statePath) {
@@ -54,6 +59,15 @@ function fakeBridge(agent: "codex" | "claude" | "pi", options: { revisions: bool
       state.onSideSample?.();
       return response;
     }
+    const answered = /^\/session\/s1\/approvals\/([^/]+)$/.exec(url.pathname);
+    if (answered && init.method === "POST") {
+      state.decisions.push({ id: decodeURIComponent(answered[1]!), body: String(init.body) });
+      state.approvals = state.approvals.filter(
+        (approval) => (approval as { approvalId?: string }).approvalId !== answered[1],
+      );
+      state.revision += 1;
+      return json({ status: "resolved" });
+    }
     if (url.pathname === "/session/s1/approvals")
       return json(state.malformedApprovals ? {} : { approvals: state.approvals });
     if (url.pathname === "/session/s1/interactions") return json({ interactions: [] });
@@ -80,7 +94,48 @@ function fakeBridge(agent: "codex" | "claude" | "pi", options: { revisions: bool
       requests: requests.filter((path) => !path.endsWith("/runtime-health")).sort(),
     };
   };
-  return { provider, state, round, composer };
+  /**
+   * One build-pipeline pass's reads (`observePipelinePass`): the interaction
+   * snapshot, denying what it lists as the unattended policy would, and the
+   * status beside it.
+   */
+  const pass = async () => {
+    requests.length = 0;
+    const seen: string[] = [];
+    const result = await observePipelinePass({
+      provider,
+      sessionId: "s1",
+      enforcePendingInteraction: async () => {
+        const snapshot = await provider.interactions.listPendingInteractions("s1");
+        for (const request of snapshot.requests) {
+          seen.push(request.id);
+          await provider.interactions.resolveInteraction("s1", request.id, {
+            version: 1,
+            interactionId: request.id,
+            sessionId: "s1",
+            action: "deny",
+            resolvedAt: Date.now(),
+          });
+        }
+        return snapshot.requests.length > 0;
+      },
+    });
+    return { result, seen, requests: requests.filter((path) => !path.endsWith("/runtime-health")) };
+  };
+  return { provider, state, round, pass, composer };
+}
+
+function approval(id: string) {
+  return {
+    approvalId: id,
+    threadId: "t1",
+    kind: "command",
+    command: "ls",
+    cwd: "/w",
+    requestedAt: 1,
+    expiresAt: Date.now() + 60_000,
+    actionable: true,
+  };
 }
 
 describe("HttpBridgeStateReads", () => {
@@ -248,5 +303,160 @@ describe("HttpBridgeStateReads", () => {
       "/session/s1/status?knownStateRevision=gen%3A2&knownComposerRevision=cgen%3A1",
     ]);
     expect(quiet.snapshot).toEqual(moved.snapshot);
+  });
+});
+
+describe("HttpBridgeStateReads: build-pipeline passes (efficiency item 2005, L-1)", () => {
+  test.each(["claude", "codex"] as const)(
+    "a %s pass over an unchanged session is one conditional request",
+    async (agent) => {
+      const bridge = fakeBridge(agent, { revisions: true });
+      bridge.state.status = { status: "running", phase: "running", title: "One" };
+      const first = await bridge.pass();
+      expect(first.result).toMatchObject({ handled: false, status: { status: "running" } });
+      const statePath = agent === "claude" ? "/session/s1" : "/session/s1/status";
+      for (let index = 0; index < 3; index += 1) {
+        const quiet = await bridge.pass();
+        expect(quiet.requests).toEqual([`${statePath}?knownStateRevision=gen%3A1`]);
+        expect(quiet.result).toEqual(first.result);
+      }
+      expect(bridge.provider.stateReadMetrics()).toMatchObject({
+        bodyUnchanged: 3,
+        sideRoutesSkipped: 3,
+      });
+    },
+  );
+
+  test.each(["claude", "codex"] as const)(
+    "a %s bridge without revisions gets full side-route reads every pass, as before",
+    async (agent) => {
+      const bridge = fakeBridge(agent, { revisions: false });
+      await bridge.pass();
+      const again = await bridge.pass();
+      expect(again.requests.sort()).toEqual(
+        agent === "claude"
+          ? [
+              "/session/s1",
+              "/session/s1/interactions",
+              "/session/s1/plan-approvals",
+              "/session/s1/questions",
+            ]
+          : ["/session/s1/approvals", "/session/s1/interactions", "/session/s1/status"],
+      );
+      expect(again.requests.some((path) => path.includes("knownStateRevision"))).toBe(false);
+    },
+  );
+
+  test("a moving session costs no more requests than before the gate", async () => {
+    const bridge = fakeBridge("codex", { revisions: true });
+    await bridge.pass();
+    bridge.state.revision += 1;
+    bridge.state.status = { ...bridge.state.status, title: "Two" };
+    const moved = await bridge.pass();
+    // The status read the pass always made, and the two side routes.
+    expect(moved.requests.sort()).toEqual([
+      "/session/s1/approvals",
+      "/session/s1/interactions",
+      "/session/s1/status?knownStateRevision=gen%3A1",
+    ]);
+  });
+
+  test("an approval raised between two passes is seen and denied by the next one, within its budget", async () => {
+    const bridge = fakeBridge("codex", { revisions: true });
+    bridge.state.status = { status: "running", phase: "running", title: "One" };
+    await bridge.pass();
+    expect((await bridge.pass()).requests).toEqual([
+      "/session/s1/status?knownStateRevision=gen%3A1",
+    ]);
+
+    // The bridge raises an approval: its state revision moves with it.
+    bridge.state.approvals = [approval("approval-1")];
+    bridge.state.revision += 1;
+    const started = performance.now();
+    const raised = await bridge.pass();
+    const elapsed = performance.now() - started;
+    expect(raised.result).toEqual({ handled: true });
+    expect(raised.seen).toHaveLength(1);
+    expect(raised.requests).toContain("/session/s1/approvals");
+    expect(bridge.state.decisions).toEqual([
+      { id: "approval-1", body: expect.stringContaining('"decision":"deny"') },
+    ]);
+    // One pass, well inside the pipeline's 2 s approval budget (its 1.5 s
+    // cadence plus this pass).
+    expect(elapsed).toBeLessThan(2_000);
+
+    // The answer moved the revision again; the next pass reads it once more,
+    // then settles back to one request.
+    const after = await bridge.pass();
+    expect(after.seen).toEqual([]);
+    expect(after.result).toMatchObject({ handled: false });
+    expect((await bridge.pass()).requests).toEqual([
+      `/session/s1/status?knownStateRevision=gen%3A${bridge.state.revision}`,
+    ]);
+  });
+
+  test("a pass and a client round on one provider share the gate without losing a change", async () => {
+    const bridge = fakeBridge("codex", { revisions: true });
+    await bridge.round();
+    await bridge.pass();
+    bridge.state.approvals = [approval("approval-2")];
+    bridge.state.revision += 1;
+    const round = await bridge.round();
+    expect(round.interactions.requests).toHaveLength(1);
+    const pass = await bridge.pass();
+    expect(pass.seen).toHaveLength(1);
+  });
+
+  test("a failed status read reaches the pass as the read's own failure", async () => {
+    const bridge = fakeBridge("claude", { revisions: true });
+    await bridge.pass();
+    bridge.state.beforeState = async () => {
+      throw new TypeError("connection reset");
+    };
+    await expect(bridge.pass()).rejects.toThrow();
+  });
+});
+
+describe("HttpBridgeStateReads: the body-only cache is bounded", () => {
+  /** A Claude bridge with any number of sessions, each answering a body of `bytes`. */
+  function sessionsBridge(bytes: number) {
+    const requests: string[] = [];
+    const filler = "x".repeat(bytes);
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      requests.push(url.pathname + url.search);
+      const stateRevision = "gen:1";
+      if (url.searchParams.get("knownStateRevision") === stateRevision) {
+        return Response.json({ unchanged: true, stateRevision });
+      }
+      return Response.json({ status: "idle", filler, stateRevision });
+    }) as typeof fetch;
+    const provider = new HttpBridgeProvider(
+      { agent: "claude", baseUrl: "http://bridge.invalid", authToken: "token" },
+      fetchImpl,
+    );
+    return { provider, requests };
+  }
+
+  test("a body over the per-entry bound is read in full every time", async () => {
+    const bridge = sessionsBridge(STATE_BODY_CACHE_ENTRY_MAX_BYTES + 1);
+    await bridge.provider.observeSession("big");
+    await bridge.provider.observeSession("big");
+    expect(bridge.requests).toEqual(["/session/big", "/session/big"]);
+  });
+
+  test("the oldest bodies are dropped once the byte bound is passed", async () => {
+    const bytes = STATE_BODY_CACHE_ENTRY_MAX_BYTES - 1024;
+    const bridge = sessionsBridge(bytes);
+    const fit = Math.floor(STATE_BODY_CACHE_MAX_BYTES / STATE_BODY_CACHE_ENTRY_MAX_BYTES);
+    const sessions = Array.from({ length: fit + 4 }, (_, index) => `s${index}`);
+    for (const session of sessions) await bridge.provider.observeSession(session);
+    bridge.requests.length = 0;
+    await bridge.provider.observeSession(sessions[0]!);
+    await bridge.provider.observeSession(sessions.at(-1)!);
+    expect(bridge.requests).toEqual([
+      `/session/${sessions[0]}`,
+      `/session/${sessions.at(-1)}?knownStateRevision=gen%3A1`,
+    ]);
   });
 });

@@ -498,16 +498,15 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     return this.contextUsage(body?.contextUsage);
   }
 
+  /**
+   * From the conditional state read (efficiency item 2005, L-1): an unchanged
+   * session costs one small request, shared with an interaction read beside
+   * it. A bridge without revisions gets the read it always got.
+   */
   async observeSession(sessionId: string): Promise<ProviderSessionObservation> {
-    const response = await fetchSessionSnapshot(this.connection, sessionId, this.fetchImpl);
-    if (response.status === 404) return { status: "missing" };
-    assertOk(response, `${this.agent} status read`);
-    const body =
-      asRecord(
-        await boundedJson(response, `${this.agent} status read`, {
-          remaining: 16 * 1024 * 1024,
-        }),
-      ) ?? {};
+    const read = await this.stateReads.readBody(sessionId);
+    if (read === "missing") return { status: "missing" };
+    const body = read.payload;
     const failure = throwExplainedTurnFailure(this.agent, body);
     const status =
       body.status === "running" || body.status === "idle" || body.status === "error"

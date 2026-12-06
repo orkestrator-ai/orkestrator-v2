@@ -538,10 +538,15 @@ interface PipelineStorage {
     expectedRevision?: number,
   ): Promise<{ revision: number }>;
   buildPipelineTranscriptStats(): Record<string, number>;
+  readBuildPipelineTranscript(
+    pipelineId: string,
+    session: Json,
+  ): Promise<{ status: string; messages?: unknown[] }>;
 }
 
 interface Checkpoints {
   observe(session: Json, messages: readonly unknown[], probe?: unknown): boolean;
+  retainedCopyStats?(): { copies: number; size: number };
   knownProbe(session: Json): unknown;
   matchesProbe(session: Json, sample: unknown): boolean;
   prepare(pipeline: Json): Promise<{ settle(): void }>;
@@ -563,6 +568,20 @@ export async function pipelineCheckpointWorkload(
   const summary = await context.loadOptional<Summary>(
     "packages/protocol/src/node/bridge-transcript-summary.ts",
   );
+  // The supervisor's own refresh, where this root has it (plan item 2005, T-9).
+  const bounded = await context.loadOptional<{
+    refreshMovedPipelineTranscript: (input: {
+      checkpoints: unknown;
+      session: Json;
+      provider: unknown;
+      onProbe?: (kind: string) => void;
+      onRead?: (kind: string) => void;
+    }) => Promise<boolean>;
+  }>("apps/backend/src/core/build-pipeline/transcript-bounded-refresh.ts");
+  // The bridges' raw v1 window (`/transcript?version=1`), for a bounded refresh.
+  const rawWindow = await context.loadOptional<{
+    bridgeTranscriptUpdate: (messages: readonly unknown[], options: Json) => Json;
+  }>("packages/protocol/src/node/progressive-transcript.ts");
   const passes = 20;
   const historyMessages = 200;
   const messageBytes = 1024;
@@ -598,6 +617,42 @@ export async function pipelineCheckpointWorkload(
                     options.snapshotSurface ? summary : undefined,
                     history,
                   );
+                  // A bridge answers a read without `representation` with its raw
+                  // v1 window; the shared stub only serves summaries.
+                  let rawWindows = 0;
+                  const summarySnapshot = provider.transcriptSnapshot as
+                    ((id: string, options: Json) => Promise<unknown>) | undefined;
+                  if (summarySnapshot && rawWindow) {
+                    provider.transcriptSnapshot = async (id: string, snapshotOptions: Json) => {
+                      if (snapshotOptions.representation === "summary") {
+                        return summarySnapshot(id, snapshotOptions);
+                      }
+                      rawWindows += 1;
+                      const update = rawWindow.bridgeTranscriptUpdate(history.messages, {
+                        sessionIdentity: "provider-session",
+                        generation: "g1",
+                        contentEpoch: 1,
+                        revision: history.revision,
+                        limit: snapshotOptions.limit,
+                        targetBytes: snapshotOptions.targetBytes,
+                        complete: true,
+                      });
+                      const value = update.value as Json;
+                      const window = value.messageWindow as Json;
+                      returned.messages += (value.messages as unknown[]).length;
+                      returned.bytes += jsonBytes(value.messages);
+                      return {
+                        messages: value.messages,
+                        historyStartIndex: value.startIndex,
+                        ...(window.omittedParts ? { omittedParts: window.omittedParts } : {}),
+                        sourceToken: update.token,
+                        complete: value.complete,
+                        generation: "g1",
+                        historyEpoch: "g1:1",
+                        freshness: "current",
+                      };
+                    };
+                  }
                   const session: Json = {
                     phase: "build",
                     iteration: 0,
@@ -616,6 +671,7 @@ export async function pipelineCheckpointWorkload(
                   };
                   const kinds: Record<string, number> = {};
                   let wholeReads = 0;
+                  let splicedReads = 0;
                   let changedPasses = 0;
                   let saves = 0;
                   let revision: number | undefined;
@@ -629,41 +685,58 @@ export async function pipelineCheckpointWorkload(
                       });
                       history.revision += 1;
                     }
-                    // `refreshMovedTranscript` in build-pipeline/service-supervisor.ts,
-                    // reproduced call for call: probe first, whole read only when the
-                    // probe moved since the committed copy.
-                    let whole: Promise<readonly unknown[]> | undefined;
-                    const readWhole = () => {
-                      if (!whole) {
-                        wholeReads += 1;
-                        whole = (provider.messages as (id: string) => Promise<readonly unknown[]>)(
-                          "provider-session",
-                        );
-                      }
-                      return whole;
-                    };
                     let changed: boolean;
-                    if (!progress.hasProgressSnapshot!(provider)) {
-                      changed = checkpoints.observe(session, Array.from(await readWhole()));
+                    if (bounded) {
+                      // The supervisor's `refreshMovedTranscript` itself.
+                      changed = await bounded.refreshMovedPipelineTranscript({
+                        checkpoints,
+                        session,
+                        provider,
+                        onProbe: (kind) => {
+                          kinds[kind] = (kinds[kind] ?? 0) + 1;
+                        },
+                        onRead: (kind) => {
+                          if (kind === "whole") wholeReads += 1;
+                          if (kind === "spliced") splicedReads += 1;
+                        },
+                      });
                     } else {
-                      let probe: unknown;
-                      try {
-                        probe = await progress.readTranscriptProgressSample({
-                          provider,
-                          sessionId: "provider-session",
-                          known: checkpoints.knownProbe(session),
-                          fallbackRead: async () => Array.from(await readWhole()),
-                          onRead: (kind: string) => {
-                            kinds[kind] = (kinds[kind] ?? 0) + 1;
-                          },
-                        });
-                      } catch {
-                        probe = undefined;
+                      // An older root's `refreshMovedTranscript` in
+                      // build-pipeline/service-supervisor.ts, reproduced call for call:
+                      // probe first, whole read only when the probe moved since the
+                      // committed copy.
+                      let whole: Promise<readonly unknown[]> | undefined;
+                      const readWhole = () => {
+                        if (!whole) {
+                          wholeReads += 1;
+                          whole = (
+                            provider.messages as (id: string) => Promise<readonly unknown[]>
+                          )("provider-session");
+                        }
+                        return whole;
+                      };
+                      if (!progress.hasProgressSnapshot!(provider)) {
+                        changed = checkpoints.observe(session, Array.from(await readWhole()));
+                      } else {
+                        let probe: unknown;
+                        try {
+                          probe = await progress.readTranscriptProgressSample({
+                            provider,
+                            sessionId: "provider-session",
+                            known: checkpoints.knownProbe(session),
+                            fallbackRead: async () => Array.from(await readWhole()),
+                            onRead: (kind: string) => {
+                              kinds[kind] = (kinds[kind] ?? 0) + 1;
+                            },
+                          });
+                        } catch {
+                          probe = undefined;
+                        }
+                        changed =
+                          probe && checkpoints.matchesProbe(session, probe)
+                            ? false
+                            : checkpoints.observe(session, Array.from(await readWhole()), probe);
                       }
-                      changed =
-                        probe && checkpoints.matchesProbe(session, probe)
-                          ? false
-                          : checkpoints.observe(session, Array.from(await readWhole()), probe);
                     }
                     if (!changed) continue;
                     // Every pass sits on a persist boundary here: the save the
@@ -684,6 +757,16 @@ export async function pipelineCheckpointWorkload(
                   }
                   const measuredMs = performance.now() - started;
                   const after = storage.buildPipelineTranscriptStats();
+                  // A recovered transcript is what readers get after a restart.
+                  const recovered = await storage.readBuildPipelineTranscript(
+                    "pipeline-1",
+                    session,
+                  );
+                  const committedEqualsProvider =
+                    recovered.status === "found" &&
+                    JSON.stringify(recovered.messages) === JSON.stringify(history.messages)
+                      ? 1
+                      : 0;
                   const stats: Record<string, number> = {};
                   for (const name of statNames) {
                     stats[`store.${name}`] = (after[name] ?? 0) - (before[name] ?? 0);
@@ -695,8 +778,12 @@ export async function pipelineCheckpointWorkload(
                       "probes.snapshot": kinds.snapshot ?? 0,
                       "probes.fallback": kinds.fallback ?? 0,
                       wholeReads,
+                      splicedReads,
+                      "calls.rawWindows": rawWindows,
                       changedPasses,
                       saves,
+                      committedEqualsProvider,
+                      retainedCopies: checkpoints.retainedCopyStats?.().copies ?? 0,
                       ...stats,
                       ...callCounters(calls),
                       providerMessagesReturned: returned.messages,
@@ -713,10 +800,10 @@ export async function pipelineCheckpointWorkload(
   return {
     id: "n-pipeline-checkpoints",
     title: "Build-pipeline transcript checkpoints: whole reads and chunk writes per pass",
-    findings: ["0050-2"],
+    findings: ["0050-2", "2005 T-9"],
     fixture: { passes, messages: historyMessages, messageBytes },
     method:
-      "Real BuildPipelineTranscriptCheckpoints, readTranscriptProgressSample and StorageService in a temporary data directory. Each pass reproduces the supervisor's refreshMovedTranscript (probe, then a whole read only when the probe moved since the committed copy) and saves at a persist boundary when the transcript changed. Store counters are BuildPipelineTranscriptStats deltas.",
+      "Real BuildPipelineTranscriptCheckpoints, readTranscriptProgressSample and StorageService in a temporary data directory. Each pass runs the supervisor's refreshMovedTranscript (refreshMovedPipelineTranscript where the root has it, else a call-for-call reproduction: probe, then a whole read only when the probe moved since the committed copy) and saves at a persist boundary when the transcript changed. The stub serves v2 summaries and, for a read without a representation, the bridges' raw v1 window (bridgeTranscriptUpdate). Store counters are BuildPipelineTranscriptStats deltas; committedEqualsProvider compares the transcript read back from the store with the provider's.",
     cases: [
       caseFor("unchanged-session", "20 passes over a session that does not move", {
         snapshotSurface: true,

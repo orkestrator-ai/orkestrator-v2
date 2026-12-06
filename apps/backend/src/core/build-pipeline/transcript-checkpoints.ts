@@ -6,8 +6,13 @@ import type {
   TranscriptReadWindow,
 } from "./transcript-store.js";
 import { structuredRequestIdFromMessages } from "./transcripts.js";
-import { normalizeTranscriptFingerprint, transcriptFingerprint } from "./service-helpers.js";
+import {
+  measuredTranscriptFingerprint,
+  normalizeTranscriptFingerprint,
+  transcriptFingerprint,
+} from "./service-helpers.js";
 import type { KnownProgressSource, ProgressSample } from "../native-agent/index.js";
+import type { TranscriptSummaryState } from "./transcript-bounded-refresh.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("build-pipeline");
@@ -35,6 +40,21 @@ interface PendingTranscript {
 interface ProbeBaseline {
   sample: ProgressSample;
   fingerprint: string;
+  /** The read itself, kept for a bounded refresh; see {@link RetainedTranscriptCopy}. */
+  copy?: RetainedTranscriptCopy;
+}
+
+/**
+ * The whole (or spliced) copy a probe baseline's fingerprint describes, and
+ * what its summary probe certified, so the next moved boundary can read only
+ * the newest rows (`transcript-bounded-refresh.ts`). Held only for providers
+ * whose probe is a positioned summary.
+ */
+export interface RetainedTranscriptCopy {
+  messages: readonly unknown[];
+  /** Serialized length (UTF-16 code units) of `messages`, the size bound's measure. */
+  size: number;
+  state: TranscriptSummaryState;
 }
 
 /**
@@ -48,6 +68,16 @@ interface ProbeBaseline {
 const MAX_PENDING_TRANSCRIPTS = 256;
 /** Probe baselines are a few hundred bytes each; the cap only guards fan-in. */
 const MAX_PROBE_BASELINES = 256;
+/**
+ * Bounds on retained copies. A copy is the array the pending checkpoint
+ * already holds until it is saved, so while a save is due it costs nothing
+ * extra; after it, at most this much stays reachable. Over a bound the oldest
+ * baselines lose their copy (never the baseline): their next moved boundary
+ * reads the whole transcript, as before.
+ */
+const MAX_RETAINED_COPY_SIZE = 16 * 1024 * 1024;
+const MAX_RETAINED_COPIES_SIZE = 64 * 1024 * 1024;
+const MAX_RETAINED_COPIES = 32;
 /** Stored messages scanned when a legacy session's request identity must be recovered. */
 const RECOVERY_TAIL_MESSAGES = 64;
 
@@ -85,6 +115,8 @@ export class BuildPipelineTranscriptCheckpoints {
    * In memory only: after a restart the first pass reads the whole transcript.
    */
   private readonly probes = new Map<string, ProbeBaseline>();
+  private retainedCopies = 0;
+  private retainedSize = 0;
 
   constructor(private readonly storage: BuildPipelineTranscriptStorage) {}
 
@@ -107,18 +139,34 @@ export class BuildPipelineTranscriptCheckpoints {
    *
    * `probe` is the progress sample taken just before this read. It becomes the
    * baseline that {@link matchesProbe} compares later probes against.
+   * `state`, what that probe certified when it was a positioned summary,
+   * keeps `messages` as the baseline's copy for a bounded refresh.
    */
-  observe(session: PipelineSession, messages: readonly unknown[], probe?: ProgressSample): boolean {
-    const fingerprint = transcriptFingerprint(messages);
+  observe(
+    session: PipelineSession,
+    messages: readonly unknown[],
+    probe?: ProgressSample,
+    state?: TranscriptSummaryState,
+  ): boolean {
+    const { fingerprint, serializedLength } = measuredTranscriptFingerprint(messages);
     const key = this.key(session);
     if (probe) {
-      this.probes.delete(key);
-      this.probes.set(key, { sample: probe, fingerprint });
+      this.deleteBaseline(key);
+      const copy =
+        state && serializedLength <= MAX_RETAINED_COPY_SIZE
+          ? { messages, size: serializedLength, state }
+          : undefined;
+      this.probes.set(key, { sample: probe, fingerprint, ...(copy ? { copy } : {}) });
+      if (copy) {
+        this.retainedCopies += 1;
+        this.retainedSize += copy.size;
+      }
       while (this.probes.size > MAX_PROBE_BASELINES) {
         const oldest = this.probes.keys().next().value as string | undefined;
         if (oldest === undefined) break;
-        this.probes.delete(oldest);
+        this.deleteBaseline(oldest);
       }
+      this.boundRetainedCopies();
     }
     if (fingerprint === this.committedFingerprint(session)) {
       this.pending.delete(key);
@@ -132,6 +180,47 @@ export class BuildPipelineTranscriptCheckpoints {
       this.pending.delete(oldest);
     }
     return true;
+  }
+
+  /** The copy the baseline probe's fingerprint describes, when one is retained. */
+  retainedCopy(session: PipelineSession): RetainedTranscriptCopy | undefined {
+    return this.probes.get(this.key(session))?.copy;
+  }
+
+  /** Content-free size of the retained copies, for tests and measurement. */
+  retainedCopyStats(): { copies: number; size: number } {
+    return { copies: this.retainedCopies, size: this.retainedSize };
+  }
+
+  private deleteBaseline(key: string): void {
+    const copy = this.probes.get(key)?.copy;
+    if (copy) {
+      this.retainedCopies -= 1;
+      this.retainedSize -= copy.size;
+    }
+    this.probes.delete(key);
+  }
+
+  private boundRetainedCopies(): void {
+    if (
+      this.retainedCopies <= MAX_RETAINED_COPIES &&
+      this.retainedSize <= MAX_RETAINED_COPIES_SIZE
+    ) {
+      return;
+    }
+    for (const [key, baseline] of this.probes) {
+      if (
+        this.retainedCopies <= MAX_RETAINED_COPIES &&
+        this.retainedSize <= MAX_RETAINED_COPIES_SIZE
+      ) {
+        return;
+      }
+      if (!baseline.copy) continue;
+      this.retainedCopies -= 1;
+      this.retainedSize -= baseline.copy.size;
+      const { copy: _dropped, ...rest } = baseline;
+      this.probes.set(key, rest);
+    }
   }
 
   /** The source of the baseline probe, for a conditional (`unchanged`) probe read. */
@@ -203,7 +292,7 @@ export class BuildPipelineTranscriptCheckpoints {
   forget(sessions: readonly Pick<PipelineSession, "sessionKey" | "sdkSessionId">[]): void {
     for (const session of sessions) {
       this.pending.delete(this.key(session));
-      this.probes.delete(this.key(session));
+      this.deleteBaseline(this.key(session));
     }
   }
 

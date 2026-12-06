@@ -5,7 +5,11 @@ import {
   isBridgeStateUnchanged,
 } from "@orkestrator/protocol/bridge-state-revision";
 import type { BridgeConnection } from "../agent-provider-contract.js";
-import { MAX_TRACKED_INTERACTION_SESSIONS, setBoundedMapEntry } from "../agent-provider-runtime.js";
+import {
+  MAX_TRACKED_INTERACTION_SESSIONS,
+  asRecord,
+  setBoundedMapEntry,
+} from "../agent-provider-runtime.js";
 import type { HttpBridgeAgent } from "./catalog.js";
 import {
   httpBridgeSessionStatePath,
@@ -14,11 +18,34 @@ import {
   readHttpBridgeStateQueue,
   type HttpBridgeSessionStateSource,
 } from "./progressive.js";
-import { bridgeFetch } from "./transport.js";
+import { assertOk, boundedJson, bridgeFetch } from "./transport.js";
 
 interface CachedState extends HttpBridgeSessionStateSource {
   stateRevision: string;
 }
+
+/** A state body the body-only read last saw, and its encoded size. */
+interface CachedBody {
+  stateRevision: string;
+  payload: Record<string, unknown>;
+  bytes: number;
+}
+
+/** What the body-only read returns: the state body, and its revision when the bridge sent one. */
+export interface HttpBridgeStateBody {
+  payload: Record<string, unknown>;
+  stateRevision?: string;
+}
+
+/**
+ * The status read's own body budget, which the body-only read keeps: it
+ * serves `observeSession`, which read the same route with this budget.
+ */
+const STATE_BODY_READ_MAX_BYTES = 16 * 1024 * 1024;
+/** Largest state body the body-only read keeps for an `unchanged` answer. */
+export const STATE_BODY_CACHE_ENTRY_MAX_BYTES = 512 * 1024;
+/** Bytes of state bodies kept across sessions; the oldest are dropped first. */
+export const STATE_BODY_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 
 export interface HttpBridgeStateReadsMetrics {
   /** State reads sent to the bridge. */
@@ -29,6 +56,10 @@ export interface HttpBridgeStateReadsMetrics {
   composerReused: number;
   /** Side-route reads skipped because the state revision had not moved. */
   sideRoutesSkipped: number;
+  /** Body-only state reads sent (the pipeline pass's status read and its gate). */
+  bodyReads: number;
+  /** Body-only reads answered `unchanged`. */
+  bodyUnchanged: number;
 }
 
 /**
@@ -50,9 +81,17 @@ export interface HttpBridgeStateReadsMetrics {
  * - Concurrent reads of one session join, so the state read and the
  *   interaction read of one round share one request.
  *
+ * - `readBody` is the same conditional read of the state route alone, with no
+ *   Codex `/config` or Pi `/queue`: what a status observer (a build-pipeline
+ *   pass) needs. It keeps its own last body per session, so a pass over an
+ *   unchanged session costs one small request. Its revision also gates the
+ *   side routes, so a background caller that never made a full state read
+ *   still reuses them (efficiency item 2005, L-1).
+ *
  * The cache holds bridge bodies in memory only, per session, bounded by
- * `MAX_TRACKED_INTERACTION_SESSIONS`. A restarted bridge has a new process
- * generation, so its revisions never match the old ones.
+ * `MAX_TRACKED_INTERACTION_SESSIONS`; the body-only cache is also bounded in
+ * bytes. A restarted bridge has a new process generation, so its revisions
+ * never match the old ones.
  */
 export class HttpBridgeStateReads {
   private readonly states = new Map<string, CachedState>();
@@ -62,11 +101,24 @@ export class HttpBridgeStateReads {
   private readonly lastRevision = new Map<string, string>();
   /** Side-route payloads per session, and the state revision they were read at. */
   private readonly sides = new Map<string, { stateRevision: string; payloads: unknown[] }>();
+  /** Body-only reads: the last body per session, and the reads in flight. */
+  private readonly bodies = new Map<string, CachedBody>();
+  private bodyBytes = 0;
+  private readonly bodyInflight = new Map<string, Promise<HttpBridgeStateBody | "missing">>();
+  /**
+   * Whether this bridge reports state revisions: learned from the latest
+   * state body it sent, `undefined` until then. The side-route gate reads the
+   * state only once this is true, so a bridge that predates revisions keeps
+   * every read as it was.
+   */
+  private reportsRevisions: boolean | undefined;
   private readonly counters: HttpBridgeStateReadsMetrics = {
     reads: 0,
     unchanged: 0,
     composerReused: 0,
     sideRoutesSkipped: 0,
+    bodyReads: 0,
+    bodyUnchanged: 0,
   };
 
   constructor(
@@ -87,17 +139,56 @@ export class HttpBridgeStateReads {
   }
 
   /**
+   * The state body alone, by a conditional read of the state route; joins a
+   * full read or another body read already in flight. A bridge without
+   * revisions gets exactly the unconditional status read it always got.
+   */
+  readBody(sessionId: string): Promise<HttpBridgeStateBody | "missing"> {
+    const full = this.inflight.get(sessionId);
+    if (full) {
+      return full.then(
+        (source) => {
+          if (source === "missing") return "missing" as const;
+          const stateRevision = this.lastRevision.get(sessionId);
+          return { payload: source.payload, ...(stateRevision ? { stateRevision } : {}) };
+        },
+        // The full read failed (its smaller budget, a side route): read alone.
+        () => this.joinBodyRead(sessionId),
+      );
+    }
+    return this.joinBodyRead(sessionId);
+  }
+
+  private joinBodyRead(sessionId: string): Promise<HttpBridgeStateBody | "missing"> {
+    const pending = this.bodyInflight.get(sessionId);
+    if (pending) return pending;
+    const read = this.readBodyOnce(sessionId, true).finally(() => {
+      if (this.bodyInflight.get(sessionId) === read) this.bodyInflight.delete(sessionId);
+    });
+    this.bodyInflight.set(sessionId, read);
+    return read;
+  }
+
+  /**
    * The state revision the side routes may be keyed on: the answer of the read
-   * in flight, or of a fresh conditional read when this bridge reports
-   * revisions for the session. `undefined` (an older bridge, a session not yet
-   * read, a failed read) means "read the side routes".
+   * in flight, or of a fresh conditional read once this bridge has reported
+   * a revision on this connection. `undefined` (an older bridge, a bridge
+   * that has not answered a state read yet, a failed read) means "read the
+   * side routes".
    */
   private async revisionGate(sessionId: string): Promise<string | undefined> {
-    if (!this.inflight.has(sessionId) && !this.states.has(sessionId)) return undefined;
     try {
-      const source = await this.read(sessionId);
-      if (source === "missing") return undefined;
-      return this.lastRevision.get(sessionId);
+      if (
+        this.inflight.has(sessionId) ||
+        (this.states.has(sessionId) && !this.bodyInflight.has(sessionId))
+      ) {
+        const source = await this.read(sessionId);
+        if (source === "missing") return undefined;
+        return this.lastRevision.get(sessionId);
+      }
+      if (this.reportsRevisions !== true && !this.bodyInflight.has(sessionId)) return undefined;
+      const body = await this.readBody(sessionId);
+      return body === "missing" ? undefined : body.stateRevision;
     } catch {
       return undefined;
     }
@@ -137,6 +228,7 @@ export class HttpBridgeStateReads {
     this.composers.delete(sessionId);
     this.lastRevision.delete(sessionId);
     this.sides.delete(sessionId);
+    this.dropBody(sessionId);
   }
 
   metrics(): HttpBridgeStateReadsMetrics {
@@ -218,6 +310,7 @@ export class HttpBridgeStateReads {
     const stateRevision = isBridgeStateRevision(body.stateRevision)
       ? body.stateRevision
       : undefined;
+    this.reportsRevisions = stateRevision !== undefined;
     if (parallel && stateRevision) {
       for (const side of [parallelConfig, parallelQueue]) {
         void side?.body?.cancel().catch(() => undefined);
@@ -260,6 +353,72 @@ export class HttpBridgeStateReads {
       this.lastRevision.delete(sessionId);
     }
     return source;
+  }
+
+  private async readBodyOnce(
+    sessionId: string,
+    conditional: boolean,
+  ): Promise<HttpBridgeStateBody | "missing"> {
+    const cached = conditional ? this.bodies.get(sessionId) : undefined;
+    const path = httpBridgeSessionStatePath(this.agent, sessionId);
+    const query = cached
+      ? `?${new URLSearchParams({ [BRIDGE_KNOWN_STATE_REVISION_PARAM]: cached.stateRevision })}`
+      : "";
+    this.counters.reads += 1;
+    this.counters.bodyReads += 1;
+    const response = await bridgeFetch(this.connection, `${path}${query}`, {}, this.fetchImpl);
+    if (response.status === 404) {
+      void response.body?.cancel().catch(() => undefined);
+      this.forget(sessionId);
+      return "missing";
+    }
+    assertOk(response, `${this.agent} status read`);
+    const budget = { remaining: STATE_BODY_READ_MAX_BYTES };
+    const payload =
+      asRecord(await boundedJson(response, `${this.agent} status read`, budget)) ?? {};
+    if (isBridgeStateUnchanged(payload)) {
+      if (cached && payload.stateRevision === cached.stateRevision) {
+        this.counters.unchanged += 1;
+        this.counters.bodyUnchanged += 1;
+        // Most recently used: the byte bound drops the oldest first.
+        this.bodies.delete(sessionId);
+        this.bodies.set(sessionId, cached);
+        return { payload: cached.payload, stateRevision: cached.stateRevision };
+      }
+      // An answer to a revision this cache does not hold: read in full.
+      this.dropBody(sessionId);
+      return this.readBodyOnce(sessionId, false);
+    }
+    const stateRevision = isBridgeStateRevision(payload.stateRevision)
+      ? payload.stateRevision
+      : undefined;
+    this.reportsRevisions = stateRevision !== undefined;
+    this.dropBody(sessionId);
+    const bytes = STATE_BODY_READ_MAX_BYTES - budget.remaining;
+    if (stateRevision && bytes <= STATE_BODY_CACHE_ENTRY_MAX_BYTES) {
+      this.keepBody(sessionId, { stateRevision, payload, bytes });
+    }
+    return { payload, ...(stateRevision ? { stateRevision } : {}) };
+  }
+
+  private keepBody(sessionId: string, entry: CachedBody): void {
+    this.bodies.set(sessionId, entry);
+    this.bodyBytes += entry.bytes;
+    while (
+      this.bodies.size > MAX_TRACKED_INTERACTION_SESSIONS ||
+      this.bodyBytes > STATE_BODY_CACHE_MAX_BYTES
+    ) {
+      const oldest = this.bodies.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.dropBody(oldest);
+    }
+  }
+
+  private dropBody(sessionId: string): void {
+    const entry = this.bodies.get(sessionId);
+    if (!entry) return;
+    this.bodies.delete(sessionId);
+    this.bodyBytes -= entry.bytes;
   }
 
   private async stillCurrent(path: string, revision: string): Promise<boolean> {

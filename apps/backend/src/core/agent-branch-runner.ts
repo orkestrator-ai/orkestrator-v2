@@ -136,7 +136,20 @@ export async function resolveUnattendedReviewerInteractions(
   providerSessionId: string,
   assertFence: () => Promise<void>,
 ): Promise<void> {
-  if (!provider.interactions) return;
+  await answerUnattendedReviewerInteractions(provider, providerSessionId, assertFence);
+}
+
+/**
+ * {@link resolveUnattendedReviewerInteractions}, returning how many requests
+ * it answered: a status read made beside it (efficiency item 2005, L-1) is
+ * stale once it answered one.
+ */
+export async function answerUnattendedReviewerInteractions(
+  provider: BuildPipelineProvider,
+  providerSessionId: string,
+  assertFence: () => Promise<void>,
+): Promise<number> {
+  if (!provider.interactions) return 0;
   const snapshot = await provider.interactions.listPendingInteractions(providerSessionId);
   await assertFence();
   for (const request of snapshot.requests) {
@@ -156,6 +169,7 @@ export async function resolveUnattendedReviewerInteractions(
     });
     await assertFence();
   }
+  return snapshot.requests.length;
 }
 
 /** The interaction registration of an unattended branch session. */

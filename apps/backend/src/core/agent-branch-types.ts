@@ -237,10 +237,11 @@ export interface AgentBranchHost<B extends AgentBranchRecord = AgentBranchRecord
   commitNudgeText(branch: B, requestId: string, digest: string): string;
   /** Drops owner-side queue fields when a branch leaves `pending` or fails. */
   clearAdmission?(branch: B): void;
+  /** Answers what the session is parked on; resolves to how many it answered. */
   resolveUnattendedInteractions(
     provider: BuildPipelineProvider,
     providerSessionId: string,
-  ): Promise<void>;
+  ): Promise<number>;
   /** Best-effort abort of a session the owner is discarding. */
   abandonSession(branch: B, providerSessionId: string): Promise<void>;
   /** Errors that end the whole pass instead of failing one branch. */

@@ -116,7 +116,9 @@ function harness(
       saves.push(JSON.stringify(reviewer));
     },
     async assertFence() {},
-    async resolveUnattendedInteractions() {},
+    async resolveUnattendedInteractions() {
+      return 0;
+    },
     async abandonSession() {},
     progress: new MultiReviewProgressTracker(),
     ...(options.toolTransport

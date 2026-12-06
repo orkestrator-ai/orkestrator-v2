@@ -104,7 +104,9 @@ function harness(
     async reviewerPrompt() {
       return "Inspect the immutable review package";
     },
-    async resolveUnattendedInteractions() {},
+    async resolveUnattendedInteractions() {
+      return 0;
+    },
     async abandonSession() {},
     progress: new MultiReviewProgressTracker(),
     artifactTurns: { dispatch: artifacts.dispatch, environmentId: "env-1", projectId: "project-1" },

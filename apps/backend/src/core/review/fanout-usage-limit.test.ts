@@ -62,7 +62,9 @@ function harness(verdict: UsageLimitStopVerdict, overrides: Partial<ReviewerReco
     },
     async save() {},
     async assertFence() {},
-    async resolveUnattendedInteractions() {},
+    async resolveUnattendedInteractions() {
+      return 0;
+    },
     async abandonSession() {},
     progress: new MultiReviewProgressTracker(),
   };
@@ -169,7 +171,9 @@ describe("a reviewer the weekly limit stopped", () => {
       },
       async save() {},
       async assertFence() {},
-      async resolveUnattendedInteractions() {},
+      async resolveUnattendedInteractions() {
+        return 0;
+      },
       async abandonSession() {},
       progress: new MultiReviewProgressTracker(),
     });

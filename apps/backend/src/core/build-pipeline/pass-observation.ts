@@ -46,6 +46,34 @@ export async function observePipelinePass(input: {
 }
 
 /**
+ * An unattended session's poll: answer what it is parked on, then read its
+ * status (efficiency item 2011, carrying 2005's L-1 to sequential reviewer
+ * polls and the consolidation pass).
+ *
+ * The status read starts beside the interaction snapshot, so a bridge that
+ * reports state revisions answers both with one conditional request and an
+ * unchanged session reads no side route. A poll that answered something
+ * reads the status again, after the answers, because the earlier read may
+ * predate them; it supersedes that read even while it is pending. A bridge
+ * that has not reported revisions, or a provider without `observeSession`,
+ * keeps its full status read after the answers, as before.
+ */
+export async function observeUnattendedSession(input: {
+  provider: PassProvider;
+  sessionId: string;
+  requestId?: string;
+  /** Resolves to how many requests it answered. */
+  answerInteractions: () => Promise<number>;
+}): Promise<Awaited<ReturnType<typeof readProviderStatus>>> {
+  const { provider, sessionId } = input;
+  const started = startSessionObservation(provider, sessionId);
+  const answered = await input.answerInteractions();
+  const current =
+    answered > 0 && started ? provider.observeSession?.(sessionId, { fresh: true }) : started;
+  return readProviderStatus(provider, sessionId, input.requestId, current);
+}
+
+/**
  * `provider.observeSession(sessionId)` started now, for `readProviderStatus`
  * to await later, so a read of the same session made meanwhile joins it.
  * Its rejection is handled here, so a caller that drops it leaves no

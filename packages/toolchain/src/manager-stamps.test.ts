@@ -403,7 +403,7 @@ describe("one launch check for agents and support tools (plan item 3001, D-9)", 
     ).rejects.toThrow();
   });
 
-  test("a deferred periodic check trusts stamps at launch; the later full check repairs a tampered file", async () => {
+  test("an explicit repair rechecks a tampered file accepted by deferred stamps", async () => {
     const dataDir = await createDataDir();
     const fetchImpl = createFetch();
     const first = await launch(dataDir, fetchImpl);
@@ -433,12 +433,71 @@ describe("one launch check for agents and support tools (plan item 3001, D-9)", 
     // Deferring does not count as a full check: it stays due.
     expect((await stamps(dataDir)).fullCheckAt).toBe(forged.fullCheckAt);
 
-    // After the window: the desktop's later full check.
+    // A foreground full repair ignores the old stamps.
     const later = await launch(dataDir, fetchImpl, { ...due, fullVerification: true });
     expect(later.periodicFullCheckDeferred).toBeUndefined();
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(await readFile(await readlink(later.executables.codex))).toEqual(BODY);
     expect((await stamps(dataDir)).fullCheckAt).toBeGreaterThanOrEqual(forged.fullCheckAt);
+  });
+
+  test("optional activation publication can fall back to a verified required set", async () => {
+    const dataDir = await createDataDir();
+    const fetchImpl = bothFetch();
+    const artifacts = [artifact, support];
+    const combined = await launch(dataDir, fetchImpl, { artifacts });
+    const ghLink = path.join(combined.binDir, "gh");
+    await rm(ghLink);
+    await mkdir(ghLink);
+    const fallback = await launch(dataDir, fetchImpl, { artifacts, optionalArtifacts: ["gh"] });
+    expect(fallback.binDir).not.toBe(combined.binDir);
+    expect(await readdir(fallback.binDir)).toEqual(["codex"]);
+    expect(fallback.omitted).toEqual(["gh"]);
+    expect((await stamps(dataDir)).fullCheckAt).toBe(0);
+  });
+
+  test("the live audit fences a failed optional tool and preserves version files until startup repair", async () => {
+    const dataDir = await createDataDir();
+    const fetchImpl = bothFetch();
+    const artifacts = [artifact, support];
+    const combined = await launch(dataDir, fetchImpl, { artifacts });
+    const ghLink = path.join(combined.binDir, "gh");
+    const ghFile = await readlink(ghLink);
+    const corrupt = Buffer.alloc(SUPPORT_BODY.byteLength, 0x41);
+    await chmod(ghFile, 0o700);
+    await writeFile(ghFile, corrupt);
+    await chmod(ghFile, 0o500);
+    const offline = mock(async () => {
+      throw new Error("offline");
+    });
+    const launchRequiredTool = () => Bun.spawnSync([combined.executables.codex]).exitCode;
+    const audit = await launch(dataDir, offline, {
+      artifacts,
+      auditActivatedBinDir: combined.binDir,
+      beforeFinalVerificationForTests: async () => {
+        expect(launchRequiredTool()).toBe(0);
+        expect(await readFile(ghFile)).toEqual(corrupt);
+      },
+    });
+    expect(audit.omitted).toEqual(["gh"]);
+    expect(audit.binDir).toBe(combined.binDir);
+    expect(offline).not.toHaveBeenCalled();
+    expect(launchRequiredTool()).toBe(0);
+    expect(await readdir(audit.binDir)).toEqual(["codex"]);
+    expect(await readFile(ghFile)).toEqual(corrupt);
+    expect((await stamps(dataDir)).fullCheckAt).toBe(0);
+
+    const launchWithFailure = await launch(dataDir, offline, {
+      artifacts,
+      fullVerification: true,
+      optionalArtifacts: ["gh"],
+      timingsForTests: { downloadAttempts: 1 },
+    });
+    expect(launchWithFailure.omitted).toEqual(["gh"]);
+    expect((await stamps(dataDir)).fullCheckAt).toBe(0);
+    const next = await launch(dataDir, fetchImpl, { artifacts, deferPeriodicFullCheck: true });
+    expect(next.periodicFullCheckDeferred).toBe(true);
+    expect(await readFile(next.executables.gh)).toEqual(SUPPORT_BODY);
   });
 
   test("a missing stamp file still forces a full check even when deferral is asked for", async () => {

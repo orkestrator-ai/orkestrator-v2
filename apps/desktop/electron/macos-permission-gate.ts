@@ -8,7 +8,10 @@ import type { MacOsPermissionsStatus } from "@orkestrator/protocol/macos-permiss
  */
 export const PERMISSION_SPLASH_DELAY_MS = 300;
 
-type Splash = { close(): void; isDestroyed(): boolean };
+const PERMISSION_SPLASH_PAINT_TIMEOUT_MS = 2_000;
+const PERMISSION_SPLASH_VISIBLE_MS = 300;
+
+type Splash = { close(): void; isDestroyed(): boolean; firstPaint: Promise<boolean> };
 
 export type MacOsPermissionGate = {
   /**
@@ -42,12 +45,27 @@ export function startMacOsPermissionGate(options: {
     ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>));
   let splash: Promise<Splash | null> | null = null;
   let disposed = false;
+  let cancelWait: (() => void) | undefined;
+  const waitForSplash = (timeoutMs: number, paint?: Promise<boolean>) =>
+    new Promise<boolean>((resolve) => {
+      const finish = (painted: boolean) => {
+        clearTimer(timer);
+        cancelWait = undefined;
+        resolve(painted);
+      };
+      const timer = setTimer(() => finish(false), timeoutMs);
+      const cancel = () => finish(false);
+      cancelWait = cancel;
+      void paint?.then((painted) => {
+        if (cancelWait === cancel) finish(painted);
+      });
+    });
   const closeSplash = async () => {
     const window = await splash;
     if (window && !window.isDestroyed()) window.close();
   };
   const showSplash = () => {
-    if (splash || disposed) return;
+    if (splash || disposed) return splash;
     splash = options.createSplash().then(
       (window) => {
         // Disposed while it was loading: it is no longer wanted.
@@ -59,12 +77,26 @@ export function startMacOsPermissionGate(options: {
         return null;
       },
     );
+    return splash;
   };
   const timer = setTimer(showSplash, options.delayMs ?? PERMISSION_SPLASH_DELAY_MS);
   const settled = (async () => {
     try {
       const status = await options.probe();
-      if (status.missing.length > 0) showSplash();
+      if (status.missing.length > 0 && !disposed) {
+        const window = await showSplash();
+        if (
+          window &&
+          !disposed &&
+          !window.isDestroyed() &&
+          (await waitForSplash(PERMISSION_SPLASH_PAINT_TIMEOUT_MS, window.firstPaint)) &&
+          !disposed &&
+          !window.isDestroyed()
+        ) {
+          // Leave the explanation visible briefly after its first frame.
+          await waitForSplash(PERMISSION_SPLASH_VISIBLE_MS);
+        }
+      }
     } finally {
       clearTimer(timer);
       await closeSplash();
@@ -77,6 +109,7 @@ export function startMacOsPermissionGate(options: {
     settled,
     dispose() {
       disposed = true;
+      cancelWait?.();
       clearTimer(timer);
       void closeSplash();
     },

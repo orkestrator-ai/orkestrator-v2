@@ -98,26 +98,22 @@ export function summariseLaunchTimings(timings: readonly LaunchTiming[]): {
   toolchainPrepareMs?: StageSummary;
 } {
   if (timings.length === 0) throw new Error("No launches to summarise");
-  const order: string[] = [];
+  const byStage = new Map<string, { at: number[]; step: number[] }>();
   for (const timing of timings) {
-    const stages = Object.entries(timing.stages).sort((left, right) => left[1] - right[1]);
-    for (const [stage] of stages) if (!order.includes(stage)) order.push(stage);
-  }
-  const stages = order.map((stage, index) => {
-    const at: number[] = [];
-    const step: number[] = [];
-    for (const timing of timings) {
-      const value = timing.stages[stage];
-      if (value === undefined) continue;
-      at.push(value);
-      const previous = order
-        .slice(0, index)
-        .map((name) => timing.stages[name])
-        .filter((entry): entry is number => entry !== undefined);
-      step.push(value - (previous.length > 0 ? Math.max(...previous) : 0));
+    let previous = 0;
+    for (const [stage, atMs] of Object.entries(timing.stages).sort((a, b) => a[1] - b[1])) {
+      const values = byStage.get(stage) ?? { at: [], step: [] };
+      values.at.push(atMs);
+      values.step.push(atMs - previous);
+      byStage.set(stage, values);
+      previous = atMs;
     }
-    return { stage, atMs: summarise(at), stepMs: summarise(step) };
-  });
+  }
+  const stages = Array.from(byStage, ([stage, { at, step }]) => ({
+    stage,
+    atMs: summarise(at),
+    stepMs: summarise(step),
+  }));
   const login = timings.flatMap((timing) =>
     timing.loginShellMs === undefined ? [] : [timing.loginShellMs],
   );

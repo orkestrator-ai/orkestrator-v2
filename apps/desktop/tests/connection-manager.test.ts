@@ -1164,6 +1164,71 @@ describe("Electron connection manager", () => {
     expect(hellos()).toBe(dialled);
   });
 
+  test.each([
+    { status: 401, transport: "authentication-required" },
+    { status: 503, transport: "reconnecting" },
+    { status: 200, transport: "connected" },
+  ])("revalidates a remote after $status or suspension", async ({ status, transport }) => {
+    const local = localBackendHarness();
+    const stream = Promise.withResolvers<Response>();
+    const unhealthy = Promise.withResolvers<void>();
+    const hello = mock((input: unknown) => helloResponse(input));
+    globalThis.fetch = mock(async (input) =>
+      isHelloRequest(input) ? hello(input) : stream.promise,
+    ) as unknown as typeof fetch;
+    const manager = new ConnectionManager({
+      localBackend: local.backend,
+      secureStorage: secureStorage(),
+      onEvent: () => {},
+      onStateChange: () => {
+        if (
+          manager.getList().connections.some((connection) => connection.transport === transport)
+        ) {
+          unhealthy.resolve();
+        }
+      },
+    });
+    try {
+      await manager.initialize();
+      await manager.connect({ address: "https://desk.example", token });
+      const remote = manager.getList().activeConnectionId;
+      if (status === 200) (manager.backendForConnection(remote) as BackendHttpClient).suspend();
+      else {
+        stream.resolve(new Response(null, { status }));
+        await unhealthy.promise;
+      }
+      const before = hello.mock.calls.length;
+      await manager.bind("new-window", remote);
+      expect(hello.mock.calls.length).toBeGreaterThan(before);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  test("a second scope cannot reuse the first scope's workspace grant", async () => {
+    installHealthyRemoteFetch();
+    const manager = new ConnectionManager({
+      localBackend: localBackendHarness().backend,
+      secureStorage: secureStorage(),
+      onEvent: () => {},
+    });
+    try {
+      await manager.bind("owner", "local");
+      const workspaceId = "private";
+      const connectionId = `${WORKSPACE_CONNECTION_PREFIX}${workspaceId}`;
+      manager.retargetScopeToWorkspace("owner", {
+        workspaceId,
+        baseUrl: "https://leaf.example",
+        token,
+      });
+      await expect(manager.bind("other", connectionId)).rejects.toThrow("saved connection");
+      expect(manager.getConnectionId("owner")).toBe(connectionId);
+      await expect(manager.bind("other", "local")).resolves.toBeDefined();
+    } finally {
+      manager.dispose();
+    }
+  });
+
   test("falls back to Local when restoring a saved remote fails", async () => {
     const local = localBackendHarness({
       activeConnectionId: "remote-1",

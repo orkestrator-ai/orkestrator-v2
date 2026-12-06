@@ -119,3 +119,30 @@ export function createLaunchTimeline(
   };
   return timeline;
 }
+
+/** Tracks both milestones on the one window designated by startup. */
+export function trackStartupWindow(timeline: LaunchTimeline, onReady?: () => void) {
+  let loaded = false;
+  let painted = false;
+  let closed = false;
+  return {
+    created(window: { once(event: "ready-to-show" | "closed", callback: () => void): unknown }) {
+      timeline.mark("first-window-created");
+      window.once("closed", () => {
+        closed = true;
+      });
+      window.once("ready-to-show", () => {
+        if (closed) return;
+        timeline.mark("first-window-shown");
+        painted = true;
+        if (loaded) onReady?.();
+      });
+    },
+    loaded() {
+      if (closed) return;
+      timeline.mark("first-window-loaded");
+      loaded = true;
+      if (painted) onReady?.();
+    },
+  };
+}

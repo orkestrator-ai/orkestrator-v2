@@ -28,11 +28,25 @@ function run(scenario: string): string[] {
 }
 
 describe("main.ts service composition", () => {
+  test.each([
+    ["stop-path", 0],
+    ["preflight-fails", 1],
+  ])("cancels pending PATH discovery for %s and does not start services", (scenario, code) => {
+    expect(run(scenario)).toEqual([
+      "path:started",
+      "watchdog:armed",
+      "gateway-port-policy",
+      "path:cancelled",
+      `exit:${code}`,
+    ]);
+  });
   test("publishes before readiness and updater start; releases preview, gateway, descriptor, backend", () => {
     expect(run("success")).toEqual([
       "path:started",
       "watchdog:armed",
+      "gateway-port-policy",
       "path:settled",
+      "ssh-agent:discovery",
       "backend:init",
       "gateway:start",
       "preview:start",
@@ -52,7 +66,9 @@ describe("main.ts service composition", () => {
     expect(run("descriptor-fails")).toEqual([
       "path:started",
       "watchdog:armed",
+      "gateway-port-policy",
       "path:settled",
+      "ssh-agent:discovery",
       "backend:init",
       "gateway:start",
       "preview:start",
@@ -70,7 +86,9 @@ describe("main.ts service composition", () => {
     expect(run("stop-preview")).toEqual([
       "path:started",
       "watchdog:armed",
+      "gateway-port-policy",
       "path:settled",
+      "ssh-agent:discovery",
       "backend:init",
       "gateway:start",
       "preview:start",
@@ -84,7 +102,9 @@ describe("main.ts service composition", () => {
     expect(run("gateway-fails")).toEqual([
       "path:started",
       "watchdog:armed",
+      "gateway-port-policy",
       "path:settled",
+      "ssh-agent:discovery",
       "backend:init",
       "gateway:start",
       "gateway:stop",
@@ -96,7 +116,9 @@ describe("main.ts service composition", () => {
     expect(run("init-fails")).toEqual([
       "path:started",
       "watchdog:armed",
+      "gateway-port-policy",
       "path:settled",
+      "ssh-agent:discovery",
       "backend:init",
       "backend:shutdown",
       "exit:1",

@@ -44,15 +44,19 @@ stub("../shutdown.ts", {
     exited.resolve();
   },
 });
-// The login shell settles only after startup has moved on (the watchdog is the
-// last step before the await), so the events show what runs alongside it and
-// that nothing PATH-dependent (the backend's init) starts before it settles.
+// Hold PATH until preflight has reached the gateway port diagnostics.
 let settlePath: () => void = () => {};
 stub("../core/fix-path.ts", {
-  fixPath: () => {
+  fixPath: ({ signal }: { signal: AbortSignal }) => {
     event("path:started");
     return new Promise<void>((resolve) => {
+      const abort = () => {
+        event("path:cancelled");
+        resolve();
+      };
+      signal.addEventListener("abort", abort, { once: true });
       settlePath = () => {
+        signal.removeEventListener("abort", abort);
         event("path:settled");
         resolve();
       };
@@ -60,15 +64,26 @@ stub("../core/fix-path.ts", {
   },
 });
 stub("../core/agent-tools.ts", { dropInheritedAgentToolConnection: () => {} });
-stub("../gateway-port-policy.ts", { logGatewayPortPolicy: async () => {} });
-stub("../ssh-agent-socket.ts", { configureSshAgentSocketEnvironment: async () => null });
+stub("../gateway-port-policy.ts", {
+  logGatewayPortPolicy: async () => {
+    event("gateway-port-policy");
+    if (scenario === "stop-path") process.emit("SIGTERM");
+    else if (scenario === "preflight-fails") throw new Error("Preflight failed");
+    else setTimeout(settlePath, 0);
+  },
+});
+stub("../ssh-agent-socket.ts", {
+  configureSshAgentSocketEnvironment: async () => {
+    event("ssh-agent:discovery");
+    return null;
+  },
+});
 mock.module("@orkestrator/toolchain/manager", () => ({
   leaseActivatedToolchainSet: async () => {},
 }));
 mock.module("@orkestrator/protocol/parent-watchdog", () => ({
   startReparentWatchdog: () => {
     event("watchdog:armed");
-    setTimeout(() => settlePath(), 20);
   },
 }));
 mock.module("@orkestrator/protocol/node/host-cpu-times", () => ({

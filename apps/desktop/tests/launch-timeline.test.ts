@@ -1,11 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { describe, expect, mock, test } from "bun:test";
 import { BACKEND_STARTUP_PHASES } from "@orkestrator/protocol/backend-startup";
 import {
   createLaunchTimeline,
+  trackStartupWindow,
   isLaunchStage,
   LAUNCH_STAGES,
   type LaunchTimelineSink,
 } from "../electron/launch-timeline.js";
+
+import { schedulePeriodicToolchainFullCheck } from "../electron/toolchain-startup.js";
 
 function recordingSink() {
   const marks: Array<Parameters<LaunchTimelineSink["mark"]>[0]> = [];
@@ -53,6 +57,50 @@ describe("launch timeline", () => {
     timeline.mark("first-window-created");
     expect(completes).toHaveLength(1);
     expect(timeline.snapshot()["first-window-created"]).toBeUndefined();
+  });
+
+  test("only the startup window can start maintenance, and will-quit aborts and reports it", async () => {
+    const { sink, completes } = recordingSink();
+    const app = new EventEmitter();
+    const first = new EventEmitter();
+    const later = new EventEmitter();
+    const check = mock(
+      (signal: AbortSignal) =>
+        new Promise<boolean>((resolve) => {
+          signal.addEventListener("abort", () => resolve(false), { once: true });
+        }),
+    );
+    const report = mock((_outcome: string, _durationMs: number) => {});
+    const audit = schedulePeriodicToolchainFullCheck({
+      onQuit: (cancel) => {
+        app.once("will-quit", cancel);
+        return () => {
+          app.off("will-quit", cancel);
+        };
+      },
+      check,
+      report,
+    });
+    let audited: Promise<void> | undefined;
+    const startup = trackStartupWindow(createLaunchTimeline({ sink }), () => {
+      audited = audit.windowReady();
+    });
+    try {
+      startup.created(first);
+      startup.loaded();
+      later.emit("ready-to-show");
+      expect(completes).toHaveLength(0);
+      expect(check).not.toHaveBeenCalled();
+      first.emit("ready-to-show");
+      expect(completes).toHaveLength(1);
+      expect(check).toHaveBeenCalledTimes(1);
+      app.emit("will-quit");
+      await audited;
+      expect(report).toHaveBeenCalledWith("aborted", expect.any(Number));
+      expect(app.listenerCount("will-quit")).toBe(0);
+    } finally {
+      audit.dispose();
+    }
   });
 
   test("lists every backend phase between the spawn and the ready line", () => {

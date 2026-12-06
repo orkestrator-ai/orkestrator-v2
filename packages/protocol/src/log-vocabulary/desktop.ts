@@ -136,6 +136,7 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
         "The first window was shown; one line with every stage's atMs, for reading a launch at a glance.",
       "toolchain.full-check-ready":
         "The periodic full toolchain check ran after the first window; durationMs is how long it took.",
+      "toolchain.full-check-aborted": "The periodic full toolchain check was cancelled on quit.",
       "toolchain.full-check-failed":
         "The periodic full toolchain check after the first window failed; the next launch repeats it.",
     },

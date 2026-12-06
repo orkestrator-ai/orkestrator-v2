@@ -31,6 +31,23 @@ describe("launch timings", () => {
     expect(parseLaunchTiming("")).toBeNull();
   });
 
+  test("calculates each step from the previous mark in the same sample", () => {
+    const { stages } = summariseLaunchTimings([
+      { stages: { start: 5, paint: 20, load: 25 }, totalMs: 25 },
+      { stages: { start: 5, load: 15, paint: 19 }, totalMs: 19 },
+    ]);
+    expect(stages.find(({ stage }) => stage === "load")?.stepMs).toEqual({
+      min: 5,
+      max: 10,
+      median: 8,
+    });
+    expect(stages.find(({ stage }) => stage === "paint")?.stepMs).toEqual({
+      min: 4,
+      max: 15,
+      median: 10,
+    });
+  });
+
   test("summarises when each stage was reached and how long its step took", () => {
     const summary = summariseLaunchTimings([
       { stages: { a: 100, b: 300 }, totalMs: 300 },

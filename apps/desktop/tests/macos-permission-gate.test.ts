@@ -15,9 +15,10 @@ const MISSING: MacOsPermissionsStatus = {
   ],
 };
 
-function fakeSplash() {
+function fakeSplash(firstPaint = Promise.resolve(true)) {
   const window = {
     closed: false,
+    firstPaint,
     close: mock(() => (window.closed = true)),
     isDestroyed: () => window.closed,
   };
@@ -80,14 +81,36 @@ describe("macOS permission gate", () => {
     expect(splash.close).toHaveBeenCalledTimes(1);
   });
 
-  test("a missing permission shows the splash as before, then closes it", async () => {
+  test("a fast denial keeps the splash open through load, paint and its visible interval", async () => {
     const timers = manualTimers();
-    const splash = fakeSplash();
-    const createSplash = mock(async () => splash);
-    const gate = startMacOsPermissionGate({ probe: async () => MISSING, createSplash, ...timers });
-    await gate.settled;
-    expect(createSplash).toHaveBeenCalledTimes(1);
-    expect(splash.close).toHaveBeenCalledTimes(1);
+    const load = Promise.withResolvers<ReturnType<typeof fakeSplash>>();
+    const paint = Promise.withResolvers<boolean>();
+    const splash = fakeSplash(paint.promise);
+    const waitingForPaint = Promise.withResolvers<void>();
+    const waitingWhileVisible = Promise.withResolvers<void>();
+    const gate = startMacOsPermissionGate({
+      probe: async () => MISSING,
+      createSplash: () => load.promise,
+      ...timers,
+      setTimer(callback, ms) {
+        if (ms === 2_000) waitingForPaint.resolve();
+        else if (ms === 300 && timers.pending === 1) waitingWhileVisible.resolve();
+        return timers.setTimer(callback);
+      },
+    });
+    try {
+      load.resolve(splash);
+      await waitingForPaint.promise;
+      expect(splash.close).not.toHaveBeenCalled();
+      paint.resolve(true);
+      await waitingWhileVisible.promise;
+      expect(splash.close).not.toHaveBeenCalled();
+      timers.fire();
+      await gate.settled;
+      expect(splash.close).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.dispose();
+    }
   });
 
   test("a failing probe rejects the gate after closing the splash, without an unhandled rejection", async () => {

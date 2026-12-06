@@ -301,7 +301,7 @@ describe("toolchain startup orchestration", () => {
         dataDir: "/data",
         artifacts,
         ensure,
-        fetchImpl: mock(async () => new Response()),
+        binDir: "/data/toolchains/bin/combined",
         logError: mock(() => undefined),
       }),
     ).resolves.toBe(true);
@@ -309,7 +309,7 @@ describe("toolchain startup orchestration", () => {
     expect(later?.fullVerification).toBe(true);
     expect(later?.deferPeriodicFullCheck).toBeUndefined();
     expect(later?.artifacts?.map((artifact) => artifact.name)).toEqual(["claude", "gh"]);
-    expect(later?.optionalArtifacts).toEqual(["gh"]);
+    expect(later?.auditActivatedBinDir).toBe("/data/toolchains/bin/combined");
   });
 
   test("a failed later full check is logged, not thrown", async () => {
@@ -322,11 +322,29 @@ describe("toolchain startup orchestration", () => {
         ensure: mock(async () => {
           throw error;
         }),
-        fetchImpl: mock(async () => new Response()),
+        binDir: "/data/toolchains/bin/combined",
         logError,
       }),
     ).resolves.toBe(false);
     expect(logError).toHaveBeenCalledWith(error);
+  });
+
+  test("an audit with a fenced tool does not report success", async () => {
+    const ensure = mock(async () => ({
+      rootDir: "/data/toolchains",
+      binDir: "/data/toolchains/bin/combined",
+      executables: {} as PinnedToolchainResult["executables"],
+      omitted: ["gh"] as const,
+    }));
+    await expect(
+      runPeriodicToolchainFullCheck({
+        dataDir: "/data",
+        binDir: "/data/toolchains/bin/combined",
+        ensure,
+        artifacts: [],
+        logError: mock(() => {}),
+      }),
+    ).resolves.toBe(false);
   });
 
   test("quits after a rejected retry prompt and handles non-Error failures", async () => {

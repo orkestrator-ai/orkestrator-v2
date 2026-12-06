@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { createLogger } from "@orkestrator/protocol/logger";
@@ -30,6 +30,7 @@ function commonBinDirs(): string[] {
 
 /** How long a login shell may take to print its PATH before it is abandoned. */
 export const LOGIN_SHELL_TIMEOUT_MS = 5_000;
+type SpawnLoginShell = (shell: string, args: string[], options: SpawnOptions) => ChildProcess;
 
 /** A login shell's PATH is one line; anything this large is not one. */
 const MAX_LOGIN_SHELL_OUTPUT_BYTES = 1024 * 1024;
@@ -44,24 +45,39 @@ const MAX_LOGIN_SHELL_OUTPUT_BYTES = 1024 * 1024;
  * exit: a profile that leaves a background process holding stdout open would
  * otherwise keep the pipe, and so this promise, open past it.
  */
-function loginShellPath(timeoutMs: number): Promise<string | null> {
+function loginShellPath(
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  spawnShell: SpawnLoginShell,
+): Promise<string | null> {
   const shell = process.env.SHELL;
-  if (!shell) return Promise.resolve(null);
+  if (!shell || signal?.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
     let output = "";
     let bytes = 0;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const finish = (value: string | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
+      signal?.removeEventListener("abort", abandon);
+      child?.stdout?.destroy();
       resolve(value);
     };
-    let child: ReturnType<typeof spawn>;
+    let child: ChildProcess | undefined;
+    const abandon = () => {
+      try {
+        if (child?.pid !== undefined) process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // Already gone.
+      }
+      finish(null);
+    };
     try {
       // In a process group of its own, so giving up on it also stops whatever
       // the profile started; this is the only group signalled here.
-      child = spawn(shell, ["-ilc", 'command -v node >/dev/null 2>&1; printf %s "$PATH"'], {
+      child = spawnShell(shell, ["-ilc", 'command -v node >/dev/null 2>&1; printf %s "$PATH"'], {
         stdio: ["ignore", "pipe", "ignore"],
         detached: true,
       });
@@ -69,23 +85,13 @@ function loginShellPath(timeoutMs: number): Promise<string | null> {
       finish(null);
       return;
     }
-    const stop = () => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, "SIGTERM");
-      } catch {
-        // Already gone.
-      }
-    };
-    const deadline = setTimeout(() => {
-      stop();
-      finish(null);
-    }, timeoutMs);
+    deadline = setTimeout(abandon, timeoutMs);
+    signal?.addEventListener("abort", abandon, { once: true });
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
       bytes += Buffer.byteLength(chunk);
       if (bytes > MAX_LOGIN_SHELL_OUTPUT_BYTES) {
-        stop();
-        finish(null);
+        abandon();
         return;
       }
       output += chunk;
@@ -113,13 +119,19 @@ export async function fixPath(
   options: {
     /** Tests replace the login-shell deadline; the backend uses the default. */
     loginShellTimeoutMs?: number;
+    signal?: AbortSignal;
+    spawnForTests?: SpawnLoginShell;
   } = {},
 ): Promise<void> {
   if (process.platform === "win32") return;
 
   const separator = path.delimiter;
   const loginShellStartedAt = performance.now();
-  const loginPath = await loginShellPath(options.loginShellTimeoutMs ?? LOGIN_SHELL_TIMEOUT_MS);
+  const loginPath = await loginShellPath(
+    options.loginShellTimeoutMs ?? LOGIN_SHELL_TIMEOUT_MS,
+    options.signal,
+    options.spawnForTests ?? spawn,
+  );
   const loginShellMs = Math.round(performance.now() - loginShellStartedAt);
   const fromShell = (loginPath ?? "").split(separator).filter(Boolean);
   // Read after the shell: nothing else may change PATH meanwhile, but if it

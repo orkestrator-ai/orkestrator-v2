@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { discoverSessionSshAgentSockets } from "../ssh-agent-socket.js";
 import { fixPath } from "./fix-path.js";
 
 const originalPath = process.env.PATH;
@@ -129,6 +131,57 @@ describe("fixPath", () => {
     const entries = process.env.PATH?.split(path.delimiter) ?? [];
     expect(entries.slice(0, 2)).toEqual(["/opt/inherited", "/usr/bin"]);
     expect(entries).not.toContain("/opt/too-late");
+  });
+
+  unixTest("falls back when spawning the shell throws synchronously", async () => {
+    process.env.SHELL = "/bin/sh";
+    process.env.PATH = "/inherited";
+    await fixPath({
+      spawnForTests: () => {
+        throw new Error("spawn failed");
+      },
+    });
+    expect(process.env.PATH?.split(path.delimiter)).toContain("/opt/homebrew/bin");
+    expect(process.env.PATH?.split(path.delimiter)[0]).toBe("/inherited");
+  });
+
+  unixTest("aborting PATH discovery terminates the owned login shell", async () => {
+    process.env.SHELL = await fakeShell("exec /bin/sleep 30");
+    const abort = new AbortController();
+    const exited = Promise.withResolvers<NodeJS.Signals | null>();
+    const spawned = Promise.withResolvers<void>();
+    const pending = fixPath({
+      signal: abort.signal,
+      loginShellTimeoutMs: 50_000,
+      spawnForTests: (...args) => {
+        const child = spawn(...args);
+        child.once("spawn", () => spawned.resolve());
+        child.once("exit", (_code, signal) => exited.resolve(signal));
+        return child;
+      },
+    });
+    await spawned.promise;
+    abort.abort();
+    await pending;
+    expect(await exited.promise).toBe("SIGTERM");
+  });
+
+  unixTest("session discovery finds gpgconf from a delayed login PATH", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-gpg-path-"));
+    tempDirectories.push(root);
+    const socket = path.join(root, "ssh-agent.sock");
+    await fs.writeFile(
+      path.join(root, "gpgconf"),
+      `#!/bin/sh
+printf '%s\n' '${socket}'
+`,
+      { mode: 0o755 },
+    );
+    await fs.writeFile(path.join(root, "launchctl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    process.env.SHELL = await fakeShell(`/bin/sleep 0.1; printf '%s' '${root}'`);
+    process.env.PATH = "/inherited";
+    await fixPath({ loginShellTimeoutMs: 50_000 });
+    expect(await discoverSessionSshAgentSockets("darwin")).toEqual([socket]);
   });
 
   unixTest("a failing login shell keeps the inherited PATH", async () => {

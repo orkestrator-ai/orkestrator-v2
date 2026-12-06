@@ -87,37 +87,62 @@ function supportToolNames(artifacts: readonly ToolchainArtifact[]): ToolchainArt
     .map((artifact) => artifact.name);
 }
 
-/**
- * The periodic full toolchain check the launch check deferred: hashes every
- * installed file of the same set, repairing any that fail, with no prompt and
- * no progress window. Run after the first window, so a weekly launch no longer
- * waits on it; a failure is logged and leaves the check due for the next
- * launch. The stamp check that ran at launch still guarded what was executed.
- */
+/** Verify the live activation and leave failed versions for startup repair. */
 export async function runPeriodicToolchainFullCheck(options: {
   dataDir: string;
+  binDir: string;
   ensure(options: EnsurePinnedToolchainsOptions): Promise<PinnedToolchainResult>;
-  fetchImpl: NonNullable<EnsurePinnedToolchainsOptions["fetchImpl"]>;
   artifacts?: readonly ToolchainArtifact[];
   signal?: AbortSignal;
   logError(error: unknown): void;
 }): Promise<boolean> {
-  const artifacts = options.artifacts ?? pinnedToolchainArtifacts();
   try {
-    await options.ensure({
+    const result = await options.ensure({
       dataDir: options.dataDir,
-      fetchImpl: options.fetchImpl,
-      artifacts,
-      optionalArtifacts: supportToolNames(artifacts),
-      onOptionalFailure: (_name, error) => options.logError(error),
+      artifacts: options.artifacts ?? pinnedToolchainArtifacts(),
+      auditActivatedBinDir: options.binDir,
       fullVerification: true,
+      onOptionalFailure: (_name, error) => options.logError(error),
       ...(options.signal ? { signal: options.signal } : {}),
     });
-    return true;
+    return !result.omitted?.length;
   } catch (error) {
-    options.logError(error);
+    if (!options.signal?.aborted) options.logError(error);
     return false;
   }
+}
+
+/** Own the deferred audit from startup window creation through quit. */
+export function schedulePeriodicToolchainFullCheck(options: {
+  onQuit(callback: () => void): () => void;
+  check(signal: AbortSignal): Promise<boolean>;
+  report(outcome: "ready" | "failed" | "aborted", durationMs: number): void;
+}) {
+  const abort = new AbortController();
+  let started = false;
+  const dispose = () => {
+    abort.abort();
+    unsubscribe();
+  };
+  const unsubscribe = options.onQuit(dispose);
+  return {
+    dispose,
+    async windowReady(): Promise<void> {
+      if (started || abort.signal.aborted) return;
+      started = true;
+      const startedAt = performance.now();
+      let ok = false;
+      try {
+        ok = await options.check(abort.signal).catch(() => false);
+      } finally {
+        unsubscribe();
+        options.report(
+          abort.signal.aborted ? "aborted" : ok ? "ready" : "failed",
+          Math.round(performance.now() - startedAt),
+        );
+      }
+    },
+  };
 }
 
 export async function preparePinnedToolchains(options: {

@@ -10,22 +10,22 @@
  * `--mode cold` resets the profile (keeping its downloaded toolchains) before
  * every run, so each launch opens fresh storage; `warm` restarts it as it is.
  * Arguments after `--` go to `dev:test`. The summary is printed and written to
- * `output/launch-timings/<label>-<mode>.json`. Only this script's own profile
- * is started, stopped or reset; no production data directory is read.
+ * `output/launch-timings/<label>-<mode>.json`. Use a disposable profile. Host seeding and agent credentials are disabled.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
+import { parseAgentTestArguments } from "./dev/arguments.js";
+import { stopTrackedRuntimeProcesses } from "./dev/lifecycle.js";
+import type { RuntimeStatusManifest } from "../electron/runtime-profile.js";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import {
   parseLaunchTiming,
   summariseLaunchTimings,
   type LaunchTiming,
 } from "./dev/launch-timings.js";
-
-installFatalRejectionGuard({ label: "[measure-launch]" });
 
 const repoRoot = path.resolve(import.meta.dir, "../../..");
 const scripts = path.join(repoRoot, "apps/desktop/scripts");
@@ -35,24 +35,10 @@ function argumentValue(args: string[], name: string): string | undefined {
   return index === -1 ? undefined : args[index + 1];
 }
 
-const separator = process.argv.indexOf("--");
-const own = separator === -1 ? process.argv.slice(2) : process.argv.slice(2, separator);
-const devTestArgs = separator === -1 ? [] : process.argv.slice(separator + 1);
-const profile = argumentValue(own, "--profile");
-const runs = Number(argumentValue(own, "--runs") ?? "5");
-const mode = argumentValue(own, "--mode") ?? "warm";
-const label = argumentValue(own, "--label") ?? "head";
-if (!profile || !Number.isInteger(runs) || runs < 1 || (mode !== "warm" && mode !== "cold")) {
-  console.error(
-    "Usage: measure-launch.ts --profile <name> [--runs 5] [--mode warm|cold] [--label head] [-- <dev:test arguments>]",
-  );
-  process.exit(2);
-}
-
 const environment = { ...process.env, ORKESTRATOR_HOST_REACHABILITY_CHECK: "off" };
 
 function runScript(script: string, args: string[]): { status: number | null; stdout: string } {
-  const result = spawnSync("bun", [path.join(scripts, script), ...args], {
+  const result = spawnSync(process.execPath, [path.join(scripts, script), ...args], {
     cwd: repoRoot,
     env: environment,
     encoding: "utf8",
@@ -61,12 +47,76 @@ function runScript(script: string, args: string[]): { status: number | null; std
   return { status: result.status, stdout: result.stdout };
 }
 
-function profileStatus(): { status?: string; logDir?: string } | null {
-  const result = runScript("dev-status.ts", ["--profile", profile!, "--json"]);
+type ProfileStatus = RuntimeStatusManifest & { live: Record<string, boolean> };
+
+function profileStatus(profile: string): ProfileStatus {
+  const result = runScript("dev-status.ts", ["--profile", profile, "--json"]);
+  const status = JSON.parse(result.stdout) as ProfileStatus;
+  if (typeof status.status !== "string" || !status.live) {
+    throw new Error("The launcher returned an invalid profile status");
+  }
+  return status;
+}
+
+export function benchmarkLauncherArgs(profile: string, forwarded: string[]): string[] {
+  const args = ["--profile", profile, "--no-host-seed", "--no-agent-credentials", ...forwarded];
   try {
-    return JSON.parse(result.stdout) as { status?: string; logDir?: string };
-  } catch {
-    return null;
+    if (forwarded.includes("--profile")) throw new Error("A second --profile is not allowed");
+    parseAgentTestArguments(args);
+  } catch (error) {
+    throw new Error("Benchmark arguments must keep the selected profile isolated", {
+      cause: error,
+    });
+  }
+  return args;
+}
+
+type MeasurementStatus = {
+  status: string;
+  logDir?: string;
+  live: Record<string, boolean>;
+  pids?: { launcher?: number };
+};
+
+export async function measureProfileLaunch<T extends MeasurementStatus>(options: {
+  status(): T;
+  reset?(): void;
+  launch(): { pid: number; hasExited(): boolean; cancel(): void };
+  stop(status: T): Promise<void>;
+  timing(logDir: string): Promise<LaunchTiming | null>;
+}): Promise<LaunchTiming> {
+  if (Object.values(options.status().live).some(Boolean)) {
+    throw new Error("The benchmark profile already has live processes");
+  }
+  options.reset?.();
+  const launcher = options.launch();
+  const owns = (status: T) =>
+    status.live.launcher && status.pids?.launcher === launcher.pid && !launcher.hasExited();
+  try {
+    const ready = await waitFor("the owned profile to be ready", 15 * 60_000, async () => {
+      if (launcher.hasExited()) throw new Error("The benchmark launcher exited before readiness");
+      const status = options.status();
+      if (Object.values(status.live).some(Boolean) && !owns(status)) {
+        throw new Error("The profile manifest belongs to another launcher");
+      }
+      if (owns(status) && status.status === "failed")
+        throw new Error("The benchmark profile failed");
+      return owns(status) && status.status === "ready" && status.logDir ? status : null;
+    });
+    return await waitFor("the launch to complete", 60_000, async () => {
+      if (!owns(options.status())) throw new Error("The benchmark launcher lost ownership");
+      const timing = await options.timing(ready.logDir!);
+      if (timing && !owns(options.status()))
+        throw new Error("The benchmark launcher lost ownership");
+      return timing;
+    });
+  } finally {
+    try {
+      const current = options.status();
+      if (owns(current)) await options.stop(current);
+    } finally {
+      if (!launcher.hasExited()) launcher.cancel();
+    }
   }
 }
 
@@ -86,60 +136,108 @@ async function waitFor<T>(
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-async function measureOnce(run: number, outputDir: string): Promise<LaunchTiming> {
-  if (mode === "cold") {
-    const reset = runScript("dev-reset.ts", ["--profile", profile!, "--keep-toolchains"]);
-    if (reset.status !== 0) throw new Error(`dev:reset failed for run ${run}`);
-  }
-  const launcherLog = path.join(outputDir, `${label}-${mode}-${run}-launcher.log`);
-  const output = openSync(launcherLog, "w");
-  // The launcher this script spawned, and only it, is waited on below.
-  const launcher = spawn(
-    "bun",
-    [path.join(scripts, "dev-test.ts"), "--profile", profile!, ...devTestArgs],
-    {
-      cwd: repoRoot,
-      env: environment,
-      stdio: ["ignore", output, output],
-    },
-  );
-  const exited = new Promise<void>((resolve) => launcher.once("exit", () => resolve()));
-  try {
-    const status = await waitFor("the profile to be ready", 15 * 60_000, async () => {
-      const current = profileStatus();
-      if (current?.status === "failed")
-        throw new Error(`Profile failed to start; see ${launcherLog}`);
-      return current?.status === "ready" && current.logDir ? current : null;
-    });
-    return await waitFor("the launch to complete", 60_000, async () =>
-      parseLaunchTiming(
-        await readFile(path.join(status.logDir!, "electron.log"), "utf8").catch(() => ""),
-      ),
+async function main(): Promise<void> {
+  installFatalRejectionGuard({ label: "[measure-launch]" });
+  const separator = process.argv.indexOf("--");
+  const own = separator === -1 ? process.argv.slice(2) : process.argv.slice(2, separator);
+  const devTestArgs = separator === -1 ? [] : process.argv.slice(separator + 1);
+  const requestedProfile = argumentValue(own, "--profile");
+  const runs = Number(argumentValue(own, "--runs") ?? "5");
+  const mode = argumentValue(own, "--mode") ?? "warm";
+  const label = argumentValue(own, "--label") ?? "head";
+  if (
+    !requestedProfile ||
+    !Number.isInteger(runs) ||
+    runs < 1 ||
+    (mode !== "warm" && mode !== "cold")
+  ) {
+    console.error(
+      "Usage: measure-launch.ts --profile <name> [--runs 5] [--mode warm|cold] [--label head] [-- <dev:test arguments>]",
     );
-  } finally {
-    runScript("dev-stop.ts", ["--profile", profile!]);
-    await Promise.race([exited, sleep(60_000)]);
-    closeSync(output);
+    process.exit(2);
   }
+
+  const profile = requestedProfile;
+  const args = benchmarkLauncherArgs(profile, devTestArgs);
+  async function measureOnce(run: number, outputDir: string): Promise<LaunchTiming> {
+    const launcherLog = path.join(outputDir, `${label}-${mode}-${run}-launcher.log`);
+    let spawnError: Error | undefined;
+    const measure = () =>
+      measureProfileLaunch({
+        status: () => profileStatus(profile),
+        ...(mode === "cold"
+          ? {
+              reset: () => {
+                const reset = runScript("dev-reset.ts", [
+                  "--profile",
+                  profile,
+                  "--keep-toolchains",
+                ]);
+                if (reset.status !== 0) throw new Error(`dev:reset failed for run ${run}`);
+              },
+            }
+          : {}),
+        launch() {
+          const output = openSync(launcherLog, "w");
+          try {
+            const child = spawn(process.execPath, [path.join(scripts, "dev-test.ts"), ...args], {
+              cwd: repoRoot,
+              env: environment,
+              stdio: ["ignore", output, output],
+            });
+            child.once("error", (error) => {
+              spawnError = error;
+            });
+            return {
+              pid: child.pid ?? -1,
+              hasExited: () => !!spawnError || child.exitCode !== null || child.signalCode !== null,
+              cancel: () => {
+                child.kill("SIGTERM");
+              },
+            };
+          } finally {
+            closeSync(output);
+          }
+        },
+        async stop(status) {
+          const survivors = await stopTrackedRuntimeProcesses(status);
+          if (survivors.length > 0)
+            throw new Error(`Benchmark processes survived: ${survivors.join(", ")}`);
+        },
+        timing: async (logDir) =>
+          parseLaunchTiming(
+            await readFile(path.join(logDir, "electron.log"), "utf8").catch(() => ""),
+          ),
+      });
+    try {
+      return await measure();
+    } catch (error) {
+      throw new Error(`Benchmark run ${run} failed. Launcher log: ${launcherLog}`, {
+        cause: spawnError ?? error,
+      });
+    }
+  }
+
+  const outputDir = path.join(repoRoot, "output", "launch-timings");
+  await mkdir(outputDir, { recursive: true });
+  const timings: LaunchTiming[] = [];
+  for (let run = 1; run <= runs; run += 1) {
+    const timing = await measureOnce(run, outputDir);
+    timings.push(timing);
+    console.log(`run ${run}/${runs} (${mode}): first window at ${timing.totalMs} ms`);
+  }
+  const summary = { label, mode, ...summariseLaunchTimings(timings), launches: timings };
+  const file = path.join(outputDir, `${label}-${mode}.json`);
+  await writeFile(file, `${JSON.stringify(summary, null, 2)}\n`);
+  console.log(
+    `total median ${summary.totalMs.median} ms (min ${summary.totalMs.min}, max ${summary.totalMs.max})`,
+  );
+  for (const stage of summary.stages) {
+    console.log(
+      `${stage.stage.padEnd(28)} at ${String(stage.atMs.median).padStart(6)} ms  step ${String(stage.stepMs.median).padStart(6)} ms`,
+    );
+  }
+  console.log(`Wrote ${file}`);
 }
 
-const outputDir = path.join(repoRoot, "output", "launch-timings");
-await mkdir(outputDir, { recursive: true });
-const timings: LaunchTiming[] = [];
-for (let run = 1; run <= runs; run += 1) {
-  const timing = await measureOnce(run, outputDir);
-  timings.push(timing);
-  console.log(`run ${run}/${runs} (${mode}): first window at ${timing.totalMs} ms`);
-}
-const summary = { label, mode, ...summariseLaunchTimings(timings), launches: timings };
-const file = path.join(outputDir, `${label}-${mode}.json`);
-await writeFile(file, `${JSON.stringify(summary, null, 2)}\n`);
-console.log(
-  `total median ${summary.totalMs.median} ms (min ${summary.totalMs.min}, max ${summary.totalMs.max})`,
-);
-for (const stage of summary.stages) {
-  console.log(
-    `${stage.stage.padEnd(28)} at ${String(stage.atMs.median).padStart(6)} ms  step ${String(stage.stepMs.median).padStart(6)} ms`,
-  );
-}
-console.log(`Wrote ${file}`);
+if (import.meta.main) await main();

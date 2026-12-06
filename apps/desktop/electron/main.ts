@@ -82,6 +82,7 @@ import {
   createToolchainProgressController,
   preparePinnedToolchains,
   runPeriodicToolchainFullCheck,
+  schedulePeriodicToolchainFullCheck,
 } from "./toolchain-startup.js";
 import {
   applyAgentTestPlatformSelection,
@@ -225,7 +226,7 @@ import { applyLogDetail } from "@orkestrator/protocol/node/log-policy";
 import { createLiveLogPolicy } from "./live-log-policy.js";
 import { createUpdaterLibraryLogger } from "./updater-log.js";
 import { desktopDevMode } from "./dev-mode.js";
-import { createLaunchTimeline } from "./launch-timeline.js";
+import { createLaunchTimeline, trackStartupWindow } from "./launch-timeline.js";
 import { startMacOsPermissionGate } from "./macos-permission-gate.js";
 
 configureLoggerFromEnvironment(process.env);
@@ -1003,7 +1004,10 @@ function createMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function createWindow(connectionId?: string): Promise<void> {
+async function createWindow(
+  connectionId?: string,
+  startupWindow?: ReturnType<typeof trackStartupWindow>,
+): Promise<void> {
   if (!connectionManager) throw new Error("Connections are not initialized");
   if (quitReopen.isQuitting()) throw new Error(`${productName} is quitting`);
   const currentContext = focusedContext();
@@ -1065,8 +1069,7 @@ async function createWindow(connectionId?: string): Promise<void> {
       openDevTools: !hiddenWindows,
       beforeLoad: (createdWindow) => {
         allocation.window = createdWindow;
-        launchTimeline.mark("first-window-created");
-        createdWindow.once("ready-to-show", () => launchTimeline.mark("first-window-shown"));
+        startupWindow?.created(createdWindow);
         const emitToOwner = (event: string, payload: unknown) =>
           emitToWindow(createdWindow, event, payload);
         installRemoteGatewayRequestAuth(
@@ -1124,6 +1127,7 @@ async function createWindow(connectionId?: string): Promise<void> {
       },
     });
     windowAllClosedQuit.markMainWindowCreated();
+    startupWindow?.loaded();
   } catch (error) {
     cleanupFailedDesktopWindow({
       window: allocation.window,
@@ -1453,8 +1457,25 @@ async function startApplication(): Promise<void> {
   })
     ? startMacOsPermissionGate({
         probe: getMacOsPermissions,
-        createSplash: () =>
-          createMacOsPermissionSplashWindow({ BrowserWindowCtor: WindowCtor, dirname: __dirname }),
+        createSplash: async () => {
+          let settlePaint!: (painted: boolean) => void;
+          const firstPaint = new Promise<boolean>((resolve) => {
+            settlePaint = resolve;
+          });
+          const window = await createMacOsPermissionSplashWindow({
+            BrowserWindowCtor: WindowCtor,
+            dirname: __dirname,
+            onCreated: (splash) => {
+              splash.once("ready-to-show", () => settlePaint(true));
+              splash.once("closed", () => settlePaint(false));
+            },
+          });
+          return {
+            firstPaint,
+            close: () => window.close(),
+            isDestroyed: () => window.isDestroyed(),
+          };
+        },
         onSplashError: (error) =>
           desktopLog.warn("permission-splash.failed", { error: formatLogError(error) }),
       })
@@ -1635,37 +1656,47 @@ async function startApplication(): Promise<void> {
   launchTimeline.mark("partitions-swept");
   createMenu();
   registerIpc();
+  const weeklyCheck = toolchainFullCheckDeferred
+    ? schedulePeriodicToolchainFullCheck({
+        onQuit: (cancel) => {
+          app.once("will-quit", cancel);
+          return () => {
+            app.off("will-quit", cancel);
+          };
+        },
+        check: (signal) =>
+          runPeriodicToolchainFullCheck({
+            dataDir,
+            binDir: toolchainBinDir,
+            ensure: ensurePinnedToolchains,
+            artifacts,
+            signal,
+            logError: (error) =>
+              toolchainLog.error("prepare.failed", { error: formatLogError(error) }),
+          }),
+        report: (outcome, durationMs) => {
+          if (outcome === "ready") launchLog.info("toolchain.full-check-ready", { durationMs });
+          else if (outcome === "aborted") launchLog.info("toolchain.full-check-aborted");
+          else launchLog.warn("toolchain.full-check-failed");
+        },
+      })
+    : null;
+  const startupWindow = trackStartupWindow(launchTimeline, () => {
+    if (!quitReopen.isQuitting()) void weeklyCheck?.windowReady();
+  });
   const queuedNewWindows = windowRequestGate.markReady();
-  await createWindow();
-  launchTimeline.mark("first-window-loaded");
+  try {
+    await createWindow(undefined, startupWindow);
+  } catch (error) {
+    weeklyCheck?.dispose();
+    throw error;
+  }
   connectionManager.release(DEFAULT_CONNECTION_SCOPE);
   for (let index = 0; index < queuedNewWindows; index += 1) {
     await createWindow();
   }
   await toolchainProgress.close();
   startupComplete = true;
-  if (toolchainFullCheckDeferred) {
-    // The weekly full hash the launch check deferred (plan item 3001, D-9).
-    const fullCheckAbort = new AbortController();
-    app.once("will-quit", () => fullCheckAbort.abort());
-    const fullCheckStartedAt = performance.now();
-    void runPeriodicToolchainFullCheck({
-      dataDir,
-      ensure: ensurePinnedToolchains,
-      fetchImpl: (input, init) => net.fetch(input, init),
-      artifacts,
-      signal: fullCheckAbort.signal,
-      logError: (error) => toolchainLog.error("prepare.failed", { error: formatLogError(error) }),
-    }).then((ok) => {
-      if (ok) {
-        launchLog.info("toolchain.full-check-ready", {
-          durationMs: Math.round(performance.now() - fullCheckStartedAt),
-        });
-      } else {
-        launchLog.warn("toolchain.full-check-failed");
-      }
-    });
-  }
   if (localStartError) {
     emitToConnection("local", "local-backend-unavailable", { message: localStartError.message });
     showNonBlockingError(

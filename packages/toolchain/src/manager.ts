@@ -15,6 +15,7 @@ import {
   rm,
   stat,
   symlink,
+  unlink,
   utimes,
 } from "node:fs/promises";
 import path from "node:path";
@@ -125,6 +126,11 @@ export type EnsurePinnedToolchainsOptions = {
    * between the periodic full checks.
    */
   fullVerification?: boolean;
+  /**
+   * Audit the activation held by a running backend. Fence failed tools and
+   * leave failed versions due for repair without replacing their directories.
+   */
+  auditActivatedBinDir?: string;
   /**
    * Leave the periodic full check (every `FULL_CHECK_INTERVAL_MS`) to the
    * caller: stamps are still checked, and the result's
@@ -1007,12 +1013,14 @@ async function prepareRepairableExecutable(
   skipExecutableProbeForTests: boolean,
   processTimeoutMs: number,
   spawnProcess: typeof spawn,
+  signal?: AbortSignal,
 ): Promise<void> {
   const temporaryPath = path.join(
     path.dirname(executablePath),
     `.repair-${artifact.executable.fileName}-${randomUUID()}.tmp`,
   );
   try {
+    throwIfAborted(signal);
     await copyFile(sourcePath, temporaryPath);
     await chmod(temporaryPath, 0o700);
     if (!skipExecutableProbeForTests) {
@@ -1025,6 +1033,7 @@ async function prepareRepairableExecutable(
       await probeExecutable(temporaryPath, artifact, processTimeoutMs, spawnProcess);
     }
     await chmod(temporaryPath, 0o500);
+    throwIfAborted(signal);
     await rename(temporaryPath, executablePath);
   } catch (error) {
     await rm(temporaryPath, { force: true }).catch(() => undefined);
@@ -1045,6 +1054,7 @@ async function refreshRepairableArtifact(
   skipExecutableProbeForTests: boolean,
   processTimeoutMs: number,
   spawnProcess: typeof spawn,
+  signal?: AbortSignal,
 ): Promise<void> {
   const sourcePath = upstreamExecutablePath(rootDir, artifact);
   if (!(await isValidUpstreamExecutable(rootDir, artifact, digests))) {
@@ -1070,6 +1080,7 @@ async function refreshRepairableArtifact(
     skipExecutableProbeForTests,
     processTimeoutMs,
     spawnProcess,
+    signal,
   );
   await digests.recordDerived(executablePath, artifact.executable.sha256);
 }
@@ -1604,9 +1615,106 @@ function activationSetId(artifacts: readonly ToolchainArtifact[]): string {
   return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
+function artifactActivationLinks(
+  rootDir: string,
+  artifact: ToolchainArtifact,
+): Array<[name: string, target: string]> {
+  const executable = artifactExecutablePath(rootDir, artifact);
+  return [
+    [artifact.name, executable],
+    ...(artifact.activationAliases ?? []).map((alias): [string, string] => [alias, executable]),
+    ...artifactCompanions(artifact).map((companion): [string, string] => [
+      companion.fileName,
+      companionPath(rootDir, artifact, companion),
+    ]),
+  ];
+}
+
+async function auditActivation(
+  rootDir: string,
+  binDir: string,
+  artifacts: readonly ToolchainArtifact[],
+  digests: FileStampStore,
+  options: EnsurePinnedToolchainsOptions,
+): Promise<PinnedToolchainResult> {
+  const binRoot = path.join(rootDir, "bin");
+  if (path.dirname(binDir) !== binRoot || !/^[a-f0-9]{64}$/.test(path.basename(binDir))) {
+    throw new Error("Refusing to audit an unmanaged toolchain activation");
+  }
+  for (const directory of [binRoot, binDir]) {
+    if (!(await lstat(directory)).isDirectory()) {
+      throw new Error("Refusing to audit an unsafe toolchain activation");
+    }
+  }
+  const executables = {} as PinnedToolchainResult["executables"];
+  const omitted: ToolchainName[] = [];
+  const verifiedDirectories: string[] = [];
+  for (const artifact of artifacts) {
+    throwIfAborted(options.signal);
+    const links = artifactActivationLinks(rootDir, artifact);
+    const linksValid = await Promise.all(
+      links.map(
+        async ([name, target]) =>
+          (await readlink(path.join(binDir, name)).catch(() => null)) === target,
+      ),
+    );
+    let verified =
+      linksValid.every(Boolean) &&
+      (await isValidInstallation(rootDir, artifact, digests).catch(() => false));
+    if (verified && artifact.executable.repairInvalidMacSignature) {
+      // The locally signed copy has no reproducible digest. Refresh that one
+      // file from its pinned source via atomic rename, with no missing path.
+      try {
+        await refreshRepairableArtifact(
+          rootDir,
+          artifact,
+          digests,
+          options.skipExecutableProbeForTests ?? false,
+          options.timingsForTests?.processTimeoutMs ?? DEFAULT_TIMINGS.processTimeoutMs,
+          options.spawnForTests ?? spawn,
+          options.signal,
+        );
+      } catch {
+        verified = false;
+      }
+    }
+    throwIfAborted(options.signal);
+    if (verified) {
+      executables[artifact.name] = path.join(binDir, artifact.name);
+      verifiedDirectories.push(artifactDirectory(rootDir, artifact));
+      continue;
+    }
+    await options.beforeFinalVerificationForTests?.();
+    throwIfAborted(options.signal);
+    // Only the activation links are withdrawn. Existing processes and other
+    // tools can keep using the version files while repair waits for startup.
+    for (const [name] of links) {
+      const activePath = path.join(binDir, name);
+      try {
+        await unlink(activePath);
+      } catch (error) {
+        if (
+          (error as NodeJS.ErrnoException).code !== "ENOENT" &&
+          !(await lstat(activePath).catch(() => null))?.isDirectory()
+        )
+          throw error;
+      }
+    }
+    omitted.push(artifact.name);
+    options.onOptionalFailure?.(
+      artifact.name,
+      new Error(`${artifact.name} failed the toolchain audit and will be repaired at startup`),
+    );
+  }
+  throwIfAborted(options.signal);
+  await digests.save(verifiedDirectories, { incomplete: omitted.length > 0 });
+  return { rootDir, binDir, executables, ...(omitted.length > 0 ? { omitted } : {}) };
+}
+
 async function activateExecutables(
   rootDir: string,
   artifacts: readonly ToolchainArtifact[],
+  onArtifactFailure: (artifact: ToolchainArtifact, error: unknown) => void,
 ): Promise<PinnedToolchainResult> {
   // Each pinned artifact set receives its own stable activation directory.
   // Running app builds retain this exact path, so a newer build can activate a
@@ -1653,16 +1761,14 @@ async function activateExecutables(
   };
 
   for (const artifact of artifacts) {
-    const executablePath = artifactExecutablePath(rootDir, artifact);
-    executables[artifact.name] = await activate(artifact.name, executablePath);
-    for (const alias of artifact.activationAliases ?? []) {
-      await activate(alias, executablePath);
-    }
-    // Codex resolves `codex-code-mode-host` from the directory it was launched
-    // from, which is this activation directory rather than the version
-    // directory the symlink points into.
-    for (const companion of artifactCompanions(artifact)) {
-      await activate(companion.fileName, companionPath(rootDir, artifact, companion));
+    try {
+      // Codex looks for its companion next to the activated executable.
+      for (const [name, target] of artifactActivationLinks(rootDir, artifact)) {
+        await activate(name, target);
+      }
+      executables[artifact.name] = path.join(binDir, artifact.name);
+    } catch (error) {
+      onArtifactFailure(artifact, error);
     }
   }
 
@@ -1723,6 +1829,20 @@ export async function ensurePinnedToolchains(
   try {
     // An abort that landed while the lock was being taken still releases it.
     throwIfAborted(signal);
+    if (options.auditActivatedBinDir !== undefined) {
+      const digests = await openFileStampStore(rootDir, {
+        forceFullCheck: true,
+        signal,
+        racyWindowMs: timings.racyStampWindowMs,
+      });
+      return await auditActivation(
+        rootDir,
+        options.auditActivatedBinDir,
+        artifacts,
+        digests,
+        options,
+      );
+    }
     // Validation, installation, activation, lease publication, and pruning are
     // one cache-wide transaction. Cached callers also take the lock so pruning
     // in another app window cannot remove a version between its validation and
@@ -1905,10 +2025,20 @@ export async function ensurePinnedToolchains(
     verifying.forEach((artifact, index) => {
       if (!finalValidity[index]) settle(artifact, finalFailure);
     });
-    const activated = active();
-    await digests.save(activated.map((artifact) => artifactDirectory(rootDir, artifact)));
+    let activated = active();
+    let activation = await activateExecutables(rootDir, activated, settle);
+    // A combined activation can fail to publish an optional link. The caller
+    // gets the verified subset's own directory, with no links to omitted tools.
+    while (activated.length !== artifacts.length - omitted.size) {
+      activated = active();
+      activation = await activateExecutables(rootDir, activated, settle);
+    }
+    await digests.save(
+      activated.map((artifact) => artifactDirectory(rootDir, artifact)),
+      { incomplete: omitted.size > 0 },
+    );
     const result: PinnedToolchainResult = {
-      ...(await activateExecutables(rootDir, activated)),
+      ...activation,
       ...(omitted.size > 0 ? { omitted: Array.from(omitted) } : {}),
       ...(digests.periodicFullCheckDeferred ? { periodicFullCheckDeferred: true } : {}),
     };

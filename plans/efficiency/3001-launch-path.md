@@ -63,7 +63,7 @@ No instrument measures this today. That is the first box.
 - [x] A slow or failing login shell (stubbed) delays only the PATH-dependent step, and the timeout still applies.
 - [x] With all permissions granted and a fast probe, no splash window is created; with a missing permission the splash appears as before.
 - [x] One `ensure` call activates the combined bin directory; a failing support artifact still lets launch continue and is logged.
-- [x] The weekly full check still runs, after the window, and a corrupted toolchain file is still detected and repaired on that run.
+- [x] The weekly full check runs after the startup window loads and paints. A corrupted toolchain is withdrawn from the live activation and repaired during a later startup.
 - [x] The last-active remote connection is dialled once.
 - [x] `mise run test:agent:electron` passes.
 
@@ -205,8 +205,10 @@ three runs each, median):
 
 On the week's due launch the full hash (about 175 ms here, more on a larger
 toolchain set) now runs after the first window
-(`desktop.launch` `toolchain.full-check-ready`). The stamp check stays on the
-path.
+(`desktop.launch` `toolchain.full-check-ready`). The audit fences failed tools
+in the current activation and leaves repair to startup. The stamp check stays
+on the launch path. The values above are the original implementation's
+measurements, taken before the review fixes.
 
 **Not measurable on `dev:test`:** D-3, because an agent-test profile skips
 the macOS permission probe (its splash path is covered by
@@ -217,7 +219,7 @@ the user's checks in 7568.
 
 ### Backend wait and D-4
 
-Backend spawned → connected is 686 of 1113 ms (warm, quiet) and about 1.7 of
+In the original measurements, backend spawn → Local client setup was 686 of 1113 ms (warm, quiet) and about 1.7 of
 2.4 s under load: the largest part of launch, and most of it is Bun starting
 and evaluating the backend (`backend.process`). Decision 2 recommends the
 large part only when the backend wait dominates, and the box asks for its own
@@ -228,20 +230,21 @@ ID, so it moved to [3005](3005-window-during-backend-start.md).
 - D-9 double pass: one `ensure` call with support artifacts optional inside
   it (Decision 1, recommended). `ensurePinnedToolchains` gained
   `optionalArtifacts` and `onOptionalFailure`: an optional artifact that
-  fails to install, refresh or verify is left out of the activation and
+  fails to install, refresh, verify or activate is left out of the activation and
   reported; a required one still rejects.
 - D-9 weekly: `deferPeriodicFullCheck` makes the launch check trust current
   stamps when only the weekly interval is due (a missing stamp file or a
   future `fullCheckAt` still forces a full check), and reports the deferral;
-  the desktop runs `runPeriodicToolchainFullCheck` after the first window,
-  aborted on quit. A failure leaves the check due for the next launch.
+  the desktop runs `runPeriodicToolchainFullCheck` after the startup window
+  loads and paints, with cancellation on quit. A failure fences the invalid
+  tool in the live activation and leaves repair and verification due.
 - D-3: the probe starts before the toolchain check; the splash is created
   only when the probe has not settled within 300 ms or reports a missing
   permission. The backend still waits for the probe.
 - D-2: the login shell is spawned asynchronously in its own process group at
-  the old call site and awaited just before `createManagedWebClient` and
-  `OrkestratorBackend`, the first steps that can spawn a PATH-dependent
-  child; on timeout the group is sent SIGTERM and the inherited PATH kept.
+  startup. It overlaps ownership and lease setup, then settles before SSH-agent
+  discovery can invoke PATH-dependent helpers. Timeout or startup cancellation
+  terminates the owned shell group.
 - Timing marks: log lines (Decision 3, recommended); no manifest change.
 - Nothing in this item needed maintainer or user sign-off.
 

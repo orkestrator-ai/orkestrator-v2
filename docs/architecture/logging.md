@@ -790,14 +790,19 @@ the main process started) and `stepMs` (since the previous mark), then one
 painted (`apps/desktop/electron/launch-timeline.ts`). Between
 `backend-spawned` and `backend-ready-line` it marks each backend startup
 phase (`backend.storage`, `backend.gateway`, …) as its stdout line arrives.
+`backend-connected` records the first successful Local event-stream response
+when it arrives before the launch timeline completes. The weekly toolchain
+audit starts after that startup window has loaded and painted. It withdraws
+failed tools from the live activation and leaves version repair to the next
+launch. A failed or cancelled audit leaves full verification due.
 The backend's `host` `path.discovered` line carries `loginShellMs`, how long
 its login shell took. Stage names and numbers only: never a path, token or
 command line.
 
 `bun apps/desktop/scripts/measure-launch.ts --profile <name> --runs 5
 --mode warm|cold -- <dev:test arguments>` starts a throwaway `dev:test`
-profile repeatedly, reads the `complete` line from its `electron.log` and
-writes per-stage medians to `output/launch-timings/`. `cold` resets the
+profile repeatedly with host seeding and agent credentials disabled, reads the
+`complete` line from its `electron.log` and writes per-stage medians to `output/launch-timings/`. `cold` resets the
 profile (keeping its toolchains) before each launch. On an installed app the
 same lines are in the desktop's log for the day. Efficiency plan item
 [3001](../../plans/efficiency/3001-launch-path.md) holds the recorded

@@ -1686,9 +1686,12 @@ export class BackendProcess {
       this.client = new BackendHttpClient(ready.url, auth.token, {
         relayTerminalOutput: options.relayTerminalOutput,
       });
-      this.client.listen(options.onEvent);
+      this.client.listen(options.onEvent, {
+        onStreamState: (state) => {
+          if (state === "open") options.launchTimeline?.mark("backend-connected");
+        },
+      });
       startupComplete = true;
-      options.launchTimeline?.mark("backend-connected");
       return this.client;
     } catch (error) {
       rejectStartup = null;

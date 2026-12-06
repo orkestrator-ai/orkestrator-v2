@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Loader2, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import type { EnvironmentSetupApproval } from "@/lib/backend";
 import {
   approveSetupCommandsOnNodes,
@@ -38,7 +38,7 @@ function CommandList({ commands }: { commands: readonly string[] }) {
  */
 export function SetupApprovalPanel({ environmentId }: { environmentId: string }) {
   const nodeBackend = useScopeBackend();
-  const federation = useFederation();
+  const federation = useFederationScope();
   // The node whose environment this is.
   const scope = useNodeScope();
   const [approval, setApproval] = useState<EnvironmentSetupApproval | null>(null);

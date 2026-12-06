@@ -39,6 +39,8 @@ import {
 } from "@orkestrator/protocol/node/node-link/routes";
 import { ReconnectBackoff } from "@orkestrator/protocol/reconnect-backoff";
 
+import { isLocalNetworkHost, type RelayTarget } from "./node-relay.js";
+
 /**
  * The command node's connection to one registered node.
  *
@@ -341,12 +343,17 @@ export class NodeLink {
   }
 
   /** Base URL and headers for a relayed request (M2). Never sent to clients. */
-  transport(): { baseUrl: string; headers: Record<string, string> } | null {
+  transport(): RelayTarget | null {
     const token = this.record.credential?.token;
     if (!this.active || !token || this.state !== "connected") return null;
+    const baseUrl = this.active.opened.baseUrl;
     return {
-      baseUrl: this.active.opened.baseUrl,
+      baseUrl,
       headers: { authorization: `Bearer ${token}`, [CONTROLLER_HEADER]: this.deps.selfId },
+      // An SSH route's base URL is a loopback forward of a remote machine, so
+      // only an HTTPS route's own host says whether the hop is local.
+      localNetwork:
+        this.active.route.kind === "https" && isLocalNetworkHost(new URL(baseUrl).hostname),
     };
   }
 

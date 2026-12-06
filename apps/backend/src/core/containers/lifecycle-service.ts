@@ -51,7 +51,18 @@ const log = createLogger("docker");
  */
 
 type LifecycleContext = Pick<CommandContext, "storage" | "emit"> &
-  Partial<Pick<CommandContext, "strictDockerOwner" | "registryWriterLease">>;
+  Partial<Pick<CommandContext, "strictDockerOwner" | "registryWriterLease" | "runtime">>;
+
+/**
+ * A lifecycle operation can stop, restart or replace the container, and with
+ * it every bridge inside: native reads must not reuse a connection checked
+ * before it (`container-bridge-connection-memo.ts`).
+ */
+function forgetCheckedBridges(context: LifecycleContext, environment: Environment): void {
+  if (environment.containerId) {
+    context.runtime?.localServers.containerConnections.forget(undefined, environment.containerId);
+  }
+}
 
 // The typed refusal lives with the contract (registered code `container-lifecycle`).
 export { ContainerLifecycleError };
@@ -229,6 +240,7 @@ export async function beginContainerOperation(
     phase: operation.phase,
     phases: [],
   });
+  forgetCheckedBridges(context, environment);
   try {
     environment = await persist(context, environmentId, next);
   } catch (error) {
@@ -382,6 +394,7 @@ export async function completeContainerOperation(
   try {
     const environment = await context.storage.getEnvironment(environmentId);
     if (!environment) return undefined;
+    forgetCheckedBridges(context, environment);
     const record = nextRecord(readRecord(environment));
     const operation = currentOperation(record, operationId);
     const now = new Date().toISOString();
@@ -409,7 +422,10 @@ export async function completeContainerOperation(
           : {}),
       });
     }
-    return await persist(context, environmentId, record, patch.environment);
+    const completed = await persist(context, environmentId, record, patch.environment);
+    // The operation may have given the environment a new runtime.
+    if (completed) forgetCheckedBridges(context, completed);
+    return completed;
   } finally {
     activeOperations.delete(activeKey(context, operationId));
     operationClocks.delete(activeKey(context, operationId));

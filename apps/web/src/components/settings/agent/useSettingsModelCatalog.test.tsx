@@ -52,13 +52,10 @@ afterEach(() => {
     appCommandStore(uiStore).setState({ selectedProjectId: "leaf-project" });
     const owner = machine;
     const project = { ref: { projectId: `${owner}-project` }, name: `${owner} project` };
-    spyOn(federation, "useFederation").mockReturnValue({
-      portalState: {
-        selfId: "command",
-        self: { projects: [project] },
-        nodes: [{ nodeId: "other", projects: [project] }],
-      },
-    } as never);
+    const nodes = [{ nodeId: "other", projects: [project] }];
+    spyOn(federation, "usePortalNode").mockImplementation(
+      (id) => (nodes.find((node) => node.nodeId === id) ?? null) as never,
+    );
     spyOn(machineViews, "useRemoteMachineView").mockReturnValue(null);
     let revision = 1;
     const reads: Array<{ owner: string; command: string; args: Record<string, unknown> }> = [];

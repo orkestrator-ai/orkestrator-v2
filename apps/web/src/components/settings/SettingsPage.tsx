@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { MachineDot } from "@/components/federation/MachineDot";
 import { useCommandNode } from "@/components/federation/useCommandNode";
 import { useConfigStore } from "@/stores";
@@ -233,7 +233,7 @@ export function SettingsScopeBanner({
   /** The machine picked in the header; without one, the machine on screen. */
   machine?: { name: string; colorToken: string } | null;
 }) {
-  const { enabled, boundMachine } = useFederation();
+  const { enabled, boundMachine } = useFederationScope();
   const commandNode = useCommandNode();
   if (!commandNode || !section || (!enabled && section !== "machines")) return null;
   const shownMachine = machine ?? boundMachine;
@@ -746,7 +746,7 @@ function SettingsExplainScope({
   children: React.ReactNode;
 }) {
   const commandNode = useCommandNode();
-  const { enabled: federated } = useFederation();
+  const { enabled: federated } = useFederationScope();
   const { config, ready } = useSettingsConfig();
   const resetHere = useCallback(
     (descriptor: SettingDescriptor) => requestReset(descriptor, machine),

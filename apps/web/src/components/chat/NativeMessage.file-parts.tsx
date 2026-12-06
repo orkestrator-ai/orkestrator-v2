@@ -1,5 +1,5 @@
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Image as ImageIcon, Quote } from "lucide-react";
 import { FRONTEND_RENDER_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import { cn } from "@/lib/utils";
@@ -535,8 +535,32 @@ export function TranscriptReferencePart({
   );
 }
 
-/** Render a text content part with markdown support */
-export function TextPart({
+/**
+ * Whether `text` has more than `limit` lines, counting `\r\n`, `\r` and `\n`
+ * as one break each, and stopping as soon as the answer is known.
+ */
+export function exceedsLineCount(text: string, limit: number): boolean {
+  if (limit < 1) return true;
+  let lines = 1;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 13) {
+      if (text.charCodeAt(index + 1) === 10) index += 1;
+    } else if (code !== 10) {
+      continue;
+    }
+    lines += 1;
+    if (lines > limit) return true;
+  }
+  return false;
+}
+
+/**
+ * Render a text content part with markdown support. Memoised (plan item 1004,
+ * U-4): its props are primitives, so a settled text part skips the render the
+ * live row's every update would otherwise give it.
+ */
+export const TextPart = memo(function TextPart({
   content,
   showCopy = true,
   truncateUserPrompt = false,
@@ -585,8 +609,12 @@ export function TextPart({
   const mediaScope = useMemo(() => ({ containerId }), [containerId]);
   const evidencePayload = promptEvidence ? null : presentedPrompt.evidencePayload;
   const displayContent = presentedPrompt.displayText;
-  const lineCount = useMemo(() => displayContent.split(/\r\n|\r|\n/).length, [displayContent]);
-  const shouldTruncate = truncateUserPrompt && lineCount > USER_PROMPT_COLLAPSED_LINE_COUNT;
+  // Only a user prompt can be folded, and only its first lines matter: count
+  // up to the fold rather than splitting the whole text on every update (U-4).
+  const shouldTruncate = useMemo(
+    () => truncateUserPrompt && exceedsLineCount(displayContent, USER_PROMPT_COLLAPSED_LINE_COUNT),
+    [displayContent, truncateUserPrompt],
+  );
   const jsonPayload = useMemo(
     () => (renderJsonPayload ? parseJsonPayload(displayContent) : null),
     [displayContent, renderJsonPayload],
@@ -667,4 +695,4 @@ export function TextPart({
       ) : null}
     </div>
   );
-}
+});

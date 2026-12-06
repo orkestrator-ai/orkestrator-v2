@@ -30,9 +30,8 @@ afterEach(() => {
 
 /** The window works on "Build Mac"; "Studio" is another machine in view. */
 function federated() {
-  spyOn(federation, "useFederation").mockReturnValue({
+  spyOn(federation, "useFederationScope").mockReturnValue({
     portal: portalStore,
-    portalState: portalStore.getState(),
     bound: null,
     supported: true,
     enabled: true,
@@ -101,9 +100,8 @@ describe("CreateEnvironmentDialog target machine", () => {
   });
 
   test("with federation on but the target machine unknown it falls back too", () => {
-    spyOn(federation, "useFederation").mockReturnValue({
+    spyOn(federation, "useFederationScope").mockReturnValue({
       portal: portalStore,
-      portalState: portalStore.getState(),
       bound: null,
       supported: true,
       enabled: true,

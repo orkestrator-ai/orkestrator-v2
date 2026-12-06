@@ -119,6 +119,8 @@ test("regular project files are copied into the container, not bind-mounted", as
   expect(create).not.toContain("/project-env");
   expect(create).not.toContain("/opencode-project-json");
   expect(create).not.toContain("orkestrator-project-seed-refused");
+  // Nothing went to /project-files, so a start may skip repairing it (D-1).
+  expect(create).toContain("--label orkestrator-project-files=none");
   const copies = commands.filter((line) => line.startsWith("cp "));
   expect(copies).toEqual(["cp -a - seed-container:/"]);
   expect(await fs.readFile(path.join(capture, "project-env", ".env"), "utf8")).toBe("A=1\n");
@@ -153,6 +155,8 @@ test("files the Environment Files setting matches are copied in; escapes are ref
     "--label orkestrator-project-seed-refused=..%2Foutside=invalid-pattern,linked=symlink,config%2Fleak.env=symlink",
   );
   expect(await fs.readFile(path.join(capture, "project-env", ".env"), "utf8")).toBe("A=1\n");
+  // Files went to /project-files: every start still repairs access (D-1).
+  expect(create).not.toContain("orkestrator-project-files=");
   expect(await fs.readFile(path.join(capture, "project-files", ".env.test"), "utf8")).toBe("T=1\n");
   expect(await fs.readFile(path.join(capture, "project-files", "config", "app.env"), "utf8")).toBe(
     "C=1\n",

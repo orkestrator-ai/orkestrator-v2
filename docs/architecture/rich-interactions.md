@@ -129,9 +129,13 @@ them.
 4. The renderer keeps the idempotency key of a deliberate action until its
    outcome is known (lost responses, double clicks and reconnects reuse it);
    a new deliberate action gets a new key.
-5. Delivery runs after the commit; a sweep (`RichInteractionService.start`,
-   every 5 s and at startup) pages `pending` and `queued` receipts separately.
-   A backend restart between commit and dispatch resumes delivery. An item
+5. Delivery runs after the commit; a sweep (`RichInteractionService.start`)
+   pages `pending` and `queued` receipts separately, at startup and then
+   every 5 s while a receipt is still outstanding. After the cursor wraps,
+   the next pass checks for work left on earlier pages. While idle, the timer
+   reads only the receipt store revision and starts a sweep if it changed.
+   Startup and idle revision checks recover committed receipts left by an
+   exited backend. An item
    removed from the session queue is reported as failed. After five
    failed enqueue attempts a follow-up becomes `unknown` and is never resent
    automatically; the person may retry it explicitly, which re-enqueues the

@@ -208,6 +208,26 @@ describe("useAgentRegistryRead over push", () => {
     await waitFor(() => expect(h.read.mock.calls.length).toBe(beforeEvent + 1));
   });
 
+  test("an unchanged answer keeps the same snapshot, so its readers do not re-render", async () => {
+    const h = setup();
+    await waitFor(() => expect(h.latest.value).not.toBeNull());
+    const first = h.latest.value;
+
+    const before = h.read.mock.calls.length;
+    act(() => {
+      for (const refresh of h.events) refresh();
+    });
+    await waitFor(() => expect(h.read.mock.calls.length).toBe(before + 1));
+    await h.settle();
+    expect(h.latest.value).toBe(first);
+
+    h.model.label = "Needs input";
+    act(() => {
+      for (const refresh of h.events) refresh();
+    });
+    await waitFor(() => expect(h.latest.value?.entries[0]?.pending?.label).toBe("Needs input"));
+  });
+
   test("a node that offers no push keeps its events and 15 s cadence", async () => {
     const h = setup();
     await h.connect(null);

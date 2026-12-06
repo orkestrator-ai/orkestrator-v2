@@ -5,12 +5,15 @@ import {
   GATEWAY_RECONCILE_REQUIRED_EVENT,
   GatewayEventFrameTooLargeError,
   GatewayEventStreamState,
+  gatewayPayloadJson,
   isGatewayTransportEvent,
   NATIVE_EVENT_STREAM_CONNECTED_EVENT,
   parseGatewayEventData,
   parseSseBlock,
   readSseStream,
   SseFrameDecoder,
+  serializedJsonOf,
+  withSerializedJson,
   type SseFrame,
 } from "./gateway-event-stream";
 import { PUSH_STREAM_STATE_EVENT } from "./push-events";
@@ -308,5 +311,80 @@ describe("GatewayEventStreamState", () => {
     expect(state.accept(envelope("b"), "")).toMatchObject({ kind: "event" });
     expect(state.accept("{bad", "gen00001:99")).toEqual({ kind: "malformed" });
     expect(state.cursor).toBe("gen00001:3");
+  });
+});
+
+describe("payload text for a relay that forwards it unchanged (G-11)", () => {
+  const sliced = (data: string) => gatewayPayloadJson(data, JSON.parse(data));
+
+  test("slices the payload out of a gateway-written frame, byte for byte", () => {
+    for (const payload of [
+      { resource: "environment", id: "e1", revision: 3 },
+      [1, "two", { three: null }],
+      'text with "quotes", {braces}, [brackets], \\ and \u00e9',
+      0,
+      false,
+      null,
+    ]) {
+      const data = envelope("resource-changed", payload);
+      const text = sliced(data);
+      expect(text).toBe(JSON.stringify(payload));
+      expect(JSON.parse(text!)).toEqual(payload);
+    }
+  });
+
+  test("a frame of any other shape has no slice, so the relay serialises it", () => {
+    for (const data of [
+      // Another key order, a third key, whitespace and an escaped key name.
+      '{"payload":1,"event":"x"}',
+      '{"event":"x","payload":1,"nodeId":"other"}',
+      '{ "event":"x","payload":1}',
+      '{"ev\\u0065nt":"x","payload":1}',
+      // An earlier event key that the later one overrides.
+      '{"event":"a","payload":1,"event":"b"}',
+      // No payload at all.
+      '{"event":"x"}',
+    ]) {
+      expect([data, sliced(data)]).toEqual([data, undefined]);
+    }
+  });
+
+  test("repeated envelope keys have no raw payload slice", () => {
+    for (const data of [
+      '{"event":"x","payload":1,"payload":{"kept":true}}',
+      '{"event":"x","payload":[],"payl\\u006fad":true}',
+      '{"event":"x","payload":{"nested":true},"event":"x"}',
+    ]) {
+      expect(sliced(data)).toBeUndefined();
+    }
+  });
+
+  test("the stream state hands the slice back only when asked to", () => {
+    const data = envelope("resource-changed", { id: "e1" });
+    expect(new GatewayEventStreamState().accept(data, "g:1")).toEqual({
+      kind: "event",
+      event: "resource-changed",
+      payload: { id: "e1" },
+    });
+    expect(new GatewayEventStreamState({ payloadJson: true }).accept(data, "g:1")).toEqual({
+      kind: "event",
+      event: "resource-changed",
+      payload: { id: "e1" },
+      payloadJson: '{"id":"e1"}',
+    });
+    const formatted = '{"event":"updated","payload":{"id":"e1",\n"ready":true}}';
+    expect(new GatewayEventStreamState({ payloadJson: true }).accept(formatted, "g:2")).toEqual({
+      kind: "event",
+      event: "updated",
+      payload: { id: "e1", ready: true },
+    });
+  });
+
+  test("remembered JSON belongs to the object it was given for", () => {
+    const value = withSerializedJson({ a: 1 }, '{"a":1}');
+    expect(serializedJsonOf(value)).toBe('{"a":1}');
+    expect(serializedJsonOf({ a: 1 })).toBeUndefined();
+    expect(serializedJsonOf("text")).toBeUndefined();
+    expect(serializedJsonOf(null)).toBeUndefined();
   });
 });

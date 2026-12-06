@@ -176,11 +176,16 @@ function decodeCursor(session: Session, cursor: string): number {
   }
 }
 
-async function boundedFileSize(filePath: string, maximum: number): Promise<number> {
+function isMissingFile(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
+
+async function boundedFileSize(filePath: string, maximum: number, strict = false): Promise<number> {
   try {
     const stat = await fs.stat(filePath);
     return stat.isFile() && stat.size <= maximum ? stat.size : 0;
-  } catch {
+  } catch (error) {
+    if (strict && !isMissingFile(error)) throw error;
     return 0;
   }
 }
@@ -235,12 +240,17 @@ function blankManifest(
   };
 }
 
-async function loadJson<T>(filePath: string, maximumBytes = 1024 * 1024): Promise<T | null> {
+async function loadJson<T>(
+  filePath: string,
+  maximumBytes = 1024 * 1024,
+  strict = false,
+): Promise<T | null> {
   try {
     const stat = await fs.stat(filePath);
     if (!stat.isFile() || stat.size > maximumBytes) return null;
     return JSON.parse(await fs.readFile(filePath, "utf8")) as T;
-  } catch {
+  } catch (error) {
+    if (strict && !(error instanceof SyntaxError) && !isMissingFile(error)) throw error;
     return null;
   }
 }
@@ -392,6 +402,7 @@ export class TerminalHistory {
   private readonly sessionConfigurations = new Map<string, TerminalHistoryConfiguration>();
   private readonly historyIoTails = new Map<string, Promise<void>>();
   private readonly historyDisposals = new Map<string, Promise<void>>();
+  private readonly pruningHistories = new Map<string, Promise<void>>();
   private readonly rootPruneTails = new Map<string, Promise<void>>();
   private readonly initiallyPrunedRoots = new Set<string>();
   private readonly pruneContinuationTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -472,12 +483,30 @@ export class TerminalHistory {
     }
   }
 
-  private forgetHistoryConfiguration(historyId: string): void {
-    for (const [sessionId, configuration] of this.sessionConfigurations) {
-      if (safeHistoryId(configuration.stableIdentity) === historyId) {
-        this.sessionConfigurations.delete(sessionId);
+  private async pruneHistoryDirectory(
+    directory: string,
+    historyId: string,
+    active: (historyId: string) => boolean,
+  ): Promise<boolean> {
+    await this.historyIoTails.get(historyId)?.catch(() => undefined);
+    if (active(historyId)) return false;
+    const retired = Array.from(this.sessionConfigurations).filter(
+      ([, configuration]) =>
+        sessionDirectory(configuration.dataDir, safeHistoryId(configuration.stableIdentity)) ===
+        directory,
+    );
+    const removal = fs.rm(directory, { recursive: true, force: true });
+    this.pruningHistories.set(directory, removal);
+    try {
+      await removal;
+      for (const [sessionId, configuration] of retired) {
+        if (this.sessionConfigurations.get(sessionId) === configuration)
+          this.sessionConfigurations.delete(sessionId);
       }
+    } finally {
+      this.pruningHistories.delete(directory);
     }
+    return true;
   }
 
   private async pruneHistoryRoot(root: string, activeHistoryId: string): Promise<void> {
@@ -496,6 +525,15 @@ export class TerminalHistory {
       Array.from(this.sessions.values(), (session) => session.historyId),
     );
     if (activeHistoryId) activeHistoryIds.add(activeHistoryId);
+    // The startup prune runs while the gateway already serves (efficiency
+    // D-5), so a session may start after the snapshot above: ask again just
+    // before removing anything. Sessions are few; this is a short loop.
+    const active = (historyId: string): boolean => {
+      if (activeHistoryIds.has(historyId)) return true;
+      for (const session of this.sessions.values())
+        if (session.historyId === historyId) return true;
+      return false;
+    };
     let total = 0;
     let retainedDirectories = 0;
     let scanLimitReached = false;
@@ -506,53 +544,56 @@ export class TerminalHistory {
       updatedAt: number;
       bytes: number;
     }> = [];
-    try {
-      const directory = await fs.opendir(root);
-      let scanned = 0;
-      for await (const entry of directory) {
-        if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
-        scanned += 1;
-        if (scanned > this.maxDirectories * 2) {
-          scanLimitReached = true;
-          break;
-        }
-        const historyDirectory = path.join(root, entry.name);
-        const manifest = await loadJson<Manifest>(path.join(historyDirectory, "manifest.json"));
-        if (!manifest || manifest.formatVersion !== 1 || manifest.historyId !== entry.name) {
-          if (!activeHistoryIds.has(entry.name)) {
-            await fs.rm(historyDirectory, { recursive: true, force: true });
-            this.forgetHistoryConfiguration(entry.name);
-          }
-          continue;
-        }
-        const metadataBytes =
-          (await boundedFileSize(path.join(historyDirectory, "manifest.json"), 1024 * 1024)) +
-          (await boundedFileSize(path.join(historyDirectory, "checkpoint.json"), 3 * 1024 * 1024));
-        const bytes =
-          metadataBytes + manifest.segments.reduce((sum, segment) => sum + segment.bytes, 0);
-        if (
-          manifest.completed &&
-          !activeHistoryIds.has(manifest.historyId) &&
-          now - manifest.updatedAt > this.completedMaxAgeMs
-        ) {
-          await fs.rm(historyDirectory, { recursive: true, force: true });
-          this.forgetHistoryConfiguration(manifest.historyId);
-          continue;
-        }
-        total += bytes;
-        retainedDirectories += 1;
-        if (!activeHistoryIds.has(manifest.historyId)) {
-          candidates.push({
-            directory: historyDirectory,
-            historyId: manifest.historyId,
-            completed: manifest.completed,
-            updatedAt: manifest.updatedAt,
-            bytes,
-          });
-        }
+    const directory = await fs.opendir(root).catch((error: unknown) => {
+      if (!isMissingFile(error)) throw error;
+      return null;
+    });
+    if (!directory) return;
+    let scanned = 0;
+    for await (const entry of directory) {
+      if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
+      scanned += 1;
+      if (scanned > this.maxDirectories * 2) {
+        scanLimitReached = true;
+        break;
       }
-    } catch {
-      return;
+      const historyDirectory = path.join(root, entry.name);
+      const manifest = await loadJson<Manifest>(
+        path.join(historyDirectory, "manifest.json"),
+        1024 * 1024,
+        true,
+      );
+      if (!manifest || manifest.formatVersion !== 1 || manifest.historyId !== entry.name) {
+        await this.pruneHistoryDirectory(historyDirectory, entry.name, active);
+        continue;
+      }
+      const metadataBytes =
+        (await boundedFileSize(path.join(historyDirectory, "manifest.json"), 1024 * 1024, true)) +
+        (await boundedFileSize(
+          path.join(historyDirectory, "checkpoint.json"),
+          3 * 1024 * 1024,
+          true,
+        ));
+      const bytes =
+        metadataBytes + manifest.segments.reduce((sum, segment) => sum + segment.bytes, 0);
+      if (
+        manifest.completed &&
+        now - manifest.updatedAt > this.completedMaxAgeMs &&
+        (await this.pruneHistoryDirectory(historyDirectory, manifest.historyId, active))
+      ) {
+        continue;
+      }
+      total += bytes;
+      retainedDirectories += 1;
+      if (!activeHistoryIds.has(manifest.historyId)) {
+        candidates.push({
+          directory: historyDirectory,
+          historyId: manifest.historyId,
+          completed: manifest.completed,
+          updatedAt: manifest.updatedAt,
+          bytes,
+        });
+      }
     }
     candidates.sort(
       (left, right) =>
@@ -561,9 +602,8 @@ export class TerminalHistory {
     let directoriesToRemove = Math.max(0, retainedDirectories - this.maxDirectories);
     for (const candidate of candidates) {
       if (directoriesToRemove <= 0 && total <= this.globalBytes) break;
-      await fs.rm(candidate.directory, { recursive: true, force: true });
-      this.historyIoTails.delete(candidate.historyId);
-      this.forgetHistoryConfiguration(candidate.historyId);
+      if (!(await this.pruneHistoryDirectory(candidate.directory, candidate.historyId, active)))
+        continue;
       total -= candidate.bytes;
       directoriesToRemove = Math.max(0, directoriesToRemove - 1);
     }
@@ -577,17 +617,19 @@ export class TerminalHistory {
     }
   }
 
-  private scheduleRootPrune(root: string, activeHistoryId = ""): Promise<void> {
+  private scheduleRootPrune(
+    root: string,
+    activeHistoryId = "",
+    reportFailure = false,
+  ): Promise<void> {
     const previous = this.rootPruneTails.get(root) ?? Promise.resolve();
-    const next = previous
-      .catch(() => undefined)
-      .then(() => this.pruneHistoryRoot(root, activeHistoryId))
-      .catch(() => undefined);
+    const prune = previous.then(() => this.pruneHistoryRoot(root, activeHistoryId));
+    const next = prune.catch(() => undefined);
     this.rootPruneTails.set(root, next);
     void next.finally(() => {
       if (this.rootPruneTails.get(root) === next) this.rootPruneTails.delete(root);
     });
-    return next;
+    return reportFailure ? prune : next;
   }
 
   async pruneStorage(dataDir: string): Promise<void> {
@@ -602,7 +644,12 @@ export class TerminalHistory {
       this.initiallyPrunedRoots.delete(root);
       return;
     }
-    await this.scheduleRootPrune(root);
+    // The backend starts this prune without awaiting it (efficiency D-5).
+    // Marking the root here means the first session does not queue a second
+    // full scan behind it; that session's directory is protected by the
+    // live-session check in pruneHistoryRoot.
+    this.initiallyPrunedRoots.add(root);
+    await this.scheduleRootPrune(root, "", true);
   }
 
   private serializedState(session: Session, source: "checkpoint" | "snapshot"): string {
@@ -631,7 +678,9 @@ export class TerminalHistory {
   }
 
   private async initialize(session: Session, active: boolean): Promise<void> {
-    await this.historyIoTails.get(session.historyId)?.catch(() => undefined);
+    const previousIo = this.historyIoTails.get(session.historyId);
+    await this.pruningHistories.get(session.directory)?.catch(() => undefined);
+    await previousIo?.catch(() => undefined);
     await fs.mkdir(session.directory, { recursive: true, mode: 0o700 });
     await fs.chmod(session.directory, 0o700);
     const previousManifest = await loadJson<Manifest>(manifestPath(session));

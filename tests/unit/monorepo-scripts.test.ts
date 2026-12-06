@@ -236,9 +236,11 @@ describe("monorepo orchestration scripts", () => {
     // builder workspace or its dependencies.
     for (const bridge of ["claude", "codex", "acp", "pi", "cursor"]) {
       expect(source).toContain(
-        `COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/${bridge}-bridge /opt/${bridge}-bridge`,
+        `COPY --from=bridge-build --chown=root:root /opt/bridge-build/bridges/${bridge}-bridge/dist /opt/${bridge}-bridge/dist`,
       );
     }
+    // Only `dist` ships: sources, tests and fixtures stay in the builder.
+    expect(source.slice(runtime)).not.toMatch(/\/opt\/bridge-build\/bridges\/[a-z]+-bridge \//);
     expect(source.slice(runtime)).not.toContain("bun install");
     expect(source.slice(runtime)).not.toContain("/opt/bridge-build/node_modules");
   });

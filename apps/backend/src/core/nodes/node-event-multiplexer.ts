@@ -26,7 +26,12 @@ import {
 } from "@orkestrator/protocol/multiplexed-relay-events";
 import { ReconnectBackoff } from "@orkestrator/protocol/reconnect-backoff";
 
-import type { RelayTarget } from "./node-relay.js";
+import {
+  identityEventSink,
+  type RelayClientEncoder,
+  type RelayEventSink,
+  type RelayTarget,
+} from "./node-relay.js";
 
 /**
  * `GET /__orkestrator/nodes/events?nodes=a,b` (plan item 5005): several
@@ -116,7 +121,17 @@ export class NodeEventMultiplexer {
     return this.streams.size;
   }
 
-  serve(request: IncomingMessage, response: ServerResponse, url: URL): void {
+  /**
+   * `encoder` is the gateway's client compression (G-1): with one, the
+   * response is gzip with a sync flush per frame when the client asked for it
+   * and a streaming slot is free, identity otherwise.
+   */
+  serve(
+    request: IncomingMessage,
+    response: ServerResponse,
+    url: URL,
+    encoder?: RelayClientEncoder,
+  ): void {
     if (request.method !== "GET") {
       response.writeHead(405, { allow: "GET" });
       response.end();
@@ -131,8 +146,12 @@ export class NodeEventMultiplexer {
       json(response, 503, { error: "Too many multiplexed event streams are open." });
       return;
     }
-    const stream = new MultiplexedResponse(this.options, response, query.nodes, () =>
-      this.streams.delete(stream),
+    const stream = new MultiplexedResponse(
+      this.options,
+      response,
+      query.nodes,
+      () => this.streams.delete(stream),
+      encoder,
     );
     this.streams.add(stream);
     request.once("close", () => stream.close());
@@ -150,7 +169,7 @@ class MultiplexedResponse {
   private closed = false;
   private readonly pumps = new Map<BackendId, NodePump>();
   private keepalive: ReturnType<typeof setInterval> | null = null;
-  private drained: Promise<void> | null = null;
+  private sink: RelayEventSink | null = null;
   private readonly maxQueuedBytes: number;
 
   constructor(
@@ -158,18 +177,25 @@ class MultiplexedResponse {
     private readonly response: ServerResponse,
     private readonly nodes: readonly MultiplexedNodeRequest[],
     private readonly onClosed: () => void,
+    private readonly encoder?: RelayClientEncoder,
   ) {
     this.maxQueuedBytes = options.maxQueuedBytes ?? MAX_MULTIPLEXED_QUEUED_BYTES;
   }
 
   start(): void {
-    this.response.writeHead(200, {
+    const headers = {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store, no-transform",
       connection: "keep-alive",
       "x-accel-buffering": "no",
-    });
-    this.response.write(": connected\n\n");
+    };
+    if (this.encoder) {
+      this.sink = this.encoder.openEventStream(this.response, 200, headers);
+    } else {
+      this.response.writeHead(200, headers);
+      this.sink = identityEventSink(this.response);
+    }
+    this.sink.write(": connected\n\n");
     // The cursors the client sent, unchanged: nothing here may move them.
     void this.write(
       encodeMultiplexedControlFrame({
@@ -218,29 +244,20 @@ class MultiplexedResponse {
    * rather than filling memory. Returns false once the response is closed.
    */
   async write(chunk: string): Promise<boolean> {
-    if (this.closed) return false;
-    while (this.response.writableNeedDrain) {
-      // One wait for every writer, however many leaves are waiting.
-      this.drained ??= new Promise<void>((resolve) => {
-        const done = () => {
-          this.response.off("drain", done);
-          this.response.off("close", done);
-          this.drained = null;
-          resolve();
-        };
-        this.response.on("drain", done);
-        this.response.on("close", done);
-      });
-      await this.drained;
+    if (this.closed || !this.sink) return false;
+    while (this.sink.needsDrain) {
+      // One wait for every writer, however many leaves are waiting: the sink
+      // shares a single pending drain.
+      await this.sink.drained();
       if (this.closed) return false;
     }
-    if (this.response.writableLength + Buffer.byteLength(chunk) > this.maxQueuedBytes) {
+    if (this.sink.writableLength + Buffer.byteLength(chunk) > this.maxQueuedBytes) {
       // Past every bound: drop the client, never a frame. It resumes each node
       // from its own cursor.
       this.close();
       return false;
     }
-    this.response.write(chunk);
+    this.sink.write(chunk);
     return true;
   }
 
@@ -255,8 +272,10 @@ class MultiplexedResponse {
     this.keepalive = null;
     for (const pump of this.pumps.values()) pump.stop();
     this.pumps.clear();
-    if (!this.response.writableEnded) this.response.end();
-    this.response.destroy();
+    // Frames already written reach the client (a compressed sink flushes
+    // first); it then resumes each node from its own cursor.
+    if (this.sink) this.sink.close();
+    else this.response.destroy();
     this.onClosed();
   }
 }
@@ -360,7 +379,12 @@ class NodePump {
       let response: Response;
       try {
         response = await (this.options.fetchImpl ?? fetch)(url, {
-          headers: { ...target.headers, accept: "text/event-stream" },
+          headers: {
+            ...target.headers,
+            accept: "text/event-stream",
+            // A LAN or tailnet leaf's gzip would only be decoded here (G-1).
+            ...(target.localNetwork ? { "accept-encoding": "identity" } : {}),
+          },
           redirect: "manual",
           signal: connection.signal,
         });

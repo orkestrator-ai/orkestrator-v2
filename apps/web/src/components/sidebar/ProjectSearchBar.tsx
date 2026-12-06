@@ -81,7 +81,7 @@ import {
 } from "@/components/command-palette/useCommandPalette";
 import { useCommandPaletteStore } from "@/stores/commandPaletteStore";
 import { cn } from "@/lib/utils";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope, usePortalSelfId } from "@/components/federation/FederationProvider";
 import { MachineBadge, MachineDot, machineStatusText } from "@/components/federation/MachineDot";
 import { useExpandMachineProject } from "@/components/federation/useRevealMachineProject";
 import { useMachineViews } from "@/components/federation/useMachineViews";
@@ -377,7 +377,8 @@ export function ProjectSearchBar({
   const recentCommandIds = useCommandPaletteStore((state) => state.recentCommandIds);
   const noteCommand = useCommandPaletteStore((state) => state.noteCommand);
   const requireChecks = useShimmerRequiresChecks();
-  const federation = useFederation();
+  const federation = useFederationScope();
+  const selfId = usePortalSelfId();
   const machineViews = useMachineViews();
   const paletteMachines = useMemo(
     () => (federation.enabled ? machineViews : []),
@@ -656,12 +657,12 @@ export function ProjectSearchBar({
           !!repository &&
           machineViews.some(
             (machine) =>
-              machine.backendId === federation.portalState.selfId &&
+              machine.backendId === selfId &&
               machine.projects.some((project) => project.repositoryHint === repository),
           );
         const landingTab = projectLandingBoardTab(
           grouping,
-          other.backendId === federation.portalState.selfId,
+          other.backendId === selfId,
           commandHasCopy,
         );
         openMachineWorkspace({

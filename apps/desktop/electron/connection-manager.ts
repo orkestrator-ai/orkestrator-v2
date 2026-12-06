@@ -1268,6 +1268,24 @@ export class ConnectionManager {
         this.setScopeLocal(scope);
         return this.getList(scope);
       }
+      if (connectionId.startsWith(WORKSPACE_CONNECTION_PREFIX)) {
+        throw new Error("That saved connection no longer exists.");
+      }
+      // A machine this desktop is already connected to (restored for the
+      // default scope at startup, or held by another window) is shared rather
+      // than dialled and verified a second time (plan item 3001, D-10). A
+      // suspended connection or one changing route is dialled as before.
+      const live = this.remoteConnections.get(connectionId);
+      if (
+        live &&
+        this.findBackend(connectionId) &&
+        this.statusFor(connectionId).transport === "connected" &&
+        !live.client.isSuspended &&
+        !live.handover
+      ) {
+        this.bindScope(scope, connectionId);
+        return this.getList(scope);
+      }
       await this.activateForScope(scope, connectionId, false, false, generation);
       return this.getList(scope);
     });

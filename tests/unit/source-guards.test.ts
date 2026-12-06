@@ -51,6 +51,7 @@ import {
 import { mergeBaseline, selectedGuards, subjectTotals } from "../source-guards/update-baseline";
 import { moduleIdOfFile, repositoryModules, resolveWebModule } from "../source-guards/web-modules";
 import { WINDOW_STORES } from "../source-guards/window-stores";
+import { wholePortalState } from "../source-guards/whole-portal-state";
 import {
   WINDOW_ORKESTRATOR_ROOTS,
   transportAccesses,
@@ -75,6 +76,26 @@ function lines(guard: SourceGuard, source: string, file = "fixture.test.ts"): nu
 // The repository itself is scanned once, in the guard stage (`mise run guards`,
 // scripts/guards.ts): the ratchet against baseline.json, the baseline's form, and
 // that each production-source guard reaches the files it exists for.
+
+test("the whole portal state guard rejects runtime imports, including aliases and barrels", () => {
+  const file = "apps/web/src/components/settings/NewSettings.tsx";
+  const provider = "@/components/federation/FederationProvider";
+  expect(
+    lines(
+      wholePortalState,
+      [
+        `import { useFederation as useEverything } from "${provider}";`,
+        'export { useFederation } from "../federation/FederationProvider";',
+        `import * as federation from "${provider}";`,
+        `export * from "${provider}";`,
+        `const federationModule = import("${provider}");`,
+        `import { useFederationScope, usePortalNode } from "${provider}";`,
+        `import type { FederationContextValue } from "${provider}";`,
+      ].join("\n"),
+      file,
+    ),
+  ).toEqual([1, 2, 3, 4, 5]);
+});
 
 describe("the source walk", () => {
   test("reads test files and test-support modules once, skipping dependencies and symlinks", () => {

@@ -25,7 +25,7 @@ import {
 import { constantSignal } from "@/lib/node-scope/signal";
 import { cn } from "@/lib/utils";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
-import { useFederation } from "./FederationProvider";
+import { usePortalNode } from "./FederationProvider";
 import { NodeErrorBoundary } from "./NodeErrorBoundary";
 import { NodeSnapshotPreview, useNodeSnapshot, useScopeSnapshotSync } from "./NodeSnapshotPreview";
 import { NodeWorkspaceHost } from "./NodeWorkspaceHost";
@@ -119,8 +119,8 @@ export function InTreeWorkspace({
   shown: boolean;
   mobileFilesHost?: HTMLElement | null;
 }) {
-  const { portalState } = useFederation();
-  const machine = nodeName(portalState.nodes, nodeId);
+  const node = usePortalNode(nodeId);
+  const machine = nodeName(node ? [node] : [], nodeId);
   const [attempt, setAttempt] = useState(0);
   const [opened, setOpened] = useState<{ attempt: number; workspace: OpenedWorkspace } | null>(
     null,

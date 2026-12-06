@@ -1,7 +1,15 @@
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { UserCommandCard } from "./UserCommandCard";
 import { PermissionRuleNote } from "./PermissionRuleNote";
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useCallback,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { writeText } from "@/lib/native/clipboard";
@@ -44,6 +52,7 @@ import {
   ToolDetailLoaderContext,
   UserPromptEvidenceContext,
   type NativeMessageProps,
+  type NativeMessagePartRendererProps,
 } from "./NativeMessage.shared";
 import { MessagePart } from "./NativeMessage.renderer";
 import { CompactionPart, RetryPart } from "./NativeMessage.notice-parts";
@@ -59,6 +68,38 @@ import { WebAnnotationRequestChip, webAnnotationMarkerFor } from "./WebAnnotatio
 import { RichMessageContext } from "@/lib/chat/rich-identity";
 
 const log = createLogger("web.chat");
+
+const FirstClassImageToolIdsContext = createContext<ReadonlySet<string> | null>(null);
+
+function NestedMessagePart(props: NativeMessagePartRendererProps) {
+  const toolIds = useContext(FirstClassImageToolIdsContext);
+  return (
+    <MessagePart
+      {...props}
+      suppressImageReadPreview={
+        props.suppressImageReadPreview ??
+        (props.part.type === "tool-invocation" &&
+          Boolean(props.part.toolUseId && toolIds?.has(props.part.toolUseId)))
+      }
+    />
+  );
+}
+
+function NestedMessageParts({
+  toolIds,
+  children,
+}: {
+  toolIds: ReadonlySet<string>;
+  children: ReactNode;
+}) {
+  return (
+    <FirstClassImageToolIdsContext.Provider value={toolIds}>
+      <NativeMessagePartRendererContext.Provider value={NestedMessagePart}>
+        {children}
+      </NativeMessagePartRendererContext.Provider>
+    </FirstClassImageToolIdsContext.Provider>
+  );
+}
 
 export const NativeMessage = memo(function NativeMessage({
   message: rawMessage,
@@ -420,21 +461,7 @@ export const NativeMessage = memo(function NativeMessage({
                 <AgentExpansionScopeContext.Provider value={stableAgentExpansionScope}>
                   <MessageExpansionScopeContext.Provider value={messageAgentExpansionScope}>
                     <UserPromptEvidenceContext.Provider value={message.promptEvidence}>
-                      <NativeMessagePartRendererContext.Provider
-                        value={(props) => (
-                          <MessagePart
-                            {...props}
-                            suppressImageReadPreview={
-                              props.suppressImageReadPreview ??
-                              (props.part.type === "tool-invocation" &&
-                                Boolean(
-                                  props.part.toolUseId &&
-                                  toolIdsWithFirstClassImages.has(props.part.toolUseId),
-                                ))
-                            }
-                          />
-                        )}
-                      >
+                      <NestedMessageParts toolIds={toolIdsWithFirstClassImages}>
                         <MessageShell
                           isUser={isUser}
                           authorLabel={isUser ? "You" : assistantAuthorLabel}
@@ -481,7 +508,6 @@ export const NativeMessage = memo(function NativeMessage({
                             toolIdsWithFirstClassImages,
                             identityScope: stableAgentExpansionScope,
                           })}
-
                           {!hasTextParts && message.content && (
                             <TextPart
                               content={message.content}
@@ -493,7 +519,7 @@ export const NativeMessage = memo(function NativeMessage({
                             />
                           )}
                         </MessageShell>
-                      </NativeMessagePartRendererContext.Provider>
+                      </NestedMessageParts>
                     </UserPromptEvidenceContext.Provider>
                   </MessageExpansionScopeContext.Provider>
                 </AgentExpansionScopeContext.Provider>

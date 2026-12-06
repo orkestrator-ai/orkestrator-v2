@@ -8,7 +8,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Loader2, Plus } from "lucide-react";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { usePortalSelfId, usePortalState } from "@/components/federation/FederationProvider";
 import { CommandNodeHomeIcon } from "@/components/federation/MachineDot";
 import { CoordinatorActivityIcon } from "@/components/projects/CoordinatorActivityIcon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -287,7 +287,8 @@ export function CompactRepositoryList({
   /** How the popover lists a repository's environments. */
   rendering: Omit<CompactEnvironmentRendering, "machines">;
 }) {
-  const { portalState } = useFederation();
+  const selfId = usePortalSelfId();
+  const leafMode = usePortalState((state) => state.status?.mode === "leaf");
   const layout = usePortalLayout();
   const selectProject = useUIStore((state) => state.selectProject);
   const clearMultiSelection = useUIStore((state) => state.clearMultiSelection);
@@ -297,9 +298,9 @@ export function CompactRepositoryList({
   const repositories = useMemo(
     () =>
       machines.length > 0
-        ? compactRepositories(machines, layout, portalState.selfId)
+        ? compactRepositories(machines, layout, selfId)
         : compactLocalRepositories(localProjects),
-    [layout, localProjects, machines, portalState.selfId],
+    [layout, localProjects, machines, selfId],
   );
   const statuses = useCompactStatuses(repositories, environments);
 
@@ -362,11 +363,9 @@ export function CompactRepositoryList({
         projectKey: opens.id,
         connectionId: opens.machine.connectionId,
         projectId,
-        onCommandNode: opens.machine.backendId === portalState.selfId,
-        commandHasCopy: repository.members.some(
-          (member) => member.machine?.backendId === portalState.selfId,
-        ),
-        coordinatorGated: opens.machine.bound && portalState.status?.mode === "leaf",
+        onCommandNode: opens.machine.backendId === selfId,
+        commandHasCopy: repository.members.some((member) => member.machine?.backendId === selfId),
+        coordinatorGated: opens.machine.bound && leafMode,
         title: opens.name,
       });
     } else if (opens.machine.bound) {

@@ -369,101 +369,120 @@ export function CommentableHunks({
     [contentKey, file.hunks, file.pathId, identity, path, resourceKey, source],
   );
 
-  const renderComments = (comments: readonly DiffComment[] | undefined, showLocation = false) =>
-    comments?.map((comment) => (
-      <DiffCommentCard
-        key={comment.id}
-        environmentId={environmentId}
-        comment={comment}
-        environment={environment}
-        showLocation={showLocation}
-      />
-    ));
-
-  const renderNewEditor = (key: string | null) =>
-    draft && draftSlot === key ? (
-      <NewDiffCommentEditor environmentId={environmentId} draftKey={draftKey} draft={draft} />
-    ) : null;
-
-  const openDraft = (anchor: DiffCommentAnchor) => {
-    if (draft) {
-      toast.info("Save or cancel the open comment draft first.");
-      return;
-    }
-    if (!setNewDraft(environmentId, draftKey, { anchor, body: "" })) {
-      toast.error("Comment draft limit reached. Save or cancel an open draft.");
-    }
-  };
-
-  const slot = (key: string) => {
-    const comments = placed.get(key);
-    const newEditor = renderNewEditor(key);
-    if (!comments?.length && !newEditor) return null;
-    return (
-      <div
-        key={`comments:${key}`}
-        className="flex flex-col gap-1.5 border-y border-border/40 bg-muted/20 px-3 py-2"
-      >
-        {renderComments(comments)}
-        {newEditor}
-      </div>
-    );
-  };
-
-  const annotations: ChangeHunksAnnotations = {
-    lineAction: (hunkIndex, line) => {
-      const anchor = diffLineAnchor(line);
-      if (!anchor) return null;
-      const label =
-        anchor.side === "old"
-          ? `Comment on ${path} removed line ${anchor.line}`
-          : `Comment on ${path} line ${anchor.line}`;
-      return (
-        <GutterButton
-          label={label}
-          onClick={() =>
-            openDraft({
-              ...anchorBase(hunkIndex),
-              kind: "line",
-              side: anchor.side,
-              line: anchor.line,
-              excerpt: [captureDiffCommentLine(line)],
-            })
-          }
+  const renderComments = useCallback(
+    (comments: readonly DiffComment[] | undefined, showLocation = false) =>
+      comments?.map((comment) => (
+        <DiffCommentCard
+          key={comment.id}
+          environmentId={environmentId}
+          comment={comment}
+          environment={environment}
+          showLocation={showLocation}
         />
-      );
-    },
-    afterLines: (hunkIndex, lines) => {
-      const slots = lines
-        .map((line) => diffLineAnchor(line))
-        .filter((anchor) => anchor !== null)
-        .map((anchor) => slot(lineKey(hunkIndex, anchor)))
-        .filter((node) => node !== null);
-      return slots.length > 0 ? slots : null;
-    },
-    hunkAction: (hunkIndex) => {
-      const hunk = file.hunks[hunkIndex];
-      if (!hunk) return null;
+      )),
+    [environment, environmentId],
+  );
+
+  const renderNewEditor = useCallback(
+    (key: string | null) =>
+      draft && draftSlot === key ? (
+        <NewDiffCommentEditor environmentId={environmentId} draftKey={draftKey} draft={draft} />
+      ) : null,
+    [draft, draftKey, draftSlot, environmentId],
+  );
+
+  const annotations = useMemo<ChangeHunksAnnotations>(() => {
+    const openDraft = (anchor: DiffCommentAnchor) => {
+      if (draft) {
+        toast.info("Save or cancel the open comment draft first.");
+        return;
+      }
+      if (!setNewDraft(environmentId, draftKey, { anchor, body: "" })) {
+        toast.error("Comment draft limit reached. Save or cancel an open draft.");
+      }
+    };
+
+    const slot = (key: string) => {
+      const comments = placed.get(key);
+      const newEditor = renderNewEditor(key);
+      if (!comments?.length && !newEditor) return null;
       return (
-        <GutterButton
-          label={`Comment on ${path} hunk ${hunk.header}`}
-          onClick={() =>
-            openDraft({
-              ...anchorBase(hunkIndex),
-              kind: "hunk",
-              side: "new",
-              line: null,
-              excerpt: hunk.lines
-                .slice(0, MAX_DIFF_COMMENT_EXCERPT_LINES)
-                .map(captureDiffCommentLine),
-              excerptTruncated: hunk.lines.length > MAX_DIFF_COMMENT_EXCERPT_LINES,
-            })
-          }
-        />
+        <div
+          key={`comments:${key}`}
+          className="flex flex-col gap-1.5 border-y border-border/40 bg-muted/20 px-3 py-2"
+        >
+          {renderComments(comments)}
+          {newEditor}
+        </div>
       );
-    },
-    afterHeader: (hunkIndex) => slot(`${hunkIndex}:hunk`),
-  };
+    };
+
+    return {
+      lineAction: (hunkIndex, line) => {
+        const anchor = diffLineAnchor(line);
+        if (!anchor) return null;
+        const label =
+          anchor.side === "old"
+            ? `Comment on ${path} removed line ${anchor.line}`
+            : `Comment on ${path} line ${anchor.line}`;
+        return (
+          <GutterButton
+            label={label}
+            onClick={() =>
+              openDraft({
+                ...anchorBase(hunkIndex),
+                kind: "line",
+                side: anchor.side,
+                line: anchor.line,
+                excerpt: [captureDiffCommentLine(line)],
+              })
+            }
+          />
+        );
+      },
+      afterLines: (hunkIndex, lines) => {
+        const slots = lines
+          .map((line) => diffLineAnchor(line))
+          .filter((anchor) => anchor !== null)
+          .map((anchor) => slot(lineKey(hunkIndex, anchor)))
+          .filter((node) => node !== null);
+        return slots.length > 0 ? slots : null;
+      },
+      hunkAction: (hunkIndex) => {
+        const hunk = file.hunks[hunkIndex];
+        if (!hunk) return null;
+        return (
+          <GutterButton
+            label={`Comment on ${path} hunk ${hunk.header}`}
+            onClick={() =>
+              openDraft({
+                ...anchorBase(hunkIndex),
+                kind: "hunk",
+                side: "new",
+                line: null,
+                excerpt: hunk.lines
+                  .slice(0, MAX_DIFF_COMMENT_EXCERPT_LINES)
+                  .map(captureDiffCommentLine),
+                excerptTruncated: hunk.lines.length > MAX_DIFF_COMMENT_EXCERPT_LINES,
+              })
+            }
+          />
+        );
+      },
+      afterHeader: (hunkIndex) => slot(`${hunkIndex}:hunk`),
+    };
+  }, [
+    anchorBase,
+    draft,
+    draftKey,
+    environmentId,
+    file.hunks,
+    path,
+    placed,
+    renderComments,
+    renderNewEditor,
+    setNewDraft,
+  ]);
 
   return (
     <>

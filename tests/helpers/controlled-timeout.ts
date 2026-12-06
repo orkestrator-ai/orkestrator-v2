@@ -56,7 +56,7 @@ export function installControlledTimeout(
             `Raise maxPending if the extra timer is expected, or control a delay this test owns.`,
         );
       }
-      const handle = { unref: () => handle };
+      const handle = { refresh: () => handle, unref: () => handle };
       scheduled.set(handle, {
         callback: callback as (...callbackArgs: unknown[]) => void,
         args,

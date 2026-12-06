@@ -1,0 +1,145 @@
+/**
+ * Efficiency item 1004 (R-1, R-2): changing one field of one environment
+ * re-renders that environment's row only, not every memoised row of the
+ * sidebar. Rows are counted through a memoised wrapper around the real
+ * `EnvironmentItem`, so the count follows the same prop comparison the real
+ * row's `memo` makes.
+ */
+import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { memo, Profiler, type ComponentProps } from "react";
+import * as realEnvironmentItem from "@/components/environments/EnvironmentItem";
+import { FederationProvider } from "@/components/federation/FederationProvider";
+import { useGlobalActivityMonitor } from "@/hooks/useGlobalActivityMonitor";
+import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import { appCommandStore } from "@/test/app-command-store";
+import { environmentStore, projectStore, uiStore } from "@/stores";
+import { useUIChromeStore } from "@/stores/uiChromeStore";
+import type { Environment, Project } from "@/types";
+
+const realEnvironmentItemSnapshot = { ...realEnvironmentItem };
+const RealEnvironmentItem = realEnvironmentItem.EnvironmentItem;
+const rowRenders = new Map<string, number>();
+
+mock.module("@/components/environments/EnvironmentItem", () => ({
+  ...realEnvironmentItemSnapshot,
+  EnvironmentItem: memo(function CountedEnvironmentItem(
+    props: ComponentProps<typeof RealEnvironmentItem>,
+  ) {
+    rowRenders.set(props.environment.id, (rowRenders.get(props.environment.id) ?? 0) + 1);
+    return <RealEnvironmentItem {...props} />;
+  }),
+}));
+
+afterAll(() => {
+  mock.module("@/components/environments/EnvironmentItem", () => realEnvironmentItemSnapshot);
+});
+
+const { HierarchicalSidebar } = await import("./HierarchicalSidebar");
+
+const initialUI = appCommandStore(uiStore).getState();
+const initialProjects = appCommandStore(projectStore).getState();
+const initialEnvironments = appCommandStore(environmentStore).getState();
+const initialChrome = useUIChromeStore.getState();
+
+afterEach(() => {
+  cleanup();
+  rowRenders.clear();
+  appCommandStore(uiStore).setState(initialUI, true);
+  appCommandStore(projectStore).setState(initialProjects, true);
+  appCommandStore(environmentStore).setState(initialEnvironments, true);
+  useUIChromeStore.setState(initialChrome, true);
+});
+
+const project: Project = {
+  id: "p",
+  name: "App",
+  gitUrl: "https://github.com/acme/app.git",
+  localPath: null,
+  addedAt: "2026-12-05T00:00:00Z",
+  order: 0,
+};
+
+function environment(index: number): Environment {
+  return {
+    id: `env-${index}`,
+    projectId: "p",
+    name: `Environment ${index}`,
+    branch: `branch-${index}`,
+    containerId: null,
+    environmentType: "local",
+    status: "running",
+    prUrl: null,
+    prState: null,
+    hasMergeConflicts: null,
+    createdAt: "2026-12-05T00:00:00Z",
+    networkAccessMode: "restricted",
+    order: index,
+    agentActivityState: index % 2 === 0 ? "working" : "idle",
+    agentActivityUpdatedAt: `2026-12-05T00:0${index}:00Z`,
+  };
+}
+
+/** The app runs the activity projection beside the sidebar (`useNodeWorkspaceServices`). */
+function ActivityMonitor() {
+  useGlobalActivityMonitor();
+  return null;
+}
+
+const TEN = Array.from({ length: 10 }, (_, index) => environment(index));
+
+async function renderTenEnvironmentSidebar(sortMode: "project" | "activity") {
+  if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => {};
+  appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
+  appCommandStore(environmentStore).setState({
+    environments: TEN,
+    deletingEnvironments: new Set(),
+  });
+  useUIChromeStore.setState({ environmentSortMode: sortMode });
+  let commits = 0;
+  renderInAppCommandScope(
+    <FederationProvider>
+      <ActivityMonitor />
+      <Profiler id="sidebar" onRender={() => (commits += 1)}>
+        <HierarchicalSidebar />
+      </Profiler>
+    </FederationProvider>,
+  );
+  await waitFor(() => expect(rowRenders.size).toBe(10));
+  await act(async () => undefined);
+  rowRenders.clear();
+  commits = 0;
+  return { commits: () => commits };
+}
+
+function changeOneField() {
+  act(() => {
+    appCommandStore(environmentStore).setState((state) => ({
+      environments: state.environments.map((entry) =>
+        entry.id === "env-7" ? { ...entry, prState: "open" as const } : entry,
+      ),
+    }));
+  });
+}
+
+for (const sortMode of ["project", "activity"] as const) {
+  test(`one environment's field change re-renders only its row (${sortMode} mode)`, async () => {
+    const sidebar = await renderTenEnvironmentSidebar(sortMode);
+    expect(screen.getAllByText(/^Environment \d$/).length).toBeGreaterThanOrEqual(10);
+
+    changeOneField();
+    await act(async () => undefined);
+
+    const unrelatedRowRenders = [...rowRenders]
+      .filter(([id]) => id !== "env-7")
+      .reduce((sum, [, count]) => sum + count, 0);
+    // Recorded in plans/efficiency/1004-shell-rerenders-and-polls.md (Notes).
+    process.stderr.write(
+      `[1004 render-count] sidebar ${sortMode}: commits=${sidebar.commits()} ` +
+        `changedRow=${rowRenders.get("env-7") ?? 0} unrelatedRows=${unrelatedRowRenders}\n`,
+    );
+    expect(unrelatedRowRenders).toBe(0);
+    expect(rowRenders.get("env-7")).toBe(1);
+    expect(sidebar.commits()).toBe(1);
+  });
+}

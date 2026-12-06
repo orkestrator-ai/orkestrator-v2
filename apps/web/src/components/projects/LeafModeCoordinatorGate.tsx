@@ -8,7 +8,7 @@ import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { coordinatorDefersToCommandNode } from "@/lib/federation/window-grouping";
 import { useNodeScope, useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { useWindowGrouping } from "@/components/federation/useWindowGrouping";
 import { projectStore } from "@/stores/projectStore";
 import { portalStore } from "@/lib/portal/portal-store";
@@ -55,7 +55,7 @@ interface CommandNodeFacts {
 function useCommandScopeNode(enabled: boolean): CommandNodeFacts | null {
   const { windowScope } = useScopesWithCommandFallback();
   const commandScope = windowScope.commandScope();
-  const { boundMachine } = useFederation();
+  const { boundMachine } = useFederationScope();
   const selfId = useStore(portalStore.store, (state) => state.selfId);
   const projects = useStore(commandScope.store(projectStore), (state) =>
     enabled ? state.projects : null,

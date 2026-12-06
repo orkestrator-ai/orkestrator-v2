@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -644,68 +645,98 @@ export function DiffViewerTab({
       ? " It stays in this view, which does not compare against the index; switch to Staged to see it."
       : "";
 
-  const hunkActions = (file: ChangeDiffFileBody, fileIndex: number) => {
-    if (
-      !stagingAction ||
-      !shownBody ||
-      file.fileKind !== "text" ||
-      file.status !== "modified" ||
-      file.bodyAvailability !== "available"
-    ) {
-      return undefined;
-    }
-    const identity = shownBody.identity;
-    return (hunk: ChangeDiffHunk, hunkIndex: number) => {
-      const number = (layout.fileStarts[fileIndex] ?? 0) + hunkIndex + 1;
-      const pending = staging.pendingKey === hunkStagingKey(identity.id, hunkIndex);
-      const cut = file.truncated && hunkIndex === file.hunks.length - 1;
-      const verb = stagingAction === "stage" ? "Stage" : "Unstage";
-      return (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-          disabled={!isActive || staging.pendingKey !== null || cut || refreshing}
-          aria-label={`${verb} change ${number}`}
-          title={
-            cut
-              ? changeReason("changes.staging.truncated")
-              : stagingAction === "stage"
-                ? "Stage this change: write it to the Git index, leaving every other change as it is"
-                : "Unstage this change: take it out of the Git index, leaving the working file as it is"
-          }
-          onClick={() => {
-            if (!isActive || cut || refreshing) return;
-            void staging.stage(
-              {
-                diffIdentityId: identity.id,
-                action: stagingAction,
-                hunk: {
-                  index: hunkIndex,
-                  oldStart: hunk.oldStart,
-                  oldLines: hunk.oldLines,
-                  newStart: hunk.newStart,
-                  newLines: hunk.newLines,
+  // Stable across hunk navigation, so a file whose hunks navigation does not
+  // touch keeps its rendered lines (`DiffViewerFile` is memoised).
+  const { pendingKey: stagingPendingKey, stage: stageHunk } = staging;
+  const hunkActions = useCallback(
+    (file: ChangeDiffFileBody, fileIndex: number) => {
+      if (
+        !stagingAction ||
+        !shownBody ||
+        file.fileKind !== "text" ||
+        file.status !== "modified" ||
+        file.bodyAvailability !== "available"
+      ) {
+        return undefined;
+      }
+      const identity = shownBody.identity;
+      return (hunk: ChangeDiffHunk, hunkIndex: number) => {
+        const number = (layout.fileStarts[fileIndex] ?? 0) + hunkIndex + 1;
+        const pending = stagingPendingKey === hunkStagingKey(identity.id, hunkIndex);
+        const cut = file.truncated && hunkIndex === file.hunks.length - 1;
+        const verb = stagingAction === "stage" ? "Stage" : "Unstage";
+        return (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            disabled={!isActive || stagingPendingKey !== null || cut || refreshing}
+            aria-label={`${verb} change ${number}`}
+            title={
+              cut
+                ? changeReason("changes.staging.truncated")
+                : stagingAction === "stage"
+                  ? "Stage this change: write it to the Git index, leaving every other change as it is"
+                  : "Unstage this change: take it out of the Git index, leaving the working file as it is"
+            }
+            onClick={() => {
+              if (!isActive || cut || refreshing) return;
+              void stageHunk(
+                {
+                  diffIdentityId: identity.id,
+                  action: stagingAction,
+                  hunk: {
+                    index: hunkIndex,
+                    oldStart: hunk.oldStart,
+                    oldLines: hunk.oldLines,
+                    newStart: hunk.newStart,
+                    newLines: hunk.newLines,
+                  },
                 },
-              },
-              `change ${number}`,
-              stagingNote,
-            );
-          }}
-        >
-          {pending ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
-          ) : stagingAction === "stage" ? (
-            <Plus className="h-3 w-3" />
-          ) : (
-            <Minus className="h-3 w-3" />
-          )}
-          {verb}
-        </Button>
-      );
-    };
-  };
+                `change ${number}`,
+                stagingNote,
+              );
+            }}
+          >
+            {pending ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : stagingAction === "stage" ? (
+              <Plus className="h-3 w-3" />
+            ) : (
+              <Minus className="h-3 w-3" />
+            )}
+            {verb}
+          </Button>
+        );
+      };
+    },
+    [
+      isActive,
+      layout,
+      refreshing,
+      shownBody,
+      stageHunk,
+      stagingAction,
+      stagingNote,
+      stagingPendingKey,
+    ],
+  );
+
+  const shownIdentity = shownBody?.identity;
+  const shownResourceKey = shownBody?.resourceKey;
+  const commentContext = useMemo<DiffCommentContext | null>(
+    () =>
+      environmentId && shownIdentity
+        ? {
+            environmentId,
+            identity: shownIdentity,
+            source: isLive ? "live" : "historical",
+            resourceKey: shownResourceKey,
+          }
+        : null,
+    [environmentId, isLive, shownIdentity, shownResourceKey],
+  );
 
   const shell = (
     children: ReactNode,
@@ -867,14 +898,6 @@ export function DiffViewerTab({
     );
   }
 
-  const commentContext: DiffCommentContext | null = environmentId
-    ? {
-        environmentId,
-        identity: shownBody.identity,
-        source: isLive ? "live" : "historical",
-        resourceKey: shownBody.resourceKey,
-      }
-    : null;
   const inlineDraftKeys = commentContext
     ? new Set(shownBody.files.map((file) => diffCommentDraftKey(file.pathId, commentContext)))
     : undefined;
@@ -886,41 +909,21 @@ export function DiffViewerTab({
         {shownBody.files.length === 0 && (
           <p className="px-3 py-2 text-xs text-muted-foreground">No file changes.</p>
         )}
-        {shownBody.files.map((file, index) => {
-          const { path, renamedFrom } = filePathLabel(file);
-          const positionOffset = layout.fileStarts[index] ?? undefined;
-          const hunksProps = {
-            file,
-            mode: effectiveMode,
-            positionOffset,
-            activeHunkIndex: activeHunk?.fileIndex === index ? activeHunk.hunkIndex : null,
-            onSelectHunk: (hunkIndex: number) =>
-              setActivePosition((positionOffset ?? 0) + hunkIndex),
-            renderHunkActions: hunkActions(file, index),
-          };
-          return (
-            <section
-              key={`${file.pathId}:${index}`}
-              aria-label={path ?? fallbackTitle}
-              className="border-b border-border/40"
-            >
-              {!singleFile && (
-                <div className="flex items-center gap-2 bg-muted/30 px-3 py-1 text-xs text-muted-foreground">
-                  <span className="shrink-0">{statusIcon(file.status)}</span>
-                  <span className="min-w-0 truncate font-mono" title={path ?? undefined}>
-                    {renamedFrom ? `${renamedFrom} → ${path}` : (path ?? fallbackTitle)}
-                  </span>
-                  <span className="shrink-0 opacity-70">{STATUS_TEXT[file.status]}</span>
-                </div>
-              )}
-              {commentContext ? (
-                <CommentableHunks {...hunksProps} context={commentContext} />
-              ) : (
-                <ChangeHunksView {...hunksProps} maxHeightClass="max-h-none" />
-              )}
-            </section>
-          );
-        })}
+        {shownBody.files.map((file, index) => (
+          <DiffViewerFile
+            key={`${file.pathId}:${index}`}
+            file={file}
+            fileIndex={index}
+            mode={effectiveMode}
+            positionOffset={layout.fileStarts[index] ?? undefined}
+            activeHunkIndex={activeHunk?.fileIndex === index ? activeHunk.hunkIndex : null}
+            onSelectPosition={setActivePosition}
+            hunkActions={hunkActions}
+            commentContext={commentContext}
+            singleFile={singleFile}
+            fallbackTitle={fallbackTitle}
+          />
+        ))}
         {shownBody.nextCursor && (
           <div className="flex flex-col items-center gap-1 px-3 py-3">
             <Button
@@ -950,6 +953,74 @@ export function DiffViewerTab({
 // -----------------------------------------------------------------------------
 // Header
 // -----------------------------------------------------------------------------
+
+/**
+ * One file of the diff viewer. Memoised with stable props, so hunk navigation
+ * re-renders only the file whose active hunk changed rather than every loaded
+ * line of every file.
+ */
+const DiffViewerFile = memo(function DiffViewerFile({
+  file,
+  fileIndex,
+  mode,
+  positionOffset,
+  activeHunkIndex,
+  onSelectPosition,
+  hunkActions,
+  commentContext,
+  singleFile,
+  fallbackTitle,
+}: {
+  file: ChangeDiffFileBody;
+  fileIndex: number;
+  mode: DiffMode;
+  positionOffset: number | undefined;
+  activeHunkIndex: number | null;
+  onSelectPosition: (position: number) => void;
+  hunkActions: (
+    file: ChangeDiffFileBody,
+    fileIndex: number,
+  ) => ((hunk: ChangeDiffHunk, hunkIndex: number) => ReactNode) | undefined;
+  commentContext: DiffCommentContext | null;
+  singleFile: boolean;
+  fallbackTitle: string;
+}) {
+  const { path, renamedFrom } = filePathLabel(file);
+  const onSelectHunk = useCallback(
+    (hunkIndex: number) => onSelectPosition((positionOffset ?? 0) + hunkIndex),
+    [onSelectPosition, positionOffset],
+  );
+  const renderHunkActions = useMemo(
+    () => hunkActions(file, fileIndex),
+    [hunkActions, file, fileIndex],
+  );
+  const hunksProps = {
+    file,
+    mode,
+    positionOffset,
+    activeHunkIndex,
+    onSelectHunk,
+    renderHunkActions,
+  };
+  return (
+    <section aria-label={path ?? fallbackTitle} className="border-b border-border/40">
+      {!singleFile && (
+        <div className="flex items-center gap-2 bg-muted/30 px-3 py-1 text-xs text-muted-foreground">
+          <span className="shrink-0">{statusIcon(file.status)}</span>
+          <span className="min-w-0 truncate font-mono" title={path ?? undefined}>
+            {renamedFrom ? `${renamedFrom} → ${path}` : (path ?? fallbackTitle)}
+          </span>
+          <span className="shrink-0 opacity-70">{STATUS_TEXT[file.status]}</span>
+        </div>
+      )}
+      {commentContext ? (
+        <CommentableHunks {...hunksProps} context={commentContext} />
+      ) : (
+        <ChangeHunksView {...hunksProps} maxHeightClass="max-h-none" />
+      )}
+    </section>
+  );
+});
 
 interface DiffHeaderProps {
   target: ChangeDiffTarget;

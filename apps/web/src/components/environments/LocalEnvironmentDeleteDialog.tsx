@@ -1,5 +1,5 @@
 import { DesignEnvironmentDeletionNotice } from "@/components/design/DesignEnvironmentDeletionNotice";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { useNodeScopeMachine } from "@/components/federation/useMachineViews";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { useEnvironmentDisplayActivity } from "@/hooks/useEnvironmentDisplayActivity";
@@ -25,7 +25,7 @@ export function LocalEnvironmentDeleteDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const { supported: multiMachineClient } = useFederation();
+  const { supported: multiMachineClient } = useFederationScope();
   const machine = useNodeScopeMachine(useScopesWithCommandFallback().scope);
   const { isRunning } = useEnvironmentDisplayActivity(environment);
   const projectHome = environment.projectHome === true;

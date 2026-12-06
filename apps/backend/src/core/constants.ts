@@ -39,6 +39,13 @@ export const DOCKER_LABEL_CAPABILITIES_DIGEST = "orkestrator-capabilities-digest
  */
 export const DOCKER_LABEL_PROJECT_SEED_REFUSED = "orkestrator-project-seed-refused";
 /**
+ * `none` when creation staged nothing into `/project-files`, so a start can
+ * skip the root exec that repairs access to it (efficiency report D-1). A
+ * container without the label (an earlier backend's, or one with staged
+ * files) still runs that exec on every start.
+ */
+export const DOCKER_LABEL_PROJECT_FILES = "orkestrator-project-files";
+/**
  * Host ports the backend chose for a rootless daemon's automatic mappings, as
  * comma-separated numbers (`containers/host-ports.ts`). Published as fixed
  * ports, but not ports the user fixed, so the start path may retry them.

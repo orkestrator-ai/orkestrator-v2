@@ -489,7 +489,8 @@ export async function readHttpBridgeAuthoritativeSessionState(input: {
     healthRuntime || snapshot.runtime || cachedMetadata?.runtime
       ? { ...cachedMetadata?.runtime, ...snapshot.runtime, ...healthRuntime }
       : undefined;
-  if (refreshMetadata && !cachedMetadata && health) {
+  // A concurrent full read may already have cached Claude's init catalogue.
+  if (refreshMetadata && !cachedMetadata && !input.metadata.has(input.sessionId) && health) {
     setBoundedMapEntry(
       input.metadata,
       input.sessionId,

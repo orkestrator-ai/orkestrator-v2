@@ -245,9 +245,9 @@ test("an assigned container starts without inspecting or downloading the configu
         `*) printf '${owner}\\texited\\torkestrator-v2\\truntime-old\\n' ;;`,
       ),
     async (log) => {
-      expect(await startAssignedContainerRuntimeTask(scene.environment.id, scene.context)).toBe(
-        "runtime-old",
-      );
+      expect(
+        (await startAssignedContainerRuntimeTask(scene.environment.id, scene.context))?.containerId,
+      ).toBe("runtime-old");
       const calls = await log.read();
       expect(calls).toContain("start runtime-old");
       expect(calls).not.toContain("image inspect");

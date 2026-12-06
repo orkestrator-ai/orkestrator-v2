@@ -18,16 +18,16 @@ export type PipelinePassObservation =
  *
  * The status read starts beside the interaction snapshot rather than after
  * it, so an HTTP bridge that reports state revisions answers both with one
- * conditional request: the interaction adapter's side-route gate joins the
- * status read in flight, and an unchanged session reuses the side routes it
- * last read. A bridge without revisions makes the same reads as before.
+ * conditional request when the interaction adapter's gate can join the
+ * status read in time. The side routes are read directly when revision
+ * support is unknown or the gate cannot obtain a revision in time.
  *
  * Reading the status first changes nothing a pass decides on.
  * `enforcePendingInteraction` returns false only when it applied nothing to
  * the provider (no request, or one left for a person), so the status it ran
  * beside is the status the pass would have read after it. When it returns
- * true the pass ends there and the status is dropped, its failure included.
- * The status read never outlives the pass that started it.
+ * true the pass ends there. An outstanding status read can settle in the
+ * background and its failure is handled by startSessionObservation.
  */
 export async function observePipelinePass(input: {
   provider: PassProvider;

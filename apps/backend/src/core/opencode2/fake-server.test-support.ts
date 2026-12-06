@@ -554,6 +554,11 @@ export class FakeOpenCode2Server {
     this.emit(sessionId, type, data, durable);
   }
 
+  /** Advance the durable sequence as if one event was missed by observers. */
+  skipDurableEvent(sessionId: string): void {
+    this.seq.set(sessionId, (this.seq.get(sessionId) ?? 0) + 1);
+  }
+
   /** `GET /api/event` connections opened so far. */
   eventConnections = 0;
 

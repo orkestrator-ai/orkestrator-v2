@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import { bridgeTranscriptSummaryUpdate } from "@orkestrator/protocol/node/bridge-transcript-summary";
+import { boundTranscriptResponse } from "@orkestrator/protocol/node/transcript-window";
 import { bridgeTranscriptUpdate } from "@orkestrator/protocol/node/progressive-transcript";
 import { codexConnection, httpProvider } from "../agent-provider-test-support.js";
 import { StorageService } from "../storage/service.js";
@@ -49,12 +50,15 @@ function fakeBridge(initialRows: number) {
     messagesHeadTrim: 0,
     wholeReads: 0,
     windowReads: 0,
+    beforeWindow: undefined as (() => void) | undefined,
   };
   const { provider } = httpProvider((url) => {
     const parsed = new URL(url);
     if (parsed.pathname.endsWith("/messages")) {
       bridge.wholeReads += 1;
-      return Response.json({ messages: bridge.rows.slice(bridge.messagesHeadTrim) });
+      return Response.json(
+        boundTranscriptResponse(bridge.rows.slice(bridge.messagesHeadTrim), 16 * 1024 * 1024),
+      );
     }
     if (parsed.pathname.endsWith("/transcript")) {
       const options = {
@@ -78,7 +82,10 @@ function fakeBridge(initialRows: number) {
         );
       }
       bridge.windowReads += 1;
-      return Response.json(bridgeTranscriptUpdate(bridge.rows, options));
+      bridge.beforeWindow?.();
+      return Response.json(
+        bridgeTranscriptUpdate(bridge.rows, { ...options, revision: bridge.revision }),
+      );
     }
     return new Response("", { status: 404 });
   }, codexConnection);
@@ -203,6 +210,48 @@ describe("bounded refresh of a moving pipeline transcript", () => {
     });
   });
 
+  test("falls back when an older row changes between the summary and raw reads", async () => {
+    await withCheckpoints(async ({ pass, committed }) => {
+      const { bridge, provider, move, revise } = fakeBridge(80);
+      await pass(provider);
+      move(0);
+      bridge.beforeWindow = () => revise("row-3");
+      await pass(provider);
+      expect(bridge.windowReads).toBe(1);
+      expect(bridge.wholeReads).toBe(2);
+      expect(await committed()).toEqual(bridge.rows);
+    });
+  });
+
+  test("falls back when the raw window clips a newest row with no parts", async () => {
+    await withCheckpoints(async ({ pass, committed }) => {
+      const { bridge, provider } = fakeBridge(1);
+      await pass(provider);
+      bridge.rows[0] = row("row-0", "é".repeat(300 * 1024));
+      bridge.revision += 1;
+      await pass(provider);
+      expect(bridge.windowReads).toBe(1);
+      expect(bridge.wholeReads).toBe(2);
+      expect(await committed()).toEqual(bridge.rows);
+    });
+  });
+
+  test("uses the provider's trimmed whole read when a splice crosses its byte limit", async () => {
+    await withCheckpoints(async ({ pass, committed }) => {
+      const { bridge, provider, move } = fakeBridge(80);
+      const large = "é".repeat(255 * 1024);
+      for (let index = 0; index < 32; index += 1) bridge.rows[index] = row(`row-${index}`, large);
+      await pass(provider);
+      expect((await committed()).length).toBe(80);
+      move(0);
+      bridge.rows[80] = row("moved-0", "é".repeat(80 * 1024));
+      await pass(provider);
+      expect(bridge.windowReads).toBe(1);
+      expect(bridge.wholeReads).toBe(2);
+      expect(await committed()).toEqual(bridge.rows.slice(1));
+    });
+  });
+
   test("a lost revision note (reconciliation token) forces a whole read", async () => {
     await withCheckpoints(async ({ pass, committed }) => {
       const { bridge, provider, move } = fakeBridge(80);
@@ -299,6 +348,7 @@ describe("spliceTranscriptWindow", () => {
   const base = Array.from({ length: 6 }, (_, index) => row(`r${index}`));
   const state = (overrides: Partial<TranscriptSummaryState> = {}): TranscriptSummaryState => ({
     historyEpoch: "g:1",
+    revision: 2,
     generation: "g",
     startIndex: 4,
     windowIds: ["r4", "r5", "r6"],
@@ -309,6 +359,7 @@ describe("spliceTranscriptWindow", () => {
     messages: [row("r4"), row("r5", "done"), row("r6")],
     historyStartIndex: 4,
     historyEpoch: "g:1",
+    revision: 2,
     ...overrides,
   });
 

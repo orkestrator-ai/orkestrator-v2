@@ -1,10 +1,11 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   BRIDGE_KNOWN_COMPOSER_REVISION_PARAM,
   BRIDGE_KNOWN_STATE_REVISION_PARAM,
   isBridgeStateRevision,
   isBridgeStateUnchanged,
 } from "@orkestrator/protocol/bridge-state-revision";
-import type { BridgeConnection } from "../agent-provider-contract.js";
+import { ProviderUnavailableError, type BridgeConnection } from "../agent-provider-contract.js";
 import {
   MAX_TRACKED_INTERACTION_SESSIONS,
   asRecord,
@@ -41,6 +42,8 @@ export interface HttpBridgeStateBody {
  * The status read's own body budget, which the body-only read keeps: it
  * serves `observeSession`, which read the same route with this budget.
  */
+// The supervisor polls every 1.5 s and approvals may expire after 2 s.
+const INTERACTION_REVISION_WAIT_MS = 100;
 const STATE_BODY_READ_MAX_BYTES = 16 * 1024 * 1024;
 /** Largest state body the body-only read keeps for an `unchanged` answer. */
 export const STATE_BODY_CACHE_ENTRY_MAX_BYTES = 512 * 1024;
@@ -173,25 +176,33 @@ export class HttpBridgeStateReads {
    * The state revision the side routes may be keyed on: the answer of the read
    * in flight, or of a fresh conditional read once this bridge has reported
    * a revision on this connection. `undefined` (an older bridge, a bridge
-   * that has not answered a state read yet, a failed read) means "read the
-   * side routes".
+   * that has not answered a state read yet, a slow or failed read) means
+   * "read the side routes".
    */
   private async revisionGate(sessionId: string): Promise<string | undefined> {
+    if (this.reportsRevisions !== true) return undefined;
+    const timer = new AbortController();
+    const deadline = delay(INTERACTION_REVISION_WAIT_MS, undefined, { signal: timer.signal });
     try {
-      if (
-        this.inflight.has(sessionId) ||
-        (this.states.has(sessionId) && !this.bodyInflight.has(sessionId))
-      ) {
-        const source = await this.read(sessionId);
-        if (source === "missing") return undefined;
-        return this.lastRevision.get(sessionId);
-      }
-      if (this.reportsRevisions !== true && !this.bodyInflight.has(sessionId)) return undefined;
-      const body = await this.readBody(sessionId);
-      return body === "missing" ? undefined : body.stateRevision;
+      return await Promise.race([this.readInteractionRevision(sessionId), deadline]);
     } catch {
       return undefined;
+    } finally {
+      timer.abort();
     }
+  }
+
+  private async readInteractionRevision(sessionId: string): Promise<string | undefined> {
+    if (
+      this.inflight.has(sessionId) ||
+      (this.states.has(sessionId) && !this.bodyInflight.has(sessionId))
+    ) {
+      const source = await this.read(sessionId);
+      if (source === "missing") return undefined;
+      return this.lastRevision.get(sessionId);
+    }
+    const body = await this.readBody(sessionId);
+    return body === "missing" ? undefined : body.stateRevision;
   }
 
   /**
@@ -381,12 +392,20 @@ export class HttpBridgeStateReads {
         this.counters.unchanged += 1;
         this.counters.bodyUnchanged += 1;
         // Most recently used: the byte bound drops the oldest first.
-        this.bodies.delete(sessionId);
-        this.bodies.set(sessionId, cached);
+        if (this.bodies.get(sessionId) === cached) {
+          this.bodies.delete(sessionId);
+          this.bodies.set(sessionId, cached);
+        }
         return { payload: cached.payload, stateRevision: cached.stateRevision };
       }
       // An answer to a revision this cache does not hold: read in full.
       this.dropBody(sessionId);
+      if (!cached) {
+        this.reportsRevisions = false;
+        throw new ProviderUnavailableError(
+          `${this.agent} returned unchanged without a known state revision`,
+        );
+      }
       return this.readBodyOnce(sessionId, false);
     }
     const stateRevision = isBridgeStateRevision(payload.stateRevision)

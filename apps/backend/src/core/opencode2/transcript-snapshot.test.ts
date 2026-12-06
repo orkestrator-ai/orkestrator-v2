@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ProviderTranscriptSnapshot } from "../agent-provider-contract.js";
+import { clearOpenCode2Revert, stageOpenCode2Revert } from "./revert.js";
 import { FakeOpenCode2Server } from "./fake-server.test-support.js";
 import {
   OpenCode2TranscriptState,
@@ -32,8 +33,11 @@ async function setup(rows: number, live = true) {
       }),
     );
   }
-  const liveness = { live };
-  const state = new OpenCode2TranscriptState(() => liveness.live);
+  const liveness = { live, now: 0 };
+  const state = new OpenCode2TranscriptState(
+    () => liveness.live,
+    () => liveness.now,
+  );
   return { server, client, sessionId: created.id, ids, state, liveness };
 }
 
@@ -355,10 +359,7 @@ describe("OpenCode 2 transcript windows", () => {
 });
 
 test("staged Undo hides an off-window boundary, expires retained pages and restores on Redo without events", async () => {
-  // No live stream: nothing vouches for an unchanged window, so every read
-  // reads the session and notices the marker. With a live stream the stage's
-  // own event, or the provider's invalidation after its Undo, moves the token.
-  const { server, client, state, sessionId, ids } = await setup(12, false);
+  const { server, client, state, sessionId, ids, liveness } = await setup(12);
   const options = { limit: 2, targetBytes: 1e6 };
   const before = snapshot(await openCode2TranscriptSnapshot(client, state, sessionId, options));
   const pageBefore = await openCode2TranscriptPage(client, state, sessionId, {
@@ -366,7 +367,15 @@ test("staged Undo hides an off-window boundary, expires retained pages and resto
     cursor: before.historyCursor!,
   });
   expect(pageBefore.status).toBe("page");
-  server.sessions.get(sessionId)!.revert = { messageID: ids[4]! };
+  const otherClient = server.client();
+  await stageOpenCode2Revert(otherClient, sessionId, ids[4]!);
+  expect(
+    await openCode2TranscriptSnapshot(client, state, sessionId, {
+      ...options,
+      knownSourceToken: before.sourceToken,
+    }),
+  ).toEqual({ unchanged: true, sourceToken: before.sourceToken! });
+  liveness.now += 30_000;
   const undone = snapshot(
     await openCode2TranscriptSnapshot(client, state, sessionId, {
       ...options,
@@ -389,8 +398,14 @@ test("staged Undo hides an off-window boundary, expires retained pages and resto
     cursor: undone.historyCursor!,
   });
   expect(page).toMatchObject({ status: "page", messages: ids.slice(0, 2).map((id) => ({ id })) });
-  server.sessions.get(sessionId)!.revert = undefined;
-  const redone = snapshot(await openCode2TranscriptSnapshot(client, state, sessionId, options));
+  await clearOpenCode2Revert(otherClient, sessionId);
+  liveness.now += 30_000;
+  const redone = snapshot(
+    await openCode2TranscriptSnapshot(client, state, sessionId, {
+      ...options,
+      knownSourceToken: revised.sourceToken,
+    }),
+  );
   expect(redone.messages.map((row) => (row as { id: string }).id)).toEqual(ids.slice(-2));
   expect(redone.historyEpoch).not.toBe(undone.historyEpoch);
   expect(

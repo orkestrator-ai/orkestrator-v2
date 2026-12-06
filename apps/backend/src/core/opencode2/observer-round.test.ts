@@ -5,7 +5,7 @@
  * them. An idle round reads the session once; a change is still seen within
  * one round, with the event stream connected and without it.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { FakeOpenCode2Server } from "./fake-server.test-support.js";
 import { OpenCode2Provider } from "./provider.js";
 import { OpenCodeEnvironmentProvider } from "./environment-provider.js";
@@ -34,6 +34,11 @@ async function until(check: () => Promise<boolean>, ms = 3_000): Promise<void> {
 
 async function setup(live: boolean) {
   const fake = new FakeOpenCode2Server();
+  const client = fake.client({ inProcess: true });
+  let now = Date.now();
+  const advanceClock = (ms: number) => {
+    now += ms;
+  };
   server = fake;
   environment = new OpenCodeEnvironmentProvider({
     connection: async () => ({
@@ -43,8 +48,9 @@ async function setup(live: boolean) {
       generation: "g1",
     }),
     createProvider: () =>
-      (provider = new OpenCode2Provider(fake.client({ inProcess: true }), {
+      (provider = new OpenCode2Provider(client, {
         monitorEvents: live,
+        now: () => now,
         monitorRetryMs: 5,
         stopSettleMs: 250,
         allowedModelProviders: async () => [],
@@ -53,7 +59,7 @@ async function setup(live: boolean) {
   const router = environment;
   const sessionId = await router.createSession("build", "observer");
   fake.pushRow(sessionId, { type: "user", text: "hello" });
-  fake.pushRow(sessionId, { type: "assistant", text: "done" });
+  fake.pushRow(sessionId, { type: "assistant", content: [{ type: "text", text: "done" }] });
   let token: string | undefined;
   const round = async () => {
     const [transcript, state] = await Promise.all([
@@ -70,7 +76,7 @@ async function setup(live: boolean) {
   const sessionReads = () =>
     fake.calls.filter((call) => call.method === "GET" && call.path === `/api/session/${sessionId}`)
       .length;
-  return { server: fake, sessionId, round, sessionReads };
+  return { server: fake, client, sessionId, round, sessionReads, advanceClock };
 }
 
 describe("OpenCode observer round", () => {
@@ -141,5 +147,109 @@ describe("OpenCode observer round", () => {
     // A sequence gap or any other lost-event signal moves the revision too.
     provider!.reads.transcript.invalidate(sessionId);
     expect((await round()).state.title).toBe("Moved");
+  });
+  test("retries a failed run boundary without waiting for a stream event", async () => {
+    const { server, client, sessionId, round, advanceClock } = await setup(true);
+    await until(async () => "unchanged" in (await round()).transcript);
+    advanceClock(2_000);
+    server.sessions.get(sessionId)!.running = true;
+    provider!.reads.transcript.invalidate(sessionId);
+    const original = client.listMessages.bind(client);
+    const list = spyOn(client, "listMessages").mockImplementation(async (id, options) => {
+      if (options?.type === "idle") throw new Error("fixture lost boundary read");
+      return original(id, options);
+    });
+    try {
+      const partial = await provider!.sessionState(sessionId);
+      expect(partial.status).toBe("running");
+      expect(partial.turnRunId).toBeUndefined();
+    } finally {
+      list.mockRestore();
+    }
+    expect((await provider!.sessionState(sessionId)).turnRunId).toBeTruthy();
+  });
+
+  test("a sequence gap for another session refreshes the cached view after REST job reconciliation", async () => {
+    const { server, sessionId, round, advanceClock } = await setup(true);
+    await until(async () => "unchanged" in (await round()).transcript);
+    const other = await provider!.createSession("build", "other");
+    const otherRevision = () => provider!.reads.transcript.revision(other);
+    const initial = otherRevision();
+    server.emitEvent(other, "session.updated");
+    await until(async () => otherRevision() !== initial);
+    server.emitJobEvents = false;
+    const job = server.addBackgroundJob(sessionId, "image");
+    // Prime the running job through REST, then warm a view at that version.
+    server.skipDurableEvent(other);
+    server.emitEvent(other, "session.updated");
+    await until(
+      async () =>
+        (await provider!.sessionState(sessionId)).backgroundTasks?.some(
+          (task) => task.id === job && task.status === "running",
+        ) ?? false,
+    );
+    await provider!.sessionState(sessionId);
+    const reuses = provider!.stateViewReuses;
+    expect((await provider!.sessionState(sessionId)).backgroundTasks).toBeDefined();
+    expect(provider!.stateViewReuses).toBe(reuses + 1);
+
+    // Use a new gap window and a request completion barrier. No job event or
+    // transcript change names the session whose state view is cached.
+    const version = provider!.reads.transcript.revision(sessionId);
+    const listed = server.backgroundJobs.find((entry) => entry.id === job)!;
+    listed.status = "completed";
+    listed.time.completed = Date.now();
+    advanceClock(5_000);
+    server.skipDurableEvent(other);
+    server.emitEvent(other, "session.updated");
+    await until(
+      async () =>
+        (await provider!.sessionState(sessionId)).backgroundTasks?.some(
+          (task) => task.id === job && task.status === "completed",
+        ) ?? false,
+    );
+    expect(provider!.reads.transcript.revision(sessionId)).toBe(version);
+  });
+
+  test("a local send invalidates a kept state before any event arrives", async () => {
+    const { server, client, sessionId, round } = await setup(true);
+    await until(async () => "unchanged" in (await round()).transcript);
+    expect((await provider!.sessionState(sessionId)).status).toBe("idle");
+    const send = spyOn(client, "prompt").mockImplementation(async (_id, input) => {
+      server.sessions.get(sessionId)!.running = true;
+      return { id: input.id!, type: "user", text: input.text, time: { created: Date.now() } };
+    });
+    try {
+      await provider!.send(sessionId, "start", { requestId: "local-send" });
+      expect((await provider!.sessionState(sessionId)).status).toBe("running");
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  test("local Undo and Redo invalidate a warm transcript token with the stream live", async () => {
+    const { sessionId, round } = await setup(true);
+    await until(async () => "unchanged" in (await round()).transcript);
+    const reads = provider!.reads;
+    const options = { limit: 2, targetBytes: 1e6 };
+    const original = await reads.transcriptSnapshot(sessionId, options);
+    if ("unchanged" in original) throw new Error("expected initial transcript");
+    expect(original.messages).toHaveLength(2);
+    await provider!.performSessionAction(sessionId, { kind: "undo" });
+    const undone = await reads.transcriptSnapshot(sessionId, {
+      ...options,
+      knownSourceToken: original.sourceToken,
+    });
+    if ("unchanged" in undone) throw new Error("expected transcript after Undo");
+    expect(undone.messages).toEqual([]);
+    expect(undone.historyEpoch).not.toBe(original.historyEpoch);
+    await provider!.performSessionAction(sessionId, { kind: "redo" });
+    const redone = await reads.transcriptSnapshot(sessionId, {
+      ...options,
+      knownSourceToken: undone.sourceToken,
+    });
+    if ("unchanged" in redone) throw new Error("expected transcript after Redo");
+    expect(redone.messages).toEqual(original.messages);
+    expect(redone.historyEpoch).not.toBe(undone.historyEpoch);
   });
 });

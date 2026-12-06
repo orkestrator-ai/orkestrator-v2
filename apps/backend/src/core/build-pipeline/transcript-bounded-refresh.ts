@@ -21,8 +21,9 @@
  *   while it was newest, when no note is written), at the absolute position
  *   the copy holds it: that also proves the copy starts at the history's
  *   first row, so `/messages` had not trimmed its head;
- * - no part cut from the window's first row, and every row of the probe's
- *   window inside the raw window.
+ * - a raw window at the summary's revision, with whole rows and every row
+ *   of the probe's window inside it;
+ * - a resulting copy within the legacy whole-response byte budget.
  *
  * Anything else reads the whole transcript, as before. The probe still
  * precedes every read, so a baseline never vouches for content newer than its
@@ -52,6 +53,7 @@ export const BOUNDED_REFRESH_TARGET_BYTES = 512 * 1024;
 
 /** What a summary probe certified about the history around its window. */
 export interface TranscriptSummaryState {
+  revision?: number;
   historyEpoch: string;
   generation?: string;
   reconciliation?: string;
@@ -98,7 +100,11 @@ function rowDigest(row: unknown): string {
  */
 export function summaryStateOf(snapshot: SnapshotAnswer): TranscriptSummaryState | undefined {
   if ("unchanged" in snapshot) return undefined;
-  if (snapshot.representation !== "summary" || typeof snapshot.historyEpoch !== "string") {
+  if (
+    snapshot.representation !== "summary" ||
+    snapshot.freshness === "cached" ||
+    typeof snapshot.historyEpoch !== "string"
+  ) {
     return undefined;
   }
   const startIndex = snapshot.historyStartIndex;
@@ -115,6 +121,7 @@ export function summaryStateOf(snapshot: SnapshotAnswer): TranscriptSummaryState
   }
   return {
     historyEpoch: snapshot.historyEpoch,
+    ...(snapshot.revision === undefined ? {} : { revision: snapshot.revision }),
     ...(snapshot.generation === undefined ? {} : { generation: String(snapshot.generation) }),
     ...(snapshot.historyReconciliationToken
       ? { reconciliation: snapshot.historyReconciliationToken }
@@ -143,7 +150,9 @@ export function boundedRefreshMayApply(
   baseState: TranscriptSummaryState,
   current: TranscriptSummaryState,
 ): boolean {
-  if (!sameHistory(baseState, current) || base.length === 0) return false;
+  if (!sameHistory(baseState, current) || current.revision === undefined || base.length === 0) {
+    return false;
+  }
   const total = current.startIndex + current.windowIds.length;
   // The window must reach back to the copy's newest row.
   if (total - (base.length - 1) > BOUNDED_REFRESH_WINDOW_MESSAGES) return false;
@@ -168,7 +177,11 @@ export function spliceTranscriptWindow(input: {
   const { base, baseState, current, window } = input;
   if (!sameHistory(baseState, current)) return undefined;
   // A summary row is not the raw row `/messages` returns.
-  if (window.representation === "summary") return undefined;
+  if (window.representation === "summary" || window.freshness === "cached") return undefined;
+  if (current.revision === undefined || window.revision !== current.revision) return undefined;
+  // V1 clips text only when a single row remains. A truncated singleton can
+  // have zero omitted parts, so it cannot certify the original content.
+  if (window.messages.length === 1 && window.complete !== true) return undefined;
   if ((window.omittedParts ?? 0) > 0) return undefined;
   if (window.historyEpoch !== current.historyEpoch) return undefined;
   const start = window.historyStartIndex;
@@ -190,7 +203,11 @@ export function spliceTranscriptWindow(input: {
     // A row revised outside the window since the copy was taken.
     if (baseState.revised.get(id) !== digest) return undefined;
   }
-  return [...base.slice(0, start), ...window.messages];
+  const candidate = [...base.slice(0, start), ...window.messages];
+  // Match the 16 MiB legacy bridge limit and its reserve for response metadata
+  // (boundTranscriptResponse). A larger result may have a trimmed head.
+  if (Buffer.byteLength(JSON.stringify(candidate)) + 256 > 16 * 1024 * 1024) return undefined;
+  return candidate;
 }
 
 /**

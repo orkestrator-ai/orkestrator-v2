@@ -231,6 +231,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
       () => this.streamConnected,
       () => this.runningSessions([]),
       (sessionId) => this.background.tasks(sessionId),
+      () => this.now(),
     );
     this.jobs = new OpenCode2JobTracker(client, {
       live: () => this.streamConnected,
@@ -606,8 +607,9 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     );
     // Kept only when nothing moved while it was read: an event that arrived
     // in between belongs to a newer view than this one.
-    if (key && key === this.stateViewKey(sessionId)) this.keepStateView(sessionId, key, value);
-    else this.stateViews.delete(sessionId);
+    if (runBoundary !== false && key && key === this.stateViewKey(sessionId)) {
+      this.keepStateView(sessionId, key, value);
+    }
     return value;
   }
 
@@ -800,9 +802,6 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
         return await this.features.performAction(sessionId, action);
       } finally {
         this.markDirty(sessionId);
-        // An Undo or Redo moves the session's revert marker, which the next
-        // transcript read must see even before (or without) its event.
-        this.reads.transcript.invalidate(sessionId);
       }
     }
     return this.grants.runExclusive(sessionId, async () => {
@@ -1095,6 +1094,13 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   }
 
   private markDirty(sessionId: string): void {
+    // A local action can finish before the stream reports it. Move the key
+    // even if another read clears the activity dirty flag in the meantime.
+    this.reads.transcript.invalidate(sessionId);
+    this.markActivityDirty(sessionId);
+  }
+
+  private markActivityDirty(sessionId: string): void {
     const state = this.sessions.get(sessionId);
     if (state) state.dirty = true;
     this.activityCache = undefined;
@@ -1170,7 +1176,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
               this.reconcileJobsAfterGap();
             }
             this.reads.observe(sessionId, signal.event);
-            if (durable) this.markDirty(sessionId);
+            if (durable) this.markActivityDirty(sessionId);
           },
           connection.signal,
           (heartbeat) => watchdog.frame(heartbeat),

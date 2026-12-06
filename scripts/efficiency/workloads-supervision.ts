@@ -644,6 +644,7 @@ export async function pipelineCheckpointWorkload(
                       return {
                         messages: value.messages,
                         historyStartIndex: value.startIndex,
+                        revision: value.revision,
                         ...(window.omittedParts ? { omittedParts: window.omittedParts } : {}),
                         sourceToken: update.token,
                         complete: value.complete,

@@ -1,3 +1,5 @@
+import { InteractionDeadline } from "@orkestrator/protocol/agent-interaction-deadline";
+import { HttpBridgeProvider } from "../http-bridge/provider.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -302,6 +304,96 @@ describe("build pipeline obligations", () => {
 });
 
 describe("BuildPipelineService keyed scheduling", () => {
+  test.each([false, true])(
+    "answers an approval on the next scheduled pass while status is slow (revisions: %s)",
+    async (revisions) => {
+      const context = await fixture({ completed: 0, active: 1 });
+      const base = [...context.providers.values()][0]!;
+      const time = new ManualTime(Date.now());
+      const heldStatus = deferred();
+      let approval: InteractionDeadline | undefined;
+      let expired = false;
+      const decisions: Array<{ at: number; body: unknown }> = [];
+      const statusTimes: number[] = [];
+      const bridge = new HttpBridgeProvider(
+        { agent: "codex", baseUrl: "http://bridge.invalid", authToken: "fixture" },
+        (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input));
+          if (url.pathname.endsWith("/status")) {
+            statusTimes.push(time.now());
+            if (approval) await heldStatus.promise;
+            return Response.json({
+              status: "running",
+              ...(revisions ? { stateRevision: "fixture:1" } : {}),
+            });
+          }
+          if (url.pathname.endsWith("/approvals")) {
+            return Response.json({
+              approvals:
+                approval && !expired && decisions.length === 0
+                  ? [
+                      {
+                        approvalId: "short-approval",
+                        threadId: "fixture",
+                        kind: "command",
+                        command: "ls",
+                        cwd: "/work",
+                        actionable: true,
+                        requestedAt: approval.requestedAt,
+                        expiresAt: approval.expiresAt,
+                      },
+                    ]
+                  : [],
+            });
+          }
+          if (url.pathname.endsWith("/approvals/short-approval") && init?.method === "POST") {
+            if (expired) return new Response(null, { status: 409 });
+            decisions.push({ at: time.now(), body: JSON.parse(String(init.body)) });
+            approval!.settle();
+            return Response.json({ status: "resolved" });
+          }
+          if (url.pathname.endsWith("/interactions")) return Response.json({ interactions: [] });
+          return new Response(null, { status: 404 });
+        }) as typeof fetch,
+      );
+      const supervisor = service(context, "keyed", time, {
+        provider: async () =>
+          Object.assign(base, {
+            observeSession: bridge.observeSession.bind(bridge),
+            interactions: bridge.interactions,
+          }),
+      });
+      try {
+        await supervisor.init();
+        await settleKeyedWork(time, [supervisor]);
+        expect(statusTimes).toHaveLength(1);
+        const raisedAt = time.now();
+        approval = new InteractionDeadline({
+          windowMs: 2_000,
+          onExpire: () => {
+            expired = true;
+          },
+          clock: {
+            now: time.now,
+            setTimeout: (callback, ms) => time.setTimeout(callback, ms),
+            clearTimeout: (handle) => time.clear(handle),
+          },
+        });
+        await advanceKeyedWork(time, [supervisor], 1_499, 1_499);
+        expect(decisions).toEqual([]);
+        await advanceKeyedWork(time, [supervisor], 1, 1);
+        expect(statusTimes).toEqual([raisedAt, raisedAt + 1_500]);
+        expect(heldStatus.settled).toBe(false);
+        expect(decisions).toEqual([{ at: raisedAt + 1_500, body: { decision: "deny" } }]);
+        await time.advance(500);
+        expect(expired).toBe(false);
+      } finally {
+        approval?.settle();
+        heldStatus.resolve();
+      }
+    },
+  );
+
   test("old and new drivers make the same transitions from one persisted fixture", async () => {
     const outcomes: Record<string, unknown> = {};
     const seeded = await fixture({ completed: 30, active: 2 });

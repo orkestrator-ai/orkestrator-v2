@@ -127,6 +127,7 @@ export async function pipelinePassWorkload(context: WorkloadContext): Promise<Wo
       // The first pass after a provider is created has nothing to be
       // conditional on; the counters are the steady state after it.
       await onePass(provider, options.sequential);
+      await onePass(provider, options.sequential);
       for (const key of Object.keys(bridge.counters)) delete bridge.counters[key];
       let running = 0;
       const started = performance.now();
@@ -161,7 +162,7 @@ export async function pipelinePassWorkload(context: WorkloadContext): Promise<Wo
     findings: ["2005 L-1"],
     fixture: { passes: PASSES, session: "one running session, no pending interaction" },
     method:
-      "Real HttpBridgeProvider over a counting stub bridge. Each pass lists pending interactions and reads the status, through observePipelinePass where it exists, else (and in the `sequential` case, which is a reviewer poll's order) the interaction snapshot, then readProviderStatus. One warm-up pass precedes the counted passes. `moving` cases advance the state revision before every pass.",
+      "Real HttpBridgeProvider over a counting stub bridge. Each pass lists pending interactions and reads the status, through observePipelinePass where it exists, else (and in the `sequential` case, which is a reviewer poll's order) the interaction snapshot, then readProviderStatus. Warm-up discovers revision support and primes the side cache before counting passes. `moving` cases advance the state revision before every pass.",
     cases: [
       caseFor("claude-revisions-unchanged", "Claude bridge with revisions, unchanged", "claude", {
         revisions: true,

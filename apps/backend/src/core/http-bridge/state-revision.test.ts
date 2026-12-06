@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import type { BridgeConnection } from "../agent-provider-contract.js";
 import { observePipelinePass } from "../build-pipeline/pass-observation.js";
 import { HttpBridgeProvider } from "./provider.js";
-import { STATE_BODY_CACHE_ENTRY_MAX_BYTES, STATE_BODY_CACHE_MAX_BYTES } from "./state-revision.js";
+import {
+  HttpBridgeStateReads,
+  STATE_BODY_CACHE_ENTRY_MAX_BYTES,
+  STATE_BODY_CACHE_MAX_BYTES,
+} from "./state-revision.js";
 
 /**
  * A bridge serving the state route and its side routes, with the state
@@ -18,6 +22,7 @@ function fakeBridge(agent: "codex" | "claude" | "pi", options: { revisions: bool
     queue: { items: [] as unknown[] },
     queueUnavailable: false,
     config: { model: "gpt", mode: "build" },
+    malformedUnchanged: false,
     beforeState: undefined as (() => Promise<void>) | undefined,
     onSideSample: undefined as (() => void) | undefined,
     malformedApprovals: false,
@@ -34,6 +39,7 @@ function fakeBridge(agent: "codex" | "claude" | "pi", options: { revisions: bool
       new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
     if (url.pathname === statePath) {
       if (state.beforeState) await state.beforeState();
+      if (state.malformedUnchanged) return json({ unchanged: true, stateRevision: "gen:99" });
       const stateRevision = `gen:${state.revision}`;
       if (!options.revisions) return json(state.status);
       if (url.searchParams.get("knownStateRevision") === stateRevision) {
@@ -151,6 +157,7 @@ describe("HttpBridgeStateReads", () => {
       "/session/s1/status?knownStateRevision=gen%3A1",
     ]);
 
+    await bridge.round(); // Prime the side cache after revision support is known.
     const quiet = await bridge.round();
     expect(quiet.requests).toEqual(["/session/s1/status?knownStateRevision=gen%3A1"]);
     // The reused body maps to the same snapshot.
@@ -181,8 +188,8 @@ describe("HttpBridgeStateReads", () => {
     ]);
     expect(moved.snapshot).toMatchObject({ title: "Two" });
     expect(bridge.provider.stateReadMetrics()).toMatchObject({
-      reads: 5,
-      unchanged: 1,
+      reads: 6,
+      unchanged: 2,
       sideRoutesSkipped: 1,
     });
   });
@@ -190,6 +197,7 @@ describe("HttpBridgeStateReads", () => {
   test("Claude's side routes are skipped while the revision stands", async () => {
     const bridge = fakeBridge("claude", { revisions: true });
     await bridge.round();
+    await bridge.round(); // Prime the side cache after revision support is known.
     const quiet = await bridge.round();
     expect(quiet.requests).toEqual(["/session/s1?knownStateRevision=gen%3A1"]);
   });
@@ -312,6 +320,7 @@ describe("HttpBridgeStateReads: build-pipeline passes (efficiency item 2005, L-1
     async (agent) => {
       const bridge = fakeBridge(agent, { revisions: true });
       bridge.state.status = { status: "running", phase: "running", title: "One" };
+      await bridge.pass(); // Discover revision support without blocking interaction reads.
       const first = await bridge.pass();
       expect(first.result).toMatchObject({ handled: false, status: { status: "running" } });
       const statePath = agent === "claude" ? "/session/s1" : "/session/s1/status";
@@ -321,7 +330,7 @@ describe("HttpBridgeStateReads: build-pipeline passes (efficiency item 2005, L-1
         expect(quiet.result).toEqual(first.result);
       }
       expect(bridge.provider.stateReadMetrics()).toMatchObject({
-        bodyUnchanged: 3,
+        bodyUnchanged: 4,
         sideRoutesSkipped: 3,
       });
     },
@@ -365,6 +374,7 @@ describe("HttpBridgeStateReads: build-pipeline passes (efficiency item 2005, L-1
     const bridge = fakeBridge("codex", { revisions: true });
     bridge.state.status = { status: "running", phase: "running", title: "One" };
     await bridge.pass();
+    await bridge.pass(); // Establish the side cache after the cold pass.
     expect((await bridge.pass()).requests).toEqual([
       "/session/s1/status?knownStateRevision=gen%3A1",
     ]);
@@ -392,6 +402,20 @@ describe("HttpBridgeStateReads: build-pipeline passes (efficiency item 2005, L-1
     expect(after.result).toMatchObject({ handled: false });
     expect((await bridge.pass()).requests).toEqual([
       `/session/s1/status?knownStateRevision=gen%3A${bridge.state.revision}`,
+    ]);
+  });
+
+  test("a mismatched conditional reply retries once, then interactions use the side routes", async () => {
+    const bridge = fakeBridge("codex", { revisions: true });
+    await bridge.pass();
+    bridge.state.approvals = [approval("approval-1")];
+    bridge.state.malformedUnchanged = true;
+    const pass = await bridge.pass();
+    expect(pass.result).toEqual({ handled: true });
+    expect(pass.seen).toHaveLength(1);
+    expect(pass.requests.filter((path) => path.startsWith("/session/s1/status"))).toEqual([
+      "/session/s1/status?knownStateRevision=gen%3A1",
+      "/session/s1/status",
     ]);
   });
 
@@ -443,6 +467,36 @@ describe("HttpBridgeStateReads: the body-only cache is bounded", () => {
     await bridge.provider.observeSession("big");
     await bridge.provider.observeSession("big");
     expect(bridge.requests).toEqual(["/session/big", "/session/big"]);
+  });
+
+  test("an unchanged response in flight cannot restore an evicted body", async () => {
+    const held = Promise.withResolvers<Response>();
+    const connection = {
+      agent: "claude",
+      baseUrl: "http://bridge.invalid",
+      authToken: "token",
+    } as const;
+    const requests: string[] = [];
+    const filler = "x".repeat(STATE_BODY_CACHE_ENTRY_MAX_BYTES - 1024);
+    const reads = new HttpBridgeStateReads("claude", connection, (async (
+      input: RequestInfo | URL,
+    ) => {
+      const url = new URL(String(input));
+      requests.push(url.pathname + url.search);
+      if (url.pathname === "/session/held" && url.search) return held.promise;
+      return Response.json({ stateRevision: "gen:1", filler });
+    }) as typeof fetch);
+    await reads.readBody("held");
+    const pending = reads.readBody("held");
+    try {
+      const fits = Math.floor(STATE_BODY_CACHE_MAX_BYTES / STATE_BODY_CACHE_ENTRY_MAX_BYTES);
+      for (let index = 0; index < fits; index += 1) await reads.readBody(`other-${index}`);
+    } finally {
+      held.resolve(Response.json({ unchanged: true, stateRevision: "gen:1" }));
+      await pending;
+    }
+    await reads.readBody("held");
+    expect(requests.at(-1)).toBe("/session/held");
   });
 
   test("the oldest bodies are dropped once the byte bound is passed", async () => {

@@ -133,6 +133,7 @@ type SessionTranscriptState = {
   revert?: string;
   revision: number;
   epoch: number;
+  revertCheckedAt?: number;
   revised: RecentlyRevisedRows;
   /** `revised.version` when each noted row last changed. */
   rowVersions: Map<string, number>;
@@ -162,7 +163,10 @@ export class OpenCode2TranscriptState {
    */
   private counter = 0;
 
-  constructor(private readonly live: () => boolean) {}
+  constructor(
+    private readonly live: () => boolean,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   private state(sessionId: string): SessionTranscriptState {
     let state = this.sessions.get(sessionId);
@@ -188,6 +192,7 @@ export class OpenCode2TranscriptState {
 
   syncRevert(sessionId: string, messageId: string | undefined): void {
     const state = this.state(sessionId);
+    state.revertCheckedAt = this.now();
     if (state.revert === messageId) return;
     state.revert = messageId;
     this.observe(sessionId, { type: "session.revert.committed", data: { sessionID: sessionId } });
@@ -236,9 +241,10 @@ export class OpenCode2TranscriptState {
     this.sessions.delete(sessionId);
   }
 
-  /** Only a live stream can vouch that nothing changed. */
-  canAnswerUnchanged(): boolean {
-    return this.live();
+  /** Periodically check REST even while the stream is live: a revert can be silent. */
+  canAnswerUnchanged(sessionId: string): boolean {
+    const checked = this.state(sessionId).revertCheckedAt;
+    return this.live() && checked !== undefined && this.now() - checked < 30_000;
   }
 
   revision(sessionId: string): number {
@@ -406,10 +412,7 @@ export async function openCode2TranscriptSnapshot(
   const count = readLimit(options.limit);
   const tokenOf = () =>
     `opencode2:${state.historyEpoch(sessionId)}:${state.revision(sessionId)}:${count}:${options.targetBytes}`;
-  // Before the session read (efficiency 2005, T-2): a live stream moves the
-  // revision on every event that names the session, a staged or committed
-  // revert included, so a still-current token needs no read at all.
-  if (state.canAnswerUnchanged() && options.knownSourceToken === tokenOf()) {
+  if (state.canAnswerUnchanged(sessionId) && options.knownSourceToken === tokenOf()) {
     return { unchanged: true, sourceToken: tokenOf() };
   }
   const session = await client.getSession(sessionId).catch((error: unknown) => {

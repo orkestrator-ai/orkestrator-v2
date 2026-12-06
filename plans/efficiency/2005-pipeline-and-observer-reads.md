@@ -139,8 +139,8 @@ substance; line numbers matched within a few lines.
 
 **L-1, pipeline pass reads** (workload `p`,
 `scripts/efficiency/workloads-pipeline-pass.ts`: 20 passes over one running
-session on a real `HttpBridgeProvider` and a counting stub bridge, after one
-warm-up pass; before `eff2005-p-before`, after `eff2005-p-after`):
+session on a real `HttpBridgeProvider` and a counting stub bridge, measured
+with warm caches; before `eff2005-p-before`, after `eff2005-p-after`):
 
 | Case | Requests per pass, before | After | Side-route reads in 20 passes, before | After |
 | --- | --- | --- | --- | --- |
@@ -244,9 +244,9 @@ allocates no key array.
   history epoch and the job tracker's version, kept only while the stream is
   connected, the session is registered and jobs come from events, stored only
   if nothing moved during the read, and bounded (256 views, 64 KiB each,
-  30 s). The provider's own Undo and Redo now invalidate the transcript
-  state, since a live transcript sees a revert marker only through an event
-  once its `getSession` follows the `unchanged` check.
+  30 s). Backend-originated actions and job reconciliation invalidate the kept
+  view. A failed run-boundary read leaves the view uncached so the next round
+  can retry it. Local Undo and Redo invalidate the transcript immediately.
 - **T-5:** the token and view are reused when the rebuilt view encodes
   exactly like the cached one (`native-agent/json-equality.ts`, a walk that
   allocates nothing and stops at the first difference). This covers a bridge
@@ -290,13 +290,13 @@ to accept more, smaller sealed chunks. It stays open for the maintainer.
   measures, with the stream live (one read); the stream-down count is above.
 - **OpenCode revert markers from another client.** Whether OpenCode 2.x emits
   a session event when another client (a TUI in a terminal tab) stages or
-  clears a revert was not verified; the fake server emits none. If it does
-  not, a live reader sees such a revert only at the next event or reconnect.
-- **The approval box** is proved at the provider level
-  (`http-bridge/state-revision.test.ts`): the pass after an approval appears
-  reads the side routes (the bridge's revision moved), lists it and answers
-  deny in the same pass, well inside the 2 s budget. The bridges' own
-  approval timeout denial was not changed.
+  clears a revert was not verified. The live-stream fixtures suppress the
+  event and exercise the 30 s REST backstop for both staging and clearing.
+- **Approval timing.** The keyed supervisor test raises an approval between
+  polls and verifies that the policy denies it at the next 1.5 s tick while
+  status is still pending. Unknown and legacy bridges use the interaction
+  routes immediately. A revision-aware bridge gets up to 100 ms to answer
+  before the same fallback.
 
 ### Open: needs live evidence
 

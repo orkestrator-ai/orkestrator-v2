@@ -231,10 +231,10 @@ provider's mode decides the observer's timer
   gate (efficiency item 2005, L-1). A build-pipeline pass reads the status
   through the body-only conditional read (`readBody`, no Codex `/config` or
   Pi `/queue`) and starts it beside the interaction snapshot, whose side-route
-  gate joins it: an unchanged session costs one `unchanged` request per pass.
-  Once a bridge has answered a state read with a revision, the gate makes the
-  conditional read itself for a session it has not seen; a bridge without
-  revisions keeps the unconditional status read and full side routes.
+  gate can join it. Once a bridge confirms revision support and the side cache
+  is warm, an unchanged session costs one `unchanged` request per pass. The
+  gate uses the side routes immediately while revision support is unknown or
+  absent, and after at most 100 ms when it is waiting for a revision.
 - A connect, a gap (`replay.required`, Codex's sessionless
   `session.reconcile-required`) or a lost stream wakes every observer of that
   provider at once; each re-reads and, if the stream is no longer live with

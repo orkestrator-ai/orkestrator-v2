@@ -69,9 +69,10 @@ export class OpenCode2SessionReads {
     private readonly liveSessions?: OpenCode2LiveSessions,
     /** The session's background tasks for its state snapshots (`jobs.ts`). */
     private readonly backgroundTasks?: OpenCode2BackgroundTaskReader,
+    now?: () => number,
   ) {
     this.interactions = new OpenCode2InteractionAdapter(client, client.directory);
-    this.transcript = new OpenCode2TranscriptState(live);
+    this.transcript = new OpenCode2TranscriptState(live, now);
   }
 
   register(sessionId: string, registration?: ProviderSessionRegistration): void {

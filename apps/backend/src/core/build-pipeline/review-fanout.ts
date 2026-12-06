@@ -1436,6 +1436,9 @@ export class BuildPipelineReviewFanout {
       consolidation.providerSessionId,
       async () => {},
     );
+    // The interaction gate can bypass a slow status request. Let that
+    // request drain so the post-answer read cannot join the pre-answer one.
+    if (answered > 0) await statusRead?.catch(() => undefined);
     const {
       status,
       error: statusDetail,

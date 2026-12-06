@@ -13,10 +13,11 @@ The folders came from to-do 0012 (retired 2026-11-26), which moved the
 `core/` prefix groups one domain per pull request, the last (`commands`) on
 2026-11-26. Its slice-by-slice decision record is in
 `git show 8950e12e2:docs/todo/backend-structure/0012-backend-core-domain-folders.md`.
-The root groups it did not plan for are [to-do 8324](../todo/backend-structure/8324-backend-core-root-groups.md),
-which moves them the same way, one per pull request: `graph-*` became
-`graph/` on 2026-12-06, and `linear-*` joined the `linear-files/` modules in
-`linear/` the same day.
+To-do 8324 (retired 2026-12-06) moved three root groups 0012 did not plan
+for the same way, one per pull request: `graph-*` became `graph/`, `linear-*`
+joined the `linear-files/` modules in `linear/`, and the host model
+catalogue became `host-model-catalog/`; its decisions are in
+[Decisions from to-do 8324](#decisions-from-to-do-8324-2026-12-06).
 
 ## Layout
 
@@ -191,10 +192,65 @@ The `commands` move against `main` at `8950e12e2`, and what retired to-do 0012.
   release so far has `core/commands-registry.ts`; it now tries the new path
   first and falls back to the old one, and its test covers both layouts.
 - **0012's other tasks.** The type-level cycle was re-measured (the table
-  above). `pi-model-catalog-seeding.ts` stays at the root beside
+  above). `pi-model-catalog-seeding.ts` stayed at the root beside
   `pi-catalog-probes.ts` and the `host-model-catalog-*.ts` files, because
-  the model catalogue code has no domain folder; `auto-pipeline*.ts` stays at
+  the model catalogue code had no domain folder (all of them moved to
+  `host-model-catalog/` on 2026-12-06); `auto-pipeline*.ts` stays at
   the root, as the `build-pipeline` slice decided. The root still holds 289 source files in groups 0012 never
   planned (`graph-*`, `agent-*`, `host-*`, `linear-*`, …), so its "only the
-  shared kernel" goal moved to [to-do 8324](../todo/backend-structure/8324-backend-core-root-groups.md),
+  shared kernel" goal moved to to-do 8324 (retired 2026-12-06; see below),
   and 0012 was retired.
+
+## Decisions from to-do 8324 (2026-12-06)
+
+To-do 8324 decided which of the remaining `core/` root groups become domain
+folders, and moved them. Its full record, with the `graph-*` and `linear-*`
+slices in detail, is in
+`git show 53f5e7098:docs/todo/backend-structure/8324-backend-core-root-groups.md`;
+the host model catalogue slice came after that commit and is recorded only
+here.
+
+- **Which groups.** On 2026-12-06 the user chose to move the cohesive groups
+  one per pull request, largest first: `graph-*`, then `linear-*`, then the
+  host model catalogue. Declaring the rest the shared kernel was rejected
+  because the root still held 289 source files, `graph-*` alone larger than
+  most moved domains. Moving every remaining prefix was rejected because
+  `agent-*` and `host-*` are not domains: a folder named after a word in a
+  file name would group unrelated code.
+- **What stays at the root.** `agent-*` (agent tools, branches, mail,
+  providers, voice and sign-in), `host-*` maintenance and the suspend
+  detector, `backend-*` and the smaller prefixes, plus
+  `keyed-record-format.ts` and `auto-pipeline*.ts` where 0012 placed them.
+  None is planned; a group that grows into a real subsystem gets its own
+  to-do.
+- **`graph/`.** All 125 `graph-*` files (67 sources, 58 tests) with the
+  prefix dropped. Six exceptions, for eight importers the graph runtime
+  reaches again; the importer was kept deep rather than the module left out
+  of `index.ts`, because the iterative rule above would have excluded nearly
+  every module. `review/graph-interleaving-support.ts` became
+  `review/graph-interleaving-test-support.ts`, so the `*test-support*` lint
+  exemption covers it.
+- **`linear/`.** The eight `linear-*` sources, their tests and the
+  `linear-files/` folder, as one domain: `linear.ts` is `linear/client.ts`,
+  and the files modules take a `files-` sub-prefix. Its two exceptions are
+  the ones `linear-files/` already had, for `agent-tools.ts`.
+- **`host-model-catalog/`.** Five sources and four tests, with a `--map`
+  file: `host-model-catalog-refresh.ts` is `refresh.ts`,
+  `host-model-catalog-seed.ts` is `seed.ts` (with
+  `stale-refresh.test.ts`), `host-catalog-seeds.ts` is `seeds.ts`,
+  `pi-model-catalog-seeding.ts` is `pi-seeding.ts` and
+  `pi-catalog-probes.ts` is `pi-probes.ts`. `codex-live-model-catalog.ts`
+  (an environment's running Codex bridge, read by the model commands) and
+  `models.ts` (shared by every domain) stay at the root. `index.ts`
+  re-exports the refresher, the seed and stale-refresh functions and the Pi
+  probe, for four production importers (`agent-accounts/accounts.ts` and
+  three command registry modules). Its two exceptions, `seeds.ts` and
+  `pi-probes.ts`, are for `local-server-runtime.ts`: routed through
+  `index.ts` it gives 33 `import(no-cycle)` errors, because `index.ts`
+  reaches `commands/servers.ts`, which imports `local-server-runtime.ts` at
+  runtime. They are leaves with no other importer outside the folder, so
+  `index.ts` does not re-export them.
+- **References.** In each slice the codemod rewrote paths and bare file
+  names in comments and living docs were rewritten by hand; flake records,
+  plans, dated reports and to-do records of finished work keep the old
+  names.

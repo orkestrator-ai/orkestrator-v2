@@ -734,8 +734,27 @@ export class NativeAgentSessionOperations {
   ): Promise<NativeAgentSessionProjection | null> {
     const resolved = await this.host.resolveProjectionSession(input);
     if (!resolved) return null;
-    const current = await this.host.projections.refreshProjection(input, true);
-    const composer = current?.composer;
+    // Validate against the session state view, which carries the same
+    // composer without reading the transcript (efficiency report T-3). Only
+    // the answer below reads the transcript, once.
+    const state = await this.host.projections.getSessionStateUpdate({
+      environmentId: input.environmentId,
+      agent: input.agent,
+      logicalSessionKey: input.logicalSessionKey,
+      viewVersion: 1,
+      forceSnapshot: true,
+    });
+    let composer = state.status === "snapshot" ? state.value.composer : undefined;
+    const namesModel =
+      input.update.modelId !== undefined ||
+      input.update.reasoningId !== undefined ||
+      input.update.parameterValues !== undefined;
+    if (!composer || (namesModel && composer.models.length === 0)) {
+      // The state view loads an uncached model catalogue in the background,
+      // so it can lack the models to check against; and an unavailable view
+      // has no composer at all. The full read waits for both, as before.
+      composer = (await this.host.projections.refreshProjection(input, true))?.composer;
+    }
     if (input.update.modelId !== undefined) {
       if (
         !composer?.models.some(
@@ -842,6 +861,10 @@ export class NativeAgentSessionOperations {
         );
       },
     );
+    // The session's own window, not a short tail: both renderer callers
+    // replace the visible messages with this answer's (`applyMutationProjection`
+    // keeps only paged-in history, `AgentInfoButton` stores it whole), so a
+    // tail would shrink the transcript on every control change.
     return this.host.projections.refreshProjection(input, true);
   }
 

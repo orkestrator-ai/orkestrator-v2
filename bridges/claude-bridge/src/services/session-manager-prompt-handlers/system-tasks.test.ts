@@ -28,7 +28,7 @@ function settledShell(index: number): BackgroundTaskSnapshot {
 const encodedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
 describe("task edge session.updated frames", () => {
-  test("carry the bounded projection, not the raw task map", () => {
+  test("carry the bounded projection, not the raw task map", async () => {
     const { session, turn, dispose } = turnFixture();
     cleanups.push(dispose);
     session.backgroundTasks = Object.fromEntries(
@@ -41,7 +41,7 @@ describe("task edge session.updated frames", () => {
 
     const frames: SSEEvent[] = [];
     cleanups.push(eventEmitter.subscribe((event) => void frames.push(event)));
-    handleTaskEdge(turn, {
+    await handleTaskEdge(turn, {
       type: "system",
       subtype: "task_progress",
       task_id: "live-agent",

@@ -3,9 +3,9 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { linearKeyFingerprint } from "./linear-boards.js";
-import { applyLinearRevocations, type LinearSyncStorage } from "./linear-sync-state.js";
-import { StorageService } from "./storage/service.js";
+import { linearKeyFingerprint } from "./boards.js";
+import { applyLinearRevocations, type LinearSyncStorage } from "./sync-state.js";
+import { StorageService } from "../storage/service.js";
 
 const directories: string[] = [];
 const services: StorageService[] = [];

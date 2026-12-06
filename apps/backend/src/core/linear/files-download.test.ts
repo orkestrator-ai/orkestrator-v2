@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { downloadLinearFile } from "./download.js";
+import { downloadLinearFile } from "./files-download.js";
 
 const KEY = "lin_api_secret";
 const URL_ = "https://uploads.linear.app/ws/aaaa/bbbb";

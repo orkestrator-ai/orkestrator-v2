@@ -1,14 +1,11 @@
 /** Leases for fixed Linear writes sent from a keyless leaf to its command node. */
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { getLinearIssueBoard, issueIsOnBoard } from "./linear-boards.js";
-import type {
-  LinearCommentsStorage,
-  LinearCompletionComments,
-} from "./linear-completion-comments.js";
-import { addLinearIssueLabelByName } from "./linear-issue-labels.js";
-import { LINEAR_MERGED_LABEL } from "./linear-merged-label.js";
-import { LINEAR_WRITE_TIMEOUT_MS, linearWriteRetryDelay, raceAbort } from "./linear-write-drain.js";
-import { postLinearCompletionComment, sanitizeLinearError } from "./linear.js";
+import { getLinearIssueBoard, issueIsOnBoard } from "./boards.js";
+import type { LinearCommentsStorage, LinearCompletionComments } from "./completion-comments.js";
+import { addLinearIssueLabelByName } from "./issue-labels.js";
+import { LINEAR_MERGED_LABEL } from "./merged-label.js";
+import { LINEAR_WRITE_TIMEOUT_MS, linearWriteRetryDelay, raceAbort } from "./write-drain.js";
+import { postLinearCompletionComment, sanitizeLinearError } from "./client.js";
 import {
   isSyncableLinearLinkKey,
   linearBoardLinkKey,
@@ -16,7 +13,7 @@ import {
   type LinearCommentOutcome,
   type LinearMergedLabelOutcome,
   type LinearStorage,
-} from "./storage/index.js";
+} from "../storage/index.js";
 
 const log = createLogger("linear");
 

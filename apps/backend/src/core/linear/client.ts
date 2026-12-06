@@ -1,6 +1,6 @@
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
-import type { LinearCommentOutcome } from "./storage/index.js";
+import type { LinearCommentOutcome } from "../storage/index.js";
 
 const log = createLogger("linear");
 type LinearGraphQLError = {

@@ -31,14 +31,14 @@ import {
 } from "../commands/review.js";
 import { serializeFileWrite } from "../file-write-precondition.js";
 import type { EnvironmentMutationFence } from "../environments/index.js";
-import { sanitizeLinearError, type LinearBoardFilter } from "../linear.js";
+import { sanitizeLinearError, type LinearBoardFilter } from "./client.js";
 import type { Environment } from "../models.js";
 import { writeConfinedFile } from "../path-safety.js";
 import { detectedMimeTypeForImageData } from "../prompt-attachments.js";
 import { runCommand } from "../shell.js";
 import { linearBoardLinkKey, resizeKanbanImage, type StorageService } from "../storage/index.js";
-import { writeContainerLinearFile } from "./container-write.js";
-import { LinearFileSizeLimitError, downloadLinearFile } from "./download.js";
+import { writeContainerLinearFile } from "./files-container-write.js";
+import { LinearFileSizeLimitError, downloadLinearFile } from "./files-download.js";
 import {
   issueFilesAreOnBoard,
   linearFileName,

@@ -5,18 +5,19 @@
 Analysed 2026-11-26 against `main` at `8950e12e2`, with the `commands` move
 applied. From to-do 0012 (retired 2026-11-26), whose last step left this.
 Task 1 updated 2026-12-06 against `main` at `5124c9a58`, with the `graph-*`
+move applied, and again against `main` at `2693e8025`, with the `linear-*`
 move applied.
 
 ### Tasks
 
-1. **Decide which remaining `core/` root groups become domain folders**, and move them one domain per pull request. Status: open (decided 2026-12-06; `graph-*` moved to `graph/`; `linear-*` and the host model catalogue next).
+1. **Decide which remaining `core/` root groups become domain folders**, and move them one domain per pull request. Status: open (decided 2026-12-06; `graph-*` moved to `graph/`, and `linear-*` with `linear-files/` to `linear/`; the host model catalogue next).
 2. **Add the lint patterns five existing folders lack**: `capabilities/`, `credentials/`, `linear-files/`, `push/` and `rich-interactions/`. Status: done (2026-12-03).
 
 ### 1. Decide which remaining `core/` root groups become domain folders
 
 Decided 2026-12-06 (the recommended option below) and in progress:
-`graph-*` is done (see "Assumptions and decisions"); `linear-*` is next, then
-the host model catalogue, each in its own pull request.
+`graph-*` and `linear-*` are done (see "Assumptions and decisions"); the host
+model catalogue is next, in its own pull request.
 
 **Problem.** To-do 0012 moved every prefix group it planned into a
 lint-enforced domain folder, but its goal was a `core/` root that holds only
@@ -31,7 +32,9 @@ exceptions are chosen are in
 the boundary rules are in [`linting.md`](../../development/linting.md)
 ("Module boundaries"). Thirty-seven domain folders exist, each with an
 `index.ts`; all 37 have both lint patterns (the first 36 since task 2,
-2026-12-03, and `graph/` since it was created on 2026-12-06). 0012 settled two placements before it was
+2026-12-03, and `graph/` since it was created on 2026-12-06).
+`linear-files/` became `linear/` on 2026-12-06, when the `linear-*` root
+files joined it. 0012 settled two placements before it was
 retired: `keyed-record-format.ts` and `pi-model-catalog-seeding.ts` stay at
 the root (the second beside `pi-catalog-probes.ts` and the
 `host-model-catalog-*.ts` files), and `auto-pipeline*.ts` stays at the root.
@@ -139,6 +142,59 @@ then `linear-*`, then the host model catalogue. The first slice, against
   full backend path in protocol comments). Flake records, plans and dated
   reports keep the old names, as earlier slices left them.
 
+### Task 1: the `linear-*` move, into one `linear/` folder
+
+The second slice, against `main` at `2693e8025`:
+
+- **Shape: one `linear/` folder, `linear-files/` folded in.** The eight
+  `core/linear-*.ts` sources and their three tests and the ten
+  `linear-files/` files (index, six sources, three tests) are all in
+  `core/linear/`, moved with a `--map` file by
+  `scripts/move-backend-modules.ts`. `linear.ts`, the GraphQL client, is
+  `linear/client.ts`; the other root files drop the prefix
+  (`linear-merged-label.ts` is `linear/merged-label.ts`); the
+  `linear-files/` modules take a `files-` sub-prefix
+  (`linear-files/service.ts` is `linear/files-service.ts`), except
+  `issue-files.ts`, which keeps its name. `linear-files/index.ts` became
+  `linear/index.ts`, so its importers moved with it.
+  - Options: (a) a `linear/` folder beside `linear-files/`; (b) the root
+    files moved into `linear-files/` under that name; (c) one `linear/`
+    folder holding both (chosen).
+  - (a) keeps `linear-files/` untouched, but leaves two Linear domains, the
+    files one importing the other's client and boards. (b) is one folder,
+    but its name says "files" for a domain that is mostly the client,
+    boards and write drains. (c) gives one domain with one surface, at the
+    cost of renaming ten files that had just been given a boundary.
+  - (c) was chosen because the ticket asked for one clear Linear domain and
+    `linear-files/` already depended on `linear.ts` and `linear-boards.ts`.
+    A flat folder with a `files-` sub-prefix follows the layout rule in
+    [`backend-domain-folders.md`](../../development/backend-domain-folders.md)
+    (a sub-prefix stays in the file name rather than becoming a subfolder).
+- **Surface.** `linear/index.ts` re-exports by name what production code
+  outside the folder uses: the client, boards, completion comments, merged
+  labels, the write drain and relay, the sync state and the file service.
+  Eleven production files import it, the composition root, the three Linear
+  command registries, the backend runtime, the PR monitor runtime, the
+  GitHub completion comments, the node Linear sync and the three OpenCode 2
+  modules.
+- **Exceptions.** Only the two `linear-files/` already had, renamed:
+  `linear/files-authorization.ts` and `linear/files-tool.ts`, for
+  `agent-tools.ts`. Rechecked with oxlint: routing its
+  `files-authorization.ts` import through `linear/index.ts` still gives 34
+  `import(no-cycle)` errors. No other importer closes a cycle (with all
+  eleven routed through `index.ts`, oxlint reports no `import(no-cycle)`
+  error); the storage layer imports nothing from the Linear modules. No
+  `tests/unit` file imports the domain.
+- **Lint.** The `linear-files/` patterns in both `.oxlintrc.json`
+  overrides became `linear/` patterns; the folder count stays at 37.
+- **References.** The codemod rewrote paths in code, tests and docs; bare
+  file names in comments and living docs were rewritten by hand. The
+  runtime directory `.orkestrator/linear-files/`, the protocol module
+  `@orkestrator/protocol/linear-files` and the
+  `build-pipeline/linear-files.test.ts` file keep their names: they are not
+  the backend folder. Flake records, plans and dated reports keep the old
+  names, as earlier slices left them.
+
 ### Task 2: one change for the five folders, four exceptions
 
 Chosen the recommended option: one change that adds both patterns
@@ -156,7 +212,8 @@ counting `import(no-cycle)` errors, then confirming the combined set at zero:
   `portable-inputs.ts` (routing it through `capabilities/index.ts` closed five
   cycles). They are left out of `index.ts`, which still re-exports
   `CapabilityError` from `security.ts` for the command registry.
-- `linear-files/authorization.ts` and `linear-files/tool.ts`, for
+- `linear-files/authorization.ts` and `linear-files/tool.ts` (since
+  2026-12-06 `linear/files-authorization.ts` and `linear/files-tool.ts`), for
   `agent-tools.ts` (34 cycles, the service reaching the agent tools server
   again). `authorization.ts` is still re-exported from `index.ts` for the
   OpenCode 2 modules; `tool.ts` is not, since `agent-tools.ts` is its only

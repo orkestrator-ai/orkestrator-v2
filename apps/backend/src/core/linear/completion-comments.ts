@@ -13,12 +13,12 @@
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
-import type { IntegrationLocks } from "./integration-locks.js";
+import type { IntegrationLocks } from "../integration-locks.js";
 import {
   postLinearCompletionComment,
   sanitizeLinearError,
   type LinearCompletionCommentResult,
-} from "./linear.js";
+} from "./client.js";
 import {
   LINEAR_NOT_CONNECTED_HERE,
   LINEAR_WRITE_MAX_RETRY_MS,
@@ -28,7 +28,7 @@ import {
   LinearDrainLoop,
   linearWriteRetryDelay,
   type LinearDrainClock,
-} from "./linear-write-drain.js";
+} from "./write-drain.js";
 import {
   ownsLinearWrite,
   type KanbanStorage,
@@ -36,7 +36,7 @@ import {
   type LinearStorage,
   type LinearPendingComment,
   type LinearWriteClaimRef,
-} from "./storage/index.js";
+} from "../storage/index.js";
 
 const log = createLogger("linear");
 

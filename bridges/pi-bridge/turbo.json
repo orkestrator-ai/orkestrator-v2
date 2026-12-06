@@ -1,0 +1,21 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build", "vendor"],
+      "outputs": ["dist/**", "!dist/node_modules/**"]
+    },
+    "vendor": {
+      "inputs": [
+        "package.json",
+        "scripts/vendor.ts",
+        "$TURBO_ROOT$/bun.lock",
+        "$TURBO_ROOT$/bunfig.toml",
+        "$TURBO_ROOT$/mise.toml",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/patches/**"
+      ],
+      "outputs": ["dist/node_modules/**"]
+    }
+  }
+}

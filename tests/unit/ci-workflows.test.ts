@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { allFlags, CHANGE_FLAGS, changeFlags, formatFlags } from "../../scripts/ci-changes";
+import { pruneTurboCache, summaryTaskHashes } from "../../scripts/ci-turbo-cache-prune";
 import { GUARD_STAGE_TEST_FILES, TEST_GROUP_KEYS } from "../../scripts/test-all";
 
 const read = (relativePath: string) =>
@@ -13,7 +15,7 @@ type Workflow = {
     string,
     {
       name: string;
-      needs?: string;
+      needs?: string | string[];
       if?: string;
       "runs-on"?: string;
       permissions?: Record<string, string>;
@@ -22,16 +24,23 @@ type Workflow = {
       strategy?: {
         matrix: {
           runner?: string[];
-          include?: { shard: string; groups: string; "qualify-claude"?: boolean }[];
+          browser?: string[];
+          include?: {
+            shard: string;
+            groups: string;
+            "qualify-claude"?: boolean;
+            "turbo-cache"?: boolean;
+          }[];
         };
       };
       steps?: {
         id?: string;
         name?: string;
+        uses?: string;
         run?: string;
         env?: Record<string, string>;
         if?: string;
-        with?: Record<string, string>;
+        with?: Record<string, string | number>;
       }[];
     }
   >;
@@ -237,11 +246,11 @@ describe("CI workflow contracts", () => {
     // The paired AppArmor evidence comes from one host.
     expect(shards.filter((entry) => entry["qualify-claude"])).toHaveLength(1);
 
-    // One status for the suite, under the planned required-check name, which
+    // One status for the run, under the planned required-check name, which
     // reports failure rather than going missing when a shard fails.
     const gate = jobs.test!;
     expect(gate.name).toBe("Unit and integration tests");
-    expect(gate.needs).toBe("test-shard");
+    expect(gate.needs).toContain("test-shard");
     // A draft skips it (GitHub cannot merge a draft; marking it ready starts a run).
     expect(gate.if).toBe(
       "${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
@@ -259,7 +268,9 @@ describe("CI workflow contracts", () => {
     expect(parity.strategy?.matrix.runner).toEqual(["ubuntu-24.04-arm", "macos-15"]);
     for (const job of [baseline, parity]) {
       expect(job.permissions).toEqual({ contents: "read" });
-      expect(job.steps?.some((step) => step.run === "bun install --frozen-lockfile")).toBe(true);
+      expect(
+        job.steps?.some((step) => step.uses === "./.github/actions/install-dependencies"),
+      ).toBe(true);
       const stage = job.steps?.find((step) =>
         step.run?.includes("bun docker/artifact-preview-worker/stage-context.ts"),
       );
@@ -463,5 +474,323 @@ describe("CI workflow contracts", () => {
       "--test-name-pattern 'restricted boot fetches GitHub ranges without a workflow seed'",
     );
     expect(source).not.toContain("orkestrator-v2:latest");
+  });
+});
+
+/** The six narrow job runs (efficiency plan item 2007, finding V-4) and their flags. */
+const NARROW_JOBS: Record<string, keyof typeof CHANGE_FLAGS> = {
+  "worker-context": "worker-context",
+  "mobile-shell-browser": "mobile-shell",
+  "claude-hook-only-windows": "claude-windows",
+};
+const LOCK_HASH = "${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}";
+
+describe("CI path gating (efficiency item 2007, V-4)", () => {
+  const jobs = workflow("ci").jobs;
+
+  test("the changes job publishes one output per path flag from its flags step", () => {
+    const changes = jobs.changes!;
+    expect(changes.needs).toBeUndefined();
+    expect(changes.outputs).toEqual(
+      Object.fromEntries(
+        Object.keys(CHANGE_FLAGS).map((flag) => [flag, `\${{ steps.flags.outputs.${flag} }}`]),
+      ),
+    );
+    const checkout = changes.steps!.find((step) => step.uses?.startsWith("actions/checkout@"));
+    // The merge commit and its base parent are all the diff needs.
+    expect(checkout?.with?.["fetch-depth"]).toBe(2);
+    const flags = changes.steps!.find((step) => step.id === "flags")!;
+    expect(flags.run).toContain("git diff --name-only --no-renames HEAD^1 HEAD");
+    expect(flags.run).toContain("bun scripts/ci-changes.ts --all");
+  });
+
+  test("the changes step lists a pull request's merge diff, and everything otherwise", () => {
+    const step = jobs.changes!.steps!.find((candidate) => candidate.id === "flags")!;
+    const outputDir = mkdtempSync(join(tmpdir(), "ci-changes-"));
+    const root = join(import.meta.dir, "..", "..");
+    let runs = 0;
+    const run = (event: string, merge: boolean, files: string) => {
+      const outputFile = join(outputDir, `output-${runs++}`);
+      // Fake git: HEAD^2 exists only for a merge commit; the diff prints `files`.
+      const fakeGit =
+        'git() { case "$1" in rev-parse) [ "$MERGE" = 1 ];; diff) printf "%s" "$FILES";; esac; }\n';
+      const result = Bun.spawnSync(["bash", "-c", fakeGit + step.run!], {
+        cwd: root,
+        env: {
+          ...process.env,
+          EVENT_NAME: event,
+          MERGE: merge ? "1" : "0",
+          FILES: files,
+          GITHUB_OUTPUT: outputFile,
+        },
+      });
+      expect(result.exitCode).toBe(0);
+      return readFileSync(outputFile, "utf8");
+    };
+    try {
+      const none = formatFlags(changeFlags([]));
+      expect(run("pull_request", true, "docs/README.md\nplans/efficiency/2007.md\n")).toBe(none);
+      expect(run("pull_request", true, "apps/web/src/App.tsx\n")).toBe(
+        formatFlags({ "worker-context": false, "mobile-shell": true, "claude-windows": false }),
+      );
+      // A push, or a pull request whose merge commit is missing, runs every job.
+      expect(run("push", true, "docs/README.md\n")).toBe(formatFlags(allFlags()));
+      expect(run("pull_request", false, "docs/README.md\n")).toBe(formatFlags(allFlags()));
+    } finally {
+      rmSync(outputDir, { recursive: true, force: true });
+    }
+  });
+
+  test("each of the six narrow job runs is gated on its own flag", () => {
+    let runs = 0;
+    for (const [id, flag] of Object.entries(NARROW_JOBS)) {
+      const job = jobs[id]!;
+      expect(job.needs).toBe("changes");
+      expect(job.if).toBe(
+        "${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && " +
+          `needs.changes.outputs.${flag} == 'true' }}`,
+      );
+      runs += job.strategy?.matrix.browser?.length ?? 1;
+    }
+    // Parity needs the context it compares, so it is skipped with it.
+    const parity = jobs["worker-context-parity"]!;
+    expect(parity.needs).toBe("worker-context");
+    expect(parity.if).toBeUndefined();
+    runs += parity.strategy!.matrix.runner!.length;
+    expect(runs).toBe(6);
+    // Lint, typecheck and the test shards run on every change.
+    for (const id of ["oxc", "typecheck", "test-shard"]) {
+      expect({ id, needs: jobs[id]!.needs, if: jobs[id]!.if }).toEqual({
+        id,
+        needs: undefined,
+        if: "${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}",
+      });
+    }
+  });
+
+  test("the required gate needs every job and has no path condition", () => {
+    const gate = jobs.test!;
+    const others = Object.keys(jobs).filter((id) => id !== "test");
+    expect([...(gate.needs as string[])].sort()).toEqual(others.sort());
+    expect(gate.if).toBe(
+      "${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
+    );
+    expect(gate.if).not.toContain("needs.");
+    expect(gate.if).not.toContain("changes");
+  });
+
+  // GitHub's runners ship jq, which the gate step uses; a host without it
+  // cannot run the step at all.
+  test.if(Boolean(Bun.which("jq")))(
+    "the gate passes a job only when it succeeded or its path flag skipped it",
+    () => {
+      const step = jobs.test!.steps!.find((candidate) => candidate.env?.NEEDS)!;
+      expect(step.env?.NEEDS).toBe("${{ toJSON(needs) }}");
+      type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
+      const docsOnly = (): Needs => {
+        const needs: Needs = {
+          changes: { result: "success", outputs: formatFlagsRecord(changeFlags(["README.md"])) },
+        };
+        for (const id of Object.keys(jobs).filter((id) => id !== "test" && id !== "changes")) {
+          const skipped = id in NARROW_JOBS || id === "worker-context-parity";
+          needs[id] = { result: skipped ? "skipped" : "success", outputs: {} };
+        }
+        return needs;
+      };
+      const run = (needs: Needs) =>
+        Bun.spawnSync(["bash", "-c", step.run!], {
+          env: { ...process.env, NEEDS: JSON.stringify(needs) },
+        });
+
+      // A documentation-only pull request: six narrow runs skipped, gate green.
+      const passing = run(docsOnly());
+      expect({ code: passing.exitCode, stderr: passing.stderr.toString() }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      // A narrow job skipped although its flag asked for it (its needs failed).
+      const unexpected = docsOnly();
+      unexpected.changes!.outputs["mobile-shell"] = "true";
+      expect(run(unexpected).exitCode).toBe(1);
+      // Lint, typecheck and the shards are never skippable.
+      for (const id of ["oxc", "typecheck", "test-shard", "changes"]) {
+        for (const result of ["failure", "skipped", "cancelled"]) {
+          const needs = docsOnly();
+          needs[id]!.result = result;
+          const failed = run(needs);
+          expect({ id, result, code: failed.exitCode }).toEqual({ id, result, code: 1 });
+          expect(failed.stderr.toString()).toContain(`${id}: ${result}`);
+        }
+      }
+      // A narrow job that ran and failed fails the gate.
+      const narrowFailure = docsOnly();
+      narrowFailure.changes!.outputs["claude-windows"] = "true";
+      narrowFailure["claude-hook-only-windows"]!.result = "failure";
+      expect(run(narrowFailure).exitCode).toBe(1);
+      expect(run({}).exitCode).toBe(1);
+    },
+  );
+
+  test("path flags skip the narrow jobs for documentation and run them for their inputs", () => {
+    expect(changeFlags(["docs/README.md", "plans/efficiency/0000-index.md", "AGENTS.md"])).toEqual({
+      "worker-context": false,
+      "mobile-shell": false,
+      "claude-windows": false,
+    });
+    // Backend or bridge-only changes outside the narrow inputs skip them too.
+    expect(
+      changeFlags(["apps/backend/src/core/index.ts", "bridges/codex-bridge/src/index.ts"]),
+    ).toEqual({ "worker-context": false, "mobile-shell": false, "claude-windows": false });
+    expect(changeFlags(["docker/artifact-preview-worker/build.sh"])["worker-context"]).toBe(true);
+    expect(
+      changeFlags(["apps/backend/src/core/transcript-artifacts/preview-jobs.ts"])["worker-context"],
+    ).toBe(true);
+    expect(changeFlags(["e2e/MobileAppShellLayout.spec.ts"])["mobile-shell"]).toBe(true);
+    expect(changeFlags(["packages/protocol/src/index.ts"])).toEqual(allFlags());
+    expect(changeFlags(["bridges/claude-bridge/src/index.ts"])["claude-windows"]).toBe(true);
+    expect(changeFlags(["tests/setup-node.ts"])["claude-windows"]).toBe(true);
+    // Only the top-level test preloads, not every root test.
+    expect(changeFlags(["tests/unit/ci-workflows.test.ts"])["claude-windows"]).toBe(false);
+    // Toolchain, lockfile and CI changes run everything.
+    for (const shared of [
+      "bun.lock",
+      "mise.toml",
+      ".github/workflows/ci.yml",
+      ".github/actions/install-dependencies/action.yml",
+      "scripts/ci-changes.ts",
+    ])
+      expect({ shared, flags: changeFlags([shared]) }).toEqual({ shared, flags: allFlags() });
+  });
+});
+
+function formatFlagsRecord(flags: Record<string, boolean>): Record<string, string> {
+  return Object.fromEntries(Object.entries(flags).map(([flag, value]) => [flag, String(value)]));
+}
+
+describe("CI caches (efficiency item 2007, V-3)", () => {
+  const jobs = workflow("ci").jobs;
+  const turboKey = (scope: string) =>
+    `turbo-v1-\${{ runner.os }}-\${{ runner.arch }}-${scope}-${LOCK_HASH}`;
+
+  test("every job installs through the cached install action, never a bare install", () => {
+    const source = read(".github/workflows/ci.yml");
+    expect(source).not.toContain("run: bun install");
+    for (const [id, job] of Object.entries(jobs)) {
+      if (id === "changes" || id === "test") continue;
+      expect({
+        id,
+        install: job.steps?.some((step) => step.uses === "./.github/actions/install-dependencies"),
+      }).toEqual({
+        id,
+        install: true,
+      });
+    }
+  });
+
+  test("the install action restores and saves Bun's install cache keyed on the lockfiles", () => {
+    const action = Bun.YAML.parse(read(".github/actions/install-dependencies/action.yml")) as {
+      runs: { using: string; steps: NonNullable<Workflow["jobs"][string]["steps"]> };
+    };
+    expect(action.runs.using).toBe("composite");
+    const steps = action.runs.steps;
+    const restore = steps.find((step) => step.id === "bun-cache-restore")!;
+    const install = steps.find((step) => step.run === "bun install --frozen-lockfile")!;
+    const save = steps.find((step) => step.uses?.startsWith("actions/cache/save@"))!;
+    expect(restore.uses).toStartWith("actions/cache/restore@");
+    const key = `bun-install-v1-\${{ runner.os }}-\${{ runner.arch }}-${LOCK_HASH}`;
+    expect(restore.with).toEqual({ path: "${{ steps.bun-cache.outputs.dir }}", key });
+    expect(save.with).toEqual(restore.with);
+    expect(save.if).toBe("${{ steps.bun-cache-restore.outputs.cache-hit != 'true' }}");
+    expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(install));
+    expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(save));
+    // The cache directory is Bun's own package store, asked of Bun.
+    expect(steps.find((step) => step.id === "bun-cache")?.run).toContain('dir="$(bun pm cache)"');
+  });
+
+  for (const [id, scope] of [
+    ["typecheck", "typecheck"],
+    ["test-shard", "test-${{ matrix.shard }}"],
+  ] as const) {
+    test(`${id} restores Turbo's local cache, prunes it to this run's entries and saves it`, () => {
+      const steps = jobs[id]!.steps!;
+      const restore = steps.find((step) => step.name === "Restore Turbo cache")!;
+      const prune = steps.find((step) => step.id === "turbo-cache-prune")!;
+      const save = steps.find((step) => step.name === "Save Turbo cache")!;
+      const work = steps.findIndex((step) =>
+        ["mise run typecheck", "mise run test:full"].includes(step.run ?? ""),
+      );
+      const key = `${turboKey(scope)}-\${{ github.run_id }}-\${{ github.run_attempt }}`;
+      // Only Turbo's artifact store, never the checkout or an .env file.
+      expect(restore.with).toEqual({
+        path: ".turbo/cache",
+        key,
+        "restore-keys": `${turboKey(scope)}-\nturbo-v1-\${{ runner.os }}-\${{ runner.arch }}-${scope}-\n`,
+      });
+      expect(save.with).toEqual({ path: ".turbo/cache", key });
+      expect(prune.run).toBe("bun scripts/ci-turbo-cache-prune.ts");
+      expect(save.if).toContain("!cancelled()");
+      expect(save.if).toContain("steps.turbo-cache-prune.outputs.kept != '0'");
+      expect(steps.indexOf(restore)).toBeLessThan(work);
+      expect(work).toBeLessThan(steps.indexOf(prune));
+      expect(steps.indexOf(prune)).toBeLessThan(steps.indexOf(save));
+    });
+  }
+
+  test("only the shards that build through Turbo carry its cache", () => {
+    const shards = jobs["test-shard"]!.strategy!.matrix.include!;
+    expect(shards.filter((shard) => shard["turbo-cache"]).map((shard) => shard.shard)).toEqual([
+      "backend",
+      "workspace",
+    ]);
+    // The typecheck step's Turbo runs write the summaries the prune reads.
+    const typecheck = jobs.typecheck!.steps!.find((step) => step.run === "mise run typecheck");
+    expect(typecheck?.env?.TURBO_RUN_SUMMARY).toBe("true");
+  });
+
+  test("test tasks stay uncached and worker counts stay outside the Turbo hash", () => {
+    const turbo = JSON.parse(read("turbo.json")) as {
+      tasks: Record<string, { cache?: boolean; env?: string[]; passThroughEnv?: string[] }>;
+    };
+    const testTasks = Object.keys(turbo.tasks).filter((name) => /^test(:|$)/.test(name));
+    expect(testTasks.length).toBeGreaterThanOrEqual(3);
+    for (const name of testTasks) {
+      expect({ name, cache: turbo.tasks[name]!.cache }).toEqual({ name, cache: false });
+      expect(turbo.tasks[name]!.env ?? []).not.toContain("ORKESTRATOR_TEST_WORKERS");
+    }
+    expect(turbo.tasks["test:workspace"]!.passThroughEnv).toContain("ORKESTRATOR_TEST_WORKERS");
+  });
+
+  test("the prune keeps exactly the entries the run summaries name", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-turbo-prune-"));
+    try {
+      const runs = join(dir, "runs");
+      const cache = join(dir, "cache");
+      mkdirSync(runs);
+      mkdirSync(cache);
+      const keep = "0123456789abcdef";
+      const drop = "fedcba9876543210";
+      for (const hash of [keep, drop])
+        for (const suffix of [".tar.zst", "-meta.json", "-manifest.json"])
+          writeFileSync(join(cache, `${hash}${suffix}`), "x");
+      writeFileSync(join(cache, "README"), "not an entry");
+      writeFileSync(
+        join(runs, "a.json"),
+        JSON.stringify({ tasks: [{ taskId: "x#build", hash: keep }, { taskId: "y" }] }),
+      );
+      writeFileSync(join(runs, "cut-short.json"), "{");
+      const hashes = summaryTaskHashes(runs);
+      expect([...hashes]).toEqual([keep]);
+      expect(pruneTurboCache(cache, hashes)).toEqual({ kept: 1, removed: 1 });
+      expect(readdirSync(cache).sort()).toEqual(
+        ["README", `${keep}-manifest.json`, `${keep}-meta.json`, `${keep}.tar.zst`].sort(),
+      );
+      // No summary keeps nothing, and the workflow then skips the save.
+      expect(pruneTurboCache(cache, summaryTaskHashes(join(dir, "missing")))).toEqual({
+        kept: 0,
+        removed: 1,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

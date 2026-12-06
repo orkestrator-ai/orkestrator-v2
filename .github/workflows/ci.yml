@@ -18,9 +18,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Path flags for the six narrow job runs (scripts/ci-changes.ts): the preview
+  # worker context and its two parity hosts, the mobile shell in two browsers
+  # and Claude's Windows hook-only qualification. A pull request runs each only
+  # when it touches that job's inputs; a push to main runs them all. The `test`
+  # gate below treats a job its flag skipped as passing, and carries no path
+  # condition itself, so the one required check reports on every pull request.
+  changes:
+    name: Changed paths
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      worker-context: ${{ steps.flags.outputs.worker-context }}
+      mobile-shell: ${{ steps.flags.outputs.mobile-shell }}
+      claude-windows: ${{ steps.flags.outputs.claude-windows }}
+    steps:
+      # A pull request checks out its merge commit; its first parent is the
+      # base branch, so the two-commit history lists exactly what merging adds.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Set up mise toolchain
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+      - name: Compute path flags
+        id: flags
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ] && git rev-parse --verify --quiet HEAD^2 >/dev/null \
+            && files="$(git diff --name-only --no-renames HEAD^1 HEAD)"; then
+            printf '%s\n' "$files" | bun scripts/ci-changes.ts | tee -a "$GITHUB_OUTPUT"
+          else
+            bun scripts/ci-changes.ts --all | tee -a "$GITHUB_OUTPUT"
+          fi
+
   worker-context:
     name: Stage preview worker context (Linux x64)
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.worker-context == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -33,7 +74,7 @@ jobs:
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/install-dependencies
       - name: Stage and digest the worker context
         id: context
         shell: bash
@@ -62,7 +103,7 @@ jobs:
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/install-dependencies
       - name: Compare independently staged context with Linux x64
         shell: bash
         env:
@@ -75,7 +116,8 @@ jobs:
 
   mobile-shell-browser:
     name: Mobile shell (${{ matrix.browser }})
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.mobile-shell == 'true' }}
     runs-on: ubuntu-latest
     # The tests take about 2.5 minutes; the rest is headroom for the browser
     # install, which is bounded separately below.
@@ -94,7 +136,7 @@ jobs:
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/install-dependencies
 
       # WebKit's --with-deps pulls ~185 apt packages (140 MB). The install
       # usually takes 30-60s, but a stalled Azure mirror has held it for the
@@ -232,7 +274,7 @@ jobs:
         run: test "$(bun --version)" = "$(mise current bun)"
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/install-dependencies
 
       - name: Validate mise tasks
         run: mise tasks validate
@@ -295,14 +337,43 @@ jobs:
         run: test "$(bun --version)" = "$(mise current bun)"
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/install-dependencies
+
+      # Turbo's local cache from an earlier run (efficiency plan item 2007).
+      # A new key per run, so every run can save; the restore falls back to the
+      # newest cache for the same lockfiles, then to any. Only declared task
+      # outputs and logs live under .turbo/cache, never .env files.
+      - name: Restore Turbo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ runner.arch }}-typecheck-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-${{ runner.arch }}-typecheck-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-
+            turbo-v1-${{ runner.os }}-${{ runner.arch }}-typecheck-
 
       - name: Typecheck
+        env:
+          # The summary names the entries this run used, which the prune keeps.
+          TURBO_RUN_SUMMARY: "true"
         run: mise run typecheck
+
+      - name: Keep only the Turbo cache entries this run used
+        id: turbo-cache-prune
+        if: ${{ !cancelled() }}
+        run: bun scripts/ci-turbo-cache-prune.ts
+
+      - name: Save Turbo cache
+        if: ${{ !cancelled() && steps.turbo-cache-prune.outputs.kept != '0' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ runner.arch }}-typecheck-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   claude-hook-only-windows:
     name: Claude hook-only qualification (Windows)
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.claude-windows == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
@@ -318,7 +389,7 @@ jobs:
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/install-dependencies
 
       - name: Qualify real Claude hook-only execution
         run: mise run test:logged -- --name claude-hook-only-windows -- bun test --cwd bridges/claude-bridge --preload ../../tests/setup-node.ts ./src/conformance-coordinator-sandbox-live.test.ts --parallel=1 --test-name-pattern 'read-only turn without|hook-only adversarial'
@@ -339,10 +410,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The two shards whose groups build through Turbo restore and save
+          # its cache; root, bridges and the protocol check build nothing
+          # cacheable.
           - shard: backend
             groups: backend
+            turbo-cache: true
           - shard: workspace
             groups: workspace
+            turbo-cache: true
           # The paired Claude qualification runs on exactly one host.
           - shard: root-bridges
             groups: root,bridges,codex-protocol
@@ -359,7 +435,20 @@ jobs:
         run: test "$(bun --version)" = "$(mise current bun)"
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        uses: ./.github/actions/install-dependencies
+
+      # Turbo's local cache from an earlier run of this shard (efficiency plan
+      # item 2007): builds replay instead of rebuilding. Test tasks are
+      # declared `"cache": false` in turbo.json, so every test still runs.
+      - name: Restore Turbo cache
+        if: ${{ matrix.turbo-cache }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-
+            turbo-v1-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.shard }}-
 
       - name: Download pinned parser binaries
         run: |
@@ -443,6 +532,20 @@ jobs:
           ORKESTRATOR_TEST_SKIP_GUARDS: "1"
         run: mise run test:full
 
+      # A failed test does not invalidate the builds Turbo stored, so the
+      # cache is saved whatever the suite's result.
+      - name: Keep only the Turbo cache entries this run used
+        id: turbo-cache-prune
+        if: ${{ matrix.turbo-cache && !cancelled() }}
+        run: bun scripts/ci-turbo-cache-prune.ts
+
+      - name: Save Turbo cache
+        if: ${{ matrix.turbo-cache && !cancelled() && steps.turbo-cache-prune.outputs.kept != '0' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ runner.arch }}-test-${{ matrix.shard }}-${{ hashFiles('bun.lock', 'bridges/claude-bridge/bun.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       # The console keeps only each failing group's tail and its failure
       # reports; the compressed full logs hold everything else.
       - name: Upload failing test logs
@@ -454,17 +557,46 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The one status for the whole suite, and the context the planned required
-  # check names (docs/todo/cross-cutting/0030-test-suite-and-ci-health.md).
+  # The one status for the whole run, and the context the planned required
+  # check names (docs/todo/cross-cutting/0030-test-suite-and-ci-health.md). It
+  # needs every job and has no path condition of its own, so it reports on
+  # every ready pull request: a job its path flag skipped passes, and any other
+  # result than success fails it (efficiency plan item 2007, decision 2).
   test:
     name: Unit and integration tests
-    needs: test-shard
+    needs:
+      - changes
+      - worker-context
+      - worker-context-parity
+      - mobile-shell-browser
+      - oxc
+      - typecheck
+      - claude-hook-only-windows
+      - test-shard
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Require every test shard to pass
+      - name: Require every job to pass or be skipped by its path flag
         env:
-          SHARDS: ${{ needs.test-shard.result }}
-        run: test "$SHARDS" = success
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -rn --argjson needs "$NEEDS" '
+            {
+              "worker-context": "worker-context",
+              "worker-context-parity": "worker-context",
+              "mobile-shell-browser": "mobile-shell",
+              "claude-hook-only-windows": "claude-windows"
+            } as $flag_of
+            | ($needs.changes.outputs // {}) as $flags
+            | [ $needs | to_entries[]
+                | select(.value.result != "success")
+                | select(.value.result != "skipped"
+                    or $flag_of[.key] == null
+                    or $flags[$flag_of[.key]] != "false")
+                | "\(.key): \(.value.result)" ] as $failed
+            | if ($needs | length) == 0 then "no jobs to check\n" | halt_error(1)
+              elif ($failed | length) > 0 then ($failed | join("\n")) + "\n" | halt_error(1)
+              else "Every job passed or was skipped by its path flag." end'

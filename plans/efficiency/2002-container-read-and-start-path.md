@@ -3,7 +3,7 @@ id: 2002
 title: "Container sessions: read path and start path"
 phase: 2
 plan: "T-1, T-3, T-4, D-1, D-6, D-7, D-8, D-11"
-status: in-progress
+status: done
 depends_on: []
 blocked_by: ""
 owner: "build pipeline 24a610e07c41"
@@ -52,7 +52,7 @@ together or not at all.
 - [x] **D-1.** Read the container label once and pass it on; run the five post-ready groups together; skip the project-files exec when nothing was staged.
 - [x] **D-1, marker verify.** Moving the marker verify out of the helper container is a Medium change behind an image capability; do it only if the benchmark shows the helper is a large share. See Decisions.
 - [x] **D-6.** Load allowlist entries with one `ipset restore` and run the gateway's readiness probes together. Starting the gateway earlier is the Medium part; see Decisions.
-- [ ] **D-7.** Replace the bare `sync` (see Decisions) and move the version banner after `ready`. Print the real `claude` and `opencode` state or drop those lines.
+- [x] **D-7.** Replace the bare `sync` (see Decisions) and move the version banner after `ready`. Print the real `claude` and `opencode` state or drop those lines. *The `sync` change was approved by the maintainer on 2026-12-06 (Decision 4, first option); see Notes.*
 - [x] **D-8.** Return a seed under 24 h at once and refresh it in the background.
 - [x] **D-11.** Copy only each bridge's runtime directory contents that are needed at run time (`dist`), not sources and tests.
 
@@ -90,7 +90,7 @@ together or not at all.
    - `ipset restore` and concurrent probes only (recommended first): small, in the script.
    - Also start the gateway as soon as its inputs exist: overlaps the firewall boot with runtime creation. Con: touches the lifecycle ordering; needs the "workload never starts before the firewall" proof.
 4. **D-7, the bare `sync`.** This is a durability step.
-   - `sync` the one file the comment names (recommended, needs maintainer sign-off): keeps the intent without flushing every filesystem.
+   - `sync` the one file the comment names (recommended; **chosen, maintainer, 2026-12-06**): keeps the intent without flushing every filesystem.
    - Drop it: fastest. Con: loses whatever the flush was protecting; the reason it was added must be found first (`git log -S'sync' docker/entrypoint.sh`).
    - Leave it: no risk.
 
@@ -282,16 +282,29 @@ only its own row in the index, so no new item was opened here.
   `native-agent/session-operations.test.ts` ("a state view %s falls back to
   the full read to validate") pins its two reads.
 
-### Open: D-7, the bare `sync` (needs maintainer sign-off)
+### D-7, the bare `sync`: approved by the maintainer, 2026-12-06
 
-The version banner now prints after `ready`, and a missing CLI prints
-`not found` instead of `installed`. The `sync` at `docker/entrypoint.sh:1420`
-is unchanged. It came with the initial commit (`176589bc2`, 2026-01-15) and
-its comment names the Claude config written just above it
-(`$HOME/.claude.json`). Writes are visible to other processes without a
-flush, so it adds only crash durability, for every filesystem. Decision 4's
-recommended option, `sync` that one file, needs the maintainer's sign-off and
-was not made. The D-7 box stays open until that decision.
+The version banner already printed after `ready`, and a missing CLI prints
+`not found` instead of `installed` (`681f2f09f`). The bare `sync` came with the
+initial commit (`176589bc2`, 2026-01-15) and its comment names the Claude
+config written just above it (`$HOME/.claude.json`). Writes are visible to
+other processes without a flush, so it added only crash durability, for every
+filesystem the container sees.
+
+Decision 4, first option (`sync` the one file), was approved by the
+maintainer on 2026-12-06 and built by the efficiency sign-offs pipeline:
+`docker/entrypoint.sh` now runs
+`sync -- "$HOME/.claude.json" || echo "Warning: ..." >&2`. Both branches above
+it always write that file. A failed flush only warns, because the bare `sync`
+reports nothing and never stopped the boot under `set -e`, and readers inside
+the container see the write without a flush.
+
+- `tests/unit/entrypoint-claude-json-sync.test.ts` pins the line and runs it
+  under `set -e` with and without the file.
+- Image `orkestrator-v2:eff-signoffs-add521f0a7d7`, built from this change on
+  beelink: `bash docker/tests/final-image-smoke.sh` passed. A labelled
+  throwaway container from it reached `ready` with no flush warning in its
+  log. The image and container were removed afterwards.
 
 ### Open: needs live evidence
 
@@ -307,3 +320,7 @@ was not made. The D-7 box stays open until that decision.
 - 2026-12-06: T-3 (`0dd9d197d`), T-4 (`f82027469`).
 - 2026-12-06: D-1 (`8a0cc990c`) and the `start_environment` benchmark
   (`c62fee015`), measured before and after on the branch image.
+- 2026-12-06: D-7's single-file `sync` built after the maintainer's sign-off
+  (efficiency sign-offs pipeline, branch
+  `efficiency-signoffs-4e59ade519b4-r1`); image smoke passed. Every box is
+  ticked or struck; status `done`.

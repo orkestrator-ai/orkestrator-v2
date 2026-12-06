@@ -7,7 +7,7 @@
  * says, so the wiring can be checked without a repository.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
@@ -18,7 +18,16 @@ import {
   type CommandChangeProbe,
 } from "./command-changes.js";
 import { workingDirectory } from "./config.js";
-import { drainPersistence, loadPersistedState, reopenPersistenceForTests } from "./persistence.js";
+import {
+  COMMAND_CHANGE_PERSIST_DELAY_MS,
+  delayedPersistArmedForTests,
+  drainPersistence,
+  loadPersistedState,
+  persistBarrier,
+  reopenPersistenceForTests,
+  schedulePersist,
+  usePersistenceFsForTests,
+} from "./persistence.js";
 import { dispatchPrompt } from "./prompt.js";
 import { clientSessionKeys, sessions, type BridgeToolPart, type SessionState } from "./state.js";
 import { fakeAgent } from "./testing/fake-agent.js";
@@ -480,6 +489,97 @@ describe("persistence", () => {
     if (previousStateDir === undefined) delete process.env.CURSOR_BRIDGE_STATE_DIR;
     else process.env.CURSOR_BRIDGE_STATE_DIR = previousStateDir;
     await rm(stateRoot, { recursive: true, force: true });
+  });
+
+  /** Count published snapshots: each one ends in exactly one rename. */
+  function countPublications(): { count: () => number; restore: () => void } {
+    let renames = 0;
+    const restore = usePersistenceFsForTests({
+      rename: async (from, to) => {
+        renames += 1;
+        await rename(from, to);
+      },
+    });
+    return { count: () => renames, restore };
+  }
+
+  function runShell(
+    state: SessionState,
+    tracker: ReturnType<typeof trackCommandChanges>,
+    id: string,
+  ) {
+    probe.results.set(id, CHANGE);
+    feed(state, tracker, { type: "tool-call-started", callId: id, toolCall: shellCall(id) });
+    feed(state, tracker, { type: "tool-call-completed", callId: id, toolCall: shellResult(id) });
+  }
+
+  test("B-12: a burst of commands that change files persists once, after a short delay", async () => {
+    const state = newSessionState();
+    sessions.set(state.id, state);
+    const tracker = trackCommandChanges(state);
+    const publications = countPublications();
+    try {
+      for (let index = 0; index < 8; index += 1) runShell(state, tracker, `c${index}`);
+      await settle();
+      // Every measurement has landed on its card; none has been written yet.
+      for (let index = 0; index < 8; index += 1) {
+        expect(toolPart(state, `c${index}`)?.commandChanges).toEqual(CHANGE);
+      }
+      expect(publications.count()).toBe(0);
+      expect(delayedPersistArmedForTests()).toBe(true);
+
+      await new Promise((resolve) => setTimeout(resolve, COMMAND_CHANGE_PERSIST_DELAY_MS + 50));
+      const stateFile = path.join(stateRoot, "state.json");
+      const deadline = Date.now() + 2_000;
+      while (publications.count() < 1) {
+        if (Date.now() >= deadline) throw new Error("The delayed write never ran");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      // One write for the whole burst; nothing is left armed to write again.
+      await new Promise((resolve) => setTimeout(resolve, COMMAND_CHANGE_PERSIST_DELAY_MS + 50));
+      expect(publications.count()).toBe(1);
+      const saved = await readFile(stateFile, "utf8");
+      for (let index = 0; index < 8; index += 1) expect(saved).toContain(`"c${index}"`);
+      expect(delayedPersistArmedForTests()).toBe(false);
+    } finally {
+      publications.restore();
+    }
+  });
+
+  test("B-12: any other write covers a pending command change and cancels the delayed one", async () => {
+    const state = newSessionState();
+    sessions.set(state.id, state);
+    const tracker = trackCommandChanges(state);
+    const publications = countPublications();
+    try {
+      runShell(state, tracker, "c1");
+      await settle();
+      expect(delayedPersistArmedForTests()).toBe(true);
+      // Other triggers are unchanged: they write at once, without the delay.
+      schedulePersist();
+      await persistBarrier();
+      expect(publications.count()).toBe(1);
+      expect(delayedPersistArmedForTests()).toBe(false);
+      expect(await readFile(path.join(stateRoot, "state.json"), "utf8")).toContain(
+        "commandChanges",
+      );
+      await new Promise((resolve) => setTimeout(resolve, COMMAND_CHANGE_PERSIST_DELAY_MS + 50));
+      expect(publications.count()).toBe(1);
+    } finally {
+      publications.restore();
+    }
+  });
+
+  test("B-12: shutdown drains a pending command change and disarms the delay", async () => {
+    const state = newSessionState();
+    sessions.set(state.id, state);
+    const tracker = trackCommandChanges(state);
+    runShell(state, tracker, "c1");
+    await settle();
+    expect(delayedPersistArmedForTests()).toBe(true);
+    await drainPersistence();
+    expect(delayedPersistArmedForTests()).toBe(false);
+    expect(await readFile(path.join(stateRoot, "state.json"), "utf8")).toContain("commandChanges");
   });
 
   test("a measured badge is saved and survives a bridge restart", async () => {

@@ -209,6 +209,42 @@ export function schedulePersist(): void {
 }
 
 /**
+ * Trailing delay on the write a measured shell command triggers (efficiency
+ * B-12, maintainer sign-off 2026-12-06). A burst of commands that change files
+ * shares one write instead of one re-encode and fsync each. A crash inside the
+ * delay loses only the last command-change badges, which the next write would
+ * have rewritten anyway.
+ */
+export const COMMAND_CHANGE_PERSIST_DELAY_MS = 250;
+let delayedPersist: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * {@link schedulePersist} after {@link COMMAND_CHANGE_PERSIST_DELAY_MS}. Calls
+ * inside the window join the armed timer rather than restarting it, so a
+ * steady stream of commands still writes once per window. Any write that
+ * starts first covers the mutation and cancels the timer. Only the
+ * command-change trigger uses this; every other trigger writes at once.
+ */
+export function scheduleDelayedPersist(): void {
+  if (!stateFilePath() || admissionClosed || delayedPersist) return;
+  delayedPersist = setTimeout(() => {
+    delayedPersist = undefined;
+    schedulePersist();
+  }, COMMAND_CHANGE_PERSIST_DELAY_MS);
+  delayedPersist.unref?.();
+}
+
+function cancelDelayedPersist(): void {
+  if (delayedPersist) clearTimeout(delayedPersist);
+  delayedPersist = undefined;
+}
+
+/** Whether a delayed write is armed. Test harnesses only. */
+export function delayedPersistArmedForTests(): boolean {
+  return delayedPersist !== undefined;
+}
+
+/**
  * Publish every mutation made before this call, or throw.
  *
  * This is the at-most-once crash boundary: a prepared prompt or steer record
@@ -259,6 +295,8 @@ function enqueue(onFailure?: () => void): Promise<void> {
       // a write of its own.
       pending = undefined;
       pendingFailureHooks = undefined;
+      // This write's snapshot covers the mutation a delayed write was armed for.
+      cancelDelayedPersist();
       return persistNow();
     })
     .catch((error) => {
@@ -282,6 +320,7 @@ export async function drainPersistence(): Promise<void> {
   if (!stateFilePath()) return;
   admissionClosed = true;
   pending = undefined;
+  cancelDelayedPersist();
   const final = tail.then(() => persistNow());
   tail = final.catch(() => undefined);
   await final.catch(() => undefined);
@@ -289,6 +328,7 @@ export async function drainPersistence(): Promise<void> {
 
 /** Re-open admission after a drain. Test harnesses only. */
 export function reopenPersistenceForTests(): void {
+  cancelDelayedPersist();
   admissionClosed = false;
   pending = undefined;
   pendingFailureHooks = undefined;

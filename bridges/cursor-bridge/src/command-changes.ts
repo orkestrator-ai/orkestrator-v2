@@ -35,7 +35,7 @@ import {
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import type { TurnEvidence } from "./change-evidence.js";
 import { workingDirectory } from "./config.js";
-import { schedulePersist } from "./persistence.js";
+import { scheduleDelayedPersist } from "./persistence.js";
 import { isObject, nonBlank, type JsonObject, type SessionState } from "./state.js";
 import { applyCommandChanges } from "./translate.js";
 
@@ -124,7 +124,8 @@ export function trackCommandChanges(
         evidence?.observation(callId, observation);
         const change = legacyCommandChange(observation);
         if (!change || !hasMeasuredChanges(change) || state.closed) return;
-        if (applyCommandChanges(state, callId, change)) schedulePersist();
+        // A trailing delay coalesces a burst of commands into one write (B-12).
+        if (applyCommandChanges(state, callId, change)) scheduleDelayedPersist();
       }),
     );
 

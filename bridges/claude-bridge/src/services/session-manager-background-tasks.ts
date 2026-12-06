@@ -452,12 +452,20 @@ function cacheShellTaskFields(
     if (oldest === undefined) break;
     commands.delete(oldest);
   }
-  commands.set(toolUseId, { ...previous, ...fields });
+  // New fields have not reached the preference file yet.
+  const { durable: _durable, ...merged } = { ...previous, ...fields };
+  commands.set(toolUseId, merged);
 }
 
 /**
  * Remember the command one Bash call runs, so a task the CLI registers for it
  * can say what it runs. Oldest entries go first past the bound.
+ *
+ * The details stay in memory: a call no background task correlates with
+ * writes nothing (efficiency B-2, maintainer sign-off 2026-12-06, option A).
+ * They are persisted when a task correlates, here, in {@link recordShellResult}
+ * or on the task edge ({@link takeShellTaskFields}). A crash between the
+ * command and the correlation loses that one command's details.
  */
 export async function recordShellCommand(
   session: SessionState,
@@ -470,20 +478,46 @@ export async function recordShellCommand(
   cacheShellTaskFields(session, toolUseId, { command: bounded });
   // The task edge normally follows the hook, but nothing orders the two.
   const task = backgroundTaskByToolUseId(session, toolUseId);
-  if (task) patchBackgroundTask(session, task, takeShellTaskFields(session, toolUseId));
-  await persistShellTaskFields(session, toolUseId, { command: bounded });
+  if (!task) return;
+  const { fields, written } = correlateShellTaskFields(session, toolUseId);
+  patchBackgroundTask(session, task, fields);
+  await written;
 }
 
-/** Consume a completed call only once a task has correlated its launching id. */
+/**
+ * Consume a completed call only once a task has correlated its launching id,
+ * and queue its details for the preference file the first time a task
+ * correlates with them. Never awaits: it runs on the task edge.
+ */
 export function takeShellTaskFields(
   session: SessionState,
   toolUseId: string | undefined,
 ): Pick<BackgroundTaskSnapshot, "command" | "outputTail" | "error"> {
-  const fields = toolUseId ? session.shellCommands?.get(toolUseId) : undefined;
-  if (!fields) return {};
-  const { completed, ...metadata } = fields;
-  if (completed) session.shellCommands?.delete(toolUseId!);
-  return metadata;
+  return correlateShellTaskFields(session, toolUseId).fields;
+}
+
+/**
+ * {@link takeShellTaskFields}, with the write it queued (if any). The write
+ * swallows its own failure; a hook awaits it so a correlated call's details
+ * are on disk before the hook returns, as they were before B-2.
+ */
+function correlateShellTaskFields(
+  session: SessionState,
+  toolUseId: string | undefined,
+): {
+  fields: Pick<BackgroundTaskSnapshot, "command" | "outputTail" | "error">;
+  written?: Promise<void>;
+} {
+  const entry = toolUseId ? session.shellCommands?.get(toolUseId) : undefined;
+  if (!toolUseId || !entry) return { fields: {} };
+  const { completed, durable, ...fields } = entry;
+  const persist = !durable && !!session.sdkSessionId && Object.keys(fields).length > 0;
+  if (completed) session.shellCommands?.delete(toolUseId);
+  else if (persist) entry.durable = true;
+  return {
+    fields,
+    written: persist ? persistShellTaskFields(session, toolUseId, fields) : undefined,
+  };
 }
 
 /**
@@ -519,8 +553,11 @@ export async function recordShellResult(
   };
   const fields = { ...session.shellCommands?.get(toolUseId), ...patch, completed: true };
   cacheShellTaskFields(session, toolUseId, fields);
-  if (task) patchBackgroundTask(session, task, takeShellTaskFields(session, toolUseId));
-  await persistShellTaskFields(session, toolUseId, fields);
+  // Uncorrelated: kept in memory for a task edge that may still come (B-2).
+  if (!task) return;
+  const correlated = correlateShellTaskFields(session, toolUseId);
+  patchBackgroundTask(session, task, correlated.fields);
+  await correlated.written;
 }
 
 /** Publish a launch, preserving terminal records unless a start hook names a new run. */

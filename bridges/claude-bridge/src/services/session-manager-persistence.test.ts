@@ -63,7 +63,11 @@ import {
 } from "./session-manager-test-harness.js";
 import type { SdkSessionInfo, SdkSessionMessage } from "./session-manager-test-harness.js";
 
-import { recordShellCommand, recordShellResult } from "./session-manager-background-tasks.js";
+import {
+  recordShellCommand,
+  recordShellResult,
+  takeShellTaskFields,
+} from "./session-manager-background-tasks.js";
 import { sessions } from "./session-manager-core.js";
 
 describe("durable shell task enrichment", () => {
@@ -131,6 +135,61 @@ describe("durable shell task enrichment", () => {
       expect(nextRun.backgroundTasks?.shell?.error).toBeUndefined();
     });
   }
+
+  test("a Bash call with no background task writes no preference file", async () => {
+    mockSdkGetSessionMessages.mockImplementation(async () => []);
+    const state = await materializePersistedSession();
+    await hydratePersistedSessionMessages(state.id);
+    const before = await readSessionPreferences(PERSISTED_SDK_ID);
+    await recordShellCommand(state, "plain-call", "git status");
+    await recordShellResult(state, "plain-call", { output: "clean" });
+    await recordShellCommand(state, "failed-call", "false");
+    await recordShellResult(state, "failed-call", { failure: "Exit code 1\nboom" });
+    // Kept in memory for a task edge that may still come, never written.
+    expect(state.shellCommands?.get("plain-call")).toMatchObject({ command: "git status" });
+    await updateSessionPreferences(PERSISTED_SDK_ID, {}); // flush the write chain
+    const after = await readSessionPreferences(PERSISTED_SDK_ID);
+    expect(after?.shellTaskDetails).toEqual(before?.shellTaskDetails);
+    expect(
+      after?.shellTaskDetails?.some((entry) => entry.toolUseId.endsWith("-call")) ?? false,
+    ).toBe(false);
+  });
+
+  test("a call a background task correlates on its edge still persists its details once", async () => {
+    mockSdkGetSessionMessages.mockImplementation(async () => []);
+    const state = await materializePersistedSession();
+    await hydratePersistedSessionMessages(state.id);
+    // Hooks first, as for a call the CLI moves to the background.
+    await recordShellCommand(state, "bg-call", "bun run dev");
+    await recordShellResult(state, "bg-call", { backgrounded: true });
+    await updateSessionPreferences(PERSISTED_SDK_ID, {});
+    expect(
+      (await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails?.some(
+        (entry) => entry.toolUseId === "bg-call",
+      ) ?? false,
+    ).toBe(false);
+
+    // The task edge correlates: the details are queued for the preference file.
+    expect(takeShellTaskFields(state, "bg-call")).toEqual({ command: "bun run dev" });
+    await updateSessionPreferences(PERSISTED_SDK_ID, {});
+    const details = (await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails;
+    expect(details?.find((entry) => entry.toolUseId === "bg-call")).toEqual({
+      toolUseId: "bg-call",
+      command: "bun run dev",
+    });
+
+    // Later edges for the same task (progress frames) do not write again.
+    await updateSessionPreferences(PERSISTED_SDK_ID, {
+      shellTaskDetails: [{ toolUseId: "bg-call", command: "sentinel" }],
+    });
+    expect(takeShellTaskFields(state, "bg-call")).toEqual({ command: "bun run dev" });
+    await updateSessionPreferences(PERSISTED_SDK_ID, {});
+    expect(
+      (await readSessionPreferences(PERSISTED_SDK_ID))?.shellTaskDetails?.find(
+        (entry) => entry.toolUseId === "bg-call",
+      )?.command,
+    ).toBe("sentinel");
+  });
 
   test("bounds durable hook metadata and merges fields for the same call", async () => {
     const entries = Array.from({ length: 257 }, (_, i) => ({

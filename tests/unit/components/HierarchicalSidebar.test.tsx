@@ -2900,7 +2900,8 @@ describe("HierarchicalSidebar", () => {
     environmentsValue = [home, createdEnvironment];
     renderInAppCommandScope(<HierarchicalSidebar />);
     fireEvent.click(screen.getByRole("button", { name: "Search projects and environments" }));
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "project-home" } });
+    // The palette's code loads on its first open (plan item 2003).
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "project-home" } });
     expect(screen.queryByRole("option") === null).toBe(true);
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     fireEvent.contextMenu(screen.getByRole("button", { name: "Project One 1" }));

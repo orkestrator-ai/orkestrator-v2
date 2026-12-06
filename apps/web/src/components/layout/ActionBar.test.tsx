@@ -870,10 +870,13 @@ mock.module("@/stores/kanbanStore", () => ({
   findTaskForEnvironment: () => currentTaskAssociation,
 }));
 
-const [{ ActionBar }, { OpenFileDialog }] = await Promise.all([
-  import("./ActionBar"),
+const [{ ActionBar, preloadActionBarDialogs }, { OpenFileDialog }] = await Promise.all([
+  import("./ActionBar.view"),
   import("./OpenFileDialog"),
 ]);
+// The launch dialogs load on their first open (plan item 2003). Loaded here,
+// each opens in the same render whatever order the tests run in.
+await preloadActionBarDialogs();
 
 afterAll(() => {
   restoreLongPressTimingsForTests();
@@ -4850,7 +4853,7 @@ describe("ActionBar workflow tabs", () => {
         clientY: 24,
       });
       await act(async () => jest.advanceTimersByTime(15));
-      expect(await screen.findByRole("dialog", { name: "Configure code review" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "Configure code review" })).toBeTruthy();
 
       await act(async () => jest.advanceTimersByTime(CLICK_SUPPRESSION_MS));
       fireEvent.click(reviewButton);
@@ -7960,31 +7963,31 @@ describe("ActionBar keyboard shortcuts and tab guards", () => {
     expect(toggleFilesPanelMock).toHaveBeenCalledTimes(1);
   });
 
-  test("opens the code review configuration with Cmd+Shift+R", () => {
+  test("opens the code review configuration with Cmd+Shift+R", async () => {
     renderInAppCommandScope(<ActionBar />);
 
     fireEvent.keyDown(window, { key: "r", code: "KeyR", metaKey: true, shiftKey: true });
 
-    expect(screen.getByRole("heading", { name: "Configure code review" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Configure code review" })).toBeTruthy();
     expect(createTabMock).not.toHaveBeenCalled();
   });
 
-  test("opens Multi Review configuration with Cmd+Shift+M", () => {
+  test("opens Multi Review configuration with Cmd+Shift+M", async () => {
     currentWorkspaceReady = true;
     renderInAppCommandScope(<ActionBar />);
 
     fireEvent.keyDown(window, { key: "m", code: "KeyM", metaKey: true, shiftKey: true });
 
-    expect(screen.getByRole("heading", { name: "Configure Multi Review" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Configure Multi Review" })).toBeTruthy();
     expect(launchMultiReviewMock).not.toHaveBeenCalled();
   });
 
-  test("opens run-script configuration with Cmd+Shift+G", () => {
+  test("opens run-script configuration with Cmd+Shift+G", async () => {
     renderInAppCommandScope(<ActionBar />);
 
     fireEvent.keyDown(window, { key: "g", code: "KeyG", metaKey: true, shiftKey: true });
 
-    expect(screen.getByRole("heading", { name: "Configure run script" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Configure run script" })).toBeTruthy();
     expect(launchTerminalJobMock).not.toHaveBeenCalled();
   });
 

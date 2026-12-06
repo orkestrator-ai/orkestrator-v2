@@ -5,7 +5,6 @@ import { ToPipelineButton } from "@/components/review/ToPipelineButton";
 import {
   cloneElement,
   createContext,
-  lazy,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -15,6 +14,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Button } from "@/components/ui/button";
 import { SegmentedSelector } from "@/components/ui/segmented-selector";
 import { WORKSPACE_BAR_HEIGHT_CLASS } from "@/components/pane-layout/TabShell";
@@ -111,15 +111,27 @@ import { formatObservedAt, hydrationFreshnessNotice } from "@/lib/view-freshness
 
 // Plan item 2003: the launch dialogs (and the model picker they share) load
 // on first open, not with the shell.
-const ReviewLaunchDialog = lazy(async () => ({
-  default: (await import("@/components/review/ReviewLaunchDialog")).ReviewLaunchDialog,
-}));
-const MultiReviewLaunchDialog = lazy(async () => ({
-  default: (await import("@/components/review/MultiReviewLaunchDialog")).MultiReviewLaunchDialog,
-}));
-const AgentLaunchDialog = lazy(async () => ({
-  default: (await import("@/components/launch/AgentLaunchDialog")).AgentLaunchDialog,
-}));
+const ReviewLaunchDialog = lazyWithPreload(
+  async () => (await import("@/components/review/ReviewLaunchDialog")).ReviewLaunchDialog,
+);
+const MultiReviewLaunchDialog = lazyWithPreload(
+  async () => (await import("@/components/review/MultiReviewLaunchDialog")).MultiReviewLaunchDialog,
+);
+const AgentLaunchDialog = lazyWithPreload(
+  async () => (await import("@/components/launch/AgentLaunchDialog")).AgentLaunchDialog,
+);
+
+/**
+ * Fetches the launch dialogs' code ahead of their first open, after which
+ * they open in the same render as an eagerly imported dialog would.
+ */
+export function preloadActionBarDialogs(): Promise<unknown> {
+  return Promise.all([
+    ReviewLaunchDialog.preload(),
+    MultiReviewLaunchDialog.preload(),
+    AgentLaunchDialog.preload(),
+  ]);
+}
 
 const ToolbarTooltipsEnabledContext = createContext(true);
 

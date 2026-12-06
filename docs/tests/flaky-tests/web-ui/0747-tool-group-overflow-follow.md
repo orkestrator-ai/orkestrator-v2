@@ -390,3 +390,14 @@ Branch `container-live-evidence-4156bad5e3b0-r1` at `eedd4f1ba`, base `17d28238c
 ## Triage note (2026-11-15)
 
 Not changed. The recorded failures are value mismatches in real scroll/layout measurements (scroll offsets, fold gaps, sampled frames), not expired waits, so a larger Playwright budget does not address them; each needs its own live reproduction (WebKit, CPU throttling) first. Stays `open`; nothing verified in this pass.
+
+## Recurrence — 2026-12-06 (efficiency 2008 build)
+
+The mobile/desktop case `a waiting group that fits its cap follows appended calls as it starts overflowing` (`e2e/ToolGroupFold.spec.ts:572`) failed once in the full component suite. The failure message was not read because the runner's artifact directory is off limits to this worker. `mise run flaky:recurrence -- 0747 --base 064bbf4bb` answered "open. Record the failure as a recurrence".
+
+Branch `gateway-terminal-work-79e4287be5c5-r1` at `a298886b8`, base `064bbf4bb`, Linux x86_64 (beelink, shared with other worktrees' suites; load average 11 to 18 on 16 cores afterwards), Bun 1.4.4. The branch changes the gateway, push hub, terminal history and runtime, the renderer terminal transport and the legacy terminal buffer save; it changes nothing under `apps/web/src/components/chat` or `e2e`. Runs:
+
+- `mise run test:logged -- --name test-browser -- mise run test:browser`: 1 failed (this case), 166 skipped, 2,049 passed (15.3 m).
+- `mise run test:logged -- --name toolgroupfold -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/ToolGroupFold.spec.ts`: the complete owner passed (23.1 s).
+
+Status stays `open`; the cause is unconfirmed.

@@ -5,10 +5,13 @@
  * schemas arrive with the first request.
  *
  * Every method of a domain API returns a promise, so a method here is the
- * same call made after `load()` settles: `domainApi` picks the adapter for
- * the connection generation current at that moment, as an eager binding
- * would at call time. A failure to load the chunk, or a node with no adapter
- * in range, rejects the call.
+ * same call made once the contract has loaded. Each loader's result is kept
+ * for the life of the page, so after the first call every proxy built over
+ * the same loader calls `domainApi` synchronously, as an eager binding does:
+ * a call issues its request in the same tick, and `domainApi` picks the
+ * adapter for the connection generation current at call time. A failure to
+ * load the chunk rejects the call and is retried by the next one; a node
+ * with no adapter in range rejects the call.
  */
 import type { DomainClientDef } from "@orkestrator/protocol/contract/client";
 import type { BackendClient } from "@/lib/backend/client";
@@ -17,11 +20,45 @@ import { domainApi } from "./domain-api";
 type DomainMethod = (...args: unknown[]) => Promise<unknown>;
 /** Any domain: `DomainClientDef`'s own default for its first parameter. */
 type AnyDomain = DomainClientDef["domain"];
+type AnyClientDef = DomainClientDef<AnyDomain, object>;
+type Loader = () => Promise<AnyClientDef>;
+
+const loaded = new WeakMap<Loader, AnyClientDef>();
+const loading = new WeakMap<Loader, Promise<AnyClientDef>>();
+
+function loadOnce(load: Loader): Promise<AnyClientDef> {
+  let pending = loading.get(load);
+  if (!pending) {
+    pending = load().then(
+      (def) => {
+        loaded.set(load, def);
+        return def;
+      },
+      (error: unknown) => {
+        loading.delete(load);
+        throw error;
+      },
+    );
+    loading.set(load, pending);
+  }
+  return pending;
+}
+
+function call(client: BackendClient, def: AnyClientDef, name: string, args: unknown[]) {
+  try {
+    const method = (domainApi(client, def) as Record<string, unknown>)[name];
+    if (typeof method !== "function") throw new TypeError(`No domain command ${name}`);
+    return (method as DomainMethod)(...args);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
 
 export function lazyDomainApi<Api extends object>(
   client: BackendClient,
   load: () => Promise<DomainClientDef<AnyDomain, Api>>,
 ): Api {
+  const loader = load as unknown as Loader;
   const methods = new Map<string, DomainMethod>();
   return new Proxy({} as Api, {
     get(_target, name) {
@@ -29,11 +66,11 @@ export function lazyDomainApi<Api extends object>(
       if (typeof name !== "string" || name === "then") return undefined;
       let method = methods.get(name);
       if (!method) {
-        method = async (...args) => {
-          const api = domainApi(client, await load()) as unknown as Record<string, DomainMethod>;
-          const call = api[name];
-          if (typeof call !== "function") throw new TypeError(`No domain command ${name}`);
-          return call(...args);
+        method = (...args) => {
+          const def = loaded.get(loader);
+          return def
+            ? call(client, def, name, args)
+            : loadOnce(loader).then((ready) => call(client, ready, name, args));
         };
         methods.set(name, method);
       }

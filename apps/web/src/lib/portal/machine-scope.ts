@@ -45,7 +45,7 @@ import { portalStore } from "./portal-store";
  *
  * `graphs` and `web-annotations` are not here: their contract modules load
  * with the first call that needs them, not with the shell (plan item 2003),
- * see {@link LAZY_MACHINE_DOMAIN_COMMANDS}.
+ * see {@link LAZY_MACHINE_DOMAINS}.
  */
 const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
   ReadonlyArray<{ readonly name: string; readonly access: string }>
@@ -63,36 +63,64 @@ const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
   SYSTEM_COMMANDS,
 ];
 
-/** The machine domains whose definitions load on the first machine call. */
-const LAZY_MACHINE_DOMAIN_COMMANDS = async () =>
-  Promise.all([
-    import("@orkestrator/protocol/contract/domains/graphs").then(
-      (domain) => domain.GRAPHS_COMMANDS,
-    ),
-    import("@orkestrator/protocol/contract/domains/web-annotations").then(
-      (domain) => domain.WEB_ANNOTATIONS_COMMANDS,
-    ),
-  ]);
+/**
+ * Machine domains whose definitions load on the first call that needs them,
+ * each with the prefix every one of its command names starts with
+ * (`machine-scope.test.ts` pins the prefixes). A command with neither prefix
+ * is answered from the eager domains alone, synchronously.
+ */
+export const LAZY_MACHINE_DOMAINS = [
+  {
+    prefix: "graph_",
+    load: async () =>
+      (await import("@orkestrator/protocol/contract/domains/graphs")).GRAPHS_COMMANDS,
+  },
+  {
+    prefix: "web_annotation",
+    load: async () =>
+      (await import("@orkestrator/protocol/contract/domains/web-annotations"))
+        .WEB_ANNOTATIONS_COMMANDS,
+  },
+] as const;
 
-let workspaceCommands: Promise<ReadonlySet<string>> | null = null;
+function workspaceCommandNames(
+  domains: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly access: string }>>,
+): ReadonlySet<string> {
+  return new Set(
+    domains
+      .flat()
+      .filter((definition) => definition.access === "workspace")
+      .map((definition) => definition.name),
+  );
+}
 
-/** Whether a workspace grant admits `command` (its definition says `access: "workspace"`). */
-export async function isWorkspaceGrantCommand(command: string): Promise<boolean> {
-  workspaceCommands ??= LAZY_MACHINE_DOMAIN_COMMANDS().then(
-    (lazyDomains) =>
-      new Set(
-        [...MACHINE_DOMAIN_COMMANDS, ...lazyDomains]
-          .flat()
-          .filter((definition) => definition.access === "workspace")
-          .map((definition) => definition.name),
-      ),
+let eagerWorkspaceCommands: ReadonlySet<string> | null = null;
+let lazyWorkspaceCommands: ReadonlySet<string> | null = null;
+let lazyWorkspaceCommandsLoading: Promise<ReadonlySet<string>> | null = null;
+
+function loadLazyWorkspaceCommands(): Promise<ReadonlySet<string>> {
+  lazyWorkspaceCommandsLoading ??= Promise.all(LAZY_MACHINE_DOMAINS.map(({ load }) => load())).then(
+    (domains) => (lazyWorkspaceCommands = workspaceCommandNames(domains)),
     (error: unknown) => {
       // A chunk that failed to load is retried on the next call.
-      workspaceCommands = null;
+      lazyWorkspaceCommandsLoading = null;
       throw error;
     },
   );
-  return (await workspaceCommands).has(command);
+  return lazyWorkspaceCommandsLoading;
+}
+
+/**
+ * Whether a workspace grant admits `command` (its definition says `access:
+ * "workspace"`). Synchronous unless the command belongs to a lazy domain
+ * whose definitions have not loaded yet.
+ */
+export function isWorkspaceGrantCommand(command: string): boolean | Promise<boolean> {
+  eagerWorkspaceCommands ??= workspaceCommandNames(MACHINE_DOMAIN_COMMANDS);
+  if (eagerWorkspaceCommands.has(command)) return true;
+  if (!LAZY_MACHINE_DOMAINS.some(({ prefix }) => command.startsWith(prefix))) return false;
+  if (lazyWorkspaceCommands) return lazyWorkspaceCommands.has(command);
+  return loadLazyWorkspaceCommands().then((names) => names.has(command));
 }
 
 /**
@@ -121,7 +149,11 @@ export async function invokeOnMachine<T>(
   command: string,
   args: Record<string, unknown> = {},
 ): Promise<T> {
-  const scope = (await isWorkspaceGrantCommand(command)) ? hydratedMachineScope(nodeId) : null;
+  // Awaited only when it is a promise, so most calls reach the node in this tick.
+  const grant = isWorkspaceGrantCommand(command);
+  const scope = (typeof grant === "boolean" ? grant : await grant)
+    ? hydratedMachineScope(nodeId)
+    : null;
   if (!scope) return portalStore.invokeOnNode<T>(nodeId, command, args);
   const result = await scopeInvoker(scope)<T>(command, args);
   if (!isNodeReadCommand(command)) portalStore.scheduleRefresh(nodeId);

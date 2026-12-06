@@ -57,6 +57,8 @@ describe("web annotation diagnostics loading and copying", () => {
     expect(
       (screen.getByRole("button", { name: "Load diagnostics" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+    // The first web-annotations call loads its contract chunk before it asks.
+    await waitFor(() => expect(typeof resolveBackend).toBe("function"));
     resolveBackend(backendSnapshot);
     await waitFor(() => expect(getCaptureDiagnostics).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("list") === null).toBe(true);

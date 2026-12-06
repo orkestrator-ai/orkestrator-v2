@@ -6,7 +6,14 @@ import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-w
 import { invoke } from "@/lib/native/backend";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { machineInvoke } from "@/components/settings/machines/machine-access";
-import { hydratedMachineScope, invokeOnMachine, isWorkspaceGrantCommand } from "./machine-scope";
+import { GRAPHS_COMMANDS } from "@orkestrator/protocol/contract/domains/graphs";
+import { WEB_ANNOTATIONS_COMMANDS } from "@orkestrator/protocol/contract/domains/web-annotations";
+import {
+  hydratedMachineScope,
+  invokeOnMachine,
+  isWorkspaceGrantCommand,
+  LAZY_MACHINE_DOMAINS,
+} from "./machine-scope";
 import { portalStore } from "./portal-store";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
@@ -106,15 +113,37 @@ describe("machineInvoke per tier (plan item 5004)", () => {
 
   test("a command a workspace grant refuses keeps the command scope route on a live node", async () => {
     const { client } = openLeaf();
-    expect(await isWorkspaceGrantCommand("list_agent_accounts")).toBe(true);
-    expect(await isWorkspaceGrantCommand("update_backend_profile")).toBe(false);
-    expect(await isWorkspaceGrantCommand("request_host_update")).toBe(false);
-    expect(await isWorkspaceGrantCommand("not_a_defined_command")).toBe(false);
+    expect(isWorkspaceGrantCommand("list_agent_accounts")).toBe(true);
+    expect(isWorkspaceGrantCommand("update_backend_profile")).toBe(false);
+    expect(isWorkspaceGrantCommand("request_host_update")).toBe(false);
+    expect(isWorkspaceGrantCommand("not_a_defined_command")).toBe(false);
     routed({});
     await invokeOnMachine(LEAF, "update_backend_profile", { name: "Leaf" });
     await invokeOnMachine(LEAF, "not_a_defined_command", {});
     expect(client.invocations).toEqual([]);
     expect(routedCommands()).toEqual(["update_backend_profile", "not_a_defined_command"]);
+  });
+
+  // Plan item 2003: the graphs and web-annotations definitions load with the
+  // first call that needs them, so a command outside their prefixes must be
+  // answerable without them, and every command of theirs must match one.
+  test("every lazily loaded machine domain's commands carry its prefix", () => {
+    const [graphs, webAnnotations] = LAZY_MACHINE_DOMAINS;
+    expect(GRAPHS_COMMANDS.filter(({ name }) => !name.startsWith(graphs.prefix))).toEqual([]);
+    expect(
+      WEB_ANNOTATIONS_COMMANDS.filter(({ name }) => !name.startsWith(webAnnotations.prefix)),
+    ).toEqual([]);
+  });
+
+  test("a lazy domain's workspace command reaches the scope once its definitions load", async () => {
+    const { client } = openLeaf();
+    client.respond("graph_runs_list", { runs: [] });
+    expect(await isWorkspaceGrantCommand("graph_runs_list")).toBe(true);
+    expect(await isWorkspaceGrantCommand("graph_not_a_defined_command")).toBe(false);
+    // Loaded now: answered in the same tick, like the eager domains.
+    expect(isWorkspaceGrantCommand("graph_runs_list")).toBe(true);
+    await invokeOnMachine(LEAF, "graph_runs_list", {});
+    expect(client.calls("graph_runs_list")).toHaveLength(1);
   });
 
   test("a write on a scope refreshes the portal's summaries, a read does not", async () => {

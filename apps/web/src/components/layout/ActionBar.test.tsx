@@ -2068,7 +2068,7 @@ describe("ActionBar editor and run commands", () => {
     const runButton = screen.getByRole("button", { name: "Run commands" });
     fireEvent.contextMenu(runButton);
 
-    expect(screen.getByRole("dialog", { name: "Configure run script" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Configure run script" })).toBeTruthy();
     expect(screen.queryByText("Create script with Claude") === null).toBe(true);
     const picker = screen.getByRole("combobox", { name: "Agent, model and reasoning" });
     expect(picker.textContent).toContain("Sonnet");
@@ -2089,12 +2089,12 @@ describe("ActionBar editor and run commands", () => {
     expect(requestPaneTabActivationMock).toHaveBeenCalledWith("env-1", "agent-job-resolve");
   });
 
-  test("opens script configuration with an explanation when launch eligibility is blocked", () => {
+  test("opens script configuration with an explanation when launch eligibility is blocked", async () => {
     currentEnvironment = { ...currentEnvironment, status: "stopped" };
     const stopped = renderInAppCommandScope(<ActionBar />);
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
-    expect(screen.getByRole("dialog", { name: "Configure run script" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Configure run script" })).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("no longer running");
     expect(
       (screen.getByRole("button", { name: "Create run script" }) as HTMLButtonElement).disabled,
@@ -2105,14 +2105,14 @@ describe("ActionBar editor and run commands", () => {
     currentTabCount = 10;
     renderInAppCommandScope(<ActionBar />);
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
-
-    expect(screen.getByRole("dialog", { name: "Configure run script" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Configure run script" })).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("maximum number of tabs");
   });
 
-  test("revalidates every script launch prerequisite while the dialog is open", () => {
+  test("revalidates every script launch prerequisite while the dialog is open", async () => {
     const view = renderInAppCommandScope(<ActionBar />);
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
+    await screen.findByRole("dialog", { name: "Configure run script" });
 
     currentEnvironment = { ...currentEnvironment, status: "stopped" };
     view.rerender(<ActionBar />);
@@ -2132,9 +2132,10 @@ describe("ActionBar editor and run commands", () => {
     ).toBe(false);
   });
 
-  test("disables a script launch when the selected environment changes", () => {
+  test("disables a script launch when the selected environment changes", async () => {
     const view = renderInAppCommandScope(<ActionBar />);
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
+    await screen.findByRole("dialog", { name: "Configure run script" });
 
     currentSelectedEnvironmentId = "env-2";
     currentEnvironment = { ...currentEnvironment, id: "env-2", name: "other-environment" };
@@ -2160,17 +2161,19 @@ describe("ActionBar editor and run commands", () => {
     renderInAppCommandScope(<ActionBar />);
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
+    await screen.findByRole("dialog", { name: "Configure run script" });
     fireEvent.click(screen.getByRole("button", { name: "Create run script" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("could not be created"),
     );
     expect(requestPaneTabActivationMock).toHaveBeenCalledWith("env-1", "agent-job-script");
-    expect(screen.getByRole("dialog", { name: "Configure run script" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Configure run script" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog", { name: "Configure run script" }) === null).toBe(true);
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
+    await screen.findByRole("dialog", { name: "Configure run script" });
     expect(screen.queryByRole("alert") === null).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Create run script" }));
 
@@ -2198,6 +2201,7 @@ describe("ActionBar editor and run commands", () => {
     );
     renderInAppCommandScope(<ActionBar />);
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
+    await screen.findByRole("dialog", { name: "Configure run script" });
     const submit = screen.getByRole("button", { name: "Create run script" });
     fireEvent.click(submit);
     fireEvent.click(submit);
@@ -2224,6 +2228,7 @@ describe("ActionBar editor and run commands", () => {
     renderInAppCommandScope(<ActionBar />);
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
+    await screen.findByRole("dialog", { name: "Configure run script" });
     fireEvent.click(screen.getByRole("button", { name: "Create run script" }));
     await waitFor(() =>
       expect(requestPaneTabActivationMock).toHaveBeenCalledWith(
@@ -2239,6 +2244,7 @@ describe("ActionBar editor and run commands", () => {
     resetTabLaunches();
     requestPaneTabActivationMock.mockClear();
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
+    await screen.findByRole("dialog", { name: "Configure run script" });
     fireEvent.click(screen.getByRole("button", { name: "Create run script" }));
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("could not be created"),
@@ -3902,7 +3908,7 @@ describe("ActionBar workflow tabs", () => {
     );
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Code review" }));
-    expect(screen.getByRole("dialog", { name: "Configure code review" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Configure code review" })).toBeTruthy();
     chooseReviewProvider("codex");
     fireEvent.click(screen.getByRole("button", { name: "Start review" }));
     expect(createTabMock).toHaveBeenLastCalledWith(
@@ -4844,7 +4850,7 @@ describe("ActionBar workflow tabs", () => {
         clientY: 24,
       });
       await act(async () => jest.advanceTimersByTime(15));
-      expect(screen.getByRole("dialog", { name: "Configure code review" })).toBeTruthy();
+      expect(await screen.findByRole("dialog", { name: "Configure code review" })).toBeTruthy();
 
       await act(async () => jest.advanceTimersByTime(CLICK_SUPPRESSION_MS));
       fireEvent.click(reviewButton);
@@ -4979,7 +4985,7 @@ describe("ActionBar workflow tabs", () => {
     expect(screen.getByText("⌘M · ⌘⇧M or right-click/long-press to configure")).toBeTruthy();
     fireEvent.blur(multiReviewButton);
     fireEvent.contextMenu(multiReviewButton);
-    expect(screen.getByRole("dialog", { name: "Configure Multi Review" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Configure Multi Review" })).toBeTruthy();
     expect(
       screen
         .getByRole("checkbox", { name: "Auto-address findings after consolidation" })
@@ -6592,6 +6598,7 @@ describe("ActionBar run commands", () => {
     await waitFor(() => expect(readContainerFileMock).toHaveBeenCalledTimes(1));
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "Run commands" }));
+    await screen.findByRole("dialog", { name: "Configure run script" });
     fireEvent.click(screen.getByRole("button", { name: "Create run script" }));
     await waitFor(() =>
       expect(launchNativeAgentJobMock).toHaveBeenCalledWith(

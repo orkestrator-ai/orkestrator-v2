@@ -341,8 +341,12 @@ export function ProjectSearchBar({
    * palette on its first activation and hands over to it already open.
    */
   defaultOpen?: boolean;
-  /** With `defaultOpen`, where focus was when the launcher was activated. */
-  restoreFocusTo?: HTMLElement | null;
+  /**
+   * With `defaultOpen`, where focus was when the launcher was activated;
+   * `"trigger"` when it was the launcher's own trigger, which this palette's
+   * trigger replaces.
+   */
+  restoreFocusTo?: HTMLElement | "trigger" | null;
   projects: Project[];
   environments: Environment[];
   /**
@@ -376,7 +380,8 @@ export function ProjectSearchBar({
   const inputRef = useRef<HTMLInputElement>(null);
   const selectedItemRef = useRef<HTMLButtonElement | null>(null);
   /** Where focus was when the palette opened; dismissing returns it there. */
-  const restoreFocusRef = useRef<HTMLElement | null>(restoreFocusTo);
+  const restoreFocusRef = useRef<HTMLElement | "trigger" | null>(restoreFocusTo);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   /** The palette closed because a result ran: the destination takes focus. */
   const destinationTakesFocusRef = useRef(false);
 
@@ -903,7 +908,7 @@ export function ProjectSearchBar({
 
   return (
     <div data-testid="project-search-bar" className={projectSearchBarClassName(iconOnly)}>
-      <ProjectSearchTrigger iconOnly={iconOnly} onClick={openSearch} />
+      <ProjectSearchTrigger ref={triggerRef} iconOnly={iconOnly} onClick={openSearch} />
 
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <SearchDialogContent
@@ -923,7 +928,8 @@ export function ProjectSearchBar({
             // Dismissed: back to where the user was. Activated: the
             // destination owns focus now.
             event.preventDefault();
-            const previous = restoreFocusRef.current;
+            const previous =
+              restoreFocusRef.current === "trigger" ? triggerRef.current : restoreFocusRef.current;
             restoreFocusRef.current = null;
             if (!destinationTakesFocusRef.current && previous?.isConnected) previous.focus();
           }}

@@ -1,4 +1,4 @@
-import { lazy, useCallback, useEffect, useState, type ComponentProps } from "react";
+import { lazy, useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { onAppShortcut } from "@/lib/app-shortcuts";
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
@@ -29,14 +29,25 @@ function Committed({ onCommit }: { onCommit: () => void }) {
  */
 export function LazyProjectSearchBar(props: ProjectSearchBarProps) {
   const iconOnly = props.iconOnly ?? false;
-  /** Where focus was at the first activation; the palette returns it there on dismiss. */
-  const [activation, setActivation] = useState<{ restoreFocusTo: HTMLElement | null } | null>(null);
+  /**
+   * Where focus was at the first activation; the palette returns it there on
+   * dismiss. This trigger unmounts once the palette (with its own trigger)
+   * has loaded, so focus on it is handed over as `"trigger"`.
+   */
+  const [activation, setActivation] = useState<{
+    restoreFocusTo: HTMLElement | "trigger" | null;
+  } | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const activate = useCallback(() => {
     const active = document.activeElement;
-    setActivation(
-      (current) => current ?? { restoreFocusTo: active instanceof HTMLElement ? active : null },
-    );
+    const restoreFocusTo =
+      active !== null && active === triggerRef.current
+        ? "trigger"
+        : active instanceof HTMLElement
+          ? active
+          : null;
+    setActivation((current) => current ?? { restoreFocusTo });
   }, []);
   const markLoaded = useCallback(() => setLoaded(true), []);
 
@@ -56,7 +67,7 @@ export function LazyProjectSearchBar(props: ProjectSearchBarProps) {
 
   const trigger = (
     <div data-testid="project-search-bar" className={projectSearchBarClassName(iconOnly)}>
-      <ProjectSearchTrigger iconOnly={iconOnly} onClick={activate} />
+      <ProjectSearchTrigger ref={triggerRef} iconOnly={iconOnly} onClick={activate} />
     </div>
   );
   if (!activation) return trigger;

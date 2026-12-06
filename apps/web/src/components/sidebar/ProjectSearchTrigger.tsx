@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type Ref } from "react";
 import { Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -22,13 +22,16 @@ export function projectSearchBarClassName(iconOnly: boolean): string {
 export function ProjectSearchTrigger({
   iconOnly,
   onClick,
+  ref,
 }: {
   iconOnly: boolean;
   onClick: () => void;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   const shortcutLabel = useMemo(() => searchShortcutLabel(), []);
   return (
     <button
+      ref={ref}
       type="button"
       data-testid="project-search-trigger"
       aria-label="Search projects and environments"

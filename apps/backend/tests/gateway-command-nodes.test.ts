@@ -504,8 +504,14 @@ describe("DP-03 relay through the command node", () => {
   test("relays a compressed leaf answer decoded, compressed again only for the client hop", async () => {
     const payload = JSON.stringify({ result: { text: "x".repeat(64 * 1024) } });
     const leaf = createServer((_request, response) => {
-      response.writeHead(200, { "content-type": "application/json", "content-encoding": "gzip" });
-      response.end(gzipSync(payload));
+      const encoded = gzipSync(payload);
+      // The gateway declares the length of a buffered invoke response.
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        "content-length": encoded.byteLength,
+      });
+      response.end(encoded);
     });
     await new Promise<void>((resolve) => leaf.listen(0, "127.0.0.1", resolve));
     const port = (leaf.address() as { port: number }).port;

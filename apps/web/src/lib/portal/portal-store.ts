@@ -237,10 +237,15 @@ export class PortalStore {
     try {
       value = await portalNodesApi().get_node_summaries({ nodeIds });
     } catch {
-      // The same passing failure a whole read keeps the last state for.
+      // Reconcile once through the full read. A failed full read keeps the
+      // last snapshot and waits for the next notification or reconnect.
+      this.fullPending = true;
       return;
     }
-    if (!value || !Array.isArray(value.nodes)) return;
+    if (!value || !Array.isArray(value.nodes)) {
+      this.fullPending = true;
+      return;
+    }
     // Only the nodes asked for, even from a command node that answered more.
     const wanted = new Set<string>(nodeIds);
     const read = new Map(

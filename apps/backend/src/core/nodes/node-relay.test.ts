@@ -1,11 +1,23 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
+import { EventEmitter, once } from "node:events";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Writable } from "node:stream";
 
-import { isLocalNetworkHost, relayedInvokeCommand } from "./node-relay.js";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout.js";
+import { createRelayClientEncoder } from "../../gateway-relay-encoding.js";
+import {
+  DynamicCompressionBufferBudget,
+  GatewayMetricsStore,
+  responseCompressionContexts,
+} from "../../gateway-support-core.js";
+
+import { NodeEventMultiplexer } from "./node-event-multiplexer.js";
+import { isLocalNetworkHost, relayHttp, relayedInvokeCommand } from "./node-relay.js";
 
 const body = (text: string) => Buffer.from(text, "utf8");
 
 describe("relayedInvokeCommand (G-6)", () => {
-  test("reads the command from a client-shaped body without parsing it", () => {
+  test("reads the command from a client-shaped body", () => {
     const args = { text: "x".repeat(4096), nested: { list: [1, 2, 3] } };
     expect(relayedInvokeCommand(body(JSON.stringify({ command: "get_projects", args })))).toBe(
       "get_projects",
@@ -19,9 +31,9 @@ describe("relayedInvokeCommand (G-6)", () => {
       '{"command":"get_projects","args":{},"command":"create_client_grant"}',
       // The same, spelled with a unicode escape.
       '{"command":"get_projects","args":{},"comm\\u0061nd":"create_client_grant"}',
-      // A nested key named command forces the slow path but changes nothing.
+      // A nested key named command does not change the outer command.
       '{"command":"get_projects","args":{"command":"x"}}',
-      // Whitespace and other key orders take the slow path.
+      // Whitespace and other key orders are allowed.
       '{ "command": "get_projects" }',
       '{"args":{},"command":"get_projects"}',
       '{"command":"get_projects","args":{"text":"\\u00e9"}}',
@@ -47,9 +59,8 @@ describe("relayedInvokeCommand (G-6)", () => {
     }
   });
 
-  test("a truncated body never takes the prefix path", () => {
-    // Prefix and name are well formed, but the document does not close.
-    expect(relayedInvokeCommand(body('{"command":"get_projects","args":{"a":1'))).toBeUndefined();
+  test("a complete-looking prefix with malformed arguments is rejected", () => {
+    expect(relayedInvokeCommand(body('{"command":"get_projects","args":}'))).toBeUndefined();
   });
 });
 
@@ -75,6 +86,16 @@ describe("isLocalNetworkHost (G-1 leaf hop)", () => {
     }
   });
 
+  test("canonical mapped URL hosts use the underlying IPv4 ranges", () => {
+    for (const [ip, local] of [
+      ["192.168.1.20", true],
+      ["127.0.0.1", true],
+      ["8.8.8.8", false],
+    ] as const) {
+      expect(isLocalNetworkHost(new URL(`https://[::ffff:${ip}]`).hostname)).toBe(local);
+    }
+  });
+
   test("anything else is a WAN hop", () => {
     for (const host of [
       "8.8.8.8",
@@ -89,3 +110,238 @@ describe("isLocalNetworkHost (G-1 leaf hop)", () => {
     }
   });
 });
+
+/** A downstream socket that lets a test decide when a queued write settles. */
+class PausedResponse extends Writable {
+  readonly firstWrite = Promise.withResolvers<void>();
+  readonly headers: Record<string, string> = {};
+  status = 0;
+  headersSent = false;
+  written = 0;
+  private pending: (() => void) | undefined;
+  private paused: boolean;
+
+  constructor(paused: boolean) {
+    super({ highWaterMark: 1, autoDestroy: false });
+    this.paused = paused;
+  }
+
+  writeHead(status: number, headers?: Record<string, string>): void {
+    this.status = status;
+    this.headersSent = true;
+    Object.assign(this.headers, headers);
+  }
+
+  flushHeaders(): void {}
+
+  setHeader(name: string, value: unknown): void {
+    this.headers[name] = String(value);
+  }
+
+  removeHeader(name: string): void {
+    delete this.headers[name];
+  }
+
+  getHeader(name: string): string | undefined {
+    return this.headers[name];
+  }
+
+  override _write(chunk: Buffer, _encoding: string, callback: () => void): void {
+    this.written += chunk.byteLength;
+    this.firstWrite.resolve();
+    if (this.paused) this.pending = callback;
+    else callback();
+  }
+
+  resumeWrites(): void {
+    this.paused = false;
+    const pending = this.pending;
+    this.pending = undefined;
+    pending?.();
+  }
+}
+
+const relayUrl = new URL("https://command.test/__orkestrator/nodes/bk_leaf/__orkestrator/hello");
+const KiB = 1024;
+const MiB = 1024 * KiB;
+const CODED_HEADERS = {
+  "content-type": "text/plain",
+  "content-encoding": "gzip",
+  "content-length": "1024",
+};
+
+function relayBody(
+  response: PausedResponse,
+  budget: DynamicCompressionBufferBudget,
+  fetchBody: (signal: AbortSignal) => ReadableStream<Uint8Array>,
+) {
+  const target = response as unknown as ServerResponse;
+  responseCompressionContexts.set(target, { mode: "on", acceptEncoding: "gzip" });
+  const encoder = createRelayClientEncoder(new GatewayMetricsStore("on"), target);
+  return relayHttp(
+    { method: "GET", headers: {} } as IncomingMessage,
+    target,
+    relayUrl,
+    () => ({ baseUrl: "https://leaf.test", headers: {} }),
+    () => false,
+    (async (_url: unknown, init: RequestInit) =>
+      new Response(fetchBody(init.signal!), { headers: CODED_HEADERS })) as typeof fetch,
+    { ...encoder, reserveBody: (bytes) => budget.tryReserve(bytes) },
+  );
+}
+
+function source(sizes: number[], close: boolean, cancel = () => {}) {
+  const chunks = sizes.map((size) => new Uint8Array(size).fill(97));
+  return new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        const chunk = chunks.shift();
+        if (chunk) controller.enqueue(chunk);
+        else if (close) controller.close();
+      },
+      cancel,
+    },
+    { highWaterMark: 0 },
+  );
+}
+
+describe("relay buffer ownership", () => {
+  test("concurrent complete and overflowing bodies keep their reservations while writes are paused", async () => {
+    const budget = new DynamicCompressionBufferBudget(4, 128 * KiB);
+    const complete = new PausedResponse(true);
+    const overflow = new PausedResponse(true);
+    const completed = relayBody(complete, budget, () => source([32 * KiB], true));
+    await complete.firstWrite.promise;
+    await completed;
+    const streamed = relayBody(overflow, budget, () => source([32 * KiB, 40 * KiB, 3], true));
+    await overflow.firstWrite.promise;
+
+    expect(budget.snapshot()).toEqual({ activeCount: 2, activeBytes: 128 * KiB });
+    expect(budget.tryReserve(1)).toBeNull();
+    expect(overflow.headers["content-encoding"]).toBeUndefined();
+    expect(overflow.headers.vary).toBe("Accept-Encoding");
+
+    const finished = once(complete, "finish");
+    complete.resumeWrites();
+    await finished;
+    expect(budget.snapshot()).toEqual({ activeCount: 1, activeBytes: 64 * KiB });
+    overflow.resumeWrites();
+    await streamed;
+    expect(overflow.written).toBe(72 * KiB + 3);
+    expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+  });
+
+  test("disconnect during a paused overflow write cancels the upstream reader", async () => {
+    const budget = new DynamicCompressionBufferBudget(1, 64 * KiB);
+    const response = new PausedResponse(true);
+    const cancelled = mock(() => {});
+    const relayed = relayBody(response, budget, () =>
+      source([16 * KiB, 16 * KiB, 40 * KiB], false, cancelled),
+    );
+    await response.firstWrite.promise;
+    response.destroy();
+    await expect(relayed).resolves.toBe(true);
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(response.written).toBe(16 * KiB);
+    expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+  });
+
+  test("a decoded body can grow beyond its initial reservation", async () => {
+    const budget = new DynamicCompressionBufferBudget();
+    const response = new PausedResponse(true);
+    await relayBody(response, budget, () => source([48 * KiB, 36 * KiB], true));
+    expect(response.headers["content-encoding"]).toBe("gzip");
+    expect(budget.snapshot().activeBytes).toBeGreaterThan(64 * KiB);
+    const closed = once(response, "close");
+    response.destroy();
+    await closed;
+    expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+  });
+
+  test("a body over the 48 MiB cap falls back to identity even with budget available", async () => {
+    const budget = new DynamicCompressionBufferBudget(4, 128 * MiB);
+    const response = new PausedResponse(false);
+    await relayBody(response, budget, () => source([48 * MiB, 1, 2], true));
+    expect(response.status).toBe(200);
+    expect(response.headers["content-encoding"]).toBeUndefined();
+    expect(response.written).toBe(48 * MiB + 3);
+    expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+  });
+
+  test("the 30 second held-body deadline aborts the upstream and releases the reservation", async () => {
+    const clock = installControlledTimeout(30_000);
+    const budget = new DynamicCompressionBufferBudget();
+    const response = new PausedResponse(false);
+    const reading = Promise.withResolvers<void>();
+    try {
+      const relayed = relayBody(
+        response,
+        budget,
+        (signal) =>
+          new ReadableStream(
+            {
+              start(controller) {
+                signal.addEventListener("abort", () => controller.error(signal.reason), {
+                  once: true,
+                });
+              },
+              pull() {
+                reading.resolve();
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+      );
+      await reading.promise;
+      expect(clock.advance()).toBe(1);
+      await relayed;
+      expect(response.status).toBe(502);
+      expect(response.headers["content-encoding"]).toBeUndefined();
+      expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+    } finally {
+      clock.restore();
+    }
+  });
+});
+
+test.each(["drain", "deadline"])(
+  "multiplexer gzip close releases its slot on %s",
+  async (settle) => {
+    const clock = installControlledTimeout(1_000);
+    const metrics = new GatewayMetricsStore("on");
+    const response = new PausedResponse(true);
+    const target = response as unknown as ServerResponse;
+    responseCompressionContexts.set(target, { mode: "on", acceptEncoding: "gzip" });
+    const mux = new NodeEventMultiplexer({
+      relayTarget: () => null,
+      workspaceOpen: () => false,
+      keepaliveMs: 25_000,
+    });
+    try {
+      mux.serve(
+        Object.assign(new EventEmitter(), { method: "GET" }) as IncomingMessage,
+        target,
+        new URL(
+          "https://command.test/__orkestrator/nodes/events?nodes=bk_leaf&workspace.bk_leaf=w",
+        ),
+        createRelayClientEncoder(metrics, target),
+      );
+      await response.firstWrite.promise;
+      const closed = once(response, "close");
+      mux.closeAll();
+      expect(mux.size).toBe(0);
+      expect(clock.pendingCount()).toBe(1);
+      expect(metrics.snapshot().compression.streamingActive).toBe(1);
+      if (settle === "drain") response.resumeWrites();
+      else expect(clock.advance()).toBe(1);
+      await closed;
+      expect(metrics.snapshot().compression.streamingActive).toBe(0);
+      expect(response.writableFinished).toBe(settle === "drain");
+      clock.assertDrained();
+    } finally {
+      mux.closeAll();
+      response.destroy();
+      clock.restore();
+    }
+  },
+);

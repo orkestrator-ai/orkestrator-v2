@@ -86,7 +86,7 @@ const MIN_RELAY_BUFFERED_BYTES = 1024;
  */
 const CODED_UPSTREAM_EXPANSION = 4;
 const CODED_UPSTREAM_MIN_RESERVATION = 64 * 1024;
-const CODED_UPSTREAM_DEFAULT_RESERVATION = 1024 * 1024;
+const MAX_RELAY_BUFFERED_CHUNKS = 4096;
 /** A held body the leaf stops sending for this long is abandoned (502). */
 const RELAY_BODY_IDLE_TIMEOUT_MS = 30_000;
 
@@ -130,17 +130,18 @@ export interface RelayEventSink {
  * as it always did.
  */
 export interface RelayClientEncoder {
-  /** The client asked for a coded body of this type and the gateway would give one. */
-  wantsCodedBody(contentType: string | null): boolean;
+  /** Marks negotiable responses with Vary and returns whether the client wants coding. */
+  negotiateBody(contentType: string | null, headers: Record<string, string>): boolean;
   /** Reserves room for a held body in the gateway's shared buffer budget; null when full. */
   reserveBody(bytes: number): (() => void) | null;
-  /** Sends a whole body, compressed when the client asked and it pays; sets length and encoding. */
+  /** Sends a whole body and takes ownership of its reservation through finish or close. */
   sendBody(
     response: ServerResponse,
     status: number,
     headers: Record<string, string>,
     body: Buffer,
     contentType: string | null,
+    releaseOnSettled: () => void,
   ): Promise<void>;
   /**
    * Writes the head of an event stream and returns its sink: gzip when the
@@ -165,8 +166,11 @@ export function identityEventSink(response: ServerResponse): RelayEventSink {
     get needsDrain() {
       return response.writableNeedDrain;
     },
-    drained: () =>
-      (drained ??= new Promise<void>((resolve) => {
+    drained: () => {
+      if (response.destroyed || response.writableEnded || !response.writableNeedDrain) {
+        return Promise.resolve();
+      }
+      return (drained ??= new Promise<void>((resolve) => {
         const done = () => {
           response.off("drain", done);
           response.off("close", done);
@@ -175,7 +179,8 @@ export function identityEventSink(response: ServerResponse): RelayEventSink {
         };
         response.on("drain", done);
         response.on("close", done);
-      })),
+      }));
+    },
     end: () => {
       if (!response.writableEnded) response.end();
     },
@@ -185,6 +190,16 @@ export function identityEventSink(response: ServerResponse): RelayEventSink {
     },
     destroy: () => response.destroy(),
   };
+}
+
+export function openIdentityEventStream(
+  response: ServerResponse,
+  status: number,
+  headers: Record<string, string>,
+): RelayEventSink {
+  response.writeHead(status, headers);
+  response.flushHeaders();
+  return identityEventSink(response);
 }
 
 const IPV4_LOCAL_RANGES: ReadonlyArray<readonly [number, number]> = [
@@ -217,8 +232,14 @@ export function isLocalNetworkHost(hostname: string): boolean {
   }
   if (family === 6) {
     if (host === "::1") return true;
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
-    if (mapped) return isLocalNetworkHost(mapped[1]!);
+    const dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
+    if (dotted) return isLocalNetworkHost(dotted[1]!);
+    const mapped = /^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/.exec(host);
+    if (mapped) {
+      const upper = Number.parseInt(mapped[1]!, 16);
+      const lower = Number.parseInt(mapped[2]!, 16);
+      return isLocalNetworkHost([upper >>> 8, upper & 255, lower >>> 8, lower & 255].join("."));
+    }
     const first = Number.parseInt(host.split(":")[0] || "0", 16);
     // fc00::/7 unique local (Tailscale's fd7a:115c:a1e0::/48 is inside it), fe80::/10 link-local.
     return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
@@ -264,56 +285,8 @@ function forwardedHeaders(request: IncomingMessage, target: RelayTarget): Record
   return { ...headers, ...target.headers };
 }
 
-const COMMAND_PREFIX = Buffer.from('{"command":"');
-const COMMAND_KEY = Buffer.from('"command"');
-const UNICODE_ESCAPE = Buffer.from("\\u");
-const MAX_COMMAND_NAME_BYTES = 128;
-
-function isCommandNameByte(byte: number): boolean {
-  return (
-    (byte >= 0x30 && byte <= 0x39) || // 0-9
-    (byte >= 0x41 && byte <= 0x5a) || // A-Z
-    (byte >= 0x61 && byte <= 0x7a) || // a-z
-    byte === 0x5f || // _
-    byte === 0x2d || // -
-    byte === 0x2e || // .
-    byte === 0x3a // :
-  );
-}
-
-/**
- * The command a relayed invoke names, read from the body's first bytes
- * without parsing or copying it (G-6). Every client writes
- * `{"command":"<name>",…}` (`JSON.stringify` with `command` first). The
- * prefix is trusted only when nothing later in the body could make
- * `JSON.parse` on the leaf see another `command`: no second `"command"` byte
- * sequence anywhere, and no `\u` escape, the only way a key can spell
- * `command` with other bytes. Anything else, including a body that does not
- * end with `}`, falls back to the full parse, so the result is always the
- * command the leaf will run. `undefined` means the body is not a JSON object
- * with a string `command`.
- */
+/** Validate the complete invoke object before applying the command allowlist. */
 export function relayedInvokeCommand(body: Buffer): string | undefined {
-  if (body.subarray(0, COMMAND_PREFIX.length).equals(COMMAND_PREFIX)) {
-    let end = COMMAND_PREFIX.length;
-    const limit = Math.min(body.length, COMMAND_PREFIX.length + MAX_COMMAND_NAME_BYTES);
-    while (end < limit && isCommandNameByte(body[end]!)) end += 1;
-    const closed = end > COMMAND_PREFIX.length && body[end] === 0x22;
-    const next = body[end + 1];
-    let last = body.length - 1;
-    while (last > end && (body[last] === 0x20 || body[last] === 0x0a || body[last] === 0x0d)) {
-      last -= 1;
-    }
-    if (
-      closed &&
-      (next === 0x2c || next === 0x7d) &&
-      body[last] === 0x7d &&
-      body.indexOf(COMMAND_KEY, 2) === -1 &&
-      body.indexOf(UNICODE_ESCAPE) === -1
-    ) {
-      return body.toString("latin1", COMMAND_PREFIX.length, end);
-    }
-  }
   try {
     const parsed = JSON.parse(body.toString("utf8")) as { command?: unknown } | null;
     return parsed && typeof parsed === "object" && typeof parsed.command === "string"
@@ -353,7 +326,7 @@ async function pump(
 
 type HeldBody =
   | { kind: "complete"; body: Buffer }
-  | { kind: "overflow"; chunks: Uint8Array[] }
+  | { kind: "overflow"; chunks: Array<Uint8Array | undefined>; nextChunk: Uint8Array | undefined }
   | { kind: "failed" };
 
 /**
@@ -385,13 +358,18 @@ async function holdBody(
       if (done) {
         return { kind: "complete", body: Buffer.concat(chunks, size) };
       }
-      chunks.push(value);
-      size += value.byteLength;
-      if (size > limit) {
-        const raised = grow(size);
-        if (raised === null) return { kind: "overflow", chunks };
+      if (value.byteLength === 0) continue;
+      const needed = size + value.byteLength;
+      if (chunks.length === MAX_RELAY_BUFFERED_CHUNKS) {
+        return { kind: "overflow", chunks, nextChunk: value };
+      }
+      if (needed > limit) {
+        const raised = grow(needed);
+        if (raised === null) return { kind: "overflow", chunks, nextChunk: value };
         limit = raised;
       }
+      chunks.push(value);
+      size = needed;
     }
   } catch {
     return { kind: "failed" };
@@ -467,9 +445,13 @@ export async function relayHttp(
       signal: abort.signal,
     });
   } catch {
-    if (!response.headersSent) {
+    if (!response.headersSent && !response.destroyed) {
       json(response, 502, { error: "The node did not answer through the command node." });
     }
+    return true;
+  }
+  if (abort.signal.aborted || response.destroyed) {
+    await upstream.body?.cancel().catch(() => undefined);
     return true;
   }
   const headers: Record<string, string> = {};
@@ -477,7 +459,15 @@ export async function relayHttp(
     if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
   });
   if (encoder && upstream.body) {
-    const handled = await relayEncoded(request, response, upstream, headers, encoder, abort);
+    const handled = await relayEncoded(
+      request,
+      response,
+      parsed.path,
+      upstream,
+      headers,
+      encoder,
+      abort,
+    );
     if (handled) return true;
   }
   response.writeHead(upstream.status, headers);
@@ -489,6 +479,7 @@ export async function relayHttp(
     upstream.body as unknown as import("node:stream/web").ReadableStream,
   );
   stream.on("error", () => response.destroy());
+  response.once("close", () => stream.destroy());
   stream.pipe(response);
   return true;
 }
@@ -503,6 +494,7 @@ export async function relayHttp(
 async function relayEncoded(
   request: IncomingMessage,
   response: ServerResponse,
+  path: string,
   upstream: Response,
   headers: Record<string, string>,
   encoder: RelayClientEncoder,
@@ -524,13 +516,13 @@ async function relayEncoded(
     return false;
   }
   const body = upstream.body!;
-  // A leaf gateway marks every event stream `no-transform` and chooses its
-  // coding itself, gzip for a client that asks. This node serves the same
-  // stream as the same application, so it makes that choice on the client
-  // hop (keeping the directive on its own head for anything downstream);
-  // any other body marked `no-transform` passes through untouched.
   if (mediaType(contentType) === "text/event-stream") {
-    const sink = encoder.openEventStream(response, status, headers);
+    // The native gateway chooses its own stream coding and sets no-transform
+    // for intermediaries. A loopback application's directive still applies.
+    const sink =
+      noTransform && path !== "/__orkestrator/events"
+        ? openIdentityEventStream(response, status, headers)
+        : encoder.openEventStream(response, status, headers);
     const reader = body.getReader();
     try {
       if (await pump(reader, sink, abort.signal)) sink.end();
@@ -541,24 +533,23 @@ async function relayEncoded(
     }
     return true;
   }
-  if (noTransform || !encoder.wantsCodedBody(contentType)) return false;
-  const leafEncoding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
+  if (noTransform) return false;
   const declared = parseLength(upstream.headers.get("content-length"));
-  // The leaf's gateway compresses only bodies it held whole, so a coded body
-  // is a complete one of unknown decoded size; an identity one says its size.
+  // Some loopback origins send already-coded incremental bodies. An encoding
+  // alone gives no evidence that the response is finite.
+  if (declared === null) return false;
+  const leafEncoding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
   const coded = leafEncoding !== "" && leafEncoding !== "identity";
   const reservation = coded
     ? Math.min(
         MAX_RELAY_BUFFERED_BYTES,
-        declared === null
-          ? CODED_UPSTREAM_DEFAULT_RESERVATION
-          : Math.max(CODED_UPSTREAM_MIN_RESERVATION, declared * CODED_UPSTREAM_EXPANSION),
+        Math.max(CODED_UPSTREAM_MIN_RESERVATION, declared * CODED_UPSTREAM_EXPANSION),
       )
     : declared;
   if (
-    reservation === null ||
     reservation < MIN_RELAY_BUFFERED_BYTES ||
-    reservation > MAX_RELAY_BUFFERED_BYTES
+    reservation > MAX_RELAY_BUFFERED_BYTES ||
+    !encoder.negotiateBody(contentType, headers)
   ) {
     return false;
   }
@@ -569,7 +560,7 @@ async function relayEncoded(
   // longer than that is streamed as it comes.
   const grow = (needed: number): number | null => {
     if (!coded || needed > MAX_RELAY_BUFFERED_BYTES) return null;
-    const next = Math.min(MAX_RELAY_BUFFERED_BYTES, Math.max(needed, reservation * 2, needed * 2));
+    const next = Math.min(MAX_RELAY_BUFFERED_BYTES, needed * 2);
     // The larger reservation is taken before the smaller one is let go, so the
     // held bytes are never unaccounted for.
     const raised = encoder.reserveBody(next);
@@ -583,7 +574,8 @@ async function relayEncoded(
     const held = await holdBody(reader, reservation, abort, grow);
     if (held.kind === "complete") {
       if (!response.destroyed) {
-        await encoder.sendBody(response, status, headers, held.body, contentType);
+        await encoder.sendBody(response, status, headers, held.body, contentType, releaseHeld!);
+        releaseHeld = null; // The encoder now owns the reservation through finish or close.
       }
       return true;
     }
@@ -597,12 +589,38 @@ async function relayEncoded(
       }
       return true;
     }
-    // Larger than it said: send what was held and stream the rest, identity.
-    release();
+    // Flush the bounded prefix, then give back its reservation before reading
+    // more upstream data. The last write callback also covers bytes queued
+    // below the socket's backpressure threshold.
+    if (abort.signal.aborted || response.destroyed) return true;
     response.writeHead(status, headers);
     const sink = identityEventSink(response);
-    for (const chunk of held.chunks) {
-      if (!sink.write(chunk)) await sink.drained();
+    for (let index = 0; index < held.chunks.length; index += 1) {
+      if (abort.signal.aborted || response.destroyed) return true;
+      const chunk = held.chunks[index]!;
+      held.chunks[index] = undefined;
+      if (index === held.chunks.length - 1) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            response.off("close", done);
+            resolve();
+          };
+          response.once("close", done);
+          response.write(chunk, done);
+        });
+      } else if (!sink.write(chunk)) {
+        await sink.drained();
+      }
+    }
+    release();
+    releaseHeld = null;
+    if (abort.signal.aborted || response.destroyed) return true;
+    // The read that crossed the bound is the first ordinary streaming chunk.
+    const ready = sink.write(held.nextChunk!);
+    held.nextChunk = undefined;
+    if (!ready) {
+      await sink.drained();
+      if (abort.signal.aborted || response.destroyed) return true;
     }
     if (await pump(reader, sink, abort.signal)) sink.end();
     return true;

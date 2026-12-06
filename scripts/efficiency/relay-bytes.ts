@@ -25,7 +25,16 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { gunzipSync, brotliDecompressSync } from "node:zlib";
+import { createGunzip, gunzipSync, brotliDecompressSync } from "node:zlib";
+import { BACKEND_HELLO_PATH } from "@orkestrator/protocol/backend-profile";
+import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
+import {
+  GATEWAY_CONNECTED_EVENT,
+  SseFrameDecoder,
+  parseGatewayEventData,
+} from "@orkestrator/protocol/gateway-event-stream";
+import { multiplexedFrameNode } from "@orkestrator/protocol/multiplexed-relay-events";
+import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 
 type Status = {
   status?: string;
@@ -68,6 +77,7 @@ function request(
   method: string,
   pathname: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<Raw> {
   return new Promise((resolve, reject) => {
     const url = new URL(pathname, base);
@@ -76,6 +86,8 @@ function request(
       url,
       {
         method,
+        signal,
+        timeout: 15_000,
         headers: {
           authorization: `Bearer ${bearer}`,
           "accept-encoding": "gzip, br",
@@ -96,32 +108,82 @@ function request(
       },
     );
     outgoing.on("error", reject);
+    outgoing.on("timeout", () => outgoing.destroy(new Error("Benchmark request timed out")));
     outgoing.end(payload);
   });
 }
 
 function decoded(raw: Raw): Buffer {
   const encoding = raw.headers["content-encoding"];
-  if (encoding === "gzip") return gunzipSync(raw.wire, { finishFlush: 2 });
+  if (encoding === "gzip") return gunzipSync(raw.wire);
   if (encoding === "br") return brotliDecompressSync(raw.wire);
   return raw.wire;
 }
 
-async function invoke<T>(base: string, bearer: string, command: string, args = {}): Promise<T> {
-  const raw = await request(base, bearer, "POST", "/__orkestrator/invoke", { command, args });
-  const text = decoded(raw).toString("utf8");
+async function invoke<T>(
+  base: string,
+  bearer: string,
+  command: string,
+  args = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  const raw = await request(
+    base,
+    bearer,
+    "POST",
+    "/__orkestrator/invoke",
+    { command, args },
+    signal,
+  );
   if (raw.status !== 200) throw new Error(`${command} answered ${raw.status}`);
-  return (JSON.parse(text) as { result: T }).result;
+  return (JSON.parse(decoded(raw).toString("utf8")) as { result: T }).result;
 }
 
-/** Bytes a streaming response delivers on the wire while `drive` runs. */
-function stream(
+/** Count bytes from the stream head through delivery of the last project update. */
+export function measureEventStream(
   base: string,
   bearer: string,
   pathname: string,
-  drive: () => Promise<void>,
-): Promise<{ status: number; encoding: string; wireBytes: number; decodedBytes: number }> {
+  options: {
+    projectId: string;
+    nodeId?: BackendId;
+    events: number;
+    drive: (signal: AbortSignal) => Promise<void>;
+  },
+): Promise<{
+  status: number;
+  encoding: string;
+  wireBytes: number;
+  decodedBytes: number;
+  events: number;
+}> {
   return new Promise((resolve, reject) => {
+    const abort = new AbortController();
+    const received = new Set<string>();
+    const frames = new SseFrameDecoder();
+    let driveStarted = false;
+    let driveFinished = false;
+    let settled = false;
+    let gunzip: ReturnType<typeof createGunzip> | undefined;
+    let wireBytes = 0;
+    let decodedBytes = 0;
+    const maxBytes = 16 * 1024 * 1024;
+    const incomplete = () =>
+      new Error(
+        `Benchmark event sample incomplete (${received.size}/${options.events} project events)`,
+      );
+    const cleanup = () => {
+      settled = true;
+      clearTimeout(deadline);
+      abort.abort();
+      outgoing.destroy();
+      gunzip?.destroy();
+    };
+    const fail = (error: unknown) => {
+      if (settled) return;
+      cleanup();
+      reject(error);
+    };
     const outgoing = http.request(
       new URL(pathname, base),
       {
@@ -132,75 +194,143 @@ function stream(
         },
       },
       (response) => {
-        const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => chunks.push(chunk));
-        // Let the stream open and replay settle before the counted window.
-        setTimeout(() => {
-          chunks.length = 0;
-          void drive()
-            .then(() => new Promise((done) => setTimeout(done, 1_500)))
-            .then(() => {
-              const wire = Buffer.concat(chunks);
-              const encoding = String(response.headers["content-encoding"] ?? "identity");
-              outgoing.destroy();
-              resolve({
-                status: response.statusCode ?? 0,
-                encoding,
-                wireBytes: wire.byteLength,
-                decodedBytes: -1,
-              });
-            }, reject);
-        }, 2_000);
+        const status = response.statusCode ?? 0;
+        const encoding = response.headers["content-encoding"] ?? "identity";
+        response.on("error", fail);
+        if (status !== 200 || (encoding !== "gzip" && encoding !== "identity")) {
+          response.destroy();
+          fail(new Error(`Unsupported benchmark event stream (HTTP ${status}, ${encoding})`));
+          return;
+        }
+        const complete = () => {
+          if (settled || !driveFinished || received.size < options.events) return;
+          const result = { status, encoding, wireBytes, decodedBytes, events: received.size };
+          cleanup();
+          resolve(result);
+        };
+        response.on("data", (chunk: Buffer) => {
+          wireBytes += chunk.byteLength;
+          if (wireBytes > maxBytes)
+            fail(new Error("Benchmark event stream exceeded its byte limit"));
+        });
+        if (encoding === "gzip") {
+          gunzip = createGunzip();
+          gunzip.on("error", fail);
+        }
+        const input = gunzip ?? response;
+        input.on("end", () => {
+          if (received.size < options.events) fail(incomplete());
+        });
+        const utf8 = new TextDecoder();
+        input.on("data", (chunk: Buffer) => {
+          if (settled) return;
+          decodedBytes += chunk.byteLength;
+          if (decodedBytes > maxBytes) {
+            fail(new Error("Decoded benchmark event stream exceeded its byte limit"));
+            return;
+          }
+          try {
+            for (const frame of frames.push(utf8.decode(chunk, { stream: true }))) {
+              if (
+                !frame.data ||
+                (options.nodeId && multiplexedFrameNode(frame.event) !== options.nodeId)
+              )
+                continue;
+              const event = parseGatewayEventData(frame.data);
+              if (!driveStarted && event?.event === GATEWAY_CONNECTED_EVENT) {
+                driveStarted = true;
+                void Promise.resolve()
+                  .then(() => options.drive(abort.signal))
+                  .then(() => {
+                    driveFinished = true;
+                    complete();
+                  }, fail);
+                continue;
+              }
+              const change = event?.payload as { resource?: string; id?: string } | null;
+              if (
+                driveStarted &&
+                frame.id &&
+                event?.event === RESOURCE_CHANGED_EVENT &&
+                change?.resource === "project" &&
+                change.id === options.projectId
+              ) {
+                received.add(frame.id);
+                if (received.size > options.events) {
+                  fail(new Error("Benchmark received more project events than it requested"));
+                  return;
+                }
+              }
+            }
+            complete();
+          } catch (error) {
+            fail(error);
+          }
+        });
+        if (gunzip) response.pipe(gunzip);
       },
     );
-    outgoing.on("error", (error) => {
-      if ((error as NodeJS.ErrnoException).code !== "ECONNRESET") reject(error);
-    });
+    const deadline = setTimeout(() => fail(incomplete()), 30_000);
+    outgoing.on("error", fail);
     outgoing.end();
   });
+}
+
+type RegisteredNodes = { nodes: Array<{ nodeId: string; connection: { state: string } }> };
+
+export async function attachBenchmarkLeaf(
+  commandBase: string,
+  commandToken: string,
+  leafBase: string,
+  leafToken: string,
+): Promise<BackendId> {
+  const hello = await request(leafBase, leafToken, "GET", BACKEND_HELLO_PATH);
+  if (hello.status !== 200) throw new Error(`Leaf hello answered ${hello.status}`);
+  const { installationId } = JSON.parse(decoded(hello).toString("utf8")) as {
+    installationId?: unknown;
+  };
+  if (!isBackendId(installationId)) throw new Error("Leaf hello returned no backend identity");
+
+  const nodes = await invoke<RegisteredNodes>(commandBase, commandToken, "list_nodes");
+  const routes = [
+    { id: "loopback", kind: "https", enabled: true, origin: new URL(leafBase).origin },
+  ];
+  if (nodes.nodes.some((node) => node.nodeId === installationId)) {
+    // A restarted leaf profile may listen on a new port.
+    await invoke(commandBase, commandToken, "update_node", {
+      nodeId: installationId,
+      routes,
+      token: leafToken,
+    });
+    await invoke(commandBase, commandToken, "reconnect_node", { nodeId: installationId });
+  } else {
+    const attached = await invoke<{ nodeId: string }>(commandBase, commandToken, "add_node", {
+      routes,
+      token: leafToken,
+      displayName: "Relay bytes leaf",
+    });
+    if (attached.nodeId !== installationId) throw new Error("Attached leaf identity changed");
+  }
+  return installationId;
 }
 
 async function main(): Promise<void> {
   const commandStatus = profileStatus(argument("command"));
   const leafStatus = profileStatus(argument("leaf"));
   const events = Number(argument("events", "40"));
+  if (!Number.isSafeInteger(events) || events < 1 || events > 1000) {
+    throw new Error("--events must be an integer between 1 and 1000");
+  }
   const commandBase = commandStatus.browserUrl!;
+  const leafBase = leafStatus.browserUrl!;
   const commandToken = token(commandStatus);
   const leafToken = token(leafStatus);
+  if (!leafStatus.testProject) throw new Error("The leaf profile requires a fixture project");
 
-  const nodes = await invoke<{ nodes: Array<{ nodeId: string; connection: { state: string } }> }>(
-    commandBase,
-    commandToken,
-    "list_nodes",
-  );
-  let nodeId = nodes.nodes[0]?.nodeId;
-  const routes = [
-    {
-      id: "loopback",
-      kind: "https",
-      enabled: true,
-      origin: new URL(leafStatus.browserUrl!).origin,
-    },
-  ];
-  if (!nodeId) {
-    const attached = await invoke<{ nodeId: string }>(commandBase, commandToken, "add_node", {
-      routes,
-      token: leafToken,
-      displayName: "Relay bytes leaf",
-    });
-    nodeId = attached.nodeId;
-  } else {
-    // A restarted leaf profile listens on a new port.
-    await invoke(commandBase, commandToken, "update_node", { nodeId, routes, token: leafToken });
-    await invoke(commandBase, commandToken, "reconnect_node", { nodeId });
-  }
+  const nodeId = await attachBenchmarkLeaf(commandBase, commandToken, leafBase, leafToken);
   const deadline = Date.now() + 90_000;
   for (;;) {
-    const list = await invoke<{ nodes: Array<{ nodeId: string; connection: { state: string } }> }>(
-      commandBase,
-      commandToken,
-      "list_nodes",
-    );
+    const list = await invoke<RegisteredNodes>(commandBase, commandToken, "list_nodes");
     if (list.nodes.some((node) => node.nodeId === nodeId && node.connection.state === "connected"))
       break;
     if (Date.now() > deadline) throw new Error("the leaf did not connect");
@@ -209,14 +339,13 @@ async function main(): Promise<void> {
 
   // A transcript-sized prose body in a local environment's worktree on the
   // leaf (`read_local_file` reads only registered worktrees).
-  const leafBase = leafStatus.browserUrl!;
-  const projects = await invoke<Array<{ id: string; name: string }>>(
+  const projects = await invoke<Array<{ id: string; name: string; localPath?: string }>>(
     leafBase,
     leafToken,
     "get_projects",
   );
-  const project = projects[0];
-  if (!project) throw new Error("the leaf has no project");
+  const project = projects.find((entry) => entry.localPath === leafStatus.testProject);
+  if (!project) throw new Error("The leaf fixture project is not registered");
   type Env = {
     id: string;
     status?: string;
@@ -262,36 +391,42 @@ async function main(): Promise<void> {
       args: { filePath: sample, worktreePath },
     },
   );
+  if (read.status !== 200) throw new Error(`Relayed fixture read answered ${read.status}`);
   const readDecoded = decoded(read);
 
-  const drive = async () => {
+  const drive = async (signal: AbortSignal) => {
     for (let index = 0; index < events; index += 1) {
-      await invoke(leafStatus.browserUrl!, leafToken, "update_project", {
-        projectId: project.id,
-        updates: { name: `${project.name}` },
-      }).catch(() => undefined);
+      await invoke(
+        leafBase,
+        leafToken,
+        "update_project",
+        {
+          projectId: project.id,
+          updates: { name: project.name },
+        },
+        signal,
+      );
     }
   };
-  const relayedEvents = await stream(
+  const sampleOptions = { drive, events, projectId: project.id };
+  const relayedEvents = await measureEventStream(
     commandBase,
     commandToken,
     `${relayBase}/__orkestrator/events?excludeEvents=terminal-output-`,
-    drive,
+    sampleOptions,
   );
   const workspace = await invoke<{ workspaceId: string }>(
     commandBase,
     commandToken,
     "open_node_workspace",
     { nodeId },
-  ).catch(() => null);
-  const multiplexed = workspace
-    ? await stream(
-        commandBase,
-        commandToken,
-        `/__orkestrator/nodes/events?nodes=${encodeURIComponent(nodeId)}&workspace.${encodeURIComponent(nodeId)}=${encodeURIComponent(workspace.workspaceId)}`,
-        drive,
-      )
-    : null;
+  );
+  const multiplexed = await measureEventStream(
+    commandBase,
+    commandToken,
+    `/__orkestrator/nodes/events?nodes=${encodeURIComponent(nodeId)}&workspace.${encodeURIComponent(nodeId)}=${encodeURIComponent(workspace.workspaceId)}`,
+    { ...sampleOptions, nodeId },
+  );
 
   console.log(
     JSON.stringify(
@@ -303,8 +438,8 @@ async function main(): Promise<void> {
           wireBytes: read.wire.byteLength,
           decodedBytes: readDecoded.byteLength,
         },
-        relayedEventStream: { ...relayedEvents, events },
-        multiplexedStream: multiplexed ? { ...multiplexed, events } : "no workspace",
+        relayedEventStream: relayedEvents,
+        multiplexedStream: multiplexed,
       },
       null,
       2,
@@ -312,4 +447,4 @@ async function main(): Promise<void> {
   );
 }
 
-await main();
+if (import.meta.main) await main();

@@ -6,9 +6,15 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import type { BackendId } from "@orkestrator/protocol/federation";
-import { NODE_SUMMARY_CHANGED_EVENT } from "@orkestrator/protocol/node-summaries";
+import { NODE_SUMMARY_CHANGED_EVENT, type NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
 import { portalStore } from "@/lib/portal/portal-store";
+import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
+import { noteAuthoritativeRead } from "@/lib/node-scope/snapshot-sync";
+import type { MachineView } from "@/lib/federation/aggregate";
+import { environmentStore } from "@/stores/environmentStore";
+import { projectStore } from "@/stores/projectStore";
+import type { Environment, Project } from "@/types";
 import {
   connectionList,
   installDesktopFake,
@@ -17,9 +23,14 @@ import {
   uninstallDesktopFake,
   type DesktopFake,
 } from "@/test/federation-desktop-fake";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import { FakeNodeClient, renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { FederationProvider, useFederationScope, usePortalNode } from "./FederationProvider";
-import { machineViewBuilds, useMachineViews } from "./useMachineViews";
+import {
+  machineViewBuilds,
+  useMachineViews,
+  useRemoteMachineView,
+  useRemoteMachineViews,
+} from "./useMachineViews";
 
 const A = "bk_a" as BackendId;
 const B = "bk_b" as BackendId;
@@ -43,12 +54,13 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetWindowScopeForTests();
   uninstallDesktopFake();
   handlers.clear();
   listenMock.mockImplementation(() => Promise.resolve(() => {}));
 });
 
-function install() {
+function install(respondPortal?: Parameters<typeof installDesktopFake>[0]["respondPortal"]) {
   const datasets = { a: sharedIdDataset("idle"), b: sharedIdDataset("idle") };
   const fake = installDesktopFake({
     list: connectionList([
@@ -56,6 +68,7 @@ function install() {
       remoteConnection("b", "Beta", "amber"),
     ]),
     datasets,
+    respondPortal,
   });
   return { fake, datasets };
 }
@@ -184,4 +197,126 @@ test("five machine-view consumers share one projection per input change", async 
   expect(machineViewBuilds).toEqual({ node: 1, overlay: 0, bound: 0, remote: 1, ordered: 1 });
   const latest = seen.map((renders) => renders.at(-1));
   for (const machines of latest) expect(machines).toBe(latest[0]);
+});
+
+test("a reconnect queued behind a scoped read replaces stale membership", async () => {
+  const scoped = Promise.withResolvers<{ nodes: NodeSummary[] }>();
+  let membership: NodeSummary[] | undefined;
+  const { fake } = install((command, args) => {
+    if (command !== "get_node_summaries" || !membership) return;
+    if (args.nodeIds) return scoped.promise;
+    return { nodes: membership };
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <span />
+    </FederationProvider>,
+  );
+  await loaded(fake);
+  const heldA = portalStore.node(A)!;
+  const heldB = portalStore.node(B)!;
+  membership = [heldB];
+  const from = summaryReads(fake).length;
+
+  act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A }));
+  await waitFor(() => expect(summaryReads(fake).slice(from)).toEqual([{ nodeIds: [A] }]));
+  act(() => {
+    emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: B });
+    emit(NATIVE_EVENT_STREAM_CONNECTED_EVENT, {});
+  });
+  await act(async () => scoped.resolve({ nodes: [heldA] }));
+  await readsSettle(fake, from, [{ nodeIds: [A] }, {}]);
+  expect(portalStore.getState().nodes).toEqual([heldB]);
+  expect(portalStore.node(B)).toBe(heldB);
+});
+
+test.each(["rejected", "omitted"])(
+  "a %s scoped read reconciles through a full read",
+  async (failure) => {
+    let membership: NodeSummary[] | undefined;
+    const { fake } = install((command, args) => {
+      if (command !== "get_node_summaries" || !membership) return;
+      if (!args.nodeIds) return { nodes: membership };
+      if (failure === "rejected") throw new Error("temporary summary failure");
+      return { nodes: [] };
+    });
+    renderInAppCommandScope(
+      <FederationProvider>
+        <span />
+      </FederationProvider>,
+    );
+    await loaded(fake);
+    const previous = portalStore.node(A)!;
+    membership = [
+      {
+        ...previous,
+        environments: previous.environments.map((row) => ({ ...row, name: "updated" })),
+      },
+      portalStore.node(B)!,
+    ];
+    const from = summaryReads(fake).length;
+    act(() => emit(NODE_SUMMARY_CHANGED_EVENT, { nodeId: A }));
+    await readsSettle(fake, from, [{ nodeIds: [A] }, {}]);
+    expect(portalStore.node(A)?.environments[0]?.name).toBe("updated");
+  },
+);
+
+test("changing one warm scope rebuilds only its overlay and renders only its reader", async () => {
+  const { fake, datasets } = install();
+  const views = new Map<BackendId, Array<MachineView | null>>();
+  const lists: MachineView[][] = [];
+  function Machine({ nodeId }: { nodeId: BackendId }) {
+    const view = useRemoteMachineView(nodeId);
+    const seen = views.get(nodeId) ?? [];
+    seen.push(view);
+    views.set(nodeId, seen);
+    return null;
+  }
+  function Machines() {
+    lists.push(useRemoteMachineViews());
+    return null;
+  }
+  const open = (nodeId: BackendId, records: typeof datasets.a) => {
+    const scope = getWindowScope().open({
+      role: "leaf",
+      client: new FakeNodeClient({ nodeId }),
+      tier: "warm",
+    });
+    scope
+      .store(projectStore)
+      .getState()
+      .setProjects(records.projects as unknown as Project[]);
+    scope
+      .store(environmentStore)
+      .getState()
+      .setEnvironments(records.environments["project-1"] as unknown as Environment[]);
+    noteAuthoritativeRead(scope, "environment");
+    return scope;
+  };
+  const a = open(A, datasets.a);
+  open(B, datasets.b);
+  renderInAppCommandScope(
+    <FederationProvider>
+      <Machines />
+      <Machine nodeId={A} />
+      <Machine nodeId={B} />
+    </FederationProvider>,
+  );
+  await loaded(fake);
+  const beforeB = views.get(B)!;
+  const rendersB = beforeB.length;
+  const heldB = beforeB.at(-1);
+  if (!heldB) throw new Error("Node B's warm view was not rendered");
+  const builds = machineViewBuilds.overlay;
+
+  act(() => {
+    const store = a.store(environmentStore).getState();
+    store.setEnvironments(
+      store.environments.map((environment) => ({ ...environment, name: "new name" })),
+    );
+  });
+  expect(machineViewBuilds.overlay - builds).toBe(1);
+  expect(beforeB).toHaveLength(rendersB);
+  expect(lists.at(-1)?.find((view) => view.backendId === B)).toBe(heldB);
+  expect(views.get(A)?.at(-1)?.environmentsByProject.get("project-1")?.[0]?.name).toBe("new name");
 });

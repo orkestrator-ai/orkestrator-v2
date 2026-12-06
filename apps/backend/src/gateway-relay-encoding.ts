@@ -3,7 +3,7 @@ import { pipeline } from "node:stream";
 import { constants as zlibConstants, createGzip, type Gzip } from "node:zlib";
 
 import {
-  identityEventSink,
+  openIdentityEventStream,
   type RelayClientEncoder,
   type RelayEventSink,
 } from "./core/nodes/index.js";
@@ -15,6 +15,7 @@ import {
   isCompressibleContentType,
   negotiateEncoding,
   prepareCompressedBody,
+  releaseReservationOnResponseSettled,
   responseCompressionContexts,
   writePreparedBody,
   type GatewayMetricsStore,
@@ -42,41 +43,42 @@ export function createRelayClientEncoder(
 ): RelayClientEncoder {
   const context = () => responseCompressionContexts.get(response);
   return {
-    wantsCodedBody(contentType) {
+    negotiateBody(contentType, headers) {
       const negotiated = context();
-      return (
-        negotiated !== undefined &&
-        negotiated.mode !== "off" &&
-        isCompressibleContentType(contentType) &&
-        negotiateEncoding(negotiated.acceptEncoding) !== "identity"
-      );
+      if (!negotiated || negotiated.mode === "off" || !isCompressibleContentType(contentType)) {
+        return false;
+      }
+      addEncodingVary(headers);
+      return negotiateEncoding(negotiated.acceptEncoding) !== "identity";
     },
     reserveBody: (bytes) => dynamicProxyCompressionBufferBudget.tryReserve(bytes),
-    async sendBody(target, status, headers, body, contentType) {
+    async sendBody(target, status, headers, body, contentType, releaseOnSettled) {
       const prepared = await prepareCompressedBody(body, contentType, context());
-      if (target.destroyed) return;
+      if (target.destroyed) {
+        releaseOnSettled();
+        return;
+      }
       const out: OutgoingHttpHeaders = { ...headers };
       // Validators and digests computed over the leaf's identity bytes cannot
       // describe a body coded here.
       if (prepared.encoding !== "identity") stripTransformedRepresentationHeaders(out);
-      writePreparedBody(target, status, out, prepared);
+      releaseReservationOnResponseSettled(target, releaseOnSettled);
+      // negotiateBody already set Vary, including preserving a wildcard.
+      writePreparedBody(target, status, out, { ...prepared, variesByEncoding: false });
     },
     openEventStream(target, status, headers) {
       const negotiated = context();
       const out: Record<string, string> = { ...headers };
       delete out["content-length"];
       delete out["content-encoding"];
-      if (negotiated?.mode === "on") out.vary = appendVary(out.vary ?? null, "Accept-Encoding");
+      if (negotiated?.mode === "on") addEncodingVary(out);
       const release =
         negotiated?.mode === "on" &&
         negotiateEncoding(negotiated.acceptEncoding, ["gzip", "identity"]) === "gzip"
           ? metrics.tryStartStreamingCompression()
           : null;
       if (!release) {
-        target.writeHead(status, out);
-        // A quiet stream still needs its head, or the client cannot tell it is open.
-        target.flushHeaders();
-        return identityEventSink(target);
+        return openIdentityEventStream(target, status, out);
       }
       out["content-encoding"] = "gzip";
       try {
@@ -90,6 +92,12 @@ export function createRelayClientEncoder(
       }
     },
   };
+}
+
+function addEncodingVary(headers: Record<string, string>): void {
+  if (!headers.vary?.split(",").some((field) => field.trim() === "*")) {
+    headers.vary = appendVary(headers.vary ?? null, "Accept-Encoding");
+  }
 }
 
 /** How long a closing compressed relay stream may take to flush what it was given. */
@@ -148,6 +156,9 @@ class GzipRelaySink implements RelayEventSink {
   }
 
   drained(): Promise<void> {
+    if (this.released || this.compressor.destroyed || this.response.destroyed || !this.needsDrain) {
+      return Promise.resolve();
+    }
     this.waiting ??= new Promise<void>((resolve) => {
       const done = () => {
         this.compressor.off("drain", done);

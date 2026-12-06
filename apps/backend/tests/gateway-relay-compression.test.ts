@@ -11,11 +11,23 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { brotliDecompressSync, createGunzip, gunzipSync, gzipSync } from "node:zlib";
+import {
+  brotliDecompressSync,
+  constants,
+  createGunzip,
+  createGzip,
+  gunzipSync,
+  gzipSync,
+} from "node:zlib";
 
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { MULTIPLEXED_RELAY_EVENTS_PATH } from "@orkestrator/protocol/multiplexed-relay-events";
 
+import {
+  dynamicProxyCompressionBufferBudget,
+  MAX_CONCURRENT_STREAMING_COMPRESSIONS,
+  type GatewayMetricsStore,
+} from "../src/gateway-support-core.js";
 import { auxiliaryServers, requestUrl, startGateway, waitUntil } from "./gateway-test-harness.js";
 
 const LEAF = "bk_leaf" as BackendId;
@@ -111,6 +123,30 @@ describe("relayed buffered responses (G-1)", () => {
       expect(plain.status).toBe(200);
       expect(plain.headers["content-encoding"]).toBeUndefined();
       expect(plain.body).toBe(LARGE);
+      expect(plain.headers.vary).toBe("Accept-Encoding");
+    }
+  });
+
+  test("identity fallback under buffer exhaustion preserves Vary", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(LARGE),
+        "cache-control": "public, max-age=60",
+        vary: "Origin",
+      });
+      response.end(LARGE);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const release = dynamicProxyCompressionBufferBudget.tryReserve(64 * 1024 * 1024);
+    expect(release).not.toBeNull();
+    try {
+      const plain = await relayedInvoke(info.url, info.token, "gzip");
+      expect(plain.headers["content-encoding"]).toBeUndefined();
+      expect(plain.headers.vary).toBe("Origin, Accept-Encoding");
+      expect(plain.body).toBe(LARGE);
+    } finally {
+      release?.();
     }
   });
 
@@ -298,6 +334,105 @@ describe("relayed streams (G-1)", () => {
     stream.close();
   });
 
+  test("loopback SSE respects the application's no-transform directive", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, LEAF_EVENT_STREAM_HEAD);
+      response.end("data: one\n\n");
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const response = await requestUrl(
+      new URL(
+        `/__orkestrator/nodes/${LEAF}/__orkestrator/proxy/loopback/1234/`,
+        info.url,
+      ).toString(),
+      { headers: { authorization: `Bearer ${info.token}`, "accept-encoding": "gzip" } },
+    );
+    expect(response.headers["content-encoding"]).toBeUndefined();
+    expect(response.headers["cache-control"]).toBe("no-store, no-transform");
+    expect(response.body).toBe("data: one\n\n");
+  });
+
+  test("an unknown-length pre-encoded loopback body delivers bytes before EOF", async () => {
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, { "content-type": "text/plain", "content-encoding": "gzip" });
+      const gzip = createGzip({ flush: constants.Z_SYNC_FLUSH });
+      gzip.pipe(response);
+      response.once("close", () => gzip.destroy());
+      gzip.write("first preview chunk");
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const stream = openRawStream(
+      new URL(
+        `/__orkestrator/nodes/${LEAF}/__orkestrator/proxy/loopback/1234/`,
+        info.url,
+      ).toString(),
+      info.token,
+      "gzip",
+    );
+    try {
+      await waitUntil(
+        () => stream.text().includes("first preview chunk"),
+        "initial stream bytes never arrived",
+      );
+      expect(stream.encoding()).toBeUndefined();
+      expect(stream.status()).toBe(200);
+    } finally {
+      stream.close();
+    }
+  });
+
+  test("streaming slots fall back to identity and recover on disconnect and clean EOF", async () => {
+    let finite = false;
+    const payload = 'data: {"event":"one","payload":1}\n\n';
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, LEAF_EVENT_STREAM_HEAD);
+      if (finite) response.end(payload);
+      else response.write(payload);
+    });
+    const { gateway, info } = await commandFor(leaf.baseUrl);
+    const { metrics } = (gateway as unknown as { context: { metrics: GatewayMetricsStore } })
+      .context;
+    const url = new URL(`/__orkestrator/nodes/${LEAF}/__orkestrator/events`, info.url).toString();
+    const open = () => openRawStream(url, info.token, "gzip");
+    const streams = Array.from({ length: MAX_CONCURRENT_STREAMING_COMPRESSIONS }, open);
+    try {
+      await waitUntil(
+        () => streams.every((stream) => stream.text() === payload),
+        "gzip streams opened",
+      );
+      expect(streams.every((stream) => stream.encoding() === "gzip")).toBe(true);
+      expect(metrics.snapshot().compression.streamingActive).toBe(
+        MAX_CONCURRENT_STREAMING_COMPRESSIONS,
+      );
+      finite = true;
+      const headers = { authorization: `Bearer ${info.token}`, "accept-encoding": "gzip" };
+      const identity = await requestUrl(url, { headers });
+      expect(identity.body).toBe(payload);
+      expect(identity.headers["content-encoding"]).toBeUndefined();
+      expect(identity.headers.vary).toBe("Accept-Encoding");
+
+      streams[0]!.close();
+      await waitUntil(
+        () =>
+          metrics.snapshot().compression.streamingActive ===
+          MAX_CONCURRENT_STREAMING_COMPRESSIONS - 1,
+        "disconnect released a slot",
+      );
+      const gzip = await requestUrl(url, { headers });
+      expect(gzip.headers["content-encoding"]).toBe("gzip");
+      // A strict decoder requires the final gzip trailer.
+      expect(gunzipSync(gzip.rawBody).toString()).toBe(payload);
+      await waitUntil(
+        () =>
+          metrics.snapshot().compression.streamingActive ===
+          MAX_CONCURRENT_STREAMING_COMPRESSIONS - 1,
+        "EOF released the slot",
+      );
+    } finally {
+      for (const stream of streams) stream.close();
+    }
+  });
+
   test("the multiplexed leaf stream is gzip with every frame flushed", async () => {
     let leafResponse: ServerResponse | null = null;
     const leaf = await fakeLeaf((_request, response) => {
@@ -345,6 +480,10 @@ describe("relayed invoke bodies (G-6)", () => {
     const { info } = await commandFor(leaf.baseUrl);
     expect((await relayedInvoke(info.url, info.token, null, "not json")).status).toBe(400);
     expect((await relayedInvoke(info.url, info.token, null, '{"args":{}}')).status).toBe(400);
+    expect(
+      (await relayedInvoke(info.url, info.token, null, '{"command":"get_projects","args":}'))
+        .status,
+    ).toBe(400);
     // A second `command` key is what the leaf would run, so it is what is checked.
     expect(
       (

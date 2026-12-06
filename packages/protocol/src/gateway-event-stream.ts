@@ -178,7 +178,9 @@ export function gatewayPayloadJson(
   if (Object.keys(parsed).length !== 2) return undefined;
   const prefix = `{"event":${JSON.stringify(parsed.event)},"payload":`;
   if (!data.startsWith(prefix) || !data.endsWith("}")) return undefined;
-  return data.slice(prefix.length, -1);
+  const payload = data.slice(prefix.length, -1);
+  // The replay writer puts this text on a single SSE data line.
+  return /[\r\n]/.test(payload) ? undefined : payload;
 }
 
 const serializedJson = new WeakMap<object, string>();

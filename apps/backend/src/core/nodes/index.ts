@@ -33,6 +33,7 @@ export { listProjectCopyCandidates, listProjectCopyFiles } from "./node-project-
 export {
   identityEventSink,
   NODE_RELAY_PREFIX,
+  openIdentityEventStream,
   parseRelayPath,
   relayHttp,
   relayUpgrade,

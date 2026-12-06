@@ -288,9 +288,8 @@ const overlaidView = sharedProjection(
   },
 );
 
-function remoteView(node: NodeSummary, scopeRows: ReadonlyMap<BackendId, ScopeRows>) {
+function remoteView(node: NodeSummary, rows: ScopeRows | undefined) {
   const view = viewFromNodeSummary(node);
-  const rows = scopeRows.get(node.nodeId);
   return rows ? overlaidView(view, node, rows) : view;
 }
 
@@ -303,7 +302,7 @@ const remoteViews = sharedProjection(
     machineViewBuilds.remote += 1;
     return nodes
       .filter((node) => node.nodeId !== boundId)
-      .map((node) => remoteView(node, scopeRows));
+      .map((node) => remoteView(node, scopeRows.get(node.nodeId)));
   },
 );
 
@@ -327,9 +326,11 @@ export function useRemoteMachineViews(): MachineView[] {
 export function useRemoteMachineView(nodeId: BackendId | null): MachineView | null {
   const { bound } = useFederationScope();
   const node = usePortalNode(nodeId);
-  const scopeRows = useScopeRows();
+  const source = scopeRowsSource(useWindowScopeWithFallback());
+  const getRows = () => (nodeId === null ? undefined : source.getSnapshot().get(nodeId));
+  const rows = useSyncExternalStore(source.subscribe, getRows, getRows);
   if (!node || node.nodeId === (bound?.backendId ?? null)) return null;
-  return remoteView(node, scopeRows);
+  return remoteView(node, rows);
 }
 
 /**

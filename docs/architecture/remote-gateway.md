@@ -206,13 +206,15 @@ A command node's relay to a leaf (`/__orkestrator/nodes/<id>/…` in
 `apps/backend/src/core/nodes/node-relay.ts`, and the multiplexed
 `/__orkestrator/nodes/events`) compresses the client hop the same way, through
 `apps/backend/src/gateway-relay-encoding.ts`. A compressible body is held up
-to the dynamic proxy budget, under `prepareCompressedBody`. A leaf's coded
-answer is decoded by `fetch` and compressed afresh for the client, so every
-`content-encoding` sent is the command node's own. An event stream is gzip,
+to the dynamic proxy budget when the leaf declares a length. The reservation
+covers the response until it settles or a buffered fallback drains. A leaf's
+coded answer is decoded by `fetch`, so any `content-encoding` sent is the
+command node's own. A response without a declared length streams immediately. An event stream is gzip,
 sync-flushed per write, inside the streaming slots. A leaf marks its event
-streams `no-transform`, but they are the same application's streams, so the
-relay still makes the coding choice and keeps the directive on its own head;
-any other `no-transform` body passes through untouched. When the leaf route is
+streams `no-transform`. The relay chooses the coding for the leaf gateway's
+native `/__orkestrator/events` stream and keeps the directive for downstream
+proxies. It honors `no-transform` on loopback application streams and other
+responses. When the leaf route is
 on a LAN, loopback or tailnet address (`isLocalNetworkHost`), the relay asks
 the leaf for `identity`, so the leaf does not compress bytes the command node
 would decode at once.

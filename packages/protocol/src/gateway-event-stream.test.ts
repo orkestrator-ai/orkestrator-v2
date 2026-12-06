@@ -371,6 +371,12 @@ describe("payload text for a relay that forwards it unchanged (G-11)", () => {
       payload: { id: "e1" },
       payloadJson: '{"id":"e1"}',
     });
+    const formatted = '{"event":"updated","payload":{"id":"e1",\n"ready":true}}';
+    expect(new GatewayEventStreamState({ payloadJson: true }).accept(formatted, "g:2")).toEqual({
+      kind: "event",
+      event: "updated",
+      payload: { id: "e1", ready: true },
+    });
   });
 
   test("remembered JSON belongs to the object it was given for", () => {

@@ -42,11 +42,12 @@ than one machine.
 ## Work
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
-- [x] **Baseline.** With two `dev:test` profiles on one host (a command node and a leaf), record the response bytes on the client side of a relayed transcript read and a relayed event stream, before changing anything.
+- [ ] **Transcript baseline.** Run a real relayed transcript read against the pinned before and after commits using the same deterministic transcript. Record identity and compressed wire bytes and check that the decoded responses match.
+- [x] **Initial measurements.** Record the client-hop bytes for a relayed event stream and a transcript-sized file read on two `dev:test` profiles. The file read is a surrogate for the transcript workload.
 - [x] **G-1, buffered responses.** Compress on the command-node-to-client hop with `prepareCompressedBody`, honouring the client's `accept-encoding`.
 - [x] **G-1, streams.** Wrap relayed SSE in the gzip writer with a sync flush per frame, inside the existing 8-slot streaming gzip limit; a stream that cannot get a slot goes out as identity.
 - [x] **G-1, leaf hop.** Send `accept-encoding: identity` to the leaf when that hop is a LAN or tailnet address, so the leaf does not compress bytes the command node immediately decodes. See Decisions.
-- [x] **G-6.** Read `command` with the bounded prefix extraction the multiplexer already has, and forward the body bytes without a parse and copy.
+- [x] **G-6.** Validate the full invoke before applying the command allowlist, then forward its bytes without a copy.
 - [x] **G-11.** Splice the raw payload text into the wrapper for the ring where the event is forwarded unchanged.
 - [x] **G-3.** Carry the project (or environment) in the mail announcement, or do one batched read; keep a per-project fingerprint so an unchanged project is not re-serialised.
 - [x] **R-4.** Read only the node the event names (`nodeIds`), keep the previous object for a node whose content is equal, and split the federation context so a consumer of one slice does not re-render for another.
@@ -67,7 +68,7 @@ than one machine.
 - Never forward a `content-encoding` header that does not describe the bytes sent.
 - Never compress a response the client did not ask for.
 - Every relay buffer keeps its byte bound (the 48 MiB invoke limit, the streaming gzip slots).
-- Relay authentication and grant checks run before any body handling, as today; a prefix read must not skip a check the full parse performed.
+- Relay authentication and grant checks run before body handling. The command node rejects malformed invoke JSON before contacting the leaf.
 - Live events are incremental over snapshots: a per-node read must still reconcile after a missed event or a reconnect.
 - One presentation for both paths: projects and environments are listed the same way local and remote ([federation.md](../../docs/architecture/federation.md#one-presentation-for-both-paths)).
 - Per-node state lives in node scopes; do not add a window store for it.
@@ -120,9 +121,21 @@ on the client socket.
 
 | Path | Before (2026-12-06T00:07Z) | After (2026-12-06T00:37Z) |
 | --- | --- | --- |
-| Relayed `read_local_file` of a 102,172-byte Markdown file | 102,172 identity | 37,914 `br` (−63%) |
-| Relayed `/__orkestrator/events`, 40 project renames | 8,531 identity | 716 gzip (−92%) |
-| Multiplexed `/__orkestrator/nodes/events`, same 40 events | 8,280 identity | 721 gzip (−91%) |
+| Relayed `read_local_file` of a 102,172-byte Markdown file (surrogate) | 102,172 identity | 37,914 `br` (−63%) |
+| Relayed `/__orkestrator/events`, 40 requested project updates | 8,531 identity | 716 gzip (−92%) |
+| Multiplexed `/__orkestrator/nodes/events`, 40 requested project updates | 8,280 identity | 721 gzip (−91%) |
+
+These historical event byte counts used a fixed collection window. Delivery
+of all 40 updates was not checked. The revised harness decodes SSE, counts
+distinct delivered project updates, and rejects incomplete samples. The
+transcript baseline is still open.
+
+With the revised harness, a follow-up run on 2026-12-06 delivered 40 project
+events on each stream. The direct relay delivered 1,249 gzip bytes and
+decoded to 7,717 bytes. The multiplexed relay delivered 1,056 gzip bytes and
+decoded to 8,703 bytes. These totals include stream setup frames. The
+surrogate file read delivered 37,914 Brotli bytes and decoded to 102,172
+bytes.
 
 The first "after" run showed the relayed `/events` stream still identity:
 the leaf gateway marks its event streams `Cache-Control: no-store,
@@ -139,9 +152,10 @@ needs two machines). It stays under "Needs live evidence or user approval".
   client asked to have coded is held, within the dynamic proxy budget and
   the 48 MiB bound, then sent through `prepareCompressedBody` and
   `writePreparedBody`. A body the leaf coded is reserved at four times its
-  coded length, grown when it outgrows that, and compressed afresh. Errors,
-  truncation and an over-budget body go out identity with no
-  `content-encoding`.
+  declared coded length, grown when it outgrows that, and compressed afresh.
+  A body without a declared length streams immediately. The reservation stays
+  with the bytes until the response settles or a buffered fallback drains.
+  Eligible representations carry `Vary: Accept-Encoding`.
 - **G-1, streams.** A relayed event stream and the multiplexed stream write
   through a `RelayEventSink`: gzip with `Z_SYNC_FLUSH` per write inside the
   eight streaming slots, or identity when no slot is free or the client did
@@ -152,13 +166,11 @@ needs two machines). It stays under "Needs live evidence or user approval".
   `.ts.net`) marks an `https` route `localNetwork`. The relay, the
   multiplexer and `NodeEventStream` then ask that leaf for `identity`. An
   SSH route, which is a loopback forward of a remote host, is not marked.
-- **G-6.** `relayedInvokeCommand` reads `{"command":"<name>"` from the front
-  of the body. The prefix path applies only when the body ends in `}`, has
-  no second `"command"` key and no `\u` escape; otherwise it falls back to
-  `JSON.parse`. It therefore always names the command the leaf will run.
-  The body is forwarded as a view over the buffer, not a copy.
+- **G-6.** `relayedInvokeCommand` fully parses the size-bounded body so the
+  command node can reject malformed JSON before forwarding. Valid requests
+  forward a view over the original buffer.
 - **G-11.** `NodeEventStream` with `payloadJson` hands back the payload's
-  own text when the frame is exactly `{"event":…,"payload":…}`
+  own text when the frame is exactly `{"event":…,"payload":…}` with single-line payload JSON
   (`gatewayPayloadJson`). The relay remembers it on the frame
   (`withSerializedJson`), and the replay ring splices it rather than
   serialising the parsed copy.
@@ -170,8 +182,8 @@ needs two machines). It stays under "Needs live evidence or user approval".
   object, so an unchanged project is never serialised again.
 - **R-4.** `PortalStore` reads only the node a `node-summary-changed` names
   (`get_node_summaries({ nodeIds })`). A reconnect, a registry or status
-  change, a node it does not hold, or a node the answer omits reads
-  everything. A change naming the command node itself reads nothing, since
+  change, a rejected scoped read, a node it does not hold, or a node the
+  answer omits reads everything. A change naming the command node itself reads nothing, since
   the portal holds no self summary. Equal nodes keep their objects, and an
   unchanged read publishes nothing. The provider now supplies a stable
   scope (`useFederationScope`); consumers select slices (`usePortalSelfId`,
@@ -198,14 +210,14 @@ needs two machines). It stays under "Needs live evidence or user approval".
    the provider. The provider is mounted from `App.tsx`, an item 1004 file,
    and tests render it without a node scope, so a projection there would
    have needed both changed.
-3. **A leaf's `no-transform` event stream is compressed on the client hop.**
+3. **The relay negotiates coding for the leaf gateway's native event stream.**
    - *Options:* honour `no-transform` on relayed event streams (they stay
      identity); or let the relay choose the stream's coding and keep the
      directive on its own head (chosen).
    - *Why:* the leaf gateway puts `no-transform` on every event stream it
      serves, and gzips that same stream itself for a client that asks. The
-     relay serves it as the same application. Buffered bodies marked
-     `no-transform` still pass through untouched.
+     relay serves it as the same application. Loopback applications keep
+     their `no-transform` directive, including on event streams.
    - *Review:* flagged in the pull request's "Needs a look".
 
 ### Tests
@@ -249,3 +261,7 @@ needs two machines). It stays under "Needs live evidence or user approval".
 - 2026-12-06: implemented G-1, G-3, G-6, G-11, R-4 and R-7 with their tests,
   and took the after figures on the same two profiles.
 - 2026-12-06: the profiles were stopped and reset.
+- 2026-12-06: fixed relay cancellation, reservation lifetime, representation
+  negotiation, replay and invoke validation. Preserved unchanged warm-scope
+  projections and added full-read recovery after scoped read failures.
+  Reran the benchmark with decoded event counts.

@@ -138,7 +138,9 @@ export function createValidationTestCountScanner(
     if (!buckets.has(prefix) && buckets.size >= 64) return;
     const state = buckets.get(prefix) ?? { skipped: 0, headers: new Set<string>() };
     const excluded = /^\s*(\d+) (?:skip|todo)$/.exec(body);
-    const header = /^(\S.*):$/.exec(body)?.[1];
+    // Under GitHub Actions Bun wraps each file's results in a log group, so
+    // its header reads `::group::<file>:`; the file is the same.
+    const header = /^(?:::group::)?(\S.*):$/.exec(body)?.[1];
     const ran = /^Ran (\d+) tests? across (\d+) files?\./.exec(body);
     if (excluded) {
       state.skipped += Number(excluded[1]);

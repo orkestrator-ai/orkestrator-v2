@@ -24,11 +24,14 @@ describe("backend entrypoint logging", () => {
         // cannot affect other suites. Stop at the SSH setup boundary, after the
         // real standalone logging installer and before backend construction,
         // listeners, provider discovery or any persistent application work.
+        // That setup runs in main.ts's first lifetime stage, so the boundary
+        // ends startup through the real failure path: a startup.failed record
+        // naming it, then exit 1.
         const source = `
         import { mock } from "bun:test";
         import { createLogger } from "@orkestrator/protocol/logger";
         const boundary = new Error("logging startup boundary");
-        mock.module("./core/fix-path.ts", () => ({ fixPath() {} }));
+        mock.module("./core/fix-path.ts", () => ({ fixPath: async () => {} }));
         mock.module("./ssh-agent-socket.ts", () => ({
           configureSshAgentSocketEnvironment() {
             if (process.env.ORKESTRATOR_DESKTOP_SUPERVISED !== undefined) {
@@ -44,14 +47,8 @@ describe("backend entrypoint logging", () => {
         process.argv = [process.execPath, "main.ts", "--data-dir", ${JSON.stringify(dataDir)},
           "--runtime-flavor", ${JSON.stringify(supervised ? "production" : "agent-test")},
           "--port", "0", "--control-port", "0", "--loopback-client-port", "0"];
-        let stopped = false;
-        try { await import("./main.ts"); }
-        catch (error) { if (error !== boundary) throw error; stopped = true; }
-        if (!stopped) throw new Error("startup boundary was not reached");
-        await Promise.all([
-          new Promise(resolve => process.stdout.write("", resolve)),
-          new Promise(resolve => process.stderr.write("", resolve)),
-        ]);
+        await import("./main.ts");
+        throw new Error("startup boundary was not reached");
       `;
         const child = spawnSync(process.execPath, ["--no-env-file", "--eval", source], {
           cwd: import.meta.dir,
@@ -70,10 +67,13 @@ describe("backend entrypoint logging", () => {
           maxBuffer: 64 * 1024,
         });
         if (child.error) throw child.error;
-        if (child.status !== 0)
-          throw new Error(`Entrypoint exited ${child.status}: ${child.stderr}`);
         const output = child.stdout + child.stderr;
         const lines = output.trim().split("\n");
+        const stoppedAtBoundary = lines.some(
+          (line) => line.includes("startup.failed") && line.includes("logging startup boundary"),
+        );
+        if (child.status !== 1 || !stoppedAtBoundary)
+          throw new Error(`Entrypoint exited ${child.status}: ${child.stderr}`);
         expect(output).not.toContain("saved-machines.attached");
         if (expectedFormat === "json") {
           const records = lines.flatMap((line) => {

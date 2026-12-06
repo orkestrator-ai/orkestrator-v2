@@ -45,7 +45,8 @@ repeat hashing, sizing or ledger reads within one read.
 - [x] **Baseline.** Add a harness workload that counts bridge requests per pipeline pass against a counting stub bridge that reports revisions (and one that does not), and one that counts OpenCode HTTP requests per idle observer round. Record both before changing anything.
 - [x] **L-1.** Let a pipeline pass use the conditional state read: route the pass's status read through `stateReads`, or let `revisionGate` issue the conditional read for a session it has not seen when the bridge reports revisions. A bridge without revisions keeps the full read.
 - [x] **L-1, same pattern elsewhere.** Check Multi Review's consolidation step (`build-pipeline/review-fanout.ts:1427-1445` is an unverified lead) and fix it in the same change if it repeats the pattern.
-- [x] **T-2.** Read the session once per round and share it; answer state from a view keyed on the session revision while the event stream is live; move the transcript's `getSession` after the `unchanged` check.
+- [ ] ~~**T-2.** Read the session once per round and share it; answer state from a view keyed on the session revision while the event stream is live; move the transcript's `getSession` after the `unchanged` check.~~ Struck 2026-12-06: with the event stream down an idle round still reads the session twice (from 4), once for the transcript and once shared by status and state; see Notes, "Struck boxes".
+- [x] **T-2, as built.** Share one session read between the round's status and state; answer state from a view keyed on the session revision while the event stream is live; move the transcript's `getSession` after the `unchanged` check (one read per idle round with the stream live).
 - [x] **T-5.** Reuse the previous view and token when the bridge answered `unchanged` and the backend-side inputs match.
 - [x] **T-6.** Size the settled projection from the per-row memo the cache already keeps.
 - [x] **T-7.** Read the ledger revision once per transcript read and pass it through.
@@ -54,7 +55,8 @@ repeat hashing, sizing or ledger reads within one read.
 
 ## Tests
 
-- [x] The harness counters: a pipeline pass over an unchanged session makes one conditional request; an idle OpenCode round issues one `getSession`.
+- [ ] ~~The harness counters: a pipeline pass over an unchanged session makes one conditional request; an idle OpenCode round issues one `getSession`.~~ Struck 2026-12-06: true with the event stream live, but an idle round with the stream down issues two (workload `q`: 4 to 2); see Notes, "Struck boxes".
+- [x] The harness counters, as built: a pipeline pass over an unchanged session makes one conditional request; an idle OpenCode round with the event stream live issues one `getSession`.
 - [x] A pending approval raised between two passes is seen by the next pass and still denied on timeout within its 2 s budget.
 - [x] A bridge that reports no revisions gets full side-route reads, as today.
 - [x] An OpenCode state change is visible within one round with the stream live and with the stream down.
@@ -85,7 +87,8 @@ repeat hashing, sizing or ledger reads within one read.
 ## Done when
 
 - [x] Before and after counters for a pipeline pass and an OpenCode round are in Notes.
-- [x] No pipeline pass issues an unconditional side-route read against a bridge that reports revisions.
+- [ ] ~~No pipeline pass issues an unconditional side-route read against a bridge that reports revisions.~~ Struck 2026-12-06: a pass over a session whose revision moved still reads every side route in full (workload `p`, moving cases: 60 Claude and 40 Codex side-route reads in 20 passes, as before), because the side routes have no conditional form; see Notes, "Struck boxes".
+- [x] No pipeline pass over an unchanged session issues a side-route read against a bridge that reports revisions (workload `p`: 60 to 0 for Claude, 40 to 0 for Codex).
 
 ## Validation
 
@@ -273,6 +276,29 @@ allocates no key array.
   request-id recovery. Raw v1 rows were chosen over v2 summaries because they
   are the rows `/messages` returns, so the copy stays equal to the provider's.
 
+### Struck boxes (2026-12-06)
+
+Acceptance review found three ticked boxes that the Notes above showed were
+only partly done. Each is struck with its reason, and a narrower ticked box
+beside it covers only the part that is done.
+
+- **Work, T-2** ("Read the session once per round and share it; ..."):
+  struck. With the event stream live an idle round reads the session once
+  (workload `q`: 4 to 1). With it down the round still reads it twice (4 to
+  2; 11 to 9 requests): the transcript's read and the read shared by status
+  and state. Joining the transcript's read too would hand the state round a
+  read started before its run boundary (Decisions taken, T-2), which this
+  item does not trade away. Closing the gap needs an ordering change and
+  belongs in a new item if wanted.
+- **Tests, the harness counters** ("... an idle OpenCode round issues one
+  `getSession`"): struck for the same stream-down round. The pipeline half
+  and the stream-live OpenCode half hold and are kept as a narrowed box.
+- **Done when, no unconditional side-route read**: struck. An unchanged pass
+  makes none (60 to 0 for Claude, 40 to 0 for Codex in 20 passes), but a pass
+  over a session whose revision moved reads every side route in full, as it
+  did before (60 and 40). The bridges serve no conditional side-route read,
+  so removing those needs a bridge change outside this item.
+
 ### Open: T-9 sealing inside a turn (needs maintainer sign-off)
 
 Decision 3's second option, sealing the transcript tail at row boundaries
@@ -286,8 +312,9 @@ to accept more, smaller sealed chunks. It stays open for the maintainer.
 - **T-2 with the event stream down** still reads the session twice per idle
   round (from 4): the transcript and the state round are separate provider
   calls, and sharing across them would hand the state round a read started
-  before its run boundary. The T-2 boxes are ticked for the round the plan
-  measures, with the stream live (one read); the stream-down count is above.
+  before its run boundary. The boxes that claimed one read for every round
+  are struck (see "Struck boxes"); the narrowed boxes cover the stream-live
+  round only.
 - **OpenCode revert markers from another client.** Whether OpenCode 2.x emits
   a session event when another client (a TUI in a terminal tab) stages or
   clears a revert was not verified. The live-stream fixtures suppress the
@@ -327,3 +354,6 @@ to accept more, smaller sealed chunks. It stays open for the maintainer.
 - 2026-12-06: T-2 and to-do 8102 open question 5 (`b40b7b906`).
 - 2026-12-06: L-1, the consolidation step and T-9 (`69c36f2ce`); after
   counters recorded.
+- 2026-12-06: acceptance review; struck the T-2 Work box, the harness-counter
+  Test box and the side-route Done-when box as partial, with narrowed ticked
+  boxes for the parts that are done.

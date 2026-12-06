@@ -9,9 +9,13 @@
  * every PR of its group in one aliased query, and the other members' polls in
  * the next few seconds are answered from that reading without a process.
  *
- * Containers are not batched. Each one sources its own runtime credential and
- * the backend cannot prove two of them equal, so no credential crosses an
- * environment boundary; they keep the per-PR path.
+ * A container sources its own runtime credential, and the backend cannot
+ * prove two of them equal, so no container credential crosses an environment
+ * boundary. A container's PR first asks the host's group (the host's own
+ * credential reads it when it can), and otherwise a group of its own whose
+ * query runs inside that container (`PrBatchGroup.containerId`): one
+ * `docker exec` for the PR and its rollup instead of two (efficiency plan
+ * 3003, L-7).
  *
  * The reader is an optimisation only. Anything it cannot answer (a member
  * GitHub left out, an unparseable or failed batch, a PR on another host)
@@ -39,6 +43,11 @@ export const PR_BATCH_EXCLUDED_MS = 10 * 60_000;
 /** Same budget as one per-PR lookup (`PR_DETECTION_TIMEOUT_MS`). */
 export const PR_BATCH_TIMEOUT_MS = 30_000;
 const MAX_GROUPS = 16;
+/**
+ * Container groups (one per container) are bounded on their own, so many
+ * containers never evict the host's groups.
+ */
+const MAX_CONTAINER_GROUPS = 64;
 const MAX_MEMBERS_PER_GROUP = 64;
 /** One page of rollup contexts, as `git/pr-required-checks.ts` reads; more leaves the rollup to `gh pr view`. */
 const CONTEXT_PAGE = 100;
@@ -50,6 +59,8 @@ const CONTEXT_PAGE = 100;
 export interface PrBatchGroup {
   key: string;
   host: string;
+  /** The query runs in this container, with its own runtime credential; absent on the host. */
+  containerId?: string;
 }
 
 export interface PrBatchReading {
@@ -92,6 +103,8 @@ interface GroupState {
   excluded: Map<string, number>;
   suspendedUntil: number;
   flights: Set<Flight>;
+  /** Whether the group's query runs in a container. */
+  container: boolean;
 }
 
 const PULL_REQUEST_FIELDS = [
@@ -253,7 +266,7 @@ export class PrMonitorBatchReader {
     const member = prBatchMember(url);
     if (!member) return null;
     const now = this.now();
-    const state = this.groupState(group.key);
+    const state = this.groupState(group);
     if ((state.excluded.get(url) ?? 0) > now) return null;
     state.excluded.delete(url);
     state.members.delete(url);
@@ -389,21 +402,43 @@ export class PrMonitorBatchReader {
     return promise;
   }
 
-  private groupState(groupKey: string): GroupState {
+  private groupState(group: PrBatchGroup): GroupState {
+    const groupKey = group.key;
     let state = this.groups.get(groupKey);
     if (state) {
       this.groups.delete(groupKey);
       this.groups.set(groupKey, state);
       return state;
     }
-    while (this.groups.size >= MAX_GROUPS) {
-      const oldest = this.groups.keys().next().value;
-      if (oldest === undefined) break;
-      this.dropGroup(oldest);
+    // Each kind evicts only its own least recently used group.
+    const container = group.containerId !== undefined;
+    const sameKind = () =>
+      Array.from(this.groups).filter(([, other]) => other.container === container);
+    for (
+      let kind = sameKind();
+      kind.length >= (container ? MAX_CONTAINER_GROUPS : MAX_GROUPS);
+      kind = sameKind()
+    ) {
+      this.dropGroup(kind[0]![0]);
     }
-    state = { members: new Map(), excluded: new Map(), suspendedUntil: 0, flights: new Set() };
+    state = {
+      members: new Map(),
+      excluded: new Map(),
+      suspendedUntil: 0,
+      flights: new Set(),
+      container,
+    };
     this.groups.set(groupKey, state);
     return state;
+  }
+
+  /** Groups held, by kind (tests and diagnostics). */
+  groupCount(kind: "host" | "container"): number {
+    let count = 0;
+    for (const state of this.groups.values()) {
+      if (state.container === (kind === "container")) count++;
+    }
+    return count;
   }
 
   private boundMembers(groupKey: string, state: GroupState, now: number): void {

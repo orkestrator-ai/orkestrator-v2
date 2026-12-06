@@ -160,8 +160,9 @@ export class KanbanRepository {
   }
 
   /** One ticket by id: reads its row alone (efficiency 2001, S-2). */
-  async getKanbanTask(taskId: string): Promise<KanbanTask | null> {
-    const task = this.board.task(taskId);
+  async getKanbanTask(taskId: string, projectId?: string): Promise<KanbanTask | null> {
+    const task =
+      projectId === undefined ? this.board.task(taskId) : this.board.projectTask(projectId, taskId);
     return task ? normalizeKanbanTask(task) : null;
   }
 
@@ -173,8 +174,8 @@ export class KanbanRepository {
     projectId: string,
     environmentId: string,
   ): Promise<KanbanTask | null> {
-    const taskId = this.board.projectTaskIdForEnvironment(projectId, environmentId);
-    return taskId ? this.getKanbanTask(taskId) : null;
+    const task = this.board.taskForEnvironment(projectId, environmentId);
+    return task ? normalizeKanbanTask(task) : null;
   }
 
   /**
@@ -312,8 +313,7 @@ export class KanbanRepository {
     requestId: string,
   ): Promise<KanbanTask | null> {
     const id = stableKanbanId(`ticket:${projectId}`, requestId);
-    const task = this.board.task(id);
-    return task && task.projectId === projectId ? normalizeKanbanTask(task) : null;
+    return this.getKanbanTask(id, projectId);
   }
 
   /**
@@ -625,7 +625,7 @@ export class KanbanRepository {
         Math.max(
           -1,
           ...this.board
-            .projectRows(task.projectId)
+            .projectTicketFacts(task.projectId)
             .filter(
               (candidate) =>
                 candidate.projectId === task.projectId &&

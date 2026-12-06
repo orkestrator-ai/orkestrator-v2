@@ -220,7 +220,8 @@ export class SessionsRepository {
    * to commit; returning without calling it writes nothing. The revision
    * compare-and-swap and the container-generation guard belong in `mutate`, so
    * they are checked against the row this transaction commits over. A saved
-   * layout is announced after the commit.
+   * layout is announced after the commit. A batch collects its changed
+   * layout IDs and announces them after its outer transaction commits.
    */
   private updatePaneLayoutRow<T>(
     environmentId: string,
@@ -228,6 +229,7 @@ export class SessionsRepository {
       previous: PersistedPaneLayout | undefined,
       save: (layout: PersistedPaneLayout) => PersistedPaneLayout,
     ) => T,
+    changedLayouts?: string[],
   ): T {
     let saved = false;
     const result = this.context.updateStoreRow(
@@ -245,7 +247,10 @@ export class SessionsRepository {
       },
       { unreadableRow: "replace" },
     );
-    if (saved) this.context.changes.announce("pane-layout", environmentId);
+    if (saved) {
+      if (changedLayouts) changedLayouts.push(environmentId);
+      else this.context.changes.announce("pane-layout", environmentId);
+    }
     return result;
   }
 
@@ -1145,33 +1150,41 @@ export class SessionsRepository {
    */
   async clearBackendTerminalSessionIds(environmentId?: string): Promise<number> {
     return this.enqueuePaneLayoutMutation(async () => {
-      // One row transaction per layout: a backend restart clears every
-      // environment's, an environment restart only its own.
       const keys = environmentId ? [environmentId] : await this.paneLayoutKeys();
-      let cleared = 0;
-      for (const key of keys) {
-        cleared += this.updatePaneLayoutRow(key, (previous, save) => {
-          if (!previous) return 0;
-          const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
-          let count = 0;
-          for (const leaf of paneLayoutLeaves(root)) {
-            for (const tab of leaf.tabs) {
-              if (!("backendTerminalSessionId" in tab)) continue;
-              delete tab.backendTerminalSessionId;
-              count += 1;
-            }
-          }
-          if (count === 0) return 0;
-          assertPaneLayoutRootWithinBounds(root);
-          save({
-            ...previous,
-            root: root as PersistedPaneLayout["root"],
-            updatedAt: nowIso(),
-            revision: previous.revision + 1,
-          });
-          return count;
-        });
-      }
+      const changedLayouts: string[] = [];
+      // A restart publishes all cleared layouts together, or none on failure.
+      const cleared = this.context.database.transaction(() => {
+        let cleared = 0;
+        for (const key of keys) {
+          cleared += this.updatePaneLayoutRow(
+            key,
+            (previous, save) => {
+              if (!previous) return 0;
+              const root = JSON.parse(JSON.stringify(previous.root)) as unknown;
+              let count = 0;
+              for (const leaf of paneLayoutLeaves(root)) {
+                for (const tab of leaf.tabs) {
+                  if (!("backendTerminalSessionId" in tab)) continue;
+                  delete tab.backendTerminalSessionId;
+                  count += 1;
+                }
+              }
+              if (count === 0) return 0;
+              assertPaneLayoutRootWithinBounds(root);
+              save({
+                ...previous,
+                root: root as PersistedPaneLayout["root"],
+                updatedAt: nowIso(),
+                revision: previous.revision + 1,
+              });
+              return count;
+            },
+            changedLayouts,
+          );
+        }
+        return cleared;
+      }, "pane-layouts");
+      for (const key of changedLayouts) this.context.changes.announce("pane-layout", key);
       return cleared;
     });
   }

@@ -61,13 +61,42 @@ describe("coordinator read snapshot", () => {
           ...current!,
           conversations: current!.conversations.map((item) => ({ ...item, title: "Two" })),
         }));
-        const second = await storage.coordinators.readCoordinatorSnapshot();
+        loads.mockClear();
+        const [second, concurrent] = await Promise.all([
+          storage.coordinators.readCoordinatorSnapshot(),
+          storage.coordinators.readCoordinatorSnapshot(),
+        ]);
+        expect(concurrent).toBe(second);
+        expect(coordinatorLoads()).toBe(1);
         expect(second).not.toBe(first);
         expect(second.workspaces[0]?.conversations[0]?.title).toBe("Two");
         // The frozen copy is never handed to a writer.
         expect((await storage.coordinators.listCoordinatorWorkspaces())[0]).not.toBe(
           second.workspaces[0],
         );
+      } finally {
+        loads.mockRestore();
+      }
+    });
+  });
+
+  test("a failed shared load can be retried at the same revision", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const context = storageInternals(storage).context;
+      const loads = spyOn(context, "loadJson").mockRejectedValueOnce(
+        new Error("injected load failure"),
+      );
+      try {
+        const snapshots = await Promise.allSettled([
+          storage.coordinators.readCoordinatorSnapshot(),
+          storage.coordinators.readCoordinatorSnapshot(),
+        ]);
+        expect(snapshots.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+        expect(loads).toHaveBeenCalledTimes(1);
+        await expect(storage.coordinators.readCoordinatorSnapshot()).resolves.toMatchObject({
+          workspaces: [],
+        });
+        expect(loads).toHaveBeenCalledTimes(2);
       } finally {
         loads.mockRestore();
       }

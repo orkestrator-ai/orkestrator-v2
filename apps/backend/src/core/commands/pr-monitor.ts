@@ -59,8 +59,6 @@ interface TaskLookup {
   kanbanRevision: number | null;
   pipelineRevision: number | null;
   task: PrMonitorKanbanTask | null;
-  /** The ticket the environment was linked to directly, re-checked first. */
-  directTaskId: string | null;
 }
 
 /** Lookups per storage instance, bounded: entries are cheap to rebuild. */
@@ -102,8 +100,8 @@ function copyTask(task: PrMonitorKanbanTask | null): PrMonitorKanbanTask | null 
  * The answer is remembered with the Kanban and pipeline store revisions it was
  * read at, and reused while both are unchanged: every ticket write moves the
  * Kanban revision, so a PR state the monitor itself stored is seen on the next
- * check. When a revision moves, the remembered ticket is re-read as one row;
- * only a changed link reads the project's link fields again.
+ * check. When either revision moves, reselect the first link in stored order
+ * from the project's link fields before reading the ticket body.
  */
 export async function findKanbanTaskForEnvironment(
   storage: StorageService,
@@ -130,12 +128,7 @@ export async function findKanbanTaskForEnvironment(
     return copyTask(cached.task);
   }
 
-  let direct: StoredKanbanTask | null = null;
-  if (cached?.projectId === projectId && cached.directTaskId) {
-    const known = await storage.kanban.getKanbanTask(cached.directTaskId);
-    if (known?.projectId === projectId && known.environmentId === environmentId) direct = known;
-  }
-  direct ??= await storage.kanban.findKanbanTaskForEnvironment(projectId, environmentId);
+  const direct = await storage.kanban.findKanbanTaskForEnvironment(projectId, environmentId);
 
   let task: PrMonitorKanbanTask | null = direct ? monitorTask(direct) : null;
   if (!task) task = await findPipelineTask(storage, projectId, environmentId);
@@ -146,7 +139,6 @@ export async function findKanbanTaskForEnvironment(
     kanbanRevision,
     pipelineRevision,
     task,
-    directTaskId: direct?.id ?? null,
   });
   while (lookups.size > MAX_TASK_LOOKUPS) {
     lookups.delete(lookups.keys().next().value!);
@@ -168,8 +160,8 @@ async function findPipelineTask(
     if (typeof snapshot?.taskId !== "string" || !snapshot.taskId) continue;
     const source = snapshot.source as Record<string, unknown> | undefined;
     if (source !== undefined && source?.type !== "kanban") continue;
-    const task = await storage.kanban.getKanbanTask(snapshot.taskId);
-    if (task?.projectId === projectId) return monitorTask(task);
+    const task = await storage.kanban.getKanbanTask(snapshot.taskId, projectId);
+    if (task) return monitorTask(task);
     // The pipeline knows the task id but the task body is not in this
     // project's board (or was pruned); operate on the id alone.
     return {

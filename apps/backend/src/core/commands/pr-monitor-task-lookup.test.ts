@@ -1,6 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { createEnvironment } from "../storage/service.js";
-import { storageInternals, withTemporaryStorage } from "../storage/test-support.js";
+import {
+  readStoredValue,
+  seedStore,
+  storageInternals,
+  withTemporaryStorage,
+} from "../storage/test-support.js";
+import type { KanbanTask } from "../storage/shared.js";
 import { findKanbanTaskForEnvironment } from "./pr-monitor.js";
 
 /**
@@ -55,11 +61,11 @@ describe("PR monitor task lookup", () => {
           status: "review",
           prState: "open",
         });
-        // The remembered ticket is re-read as one row; the link fields are not.
+        // A revision change reselects by projected fields and reads one body.
         expect(
           rows.mock.calls.filter(([file]) => String(file).endsWith("kanban.json")),
         ).toHaveLength(1);
-        expect(fields.mock.calls).toHaveLength(0);
+        expect(fields.mock.calls).toHaveLength(1);
       } finally {
         loads.mockRestore();
         rows.mockRestore();
@@ -90,6 +96,48 @@ describe("PR monitor task lookup", () => {
         source: { type: "kanban" },
       });
       expect((await findKanbanTaskForEnvironment(storage, environment.id))?.taskId).toBe(first.id);
+    });
+  });
+  test("reselects the first link when the previous ticket stays linked", async () => {
+    await withTemporaryStorage(async (storage) => {
+      const environment = createEnvironment("proj-1", { environmentType: "local" });
+      await storage.addEnvironment(environment);
+      const first = await storage.kanban.addKanbanTask("proj-1", "First", "");
+      const second = await storage.kanban.addKanbanTask("proj-1", "Second", "");
+      await storage.kanban.updateKanbanTask(second.id, { environmentId: environment.id });
+      await expect(findKanbanTaskForEnvironment(storage, environment.id)).resolves.toMatchObject({
+        taskId: second.id,
+      });
+
+      await storage.kanban.updateKanbanTask(first.id, { environmentId: environment.id });
+      await expect(
+        storage.kanban.findKanbanTaskForEnvironment("proj-1", environment.id),
+      ).resolves.toMatchObject({ id: first.id });
+      await expect(findKanbanTaskForEnvironment(storage, environment.id)).resolves.toMatchObject({
+        taskId: first.id,
+      });
+    });
+  });
+
+  test("finds the pipeline's project-local ticket on a document board", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      const environment = createEnvironment("proj-1", { environmentType: "local" });
+      await storage.addEnvironment(environment);
+      const task = await storage.kanban.addKanbanTask("proj-1", "Local", "");
+      const [row] = readStoredValue<KanbanTask[]>(dataDir, "kanban.json")!;
+      seedStore(dataDir, "kanban.json", [
+        { ...row!, projectId: "proj-2", status: "done" },
+        { ...row!, status: "review" },
+      ]);
+      await storage.saveBuildPipeline("pipeline-1", "proj-1", environment.id, 1, {
+        taskId: task.id,
+        source: { type: "kanban" },
+      });
+
+      await expect(findKanbanTaskForEnvironment(storage, environment.id)).resolves.toMatchObject({
+        taskId: task.id,
+        status: "review",
+      });
     });
   });
 });

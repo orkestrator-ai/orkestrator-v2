@@ -288,9 +288,10 @@ row by key the same way. `listStoreRowKeysByOwner` lists one owner's keys
 without reading a value, plus the store's rows that have no owner, for the
 caller to check. `loadStoreRowFieldsByOwner` reads named top-level fields of
 one owner's rows with SQLite's `json_extract`, so JavaScript parses none of
-them (an array or object field arrives as its JSON text, a row that is not
-JSON is skipped); it answers `undefined` for a store held as a document or
-buffered by an atomic scope, where the caller reads rows instead. A Kanban
+them. Boolean fields arrive as 1 or 0, arrays and objects as JSON text,
+and invalid JSON rows are skipped. The lookup answers `undefined` for a
+store held as a document or buffered by an atomic scope, where the caller
+reads rows instead. A Kanban
 column move or create decides the ticket's order from one board's `id`,
 `status`, `order` and `labels` this way rather than parsing the board.
 
@@ -483,7 +484,8 @@ from that.
   backend tab metadata merge inside that row's transaction, so a focus change
   reads and writes one layout, and another environment's unreadable row is
   neither read nor rewritten. Clearing backend terminal ids walks the keys and
-  writes one row each. The store is in `LEASED_ROW_STORES`.
+  writes one row each in a single transaction, then announces the changed
+  layouts after commit. The store is in `LEASED_ROW_STORES`.
 
   Terminal sessions take no lease, because no writer awaits. Each mutation is one
   transaction over only the rows it names: `updateStoreRow` for one session, and
@@ -589,7 +591,8 @@ so a caller that changes what it read uses the mutable loaders.
 The coordinator store's 2 s readers (the activity sweep's coordinator-runtime
 pass and the mail directory sync) read `readCoordinatorSnapshot`: the
 workspaces and workflow records decoded once per committed revision and
-deeply frozen, an unchanged store costing one revision query. It is a
+deeply frozen. Concurrent readers share the load, and an unchanged store
+costs one revision query. It is a
 document-shaped envelope, so a changed store is decoded whole; inside an
 atomic scope that buffers it, the buffered value is read and nothing kept.
 The mail directory selects and orders its whole-directory listing once per

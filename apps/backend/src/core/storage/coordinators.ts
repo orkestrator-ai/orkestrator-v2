@@ -79,8 +79,12 @@ export interface CoordinatorReadSnapshot {
 }
 
 export class CoordinatorsRepository {
-  /** One snapshot, for the connection and revision it was read at. */
-  private readSnapshot: { database: StorageDatabase; value: CoordinatorReadSnapshot } | null = null;
+  /** The current connection and revision's snapshot, including while it loads. */
+  private readSnapshot: {
+    database: StorageDatabase;
+    revision: number | null;
+    value: Promise<CoordinatorReadSnapshot>;
+  } | null = null;
   private workflowStoreStateCache: {
     revision: number;
     at: number;
@@ -471,18 +475,25 @@ export class CoordinatorsRepository {
     const database = this.context.database;
     const revision = this.coordinatorStoreRevision();
     const cached = this.readSnapshot;
-    if (cached?.database === database && cached.value.revision === revision) {
+    if (cached?.database === database && cached.revision === revision) {
       recurringWorkMetrics.work("storage-stat");
       return cached.value;
     }
-    const store = await this.loadCoordinatorStore();
-    const value = deepFreeze({
-      revision,
-      workspaces: Object.values(store.workspaces),
-      workflows: store.workflows,
-    });
-    this.readSnapshot = { database, value };
-    return value;
+    const value = this.loadCoordinatorStore().then((store) =>
+      deepFreeze({
+        revision,
+        workspaces: Object.values(store.workspaces),
+        workflows: store.workflows,
+      }),
+    );
+    const entry = { database, revision, value };
+    this.readSnapshot = entry;
+    try {
+      return await value;
+    } catch (error) {
+      if (this.readSnapshot === entry) this.readSnapshot = null;
+      throw error;
+    }
   }
 
   async listCoordinatorWorkflowAssociations(

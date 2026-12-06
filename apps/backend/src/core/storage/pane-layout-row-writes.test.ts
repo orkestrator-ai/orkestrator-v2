@@ -35,6 +35,17 @@ const otherLayout = (environmentId: string) => ({
   revision: 7,
 });
 
+function layoutWithTerminal(environmentId: string) {
+  const layout = otherLayout(environmentId);
+  return {
+    ...layout,
+    root: {
+      ...layout.root,
+      tabs: [{ id: "a", type: "plain", backendTerminalSessionId: `pty-${environmentId}` }],
+    },
+  };
+}
+
 async function containerEnvironment(storage: StorageService, containerId: string) {
   const environment = createEnvironment("project-1");
   environment.containerId = containerId;
@@ -143,6 +154,64 @@ describe("pane-layout row writes", () => {
       const saved = await storage.savePaneLayout(environment.id, { ...layout, root: root("b") }, 1);
       expect(saved.revision).toBe(2);
       // Clearing terminal ids walks every row and skips the unreadable one.
+      await expect(storage.clearBackendTerminalSessionIds()).resolves.toBe(0);
+    });
+  });
+  test("restart cleanup rolls back the first row and suppresses announcements if the second fails", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      const before = { first: layoutWithTerminal("first"), second: layoutWithTerminal("second") };
+      seedStore(dataDir, "pane-layouts.json", before);
+      const database = storageDatabase(storage);
+      const revision = database.storeRevision("pane-layouts");
+      database.db.run(`
+        CREATE TEMP TRIGGER fail_second_layout BEFORE UPDATE ON store_rows
+        WHEN NEW.store = 'pane-layouts' AND NEW.key = 'second'
+        BEGIN SELECT RAISE(ABORT, 'injected layout write failure'); END
+      `);
+      const announce = spyOn(storageInternals(storage).context.changes, "announce");
+      try {
+        await expect(storage.clearBackendTerminalSessionIds()).rejects.toThrow(
+          "injected layout write failure",
+        );
+        expect(database.storeRevision("pane-layouts")).toBe(revision);
+        expect(readStoredValue(dataDir, "pane-layouts.json")).toEqual(before);
+        expect(database.readStoreRow("pane-layouts", "first")).toEqual(before.first);
+        expect(announce).not.toHaveBeenCalled();
+
+        database.db.run("DROP TRIGGER fail_second_layout");
+        await expect(storage.clearBackendTerminalSessionIds()).resolves.toBe(2);
+        expect(announce.mock.calls).toEqual([
+          ["pane-layout", "first"],
+          ["pane-layout", "second"],
+        ]);
+      } finally {
+        announce.mockRestore();
+      }
+    });
+  });
+
+  test("restart cleanup enumerates layouts from a legacy document", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      const before = { first: layoutWithTerminal("first"), second: layoutWithTerminal("second") };
+      seedStore(dataDir, "pane-layouts.json", before);
+      const database = storageDatabase(storage);
+      database.transaction(() => {
+        database.db.run("DELETE FROM store_rows WHERE store = 'pane-layouts'");
+        database.db.run(
+          "UPDATE stores SET mode = 'document', document = ?, revision = revision + 1 WHERE name = 'pane-layouts'",
+          [JSON.stringify(before)],
+        );
+      });
+      expect(database.readStoreHeader("pane-layouts")?.mode).toBe("document");
+
+      await expect(storage.clearBackendTerminalSessionIds()).resolves.toBe(2);
+      const after = readStoredValue<typeof before>(dataDir, "pane-layouts.json")!;
+      for (const layout of Object.values(after)) {
+        expect(layout.revision).toBe(8);
+        expect(layout.root.tabs).toHaveLength(1);
+        expect(layout.root.tabs[0]).toMatchObject({ id: "a", type: "plain" });
+        expect(layout.root.tabs[0]).not.toHaveProperty("backendTerminalSessionId");
+      }
       await expect(storage.clearBackendTerminalSessionIds()).resolves.toBe(0);
     });
   });

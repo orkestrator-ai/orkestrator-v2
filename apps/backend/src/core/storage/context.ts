@@ -220,7 +220,6 @@ export class StorageContext {
     return result;
   }
 
-  /** The open atomic scope, if any; a closed one no longer buffers. */
   /**
    * Whether an open {@link atomically} scope holds an uncommitted write to
    * this file's store, so a committed-revision cache must not answer for it.
@@ -230,6 +229,7 @@ export class StorageContext {
     return store !== null && this.openAtomicScope()?.writes.has(store) === true;
   }
 
+  /** The open atomic scope, if any; a closed one no longer buffers. */
   private openAtomicScope(): AtomicStorageScope | undefined {
     const scope = this.atomicScope.getStore();
     return scope && !scope.closed ? scope : undefined;

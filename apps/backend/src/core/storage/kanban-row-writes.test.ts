@@ -134,4 +134,95 @@ describe("Kanban ticket row writes", () => {
       expect(readStoredValue<KanbanTask[]>(dataDir, "kanban.json")).toEqual([]);
     });
   });
+  test("scoped reads select the matching duplicate on a document board", async () => {
+    await withStoragePair(async (storage, _second, dataDir) => {
+      const task = await storage.kanban.addKanbanTask("project-1", "Local", "", {
+        requestId: "req-1",
+      });
+      const [row] = readStoredValue<KanbanTask[]>(dataDir, "kanban.json")!;
+      seedStore(dataDir, "kanban.json", [
+        { ...row!, projectId: "project-2", environmentId: "env-1", title: "Other project" },
+        { ...row!, environmentId: "env-2", title: "Other environment" },
+        { ...row!, environmentId: "env-1" },
+      ]);
+      expect(storageDatabase(storage).readStoreHeader("kanban")?.mode).toBe("document");
+
+      await expect(
+        storage.kanban.findKanbanTaskForEnvironment("project-1", "env-1"),
+      ).resolves.toMatchObject({ id: task.id, title: "Local", environmentId: "env-1" });
+      await expect(
+        storage.kanban.findKanbanTaskByRequestId("project-1", "req-1"),
+      ).resolves.toMatchObject({ id: task.id, title: "Other environment" });
+    });
+  });
+
+  test("closed PR reconciliation loads only the target ticket body", async () => {
+    await withStoragePair(async (storage, _second, dataDir) => {
+      const projectId = "project-1";
+      const task = await storage.kanban.addKanbanTask(projectId, "Ticket", "");
+      const prUrl = "https://github.com/acme/repo/pull/1";
+      await storage.kanban.updateKanbanTask(task.id, { status: "review", prUrl }, projectId, {
+        lifecycle: true,
+      });
+      const [target] = readStoredValue<KanbanTask[]>(dataDir, "kanban.json")!;
+      seedStore(dataDir, "kanban.json", [
+        target!,
+        ...Array.from({ length: 761 }, (_, order) => ({
+          ...target!,
+          id: `backlog-${order}`,
+          status: "backlog",
+          order,
+        })),
+        { ...target!, id: "other", projectId: "project-2", status: "backlog", order: 1000 },
+      ]);
+
+      const db = storageDatabase(storage);
+      const rows = spyOn(db, "readStoreRow");
+      const owners = spyOn(db, "readStoreRowsByOwner");
+      const fields = spyOn(db, "readStoreRowFieldsByOwner");
+      const whole = spyOn(db, "readStore");
+      try {
+        await expect(
+          storage.kanban.reconcileKanbanTaskForClosedPullRequest(task.id, prUrl),
+        ).resolves.toBe("moved");
+        expect(
+          rows.mock.calls.filter(([store]) => store === "kanban").map(([, key]) => key),
+        ).toEqual([task.id]);
+        expect(owners.mock.calls.filter(([store]) => store === "kanban")).toHaveLength(0);
+        expect(whole.mock.calls.filter(([store]) => store === "kanban")).toHaveLength(0);
+        expect(fields).toHaveBeenCalledTimes(1);
+      } finally {
+        rows.mockRestore();
+        owners.mockRestore();
+        fields.mockRestore();
+        whole.mockRestore();
+      }
+      await expect(storage.kanban.getKanbanTask(task.id)).resolves.toMatchObject({
+        status: "backlog",
+        order: 761,
+        prClosedReturnUrl: prUrl,
+      });
+    });
+  });
+
+  test("explicit merge closures append both moves in the same project's Done column", async () => {
+    await withStoragePair(async (storage) => {
+      const projectId = "project-1";
+      const done = await storage.kanban.addKanbanTask(projectId, "Already done", "");
+      await storage.kanban.updateKanbanTask(done.id, { status: "done" });
+      const first = await storage.kanban.addKanbanTask(projectId, "First", "");
+      const second = await storage.kanban.addKanbanTask(projectId, "Second", "");
+      const prUrl = "https://github.com/acme/repo/pull/1";
+      const closures = [first, second].map(({ id }) => ({ taskId: id, prUrl }));
+
+      await expect(storage.kanban.closeKanbanTasksForMergedPullRequests(closures)).resolves.toEqual(
+        [first.id, second.id],
+      );
+      await expect(storage.kanban.getKanbanTasks(projectId)).resolves.toMatchObject([
+        { id: done.id, status: "done", order: 0 },
+        { id: first.id, status: "done", order: 1 },
+        { id: second.id, status: "done", order: 2 },
+      ]);
+    });
+  });
 });

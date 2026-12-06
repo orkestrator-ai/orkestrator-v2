@@ -241,13 +241,13 @@ describe("readStoreRowFieldsByOwner", () => {
     const { db, fetched } = connection(await dataDir());
     expect(db.readStoreRowFieldsByOwner("items", "a", ["id"])).toBeNull();
     db.writeStore("items", [
-      { id: "1", owner: "a", n: 3, tags: ["x", "y"] },
+      { id: "1", owner: "a", n: 3, tags: ["x", "y"], flag: false },
       { id: "2", owner: "b", n: 9 },
       { id: "3", owner: "a", n: 1, flag: true },
     ]);
     fetched();
     expect(db.readStoreRowFieldsByOwner("items", "a", ["id", "n", "tags", "flag"])).toEqual([
-      { id: "1", n: 3, tags: '["x","y"]', flag: null },
+      { id: "1", n: 3, tags: '["x","y"]', flag: 0 },
       { id: "3", n: 1, tags: null, flag: 1 },
     ]);
     // Only the extracted values were fetched, not the rows.

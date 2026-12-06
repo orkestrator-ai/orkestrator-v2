@@ -7,7 +7,7 @@ status: done
 depends_on: [1001, 1002]
 blocked_by: ""
 owner: claude-worker
-branch: store-io-efficiency-27f2cee37a71-r1
+branch: efficiency-2001-store-io-27f2cee37a71-r1
 pr: ""
 updated: 2026-12-06
 ---
@@ -110,9 +110,7 @@ tabs, reload, and check the inactive-environment path.
 
 ## Notes
 
-- **Branch.** The pipeline created `store-io-efficiency-27f2cee37a71-r1`,
-  which does not carry the ID; it was kept, as the other items' pipeline
-  branches were, and is recorded above. The PR title carries 2001.
+- **Branch.** The branch carries 2001. The PR title must also carry 2001.
 - **Drift (2026-12-06, against `6619f70ab`, the harness commit on `main` at
   `4047c9bea`).** Every cited site was re-opened and every finding held.
   Line numbers matched to within a few lines in `storage/`, `commands/` and
@@ -161,9 +159,9 @@ tabs, reload, and check the inactive-environment path.
   still walks every board (it must find the tickets).
 - **S-3.** `findKanbanTaskForEnvironment` keeps, per environment, the answer
   and the Kanban and build-pipeline store revisions read before it. Unchanged
-  revisions read nothing; a moved revision re-reads the remembered ticket with
-  `loadStoreRow`, and only a changed link reads the project's `id` and
-  `environmentId` fields (no parse). The fallback uses
+  revisions reuse the lookup. When a revision changes, the monitor uses the
+  project's link fields to pick the first matching ticket in stored order and
+  reads its body with `loadStoreRow`. The fallback uses
   `listBuildPipelinesForEnvironment`, sorted by `updatedAt` as
   `listBuildPipelines` was. The box also named the detection's `(url, state)`
   as a re-read trigger; it is not needed, because the lookup's answer depends
@@ -174,10 +172,12 @@ tabs, reload, and check the inactive-environment path.
   (`unreadableRow: "replace"`); the revision compare-and-swap, the generation
   guard and `preserveBackendTabMetadata` run inside the mutate. The lease is
   kept (most writers await the environment record first) and the store joined
-  `LEASED_ROW_STORES`.
+  `LEASED_ROW_STORES`. Restart-wide terminal ID cleanup commits its row
+  writes together and announces them after commit.
 - **S-10.** `readCoordinatorSnapshot` (`storage/coordinators.ts`) keeps one
   deeply frozen `{ revision, workspaces, workflows }` per connection and
-  committed revision; the activity sweep and the mail directory sync read it.
+  committed revision. The activity sweep and the mail directory sync share
+  the load when they read the same revision concurrently.
   The coordinator store is an envelope whose workflows live in its document,
   so a changed store is still decoded whole; workflows as a row collection
   were not started, as decided.

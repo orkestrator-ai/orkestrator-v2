@@ -773,9 +773,9 @@ export class StorageDatabase {
    * the rows are not parsed here: what a Kanban column's next order or a
    * project's label spellings are decided against, without decoding every
    * ticket of the board (efficiency 2001, S-2). Each field names a top-level
-   * property; a string, number or boolean comes back as itself, an array or
-   * object as its JSON text, and a missing one as `null`. A row that is not
-   * valid JSON is skipped. Rows come in stored order. `null` when the store is
+   * property. Strings and numbers come back as themselves, booleans as 1 or
+   * 0, arrays and objects as JSON text, and null or missing fields as `null`.
+   * Invalid JSON rows are skipped. Rows come in stored order. `null` when the store is
    * absent or held whole as a document, where the caller reads the rows.
    */
   readStoreRowFieldsByOwner(

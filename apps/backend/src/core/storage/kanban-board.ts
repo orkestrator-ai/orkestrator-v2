@@ -92,6 +92,17 @@ export class KanbanBoardStore {
     return stored && stored.id === taskId ? stored : null;
   }
 
+  /** The first ticket with this id in the specified project. */
+  projectTask(projectId: string, taskId: string): KanbanTask | null {
+    const task = this.task(taskId);
+    if (task?.projectId === projectId) return task;
+    const file = this.files.kanbanFile();
+    if (this.context.atomicScopeBuffers(file) || this.context.storeHeldAsDocument(file)) {
+      return this.projectRows(projectId).find((task) => task.id === taskId) ?? null;
+    }
+    return null;
+  }
+
   /**
    * One project's rows as stored, fresh copies, in stored order. Indexed, so
    * it reads one board without parsing every project's. For what a column or
@@ -146,24 +157,31 @@ export class KanbanBoardStore {
 
   /**
    * The first ticket of a project's board linked to an environment, in board
-   * order, found from the `id` and `environmentId` fields alone. A board held
+   * order. Selects by link fields before loading the body. A board held
    * whole, or buffered by an atomic scope, reads its rows instead.
    */
-  projectTaskIdForEnvironment(projectId: string, environmentId: string): string | null {
+  taskForEnvironment(projectId: string, environmentId: string): KanbanTask | null {
     const fields = this.context.loadStoreRowFieldsByOwner(this.files.kanbanFile(), projectId, [
       "id",
       "projectId",
       "environmentId",
     ]);
-    const rows: ReadonlyArray<{ id?: unknown; projectId?: unknown; environmentId?: unknown }> =
-      fields ?? this.projectRows(projectId);
-    const match = rows.find(
+    if (!fields) {
+      return (
+        this.projectRows(projectId).find(
+          (row) => row.environmentId === environmentId && typeof row.id === "string",
+        ) ?? null
+      );
+    }
+    const match = fields.find(
       (row) =>
         row.projectId === projectId &&
         row.environmentId === environmentId &&
         typeof row.id === "string",
     );
-    return match ? (match.id as string) : null;
+    if (typeof match?.id !== "string") return null;
+    const task = this.task(match.id);
+    return task?.projectId === projectId && task.environmentId === environmentId ? task : null;
   }
 
   /** The board's committed revision, read without loading it; null before its first write. */

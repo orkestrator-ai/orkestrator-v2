@@ -1549,7 +1549,7 @@ export class OrkestratorBackend {
         },
         capabilitySessionPlugins: async (logicalSessionKey, environmentId, provider) =>
           context.capabilities
-            ? context.capabilities.sessionPlugins(logicalSessionKey, environmentId, provider)
+            ? context.capabilities.sessionPluginBindings(logicalSessionKey, environmentId, provider)
             : [],
         capabilityPreflight: async (input) => {
           if (!context.capabilities || !isAgentPlatform(input.agent)) return;
@@ -2040,7 +2040,7 @@ export class OrkestratorBackend {
       capabilityPreflight: async (input) => context.capabilities?.preflightSession(input) ?? null,
       capabilitySessionPlugins: async (sessionKey, environmentId, provider) =>
         context.capabilities
-          ? context.capabilities.sessionPlugins(sessionKey, environmentId, provider)
+          ? context.capabilities.sessionPluginBindings(sessionKey, environmentId, provider)
           : [],
       artifacts: graphArtifacts,
       storage,

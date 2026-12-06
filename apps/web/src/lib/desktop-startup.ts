@@ -1,3 +1,4 @@
+import { desktopConnectionStartupState } from "@orkestrator/protocol/connections";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { emitDesktopStartupMarker } from "./desktop-startup-marker";
 
@@ -14,7 +15,17 @@ const browserTimer: StartupTimer = {
   clear: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
-/** One bounded startup attempt; never overlap or retry a hung IPC request. */
+/**
+ * One bounded startup attempt; never overlap or retry a hung IPC request.
+ *
+ * The first window opens while the Local backend starts (efficiency plan item
+ * 3005). Until main has bound it to its connection, the connection-list
+ * request answers `starting`: each such answer restarts the deadline, so a
+ * slow backend start keeps the connecting state rather than the failure
+ * screen, while a main process that stops answering still times out. Main
+ * then reloads the window, and the reloaded document's check succeeds. A
+ * `failed` answer (the backend did not start) ends the wait at once.
+ */
 export function waitForDesktopConnection({
   // A window on the direct gateway transport composes `orkestrator` only once
   // the application modules load; its preload proves the same round trip.
@@ -39,7 +50,7 @@ export function waitForDesktopConnection({
       if (retry !== undefined) timer.clear(retry);
       resolve(result);
     };
-    const deadline = timer.set(() => finish(failure), timeoutMs);
+    let deadline = timer.set(() => finish(failure), timeoutMs);
     const attempt = async () => {
       try {
         const api = getApi();
@@ -58,9 +69,18 @@ export function waitForDesktopConnection({
           finish("ready");
           return;
         }
-      } catch {
+      } catch (error) {
         // Requests and their responses can contain private data. Only the
         // phase is reported, once the bounded recovery attempt has expired.
+        const startup = desktopConnectionStartupState(error);
+        if (startup === "failed") {
+          finish("backend-unavailable");
+          return;
+        }
+        if (startup === "starting" && !finished) {
+          timer.clear(deadline);
+          deadline = timer.set(() => finish(failure), timeoutMs);
+        }
       }
       if (!finished) retry = timer.set(() => void attempt(), retryDelayMs);
     };

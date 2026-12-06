@@ -1149,6 +1149,21 @@ describe("main IPC registration", () => {
     expect(harness.listConnections).not.toHaveBeenCalled();
   });
 
+  test("always answers the sync connection list, with null when main cannot list", async () => {
+    const harness = createHarness();
+    harness.listConnections.mockImplementationOnce(() => {
+      throw new Error("[desktop-connection-starting] Orkestrator is still starting.");
+    });
+    expect(harness.invokeSync("orkestrator:connections:list-sync")).toBeNull();
+    // The invoke form carries the error, which the renderer reads.
+    harness.listConnections.mockImplementationOnce(() => {
+      throw new Error("[desktop-connection-starting] Orkestrator is still starting.");
+    });
+    await expect(harness.invoke("orkestrator:connections:list")).rejects.toThrow(
+      "[desktop-connection-starting]",
+    );
+  });
+
   test("returns null when the clipboard image is empty", async () => {
     const harness = createHarness();
     harness.clipboardImage.isEmpty.mockReturnValueOnce(true);

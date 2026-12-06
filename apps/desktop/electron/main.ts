@@ -42,7 +42,13 @@ import { desktopApplicationVersion } from "./app-version.js";
 import { aboutPanelIconPath, aboutPanelOptions } from "./about-panel.js";
 import { registerMainIpc } from "./ipc.js";
 import { resolveRuntimeRoots } from "./paths.js";
-import { createMainWindow, trustedRendererUrlFor } from "./window.js";
+import { createMainWindow, loadMainWindowRenderer, trustedRendererUrlFor } from "./window.js";
+import { StartupConnectionGate } from "./startup-connection-gate.js";
+import {
+  bindStartupWindow,
+  openStartupWindow,
+  type StartupWindowDependencies,
+} from "./startup-window.js";
 import { NodeWorkspaceScopes } from "./node-workspaces.js";
 import {
   DesktopNodeScopes,
@@ -396,6 +402,8 @@ function rendererContexts(): DesktopWindowContext[] {
 const MAX_DESKTOP_WINDOWS = 32;
 const windowSlots = new DesktopWindowSlotAllocator(MAX_DESKTOP_WINDOWS);
 const windowRequestGate = new DesktopWindowRequestGate();
+/** Answers the startup window's first document until it is bound (plan item 3005). */
+const startupConnection = new StartupConnectionGate();
 let legacyRendererSessionClaimed = false;
 const backendProcess = new BackendProcess();
 const getMacOsPermissions = createSerializedMacOsPermissionProbe(() =>
@@ -966,6 +974,8 @@ function createMenu(): void {
     productName,
     windows: menuWindowList(),
     newWindow: () => {
+      // While the startup window connects, startup opens the window after it.
+      if (!windowRequestGate.request()) return;
       void createWindow().catch((error) =>
         desktopLog.error("window.create-failed", { error: formatLogError(error) }),
       );
@@ -1004,6 +1014,108 @@ function createMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/** What a window needs from its connection before its renderer can use it. */
+type WindowAttachment = {
+  scope: string;
+  slot: number;
+  activeConnectionId: string;
+  nodes: Map<string, NodeScopeRecord>;
+  localGatewayTransport: boolean;
+  requestAuth: ReturnType<typeof createWindowRequestAuthorization>;
+};
+
+function windowAttachment(
+  manager: ConnectionManager,
+  scope: string,
+  slot: number,
+  activeConnectionId: string,
+): WindowAttachment {
+  // Read per window at creation: a window already open keeps its transport, so
+  // one that misbehaves can be left for a new one on the other transport.
+  const localGatewayTransport =
+    backend !== null && readLocalWindowGatewayTransport(app.getPath("userData"));
+  // One authorizer for the window's renderer over its command scope and every
+  // node scope it opens later (the same `nodes` map the context holds).
+  const nodes = new Map<string, NodeScopeRecord>();
+  const requestAuth = createWindowRequestAuthorization(
+    manager,
+    { scope, nodes },
+    localGatewayTransport ? (url) => backend?.directTransportAuthorization(url) ?? null : null,
+  );
+  return { scope, slot, activeConnectionId, nodes, localGatewayTransport, requestAuth };
+}
+
+/**
+ * Register a window with its bound connection: request authorization,
+ * previews, artifact hosts, its context and its listeners. Runs before the
+ * renderer that uses them loads.
+ */
+function attachWindow(createdWindow: BrowserWindow, attachment: WindowAttachment): void {
+  const { scope, slot, activeConnectionId, nodes, localGatewayTransport, requestAuth } = attachment;
+  const emitToOwner = (event: string, payload: unknown) =>
+    emitToWindow(createdWindow, event, payload);
+  installRemoteGatewayRequestAuth(
+    createdWindow.webContents.session.webRequest,
+    requestAuth.authorization,
+    { requestOrigin: requestAuth.requestOrigin },
+  );
+  const browserPreviewRuntime = createWindowBrowserPreviews(
+    createdWindow,
+    scope,
+    slot,
+    activeConnectionId,
+  );
+  const artifactHosts = createWindowArtifactHosts(createdWindow);
+  const webContentsId = createdWindow.webContents.id;
+  const windowClosed = desktopWindows.register({
+    window: createdWindow,
+    contents: createdWindow.webContents,
+    scope,
+    slot,
+    previewConnectionId: activeConnectionId,
+    browserPreviewManager: browserPreviewRuntime.manager,
+    previewTransport: browserPreviewRuntime.previewTransport,
+    artifactHosts,
+    nodes,
+    localGatewayTransport,
+  });
+  syncLocalTerminalRelay();
+  createMenu();
+  createdWindow.on("page-title-updated", (event) => {
+    event.preventDefault();
+    setConnectionTitle(createdWindow, scope);
+  });
+  // A reloaded window no longer knows about its prompts or node scopes.
+  createdWindow.webContents.on("did-navigate", () => {
+    sshPrompts?.cancelFor(webContentsId);
+    const context = windowContexts.get(webContentsId);
+    if (context) nodeScopes.releaseWindowNodeScopes(context);
+  });
+  createdWindow.webContents.on("did-finish-load", () => {
+    // A new window can join an already-open pooled event stream and
+    // therefore miss its transport-level connected frame. Force the
+    // same authoritative reconciliation after every document load.
+    emitToOwner("native-event-stream-connected", undefined);
+  });
+  createdWindow.on("focus", () => {
+    desktopWindows.lastFocusedWindowId = webContentsId;
+    createMenu();
+  });
+  createdWindow.once("closed", () => {
+    windowClosed();
+    syncLocalTerminalRelay();
+  });
+}
+
+function mainWindowRendererSource() {
+  return {
+    isDev,
+    appPath: app.getAppPath(),
+    rendererRoot: isDev ? undefined : path.join(process.resourcesPath, "web"),
+    devServerUrl,
+  };
+}
+
 async function createWindow(
   connectionId?: string,
   startupWindow?: ReturnType<typeof trackStartupWindow>,
@@ -1040,18 +1152,7 @@ async function createWindow(
   const activeConnectionId = activeConnection?.id ?? LOCAL_CONNECTION_ID;
   const useLegacyDefaultSession = !legacyRendererSessionClaimed;
   legacyRendererSessionClaimed = true;
-  // Read per window at creation: a window already open keeps its transport, so
-  // one that misbehaves can be left for a new one on the other transport.
-  const localGatewayTransport =
-    backend !== null && readLocalWindowGatewayTransport(app.getPath("userData"));
-  // One authorizer for the window's renderer over its command scope and every
-  // node scope it opens later (the same `nodes` map the context holds).
-  const nodes = new Map<string, NodeScopeRecord>();
-  const requestAuth = createWindowRequestAuthorization(
-    connectionManager,
-    { scope, nodes },
-    localGatewayTransport ? (url) => backend?.directTransportAuthorization(url) ?? null : null,
-  );
+  const attachment = windowAttachment(connectionManager, scope, slot, activeConnectionId);
   let registered = false;
   const allocation: { window: BrowserWindow | null } = { window: null };
   try {
@@ -1060,70 +1161,15 @@ async function createWindow(
       menu: Menu,
       writeClipboardText,
       dirname: __dirname,
-      isDev,
-      appPath: app.getAppPath(),
-      rendererRoot: isDev ? undefined : path.join(process.resourcesPath, "web"),
-      devServerUrl,
+      ...mainWindowRendererSource(),
       title: `${productName} — ${activeConnection?.name ?? "Local"}`,
       partition: rendererPartitionForWindow(slot, activeConnectionId, useLegacyDefaultSession),
       openDevTools: !hiddenWindows,
       beforeLoad: (createdWindow) => {
         allocation.window = createdWindow;
         startupWindow?.created(createdWindow);
-        const emitToOwner = (event: string, payload: unknown) =>
-          emitToWindow(createdWindow, event, payload);
-        installRemoteGatewayRequestAuth(
-          createdWindow.webContents.session.webRequest,
-          requestAuth.authorization,
-          { requestOrigin: requestAuth.requestOrigin },
-        );
-        const browserPreviewRuntime = createWindowBrowserPreviews(
-          createdWindow,
-          scope,
-          slot,
-          activeConnectionId,
-        );
-        const artifactHosts = createWindowArtifactHosts(createdWindow);
-        const webContentsId = createdWindow.webContents.id;
-        const windowClosed = desktopWindows.register({
-          window: createdWindow,
-          contents: createdWindow.webContents,
-          scope,
-          slot,
-          previewConnectionId: activeConnectionId,
-          browserPreviewManager: browserPreviewRuntime.manager,
-          previewTransport: browserPreviewRuntime.previewTransport,
-          artifactHosts,
-          nodes,
-          localGatewayTransport,
-        });
+        attachWindow(createdWindow, attachment);
         registered = true;
-        syncLocalTerminalRelay();
-        createMenu();
-        createdWindow.on("page-title-updated", (event) => {
-          event.preventDefault();
-          setConnectionTitle(createdWindow, scope);
-        });
-        // A reloaded window no longer knows about its prompts or node scopes.
-        createdWindow.webContents.on("did-navigate", () => {
-          sshPrompts?.cancelFor(webContentsId);
-          const context = windowContexts.get(webContentsId);
-          if (context) nodeScopes.releaseWindowNodeScopes(context);
-        });
-        createdWindow.webContents.on("did-finish-load", () => {
-          // A new window can join an already-open pooled event stream and
-          // therefore miss its transport-level connected frame. Force the
-          // same authoritative reconciliation after every document load.
-          emitToOwner("native-event-stream-connected", undefined);
-        });
-        createdWindow.on("focus", () => {
-          desktopWindows.lastFocusedWindowId = webContentsId;
-          createMenu();
-        });
-        createdWindow.once("closed", () => {
-          windowClosed();
-          syncLocalTerminalRelay();
-        });
       },
     });
     windowAllClosedQuit.markMainWindowCreated();
@@ -1137,6 +1183,53 @@ async function createWindow(
     });
     throw error;
   }
+}
+
+/** Main's side of the startup window, opened while the backend starts (plan item 3005). */
+function startupWindowDependencies(
+  replacementTracker: () => ReturnType<typeof trackStartupWindow>,
+): StartupWindowDependencies<BrowserWindow> {
+  const manager = () => {
+    if (!connectionManager) throw new Error("Connections are not initialized");
+    return connectionManager;
+  };
+  return {
+    allocateSlot: () => windowSlots.allocate(),
+    releaseSlot: (slot) => windowSlots.release(slot),
+    newScope: () => randomUUID(),
+    claimLegacyDefaultSession: () => {
+      const claimed = !legacyRendererSessionClaimed;
+      legacyRendererSessionClaimed = true;
+      return claimed;
+    },
+    partitionFor: rendererPartitionForWindow,
+    createWindow: ({ partition, query, beforeLoad }) =>
+      createMainWindow({
+        BrowserWindowCtor: WindowCtor,
+        menu: Menu,
+        writeClipboardText,
+        dirname: __dirname,
+        ...mainWindowRendererSource(),
+        title: productName,
+        partition,
+        openDevTools: !hiddenWindows,
+        query,
+        beforeLoad,
+      }),
+    markMainWindowCreated: () => windowAllClosedQuit.markMainWindowCreated(),
+    bind: (scope, connectionId) => manager().bind(scope, connectionId),
+    activeConnectionId: () => manager().getList().activeConnectionId,
+    releaseScope: (scope) => connectionManager?.release(scope),
+    isQuitting: quitReopen.isQuitting,
+    quittingError: () => new Error(`${productName} is quitting`),
+    attach: (window, scope, slot, activeConnectionId) => {
+      attachWindow(window, windowAttachment(manager(), scope, slot, activeConnectionId));
+      setConnectionTitle(window, scope);
+    },
+    loadWorkspace: (window) => loadMainWindowRenderer(window, mainWindowRendererSource()),
+    bound: () => launchTimeline.mark("first-window-bound"),
+    openReplacement: (connectionId) => createWindow(connectionId, replacementTracker()),
+  };
 }
 
 function refreshConnectionTitles(): void {
@@ -1237,7 +1330,12 @@ function registerIpc(): void {
     },
     nativeImageApi: nativeImage,
     getMacOsPermissions,
-    listConnections: (event) => manager().getList(controlScopeForEvent(event)),
+    listConnections: (event) => {
+      // The startup document loaded before its connection: it keeps its
+      // connecting state until main loads the window's workspace document.
+      startupConnection.assertConnected(event);
+      return manager().getList(controlScopeForEvent(event));
+    },
     probeConnection: (connectionId) => {
       return manager().probe(connectionId);
     },
@@ -1347,6 +1445,11 @@ function registerIpc(): void {
     ipc: ipcMain,
     trustedRendererUrl: rendererUrl(),
     gatewaySnapshot: (event) => {
+      // A startup document reads no identity or gateway (its window has none
+      // yet); the sync handler answers a throw with null.
+      if (startupConnection.isStartupDocument(event)) {
+        throw new Error("The window is still connecting");
+      }
       const context = contextForEvent(event);
       const identity = manager().getBackendIdentity(context.scope);
       const onLocalGateway =
@@ -1518,9 +1621,8 @@ async function startApplication(): Promise<void> {
   launchTimeline.mark("permissions-settled");
   if (quitReopen.isQuitting()) return;
   // Before any window exists, so no session holds a partition being removed;
-  // they need nothing from the backend, so they run while it starts and the
-  // connections initialise, and the first window waits for them (plan item
-  // 3001, D-4).
+  // they need nothing from the backend, so they run while it starts (plan
+  // item 3001, D-4), and the first window waits for them.
   const partitionSweeps = Promise.all([
     previewRetention()
       .sweepPending()
@@ -1577,83 +1679,15 @@ async function startApplication(): Promise<void> {
         );
       },
     });
-  try {
-    backend = await startLocal();
-  } catch (error) {
-    // A client-only desktop keeps its saved remote machines usable when the
-    // local execution backend cannot start. Without any, there is nothing to
-    // show and startup fails as before.
-    const saved = await catalogueStore.load().catch(() => null);
-    desktopLog.error("backend.start-failed", { error: formatLogError(error) });
-    if (isAgentTest || !saved || saved.backends.length === 0) throw error;
-    localStartError = error instanceof Error ? error : new Error(String(error));
-  }
-  sshPrompts = new SshPromptBroker(() => {
-    const context = focusedContext();
-    return context && !context.window.isDestroyed()
-      ? {
-          id: context.window.webContents.id,
-          send: (event, payload) => emitToWindow(context.window, event, payload),
-        }
-      : null;
-  });
-  const sshTunnels =
-    process.platform === "darwin" || process.platform === "linux"
-      ? new SshTunnelSupervisor({
-          context: createSshAdapterContext({
-            knownHostsFile: path.join(dataDir, "ssh", "known_hosts"),
-          }),
-          prompt: (request) => sshPrompts?.prompt(request) ?? Promise.resolve(null),
-        })
-      : null;
-  const localClient = backend ?? createUnavailableLocalBackend();
-  connectionManager = new ConnectionManager({
-    localBackend: localClient,
-    localBackendAvailable: backend !== null,
-    secureStorage: safeStorage,
-    catalogueStore,
-    legacyCatalogue: backend
-      ? new LocalBackendCatalogueStore(localClient, () => backend !== null)
-      : null,
-    sshTunnels,
-    onEvent: () => undefined,
-    onConnectionEvent: (connectionId, event, payload) =>
-      desktopWindows.relayBackendEvent(connectionId, event, payload),
-    onStateChange: relayedLifecycle.onStateChange,
-  });
-  await connectionManager.initialize();
-  launchTimeline.mark("connection-initialised");
-  if (backend && runtimeFlavor !== "agent-test") {
-    const manager = connectionManager;
-    const local = backend;
-    // Saved machines become leaves of this desktop's command node, once.
-    void importSavedMachinesOnce({
-      connectionsDir: path.join(dataDir, "connections"),
-      machines: () => manager.savedMachinesForCommandNode(),
-      invoke: (command, args) => local.invoke(command, args),
-    })
-      .then((result) => {
-        if (result !== "already-imported") {
-          desktopLog.info("saved-machines.attached", {
-            imported: result.imported,
-            skipped: result.skipped,
-            needsCredential: result.needsCredential,
-          });
-        }
-      })
-      .catch((error: unknown) => {
-        desktopLog.warn("saved-machines.attach-failed", {
-          errorName: error instanceof Error ? error.name : "unknown",
-        });
-      });
-  }
-  app.on("will-quit", () => {
-    previewPartitionRetention?.dispose();
-    connectionManager?.dispose();
-  });
-
-  await partitionSweeps;
-  launchTimeline.mark("partitions-swept");
+  // The first window opens while the Local backend starts and shows its
+  // connecting state until the connection is ready (plan item 3005). The
+  // backend is spawned first; the window is bound only after `startLocal`
+  // has seen its ready line, read its auth file and opened its event stream,
+  // and the connections have initialised.
+  const localStart = startLocal();
+  // Awaited below; until then a failed start must not count as unhandled.
+  localStart.catch(() => undefined);
+  // The startup document's preload reads its connection over IPC as it loads.
   createMenu();
   registerIpc();
   const weeklyCheck = toolchainFullCheckDeferred
@@ -1684,18 +1718,110 @@ async function startApplication(): Promise<void> {
   const startupWindow = trackStartupWindow(launchTimeline, () => {
     if (!quitReopen.isQuitting()) void weeklyCheck?.windowReady();
   });
-  const queuedNewWindows = windowRequestGate.markReady();
+  // Only if the startup window cannot be used for the connection that was
+  // bound; a new tracker, so maintenance still starts once a window is up.
+  const startupWindowDeps = startupWindowDependencies(() =>
+    trackStartupWindow(launchTimeline, () => {
+      if (!quitReopen.isQuitting()) void weeklyCheck?.windowReady();
+    }),
+  );
   try {
-    await createWindow(undefined, startupWindow);
+    await partitionSweeps;
+    launchTimeline.mark("partitions-swept");
+    const pendingWindow = await openStartupWindow(
+      startupWindowDeps,
+      startupWindow,
+      persistedActiveConnectionId,
+    );
+    // The window is up; the toolchain download progress, if any, is done.
+    await toolchainProgress.close();
+    try {
+      backend = await localStart;
+    } catch (error) {
+      // A client-only desktop keeps its saved remote machines usable when the
+      // local execution backend cannot start. Without any, there is nothing to
+      // show and startup fails as before.
+      const saved = await catalogueStore.load().catch(() => null);
+      desktopLog.error("backend.start-failed", { error: formatLogError(error) });
+      if (isAgentTest || !saved || saved.backends.length === 0) throw error;
+      localStartError = error instanceof Error ? error : new Error(String(error));
+    }
+    sshPrompts = new SshPromptBroker(() => {
+      const context = focusedContext();
+      return context && !context.window.isDestroyed()
+        ? {
+            id: context.window.webContents.id,
+            send: (event, payload) => emitToWindow(context.window, event, payload),
+          }
+        : null;
+    });
+    const sshTunnels =
+      process.platform === "darwin" || process.platform === "linux"
+        ? new SshTunnelSupervisor({
+            context: createSshAdapterContext({
+              knownHostsFile: path.join(dataDir, "ssh", "known_hosts"),
+            }),
+            prompt: (request) => sshPrompts?.prompt(request) ?? Promise.resolve(null),
+          })
+        : null;
+    const localClient = backend ?? createUnavailableLocalBackend();
+    connectionManager = new ConnectionManager({
+      localBackend: localClient,
+      localBackendAvailable: backend !== null,
+      secureStorage: safeStorage,
+      catalogueStore,
+      legacyCatalogue: backend
+        ? new LocalBackendCatalogueStore(localClient, () => backend !== null)
+        : null,
+      sshTunnels,
+      onEvent: () => undefined,
+      onConnectionEvent: (connectionId, event, payload) =>
+        desktopWindows.relayBackendEvent(connectionId, event, payload),
+      onStateChange: relayedLifecycle.onStateChange,
+    });
+    await connectionManager.initialize();
+    launchTimeline.mark("connection-initialised");
+    if (backend && runtimeFlavor !== "agent-test") {
+      const manager = connectionManager;
+      const local = backend;
+      // Saved machines become leaves of this desktop's command node, once.
+      void importSavedMachinesOnce({
+        connectionsDir: path.join(dataDir, "connections"),
+        machines: () => manager.savedMachinesForCommandNode(),
+        invoke: (command, args) => local.invoke(command, args),
+      })
+        .then((result) => {
+          if (result !== "already-imported") {
+            desktopLog.info("saved-machines.attached", {
+              imported: result.imported,
+              skipped: result.skipped,
+              needsCredential: result.needsCredential,
+            });
+          }
+        })
+        .catch((error: unknown) => {
+          desktopLog.warn("saved-machines.attach-failed", {
+            errorName: error instanceof Error ? error.name : "unknown",
+          });
+        });
+    }
+    app.on("will-quit", () => {
+      previewPartitionRetention?.dispose();
+      connectionManager?.dispose();
+    });
+    const queuedNewWindows = windowRequestGate.markReady();
+    await bindStartupWindow(startupWindowDeps, pendingWindow, startupWindow);
+    connectionManager.release(DEFAULT_CONNECTION_SCOPE);
+    for (let index = 0; index < queuedNewWindows; index += 1) {
+      await createWindow();
+    }
   } catch (error) {
     weeklyCheck?.dispose();
+    // The startup window shows its failure screen behind the startup failure
+    // dialog instead of waiting for a connection that will not come.
+    startupConnection.fail();
     throw error;
   }
-  connectionManager.release(DEFAULT_CONNECTION_SCOPE);
-  for (let index = 0; index < queuedNewWindows; index += 1) {
-    await createWindow();
-  }
-  await toolchainProgress.close();
   startupComplete = true;
   if (localStartError) {
     emitToConnection("local", "local-backend-unavailable", { message: localStartError.message });

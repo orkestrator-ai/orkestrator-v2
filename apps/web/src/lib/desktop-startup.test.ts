@@ -173,6 +173,49 @@ describe("desktop startup connection", () => {
   });
 });
 
+describe("desktop startup while the backend starts", () => {
+  const starting = () =>
+    new Error(
+      "Error invoking remote method 'orkestrator:connections:list': Error: [desktop-connection-starting] Orkestrator is starting.",
+    );
+
+  test("keeps waiting past the deadline while main answers starting", async () => {
+    const time = clock();
+    const bridge = api();
+    bridge.connections!.list = mock(async () => {
+      throw starting();
+    }) as never;
+    const ready = waitForDesktopConnection({ getApi: () => bridge, timer: time.timer });
+    let result: string | undefined;
+    void ready.then((value) => {
+      result = value;
+    });
+    await time.fire(0);
+    // Forty answers of "starting" span the original ten-second deadline.
+    for (let attempt = 0; attempt < 40; attempt += 1) await time.fire(250);
+    expect(result).toBeUndefined();
+    expect(time.pending.has(10_000)).toBe(true);
+    // A main process that stops answering still times out.
+    bridge.connections!.list = mock(() => new Promise(() => undefined)) as never;
+    await time.fire(250);
+    await time.fire(10_000);
+    expect(result).toBe("bridge-unavailable");
+  });
+
+  test("ends the wait at once when main reports the connection failed", async () => {
+    const time = clock();
+    const bridge = api();
+    bridge.connections!.list = mock(async () => {
+      throw new Error("Error: [desktop-connection-failed] The Local backend did not start.");
+    }) as never;
+    const ready = waitForDesktopConnection({ getApi: () => bridge, timer: time.timer });
+    await time.fire(0);
+    expect(await ready).toBe("backend-unavailable");
+    expect(time.pending.size).toBe(0);
+    expect(bridge.invoke).not.toHaveBeenCalled();
+  });
+});
+
 function target(protocol = "file:", userAgent = "Electron/42") {
   const document = window.document.implementation.createHTMLDocument();
   document.body.innerHTML = '<div id="root"></div>';

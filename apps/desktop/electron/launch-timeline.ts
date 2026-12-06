@@ -38,11 +38,20 @@ export const DESKTOP_LAUNCH_STAGES = [
   "connection-initialised",
   /** The partition sweeps that must finish before any window finished. */
   "partitions-swept",
-  /** The first main window was constructed. */
+  /** The first main window was constructed (since 3005, while the backend starts). */
   "first-window-created",
-  /** The first main window loaded its renderer. */
+  /**
+   * The startup window, created while the backend started, was bound to its
+   * initialised connection and began loading its workspace document (plan
+   * item 3005).
+   */
+  "first-window-bound",
+  /** The first main window loaded its renderer (its workspace document). */
   "first-window-loaded",
-  /** The first main window was ready to show (its first paint, hidden or not). */
+  /**
+   * The first main window was ready to show (its first paint, hidden or not;
+   * since 3005, its connecting state).
+   */
   "first-window-shown",
   /**
    * The first main window's renderer committed its workspace's first render

@@ -7,6 +7,10 @@ import { BackendRuntime } from "../backend-runtime.js";
 import type { CommandContext } from "../commands/context.js";
 import { environmentToPrMonitorTarget } from "../commands/pr-monitor.js";
 import { EnvironmentLifecycleTaskTracker } from "../environments/lifecycle-tasks.js";
+import {
+  createProjectHomeCheckoutReads,
+  PROJECT_HOME_READ_CONCURRENCY,
+} from "../project-home-environment.js";
 import { recurringDiagnosticsRegistry } from "../recurring/diagnostics.js";
 import { createEnvironment, type StorageService } from "../storage/service.js";
 
@@ -517,5 +521,68 @@ test("an environment whose deletion has begun is never a ready PR target", () =>
     expect(environmentToPrMonitorTarget(deleting).ready).toBe(false);
     // The stored PR stays visible; only polling stops.
     expect(environmentToPrMonitorTarget(tombstoned).prUrl).toBe(environment.prUrl);
+  }
+});
+
+test("a sync over many project homes bounds its git reads and reads each checkout once", async () => {
+  const homes = Array.from({ length: 10 }, (_, index) => ({
+    ...createEnvironment(`project-${index % 5}`, { name: `home-${index}` }),
+    environmentType: "local" as const,
+    projectHome: true,
+    branch: "feature",
+    worktreePath: `/checkout/${index % 5}`,
+  }));
+  let inFlight = 0;
+  let peak = 0;
+  const reads: string[] = [];
+  let updates = 0;
+  const measured = async <T>(label: string, value: T): Promise<T> => {
+    reads.push(label);
+    inFlight += 1;
+    peak = Math.max(peak, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    inFlight -= 1;
+    return value;
+  };
+  const runtime = new BackendRuntime({
+    emit: () => undefined,
+    prMonitor: {
+      checkoutReads: () =>
+        createProjectHomeCheckoutReads({
+          resolveRoot: (_storage, projectId) =>
+            measured(`root:${projectId}`, `/checkout/${projectId.slice("project-".length)}`),
+          readBranch: (root) => measured(`branch:${root}`, "feature"),
+        }),
+    },
+  });
+  const context: CommandContext = {
+    runtime,
+    storage: {
+      loadEnvironments: async () => homes,
+      getRepositoryConfig: async () => ({ defaultBranch: "main" }),
+      updateEnvironment: async () => {
+        updates += 1;
+        throw new Error("nothing changed");
+      },
+    } as unknown as StorageService,
+    emit: () => undefined,
+    appRoot: "",
+    resourceRoot: "",
+    environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
+  };
+  try {
+    await runtime.prMonitor.sync(context);
+    expect(peak).toBeLessThanOrEqual(PROJECT_HOME_READ_CONCURRENCY);
+    expect(peak).toBeGreaterThan(1);
+    // Ten homes over five projects: five roots and five branches, not twenty.
+    expect(reads.filter((read) => read.startsWith("root:")).length).toBe(5);
+    expect(reads.filter((read) => read.startsWith("branch:")).length).toBe(5);
+    // Every home reconciled against the shared reads and found nothing to change.
+    expect(updates).toBe(0);
+    // The next pass reads again: a branch switched in between is seen.
+    await runtime.prMonitor.sync(context);
+    expect(reads.length).toBe(20);
+  } finally {
+    runtime.shutdown();
   }
 });

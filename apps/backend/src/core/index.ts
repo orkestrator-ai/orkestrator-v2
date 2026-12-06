@@ -53,7 +53,10 @@ import { commandWorkspaceProbe } from "./workspace-read-only-guard.js";
 import type { AgentModel } from "@orkestrator/protocol/native-agent";
 import { randomUUID } from "node:crypto";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { cleanupRetiredLoopedReviews } from "./review/retired-looped-review-cleanup.js";
+import {
+  cleanupRetiredLoopedReviews,
+  RetiredReviewBackoff,
+} from "./review/retired-looped-review-cleanup.js";
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import {
   bugReportReaperEnvironments,
@@ -2756,6 +2759,8 @@ export class OrkestratorBackend {
     }
 
     let retiredReviewCleanup: Promise<void> | undefined;
+    // A stuck entry backs off on its own rather than starting a bridge every pass.
+    const retiredReviewBackoff = new RetiredReviewBackoff();
     const reconcileRetiredReviews = () => {
       if (retiredReviewCleanup) return retiredReviewCleanup;
       retiredReviewCleanup = cleanupRetiredLoopedReviews(
@@ -2766,6 +2771,7 @@ export class OrkestratorBackend {
           return (await handler(args, this.context)) as T;
         },
         this.runtime.accounts.planUsage,
+        retiredReviewBackoff,
       )
         .catch(() => {
           log.warn("startup.looped-review-pending");

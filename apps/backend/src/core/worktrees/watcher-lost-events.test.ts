@@ -166,7 +166,8 @@ test("every watch of a worktree flagged in one burst costs one hint", async () =
   await until(() => context.hints.length === 2);
   expect(context.hints).toEqual([
     { fileList: true, tree: true, overflow: false },
-    { fileList: true, tree: true, overflow: false, paths: ["src/c.ts"] },
+    // A content edit (`change`) leaves the tree alone.
+    { fileList: true, tree: false, overflow: false, paths: ["src/c.ts"] },
   ]);
 });
 
@@ -183,7 +184,7 @@ test("lost events under Git metadata rescan the file list and keep the paths see
   // The paths cannot name the metadata change, so the hint says it had one.
   expect(context.hints[0]).toEqual({
     fileList: true,
-    tree: true,
+    tree: false,
     overflow: false,
     paths: ["src/a.ts"],
     gitMetadata: true,
@@ -205,7 +206,7 @@ test("a burst that also touched Git metadata says so beside its paths (#2185)", 
   await until(() => context.hints.length === 1);
   expect(context.hints[0]).toEqual({
     fileList: true,
-    tree: true,
+    tree: false,
     overflow: false,
     paths: ["dist/out.js"],
     gitMetadata: true,
@@ -216,7 +217,7 @@ test("a burst that also touched Git metadata says so beside its paths (#2185)", 
   await until(() => context.hints.length === 2);
   expect(context.hints[1]).toEqual({
     fileList: true,
-    tree: true,
+    tree: false,
     overflow: false,
     paths: ["dist/out.js"],
   });

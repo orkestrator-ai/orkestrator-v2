@@ -112,6 +112,7 @@ export {
   isPromptQueueMessageConflict,
   PROMPT_QUEUE_NEW_PUBLICATION_REFUSED,
 } from "./prompts.js";
+export { RETIRED_REVIEW_ENVIRONMENT_GONE, type RetirementSchedule } from "./retired-features.js";
 export type { StorageService } from "./service.js";
 export { defaultConfig, defaultRepositoryConfig } from "./shared-config.js";
 export {

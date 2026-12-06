@@ -162,10 +162,24 @@ export class ContainerLoginFileWatcher {
     const changed: PushedLoginProvider[] = [];
     // Do not acknowledge files while this backend cannot deliver them.
     if (this.context.registryWriterLease?.isHeld() === false) return changed;
-    const { global } = await this.context.storage.loadConfig();
-    const environments = (await this.context.storage.loadEnvironments()).filter(
+    // Read-only: the shared snapshot decodes nothing while the store is unchanged.
+    const storage = this.context.storage;
+    const stored =
+      typeof storage.readEnvironmentsSnapshot === "function"
+        ? await storage.readEnvironmentsSnapshot()
+        : await storage.loadEnvironments();
+    const environments = stored.filter(
       (environment) => environment.containerId && environment.status === "running",
     );
+    if (environments.length === 0) {
+      // Nothing consumes the files: no config read, no OpenCode renewal (a
+      // request to a running host server), no fingerprints. A container that
+      // starts gets the host's file from its own start, and the first pass
+      // that sees it running renews and reconciles as usual.
+      this.delivered.clear();
+      return changed;
+    }
+    const { global } = await storage.loadConfig();
     const active = new Set(
       environments.flatMap((environment) =>
         PUSHED_LOGIN_PROVIDERS.map((provider) => `${provider}:${environment.containerId}`),

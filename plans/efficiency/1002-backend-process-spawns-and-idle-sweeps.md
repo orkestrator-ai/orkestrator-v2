@@ -3,13 +3,13 @@ id: 1002
 title: "Backend process spawns and idle loops"
 phase: 1
 plan: "S-6, S-9, S-14, S-15, L-6, L-9, G-5"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
+owner: claude-worker
+branch: backend-process-sweeps-96eab57b4aa1-r1
 pr: ""
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # 1002 · Backend process spawns and idle loops
@@ -41,24 +41,24 @@ re-checked after the reviewer, so each starts with a re-read.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **S-6.** Memoise the baseline check on `(HEAD oid, target-ref oid, createdFromCommit)`, one entry per worktree.
-- [ ] **S-9.** Set the watcher's `tree` flag only for a rename or a null filename, so a content-only edit does not invalidate the tree snapshot.
-- [ ] **S-14.** Bound the per-environment git spawns of a sync and reuse a result within one sync pass.
-- [ ] **S-15.** Compare resolved path strings first; canonicalise with an asynchronous `realpath` only on a miss.
-- [ ] **L-6.** Give each stuck entry a backoff, throttle its log line, and drop an entry whose environment no longer exists.
-- [ ] **L-9.** Skip the pass when no running container consumes the login files.
-- [ ] **G-5.** Remember that `lsof` is absent on this host and go straight to `ss`. Keep the ownership check itself.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **S-6.** Memoise the baseline check on `(HEAD oid, target-ref oid, createdFromCommit)`, one entry per worktree.
+- [x] **S-9.** Set the watcher's `tree` flag only for a rename or a null filename, so a content-only edit does not invalidate the tree snapshot.
+- [x] **S-14.** Bound the per-environment git spawns of a sync and reuse a result within one sync pass.
+- [x] **S-15.** Compare resolved path strings first; canonicalise with an asynchronous `realpath` only on a miss.
+- [x] **L-6.** Give each stuck entry a backoff, throttle its log line, and drop an entry whose environment no longer exists.
+- [x] **L-9.** Skip the pass when no running container consumes the login files.
+- [x] **G-5.** Remember that `lsof` is absent on this host and go straight to `ss`. Keep the ownership check itself.
 
 ## Tests
 
-- [ ] Two diff scans with unchanged oids run the baseline git commands once; a moved HEAD or target ref runs them again.
-- [ ] A content-only watcher event leaves the tree snapshot valid; a rename invalidates it.
-- [ ] A sync over N project-home environments never has more than the bound in flight.
-- [ ] An editor read of a path inside the worktree makes no `realpath` call when the strings already match; a symlinked path still resolves correctly.
-- [ ] A stuck cleanup entry is retried at growing intervals and is removed when its environment is gone.
-- [ ] The login watcher's pass does no store load with no running container.
-- [ ] After one failed `lsof` spawn (`ENOENT`), later ownership checks do not spawn it.
+- [x] Two diff scans with unchanged oids run the baseline git commands once; a moved HEAD or target ref runs them again.
+- [x] A content-only watcher event leaves the tree snapshot valid; a rename invalidates it.
+- [x] A sync over N project-home environments never has more than the bound in flight.
+- [x] An editor read of a path inside the worktree makes no `realpath` call when the strings already match; a symlinked path still resolves correctly.
+- [x] A stuck cleanup entry is retried at growing intervals and is removed when its environment is gone.
+- [x] The login watcher's pass does no store load with no running container.
+- [x] After one failed `lsof` spawn (`ENOENT`), later ownership checks do not spawn it.
 
 ## Invariants to keep
 
@@ -78,8 +78,8 @@ re-checked after the reviewer, so each starts with a re-read.
 
 ## Done when
 
-- [ ] Each box above is ticked or struck with a dated reason.
-- [ ] `apps/backend/scripts/recurring-baseline.ts` shows no increase in git spawns per idle minute against the figures in the report.
+- [x] Each box above is ticked or struck with a dated reason.
+- [x] `apps/backend/scripts/recurring-baseline.ts` shows no increase in git spawns per idle minute against the figures in the report.
 
 ## Validation
 
@@ -91,5 +91,78 @@ Previews are touched only in the ownership helper; add
 ## Notes
 
 - The pooled-upstream part of G-5 (mux tunnel streams bypass the upstream pool) is Medium and is not in this item. Add it here as a box only if it turns out small; otherwise give it a new Phase 2 ID.
+  2026-12-06: not taken up here, and not small. It still needs its own
+  Phase 2 ID; this run did not add one, because parallel items may each edit
+  only their own row of the index.
+- **Drift (2026-12-06, against `main` at `cd59fada5`).** Every cited site was
+  re-opened and every finding held as described. Line numbers matched to
+  within a line: `index.ts:3124-3131` starts one line earlier (the job's
+  opening brace at 3123), and `diff-stats-tracking.ts:273-276` is the scan
+  hook that calls `checkBaseline`. No finding was wrong or already fixed, so
+  no box is struck.
+- **S-6.** The memo still needs the commits it is keyed on, so a check now
+  costs one `git show-ref --head` (HEAD and both candidate target refs in one
+  process) instead of `for-each-ref` plus one or two `merge-base`s; the
+  merge bases run only when HEAD, the target ref or the creation commit moved.
+  `merge-base` now takes the oids `show-ref` read, so the answer always
+  matches the key it is stored under. An undefined (unavailable) answer is
+  never remembered, and the stored-baseline comparison still runs every time.
+  The memo is one fixed-size entry per live worktree, pruned by every sync
+  (`baselineMemos` cache gauge).
+- **S-9.** Every platform's watcher reports a name appearing or going as
+  `rename` (checked on Linux with Bun 1.4.4: create gives `rename` then
+  `change`, a write gives `change` only, rename/mkdir/delete/rmdir give
+  `rename`). macOS FSEvents through libuv/Bun reports `rename` whenever a
+  created, removed or renamed flag is set, so a coalesced create-and-write
+  still dirties the tree; the existing exclusion-proof code already relied on
+  `rename` meaning a structural change on both platforms. The tree lists
+  names and kinds only, so a content edit cannot change it. Not checked live
+  on a Mac in this run.
+- **S-14.** One sync now shares a per-pass `createProjectHomeCheckoutReads`:
+  each project's root and each root's branch is read once, at most
+  `PROJECT_HOME_READ_CONCURRENCY` (4) `git` processes at a time. A new
+  instance per pass, so a branch switched between passes is still seen.
+- **S-15.** Decision 1 took the recommended option. Equal resolved strings
+  canonicalise to the same path (one function of one input), so the string
+  match accepts nothing the `realpath` comparison would refuse; a symlinked
+  spelling misses the fast path and is canonicalised (asynchronously, through
+  the new `canonicalWorktreePathAsync`), and a symlink out of every worktree is
+  still refused. The write path's own "worktree moved" check also became
+  asynchronous. The command still loads the environment list (the decode half
+  of the finding); that read is shared by every command and outside this box.
+- **L-6.** Each queued identity gets its own backoff (`RetiredReviewBackoff`:
+  1 min, doubling to 1 h) and its pending log line is written on the 1st, 2nd,
+  4th, 8th… failure. An identity whose environment record is gone is dropped:
+  deletion stops the environment's bridges and removes its container before
+  `removeEnvironment` (`environments/delete.ts`), so nothing is left to abort.
+  A storage failure still rejects and keeps the identity. The schedule is
+  process memory, so a backend start still tries every entry once.
+- **L-9.** The pass reads the shared, read-only environments snapshot first
+  (no decode while the store is unchanged) and stops when no running
+  container is found: no config load, no OpenCode renewal request, no
+  fingerprints. Accepted trade-off: while nothing runs, OpenCode's hand-off
+  file is no longer renewed from a running host 2.x server, so a container
+  that starts after a long idle spell gets the file as it stands from its own
+  start and the renewed copy at the watcher's next pass (within a minute).
+- **G-5.** Decision 2 took the recommended option: absence is remembered for
+  the life of the process. The listener-ownership walk still runs for every
+  new upstream connection; only the known-missing `lsof` spawn is skipped. An
+  `lsof` that failed for any other reason is tried again next time.
+- **Measurement.** `mise exec -- bun apps/backend/scripts/recurring-baseline.ts`
+  on this branch (Linux x64, Bun 1.4.4) gives exactly the report's idle
+  figures: `git-spawn` 2.1 per minute for one local environment and 20.7 for
+  ten local environments with PRs (`gh-spawn` 12.6), and every other scenario
+  unchanged. No increase. The harness drives `DiffStatsService` directly and
+  models neither the baseline check (S-6) nor the PR-monitor sync's project
+  homes (S-14), so it cannot show their decrease; the counters in the tests
+  above do (S-6: two `merge-base`s once for unchanged oids, again after each
+  move; S-14: ten homes over five projects read 5 roots and 5 branches, not
+  20, with at most 4 in flight).
+- **Branch name.** The pipeline created the branch without the item ID; the
+  pull request title carries it (`perf(backend): 1002 process spawns and idle
+  sweeps`).
 
 ## Work log
+
+- 2026-12-06: all seven findings fixed with their named tests (see Notes for
+  each change and the measurement).

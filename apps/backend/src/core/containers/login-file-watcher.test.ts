@@ -158,6 +158,42 @@ describe("ContainerLoginFileWatcher", () => {
     expect(run.synced).toEqual(["grok:container-a"]);
   });
 
+  test("with no running container a pass loads no config and renews nothing", async () => {
+    let renewals = 0;
+    const run = harness({
+      environments: [
+        environment("stopped", { status: "stopped" } as Partial<Environment>),
+        environment("local", { containerId: null } as Partial<Environment>),
+      ],
+      renewOpenCodeLogins: async () => {
+        renewals += 1;
+      },
+    });
+    const reads = { config: 0, environments: 0, snapshots: 0 };
+    const storage = run.context.storage as unknown as Record<string, () => Promise<unknown>>;
+    const loadConfig = storage.loadConfig!;
+    const loadEnvironments = storage.loadEnvironments!;
+    storage.loadConfig = () => {
+      reads.config += 1;
+      return loadConfig();
+    };
+    storage.loadEnvironments = () => {
+      reads.environments += 1;
+      return loadEnvironments();
+    };
+    storage.readEnvironmentsSnapshot = () => {
+      reads.snapshots += 1;
+      return loadEnvironments();
+    };
+    await write(grokAuth(), "{}");
+    await write(openCodeAuth(), "{}");
+    expect(await run.watcher.tick()).toEqual([]);
+    expect(await run.watcher.tick()).toEqual([]);
+    expect(reads).toEqual({ config: 0, environments: 0, snapshots: 2 });
+    expect(renewals).toBe(0);
+    expect(run.synced).toEqual([]);
+  });
+
   test("a backend without the writer lease leaves containers to the writer", async () => {
     const run = harness({ environments: [environment("a")], leaseHeld: false });
     await write(grokAuth(), "{}");

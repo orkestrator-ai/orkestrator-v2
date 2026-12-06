@@ -209,10 +209,17 @@ export function isIgnorableWorktreeChange(
  * event inside either cannot change the tree; a build directory can still
  * hold tracked or visible untracked files, so only Git's own metadata is ever
  * ignored for the file list.
+ *
+ * The tree lists names and kinds only, so with an `eventType` only a `rename`
+ * can change it. Every platform's watcher reports a name appearing or
+ * disappearing (create, delete, move) as `rename`, including macOS FSEvents
+ * when a create is coalesced with later writes; `change` is a content or
+ * attribute edit. Without an `eventType` the event is treated as both.
  */
 export function classifyWorktreeChange(
   filename: string | null,
   refs: readonly string[] = [],
+  eventType?: string,
 ): { fileList: boolean; tree: boolean } | null {
   if (!filename) return { fileList: true, tree: true };
   const normalized = filename.split(path.sep).join("/");
@@ -226,7 +233,9 @@ export function classifyWorktreeChange(
     }
     return null;
   }
-  const tree = !normalized.split("/").some((segment) => segment === "node_modules");
+  const tree =
+    (eventType === undefined || eventType === "rename") &&
+    !normalized.split("/").some((segment) => segment === "node_modules");
   return { fileList: true, tree };
 }
 
@@ -632,7 +641,8 @@ export function startWorktreeWatcher(options: WorktreeWatcherOptions): WorktreeW
         reconcile();
       }
     }
-    const hint = classifyWorktreeChange(name, refs);
+    // A content edit (`change`) leaves the tree snapshot valid (S-9).
+    const hint = classifyWorktreeChange(name, refs, eventType);
     if (plan && name !== null && canChangeExclusions(name)) {
       // A new `node_modules` must be left out before anything enters it. The
       // rest wait for the burst to settle, so a rebase costs one read.

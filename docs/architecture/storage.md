@@ -1071,8 +1071,13 @@ keys). Multi Review and review fan-out sessions that shared the
 records, the migration copies their provider identities (environment, agent and
 provider session ID) into `retired-looped-review-sessions`. Startup reconnects
 to each runtime, requests abort, and removes an identity only after the provider
-confirms idle or missing. Unreachable and still-running turns remain queued for
-minute-by-minute retry and survive backend restarts.
+confirms idle or missing. Unreachable and still-running turns remain queued and
+survive backend restarts; each is retried on its own backoff (one minute, then
+doubling to an hour, `RetiredReviewBackoff` in
+`review/retired-looped-review-cleanup.ts`), and its pending log line is written
+only on the 1st, 2nd, 4th, 8th… failure. An identity whose environment record
+no longer exists is removed: deletion stops the environment's bridges and
+removes its container before the record goes, so no turn is left to abort.
 
 Version 6 (`backfill-build-pipeline-review-reports`,
 `storage/record-upgrades.ts`) fills `testResults.notRun` on the structured

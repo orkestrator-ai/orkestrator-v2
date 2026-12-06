@@ -2,7 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { cleanupRetiredLoopedReviews } from "./retired-looped-review-cleanup.js";
+import {
+  cleanupRetiredLoopedReviews,
+  RetiredReviewBackoff,
+} from "./retired-looped-review-cleanup.js";
 import { StorageDatabase } from "../storage/database.js";
 import {
   LOOPED_REVIEW_CLEANUP_STORE,
@@ -116,3 +119,96 @@ for (const phase of ["preparing", "fixing", "creating-pr"]) {
     }
   });
 }
+
+/** A storage whose queue holds `targets` and whose environments are `environments`. */
+async function queuedStorage(
+  targets: Array<{ environmentId: string; agent: string; providerSessionId: string }>,
+  environments: Array<ReturnType<typeof createEnvironment>>,
+) {
+  const directory = await fs.mkdtemp(path.join(tmpdir(), "ork-retired-backoff-"));
+  directories.push(directory);
+  const storage = new StorageService(directory);
+  await storage.init();
+  for (const environment of environments) await storage.addEnvironment(environment);
+  storageDatabase(storage).writeStore(LOOPED_REVIEW_CLEANUP_STORE, targets);
+  return storage;
+}
+
+test("a stuck entry is retried at growing intervals, not on every pass", async () => {
+  const environment = {
+    ...createEnvironment("project"),
+    id: "env-stuck",
+    containerId: "owned-container",
+    status: "running" as const,
+  };
+  const target = { environmentId: environment.id, agent: "codex", providerSessionId: "stuck" };
+  const storage = await queuedStorage([target], [environment]);
+  let now = 1_000_000;
+  const backoff = new RetiredReviewBackoff(() => now, 60_000, 8 * 60_000);
+  const starts: number[] = [];
+  const invoke = async <T>(): Promise<T> => {
+    starts.push(now);
+    // The bridge cannot start: the entry stays queued.
+    throw new Error("bridge unavailable");
+  };
+  try {
+    // Fifteen minutes of 60 s maintenance passes.
+    for (let pass = 0; pass <= 15; pass += 1) {
+      await cleanupRetiredLoopedReviews(storage, invoke, undefined, backoff);
+      now += 60_000;
+    }
+    const gaps = starts.slice(1).map((start, index) => (start - starts[index]!) / 60_000);
+    // 1, 2, 4, 8 minutes, then the 8-minute cap: five starts instead of sixteen.
+    expect(gaps).toEqual([1, 2, 4, 8]);
+    expect(storageDatabase(storage).readStore(LOOPED_REVIEW_CLEANUP_STORE)?.value).toEqual([
+      target,
+    ]);
+  } finally {
+    storage.close();
+  }
+});
+
+test("an entry whose environment is gone is removed without starting a bridge", async () => {
+  const live = {
+    ...createEnvironment("project"),
+    id: "env-live",
+    containerId: "owned-container",
+    status: "running" as const,
+  };
+  const gone = { environmentId: "env-deleted", agent: "codex", providerSessionId: "orphan" };
+  const kept = { environmentId: live.id, agent: "codex", providerSessionId: "busy" };
+  const storage = await queuedStorage([gone, kept], [live]);
+  const backoff = new RetiredReviewBackoff(() => 0);
+  const commands: string[] = [];
+  const invoke = async <T>(command: string): Promise<T> => {
+    commands.push(command);
+    throw new Error("bridge unavailable");
+  };
+  try {
+    await cleanupRetiredLoopedReviews(storage, invoke, undefined, backoff);
+    expect(storageDatabase(storage).readStore(LOOPED_REVIEW_CLEANUP_STORE)?.value).toEqual([kept]);
+    // Only the live environment's bridge was asked for.
+    expect(commands).toEqual(["start_codex_server"]);
+    expect(backoff.size).toBe(1);
+  } finally {
+    storage.close();
+  }
+});
+
+test("the backoff logs the 1st, 2nd, 4th and 8th failure and forgets settled entries", () => {
+  let now = 0;
+  const backoff = new RetiredReviewBackoff(() => now, 10, 1_000);
+  const logged: number[] = [];
+  for (let attempt = 1; attempt <= 9; attempt += 1) {
+    now += 10_000;
+    expect(backoff.due("a")).toBe(true);
+    if (backoff.retry("a")) logged.push(attempt);
+    expect(backoff.due("a")).toBe(false);
+  }
+  expect(logged).toEqual([1, 2, 4, 8]);
+  backoff.retain(new Set(["b"]));
+  expect(backoff.size).toBe(0);
+  backoff.retry("b");
+  backoff.settled("b");
+  expect(backoff.due("b")).toBe(true);
+});

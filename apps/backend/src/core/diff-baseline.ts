@@ -58,11 +58,17 @@ export function baselineTargetBranch(
  * Returns null when the creation commit is still the right baseline, and
  * undefined when Git cannot establish a baseline. An unavailable observation
  * must never clear a previously saved baseline.
+ *
+ * With a `memo`, an answer is reused while HEAD, the target ref and the
+ * creation commit are the commits it was computed from: the merge bases of
+ * fixed commits cannot change. A check then costs one `git show-ref` rather
+ * than three processes. An undefined answer is never remembered.
  */
 export async function findIntegratedBaseline(
   git: BaselineGit,
   createdFromCommit: string,
   targetBranch: string,
+  memo?: IntegratedBaselineMemo,
 ): Promise<EnvironmentDiffBaseline | null | undefined> {
   if (!isImmutableCommitRef(createdFromCommit)) return undefined;
   const created = createdFromCommit.trim().toLowerCase();
@@ -77,20 +83,43 @@ export async function findIntegratedBaseline(
   // Only fall back to a local branch when the remote ref is positively absent.
   // Falling back after a failed merge-base can mistake a stale local branch for
   // evidence that an advanced baseline should be cleared.
-  const inventory = await git(["for-each-ref", "--format=%(refname)", ...refs]);
+  // `--head` adds HEAD's commit to the same read, which is what the memo is
+  // keyed on. Patterns match ref tails, so only the exact names are used.
+  const inventory = await git(["show-ref", "--head", ...refs]);
   if (inventory === null) return undefined;
-  const available = new Set(inventory.split("\n"));
-  const ref = refs.find((candidate) => available.has(candidate));
+  const oids = new Map<string, string>();
+  for (const line of inventory.split("\n")) {
+    const [oid, name] = line.trim().split(/\s+/, 2);
+    if (oid && name && isImmutableCommitRef(oid)) oids.set(name, oid.toLowerCase());
+  }
+  const ref = refs.find((candidate) => oids.has(candidate));
   if (!ref) return undefined;
-  const mergeBase = (await git(["merge-base", "HEAD", ref]))?.toLowerCase();
+  const head = oids.get("HEAD");
+  const inputs = head ? [head, ref, oids.get(ref), created].join("\0") : undefined;
+  if (inputs !== undefined && memo?.last?.inputs === inputs) return memo.last.result;
+  // Fixed commits, so the merge bases below answer for exactly these inputs.
+  const mergeBase = (await git(["merge-base", head ?? "HEAD", oids.get(ref)!]))?.toLowerCase();
   if (!mergeBase || !isImmutableCommitRef(mergeBase)) return undefined;
-  if (mergeBase === created) return null;
-  // --is-ancestor exits nonzero for both "no" and a failed read. A successful
-  // merge-base gives us positive evidence either way instead.
-  const ancestor = (await git(["merge-base", created, mergeBase]))?.toLowerCase();
-  if (!ancestor || !isImmutableCommitRef(ancestor)) return undefined;
-  return ancestor === created ? { createdFromCommit: created, commit: mergeBase } : null;
+  let result: EnvironmentDiffBaseline | null;
+  if (mergeBase === created) result = null;
+  else {
+    // --is-ancestor exits nonzero for both "no" and a failed read. A successful
+    // merge-base gives us positive evidence either way instead.
+    const ancestor = (await git(["merge-base", created, mergeBase]))?.toLowerCase();
+    if (!ancestor || !isImmutableCommitRef(ancestor)) return undefined;
+    result = ancestor === created ? { createdFromCommit: created, commit: mergeBase } : null;
+  }
+  if (memo && inputs !== undefined) memo.last = { inputs, result };
+  return result;
 }
+
+/**
+ * The last answer {@link findIntegratedBaseline} gave for one worktree, and
+ * the commits it was computed from. One per worktree; a new answer replaces it.
+ */
+export type IntegratedBaselineMemo = {
+  last?: { inputs: string; result: EnvironmentDiffBaseline | null };
+};
 
 export function isSameDiffBaseline(
   a: EnvironmentDiffBaseline | null | undefined,

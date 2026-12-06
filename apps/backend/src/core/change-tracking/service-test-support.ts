@@ -39,6 +39,8 @@ export function createHarness(
     manualScheduling?: boolean;
     /** More environments whose worktree is the same checkout as `env-1`. */
     aliases?: readonly string[];
+    /** The environment's pull request base branch (the `pull-request` scope). */
+    prBaseBranch?: (environmentId: string) => Promise<string | null>;
   } = {},
 ): Harness {
   const dataDir = mkdtempSync(join(tmpdir(), "ork-ct-data-"));
@@ -62,6 +64,7 @@ export function createHarness(
     durable: false,
     manualScheduling: options.manualScheduling ?? true,
     policy: options.policy,
+    prBaseBranch: options.prBaseBranch,
   });
   service.start();
   return {

@@ -1,10 +1,6 @@
 import { expect, test, type Page } from "./browser-test";
 import { login, selectEnvironment } from "./container-wiring-support";
 
-// This spec controls the browser's own Vite module request and releases it
-// only once both cancellation paths have been exercised.
-test.use({ modulesThroughChromium: true });
-
 async function holdChunk(page: Page, module: string) {
   const url = new RegExp(`/${module}\\.tsx(?:\\?|$)`);
   const release = Promise.withResolvers<void>();

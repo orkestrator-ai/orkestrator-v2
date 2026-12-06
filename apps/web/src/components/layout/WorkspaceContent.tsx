@@ -4,7 +4,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
 import { ProjectLauncher } from "@/components/projects";
 import { TerminalContainer } from "@/components/terminal";
-import { useEnvironments } from "@/hooks";
+import { useEnvironmentActions } from "@/hooks";
 import { useEnvironmentLifecycleService } from "@/hooks/useEnvironments";
 import { useGlobalActivityMonitor } from "@/hooks/useGlobalActivityMonitor";
 import { useHydrateOncePerEnvironment } from "@/hooks/useHydrateOncePerEnvironment";
@@ -179,16 +179,21 @@ export function WorkspaceContent({
   const selectedProjectId = useUIStore((state) => state.selectedProjectId);
   const projectBoardTab = useUIStore((state) => state.projectBoardTab);
   const setProjectBoardTab = useUIStore((state) => state.setProjectBoardTab);
-  const environments = useEnvironmentStore((state) => state.environments);
+  // The selected record only: a change to any other environment must not
+  // re-render the workspace (efficiency finding R-1). Records keep their
+  // identity while unchanged, so this re-renders only when the selection or
+  // the selected record changes.
+  const selectedEnvironment = useEnvironmentStore((state) =>
+    selectedEnvironmentId
+      ? (state.environments.find((env) => env.id === selectedEnvironmentId) ?? null)
+      : null,
+  );
   const getEnvironmentById = useEnvironmentStore((state) => state.getEnvironmentById);
   const config = useConfigStore((state) => state.config);
   const setClaudeOptions = useClaudeOptionsStore((state) => state.setOptions);
   const clearClaudeOptions = useClaudeOptionsStore((state) => state.clearOptions);
-  const { startEnvironment } = useEnvironments(null, { listenForRenameEvents: false });
+  const { startEnvironment } = useEnvironmentActions({ listenForRenameEvents: false });
 
-  const selectedEnvironment = selectedEnvironmentId
-    ? (environments.find((env) => env.id === selectedEnvironmentId) ?? null)
-    : null;
   const isProjectHomeSelected = selectedEnvironment?.projectHome === true;
   // A project's page runs on its project home: the board panels cover the
   // home's own tabs, which stay mounted so toolbar actions can open tabs there.

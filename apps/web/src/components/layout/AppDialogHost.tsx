@@ -29,7 +29,7 @@ import {
   createProjectUpdateHandler,
   deleteProjectAndEnvironments,
 } from "@/components/sidebar/HierarchicalSidebar";
-import { useEnvironments } from "@/hooks";
+import { useEnvironmentActions } from "@/hooks";
 import { useProjects } from "@/hooks/useProjects";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import {
@@ -212,7 +212,7 @@ function RepositorySettingsHost({ projectId }: { projectId: string }) {
 function DeleteProjectHost({ projectId }: { projectId: string }) {
   const { project, close } = useRequestedProject(projectId);
   const { removeProject } = useProjects();
-  const { deleteEnvironment } = useEnvironments(null);
+  const { deleteEnvironment } = useEnvironmentActions();
   const scope = useNodeScope();
   // Includes the project home, which has no sidebar row and is not counted.
   const environments = useEnvironmentStore((state) => state.environments);

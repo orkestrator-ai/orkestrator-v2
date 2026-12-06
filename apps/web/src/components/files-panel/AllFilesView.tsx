@@ -1,4 +1,13 @@
-import { useMemo, useState, type DragEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { useFilesPanelStore } from "@/stores";
 import type { ExternalFileDrop } from "@/lib/external-file-drop";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
@@ -223,6 +232,29 @@ export function AllFilesView({
     setAnchorPath(path);
   };
 
+  /*
+   * Every node of the tree is memoised. The click and context-select handlers
+   * close over the selection, so the nodes receive stable wrappers that call
+   * the latest handler: expanding one folder then re-renders only that folder.
+   */
+  const treeHandlersRef = useRef({ handleFileClick, handleContextSelect });
+  useLayoutEffect(() => {
+    treeHandlersRef.current = { handleFileClick, handleContextSelect };
+  });
+  const stableFileClick = useCallback(
+    (path: string, event: MouseEvent<HTMLButtonElement>) =>
+      treeHandlersRef.current.handleFileClick(path, event),
+    [],
+  );
+  const stableContextSelect = useCallback(
+    (path: string) => treeHandlersRef.current.handleContextSelect(path),
+    [],
+  );
+  const requestRename = useCallback(
+    (path: string, isFolder: boolean) => setRenameTarget({ path, isFolder }),
+    [],
+  );
+
   const requestCreateFolder = onCreateFolder ? setCreateParentDirectory : undefined;
 
   const handleCreateFolder = async (parentDirectory: string, folderName: string) => {
@@ -425,20 +457,18 @@ export function AllFilesView({
             key={node.path}
             item={node}
             depth={0}
-            onFileClick={handleFileClick}
+            onFileClick={stableFileClick}
             onReveal={onReveal}
             changedPaths={changedPaths}
             selectedPaths={selectedPathSet}
-            onContextSelect={handleContextSelect}
+            onContextSelect={stableContextSelect}
             onRevert={onRevert}
             onDelete={onDelete}
             onDeleteFolder={onDeleteFolder}
             onMove={onMove}
             onCopyFiles={onCopyFiles}
             onRequestMove={onMove ? setMoveSourcePaths : undefined}
-            onRequestRename={
-              onRename ? (path, isFolder) => setRenameTarget({ path, isFolder }) : undefined
-            }
+            onRequestRename={onRename ? requestRename : undefined}
             onCreateFolder={requestCreateFolder}
             onCreateFile={requestCreateFile}
             movePending={movePending}

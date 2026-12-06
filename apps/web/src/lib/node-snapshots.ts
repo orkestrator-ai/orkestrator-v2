@@ -555,9 +555,27 @@ export interface SnapshotWriterOptions {
 }
 
 /**
+ * Subscribes `listener` to every store `captureNodeSnapshot` reads: a change in
+ * any of them makes the writer capture again. Returns the unsubscribes.
+ */
+function subscribeCapturedStores(scope: NodeScope, listener: () => void): Array<() => void> {
+  return [
+    scope.store(projectStore).subscribe(listener),
+    scope.store(environmentStore).subscribe(listener),
+    scope.store(configStore).subscribe(listener),
+    scope.store(uiStore).subscribe(listener),
+    scope.store(paneLayoutStore).subscribe(listener),
+  ];
+}
+
+/**
  * Writes `scope`'s snapshot to `store` after `firstWriteMs`, every
  * `intervalMs`, when the scope turns `live`, and once when stopped; each time
  * only when it is ready and the record changed. Returns the stop.
+ *
+ * A tick captures (and stringifies) the snapshot only when one of the stores
+ * it reads has changed since the last capture, a clear removed what was
+ * written, or the scope's id moved; otherwise it does nothing.
  */
 export function startNodeSnapshotWriter(
   scope: NodeScope,
@@ -566,12 +584,28 @@ export function startNodeSnapshotWriter(
 ): () => void {
   const intervalMs = options.intervalMs ?? NODE_SNAPSHOT_WRITE_INTERVAL_MS;
   const now = options.now ?? Date.now;
-  let last: { body: string; generation: number } | null = null;
+  let last: { body: string; generation: number; nodeId: string } | null = null;
   let writing = false;
   let stopped = false;
+  // Set by any change to a captured store; cleared when a capture is taken.
+  let dirty = true;
+  const markDirty = () => {
+    dirty = true;
+  };
+  let unsubscribeStores: Array<() => void> = [];
+  let watching = false;
+  try {
+    unsubscribeStores = subscribeCapturedStores(scope, markDirty);
+    watching = true;
+  } catch {
+    // A scope already closing: the writer captures on every tick instead.
+  }
 
   const write = (): void => {
     if (writing) return;
+    const unchanged =
+      !dirty && last?.generation === clearGeneration && last.nodeId === scope.nodeId;
+    if (unchanged) return;
     let snapshot: NodeSnapshot;
     try {
       // A command scope's snapshot is keyed by its proven id only.
@@ -581,18 +615,22 @@ export function startNodeSnapshotWriter(
       // The scope's stores went away while it stopped.
       return;
     }
+    dirty = !watching;
     const body = JSON.stringify({ ...snapshot, savedAt: 0 });
     if (last?.body === body && last.generation === clearGeneration) return;
     const generation = clearGeneration;
+    const nodeId = snapshot.nodeId;
     writing = true;
     void store
       .write(snapshot)
       .then(
         ({ evicted }) => {
-          last = { body, generation };
+          last = { body, generation, nodeId };
           if (evicted.length > 0) log.info("evicted", { count: evicted.length });
         },
         (error: unknown) => {
+          // Not written: the next tick captures again.
+          dirty = true;
           if (error instanceof SnapshotContentError || error instanceof SnapshotTooLargeError) {
             log.warn("refused", { reason: error._tag });
           } else {
@@ -620,6 +658,7 @@ export function startNodeSnapshotWriter(
     timer = null;
     unsubscribe();
     write();
+    for (const unsubscribeStore of unsubscribeStores.splice(0)) unsubscribeStore();
   };
 }
 

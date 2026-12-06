@@ -23,6 +23,8 @@ import {
   nativeSessionActivityStore,
 } from "./nativeSessionActivityStore";
 import { appCommandStore } from "@/test/app-command-store";
+import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
+import { installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
 
 const COMMAND = listNativeAgentSessionActivityCommand.name;
 const invokeMock = nativeInvoke as unknown as ReturnType<typeof mock>;
@@ -170,6 +172,35 @@ describe("native session activity store", () => {
     await settled(NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS * 2);
     expect(reads).toEqual([]);
     release();
+  });
+
+  test("the busy poll reads nothing while the window is hidden, and once on its return", async () => {
+    const reads$ = installFakeReadCoordinator();
+    try {
+      answers.set("env-1", { "env-env-1:tab-a": "working" });
+      const release = store().getState().retain("env-1");
+      await settled();
+      reads = [];
+
+      reads$.document.setVisibility("hidden");
+      await reads$.clock.advance(NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS * 3);
+      await settled();
+      expect(reads).toEqual([]);
+
+      reads$.document.setVisibility("visible");
+      await reads$.clock.advance(2_000);
+      await settled();
+      expect(reads).toEqual(["env-1"]);
+
+      reads = [];
+      await reads$.clock.advance(NATIVE_SESSION_ACTIVITY_BUSY_POLL_MS);
+      await settled();
+      expect(reads).toEqual(["env-1"]);
+      release();
+    } finally {
+      store().getState().reset();
+      resetReadCoordinatorForTests();
+    }
   });
 
   test("stops listening once the last consumer unmounts", async () => {

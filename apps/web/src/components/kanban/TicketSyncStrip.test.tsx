@@ -1,12 +1,21 @@
-import { afterEach, describe, expect, test, spyOn, mock } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, jest, test, spyOn, mock } from "bun:test";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope, renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { DndContext } from "@dnd-kit/core";
 import type { TicketSyncStatusResult } from "@orkestrator/protocol/ticket-sync";
 import type { KanbanTask } from "@/stores/kanbanStore";
 import { KanbanCard } from "./KanbanCard";
 import * as backend from "@/lib/backend";
-import { useTicketSyncLeafStatus, useTicketSyncStatus, TicketSyncStrip } from "./TicketSyncStrip";
+import { listen } from "@/lib/native/events";
+import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
+import { flushMicrotasks, installFakeReadCoordinator } from "@/lib/testing/read-coordinator";
+import {
+  TICKET_SYNC_BOARD_CHANGE_DEBOUNCE_MS,
+  TICKET_SYNC_POLL_INTERVAL_MS,
+  useTicketSyncLeafStatus,
+  useTicketSyncStatus,
+  TicketSyncStrip,
+} from "./TicketSyncStrip";
 
 afterEach(() => {
   cleanup();
@@ -355,5 +364,91 @@ describe("KanbanCard on a leaf board (#2027)", () => {
       </DndContext>,
     );
     expect(screen.queryByTestId("kanban-card-synced-from") === null).toBe(true);
+  });
+});
+
+describe("ticket sync reads (efficiency 1004, R-10)", () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    resetReadCoordinatorForTests();
+  });
+
+  test.each([
+    ["useTicketSyncStatus", "getTicketSyncStatus"],
+    ["useTicketSyncLeafStatus", "getTicketSyncLeafStatus"],
+  ] as const)(
+    "%s reads nothing while the window is hidden, and once on its return",
+    async (hook, command) => {
+      const reads = installFakeReadCoordinator();
+      const read = spyOn(backend, command).mockResolvedValue(
+        command === "getTicketSyncStatus"
+          ? (status([]) as never)
+          : ({ projectId: "p1", controllers: [], unshared: 0 } as never),
+      );
+      const useHook =
+        hook === "useTicketSyncStatus" ? useTicketSyncStatus : useTicketSyncLeafStatus;
+      renderHookInAppCommandScope(() => useHook("p1", 1));
+      await act(async () => flushMicrotasks());
+      expect(read).toHaveBeenCalledTimes(1);
+
+      reads.document.setVisibility("hidden");
+      await act(async () => {
+        await reads.clock.advance(TICKET_SYNC_POLL_INTERVAL_MS * 3);
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+
+      reads.document.setVisibility("visible");
+      await act(async () => {
+        await reads.clock.advance(2_000);
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  test("a burst of board changes shares one read and keeps the listeners", async () => {
+    jest.useFakeTimers();
+    const listenSpy = listen as unknown as ReturnType<typeof mock>;
+    const read = spyOn(backend, "getTicketSyncStatus").mockResolvedValue(status([]) as never);
+    const { rerender } = renderHookInAppCommandScope(
+      ({ revision }) => useTicketSyncStatus("p1", revision),
+      { initialProps: { revision: 1 } },
+    );
+    await act(async () => flushMicrotasks());
+    expect(read).toHaveBeenCalledTimes(1);
+    const listens = listenSpy.mock.calls.length;
+
+    for (const revision of [2, 3, 4]) rerender({ revision });
+    await act(async () => {
+      jest.advanceTimersByTime(TICKET_SYNC_BOARD_CHANGE_DEBOUNCE_MS);
+      await flushMicrotasks();
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(listenSpy.mock.calls.length).toBe(listens);
+  });
+
+  test("an unchanged answer does not re-render", async () => {
+    jest.useFakeTimers();
+    spyOn(backend, "getTicketSyncStatus").mockImplementation(
+      async () =>
+        status([
+          { nodeId: "a", nodeName: "Mini", state: "in-sync", latestSeq: 4, cursor: 4 },
+        ]) as never,
+    );
+    let renders = 0;
+    const { rerender } = renderHookInAppCommandScope(
+      ({ revision }) => {
+        renders += 1;
+        return useTicketSyncStatus("p1", revision);
+      },
+      { initialProps: { revision: 1 } },
+    );
+    await act(async () => flushMicrotasks());
+    rerender({ revision: 2 });
+    const before = renders;
+    await act(async () => {
+      jest.advanceTimersByTime(TICKET_SYNC_BOARD_CHANGE_DEBOUNCE_MS);
+      await flushMicrotasks();
+    });
+    expect(renders).toBe(before);
   });
 });

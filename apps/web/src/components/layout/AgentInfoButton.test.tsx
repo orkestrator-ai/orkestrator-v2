@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
@@ -577,6 +578,38 @@ describe("AgentInfoButton popover lifecycle", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Close agent information" })[0]!);
     expect(isPopoverOpen()).toBe(false);
     expect(screen.queryByRole("dialog", { name: "Agent information" }) === null).toBe(true);
+  });
+
+  test("a closed panel does not re-render on each projection update; an open one does", () => {
+    seedClaudeProjection({ contextUsage: usage({ usedTokens: 1_000 }) });
+    let commits = 0;
+    renderInAppCommandScope(
+      <Profiler id="agent-info" onRender={() => commits++}>
+        <AgentInfoButton activeTab={claudeTab()} />
+      </Profiler>,
+    );
+    const closedCommits = commits;
+    const projections = appCommandStore(nativeAgentProjectionStore);
+    const update = (usedTokens: number, revision: number) =>
+      act(() =>
+        projections.getState().setProjection(
+          SESSION_KEY,
+          nativeProjection("claude", "claude-session-1", {
+            contextUsage: usage({ usedTokens }),
+            revision,
+          }),
+        ),
+      );
+
+    // Streaming-rate updates while closed: only the trigger shows.
+    update(2_000, 2);
+    update(3_000, 3);
+    expect(commits).toBe(closedCommits);
+
+    open();
+    const openCommits = commits;
+    update(4_000, 4);
+    expect(commits).toBeGreaterThan(openCommits);
   });
 
   test("the X button closes the panel and returns focus to the trigger", async () => {

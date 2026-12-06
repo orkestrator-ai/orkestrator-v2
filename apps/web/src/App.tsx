@@ -85,6 +85,7 @@ import {
   useNodeScope,
   WindowScopeProvider,
 } from "@/lib/node-scope/providers";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { NodeErrorBoundary } from "@/components/federation/NodeErrorBoundary";
 import { ScopeSnapshotGate } from "@/components/federation/ScopeSnapshotGate";
 import {
@@ -227,6 +228,37 @@ function App() {
   );
 }
 
+/**
+ * The command scope's effect-only services, in their documented order. It
+ * renders nothing: the hooks here subscribe to whole stores (the environment
+ * list above all), and a subscription in `ConnectedApp` re-rendered the whole
+ * shell on every environment change (efficiency finding R-1). It is rendered
+ * as the last child of `ConnectedApp`, so its effects still run after the
+ * shell's and before `ConnectedApp`'s own, as when they were called there.
+ */
+function CommandScopeServices({ scope }: { scope: NodeScope }): null {
+  // The command node's workspace services (PR monitoring, activity, setup
+  // lifecycle, unread sync): the same list a node in the window's tree runs.
+  useNodeWorkspaceServices();
+  // Sounds follow backend-owned unread transitions, even when an environment
+  // or agent tab is not mounted in the foreground.
+  useNotificationSoundService();
+  // The command scope's services (`scope-services.ts`), in order: the backend
+  // change feed before the store bindings that consume it, and both before
+  // anything that reads a backend snapshot; then connectivity, the window's
+  // data-saving policy, pane-layout persistence and build completion notes.
+  useEffect(() => {
+    // Plan item 4003: the command node's last snapshot, read before the first
+    // render, fills its stores before anything authoritative can land.
+    hydrateCommandScopeFromSnapshot(scope);
+    return startScopeServices(scope, COMMAND_SCOPE_SERVICES);
+  }, [scope]);
+  // Renderer stores are projections of backend-owned queues and pipelines,
+  // restored after the services above (`useNodeBootHydration`).
+  useNodeBootHydration(scope);
+  return null;
+}
+
 function ConnectedApp() {
   const zoomLevel = useUIChromeStore((state) => state.zoomLevel);
   const zoomIn = useUIChromeStore((state) => state.zoomIn);
@@ -257,28 +289,11 @@ function ConnectedApp() {
   const [macOsAdvisoryDismissed, setMacOsAdvisoryDismissed] = useState(false);
   const macOsRefreshGenerationRef = useRef(0);
 
-  // The command node's workspace services (PR monitoring, activity, setup
-  // lifecycle, unread sync): the same list a node in the window's tree runs.
-  useNodeWorkspaceServices();
-  // Sounds follow backend-owned unread transitions, even when an environment
-  // or agent tab is not mounted in the foreground.
-  useNotificationSoundService();
   // Selecting a project activates the environment working in its checkout.
   const projectHomeActivation = useProjectHomeActivation();
-  // The command scope's services (`scope-services.ts`), in order: the backend
-  // change feed before the store bindings that consume it, and both before
-  // anything that reads a backend snapshot; then connectivity, the window's
-  // data-saving policy, pane-layout persistence and build completion notes.
+  // The command scope: its services run in `CommandScopeServices`, rendered
+  // last below, so their store subscriptions never re-render this root.
   const commandScope = useNodeScope();
-  useEffect(() => {
-    // Plan item 4003: the command node's last snapshot, read before the first
-    // render, fills its stores before anything authoritative can land.
-    hydrateCommandScopeFromSnapshot(commandScope);
-    return startScopeServices(commandScope, COMMAND_SCOPE_SERVICES);
-  }, [commandScope]);
-  // Renderer stores are projections of backend-owned queues and pipelines,
-  // restored after the services above (`useNodeBootHydration`).
-  useNodeBootHydration(commandScope);
   const [claudeCliAvailable, setClaudeCliAvailable] = useState<boolean | null>(null);
   const [claudeConfigAvailable, setClaudeConfigAvailable] = useState<boolean | null>(null);
   const [githubCliAvailable, setGithubCliAvailable] = useState<boolean | null>(null);
@@ -904,7 +919,7 @@ function ConnectedApp() {
 
   const dockerWarning = dockerUnavailableMessage(dockerUnavailableReason);
 
-  return (
+  const shell = (
     <FederationProvider>
       <TooltipProvider>
         <TerminalProvider>
@@ -1382,6 +1397,12 @@ function ConnectedApp() {
         <NodeSshPromptDialog />
       </TooltipProvider>
     </FederationProvider>
+  );
+  return (
+    <>
+      {shell}
+      <CommandScopeServices scope={commandScope} />
+    </>
   );
 }
 

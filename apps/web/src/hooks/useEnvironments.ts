@@ -797,17 +797,54 @@ export function useEnvironmentLifecycleService(): void {
 
 const EMPTY_ENVIRONMENTS: Environment[] = [];
 
+/**
+ * The environment list and its actions, for the nearest node scope. A caller
+ * that needs only the actions uses `useEnvironmentActions`, which does not
+ * re-render on every environment change.
+ */
 export function useEnvironments(projectId: string | null, options: UseEnvironmentsOptions = {}) {
-  const { listenForRenameEvents = true } = options;
-  // The node whose environments this reads: the nearest node scope, which is
-  // also the one `useEnvironmentStore` reads below.
-  const scope = useNodeScope();
-
+  const actions = useEnvironmentActions(options);
+  const { loadEnvironments } = actions;
+  useEffect(() => {
+    if (projectId) {
+      loadEnvironments(projectId);
+    }
+  }, [projectId, loadEnvironments]);
   // Data via narrow selectors: this hook is mounted at several call sites, and
   // a selector-less subscription rerendered all of them on every store write.
   const environments = useEnvironmentStore((state) => state.environments);
   const isLoading = useEnvironmentStore((state) => state.isLoading);
   const error = useEnvironmentStore((state) => state.error);
+
+  // Get environments for the current project. Memoized so consumers do not
+  // receive a new array identity on renders where nothing changed.
+  const projectEnvironments = useMemo(
+    () =>
+      projectId
+        ? environments.filter((e) => e.projectId === projectId).sort((a, b) => a.order - b.order)
+        : EMPTY_ENVIRONMENTS,
+    [environments, projectId],
+  );
+
+  return {
+    ...actions,
+    environments: projectEnvironments,
+    allEnvironments: environments,
+    isLoading,
+    error,
+  };
+}
+
+/**
+ * The environment actions of the nearest node scope, without subscribing to
+ * the environment list: every action reads the store when it runs, so a
+ * caller that only acts (the action bar, dialogs, the workspace) does not
+ * re-render when any environment changes (efficiency finding R-5).
+ */
+export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
+  const { listenForRenameEvents = true } = options;
+  // The node whose environments this acts on: the nearest node scope.
+  const scope = useNodeScope();
 
   // Actions are stable references on the store, so one shallow-compared bundle
   // subscribes without ever retriggering.
@@ -988,14 +1025,6 @@ export function useEnvironments(projectId: string | null, options: UseEnvironmen
     },
     [scope, mergeEnvironmentsForProject, setLoading, setError],
   );
-
-  // Declared after loadEnvironments so the callback can be a real dependency;
-  // referencing it above would read the const before initialisation.
-  useEffect(() => {
-    if (projectId) {
-      loadEnvironments(projectId);
-    }
-  }, [projectId, loadEnvironments]);
 
   const createEnvironment = useCallback(
     async (
@@ -1461,26 +1490,12 @@ export function useEnvironments(projectId: string | null, options: UseEnvironmen
     ],
   );
 
-  // Get environments for the current project. Memoized so consumers do not
-  // receive a new array identity on renders where nothing changed.
   const refreshSnapshot = useCallback(
     (pid: string, environmentId: string) => refreshEnvironmentSnapshot(pid, environmentId, scope),
     [scope],
   );
 
-  const projectEnvironments = useMemo(
-    () =>
-      projectId
-        ? environments.filter((e) => e.projectId === projectId).sort((a, b) => a.order - b.order)
-        : EMPTY_ENVIRONMENTS,
-    [environments, projectId],
-  );
-
   return {
-    environments: projectEnvironments,
-    allEnvironments: environments,
-    isLoading,
-    error,
     loadEnvironments,
     refreshEnvironmentSnapshot: refreshSnapshot,
     createEnvironment,

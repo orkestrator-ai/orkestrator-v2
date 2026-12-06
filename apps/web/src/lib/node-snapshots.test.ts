@@ -304,6 +304,47 @@ describe("the writer", () => {
     expect(every.pendingCount()).toBe(0);
   });
 
+  test("a tick captures nothing until a captured store changes (1004, R-12)", async () => {
+    const { first, every } = controlled();
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    let captures = 0;
+    const stop = startNodeSnapshotWriter(scope, store, {
+      firstWriteMs: FIRST,
+      intervalMs: EVERY,
+      now: () => {
+        captures += 1;
+        return 0;
+      },
+    });
+    first.advance();
+    await flush();
+    expect(captures).toBe(1);
+    expect(backend.bodies.has(LEAF)).toBe(true);
+
+    every.advance();
+    await flush();
+    every.advance();
+    await flush();
+    expect(captures).toBe(1);
+
+    const projects = scope.store(projectStore);
+    const [project] = projects.getState().projects;
+    projects.setState({ projects: [{ ...project!, name: "Checkout (renamed)" }] });
+    every.advance();
+    await flush();
+    expect(captures).toBe(2);
+    expect(JSON.parse(backend.bodies.get(LEAF)!).projects[0].name).toBe("Checkout (renamed)");
+
+    // A clear writes the unchanged record again.
+    await clearNodeSnapshot(LEAF);
+    every.advance();
+    await flush();
+    expect(captures).toBe(3);
+    expect(backend.bodies.has(LEAF)).toBe(true);
+    stop();
+  });
+
   test("a hydrated scope writes nothing while resyncing, and writes as soon as it is live", async () => {
     const { first } = controlled();
     const snapshot = savedSnapshot();

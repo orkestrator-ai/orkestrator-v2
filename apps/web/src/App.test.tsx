@@ -117,16 +117,21 @@ const mockConfig: AppConfig = {
   repositories: {},
 };
 
+// Counts root re-renders: the shell's children are new on every root render.
+let appShellRenders = 0;
 mock.module("@/components/layout", () => ({
-  AppShell: ({ children }: { children: React.ReactNode }) => (
-    <div
-      data-testid="app-shell"
-      data-docker-available={String(useDockerAvailability())}
-      data-docker-ready={String(useDockerAvailabilityReady())}
-    >
-      {children}
-    </div>
-  ),
+  AppShell: ({ children }: { children: React.ReactNode }) => {
+    appShellRenders += 1;
+    return (
+      <div
+        data-testid="app-shell"
+        data-docker-available={String(useDockerAvailability())}
+        data-docker-ready={String(useDockerAvailabilityReady())}
+      >
+        {children}
+      </div>
+    );
+  },
 }));
 
 mock.module("@/components/ui/tooltip", () => ({
@@ -266,7 +271,7 @@ mock.module("@/hooks/useNotificationSoundService", () => ({
 
 mock.module("@/hooks", () => ({
   useEnvironmentLifecycleService: mockUseEnvironmentLifecycleService,
-  useEnvironments: () => ({
+  useEnvironmentActions: () => ({
     startEnvironment: mockStartEnvironment,
     createEnvironment: mockCreateEnvironment,
     updateEnvironment: mockUpdateEnvironment,
@@ -738,6 +743,41 @@ describe("App background processing mounts", () => {
     expect(screen.getByTestId("terminal-home")).toBe(terminal);
     expect(terminal.getAttribute("data-obscured")).toBe("false");
     expect(panel?.getAttribute("aria-hidden")).toBe("false");
+  });
+
+  test("a field change on one environment does not re-render the app root", async () => {
+    // Efficiency item 1004 (R-1): the root's services subscribe to the whole
+    // environment list, so they run beside the shell rather than in the root.
+    const environments = Array.from({ length: 10 }, (_, index) =>
+      makeEnvironment(`env-${index}`, "project-1"),
+    );
+    resetStores({
+      environments,
+      selectedProjectId: "project-1",
+      selectedEnvironmentId: "env-0",
+    });
+    render(<App />);
+    await waitFor(() => expect(screen.getByTestId("terminal-env-0")).toBeTruthy());
+    await act(async () => undefined);
+    appShellRenders = 0;
+
+    act(() => {
+      appCommandStore(environmentStore).setState((state) => ({
+        environments: state.environments.map((entry) =>
+          entry.id === "env-7" ? { ...entry, prState: "open" as const } : entry,
+        ),
+      }));
+    });
+    await act(async () => undefined);
+
+    // Recorded in plans/efficiency/1004-shell-rerenders-and-polls.md (Notes).
+    process.stderr.write(`[1004 render-count] app root: shellRenders=${appShellRenders}\n`);
+    expect(appShellRenders).toBe(0);
+    // The services still see the change: the activity projection and unread
+    // sync run from the null-rendering services component.
+    expect(appCommandStore(environmentStore).getState().getEnvironmentById("env-7")?.prState).toBe(
+      "open",
+    );
   });
 
   test("mounts the environment lifecycle service exactly once at the app root", () => {

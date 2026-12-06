@@ -1,5 +1,5 @@
 import { PermissionRuleNote } from "./PermissionRuleNote";
-import { useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { RichMessageContext, useRichMessageIdentity } from "@/lib/chat/rich-identity";
 import { imageReadFromToolPart, type ImageRead } from "@/lib/chat/image-read";
 import { isPlanTool } from "@/lib/plan-tool";
@@ -210,8 +210,14 @@ function ImageReadPreview({
   );
 }
 
-/** Render a single message part based on its type */
-export function MessagePart(props: Parameters<typeof MessagePartContent>[0]) {
+/**
+ * Render a single message part based on its type. Memoised (plan item 1004,
+ * U-4): callers pass the part object and primitives, so the parts of a live
+ * row that did not change skip their render on each projection update.
+ */
+export const MessagePart = memo(function MessagePart(
+  props: Parameters<typeof MessagePartContent>[0],
+) {
   const part = props.part;
   // Rich block view state belongs to the part's source message, not to the
   // display row: coalescing renames the row that holds a part, which must not
@@ -245,7 +251,7 @@ export function MessagePart(props: Parameters<typeof MessagePartContent>[0]) {
     inner
   );
   return id ? <div data-transcript-part-id={id}>{content}</div> : content;
-}
+});
 
 function MessagePartContent({
   part,

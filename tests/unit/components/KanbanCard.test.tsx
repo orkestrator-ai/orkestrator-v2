@@ -2,7 +2,7 @@ import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import * as realDndCore from "@dnd-kit/core";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { kanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import type { ComponentProps } from "react";
@@ -596,4 +596,38 @@ describe("KanbanCard environment failures", () => {
     expect(menu).toBeTruthy();
     expect(within(menu!).queryByRole("menuitem", { name: "Clear status" }) === null).toBe(true);
   });
+});
+
+test("an unlinked card follows its task's newest pipeline as pipelines are written (1004, R-11)", () => {
+  const previous = appCommandStore(buildPipelineStore).getState().pipelines;
+  const pipeline = (id: string, taskId: string, phase: string, createdAt: string) =>
+    ({ id, taskId, phase, createdAt, delivery: { policy: "open-pr" } }) as BuildPipeline;
+  const other = pipeline("other", "task-2", "creating-pr", "2026-03-01");
+  const first = pipeline("first", "task-1", "reviewing", "2026-01-01");
+  try {
+    appCommandStore(buildPipelineStore).setState({
+      pipelines: new Map([
+        [other.id, other],
+        [first.id, first],
+      ]),
+    });
+    renderCard(makeTask(), { buildPhase: "complete" });
+    expect(screen.getByText("Reviewing")).toBeTruthy();
+
+    const newer = pipeline("newer", "task-1", "creating-pr", "2026-02-01");
+    act(() => {
+      appCommandStore(buildPipelineStore).setState({
+        pipelines: new Map([
+          [other.id, other],
+          [first.id, first],
+          [newer.id, newer],
+        ]),
+      });
+    });
+    expect(screen.getByText("Creating PR")).toBeTruthy();
+    expect(screen.queryByText("Reviewing") === null).toBe(true);
+  } finally {
+    cleanup();
+    appCommandStore(buildPipelineStore).setState({ pipelines: previous });
+  }
 });

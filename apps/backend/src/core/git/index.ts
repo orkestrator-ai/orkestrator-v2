@@ -131,7 +131,11 @@ export {
   updateRepositoryIssue,
 } from "./github-repository-access.js";
 export { isMissingRemoteRefFailure, runRemoteGit } from "./noninteractive-env.js";
-export { classifyPrDetectionFailure } from "./pr-monitor-policy.js";
+export {
+  classifyPrDetectionFailure,
+  DEFAULT_PR_MONITOR_POLICY,
+  rateLimitCooldown,
+} from "./pr-monitor-policy.js";
 export { type PrDetection, type PrMonitorKanbanTask, type PrMonitorTarget } from "./pr-monitor.js";
 export {
   isMergePermissionError,

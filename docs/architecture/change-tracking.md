@@ -41,11 +41,11 @@ ones are recomputed after each settled environment scan for
 The scopes one scan refreshes share their reads (`GitScanShare`, efficiency
 plan 3003): `HEAD` and, when a `pull-request` scope is demanded, its base
 branch's refs resolve in one `git cat-file --batch-check`, and the filter
-configuration is read once. A tree-mode scope (`committed-net`,
-`pull-request`) whose two commits, checkout incarnation and Git version match
-its last published answer keeps that answer and runs no Git; a merge base is
-remembered by its two tips. Three demanded scopes cost 5 Git processes per
-unchanged scan, 10 before. A read always recomputes.
+configuration is read once. Tree comparisons run against current Git attributes
+and configuration, and merge bases are reused only within one scan. Attributes
+and shallow history can change while both commit IDs stay fixed. Three demanded
+scopes (`uncommitted-net`, `staged`, `committed-net`) use six Git processes per
+unchanged scan, down from ten before shared reads.
 
 A view reads a resource once and then follows its events, so reads say nothing
 about whether it is still open. The first scan past the window therefore does
@@ -1153,7 +1153,9 @@ helper receives each settled regular file's previous stamp and blob id and
 answers a matching file unread. A container read counts as settled only if
 its mtime also has a sub-second part, because a filesystem with whole-second
 timestamps cannot tell two writes in one second apart, and one capture every
-ten minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) trusts no stamp. The helper
+ten minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) trusts no stamp across all describe
+batches. An interrupted full pass leaves verification due on retry. Snapshot
+coverage counts only retained blobs whose content read was skipped. The helper
 travels with every `docker exec`, so it needs no image capability. Comparisons memoise line counts by blob pair in a
 bounded LRU (`snapshot-diff.ts`; 8,192 entries, 4 MiB estimated); a hit is
 used only while the store still holds both blobs, and unavailable bodies and
@@ -1319,8 +1321,11 @@ Recorded so no capability is advertised beyond what is implemented:
   from each turn's items in thread order (`operation-volume.ts`). A turn's
   items are cached until the ledger writes one of their inputs (its operation
   list, an operation row, a selection, any retirement), bounded at 4,096
-  turns and 16 MiB, so an evidence pull late in a long thread costs what an
-  early one does (efficiency plan 3003, S-5). It is summed from
+  turns and 16 MiB. Segment publication extends an ordered prefix accumulator
+  with the newest turn. A late edit to that prefix or retirement forces a rebuild.
+  Up to eight prefixes retain up to 2 MiB of touched paths each. A historical walk
+  can reuse cached turns without evicting live ones (efficiency plan 3003, S-5).
+  The volume is summed from
   the operations still retained, so a thread older than the archive window reports
   only its recent activity once it next publishes one. Its net result is
   unaffected, because that comes from the pinned baseline.

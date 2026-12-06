@@ -11,6 +11,9 @@ import {
   type CaptureResult,
 } from "./capture.js";
 import { ObjectStore } from "./object-store.js";
+import { CONTAINER_FULL_HASH_INTERVAL_MS } from "./capture.js";
+import { createHarness } from "./service-test-support.js";
+import { WorktreeRegistry } from "./worktree-owner.js";
 
 /**
  * Efficiency plan 3003, S-8: the container capture helper skips a settled
@@ -99,7 +102,7 @@ describe("container stat-stamp reuse (efficiency plan 3003, S-8)", () => {
     // Nothing regular was read: three stamps reused, the symlink read again.
     expect(executor.reads).toEqual({ contentRead: 5, stampReused: 3 });
     expect(second.manifest).toEqual(first.manifest);
-    expect(second.coverage.metadataReused).toBe(4);
+    expect(second.coverage.metadataReused).toBe(3);
     // The same entries as the host path, the nested `dir/b.txt` included (the
     // helper used to pass a Buffer to process.chdir and omit every nested file).
     expect(second.manifest.entries).toEqual(await hostManifest(root));
@@ -159,12 +162,97 @@ describe("container stat-stamp reuse (efficiency plan 3003, S-8)", () => {
     const pass = async (at: number) => {
       now = at;
       const before = { ...executor.reads };
-      cache = captured(await captureWorktree({ executor, store, statCache: cache })).statCache;
+      const result = captured(await captureWorktree({ executor, store, statCache: cache }));
+      cache = result.statCache;
+      expect(result.coverage.metadataReused).toBe(executor.reads.stampReused - before.stampReused);
       return executor.reads.stampReused - before.stampReused;
     };
     expect(await pass(1_000_500)).toBe(3);
     // Past the interval: every file is hashed, and the clock restarts.
     expect(await pass(1_002_000)).toBe(0);
     expect(await pass(1_002_500)).toBe(3);
+  });
+
+  test("a periodic capture retries full hashing across every batch after a helper failure", async () => {
+    installDockerShim();
+    const root = repo();
+    const files = 5_001;
+    for (let index = 4; index < files; index++) {
+      writeFileSync(join(root, `bulk-${index}.txt`), "same blob\n");
+    }
+    const store = new ObjectStore({ root: temp("ork-container-stat-store-"), durable: false });
+    let now = 1_000_000;
+    const executor = new ContainerCaptureExecutor("fake", root, {
+      settleWindowMs: 0,
+      fullHashIntervalMs: 1_000,
+      now: () => now,
+    });
+    const first = captured(await captureWorktree({ executor, store }));
+    expect(first.manifest.entries).toHaveLength(files);
+    now += 1_001;
+    const describe = executor.describe.bind(executor);
+    let batches = 0;
+    executor.describe = (...args) => {
+      if (++batches === 2) throw new Error("injected helper interruption");
+      return describe(...args);
+    };
+    const request = { executor, store, statCache: first.statCache };
+    expect((await captureWorktree(request)).kind).toBe("unavailable");
+    const before = { ...executor.reads };
+    const retried = captured(await captureWorktree(request));
+    expect(batches).toBe(4);
+    expect(executor.reads.contentRead - before.contentRead).toBe(files);
+    expect(executor.reads.stampReused - before.stampReused).toBe(0);
+    expect(retried.coverage.metadataReused).toBe(0);
+  }, 30_000);
+
+  test("the ledger records a periodic capture as full verification", async () => {
+    installDockerShim();
+    const root = repo();
+    const h = createHarness({ repo: false });
+    let now = Date.now();
+    const registry = new WorktreeRegistry({
+      ledger: h.service.ledger,
+      store: h.service.objects,
+      now: () => now,
+      statSettleWindowMs: 0,
+      inspectContainer: async () => ({ id: "fake", created: "fixture" }),
+    });
+    try {
+      const identity = await registry.resolve({ kind: "container", containerId: "fake", root });
+      if (!identity) throw new Error("expected a container identity");
+      const owner = registry.owner(identity);
+      const capture = async () => {
+        const result = await owner.capture({ purpose: "refresh", deadlineMs: 10_000 });
+        if (result.kind !== "published") throw new Error(`capture failed: ${result.reason}`);
+        const snapshot = h.service.ledger.snapshot(result.snapshotId);
+        if (!snapshot) throw new Error("expected a persisted snapshot");
+        return JSON.parse(snapshot.coverage_json).verification;
+      };
+      expect(await capture()).toBe("full");
+      expect(await capture()).toBe("metadata-reuse");
+      now += CONTAINER_FULL_HASH_INTERVAL_MS;
+      expect(await capture()).toBe("full");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("a phase with a lower file limit omits a settled cached file", async () => {
+    installDockerShim();
+    const root = repo();
+    const store = new ObjectStore({ root: temp("ork-container-stat-store-"), durable: false });
+    const executor = new ContainerCaptureExecutor("fake", root, { settleWindowMs: 0 });
+    const first = captured(await captureWorktree({ executor, store }));
+    const limits = { maxFileBytes: 6 };
+    const warm = captured(
+      await captureWorktree({ executor, store, limits, statCache: first.statCache }),
+    );
+    const cold = captured(await captureWorktree({ executor, store, limits }));
+    expect(warm.manifest).toEqual(cold.manifest);
+    expect(warm.manifest.omitted.map(({ p, reason }) => [displayPath(p), reason])).toContainEqual([
+      "a.txt",
+      "too-large",
+    ]);
   });
 });

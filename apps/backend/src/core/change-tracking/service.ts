@@ -32,7 +32,7 @@ import type { NativeAgentChangeTrackingHooks } from "../native-agent/service-sha
 import type { StorageDatabase } from "../storage/index.js";
 import { recurringDiagnosticsRegistry, recurringWorkMetrics } from "../recurring/index.js";
 import { encodePath } from "./capture.js";
-import { ChangeLedger, TERMINAL_TURN_LIFECYCLES } from "./change-ledger.js";
+import { ChangeLedger, TERMINAL_TURN_LIFECYCLES, type VolumeInputWrite } from "./change-ledger.js";
 import { DiffBodyService } from "./diff-bodies.js";
 import { EnvironmentChangeProjector } from "./environment-projector.js";
 import { EvidenceBodyStore } from "./evidence-body-store.js";
@@ -50,7 +50,7 @@ import {
   turnResourceKeys,
 } from "./identities.js";
 import { ChangeMeasurementService } from "./measurement-service.js";
-import { OperationVolumeCache, type VolumeItem } from "./operation-volume.js";
+import { OperationVolumeCache, VolumeAccumulator, type VolumeItem } from "./operation-volume.js";
 import { ObjectStore } from "./object-store.js";
 import { ChangeTrackingPolicyRegistry, type ChangeTrackingPolicy } from "./policy-registry.js";
 import { ChangeProjectionService } from "./projection-service.js";
@@ -151,6 +151,18 @@ export class ChangeTrackingService {
   readonly measurements: ChangeMeasurementService;
   /** Each turn's recorded edit activity items, until the ledger writes one of their inputs. */
   readonly volumeItems = new OperationVolumeCache();
+  private readonly segmentVolumePrefixes = new Map<
+    string,
+    {
+      threadId: string;
+      ordinal: number;
+      turnCount: number;
+      volume: VolumeAccumulator;
+    }
+  >();
+  /** Membership rows visited on segment publication, for efficiency checks. */
+  segmentVolumeTurnsVisited = 0;
+  segmentVolumeItemsVisited = 0;
   readonly projections: ChangeProjectionService;
   readonly publisher: ChangeResourcePublisher;
   readonly environments: EnvironmentChangeProjector;
@@ -191,7 +203,7 @@ export class ChangeTrackingService {
   constructor(private readonly options: ChangeTrackingServiceOptions) {
     const root = path.join(options.dataDir, "change-tracking");
     this.ledger = new ChangeLedger(options.database);
-    this.ledger.observeVolumeInputs((write) => this.volumeItems.noteWrite(write));
+    this.ledger.observeVolumeInputs((write) => this.noteVolumeWrite(write));
     this.objects = new ObjectStore({
       root: path.join(root, "objects"),
       durable: options.durable,
@@ -1028,32 +1040,65 @@ export class ChangeTrackingService {
     this.publisher.drainOutbox();
   }
 
-  /**
-   * Recorded edit activity per turn and per thread segment (never net). A
-   * segment folds every turn's items; unchanged turns come from
-   * {@link volumeItems}, so a pull reads only the turns that moved.
-   */
+  private noteVolumeWrite(write: VolumeInputWrite): void {
+    this.volumeItems.noteWrite(write);
+    if (this.segmentVolumePrefixes.size === 0) return;
+    if (write.kind === "retired" || write.kind === "turn-membership-changed") {
+      this.segmentVolumePrefixes.clear();
+      return;
+    }
+    if (write.kind === "turn-inserted") {
+      for (const [id, prefix] of Array.from(this.segmentVolumePrefixes)) {
+        if (prefix.threadId === write.threadId && prefix.ordinal >= write.ordinal) {
+          this.segmentVolumePrefixes.delete(id);
+        }
+      }
+      return;
+    }
+    const selection = write.kind === "selection" ? parseChangeResourceKey(write.key) : null;
+    const operationId =
+      write.kind === "operation"
+        ? write.operationId
+        : selection?.scope === "tool-effect" || selection?.scope === "tool-payload"
+          ? selection.ownerId
+          : null;
+    const turnId =
+      write.kind === "turn-operations"
+        ? write.turnId
+        : operationId && this.ledger.meta(`opturn:${operationId}`);
+    const turn = turnId ? this.ledger.turn(turnId) : null;
+    if (!turn) return;
+    const prefix = this.segmentVolumePrefixes.get(turn.segment_id);
+    if (prefix && turn.ordinal <= prefix.ordinal)
+      this.segmentVolumePrefixes.delete(turn.segment_id);
+  }
+
+  /** Recorded edit activity per turn and per segment, in ledger order. */
   private publishVolumes(
     turnIds: Iterable<string>,
     environmentId: string,
     fallback: { worktreeId: string; incarnation: string } | null,
   ): void {
-    const itemsOf = (turnId: string) =>
-      this.volumeItems.items(turnId, () => {
-        const operationIds: string[] = [];
-        const selectionKeys: string[] = [];
-        const items: Array<VolumeItem | null> = [];
-        for (const id of JSON.parse(this.ledger.meta(`turnops:${turnId}`) ?? "[]") as string[]) {
-          // A missing row is read again when it is written.
-          operationIds.push(id);
-          const op = this.ledger.operation(id);
-          if (!op) continue;
-          const read = this.measurements.operationVolumeItem(op);
-          selectionKeys.push(...read.selectionKeys);
-          items.push(read.item);
-        }
-        return { operationIds, selectionKeys, items };
-      });
+    const itemsOf = (turnId: string, history = false) =>
+      this.volumeItems.items(
+        turnId,
+        () => {
+          const operationIds: string[] = [];
+          const selectionKeys: string[] = [];
+          const items: Array<VolumeItem | null> = [];
+          for (const id of JSON.parse(this.ledger.meta(`turnops:${turnId}`) ?? "[]") as string[]) {
+            // A missing row is read again when it is written.
+            operationIds.push(id);
+            const op = this.ledger.operation(id);
+            if (!op) continue;
+            const read = this.measurements.operationVolumeItem(op);
+            selectionKeys.push(...read.selectionKeys);
+            items.push(read.item);
+          }
+          return { operationIds, selectionKeys, items };
+        },
+        { history },
+      );
     const segments = new Map<string, { worktreeId: string; incarnation: string }>();
     for (const turnId of turnIds) {
       const turn = this.ledger.turn(turnId);
@@ -1072,12 +1117,43 @@ export class ChangeTrackingService {
     for (const [segmentId, worktree] of segments) {
       const segment = this.ledger.segment(segmentId);
       if (!segment) continue;
-      const turns = this.ledger
-        .turnSegmentsForThread(segment.thread_id, 10_000)
-        .filter((turn) => turn.segment_id === segmentId);
-      this.measurements.publishVolumeItems(
+      const prefix = this.segmentVolumePrefixes.get(segmentId) ?? {
+        threadId: segment.thread_id,
+        ordinal: -1,
+        turnCount: 0,
+        volume: new VolumeAccumulator(),
+      };
+      const turns = this.ledger.turnSegmentsForThread(
+        segment.thread_id,
+        prefix.ordinal,
+        10_000 - prefix.turnCount,
+      );
+      this.segmentVolumeTurnsVisited += turns.length;
+      // Keep the last turn mutable. Advance the prefix in place, without
+      // cloning its touched paths or combining separately finalized totals.
+      const append = (volume: VolumeAccumulator, turnId: string) => {
+        const items = itemsOf(turnId, true);
+        this.segmentVolumeItemsVisited += items.length;
+        volume.append(items);
+      };
+      for (const turn of turns.slice(0, -1)) {
+        if (turn.segment_id === segmentId) append(prefix.volume, turn.turn_id);
+        prefix.ordinal = turn.ordinal;
+        prefix.turnCount++;
+      }
+      this.segmentVolumePrefixes.delete(segmentId);
+      if (prefix.volume.retainedPathBytes <= 2 * 1024 * 1024) {
+        this.segmentVolumePrefixes.set(segmentId, prefix);
+        if (this.segmentVolumePrefixes.size > 8) {
+          this.segmentVolumePrefixes.delete(this.segmentVolumePrefixes.keys().next().value!);
+        }
+      }
+      const volume = new VolumeAccumulator(prefix.volume);
+      const last = turns.at(-1);
+      if (last?.segment_id === segmentId) append(volume, last.turn_id);
+      this.measurements.publishVolumeFold(
         { kind: "segment", id: segmentId },
-        turns.flatMap((turn) => itemsOf(turn.turn_id)),
+        volume.result(),
         worktree,
         environmentId,
       );

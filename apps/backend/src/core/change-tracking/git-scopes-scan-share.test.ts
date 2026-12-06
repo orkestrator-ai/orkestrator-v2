@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getLocalGitStatusDetailed } from "../commands/files.js";
 import { createGitFetchScheduler } from "../diff-stats-tracking.js";
@@ -9,8 +9,7 @@ import { createHarness, git, type Harness } from "./service-test-support.js";
 
 /**
  * Efficiency plan 3003, S-7: the scopes one environment scan refreshes share
- * one revision read and one filter read, and a tree-mode scope whose commits
- * did not move runs no Git at all.
+ * one revision read and one filter read. Tree comparisons use current Git inputs.
  */
 
 const harnesses: Harness[] = [];
@@ -60,7 +59,7 @@ async function refreshSpawns(h: Harness): Promise<string[]> {
 }
 
 describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", () => {
-  test("unchanged commits: one revision read, one filter read, and no Git for committed-net", async () => {
+  test("unchanged commits: one revision read, one filter read, and current diff inputs", async () => {
     const h = createHarness();
     harnesses.push(h);
     const base = git(h.repo, "rev-parse", "HEAD").trim();
@@ -78,15 +77,24 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     expect(await refreshSpawns(h)).toEqual([
       "cat-file", // HEAD, once for the three scopes
       "config", // filter drivers, once
+      "diff", // committed-net
       "diff", // staged
       "diff", // uncommitted-net
       "ls-files", // uncommitted-net's untracked files
     ]);
-    expect(h.service.gitScopes.skippedTreeScans).toBe(1);
     const after = keys.map((key) => h.service.projections.selectedMeasurement(key));
     expect(after.map((m) => m?.measurementId)).toEqual(before.map((m) => m?.measurementId));
-    // A skipped scope still reports a fresh check.
+    // Each scope still reports a fresh check.
     expect(h.service.projections.getFreshness(keys[2]!)?.observationState).toBe("fresh");
+
+    // The same commit pair can produce different numstat results.
+    writeFileSync(join(h.repo, ".git/info/attributes"), "a.txt -diff\n");
+    await refreshSpawns(h);
+    const binary = h.service.projections.selectedMeasurement(keys[2]!)!;
+    expect(binary.totals.additions).not.toEqual(after[2]?.totals.additions);
+    await h.service.ensureResource(keys[2]!);
+    expect(h.service.projections.selectedMeasurement(keys[2]!)?.totals).toEqual(binary.totals);
+    unlinkSync(join(h.repo, ".git/info/attributes"));
 
     // A new commit moves HEAD: committed-net measures again.
     git(h.repo, "commit", "-qam", "second commit");
@@ -97,7 +105,7 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     expect(committed.measurementId).not.toBe(before[2]!.measurementId);
   });
 
-  test("a pull-request scope reuses its merge base and reads its base with HEAD", async () => {
+  test("a pull-request scope reads its base with HEAD and refreshes its merge base", async () => {
     const h = createHarness({ prBaseBranch: async () => "main" });
     harnesses.push(h);
     git(h.repo, "checkout", "-qb", "feature");
@@ -109,8 +117,8 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     const first = h.service.projections.selectedMeasurement(key)!;
     expect(first.totals.changedFiles).toBe(1);
 
-    // HEAD, origin/main (missing) and main in one batch; no merge-base, no diff.
-    expect(await refreshSpawns(h)).toEqual(["cat-file"]);
+    // HEAD, origin/main (missing) and main resolve in one batch.
+    expect(await refreshSpawns(h)).toEqual(["cat-file", "config", "diff", "merge-base"]);
     expect(h.service.projections.selectedMeasurement(key)?.measurementId).toBe(first.measurementId);
 
     // The base branch moves: a new merge base is read and the scope measured again.
@@ -124,6 +132,49 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     expect(spawns).toContain("merge-base");
     expect(spawns).toContain("diff");
     expect(h.service.projections.selectedMeasurement(key)?.totals.changedFiles).toBe(1);
+  });
+
+  test("expanding shallow history changes a PR merge base without moving either tip", async () => {
+    const h = createHarness({ prBaseBranch: async () => "main" });
+    harnesses.push(h);
+    const root = git(h.repo, "rev-parse", "HEAD").trim();
+    const rootTree = git(h.repo, "rev-parse", "HEAD^{tree}").trim();
+    const common = git(h.repo, "commit-tree", rootTree, "-p", root, "-m", "common").trim();
+    const gate = git(
+      h.repo,
+      "commit-tree",
+      rootTree,
+      "-p",
+      common,
+      "-m",
+      "shallow boundary",
+    ).trim();
+    const base = git(
+      h.repo,
+      "commit-tree",
+      rootTree,
+      "-p",
+      common,
+      "-p",
+      root,
+      "-m",
+      "base",
+    ).trim();
+    const head = git(h.repo, "commit-tree", rootTree, "-p", gate, "-p", root, "-m", "head").trim();
+    git(h.repo, "update-ref", "refs/heads/main", base);
+    git(h.repo, "checkout", "-qb", "feature", head);
+    // Git stores the visible history boundary here. Both tips still reach root.
+    const shallow = join(h.repo, ".git/shallow");
+    writeFileSync(shallow, `${gate}\n`);
+    const key = gitScopeResourceKey("pull-request", "env-1");
+    await h.service.ensureResource(key);
+    expect(h.service.projections.selectedMeasurement(key)?.baselineVersion).toBe(`pr:main@${root}`);
+    unlinkSync(shallow);
+    await refreshSpawns(h);
+    expect(git(h.repo, "merge-base", base, head).trim()).toBe(common);
+    expect(h.service.projections.selectedMeasurement(key)?.baselineVersion).toBe(
+      `pr:main@${common}`,
+    );
   });
 
   test("an unresolvable base is still unavailable through the shared read", async () => {

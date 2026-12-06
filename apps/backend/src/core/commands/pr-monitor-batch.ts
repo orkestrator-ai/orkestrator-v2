@@ -28,7 +28,11 @@
  */
 
 import { parseGitHubPullRequestUrl } from "./review.js";
-import { classifyPrDetectionFailure } from "../git/index.js";
+import {
+  classifyPrDetectionFailure,
+  DEFAULT_PR_MONITOR_POLICY,
+  rateLimitCooldown,
+} from "../git/index.js";
 
 /** PRs per query: one page of aliases keeps a batch well inside one rate-limit point. */
 export const PR_BATCH_MAX_PULL_REQUESTS = 25;
@@ -102,6 +106,8 @@ interface GroupState {
   /** url → monotonic time until which it is read on its own. */
   excluded: Map<string, number>;
   suspendedUntil: number;
+  rateLimitedUntil: number;
+  rateLimitStrikes: number;
   flights: Set<Flight>;
   /** Whether the group's query runs in a container. */
   container: boolean;
@@ -256,17 +262,23 @@ export class PrMonitorBatchReader {
   /**
    * The PR's reading from its group, or null when the caller should read it
    * on its own. `fresh` skips cached and in-flight readings: a user or a
-   * pending intent is waiting on GitHub's current answer.
+   * pending intent is waiting on GitHub's current answer. A container's
+   * opportunistic host lookup respects the host cooldown even when fresh.
    */
   async read(
     group: PrBatchGroup,
     url: string,
-    options: { fresh?: boolean } = {},
+    options: { fresh?: boolean; respectRateLimit?: boolean } = {},
   ): Promise<PrBatchReading | null> {
     const member = prBatchMember(url);
     if (!member) return null;
     const now = this.now();
     const state = this.groupState(group);
+    if ((options.respectRateLimit ?? !options.fresh) && state.rateLimitedUntil > now) {
+      throw Object.assign(new Error("GitHub batch rate limit cooldown"), {
+        retryAfterMs: state.rateLimitedUntil - now,
+      });
+    }
     if ((state.excluded.get(url) ?? 0) > now) return null;
     state.excluded.delete(url);
     state.members.delete(url);
@@ -289,6 +301,28 @@ export class PrMonitorBatchReader {
       if (other) members.push(other);
     }
     return (await this.start(group, state, members, url)).get(url) ?? null;
+  }
+
+  /** A direct read can exhaust the same credential budget as a batch. */
+  async readUnbatched<T>(group: PrBatchGroup, read: () => Promise<T>): Promise<T> {
+    const state = this.groupState(group);
+    try {
+      const result = await read();
+      if (this.now() >= state.rateLimitedUntil) state.rateLimitStrikes = 0;
+      return result;
+    } catch (error) {
+      const failure = classifyPrDetectionFailure(error);
+      if (failure.kind === "rate-limited") this.holdRateLimit(state, failure.retryAfterMs);
+      throw error;
+    }
+  }
+
+  private holdRateLimit(state: GroupState, retryAfterMs: number | null): void {
+    state.rateLimitedUntil = Math.max(
+      state.rateLimitedUntil,
+      this.now() +
+        rateLimitCooldown(retryAfterMs, ++state.rateLimitStrikes, DEFAULT_PR_MONITOR_POLICY),
+    );
   }
 
   /**
@@ -341,6 +375,7 @@ export class PrMonitorBatchReader {
         stdout = await this.run(group, prBatchQueryArgs(group.host, members));
       } catch (error) {
         const failure = classifyPrDetectionFailure(error);
+        if (failure.kind === "rate-limited") this.holdRateLimit(state, failure.retryAfterMs);
         if (failure.kind === "timeout")
           state.suspendedUntil = this.now() + PR_BATCH_FAILURE_BACKOFF_MS;
         // Retrying a refused or timed-out query per PR would spend more of the
@@ -360,6 +395,7 @@ export class PrMonitorBatchReader {
       }
       if (epoch !== this.epoch || this.groups.get(group.key) !== state)
         return new Map<string, PrBatchReading>();
+      if (this.now() >= state.rateLimitedUntil) state.rateLimitStrikes = 0;
       const changed: string[] = [];
       const now = this.now();
       for (const url of urls) {
@@ -425,6 +461,8 @@ export class PrMonitorBatchReader {
       members: new Map(),
       excluded: new Map(),
       suspendedUntil: 0,
+      rateLimitedUntil: 0,
+      rateLimitStrikes: 0,
       flights: new Set(),
       container,
     };

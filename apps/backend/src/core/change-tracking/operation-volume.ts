@@ -12,10 +12,8 @@
  * writes one of their inputs, so the cache keeps them until such a write
  * and the pull reads only the turns that moved.
  *
- * The fold is not associative (`addLineCounts` keeps the weaker quality of
- * the earlier operand's history), so the cache stores items, never partial
- * sums: every publish folds the items in thread order, exactly as the full
- * recomputation does.
+ * The fold is order-sensitive. A segment keeps the raw accumulator for
+ * its stable prefix and extends it with the mutable suffix at publication.
  */
 
 import {
@@ -59,56 +57,91 @@ export interface VolumeFold {
 /** References a published volume carries (the measurement keeps the first 200). */
 export const VOLUME_EVIDENCE_REF_LIMIT = 200;
 
+export class VolumeAccumulator {
+  private additions: LineCount;
+  private deletions: LineCount;
+  private readonly touched = new Set<string>();
+  private pathBytes = 0;
+  private readonly evidenceRefs: VolumeFold["evidenceRefs"];
+  private readonly origins: VolumeFold["origins"];
+  private readonly reasons: VolumeFold["reasons"];
+  private unknownTouched: boolean;
+
+  constructor(private readonly prefix?: VolumeAccumulator) {
+    this.additions = prefix?.additions ?? exactCount(0);
+    this.deletions = prefix?.deletions ?? exactCount(0);
+    this.evidenceRefs = prefix?.evidenceRefs.slice() ?? [];
+    this.origins = new Set(prefix?.origins);
+    this.reasons = new Set(prefix?.reasons);
+    this.unknownTouched = prefix?.unknownTouched ?? false;
+  }
+
+  append(items: Iterable<VolumeItem | null>): void {
+    for (const item of items) {
+      if (!item) continue;
+      if (item.kind === "command-excluded") {
+        this.reasons.add("command-activity-excluded");
+        continue;
+      }
+      if (item.kind === "unknown") {
+        if (item.counted) this.reasons.add("contribution-unknown");
+        continue;
+      }
+      this.additions = addLineCounts(this.additions, item.additions);
+      this.deletions = addLineCounts(this.deletions, item.deletions);
+      this.origins.add(item.origin);
+      for (const ref of item.evidenceRefs) {
+        if (this.evidenceRefs.length >= VOLUME_EVIDENCE_REF_LIMIT) break;
+        this.evidenceRefs.push(ref);
+      }
+      if (item.capped) this.reasons.add(FILE_ROWS_CAPPED_REASON);
+      if (item.capped || item.paths === null) {
+        this.unknownTouched = true;
+        this.touched.clear();
+        this.pathBytes = 0;
+        continue;
+      }
+      if (this.unknownTouched) continue;
+      for (const path of item.paths) {
+        if (this.prefix?.touched.has(path) || this.touched.has(path)) continue;
+        this.touched.add(path);
+        this.pathBytes += 32 + path.length * 2;
+      }
+    }
+  }
+
+  get retainedPathBytes(): number {
+    return this.pathBytes;
+  }
+
+  result(): VolumeFold {
+    const reasons = new Set(this.reasons);
+    if (this.origins.size > 1) reasons.add("mixed-origins");
+    const contributionUnknown = reasons.has("contribution-unknown");
+    return {
+      additions:
+        contributionUnknown && this.additions.value !== null
+          ? partialCount(this.additions.value)
+          : this.additions,
+      deletions:
+        contributionUnknown && this.deletions.value !== null
+          ? partialCount(this.deletions.value)
+          : this.deletions,
+      touchedFiles: this.unknownTouched
+        ? null
+        : (this.prefix?.touched.size ?? 0) + this.touched.size,
+      evidenceRefs: this.evidenceRefs,
+      origins: this.origins,
+      reasons,
+      unknownTouched: this.unknownTouched,
+    };
+  }
+}
+
 export function foldVolumeItems(items: Iterable<VolumeItem | null>): VolumeFold {
-  let additions: LineCount = exactCount(0);
-  let deletions: LineCount = exactCount(0);
-  const touched = new Set<string>();
-  const evidenceRefs: Array<{ evidenceId: string; evidenceRevision: number }> = [];
-  const origins = new Set<ChangeMeasurement["origin"]>();
-  const reasons = new Set<string>();
-  let unknownTouched = false;
-  for (const item of items) {
-    if (!item) continue;
-    if (item.kind === "command-excluded") {
-      reasons.add("command-activity-excluded");
-      continue;
-    }
-    if (item.kind === "unknown") {
-      if (item.counted) reasons.add("contribution-unknown");
-      continue;
-    }
-    additions = addLineCounts(additions, item.additions);
-    deletions = addLineCounts(deletions, item.deletions);
-    origins.add(item.origin);
-    for (const ref of item.evidenceRefs) {
-      if (evidenceRefs.length >= VOLUME_EVIDENCE_REF_LIMIT) break;
-      evidenceRefs.push(ref);
-    }
-    if (item.capped) {
-      reasons.add(FILE_ROWS_CAPPED_REASON);
-      unknownTouched = true;
-      continue;
-    }
-    if (item.paths === null) {
-      unknownTouched = true;
-      continue;
-    }
-    for (const path of item.paths) touched.add(path);
-  }
-  if (reasons.has("contribution-unknown")) {
-    if (additions.value !== null) additions = partialCount(additions.value);
-    if (deletions.value !== null) deletions = partialCount(deletions.value);
-  }
-  if (origins.size > 1) reasons.add("mixed-origins");
-  return {
-    additions,
-    deletions,
-    touchedFiles: unknownTouched ? null : touched.size,
-    evidenceRefs,
-    origins,
-    reasons,
-    unknownTouched,
-  };
+  const volume = new VolumeAccumulator();
+  volume.append(items);
+  return volume.result();
 }
 
 /** Bounds of {@link OperationVolumeCache}. */
@@ -157,7 +190,11 @@ export class OperationVolumeCache {
   ) {}
 
   /** The turn's items, from the cache or from `read`. */
-  items(turnId: string, read: () => TurnVolumeInputs): readonly (VolumeItem | null)[] {
+  items(
+    turnId: string,
+    read: () => TurnVolumeInputs,
+    { history = false } = {},
+  ): readonly (VolumeItem | null)[] {
     const cached = this.turns.get(turnId);
     if (cached) {
       this.turns.delete(turnId);
@@ -167,7 +204,13 @@ export class OperationVolumeCache {
     this.misses += 1;
     const inputs = read();
     const entry: TurnEntry = { ...inputs, bytes: estimateBytes(inputs) };
-    if (entry.bytes > this.limits.bytes) return inputs.items;
+    if (
+      entry.bytes > this.limits.bytes ||
+      (history &&
+        (this.turns.size >= this.limits.turns || this.bytes + entry.bytes > this.limits.bytes))
+    ) {
+      return inputs.items;
+    }
     this.turns.set(turnId, entry);
     this.bytes += entry.bytes;
     for (const id of inputs.operationIds) this.turnOfOperation.set(id, turnId);

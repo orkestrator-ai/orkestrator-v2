@@ -64,7 +64,7 @@ import type {
 import type { EvidenceBodyStore } from "./evidence-body-store.js";
 import { operationVolumeResourceKey, toolResourceKeys, turnResourceKeys } from "./identities.js";
 import { capMeasurementFiles } from "./measurement-file-cap.js";
-import { foldVolumeItems, type VolumeItem } from "./operation-volume.js";
+import { foldVolumeItems, type VolumeFold, type VolumeItem } from "./operation-volume.js";
 import type { ObjectStore } from "./object-store.js";
 import { compareManifests } from "./snapshot-diff.js";
 
@@ -828,8 +828,17 @@ export class ChangeMeasurementService {
     worktree: { worktreeId: string; incarnation: string },
     environmentId: string,
   ): string | null {
+    return this.publishVolumeFold(owner, foldVolumeItems(items), worktree, environmentId);
+  }
+
+  publishVolumeFold(
+    owner: { kind: "turn" | "segment"; id: string },
+    fold: VolumeFold,
+    worktree: { worktreeId: string; incarnation: string },
+    environmentId: string,
+  ): string | null {
     const { additions, deletions, evidenceRefs, origins, reasons, unknownTouched, touchedFiles } =
-      foldVolumeItems(items);
+      fold;
     const draft = {
       ...this.base({
         scope: "operation-volume",

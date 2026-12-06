@@ -52,7 +52,7 @@ drive the per-tab tmux loop, so L-2 is on top of that figure.
 - [x] **L-7.** Use the host batch reader for a container PR when the host holds a token entitled to the repository; otherwise read all of a container's PRs in one exec. See Needs live evidence.
 - [x] **Baseline, change tracking.** Extend `scripts/efficiency/ledger-scale.ts` (or add a workload) to a thread of several hundred turns, and record the time and SQLite statements of one evidence pull at the start and the end of the thread. Add a counter of git processes per environment scan with three demanded scopes.
 - [x] **S-5.** Cache each finished turn's contribution to operation volume by its measurement id, with a count bound, and add the live turn's delta; or recompute the total only at turn end.
-- [x] **S-7.** Read HEAD and the filter inputs once per scan and share them across scopes; skip a tree-mode scope whose oids did not move.
+- [x] **S-7.** Read HEAD and the filter inputs once per scan and share them across scopes. ~~Skip a tree-mode scope whose oids did not move.~~ (See Deviations.)
 - [x] **S-8.** Pass each path's previous stat stamp to the in-container capture helper so it can skip unchanged files, as the host executor does. ~~Gate it on an image capability so older images keep the full read.~~ (Struck 2026-12-06: the helper is not in the image; it travels inline with every `docker exec`, so every image runs the same helper and there is nothing to gate. See Notes.)
 
 ## Tests
@@ -62,7 +62,7 @@ drive the per-tab tmux loop, so L-2 is on top of that figure.
 - [x] Mail presence reports a doorbell-confirmed idle tab as present, and a tab whose container died as absent (the `docker events` follower already reports that).
 - [x] A container PR poll with several open PRs issues one read.
 - [x] One evidence pull late in a long thread costs the same order of work as one early in it; the published volume equals the full recomputation on a property test over random turn sequences.
-- [x] A scan with unchanged oids spawns no git process for tree-mode scopes.
+- [x] Scopes share revision and filter reads. Tree comparisons observe current attributes, configuration and history even with unchanged tip OIDs.
 - [x] A container capture with unchanged files reads none of them, and a file whose content changed with the same size is still detected (the stamp includes mtime and the helper falls back to hashing when the stamp is unreliable).
 
 ## Invariants to keep
@@ -149,10 +149,15 @@ pulls). Durations are wall time on a shared Linux host.
 | Early (turns 1–5) | 2.82 ms, 124 statements | 2.41–2.77 ms, 103 statements |
 | Late (turns 396–400) | 10.57 ms, 2,889 statements | 2.36–4.30 ms, 103 statements |
 
+With the review fixes, the 400-turn run used a median of 107 statements
+both early and late. It visited two segment membership rows and folded two
+contributions on each sampled pull after the first.
+The original 103-statement version still visited the whole segment.
+
 **Git scopes** (same script, three demanded scopes: `uncommitted-net`,
-`staged`, `committed-net`): 10 Git processes per unchanged scan before, 5
-after (one `cat-file` for HEAD, one filter `config` read, the two worktree
-diffs and the untracked listing; `committed-net` runs none).
+`staged`, `committed-net`): 10 Git processes per unchanged scan before and
+six after review fixes (one `cat-file`, one filter `config` read, three diffs,
+and the untracked listing).
 
 **Container captures**: an unchanged settled file is no longer read in the
 container (`capture-container-stat-reuse.test.ts`: four paths, three regular
@@ -173,16 +178,20 @@ files answered from their stamps on the second pass, the symlink read).
   16 MiB. Each item carries the contribution's measurement id, and a
   superseded measurement is a selection swap, which drops the turn, so a
   cached contribution is never served for a measurement that is no longer
-  selected. The fold runs over the items in thread order on every publish
-  (`addLineCounts` is not associative, so no partial sums are kept); a
-  property test over random turn sequences, with edits that finish in later
-  turns, holds the published volume to the full recomputation and fails when
-  invalidation is turned off.
+  selected. Segment publication retains a bounded accumulator for the ordered
+  prefix, and folds only the mutable suffix on a normal pull. Prefix edits
+  and retirement invalidate it. The parity test uses the original ordered
+  fold and includes late edits and a segment larger than the turn cache.
 - **S-8.** The stamp skip applies on every image, with a full hash every
   10 minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) and coarse timestamps never
   trusted (a read settles only if its mtime has a sub-second part).
 
 ### Deviations from the item
+
+- **S-7, tree comparison reuse.** Commit IDs alone cannot prove the result is
+  fresh. Diff attributes and configuration can change in place, and deepening
+  a shallow history can move a merge base with both tips fixed. Git still
+  shares revision and filter reads within each scan.
 
 - **L-2, pane-activity hook (struck 2026-12-06).** tmux raises activity
   alerts (`alert-activity`) only for attached clients' sessions, and a

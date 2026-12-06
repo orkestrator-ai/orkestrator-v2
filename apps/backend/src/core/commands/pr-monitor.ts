@@ -291,7 +291,7 @@ export function containerPrBatchGroup(containerId: string, prUrl: string): PrBat
   const repository = prViewerRepository(prUrl);
   if (!repository || !prBatchMember(prUrl)) return null;
   return {
-    key: `container-gh:${containerId}:${repository.host}`,
+    key: `container:${containerId}:${repository.host}`,
     host: repository.host,
     containerId,
   };
@@ -326,7 +326,9 @@ async function containerPrBatchReading(
 ): Promise<PrBatchReading | null> {
   const host = await localPrBatchGroup(prUrl, options.storage);
   if (host) {
-    const reading = await batch.read(host, prUrl, { fresh: options.fresh }).catch(() => null);
+    const reading = await batch
+      .read(host, prUrl, { fresh: options.fresh, respectRateLimit: true })
+      .catch(() => null);
     if (reading) return reading;
     batch.forget(host, prUrl);
   }
@@ -512,16 +514,20 @@ export async function detectEnvironmentPullRequest(
       reading = await options.batch.read(batch, request.knownPrUrl, { fresh: options.fresh });
       if (!reading) options.batch.forget(batch, request.knownPrUrl);
     }
+    const worktreePath = target.worktreePath;
+    const read = async () =>
+      (
+        await runCommand(gitHubCli(options.gitHubCli), request.args, {
+          cwd: worktreePath,
+          timeoutMs: PR_DETECTION_TIMEOUT_MS,
+          env: await gitHubCliEnv(options.storage),
+        })
+      ).stdout;
     const stdout = reading
       ? JSON.stringify(reading.pullRequest)
-      : (
-          await runCommand(gitHubCli(options.gitHubCli), request.args, {
-            cwd: target.worktreePath,
-            timeoutMs: PR_DETECTION_TIMEOUT_MS,
-            env: await gitHubCliEnv(options.storage),
-          })
-        ).stdout;
-    const worktreePath = target.worktreePath;
+      : batch && options.batch
+        ? await options.batch.readUnbatched(batch, read)
+        : await read();
     const parsed = parseMonitorDetection(request, stdout);
     if (!parsed) return null;
     const detection = await withViewerPermission(

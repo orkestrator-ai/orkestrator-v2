@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { exactCount } from "@orkestrator/protocol/change-measurements";
+import {
+  addLineCounts,
+  exactCount,
+  FILE_ROWS_CAPPED_REASON,
+  partialCount,
+} from "@orkestrator/protocol/change-measurements";
 import { ChangeEvidenceRecorder } from "@orkestrator/protocol/node/change-tracking/evidence-builders";
 import { ChangeEvidenceSpool } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
 import { operationVolumeResourceKey } from "./identities.js";
-import { foldVolumeItems, OperationVolumeCache, type VolumeItem } from "./operation-volume.js";
+import { OperationVolumeCache, type VolumeFold, type VolumeItem } from "./operation-volume.js";
 import { createHarness, spoolSource, type Harness } from "./service-test-support.js";
 
 /**
@@ -55,6 +60,59 @@ function thread() {
   return { recorder, source: spoolSource(spool) };
 }
 
+/** The original ordered fold, independent of the production accumulator. */
+function referenceFold(items: Iterable<VolumeItem | null>): VolumeFold {
+  let additions = exactCount(0);
+  let deletions = exactCount(0);
+  const touched = new Set<string>();
+  const evidenceRefs: Array<{ evidenceId: string; evidenceRevision: number }> = [];
+  const origins: VolumeFold["origins"] = new Set();
+  const reasons = new Set<string>();
+  let unknownTouched = false;
+  for (const item of items) {
+    if (!item) continue;
+    if (item.kind === "command-excluded") {
+      reasons.add("command-activity-excluded");
+      continue;
+    }
+    if (item.kind === "unknown") {
+      if (item.counted) reasons.add("contribution-unknown");
+      continue;
+    }
+    additions = addLineCounts(additions, item.additions);
+    deletions = addLineCounts(deletions, item.deletions);
+    origins.add(item.origin);
+    for (const ref of item.evidenceRefs) {
+      if (evidenceRefs.length >= 200) break;
+      evidenceRefs.push(ref);
+    }
+    if (item.capped) {
+      reasons.add(FILE_ROWS_CAPPED_REASON);
+      unknownTouched = true;
+      continue;
+    }
+    if (item.paths === null) {
+      unknownTouched = true;
+      continue;
+    }
+    for (const path of item.paths) touched.add(path);
+  }
+  if (reasons.has("contribution-unknown")) {
+    if (additions.value !== null) additions = partialCount(additions.value);
+    if (deletions.value !== null) deletions = partialCount(deletions.value);
+  }
+  if (origins.size > 1) reasons.add("mixed-origins");
+  return {
+    additions,
+    deletions,
+    touchedFiles: unknownTouched ? null : touched.size,
+    evidenceRefs,
+    origins,
+    reasons,
+    unknownTouched,
+  };
+}
+
 /** The segment's volume recomputed from the ledger with no cache, as before S-5. */
 function recomputed(h: Harness, segmentId: string) {
   const segment = h.service.ledger.segment(segmentId)!;
@@ -67,17 +125,18 @@ function recomputed(h: Harness, segmentId: string) {
       if (op) items.push(h.service.measurements.operationVolumeItem(op).item);
     }
   }
-  return foldVolumeItems(items);
+  return { fold: referenceFold(items), hasOperations: items.length > 0 };
 }
 
 function expectPublishedEqualsRecomputed(h: Harness, label: string) {
   const segment = h.service.threadResource("env-1", LOGICAL);
-  if (!segment) return;
+  if (!segment) throw new Error("expected a segment");
   const published = h.service.projections.selectedMeasurement(
     operationVolumeResourceKey(segment.segmentId, "segment"),
   );
-  if (!published) return;
-  const full = recomputed(h, segment.segmentId);
+  const { fold: full, hasOperations } = recomputed(h, segment.segmentId);
+  if (!hasOperations && !published) return; // No operation has requested publication yet.
+  if (!published) throw new Error(`missing published segment volume: ${label}`);
   expect({ label, totals: published.totals }).toEqual({
     label,
     totals: {
@@ -210,7 +269,13 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
     const h = createHarness();
     harnesses.push(h);
     const { recorder, source } = thread();
+    // Use a tiny per-turn cache to exercise a real segment beyond its capacity.
+    Object.defineProperty(h.service, "volumeItems", {
+      value: new OperationVolumeCache({ turns: 3, bytes: 16 * 1024 }),
+    });
     const missesPerPull: number[] = [];
+    const turnVisits: number[] = [];
+    const itemVisits: number[] = [];
     for (let turn = 1; turn <= 30; turn++) {
       const requestId = `r${turn}`;
       await h.service.prepareTurnStart({
@@ -241,8 +306,13 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
         },
       );
       const before = h.service.volumeItems.misses;
+      const beforeTurns = h.service.segmentVolumeTurnsVisited;
+      const beforeItems = h.service.segmentVolumeItemsVisited;
       await h.service.pullEvidence(source);
       missesPerPull.push(h.service.volumeItems.misses - before);
+      turnVisits.push(h.service.segmentVolumeTurnsVisited - beforeTurns);
+      itemVisits.push(h.service.segmentVolumeItemsVisited - beforeItems);
+      expectPublishedEqualsRecomputed(h, `over-capacity turn ${turn}`);
       await h.service.finalizeTurn({
         environmentId: "env-1",
         logicalSessionKey: LOGICAL,
@@ -251,6 +321,8 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
     }
     // Each pull re-reads at most the live turn (published as a turn and inside its segment).
     expect(Math.max(...missesPerPull.slice(5))).toBeLessThanOrEqual(1);
+    expect(turnVisits.slice(5)).toEqual(Array(25).fill(2));
+    expect(itemVisits.slice(5)).toEqual(Array(25).fill(2));
     const segment = h.service.threadResource("env-1", LOGICAL)!;
     const volume = h.service.projections.selectedMeasurement(
       operationVolumeResourceKey(segment.segmentId, "segment"),
@@ -293,6 +365,18 @@ describe("OperationVolumeCache", () => {
 
     cache.noteWrite({ kind: "retired" });
     expect(cache.size).toEqual({ turns: 0, bytes: 0 });
+  });
+
+  test("a history walk keeps live cached turns even when the segment exceeds capacity", () => {
+    const cache = new OperationVolumeCache({ turns: 2, bytes: 16_384 });
+    for (const turn of ["t4", "t5"]) cache.items(turn, () => inputs(turn));
+    for (let pass = 0; pass < 2; pass++) {
+      const before = cache.misses;
+      for (const turn of ["t1", "t2", "t3", "t4", "t5"]) {
+        cache.items(turn, () => inputs(turn), { history: true });
+      }
+      expect(cache.misses - before).toBe(3);
+    }
   });
 
   test("is bounded by count and by bytes, least recently used first", () => {

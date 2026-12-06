@@ -122,15 +122,6 @@ export class GitScanShare {
   }
 }
 
-/** The last inputs of a tree-mode scope, and the baseline its measurement was published with. */
-interface TreeInputs {
-  inputs: string;
-  baselineVersion: string;
-}
-
-/** Bounds of the per-resource memos below; a forgotten entry only costs a recompute. */
-const TREE_MEMO_LIMIT = 512;
-
 /**
  * `committed-net`'s baseline version: `committed:<head>@<base>`. The part
  * after `@` is the before side, as for every scope; the head is the after side.
@@ -223,13 +214,7 @@ export class GitScopeService {
   private readonly running = new Map<string, Promise<void>>();
   /** Asked for while running, so the answer may predate the request: run once more. */
   private readonly rerun = new Set<string>();
-  /** Tree-mode scopes' last published inputs, by resource key (skip an unmoved scan). */
-  private readonly treeInputs = new Map<string, TreeInputs>();
-  /** `merge-base <base> <head>` answers, by `<base>:<head>`; both are immutable oids. */
-  private readonly mergeBases = new Map<string, string>();
   private stopped = false;
-  /** Tree-mode refreshes a scan skipped because their commits did not move. */
-  skippedTreeScans = 0;
 
   constructor(
     private readonly deps: {
@@ -278,7 +263,6 @@ export class GitScopeService {
     }
     const run = this.compute(scope, environmentId, commit, share)
       .catch((error) => {
-        this.treeInputs.delete(resourceKey);
         this.deps.projections.setFreshness(resourceKey, {
           observationState: "degraded",
           freshness: {
@@ -338,8 +322,6 @@ export class GitScopeService {
 
   forget(environmentId: string): void {
     this.demanded.delete(environmentId);
-    for (const scope of GIT_SCOPES)
-      if (scope !== "commit") this.treeInputs.delete(gitScopeResourceKey(scope, environmentId));
   }
 
   /** No further recompute starts on its own after this. */
@@ -426,12 +408,6 @@ export class GitScopeService {
     return answers;
   }
 
-  private remember<T>(memo: Map<string, T>, key: string, value: T): void {
-    memo.delete(key);
-    memo.set(key, value);
-    while (memo.size > TREE_MEMO_LIMIT) memo.delete(memo.keys().next().value!);
-  }
-
   private async compute(
     scope: GitScope,
     environmentId: string,
@@ -515,13 +491,10 @@ export class GitScopeService {
               ? ((await resolveRef(`origin/${branch}`)) ?? (await resolveRef(branch)))
               : null;
             if (!base || !head) throw new CaptureError("pull-request-base-unavailable");
-            // Both tips are immutable oids, so their merge base never changes.
-            const tips = `${base}:${head}`;
-            const mergeBase =
-              this.mergeBases.get(tips) ??
-              (await git(["merge-base", base, head]).catch(() => "")).trim();
+            const mergeBase = await once(`merge-base:${base}:${head}`, async () =>
+              (await git(["merge-base", base, head]).catch(() => "")).trim(),
+            );
             if (!OID.test(mergeBase)) throw new CaptureError("pull-request-base-unavailable");
-            this.remember(this.mergeBases, tips, mergeBase);
             before = mergeBase;
             after = head;
             mode = "trees";
@@ -531,25 +504,8 @@ export class GitScopeService {
             break;
           }
         }
-        // A tree-mode scope compares two immutable commits: when a scan finds
-        // the same pair (and the same checkout and Git) the published answer
-        // still holds, so no diff runs. A read always recomputes.
-        const inputs =
-          mode === "trees"
-            ? `${before}..${after}@${identity?.incarnation ?? ""}:${await installedGitVersion()}`
-            : null;
-        const last = this.treeInputs.get(resourceKey);
-        if (
-          share &&
-          inputs !== null &&
-          last?.inputs === inputs &&
-          last.baselineVersion === baselineVersion &&
-          this.deps.projections.selectedMeasurement(resourceKey)?.baselineVersion ===
-            baselineVersion
-        ) {
-          this.skippedTreeScans += 1;
-          return;
-        }
+        // Attributes and diff configuration can change without moving either tree.
+        // Share scan reads, but ask Git to evaluate the comparison each time.
         const range =
           mode === "cached"
             ? ["--cached", before]
@@ -628,8 +584,6 @@ export class GitScopeService {
           reasons,
           finality: mode === "trees" ? "final" : "provisional",
         });
-        if (inputs === null) this.treeInputs.delete(resourceKey);
-        else this.remember(this.treeInputs, resourceKey, { inputs, baselineVersion });
       },
     );
     this.deps.projections.setFreshness(resourceKey, {

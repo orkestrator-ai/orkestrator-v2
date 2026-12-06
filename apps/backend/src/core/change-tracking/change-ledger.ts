@@ -277,6 +277,8 @@ export type VolumeInputWrite =
   | { kind: "operation"; operationId: string }
   | { kind: "selection"; key: string }
   | { kind: "turn-operations"; turnId: string }
+  | { kind: "turn-inserted"; threadId: string; ordinal: number }
+  | { kind: "turn-membership-changed" }
   | { kind: "retired" };
 
 export class ChangeLedger {
@@ -1013,6 +1015,7 @@ export class ChangeLedger {
         row.finished_at,
         row.ordinal,
       );
+    this.noteVolumeInput({ kind: "turn-inserted", threadId: row.thread_id, ordinal: row.ordinal });
   }
 
   turn(turnId: string): TurnBoundaryRow | null {
@@ -1028,6 +1031,13 @@ export class ChangeLedger {
     this.db
       .query(`UPDATE change_turn_boundaries SET ${sets} WHERE turn_id = ?1`)
       .run(turnId, ...(entries.map(([, value]) => value) as Array<string | number | null>));
+    if (
+      patch.ordinal !== undefined ||
+      patch.thread_id !== undefined ||
+      patch.segment_id !== undefined
+    ) {
+      this.noteVolumeInput({ kind: "turn-membership-changed" });
+    }
   }
 
   turnsForThread(threadId: string, afterOrdinal: number, limit: number): TurnBoundaryRow[] {
@@ -1038,16 +1048,21 @@ export class ChangeLedger {
       .all(threadId, afterOrdinal, limit) as TurnBoundaryRow[];
   }
 
-  /** `turnsForThread(threadId, 0, limit)`'s turn and segment ids only. */
+  /** The segment volume needs only membership and the ordered prefix boundary. */
   turnSegmentsForThread(
     threadId: string,
+    afterOrdinal: number,
     limit: number,
-  ): Array<{ turn_id: string; segment_id: string }> {
+  ): Array<{ turn_id: string; segment_id: string; ordinal: number }> {
     return this.db
       .query(
-        "SELECT turn_id, segment_id FROM change_turn_boundaries WHERE thread_id = ? ORDER BY ordinal LIMIT ?",
+        "SELECT turn_id, segment_id, ordinal FROM change_turn_boundaries WHERE thread_id = ? AND ordinal > ? ORDER BY ordinal LIMIT ?",
       )
-      .all(threadId, limit) as Array<{ turn_id: string; segment_id: string }>;
+      .all(threadId, afterOrdinal, limit) as Array<{
+      turn_id: string;
+      segment_id: string;
+      ordinal: number;
+    }>;
   }
 
   recentTurnsForThread(threadId: string, beforeOrdinal: number, limit: number): TurnBoundaryRow[] {

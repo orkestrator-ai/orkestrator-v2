@@ -220,6 +220,7 @@ export class TmuxSession {
    * ring and wake until the next read, and whenever the loop leaves the state.
    */
   private livenessWatched = false;
+  private livenessEpoch = 0;
   private readonly now: () => number;
   private readonly sleep: (delayMs: number) => Promise<void>;
   private readonly metrics: RecurringWorkMetrics;
@@ -646,7 +647,11 @@ export class TmuxSession {
    * the fast cadence.
    */
   wakePollLoop(options: { liveness?: boolean } = {}): void {
-    if (options.liveness) this.livenessDueNow = true;
+    if (options.liveness) {
+      this.livenessDueNow = true;
+      this.livenessEpoch++;
+      this.lastLiveness = undefined;
+    }
     // Whatever woke the loop may have changed liveness (a session-closed
     // ring, a stopped container): stop vouching for the last answer.
     this.livenessWatched = false;
@@ -704,7 +709,9 @@ export class TmuxSession {
     // The hook doorbell of this tab's container (`hook-signal.ts`).
     const containerId = this.backend.kind === "container" ? this.backend.containerId : undefined;
     const doorbell = containerId
-      ? context.runtime?.tmux?.hookSignals?.attach(containerId, context, () => this.wakePollLoop())
+      ? context.runtime?.tmux?.hookSignals?.attach(containerId, context, () =>
+          this.wakePollLoop({ liveness: true }),
+        )
       : undefined;
     /**
      * The container's tmux server rings the doorbell when a session closes
@@ -756,6 +763,21 @@ export class TmuxSession {
       }
       const nonce = observationDue ? randomBytes(12).toString("hex") : undefined;
 
+      if (signalled && lifecycleRing === "unarmed") {
+        lifecycleRing = "refused";
+        try {
+          const out = await this.backend.exec(
+            hooks.tmuxLifecycleRingArgs(this.tmuxCommand),
+            undefined,
+            10_000,
+          );
+          if (out.status === 0) lifecycleRing = "armed";
+        } catch {
+          // Refused: this loop keeps the 2.5 s read.
+        }
+      }
+
+      const livenessEpoch = this.livenessEpoch;
       let snapshot: TmuxPollSnapshot | undefined;
       this.lastSnapshotStartedAt = Date.now();
       const tailEpoch = this.transcript.tailEpoch;
@@ -774,20 +796,6 @@ export class TmuxSession {
         log.recovered("poll.snapshot-failed", this.pollLogScope);
       } catch (error) {
         this.warnPollFailed("poll.snapshot-failed", error);
-      }
-
-      if (signalled && lifecycleRing === "unarmed") {
-        lifecycleRing = "refused";
-        try {
-          const out = await this.backend.exec(
-            hooks.tmuxLifecycleRingArgs(this.tmuxCommand),
-            undefined,
-            10_000,
-          );
-          if (out.status === 0) lifecycleRing = "armed";
-        } catch {
-          // Refused: this loop keeps the 2.5 s read.
-        }
       }
 
       if (snapshot && !this.transcript.tailFilePath && typeof snapshot.candidateSize === "number") {
@@ -889,7 +897,7 @@ export class TmuxSession {
         this.startObservation(context, forceEmit, snapshot?.pane);
       }
 
-      if (!livenessDue) return "next";
+      if (!livenessDue || livenessEpoch !== this.livenessEpoch) return "next";
       let alive: boolean;
       if (snapshot?.alive !== undefined) {
         alive = snapshot.alive;
@@ -897,6 +905,7 @@ export class TmuxSession {
       } else {
         alive = await this.tmuxAlive().catch(() => false);
       }
+      if (livenessEpoch !== this.livenessEpoch) return "next";
       if (!alive) {
         let removed = false;
         const sessions = context.runtime.tmux.sessions;
@@ -904,8 +913,9 @@ export class TmuxSession {
           // A replace/stop may have won while the liveness process was in
           // flight. It owns the transition and any newer session under the
           // same tab key; never emit a stale stopped frame for that case.
-          if (this.stopRequested) return;
+          if (this.stopRequested || livenessEpoch !== this.livenessEpoch) return;
           if (await this.tmuxAlive().catch(() => false)) return;
+          if (livenessEpoch !== this.livenessEpoch) return;
           removed = sessions.removeIfSame(this.environmentId, this.tabId, this);
           if (!removed) return;
           this.accountHomeOwner?.forgetAccountHome(this.accountHomeKey());
@@ -939,7 +949,12 @@ export class TmuxSession {
           // Past the first prompt (the transcript is bound) a closing session
           // and every hook ring, so the read is only the safety read (L-2).
           // Before it, a startup prompt can appear with no hook to announce it.
-          const hooked = signalled && lifecycleRing === "armed" && !!this.transcript.tailFilePath;
+          const hooked =
+            signalled &&
+            lifecycleRing === "armed" &&
+            !!this.transcript.tailFilePath &&
+            this.lastLiveness?.alive === true &&
+            !this.livenessDueNow;
           // Mail presence takes the last answer in this state; any ring or wake
           // during the wait clears it again (`wakePollLoop`).
           this.livenessWatched = hooked && this.lastLiveness?.alive === true;
@@ -1176,10 +1191,20 @@ export class TmuxSession {
   }
 
   async tmuxAlive(): Promise<boolean> {
-    const out = await this.backend.exec([this.tmuxCommand, "has-session", "-t", this.tmuxSession]);
-    const alive = out.status === 0;
-    this.lastLiveness = { alive, at: this.now() };
-    return alive;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const epoch = this.livenessEpoch;
+      const out = await this.backend.exec([
+        this.tmuxCommand,
+        "has-session",
+        "-t",
+        this.tmuxSession,
+      ]);
+      if (epoch !== this.livenessEpoch) continue;
+      const alive = out.status === 0;
+      this.lastLiveness = { alive, at: this.now() };
+      return alive;
+    }
+    throw new Error("tmux liveness changed while probing");
   }
 
   /**

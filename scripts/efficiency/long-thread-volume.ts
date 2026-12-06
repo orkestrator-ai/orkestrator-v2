@@ -76,6 +76,8 @@ interface PullSample {
   turn: number;
   ms: number;
   statements: number;
+  segmentTurnsVisited: number;
+  segmentItemsVisited: number;
 }
 
 async function evidencePulls(h: Harness): Promise<{ early: PullSample[]; late: PullSample[] }> {
@@ -136,12 +138,20 @@ async function evidencePulls(h: Harness): Promise<{ early: PullSample[]; late: P
     const sampled = turn <= SAMPLES || turn > TURNS - SAMPLES;
     statements = 0;
     counting = sampled;
+    const turnsBefore = h.service.segmentVolumeTurnsVisited;
+    const itemsBefore = h.service.segmentVolumeItemsVisited;
     const started = performance.now();
     await h.service.pullEvidence(source);
     const ms = performance.now() - started;
     counting = false;
     if (sampled) {
-      const sample = { turn, ms: Math.round(ms * 100) / 100, statements };
+      const sample = {
+        turn,
+        ms: Math.round(ms * 100) / 100,
+        statements,
+        segmentTurnsVisited: h.service.segmentVolumeTurnsVisited - turnsBefore,
+        segmentItemsVisited: h.service.segmentVolumeItemsVisited - itemsBefore,
+      };
       (turn <= SAMPLES ? early : late).push(sample);
     }
     await h.service.finalizeTurn({ environmentId: "env-1", logicalSessionKey: logical, requestId });

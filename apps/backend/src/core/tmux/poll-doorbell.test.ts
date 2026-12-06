@@ -125,6 +125,7 @@ function harness(options: { confirmed?: boolean; lifecycleHook?: boolean } = {})
     snapshots,
     emitted,
     exec,
+    snapshot,
     loopExecs,
     missed,
     released,
@@ -287,6 +288,77 @@ describe("tmux poll loop with the session-closed ring (efficiency plan 3003, L-2
     await h.elapse();
     expect(h.snapshots.at(-1)?.tmux).toMatchObject({ liveness: true, pane: true });
     expect(h.loopExecs()).toHaveLength(0);
+  });
+
+  test("a close during hook installation is observed by the first hooked snapshot", async () => {
+    const h = (active = harness());
+    await h.start();
+    await h.bindTranscript();
+    const exec = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (...args) => {
+      // Another session keeps this server alive, so installing the hook succeeds.
+      if (args[0].includes("set-hook")) h.setAlive(false);
+      return exec(...args);
+    });
+    await h.reachIdle();
+    expect(h.emitted.some((payload) => payload.kind === "stopped")).toBe(true);
+    expect(
+      h.waits.some(({ intervalMs }) => intervalMs === TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS),
+    ).toBe(false);
+  });
+
+  for (const wake of ["ring", "container end"] as const) {
+    test(`a ${wake} withdraws a young answer and fences an in-flight snapshot`, async () => {
+      const h = (active = harness());
+      await h.start();
+      await h.bindTranscript();
+      await h.reachIdle();
+      expect(h.session.recentLiveness(3_000)).toBe(true);
+      const snapshot = h.snapshot.getMockImplementation()!;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      h.snapshot.mockImplementationOnce(async (...args) => {
+        const stale = await snapshot(...args);
+        await gate;
+        return stale;
+      });
+      // Start a read at the short cadence, with a recently cached alive answer.
+      h.session.wakePollLoop();
+      await settle();
+      if (h.waits.at(-1)?.intervalMs === TMUX_IDLE_POLL_INTERVAL_MS) await h.elapse();
+      expect(h.session.recentLiveness(3_000)).toBe(true);
+      try {
+        h.setAlive(false);
+        if (wake === "ring") await h.ring();
+        else h.sessions.containerEnded("c".repeat(12));
+        expect(h.session.recentLiveness(3_000)).toBeUndefined();
+      } finally {
+        release();
+      }
+      await settle();
+      expect(h.session.recentLiveness(3_000)).not.toBe(true);
+    });
+  }
+
+  test("a presence probe retries if a lifecycle wake invalidates its response", async () => {
+    const h = (active = harness());
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.exec.mockImplementationOnce(async () => {
+      await gate;
+      return { status: 0, stdout: "", stderr: "" };
+    });
+    const probe = h.session.tmuxAlive();
+    h.setAlive(false);
+    h.sessions.containerEnded("c".repeat(12));
+    release();
+    expect(await probe).toBe(false);
+    expect(h.session.recentLiveness(3_000)).toBe(false);
+    expect(h.loopExecs()).toHaveLength(2);
   });
 
   test("a session that ends while its tab sleeps is found through the ring within 2.5 s", async () => {

@@ -202,6 +202,7 @@ export type ReadRecord =
        * helper also requires a sub-second mtime (a coarse one is never trusted).
        */
       settled?: boolean;
+      metadataReused?: boolean;
     }
   | {
       pathId: string;
@@ -216,6 +217,11 @@ export interface CaptureExecutor {
   /** Stable runtime identity for logs and routing (never a content value). */
   readonly label: string;
   inventory(limits: CaptureLimits, signal: AbortSignal): Promise<Inventory>;
+  /** Hold one reuse policy across all describe batches of a capture. */
+  beginDescribe?(statCache?: ReadonlyMap<string, StatCacheEntry>): {
+    statCache: ReadonlyMap<string, StatCacheEntry> | undefined;
+    verified(): void;
+  };
   /** Stat, hash (and for the host, read) the given paths. */
   describe(
     pathIds: readonly string[],
@@ -444,6 +450,7 @@ export class HostCaptureExecutor implements CaptureExecutor {
             oid: cached!.oid,
             stable: true,
             settled: true,
+            metadataReused: true,
           };
         }
         this.reads.contentRead++;
@@ -570,9 +577,9 @@ if (mode === "inventory") {
         break;
       }
       if (!before.isFile()) { result = { p, k: "omitted", r: "unsupported-kind", st: stamp(before) }; break; }
+      if (before.size > maxRead) { result = { p, k: "omitted", r: maxRead < maxFile ? "capture-byte-budget" : "too-large", s: before.size, st: stamp(before) }; break; }
       if (mode === "describe" && known && knownOid && stamp(before) === known) { result = { p, k: "file", m: (before.mode & 0o111) ? "100755" : "100644", s: before.size, st: known, o: knownOid, ok: true, se: 1, ru: 1 }; break; }
       const readAt = Date.now();
-      if (before.size > maxRead) { result = { p, k: "omitted", r: maxRead < maxFile ? "capture-byte-budget" : "too-large", s: before.size, st: stamp(before) }; break; }
       let bytes; try { const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); try { const info = fs.fstatSync(fd); if (!info.isFile() || info.size > maxRead) throw new Error("size"); const buffer = Buffer.alloc(Math.min(info.size + 1, maxRead + 1)); let n = 0; while(n < buffer.length) { const count = fs.readSync(fd, buffer, n, buffer.length - n, null); if (!count) break; n += count; } if (n > maxRead) throw new Error("size"); bytes = buffer.subarray(0, n); } finally { fs.closeSync(fd); } } catch { result = { p, k: "omitted", r: "unreadable", s: before.size, st: stamp(before) }; break; }
       let after = null; try { after = fs.lstatSync(file); } catch {}
       const stable = !!after && stamp(after) === stamp(before) && bytes.length === before.size;
@@ -744,10 +751,27 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
           ...(bytes ? { bytes } : {}),
           stable: raw.ok === true,
           ...(raw.se === 1 ? { settled: true } : {}),
+          ...(raw.ru === 1 ? { metadataReused: true } : {}),
         });
       }
     }
     return records;
+  }
+
+  beginDescribe(statCache?: ReadonlyMap<string, StatCacheEntry>) {
+    const now = (this.options.now ?? Date.now)();
+    const trusted =
+      statCache &&
+      now - this.lastFullHashAt <
+        (this.options.fullHashIntervalMs ?? CONTAINER_FULL_HASH_INTERVAL_MS)
+        ? statCache
+        : undefined;
+    return {
+      statCache: trusted,
+      verified: () => {
+        if (!trusted) this.lastFullHashAt = Math.max(now, this.lastFullHashAt);
+      },
+    };
   }
 
   async describe(
@@ -756,21 +780,13 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
     signal: AbortSignal,
     statCache?: ReadonlyMap<string, StatCacheEntry>,
   ): Promise<ReadRecord[]> {
-    const now = (this.options.now ?? Date.now)();
-    const trusted =
-      statCache &&
-      now - this.lastFullHashAt <
-        (this.options.fullHashIntervalMs ?? CONTAINER_FULL_HASH_INTERVAL_MS)
-        ? statCache
-        : undefined;
-    if (!trusted) this.lastFullHashAt = now;
     const records: ReadRecord[] = [];
     for (let index = 0; index < pathIds.length; index += CONTAINER_DESCRIBE_BATCH) {
       if (signal.aborted) throw new CaptureError("capture-timeout");
       const batch = pathIds.slice(index, index + CONTAINER_DESCRIBE_BATCH);
       records.push(
         ...this.parse(
-          await this.helper("describe", limits, this.input(batch, trusted), 120_000, signal),
+          await this.helper("describe", limits, this.input(batch, statCache), 120_000, signal),
           true,
         ),
       );
@@ -992,6 +1008,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
         return;
       }
       if (await request.store.reuse(record.oid)) {
+        if (record.metadataReused) metadataReused++;
         proven.add(record.oid);
         entries.push({
           p: record.pathId,
@@ -1011,6 +1028,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
       needBytes.push(record);
     };
 
+    const pass = request.executor.beginDescribe?.(request.statCache);
     const describeBatch = request.executor.kind === "host-worker" ? 1 : CONTAINER_DESCRIBE_BATCH;
     for (let index = 0; index < toDescribe.length; index += describeBatch) {
       const described = await request.executor.describe(
@@ -1023,7 +1041,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
           ),
         },
         signal,
-        request.statCache,
+        pass ? pass.statCache : request.statCache,
       );
       for (const record of described) {
         await yieldToEventLoop();
@@ -1041,10 +1059,6 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
             stamp: record.stamp,
           });
           continue;
-        }
-        const cached = request.statCache?.get(record.pathId);
-        if (!record.bytes && cached && cached.stamp === record.stamp && cached.oid === record.oid) {
-          metadataReused++;
         }
         await accept(record);
       }
@@ -1160,6 +1174,14 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
     }
     request.store.manifests.remember(written.id, manifest, manifestBytes.length);
 
+    if (
+      !inventory.truncated &&
+      !inventoryChanged &&
+      manifest.unstable.length === 0 &&
+      !omitted.some(({ reason }) => reason === "unreadable")
+    ) {
+      pass?.verified();
+    }
     const partial = inventory.truncated || omitted.length > 0;
     return {
       kind: "captured",

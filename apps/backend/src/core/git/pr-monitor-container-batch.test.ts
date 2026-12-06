@@ -1,4 +1,9 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { BackendRuntime } from "../backend-runtime.js";
+import { EnvironmentLifecycleTaskTracker } from "../environments/lifecycle-tasks.js";
+import type { CommandContext } from "../commands/context.js";
+import type { StorageService } from "../storage/service.js";
+import type { PrMonitorEffects } from "./pr-monitor.js";
 import * as shell from "../shell.js";
 import {
   containerPrBatchGroup,
@@ -39,7 +44,11 @@ function target(number: number): PrMonitorTarget {
 }
 
 /** A `gh api graphql` answer for every alias the arguments name; `answer(n)` null leaves one out. */
-function graphqlAnswer(args: readonly string[], answer: (number: number) => boolean): string {
+function graphqlAnswer(
+  args: readonly string[],
+  answer: (number: number) => boolean,
+  failing = false,
+): string {
   const data: Record<string, unknown> = {};
   for (let index = 0; ; index++) {
     const number = args.find((arg) => arg.startsWith(`n${index}=`))?.slice(`n${index}=`.length);
@@ -69,7 +78,7 @@ function graphqlAnswer(args: readonly string[], answer: (number: number) => bool
                             __typename: "CheckRun",
                             name: "ci",
                             status: "COMPLETED",
-                            conclusion: "SUCCESS",
+                            conclusion: failing ? "FAILURE" : "SUCCESS",
                           },
                         ],
                       },
@@ -92,7 +101,7 @@ function containerGhArgs(script: string): string[] {
   );
 }
 
-function harness(options: { hostEntitled: boolean }) {
+function harness(options: { hostEntitled: boolean; hostRateLimited?: boolean }) {
   const hostQueries: string[][] = [];
   let clock = 1_000;
   const reader = new PrMonitorBatchReader({
@@ -100,6 +109,9 @@ function harness(options: { hostEntitled: boolean }) {
     run: async (group: PrBatchGroup, args) => {
       if (group.containerId) return runContainerGh(group.containerId, args, PR_BATCH_TIMEOUT_MS);
       hostQueries.push(args);
+      if (options.hostRateLimited) {
+        throw Object.assign(new Error("rate limited"), { retryAfterMs: 60_000 });
+      }
       const stdout = graphqlAnswer(args, () => options.hostEntitled);
       if (options.hostEntitled) return stdout;
       // `gh api` exits non-zero when an alias errs, and still prints the rest.
@@ -107,7 +119,7 @@ function harness(options: { hostEntitled: boolean }) {
     },
   });
   const dockerScripts: string[] = [];
-  spyOn(shell, "runCommand").mockImplementation(async (name, args) => {
+  const run = spyOn(shell, "runCommand").mockImplementation(async (name, args) => {
     expect(name).toBe("docker");
     const script = args!.at(-1)!;
     dockerScripts.push(script);
@@ -130,7 +142,7 @@ function harness(options: { hostEntitled: boolean }) {
   const nextRound = () => {
     clock += PR_BATCH_READING_MAX_AGE_MS + 1;
   };
-  return { reader, hostQueries, dockerScripts, pollAll, nextRound };
+  return { reader, run, hostQueries, dockerScripts, pollAll, nextRound };
 }
 
 test("a container's open PRs cost one in-container read per poll, rollups included", async () => {
@@ -181,6 +193,148 @@ test("a host credential entitled to the repository reads a container's PRs with 
   expect(h.hostQueries).toHaveLength(1);
 });
 
+test("a rate-limited host credential cools down while container batches continue", async () => {
+  const h = harness({ hostEntitled: true, hostRateLimited: true });
+  const poll = () =>
+    detectEnvironmentPullRequest(target(1), {
+      batch: h.reader,
+      includeCheckSummary: true,
+    });
+  expect((await poll())?.state).toBe("open");
+  expect(h.hostQueries).toHaveLength(1);
+  for (let round = 0; round < 3; round++) {
+    h.nextRound();
+    expect((await poll())?.checkSummaryStatus).toBe("succeeded");
+  }
+  expect(h.hostQueries).toHaveLength(1);
+  expect(h.dockerScripts).toHaveLength(4);
+  for (let round = 0; round < 3; round++) h.nextRound();
+  expect((await poll())?.state).toBe("open");
+  expect(h.hostQueries).toHaveLength(2);
+});
+
+test("a host per-PR fallback shares its rate limit with opportunistic container reads", async () => {
+  const h = harness({ hostEntitled: false });
+  const run = h.run;
+  const docker = run.getMockImplementation()!;
+  run.mockImplementation(async (name, args, options) => {
+    if (name === "docker") return docker(name, args, options);
+    throw Object.assign(new Error("rate limited"), { retryAfterMs: 60_000 });
+  });
+  await expect(
+    detectEnvironmentPullRequest(
+      {
+        ...target(1),
+        kind: "local",
+        worktreePath: "/fixture",
+      },
+      { batch: h.reader },
+    ),
+  ).rejects.toThrow("rate limited");
+
+  // Use a different alias, so a skip requires the credential hold.
+  expect(
+    await detectEnvironmentPullRequest(target(2), {
+      batch: h.reader,
+      fresh: true,
+    }),
+  ).toMatchObject({ state: "open" });
+  expect(h.hostQueries).toHaveLength(1);
+  expect(h.dockerScripts).toHaveLength(1);
+});
+
+test("the runtime invalidates container batch readings and exclusions on credential rotation", async () => {
+  const runtime = new BackendRuntime({ emit: () => undefined });
+  const scripts: string[] = [];
+  let rotated = false;
+  const command = spyOn(shell, "runCommand").mockImplementation(async (name, args) => {
+    if (name !== "docker") throw new Error("host credential unavailable");
+    const words = containerGhArgs(args!.at(-1)!);
+    const required = words.some((word) => word.includes("isRequired(pullRequestNumber"));
+    scripts.push(required ? "required" : (words[2] ?? "per-pr"));
+    if (words.includes(".permissions")) {
+      return { stdout: JSON.stringify({ push: rotated }), stderr: "", exitCode: 0 };
+    }
+    if (required) {
+      const { data } = JSON.parse(graphqlAnswer(["n0=1"], () => true, true));
+      const pullRequest = data.p0.pullRequest;
+      pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0].isRequired = true;
+      return {
+        stdout: JSON.stringify({ data: { repository: { pullRequest } } }),
+        stderr: "",
+        exitCode: 0,
+      };
+    }
+    if (words[2] === "graphql") {
+      return {
+        stdout: graphqlAnswer(words, (number) => rotated || number === 1, !rotated),
+        stderr: "",
+        exitCode: 0,
+      };
+    }
+    // The initially excluded alias falls back to a per-PR view.
+    return {
+      stdout: JSON.stringify({
+        url: url(2),
+        state: "OPEN",
+        headRefOid: HEAD,
+        mergeable: "MERGEABLE",
+      }),
+      stderr: "",
+      exitCode: 0,
+    };
+  });
+  try {
+    await runtime.prMonitor.sync({
+      runtime,
+      storage: {
+        loadEnvironments: async () => [],
+        loadConfig: async () => ({}),
+      } as unknown as StorageService,
+      emit: () => undefined,
+      appRoot: "",
+      resourceRoot: "",
+      environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
+    } as CommandContext);
+    const { effects } = (
+      runtime.prMonitor.service as unknown as {
+        options: { effects: PrMonitorEffects };
+      }
+    ).options;
+    const detect = (number: number, checks = false) =>
+      effects.detect(target(number), {
+        includeCheckSummary: checks,
+      });
+    expect(await detect(1, true)).toMatchObject({
+      viewerCanMerge: false,
+      checkSummaryStatus: "succeeded",
+      checkSummary: { total: 1, requiredFailed: 1 },
+    });
+    expect(scripts).toEqual(["graphql", "--hostname", "required"]);
+    expect(await detect(1, true)).toMatchObject({ checkSummary: { requiredFailed: 1 } });
+    expect(scripts).toHaveLength(3);
+    expect(await detect(2)).toMatchObject({ viewerCanMerge: false });
+    expect(scripts.slice(3)).toEqual(["graphql", "per-pr"]);
+
+    await runtime.prMonitor.viewerPermissions.rotateScope("container:container-1", async () => {
+      rotated = true;
+    });
+    scripts.length = 0;
+    expect(await detect(1, true)).toMatchObject({
+      viewerCanMerge: true,
+      checkSummaryStatus: "succeeded",
+    });
+    expect(await detect(2, true)).toMatchObject({
+      viewerCanMerge: true,
+      checkSummaryStatus: "succeeded",
+    });
+    expect(scripts).toEqual(["graphql", "--hostname", "graphql"]);
+  } finally {
+    runtime.shutdown();
+    command.mockRestore();
+  }
+});
+
 test("without a batch reader a container keeps its per-PR reads", async () => {
   const scripts: string[] = [];
   spyOn(shell, "runCommand").mockImplementation(async (_name, args) => {
@@ -203,7 +357,7 @@ test("container groups name their container and never share one with the host or
   const one = containerPrBatchGroup("container-1", url(1))!;
   const two = containerPrBatchGroup("container-2", url(1))!;
   expect(one).toEqual({
-    key: "container-gh:container-1:github.com",
+    key: "container:container-1:github.com",
     host: "github.com",
     containerId: "container-1",
   });

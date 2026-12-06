@@ -11,7 +11,6 @@ import {
   WEB_ANNOTATION_CONTRACT_VERSION,
   WEB_ANNOTATION_LIMITS,
   WEB_ANNOTATIONS_CHANGED_EVENT,
-  webAnnotationPageKey,
   type WebAnnotation,
   type WebAnnotationCapabilities,
   type WebAnnotationCapture,
@@ -43,7 +42,7 @@ import type {
   BrowserPreviewSelectionStatus,
 } from "@orkestrator/protocol/browser-preview";
 import { invoke } from "@/lib/native/backend";
-import { fakeComponentGroups } from "./web-annotation-fake-components";
+import { fakeAnnotationMatches, fakeComponentGroups } from "./web-annotation-fake-components";
 
 export const invokeMock = invoke as unknown as ReturnType<typeof mock>;
 export const PNG = "data:image/png;base64,iVBORw0KGgo=";
@@ -80,6 +79,7 @@ type Handler = (args: Record<string, unknown>) => unknown;
 /** A backend honouring the frozen command shapes, with injectable faults. */
 export class FakeWebAnnotationBackend {
   generation = "gen-1";
+  readonly unavailableAnnotations = new Set<string>();
   revision = 1;
   capabilities: WebAnnotationCapabilities | null = fixtureCapabilities();
   /** Successive migrate responses; once drained, migration reports completion. */
@@ -201,6 +201,9 @@ export class FakeWebAnnotationBackend {
       : null;
     return {
       ...annotation,
+      ...(this.unavailableAnnotations.has(annotation.id)
+        ? { unavailable: "Capture unavailable" }
+        : {}),
       activeRequest: active
         ? {
             id: active.id,
@@ -337,6 +340,7 @@ export class FakeWebAnnotationBackend {
           { generation: this.generation, revision: this.revision },
           (annotation) => this.summary(annotation),
           this.capabilities?.maxRequestAnnotations ?? 20,
+          this.requests,
         );
       case "web_annotation_request_prepare":
         return this.prepare(args);
@@ -430,17 +434,8 @@ export class FakeWebAnnotationBackend {
 
   private list(input: WebAnnotationCommandArgs["web_annotations_list"]) {
     const filter = input.filter ?? {};
-    const state = filter.state ?? "open";
-    const all = Array.from(this.annotations.values()).filter(
-      (annotation) =>
-        annotation.state !== "deleted" &&
-        (state === "all" || annotation.state === state) &&
-        (!filter.pageKey || webAnnotationPageKey(annotation.page) === filter.pageKey) &&
-        (!filter.importedOnly || annotation.imported) &&
-        (!filter.componentKey || annotation.component?.key === filter.componentKey) &&
-        (!filter.componentKey || filter.includeArchived || !annotation.archivedAt) &&
-        (!filter.destinationTabId ||
-          annotation.defaultDestination?.tabId === filter.destinationTabId),
+    const all = Array.from(this.annotations.values()).filter((annotation) =>
+      fakeAnnotationMatches(annotation, filter, this.requests),
     );
     const offset = input.cursor ? Number(input.cursor.split(":")[1]) : 0;
     const limit = input.limit ?? WEB_ANNOTATION_LIMITS.listPageItems;

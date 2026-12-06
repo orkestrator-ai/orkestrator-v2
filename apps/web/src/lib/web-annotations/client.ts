@@ -150,6 +150,16 @@ export function isWebAnnotationConflict(error: unknown): boolean {
   return classifyWebAnnotationError(error) === "conflict";
 }
 
+/** List and group reads reject invalid cursors or cursors from an old snapshot. */
+export function isWebAnnotationCursorError(error: unknown): boolean {
+  return (
+    isWebAnnotationConflict(error) ||
+    /cursor (?:is (?:invalid|stale)|belongs to another filter)/i.test(
+      webAnnotationErrorDetail(error).message,
+    )
+  );
+}
+
 const TRANSIENT =
   /disconnect|network|failed to fetch|fetch failed|timed? ?out|econn|socket|offline|not connected|unreachable|temporarily|\b50[234]\b/i;
 

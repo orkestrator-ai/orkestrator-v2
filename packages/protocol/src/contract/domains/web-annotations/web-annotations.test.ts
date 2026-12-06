@@ -6,6 +6,7 @@
  * domain.
  */
 import { describe, expect, it } from "bun:test";
+import * as Schema from "effect/Schema";
 import { isNodeReadCommand } from "../../../command-nodes.js";
 import type { NegotiatedDomains } from "../../../node-client.js";
 import {
@@ -15,9 +16,15 @@ import {
 import { WEB_ANNOTATION_COMMANDS } from "../../../web-annotations.js";
 import { createDomainClient, type ContractEnvelopeFields } from "../../client.js";
 import { DOMAIN_CLIENTS } from "../../client-adapters.js";
-import { decodeCommandArgs, decodeCommandResult, type AnyCommandDef } from "../../command.js";
+import {
+  decodeCommandArgs,
+  decodeCommandResult,
+  defineCommand,
+  type AnyCommandDef,
+} from "../../command.js";
 import {
   WEB_ANNOTATIONS_COMMANDS,
+  webAnnotationRequestPrepareCommand,
   webAnnotationCreateCommand,
   webAnnotationsClient,
 } from "./index.js";
@@ -385,6 +392,40 @@ describe("shared-component grouping (to-do 8339, retired)", () => {
     ]) {
       expect(decodeCommandArgs(prepare, { ...base, sharedComponent })._tag).toBe("Failure");
     }
+  });
+
+  it("a version-one peer without sharedComponent rejects a framed prepare", async () => {
+    const { sharedComponent: _newField, ...olderFields } =
+      webAnnotationRequestPrepareCommand.args.fields;
+    const olderPrepare = defineCommand({
+      ...webAnnotationRequestPrepareCommand,
+      args: Schema.Struct(olderFields),
+      critical: ["textOnly", "retargetOf"],
+    });
+    const client = createDomainClient(webAnnotationsClient, {
+      domains: { "web-annotations": { min: 1, max: 1 } },
+      call: async (def, args, envelope) => {
+        expect(def.name).toBe(olderPrepare.name);
+        const decoded = decodeCommandArgs(olderPrepare, args, envelope);
+        if (decoded._tag === "Failure") throw decoded.failure;
+        throw new Error("The older handler must not receive a framed request");
+      },
+      invoke: async () => {
+        throw new Error("Unexpected legacy invocation");
+      },
+    });
+    await expect(
+      client.api().run(olderPrepare.name, {
+        ...base,
+        operation: "implement",
+        sharedComponent: { source: "user" },
+      }),
+    ).rejects.toMatchObject({
+      name: expect.any(String),
+      code: "unsupported-field",
+      domain: "web-annotations",
+      field: "sharedComponent",
+    });
   });
 
   it("bounds the group read and the list's component key", () => {

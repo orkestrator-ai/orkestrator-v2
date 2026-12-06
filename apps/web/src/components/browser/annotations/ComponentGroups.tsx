@@ -1,18 +1,24 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Puzzle } from "lucide-react";
 import {
+  WEB_ANNOTATION_COMPONENT_LIMITS,
   webAnnotationPageKey,
   type WebAnnotationComponentGroup,
   type WebAnnotationSummary,
 } from "@orkestrator/protocol/web-annotations";
 import { Button } from "@/components/ui/button";
-import { useWebAnnotationList } from "@/hooks/useWebAnnotations";
+import {
+  useWebAnnotationCache,
+  useWebAnnotationList,
+  useWebAnnotationScope,
+} from "@/hooks/useWebAnnotations";
 import { useWebAnnotationComponentGroups } from "@/hooks/useWebAnnotationComponentGroups";
 import {
   componentGroupFilter,
   distinctPages,
   type GroupSelectionOrigin,
 } from "@/lib/web-annotations/component-groups";
+import { refreshWebAnnotations } from "@/lib/web-annotations/sync";
 import type { BrowserAnnotationPanelFilter } from "@/types/paneLayout";
 import { annotationStateLabel, annotationTitle, lastActivity, pageLabel } from "./format";
 import { useAnnotationPanel } from "./panel-context";
@@ -35,8 +41,11 @@ function countLabel(notes: number, pages: number): string {
  */
 export function ComponentChip({
   summary,
+  listed = false,
 }: {
   summary: Pick<WebAnnotationSummary, "component" | "page">;
+  /** A row already matched the same cross-page filters. */
+  listed?: boolean;
 }) {
   const { environmentId, features, componentFilter, openComponentGroup } = useAnnotationPanel();
   const key = features.componentGroups ? (summary.component?.key ?? null) : null;
@@ -45,8 +54,22 @@ export function ComponentChip({
     key ? { key, filter: componentFilter } : null,
   );
   const group = view.data?.group ?? null;
-  if (!key || !group) return null;
-  const others = Math.max(0, group.pages - 1);
+  const ownPage = useWebAnnotationList(
+    environmentId,
+    key && group && !listed
+      ? {
+          filter: {
+            ...componentFilter,
+            componentKey: key,
+            pageKey: webAnnotationPageKey(summary.page),
+          },
+          cursor: null,
+          limit: 1,
+        }
+      : null,
+  );
+  if (!key || !group || (!listed && ownPage.state?.status !== "ready")) return null;
+  const others = group.pages - (listed || ownPage.items.length > 0 ? 1 : 0);
   const otherPages = `${others} other page${others === 1 ? "" : "s"}`;
   return (
     <button
@@ -115,23 +138,21 @@ function GroupOverview({
     ...(cursor ? { cursor } : {}),
   });
   // A cursor from an older snapshot is refused: start again at page one.
-  if (view.status === "error" && cursors.length > 0) setCursors([]);
+  if (view.staleCursor && cursors.length > 0) setCursors([]);
   const groups = view.data?.groups ?? [];
   const total = view.data?.total ?? 0;
-  const firstIndex = cursors.length * 200;
+  const firstIndex = cursors.length * WEB_ANNOTATION_COMPONENT_LIMITS.groupPageItems;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-14 flex-1 overflow-y-auto">
         {view.status === "loading" || view.status === "idle" ? (
           <p className="flex items-center gap-1.5 p-3 text-xs text-muted-foreground">
             <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" aria-hidden /> Loading
             components…
           </p>
         ) : view.status === "error" ? (
-          <p role="alert" className="p-3 text-xs text-failure">
-            {view.error}
-          </p>
+          <GroupReadError message={view.error} retry={view.retry} />
         ) : groups.length === 0 ? (
           <p className="p-3 text-xs text-muted-foreground" data-component-groups-empty>
             No shared components under these filters. A group forms when notes on two or more pages
@@ -154,7 +175,9 @@ function GroupOverview({
         <span>
           {total > 0
             ? `${firstIndex + 1}–${firstIndex + groups.length} of ${total} components`
-            : "0 components"}
+            : view.status === "error"
+              ? `Page ${cursors.length + 1}`
+              : "0 components"}
         </span>
         <div className="flex gap-1">
           <Button
@@ -188,10 +211,24 @@ function GroupOverview({
   );
 }
 
+function GroupReadError({ message, retry }: { message: string | null; retry: () => void }) {
+  return (
+    <div className="space-y-1 px-3 py-2 text-xs">
+      <p role="alert" className="text-failure">
+        {message}
+      </p>
+      <Button type="button" size="sm" variant="outline" onClick={retry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 function GroupDetail({
   groupKey,
   filter,
   selection,
+  excluded,
   canSelect,
   groupOrigin,
   onBack,
@@ -201,6 +238,7 @@ function GroupDetail({
   groupKey: string;
   filter: BrowserAnnotationPanelFilter;
   selection: ReadonlyMap<string, WebAnnotationSummary>;
+  excluded: ReadonlySet<string>;
   canSelect: boolean;
   groupOrigin: GroupSelectionOrigin | null;
   onBack: () => void;
@@ -209,6 +247,8 @@ function GroupDetail({
 }) {
   const { environmentId } = useAnnotationPanel();
   const groupFilter = componentGroupFilter(filter);
+  const cache = useWebAnnotationCache(environmentId);
+  const scope = useWebAnnotationScope();
   const lookup = useWebAnnotationComponentGroups(environmentId, {
     key: groupKey,
     select: true,
@@ -227,7 +267,7 @@ function GroupDetail({
     cursor: memberCursor,
     limit: MEMBER_PAGE_SIZE,
   });
-  if (members.state?.status === "error" && memberCursors.length > 1) setMemberCursors([null]);
+  if (members.state?.error === "stale-cursor" && memberCursors.length > 1) setMemberCursors([null]);
 
   const group = lookup.data?.group ?? null;
   const picks = lookup.data?.selection?.items ?? [];
@@ -235,7 +275,11 @@ function GroupDetail({
   const eligiblePages = lookup.data?.selection?.eligiblePages ?? 0;
   // The pages the request covers: the tray's, once it holds this group; else the picks'.
   const fromThisGroup = groupOrigin?.key === groupKey && selection.size > 0;
-  const requestItems = fromThisGroup ? Array.from(selection.values()) : picks;
+  const requestItems = fromThisGroup
+    ? Array.from(selection.values())
+        .filter((item) => !excluded.has(item.id))
+        .map((item) => cache.summaries.get(item.id) ?? item)
+    : picks;
   const requestPages = new Set(requestItems.map((item) => webAnnotationPageKey(item.page)));
   const replaces = selection.size > 0;
   const memberFirst = (memberCursors.length - 1) * MEMBER_PAGE_SIZE;
@@ -258,9 +302,7 @@ function GroupDetail({
             component…
           </p>
         ) : lookup.status === "error" ? (
-          <p role="alert" className="text-failure">
-            {lookup.error}
-          </p>
+          <GroupReadError message={lookup.error} retry={lookup.retry} />
         ) : !group ? (
           <p role="status" className="text-amber-200" data-component-unavailable>
             This component group is no longer available under these filters. Its notes may have been
@@ -299,44 +341,55 @@ function GroupDetail({
                 <span className="text-muted-foreground" data-component-selection-counts>
                   {picks.length === 0
                     ? "No note in this group can be sent (archived or unavailable)."
-                    : `A request takes ${countLabel(picks.length, distinctPages(picks))} of ${eligiblePages} eligible page${eligiblePages === 1 ? "" : "s"}`}
+                    : `A request takes ${countLabel(requestItems.length, distinctPages(requestItems))} of ${eligiblePages} eligible page${eligiblePages === 1 ? "" : "s"}`}
                 </span>
               </div>
             )}
           </>
         )}
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {group && (
-          <ul aria-label="Notes on this component" className="divide-y divide-border/60">
-            {members.items.map((item) => {
-              const outside = !requestPages.has(webAnnotationPageKey(item.page));
-              const line = item.component?.line;
-              return (
-                <li key={item.id} data-component-member={item.id}>
-                  <button
-                    type="button"
-                    className="w-full px-3 py-1.5 text-left outline-none hover:bg-muted/40 focus-hairline"
-                    aria-label={`Open note: ${annotationTitle(item)}`}
-                    onClick={() => onOpen(item.id)}
-                  >
-                    <div className="truncate text-xs text-foreground">{annotationTitle(item)}</div>
-                    <div className="flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
-                      <span className="truncate">{pageLabel(item.page)}</span>
-                      {line ? <span className="font-mono">line {line}</span> : null}
-                      <span>{annotationStateLabel(item)}</span>
-                      {item.archivedAt && <span>Archived</span>}
-                      {outside && (
-                        <span className="text-amber-200" data-outside-request>
-                          Page outside this request
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+      <div className="min-h-14 flex-1 overflow-y-auto">
+        {members.state?.status === "error" ? (
+          <GroupReadError
+            message={members.state.error}
+            retry={() =>
+              refreshWebAnnotations(environmentId, { allLists: false, lists: [members.key] }, scope)
+            }
+          />
+        ) : (
+          group && (
+            <ul aria-label="Notes on this component" className="divide-y divide-border/60">
+              {members.items.map((item) => {
+                const outside = !requestPages.has(webAnnotationPageKey(item.page));
+                const line = item.component?.line;
+                return (
+                  <li key={item.id} data-component-member={item.id}>
+                    <button
+                      type="button"
+                      className="w-full px-3 py-1.5 text-left outline-none hover:bg-muted/40 focus-hairline"
+                      aria-label={`Open note: ${annotationTitle(item)}`}
+                      onClick={() => onOpen(item.id)}
+                    >
+                      <div className="truncate text-xs text-foreground">
+                        {annotationTitle(item)}
+                      </div>
+                      <div className="flex flex-wrap gap-x-2 text-[11px] text-muted-foreground">
+                        <span className="truncate">{pageLabel(item.page)}</span>
+                        {line ? <span className="font-mono">line {line}</span> : null}
+                        <span>{annotationStateLabel(item)}</span>
+                        {item.archivedAt && <span>Archived</span>}
+                        {outside && (
+                          <span className="text-amber-200" data-outside-request>
+                            Page outside this request
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )
         )}
       </div>
       {group && (
@@ -344,7 +397,9 @@ function GroupDetail({
           <span>
             {members.state?.total
               ? `${memberFirst + 1}–${memberFirst + members.items.length} of ${members.state.total} notes`
-              : "0 notes"}
+              : members.state?.status === "error"
+                ? `Page ${memberCursors.length}`
+                : "0 notes"}
           </span>
           <div className="flex gap-1">
             <Button
@@ -384,6 +439,7 @@ export function ComponentGroupsScope({
   filter,
   onFilterChange,
   selection,
+  excluded,
   canSelect,
   groupOrigin,
   onSelectGroup,
@@ -392,6 +448,7 @@ export function ComponentGroupsScope({
   filter: BrowserAnnotationPanelFilter;
   onFilterChange: (filter: BrowserAnnotationPanelFilter) => void;
   selection: ReadonlyMap<string, WebAnnotationSummary>;
+  excluded: ReadonlySet<string>;
   canSelect: boolean;
   groupOrigin: GroupSelectionOrigin | null;
   onSelectGroup: (items: WebAnnotationSummary[], origin: GroupSelectionOrigin) => void;
@@ -403,6 +460,7 @@ export function ComponentGroupsScope({
         groupKey={filter.componentKey}
         filter={filter}
         selection={selection}
+        excluded={excluded}
         canSelect={canSelect}
         groupOrigin={groupOrigin}
         onBack={() => onFilterChange({ ...filter, componentKey: undefined })}

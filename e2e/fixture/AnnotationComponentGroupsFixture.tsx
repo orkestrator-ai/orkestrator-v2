@@ -16,6 +16,7 @@ import {
   type WebAnnotation,
   type WebAnnotationCapabilities,
   type WebAnnotationComponent,
+  type WebAnnotationResultObservation,
   type WebAnnotationRequest,
   type WebAnnotationResult,
 } from "@orkestrator/protocol/web-annotations";
@@ -117,6 +118,49 @@ const sharedRequest: WebAnnotationRequest = fixtureRequest("awaiting-review", {
     historicalEvidence: false,
   })),
 });
+const requestsById = new Map([[sharedRequest.id, sharedRequest]]);
+
+const afterCaptures = new Map([
+  [
+    "after-settings",
+    fixtureCapture("element", {
+      id: "after-settings",
+      annotationId: "save-settings",
+      page: notes.get("save-settings")!.page,
+    }),
+  ],
+  [
+    "after-profile",
+    fixtureCapture("element", {
+      id: "after-profile",
+      annotationId: "save-profile",
+      page: page("/settings", "Settings"),
+    }),
+  ],
+]);
+const reviewObservations: WebAnnotationResultObservation[] = Array.from(
+  afterCaptures.values(),
+  (capture) => ({
+    captureId: capture.id,
+    annotationId: capture.annotationId,
+    capturedAt: capture.capturedAt,
+    provenance: "app-observed",
+    assetIds: [],
+    comparison: {
+      comparedCaptureId: `capture-${capture.annotationId}`,
+      contentRevision: 1,
+      captureRevision: 1,
+      differences: capture.id === "after-profile" ? ["route"] : [],
+      targetMatch: "same-target",
+      stability: "stable",
+      zoomFactor: 1,
+      deviceScaleFactor: 1,
+      scroll: { x: 0, y: 0 },
+      masks: [],
+    },
+  }),
+);
+
 const sharedResult: WebAnnotationResult = {
   id: "result-shared",
   requestId: sharedRequest.id,
@@ -133,13 +177,13 @@ const sharedResult: WebAnnotationResult = {
   files: [BUTTON.path],
   checks: [],
   evidenceAssetIds: [],
-  captureIds: [],
+  captureIds: Array.from(afterCaptures.keys()),
   limitations: [],
   questions: [],
   supersedes: null,
   createdAt: new Date().toISOString(),
   reportedRevision: 1,
-  observations: [],
+  observations: reviewObservations,
 };
 if (view === "review") {
   for (const id of ["save-settings", "save-profile", "pay-billing"]) {
@@ -197,7 +241,14 @@ function handle(command: string, args: Record<string, any>): unknown {
     case "web_annotations_changes":
       return { ...snapshot, resetRequired: false, changes: [] };
     case "web_annotation_component_groups":
-      return fakeComponentGroups(notes.values(), args as never, snapshot, summary, 20);
+      return fakeComponentGroups(
+        notes.values(),
+        args as never,
+        snapshot,
+        summary,
+        20,
+        requestsById,
+      );
     case "web_annotation_get": {
       const annotation = notes.get(args.annotationId)!;
       const requests = annotation.requestIds.includes(sharedRequest.id) ? [sharedRequest] : [];
@@ -224,10 +275,15 @@ function handle(command: string, args: Record<string, any>): unknown {
       };
     }
     case "web_annotation_capture":
+      if (afterCaptures.has(args.captureId)) return { capture: afterCaptures.get(args.captureId) };
+      if (view === "review" && args.captureId === "capture-pay-billing") {
+        throw new Error("Capture not found");
+      }
       return {
         capture: fixtureCapture("element", {
           id: args.captureId,
           annotationId: args.captureId.replace(/^capture-/, ""),
+          page: notes.get(args.captureId.replace(/^capture-/, ""))?.page ?? fixturePage,
           assetIds: [],
         }),
       };

@@ -91,6 +91,8 @@ export interface WebAnnotationEnvironmentCache {
   capabilityReason: string | null;
   generation: string | null;
   revision: number;
+  /** Advances on reconnect even when the backend snapshot is unchanged. */
+  connection: number;
   sync: SyncState;
   summaries: Map<string, WebAnnotationSummary>;
   lists: Map<string, ListState>;
@@ -110,6 +112,7 @@ export function emptyWebAnnotationCache(): WebAnnotationEnvironmentCache {
     capabilityReason: null,
     generation: null,
     revision: -1,
+    connection: 0,
     sync: { status: "idle", error: null, lastSyncedAt: null },
     summaries: new Map(),
     lists: new Map(),

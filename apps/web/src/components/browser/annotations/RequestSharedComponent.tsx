@@ -15,6 +15,7 @@ import {
   type WebAnnotationSummary,
 } from "@orkestrator/protocol/web-annotations";
 import { Button } from "@/components/ui/button";
+import { loadWebAnnotationCapture } from "@/lib/web-annotations/assets";
 import { useWebAnnotationCache } from "@/hooks/useWebAnnotations";
 import { webAnnotationCommand } from "@/lib/web-annotations/client";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
@@ -24,22 +25,21 @@ import { OUTCOME_LABELS } from "./ResultReview";
 
 type NoteFacts = Pick<WebAnnotationSummary, "id" | "title" | "targetLabel" | "page" | "state">;
 
-/** "Captured on 1 of 2 selected pages": pages with an app-observed capture. */
-export function sharedComponentCaptureCount(
+/** Credit each note only for observations made on its selected logical page. */
+export function coveredComponentNotes(
   pages: ReadonlyMap<string, WebAnnotationPageIdentity | null>,
   result: WebAnnotationResult | null,
-): { captured: number; total: number } {
-  const byPage = new Map<string, boolean>();
-  const observed = new Set((result?.observations ?? []).map((item) => item.annotationId));
-  for (const [annotationId, page] of pages) {
-    if (!page) continue;
-    const key = webAnnotationPageKey(page);
-    byPage.set(key, (byPage.get(key) ?? false) || observed.has(annotationId));
+  observedPages: ReadonlyMap<string, WebAnnotationPageIdentity>,
+): Set<string> {
+  const covered = new Set<string>();
+  for (const observation of result?.observations ?? []) {
+    const expected = pages.get(observation.annotationId);
+    const actual = observedPages.get(observation.captureId);
+    if (expected && actual && webAnnotationPageKey(expected) === webAnnotationPageKey(actual)) {
+      covered.add(observation.annotationId);
+    }
   }
-  return {
-    captured: [...byPage.values()].filter(Boolean).length,
-    total: byPage.size,
-  };
+  return covered;
 }
 
 export function SharedComponentReview({
@@ -96,15 +96,44 @@ export function SharedComponentReview({
     };
   }, [annotationScope, environmentId, framing, missingKey]);
 
+  const captureKey = [
+    ...request.selections.map((selection) => selection.captureId),
+    ...(result?.observations ?? []).map((observation) => observation.captureId),
+  ].join("|");
+  useEffect(() => {
+    if (!framing || !captureKey) return;
+    for (const id of new Set(captureKey.split("|"))) {
+      void loadWebAnnotationCapture(environmentId, id, annotationScope);
+    }
+  }, [annotationScope, captureKey, environmentId, framing]);
+
   if (!framing) return null;
   const pages = new Map(
     request.selections.map((selection) => [
       selection.annotationId,
-      facts(selection.annotationId)?.page ?? null,
+      cache.captures.get(selection.captureId)?.page ?? null,
     ]),
   );
-  const counts = sharedComponentCaptureCount(pages, result);
-  const observed = new Set((result?.observations ?? []).map((item) => item.annotationId));
+  const observed = new Map(
+    (result?.observations ?? []).flatMap((observation) => {
+      const page = cache.captures.get(observation.captureId)?.page;
+      return page ? [[observation.captureId, page] as const] : [];
+    }),
+  );
+  const covered = coveredComponentNotes(pages, result, observed);
+  const observedNotes = new Set((result?.observations ?? []).map((item) => item.annotationId));
+  const selectedPages = new Set<string>();
+  const capturedPages = new Set<string>();
+  let unknownPages = 0;
+  for (const [annotationId, page] of pages) {
+    if (!page) {
+      unknownPages++;
+      continue;
+    }
+    const key = webAnnotationPageKey(page);
+    selectedPages.add(key);
+    if (covered.has(annotationId)) capturedPages.add(key);
+  }
   const outcomes = new Map((result?.outcomes ?? []).map((item) => [item.annotationId, item]));
 
   return (
@@ -119,12 +148,17 @@ export function SharedComponentReview({
         {framing.source === "user" ? " (your grouping)" : ""}
       </p>
       <p className="text-muted-foreground" data-shared-capture-count>
-        Captured on {counts.captured} of {counts.total} selected page
-        {counts.total === 1 ? "" : "s"}. Check every page, and accept each note in its own thread.
+        Captured on {capturedPages.size} of {selectedPages.size} {unknownPages > 0 ? "known " : ""}
+        selected page
+        {selectedPages.size === 1 ? "" : "s"}.
+        {unknownPages > 0 &&
+          ` Selected page unavailable for ${unknownPages} note${unknownPages === 1 ? "" : "s"}.`}{" "}
+        Check every page, and accept each note in its own thread.
       </p>
       <ul className="space-y-1">
         {request.selections.map((selection) => {
           const note = facts(selection.annotationId);
+          const page = pages.get(selection.annotationId);
           const outcome = outcomes.get(selection.annotationId);
           const current = selection.annotationId === currentAnnotationId;
           return (
@@ -139,19 +173,23 @@ export function SharedComponentReview({
                 {note ? ` · ${annotationStateLabel(note)}` : ""}
               </p>
               <p className="break-words text-muted-foreground">
-                {note ? pageLabel(note.page) : "Page unavailable"} ·{" "}
+                {page ? pageLabel(page) : "Page unavailable"} ·{" "}
                 {OUTCOME_LABELS[outcome?.outcome ?? "unreported"]} ·{" "}
-                {observed.has(selection.annotationId) ? "result captured" : "not captured yet"}
+                {covered.has(selection.annotationId)
+                  ? "result captured"
+                  : observedNotes.has(selection.annotationId)
+                    ? "capture does not verify this page"
+                    : "not captured yet"}
               </p>
               <div className="flex flex-wrap gap-1.5">
-                {note && (
+                {page && (
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
                     className="h-6 px-2 text-[11px]"
                     onClick={() => {
-                      const navigation = navigateToPage(note.page);
+                      const navigation = navigateToPage(page);
                       if (!navigation.ok && navigation.message) setMessage(navigation.message);
                     }}
                   >

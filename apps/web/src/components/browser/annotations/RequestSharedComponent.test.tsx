@@ -9,6 +9,7 @@ import type {
 } from "@orkestrator/protocol/web-annotations";
 import {
   FIXTURE_TIME,
+  fixtureCapture,
   fixtureDestination,
   fixturePage,
   fixtureRequest,
@@ -31,7 +32,7 @@ import {
   useAnnotationUiTestBudget,
 } from "@/test/web-annotation-harness";
 import { retargetSharedOffer } from "./AnnotationThread";
-import { sharedComponentCaptureCount } from "./RequestSharedComponent";
+import { coveredComponentNotes } from "./RequestSharedComponent";
 
 let backend: FakeWebAnnotationBackend;
 let bus: ReturnType<typeof installFakeOrkestrator>;
@@ -158,6 +159,14 @@ describe("shared-component requests (to-do 8339, retired)", () => {
   test("the review lists every selected page with its outcome and capture", async () => {
     seedSharedRequest("awaiting-review", { resultIds: ["result-1"] });
     backend.results.set("result-1", result());
+    backend.captures.set(
+      "after-1",
+      fixtureCapture("element", {
+        id: "after-1",
+        annotationId: "on-settings",
+        page: page("/settings"),
+      }),
+    );
     seedBrowserLayout({
       open: true,
       selectedAnnotationId: "on-settings",
@@ -186,6 +195,61 @@ describe("shared-component requests (to-do 8339, retired)", () => {
     expect(within(review).queryByRole("button", { name: /Accept/ }) === null).toBe(true);
     fireEvent.click(within(rows[2]!).getByRole("button", { name: "Review note" }));
     await waitFor(() => expect(panelState()?.selectedAnnotationId).toBe("on-team"));
+  });
+
+  test("the original pages stay visible after reselection, and a wrong-service capture earns no credit", async () => {
+    seedSharedRequest("awaiting-review", { resultIds: ["result-1"] });
+    const current = backend.annotations.get("on-profile")!;
+    current.page = page("/settings");
+    current.currentCaptureId = "replacement";
+    backend.captures.delete("capture-on-team");
+    const after = result().observations![0]!;
+    backend.results.set(
+      "result-1",
+      result({
+        observations: [
+          {
+            ...after,
+            annotationId: "on-profile",
+            comparison: {
+              ...after.comparison,
+              comparedCaptureId: "capture-on-profile",
+              differences: ["service"],
+            },
+          },
+        ],
+      }),
+    );
+    backend.captures.set(
+      "after-1",
+      fixtureCapture("element", {
+        id: "after-1",
+        annotationId: "on-profile",
+        page: { ...page("/profile"), service: { kind: "port", port: 3456 } },
+      }),
+    );
+    seedBrowserLayout({ open: true, selectedAnnotationId: "on-settings" });
+    renderInAppCommandScope(<AnnotationHarness />);
+    const review = await screen.findByRole("region", { name: "Shared component review" });
+    await within(review).findByText(/Captured on 0 of 2 known selected pages/);
+    expect(within(review).getByText(/Selected page unavailable for 1 note/)).toBeTruthy();
+    const profile = within(review).getAllByRole("listitem")[1]!;
+    expect(profile.textContent).toContain("/profile");
+    expect(profile.textContent).toContain("capture does not verify this page");
+    fireEvent.click(within(profile).getByRole("button", { name: "Open page" }));
+    expect(navigateToPageMock).toHaveBeenCalledWith(page("/profile"));
+  });
+
+  test("a resolved note counts both other pages under the open filter", async () => {
+    seedSharedRequest("awaiting-review");
+    backend.annotations.get("on-settings")!.state = "resolved";
+    seedBrowserLayout({
+      open: true,
+      selectedAnnotationId: "on-settings",
+      filter: { scope: "all", state: "open" },
+    });
+    renderInAppCommandScope(<AnnotationHarness />);
+    expect(await screen.findByRole("button", { name: /also noted on 2 other pages/ })).toBeTruthy();
   });
 
   test("an open grouped note shows its chip in the thread", async () => {
@@ -248,13 +312,24 @@ describe("shared-component requests (to-do 8339, retired)", () => {
       ["c", page("/two")],
       ["d", null],
     ]);
-    expect(sharedComponentCaptureCount(pages, null)).toEqual({ captured: 0, total: 2 });
+    expect(coveredComponentNotes(pages, null, new Map()).size).toBe(0);
     expect(
-      sharedComponentCaptureCount(
+      coveredComponentNotes(
         pages,
-        result({ observations: [{ annotationId: "b" } as never] }),
+        result({
+          observations: [
+            { ...result().observations![0]!, captureId: "after-b", annotationId: "b" },
+            { ...result().observations![0]!, captureId: "after-c", annotationId: "c" },
+            { ...result().observations![0]!, captureId: "after-d", annotationId: "d" },
+          ],
+        }),
+        new Map([
+          ["after-b", page("/one#anchor")],
+          ["after-c", page("/wrong")],
+          ["after-d", page("/three")],
+        ]),
       ),
-    ).toEqual({ captured: 1, total: 2 });
+    ).toEqual(new Set(["b"]));
     expect(retargetSharedOffer("r1", { source: "user" })).toEqual({
       automatic: null,
       name: null,

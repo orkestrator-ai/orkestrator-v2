@@ -47,6 +47,7 @@ export function componentGroupQueryKey(query: ComponentGroupQuery): string {
     filter.destinationTabId ?? null,
     filter.importedOnly ?? false,
     filter.includeArchived ?? false,
+    filter.includeHidden ?? false,
   ]);
 }
 
@@ -64,7 +65,7 @@ const NO_SCOPE = {};
 export function readComponentGroups(
   environmentId: string,
   query: ComponentGroupQuery,
-  snapshot: { generation: string | null; revision: number },
+  snapshot: { generation: string | null; revision: number; connection: number },
   scope?: NodeScope,
 ): Promise<WebAnnotationComponentGroupsResult> {
   let cache = caches.get(scope ?? NO_SCOPE);
@@ -72,7 +73,7 @@ export function readComponentGroups(
     cache = new Map();
     caches.set(scope ?? NO_SCOPE, cache);
   }
-  const key = `${environmentId}\0${snapshot.generation ?? ""}\0${snapshot.revision}\0${componentGroupQueryKey(query)}`;
+  const key = `${environmentId}\0${snapshot.generation ?? ""}\0${snapshot.revision}\0${snapshot.connection}\0${componentGroupQueryKey(query)}`;
   const cached = cache.get(key);
   if (cached) return cached;
   if (cache.size >= MAX_CACHED) cache.clear();

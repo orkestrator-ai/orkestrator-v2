@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
-import type {
-  WebAnnotation,
-  WebAnnotationComponent,
-  WebAnnotationPageIdentity,
+import {
+  WEB_ANNOTATION_COMPONENT_LIMITS,
+  WEB_ANNOTATION_CONFLICT,
+  type WebAnnotation,
+  type WebAnnotationComponent,
+  type WebAnnotationPageIdentity,
 } from "@orkestrator/protocol/web-annotations";
-import { fixturePage } from "@orkestrator/protocol/testing/web-annotations-fixtures";
+import {
+  fixtureDestination,
+  fixturePage,
+} from "@orkestrator/protocol/testing/web-annotations-fixtures";
+import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
 import { resetWebAnnotationAssetsForTests } from "@/lib/web-annotations/assets";
 import { resetComponentGroupReadsForTests } from "@/lib/web-annotations/component-groups";
 import { resetWebAnnotationSyncForTests } from "@/lib/web-annotations/sync";
@@ -128,30 +134,29 @@ describe("component groups (to-do 8339, retired)", () => {
     ).toBeTruthy();
   });
 
-  test("a chip opens its group even when the group is beyond the first overview page", async () => {
+  function seedPagedOverview() {
     note("chip-a", "/settings", { lastActivityAt: "2026-01-01T00:00:00.000Z" });
     note("chip-b", "/profile", { lastActivityAt: "2026-01-01T00:00:00.000Z" });
-    // 200 newer groups fill the first overview page.
-    for (let index = 0; index < 200; index++) {
+    for (let index = 0; index < WEB_ANNOTATION_COMPONENT_LIMITS.groupPageItems; index++) {
       const component = { ...BUTTON, key: `component-${index}`, name: `Widget ${index}` };
-      const at = "2026-09-21T13:00:00.000Z";
-      backend.seed({
-        title: `w${index}a`,
-        page: page("/a"),
-        component,
-        lastActivityAt: at,
-        state: "resolved",
-      });
-      backend.seed({
-        title: `w${index}b`,
-        page: page("/b"),
-        component,
-        lastActivityAt: at,
-        state: "resolved",
-      });
+      const lastActivityAt = "2026-09-21T13:00:00.000Z";
+      note(`w${index}a`, "/a", { component, lastActivityAt });
+      note(`w${index}b`, "/b", { component, lastActivityAt });
     }
-    seedBrowserLayout({ open: true, filter: { scope: "all", state: "open" } });
+  }
+
+  test("a chip opens a group that is absent from the first overview page", async () => {
+    seedPagedOverview();
+    seedBrowserLayout({ open: true, filter: { scope: "component", state: "open" } });
     renderInAppCommandScope(<AnnotationHarness />);
+    const groups = await screen.findByRole("list", { name: "Shared components" });
+    expect(within(groups).getAllByRole("listitem")).toHaveLength(
+      WEB_ANNOTATION_COMPONENT_LIMITS.groupPageItems,
+    );
+    expect(within(groups).queryByRole("button", { name: /Open component Button/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next page of components" }));
+    expect(await screen.findByRole("button", { name: /Open component Button/ })).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Pages" }), { target: { value: "all" } });
     const chip = await waitFor(() => {
       const found = document.querySelector<HTMLElement>(`[data-component-chip="${BUTTON.key}"]`);
       expect(found).toBeTruthy();
@@ -204,6 +209,222 @@ describe("component groups (to-do 8339, retired)", () => {
     expect(backend.callsOf("web_annotation_request_prepare")[1]!.args.sharedComponent).toBe(
       undefined,
     );
+  });
+
+  test("an in-flight preview is discarded and excluding a note requires another preview", async () => {
+    note("first", "/a");
+    note("second", "/b");
+    note("third", "/c");
+    seedBrowserLayout({
+      open: true,
+      filter: { scope: "component", state: "open", componentKey: BUTTON.key },
+    });
+    renderInAppCommandScope(<AnnotationHarness />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select group" }));
+    const region = await composer();
+    const prepare = within(region).getByRole("button", { name: /Request changes from/ });
+    const gate = backend.hold("web_annotation_request_prepare");
+    const send = () => within(region).queryByRole("button", { name: /^Send$/ });
+    try {
+      fireEvent.click(prepare);
+      await within(region).findByText("Preparing preview…");
+      fireEvent.click(sharedOption(region));
+    } finally {
+      await act(async () => gate.release());
+    }
+    expect(send()).toBeNull();
+    fireEvent.click(prepare);
+    await within(region).findByRole("button", { name: /^Send$/ });
+    const tray = screen.getByRole("region", { name: "Batch review" });
+    fireEvent.click(within(tray).getByRole("checkbox", { name: /Include “third”/ }));
+    expect(send()).toBeNull();
+    const thirdRow = screen.getByRole("button", { name: "Open note: third" });
+    expect(within(thirdRow).getByText("Page outside this request")).toBeTruthy();
+    expect(screen.getByText(/A request takes 2 notes on 2 pages of 3/)).toBeTruthy();
+    fireEvent.click(prepare);
+    fireEvent.click(await within(region).findByRole("button", { name: /^Send$/ }));
+    expect(backend.callsOf("web_annotation_request_prepare").at(-1)?.args.annotations).toEqual([
+      expect.objectContaining({ annotationId: "first" }),
+      expect.objectContaining({ annotationId: "second" }),
+    ]);
+    expect(backend.callsOf("web_annotation_request_send")).toHaveLength(1);
+  });
+
+  test("replacing a group restores exclusions, and deselecting all notes clears its origin", async () => {
+    note("first", "/a");
+    note("second", "/b");
+    backend.seed({ title: "Plain one" });
+    backend.seed({ title: "Plain two" });
+    seedBrowserLayout({
+      open: true,
+      filter: { scope: "component", state: "open", componentKey: BUTTON.key },
+    });
+    renderInAppCommandScope(<AnnotationHarness />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select group" }));
+    const include = screen.getByRole("checkbox", { name: /Include “first”/ }) as HTMLInputElement;
+    fireEvent.click(include);
+    expect(include.checked).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Replace selection with group" }));
+    expect(include.checked).toBe(true);
+    fireEvent.change(screen.getByRole("combobox", { name: "Pages" }), { target: { value: "all" } });
+    for (const title of ["first", "second", "Plain one", "Plain two"]) {
+      fireEvent.click(
+        await screen.findByRole("checkbox", { name: new RegExp(`Select note.+${title}`) }),
+      );
+    }
+    expect(
+      screen.getByRole("region", { name: "Batch review" }).querySelector("[data-tray-component]"),
+    ).toBeNull();
+  });
+
+  test("destination and import filters apply in both Components views", async () => {
+    const alternative = { ...fixtureDestination, tabId: "tab-other", label: "Other session" };
+    backend.destinations.push({
+      ...backend.destinations[0]!,
+      destination: alternative,
+      title: "Other session",
+    });
+    for (const [id, route] of [
+      ["a", "/a"],
+      ["b", "/b"],
+      ["c", "/c"],
+      ["d", "/d"],
+    ] as const) {
+      note(id, route, { defaultDestination: id < "c" ? alternative : fixtureDestination });
+    }
+    note("hidden", "/hidden", { defaultDestination: alternative, hidden: true });
+    note("unavailable", "/unavailable", { defaultDestination: alternative });
+    backend.unavailableAnnotations.add("unavailable");
+    seedBrowserLayout({ open: true, filter: { scope: "component", state: "open" } });
+    renderInAppCommandScope(<AnnotationHarness />);
+    await screen.findByRole("option", { name: "Other session" });
+    const destination = screen.getByRole("combobox", { name: "Destination" });
+    fireEvent.change(destination, { target: { value: alternative.tabId } });
+    await screen.findByRole("button", { name: /Open component Button: 3 notes on 3 pages/ });
+    const list = await openGroup();
+    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(3));
+    expect(within(list).queryByRole("button", { name: "Open note: hidden" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Select group" }));
+    expect(screen.queryByRole("checkbox", { name: /Include “unavailable”/ })).toBeNull();
+    fireEvent.change(destination, { target: { value: fixtureDestination.tabId } });
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("list", { name: "Notes on this component" })).getAllByRole(
+          "listitem",
+        ),
+      ).toHaveLength(2),
+    );
+    expect(panelState()?.filter?.componentKey).toBe(BUTTON.key);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Imported browser notes" }));
+    await screen.findByText(/no longer available under these filters/);
+  });
+
+  test("a group read recovers on same-revision reconnect", async () => {
+    note("first", "/a");
+    note("second", "/b");
+    backend.fail("web_annotation_component_groups", new Error("Network offline"));
+    seedBrowserLayout({ open: true, filter: { scope: "component", state: "open" } });
+    renderInAppCommandScope(<AnnotationHarness />);
+    await screen.findByText(/Network offline/i);
+    act(() => bus.emit(NATIVE_EVENT_STREAM_CONNECTED_EVENT, {}));
+    await screen.findByRole("button", { name: /Open component Button/ });
+    expect(backend.revision).toBe(1);
+  });
+
+  test("component chips also recover on reconnect without a new revision", async () => {
+    note("first", "/a");
+    note("second", "/b");
+    backend.fail("web_annotation_component_groups", new Error("Network offline"), { times: 2 });
+    seedBrowserLayout({
+      open: true,
+      selectedAnnotationId: "first",
+      filter: { scope: "all", state: "open" },
+    });
+    renderInAppCommandScope(<AnnotationHarness />);
+    await waitFor(() =>
+      expect(backend.callsOf("web_annotation_component_groups").length).toBeGreaterThan(0),
+    );
+    expect(screen.queryByRole("button", { name: /Shared component: Button/ })).toBeNull();
+    backend.failures.delete("web_annotation_component_groups");
+    act(() => bus.emit(NATIVE_EVENT_STREAM_CONNECTED_EVENT, {}));
+    expect(await screen.findByRole("button", { name: /also noted on 1 other page/ })).toBeTruthy();
+    expect(backend.revision).toBe(1);
+  });
+
+  test("overview paging keeps a network failure in place and restarts for an invalid cursor", async () => {
+    seedPagedOverview();
+    seedBrowserLayout({ open: true, filter: { scope: "component", state: "open" } });
+    renderInAppCommandScope(<AnnotationHarness />);
+    const next = await screen.findByRole("button", { name: "Next page of components" });
+    await screen.findByRole("list", { name: "Shared components" });
+    backend.fail("web_annotation_component_groups", new Error("Network offline"));
+    fireEvent.click(next);
+    await screen.findByText(/Network offline/i);
+    expect(screen.getByText("Page 2")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Previous page of components" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    backend.fail("web_annotation_component_groups", new Error("Component group cursor is invalid"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("list", { name: "Shared components" });
+    expect(
+      (screen.getByRole("button", { name: "Previous page of components" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  test("a large group selects distinct pages first and its member pager recovers from a conflict", async () => {
+    for (let index = 0; index < 21; index++) {
+      note(`page-${index}`, `/page-${index}`, {
+        lastActivityAt: new Date(Date.UTC(2026, 0, 1 + index)).toISOString(),
+      });
+    }
+    note("newest-duplicate", "/page-20", { lastActivityAt: "2026-03-01T00:00:00.000Z" });
+    seedBrowserLayout({
+      open: true,
+      filter: { scope: "component", state: "open", componentKey: BUTTON.key },
+    });
+    renderInAppCommandScope(<AnnotationHarness />);
+    await screen.findByText("1–20 of 22 notes");
+    fireEvent.click(screen.getByRole("button", { name: "Select group" }));
+    expect(
+      screen.getByText(/A request takes 20 notes on 20 pages of 21 eligible pages/),
+    ).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: /Include “newest-duplicate”/ })).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: /Include “page-20”/ })).toBeNull();
+    backend.fail("web_annotations_list", new Error("Network offline"));
+    fireEvent.click(screen.getByRole("button", { name: "Next page of component notes" }));
+    await screen.findByText("Network offline");
+    expect(screen.getByText("Page 2")).toBeTruthy();
+    backend.fail(
+      "web_annotations_list",
+      new Error(`${WEB_ANNOTATION_CONFLICT} the list changed during pagination`),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("1–20 of 22 notes");
+  });
+
+  test("a group fills remaining slots with recent notes after picking every page", async () => {
+    for (let index = 0; index < 21; index++) {
+      note(`recent-${index}`, "/a", {
+        lastActivityAt: new Date(Date.UTC(2026, 2, index + 1)).toISOString(),
+      });
+    }
+    note("only-on-b", "/b", { lastActivityAt: "2026-01-01T00:00:00Z" });
+    note("only-on-c", "/c", { lastActivityAt: "2026-01-01T00:00:00Z" });
+    seedBrowserLayout({
+      open: true,
+      filter: { scope: "component", state: "open", componentKey: BUTTON.key },
+    });
+    renderInAppCommandScope(<AnnotationHarness />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select group" }));
+    const tray = screen.getByRole("region", { name: "Batch review" });
+    expect(within(tray).getAllByRole("checkbox")).toHaveLength(20);
+    expect(within(tray).getByRole("checkbox", { name: /Include “only-on-b”/ })).toBeTruthy();
+    expect(within(tray).getByRole("checkbox", { name: /Include “only-on-c”/ })).toBeTruthy();
+    expect(within(tray).getByRole("checkbox", { name: /Include “recent-20”/ })).toBeTruthy();
+    expect(within(tray).queryByRole("checkbox", { name: /Include “recent-0”/ })).toBeNull();
   });
 
   test("replacing a selection with a group drops unrelated notes; adding one back is the user's framing", async () => {

@@ -17,6 +17,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   WEB_ANNOTATION_CONFLICT,
   WEB_ANNOTATION_LIMITS,
+  WEB_ANNOTATION_MAX_RESULT_REVISION,
   WEB_ANNOTATION_TOOL_NAMES,
   isWebAnnotationRequestActive,
   type WebAnnotationRequest,
@@ -454,7 +455,7 @@ export function registerWebAnnotationTools(
         strictObject({
           requestId: idSchema,
           expectedResultRevision: withDefault(
-            Schema.NullOr(int({ min: 0, max: WEB_ANNOTATION_LIMITS.resultRevisions })),
+            Schema.NullOr(int({ min: 0, max: WEB_ANNOTATION_MAX_RESULT_REVISION })),
             null,
           ),
           summary: str({ min: 1, max: WEB_ANNOTATION_LIMITS.resultSummaryChars }),

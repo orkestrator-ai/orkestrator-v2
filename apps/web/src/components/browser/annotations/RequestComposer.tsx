@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { Loader2, Send, TriangleAlert } from "lucide-react";
 import {
@@ -117,7 +117,7 @@ export function RequestComposer({
   );
   const [textOnly, setTextOnly] = useState(false);
   const [historical, setHistorical] = useState<Set<string>>(new Set());
-  const [preparation, setPreparation] = useState<WebAnnotationPreparation | null>(null);
+  const [preview, setPreview] = useState<WebAnnotationPreparation | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -136,14 +136,48 @@ export function RequestComposer({
   const sharedComponent: WebAnnotationSharedComponent | null =
     offer && sharedChecked ? (offer.automatic ?? { source: "user" }) : null;
 
+  const draftKey = JSON.stringify([
+    environmentId,
+    destination?.destination,
+    instruction,
+    sharedComponent,
+    reference?.retargetOf,
+    reference?.followUpOf,
+    items.map(({ annotation, desiredOutcome }) => [
+      annotation.id,
+      annotation.contentRevision,
+      annotation.currentCaptureId,
+      desiredOutcome?.trim(),
+    ]),
+  ]);
+  const [previewFor, setPreviewFor] = useState(draftKey);
+  const draft = useRef({ key: draftKey, scope: annotationScope });
+  useLayoutEffect(() => {
+    draft.current = { key: draftKey, scope: annotationScope };
+    return () => {
+      // Also invalidate a response arriving after the composer unmounts.
+      draft.current = { key: "", scope: annotationScope };
+    };
+  }, [draftKey, annotationScope]);
+  const [sentPreview, setSentPreview] = useState<WebAnnotationPreparation | null>(null);
+  if (previewFor !== draftKey) {
+    setPreviewFor(draftKey);
+    setPreview(null);
+  }
+  // An ambiguous send must retry the exact same preparation and request id.
+  const preparation = sending || deliveryUnknown ? sentPreview : preview;
+
   const prepare = async (
     op: WebAnnotationRequestOperation,
     overrides: { textOnly?: boolean; historical?: Set<string> } = {},
   ) => {
+    if (preparing || sending || deliveryUnknown) return;
     if (!destination) {
       setError("Choose an agent session first.");
       return;
     }
+    const preparedDraft = draft.current;
+    setPreview(null);
     setOperation(op);
     setPreparing(true);
     setError(null);
@@ -176,22 +210,23 @@ export function RequestComposer({
         undefined,
         annotationScope,
       );
-      setPreparation(result);
+      if (draft.current !== preparedDraft) return;
+      setPreview(result);
       announce(
         result.sendable
           ? `${OPERATION_LABEL[op]} request ready to send to ${destinationName(result.destination)}`
           : "The request cannot be sent yet; see the listed problems",
       );
     } catch (prepareError) {
-      setPreparation(null);
-      setError(describeWebAnnotationError(prepareError));
+      if (draft.current === preparedDraft) setError(describeWebAnnotationError(prepareError));
     } finally {
       setPreparing(false);
     }
   };
 
   const send = async () => {
-    if (!preparation) return;
+    if (!preparation?.sendable || sending) return;
+    setSentPreview(preparation);
     setSending(true);
     setError(null);
     try {
@@ -211,7 +246,7 @@ export function RequestComposer({
       refreshWebAnnotations(
         environmentId,
         {
-          annotationIds: items.map((item) => item.annotation.id),
+          annotationIds: request.selections.map((item) => item.annotationId),
           requestIds: [request.id],
         },
         annotationScope,
@@ -224,7 +259,8 @@ export function RequestComposer({
       if (kind === "conflict" || /expired|invalid|mismatch|changed/i.test(message)) {
         // Specific mismatch; the draft (instruction, destination, items) stays.
         setInvalidated(message);
-        setPreparation(null);
+        setDeliveryUnknown(false);
+        setPreview(null);
       } else {
         // Outcome unknown: the retry below reuses the same request id.
         setDeliveryUnknown(true);
@@ -263,7 +299,6 @@ export function RequestComposer({
         value={destination}
         onChange={(option) => {
           setDestination(option);
-          setPreparation(null);
         }}
         fallback={reference?.retargetOf ? null : (single?.defaultDestination ?? null)}
         excludeTabId={reference?.previousTabId ?? null}
@@ -276,7 +311,6 @@ export function RequestComposer({
         value={instruction}
         onChange={(event) => {
           setInstruction(event.target.value.slice(0, WEB_ANNOTATION_LIMITS.instructionChars));
-          setPreparation(null);
         }}
         rows={2}
         aria-label="Overall instruction"
@@ -295,7 +329,6 @@ export function RequestComposer({
             checked={sharedChecked}
             onChange={(event) => {
               setSharedChoice({ for: offer.resetKey, checked: event.target.checked });
-              setPreparation(null);
             }}
           />
           <span>
@@ -314,7 +347,7 @@ export function RequestComposer({
           size="sm"
           variant={operation === "discuss" ? "secondary" : "outline"}
           className="h-auto min-h-7 max-w-full whitespace-normal break-words px-2 py-1 text-left text-xs"
-          disabled={!features.dispatch || preparing || !destination}
+          disabled={!features.dispatch || preparing || sending || deliveryUnknown || !destination}
           onClick={() => void prepare("discuss")}
         >
           <span className="min-w-0 break-words">
@@ -327,7 +360,7 @@ export function RequestComposer({
           size="sm"
           variant={operation === "implement" ? "secondary" : "outline"}
           className="h-auto min-h-7 max-w-full whitespace-normal break-words px-2 py-1 text-left text-xs"
-          disabled={!features.dispatch || preparing || !destination}
+          disabled={!features.dispatch || preparing || sending || deliveryUnknown || !destination}
           onClick={() => void prepare("implement")}
         >
           <span className="min-w-0 break-words">Request changes from {destinationLabel}</span>

@@ -167,11 +167,13 @@ describeWithChromium("shared components from a real Vite dev server (to-do 8339,
     const profileSave = await capturedHints(VITE_APP.profileRoute, VITE_APP.selector);
     const settingsRaw = await capturedHints("/", VITE_APP.rawSelector);
     const profileRaw = await capturedHints(VITE_APP.profileRoute, VITE_APP.rawSelector);
+    const sameLayoutRaw = await capturedHints(VITE_APP.sameLayoutRoute, VITE_APP.rawSelector);
     const unverified = <T extends object>(hint: T) => ({ ...hint, verified: false });
     expect(settingsSave).toEqual(VITE_APP.candidates.map(unverified));
     expect(profileSave).toEqual([VITE_APP.candidates[0], VITE_APP.profileAncestor].map(unverified));
     // The injected widget carries only its host's hint, as an ancestor.
     expect(settingsRaw.map((hint) => hint.placement)).toEqual(["ancestor"]);
+    expect(sameLayoutRaw).toEqual(settingsRaw);
     expect(profileRaw.map((hint) => [hint.path, hint.placement])).toEqual([
       [VITE_APP.profileAncestor.path, "ancestor"],
     ]);
@@ -180,6 +182,7 @@ describeWithChromium("shared components from a real Vite dev server (to-do 8339,
     const b = await save(VITE_APP.profileRoute, profileSave);
     const rawA = await save("/", settingsRaw);
     const rawB = await save(VITE_APP.profileRoute, profileRaw);
+    const rawSameLayout = await save(VITE_APP.sameLayoutRoute, sameLayoutRaw);
     const save0 = VITE_APP.candidates[0];
     const key = webAnnotationComponentKey(save0.path, save0.component);
     expect(a.component).toEqual({
@@ -192,6 +195,7 @@ describeWithChromium("shared components from a real Vite dev server (to-do 8339,
     expect(b.component?.key).toBe(key);
     expect(rawA.component).toBeUndefined();
     expect(rawB.component).toBeUndefined();
+    expect(rawSameLayout.component).toBeUndefined();
 
     const read = async () => {
       const groups = await harness!.service.componentGroups({ environmentId: ENV_A });

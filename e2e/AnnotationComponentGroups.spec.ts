@@ -40,7 +40,7 @@ for (const [label, width] of [
   ["narrow", 390],
 ] as const) {
   test.describe(`${label} (${width}px)`, () => {
-    test.use({ viewport: { width, height: 900 } });
+    test.use({ viewport: { width, height: label === "desktop" ? 560 : 900 } });
 
     test("Components scope, a group, its selection and the composer option", async ({ page }) => {
       await page.goto("/annotation-component-groups");
@@ -49,18 +49,15 @@ for (const [label, width] of [
       await expect(groups.getByRole("listitem")).toHaveCount(2);
       await expect(groups.getByText("3 notes on 3 pages")).toBeVisible();
       await expectNoHorizontalOverflow(panel);
-      await snap(page, `components-overview-${label}`);
+      await snap(page, `components-overview-after-${label}`);
 
       await panel.getByRole("button", { name: /Open component Button/ }).click();
       const members = panel.getByRole("list", { name: "Notes on this component" });
       await expect(members.getByRole("listitem")).toHaveCount(3);
       await expect(panel.getByText(/A request takes 3 notes on 3 pages/)).toBeVisible();
       await expectNoHorizontalOverflow(panel);
-      await snap(page, `component-group-${label}`);
+      await snap(page, `component-group-after-${label}`);
 
-      // The tray and composer do not scroll inside a short panel (they overrun the
-      // list there, with or without groups), so this step gets room to show them.
-      await page.setViewportSize({ width, height: 1800 });
       await panel.getByRole("button", { name: "Select group" }).click();
       const tray = panel.getByRole("region", { name: "Batch review" });
       await expect(tray.locator('[data-tray-component="grouped"]')).toContainText(
@@ -74,7 +71,13 @@ for (const [label, width] of [
       await composer.getByRole("button", { name: /Request changes from/ }).click();
       await expect(composer.locator("[data-preparation-shared-component]")).toBeVisible();
       await expectNoHorizontalOverflow(panel);
-      await snap(page, `component-tray-composer-${label}`, tray);
+      await members
+        .getByRole("button", { name: /Open note: Save button is cramped/ })
+        .click({ trial: true });
+      const send = composer.getByRole("button", { name: "Send", exact: true });
+      await send.click({ trial: true });
+      await expect(send).toBeInViewport();
+      await snap(page, `component-tray-bounded-${label}`);
     });
 
     test("chips on grouped notes, and the per-page review", async ({ page }) => {
@@ -82,17 +85,19 @@ for (const [label, width] of [
       const panel = page.getByRole("complementary").first();
       await expect(panel.locator("[data-component-chip]")).toHaveCount(5);
       await expectNoHorizontalOverflow(panel);
-      await snap(page, `component-chips-${label}`);
+      await snap(page, `component-chips-after-${label}`);
 
       await page.goto("/annotation-component-groups?view=review");
       const review = page.getByRole("region", { name: "Shared component review" });
       await expect(review.getByRole("listitem")).toHaveCount(3);
       await expect(review.locator("[data-shared-capture-count]")).toContainText(
-        "Captured on 0 of 3 selected pages",
+        "Captured on 1 of 2 known selected pages",
       );
+      await expect(review.getByText(/Selected page unavailable for 1 note/)).toBeVisible();
+      await expect(review.getByText(/capture does not verify this page/)).toBeVisible();
       await review.scrollIntoViewIfNeeded();
       await expectNoHorizontalOverflow(page.getByRole("complementary").first());
-      await snap(page, `shared-component-review-${label}`);
+      await snap(page, `shared-component-review-after-${label}`);
     });
 
     test("a backend without groups shows the panel as before", async ({ page }) => {
@@ -103,7 +108,7 @@ for (const [label, width] of [
         "All pages",
       ]);
       await expect(panel.locator("[data-component-chip]")).toHaveCount(0);
-      await snap(page, `components-before-${label}`);
+      await snap(page, `components-legacy-check-${label}`);
     });
   });
 }

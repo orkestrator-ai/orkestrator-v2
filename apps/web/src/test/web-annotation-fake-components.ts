@@ -12,8 +12,31 @@ import {
   type WebAnnotationComponentGroup,
   type WebAnnotationComponentGroupsInput,
   type WebAnnotationComponentGroupsResult,
+  type WebAnnotationListInput,
+  type WebAnnotationRequest,
   type WebAnnotationSummary,
 } from "@orkestrator/protocol/web-annotations";
+
+export function fakeAnnotationMatches(
+  note: WebAnnotation,
+  filter: NonNullable<WebAnnotationListInput["filter"]>,
+  requests: ReadonlyMap<string, WebAnnotationRequest>,
+): boolean {
+  const state = filter.state ?? "open";
+  const active = note.activeRequestId ? requests.get(note.activeRequestId) : undefined;
+  return (
+    note.state !== "deleted" &&
+    (state === "all" || note.state === state) &&
+    (filter.includeArchived === true || !note.archivedAt) &&
+    (filter.includeHidden === true || !note.hidden) &&
+    (!filter.importedOnly || Boolean(note.imported)) &&
+    (!filter.pageKey || webAnnotationPageKey(note.page) === filter.pageKey) &&
+    (!filter.componentKey || note.component?.key === filter.componentKey) &&
+    (!filter.destinationTabId ||
+      note.defaultDestination?.tabId === filter.destinationTabId ||
+      active?.destination.tabId === filter.destinationTabId)
+  );
+}
 
 export function fakeComponentGroups(
   notes: Iterable<WebAnnotation>,
@@ -21,15 +44,11 @@ export function fakeComponentGroups(
   snapshot: { generation: string; revision: number },
   summary: (annotation: WebAnnotation) => WebAnnotationSummary,
   maxRequestAnnotations: number,
+  requests: ReadonlyMap<string, WebAnnotationRequest>,
 ): WebAnnotationComponentGroupsResult {
   const filter = input.filter ?? {};
-  const state = filter.state ?? "open";
   const matching = Array.from(notes).filter(
-    (note) =>
-      note.component &&
-      note.state !== "deleted" &&
-      (state === "all" || note.state === state) &&
-      (filter.includeArchived || !note.archivedAt),
+    (note) => note.component && fakeAnnotationMatches(note, filter, requests),
   );
   const byKey = new Map<string, WebAnnotation[]>();
   for (const note of matching) {
@@ -66,7 +85,7 @@ export function fakeComponentGroups(
     if (!input.select) return { ...base, groups: [group], nextCursor: null, total: 1, group };
     const eligible = byKey
       .get(group.key)!
-      .filter((note) => !note.archivedAt)
+      .filter((note) => !note.archivedAt && !summary(note).unavailable)
       .map((note) => ({
         note,
         id: note.id,

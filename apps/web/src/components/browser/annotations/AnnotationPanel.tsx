@@ -68,6 +68,7 @@ export function AnnotationPanel({
     sessionCaptureMode(tabId),
   );
   const [selection, setSelection] = useState<Map<string, WebAnnotationSummary>>(new Map());
+  const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [overflow, setOverflow] = useState<string | null>(null);
   // The component group the tray was filled from, for its automatic framing.
   const [groupOrigin, setGroupOrigin] = useState<GroupSelectionOrigin | null>(null);
@@ -161,17 +162,31 @@ export function AnnotationPanel({
   );
 
   const toggleSelection = (summary: WebAnnotationSummary, selected: boolean) => {
-    const next = new Map(selection);
     if (!selected) {
-      next.delete(summary.id);
-      setOverflow(null);
-    } else if (next.size >= selectionLimit) {
+      deselect(summary.id);
+      return;
+    }
+    const next = new Map(selection);
+    if (next.size >= selectionLimit) {
       setOverflow(annotationTitle(summary));
       return;
     } else {
       next.set(summary.id, summary);
     }
     setSelection(next);
+  };
+
+  const deselect = (annotationId: string) => {
+    const next = new Map(selection);
+    next.delete(annotationId);
+    setSelection(next);
+    setOverflow(null);
+    if (next.size === 0) setGroupOrigin(null);
+    if (excluded.has(annotationId)) {
+      const nextExcluded = new Set(excluded);
+      nextExcluded.delete(annotationId);
+      setExcluded(nextExcluded);
+    }
   };
 
   const activeDescriptor = capture.activeDescriptor;
@@ -327,6 +342,7 @@ export function AnnotationPanel({
               filter={filter}
               onFilterChange={(next) => onViewChange({ filter: next })}
               selection={selection}
+              excluded={excluded}
               onToggleSelection={toggleSelection}
               selectionLimit={selectionLimit}
               onOpen={(annotationId) => selectAnnotation(annotationId)}
@@ -338,6 +354,7 @@ export function AnnotationPanel({
                   new Map(items.slice(0, selectionLimit).map((item) => [item.id, item])),
                 );
                 setGroupOrigin(origin);
+                setExcluded(new Set());
                 setOverflow(null);
                 announce(
                   `Selected ${items.length} note${items.length === 1 ? "" : "s"} on ${origin.name}`,
@@ -350,15 +367,12 @@ export function AnnotationPanel({
                 limit={selectionLimit}
                 groupOrigin={groupOrigin}
                 overflow={overflow}
-                onDeselect={(annotationId) =>
-                  setSelection((current) => {
-                    const next = new Map(current);
-                    next.delete(annotationId);
-                    return next;
-                  })
-                }
+                excluded={excluded}
+                onExcludedChange={setExcluded}
+                onDeselect={deselect}
                 onClear={() => {
                   setSelection(new Map());
+                  setExcluded(new Set());
                   setGroupOrigin(null);
                   setOverflow(null);
                 }}

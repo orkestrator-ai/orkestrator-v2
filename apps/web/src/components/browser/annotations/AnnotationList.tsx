@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import {
+  WEB_ANNOTATION_COMMANDS,
   WEB_ANNOTATION_REQUEST_STATE_LABELS,
+  type WebAnnotationDestinationOption,
   type WebAnnotationSummary,
 } from "@orkestrator/protocol/web-annotations";
 import { Button } from "@/components/ui/button";
@@ -13,6 +15,7 @@ import {
 } from "@/hooks/useWebAnnotations";
 import { loadWebAnnotationCapture } from "@/lib/web-annotations/assets";
 import type { GroupSelectionOrigin } from "@/lib/web-annotations/component-groups";
+import { webAnnotationCommand } from "@/lib/web-annotations/client";
 import { cn } from "@/lib/utils";
 import type { ListQuery } from "@/stores/webAnnotationStore";
 import type { BrowserAnnotationPanelFilter } from "@/types/paneLayout";
@@ -88,6 +91,7 @@ export function AnnotationList({
   filter,
   onFilterChange,
   selection,
+  excluded,
   onToggleSelection,
   selectionLimit,
   onOpen,
@@ -100,6 +104,7 @@ export function AnnotationList({
   filter: BrowserAnnotationPanelFilter;
   onFilterChange: (filter: BrowserAnnotationPanelFilter) => void;
   selection: AnnotationSelection;
+  excluded: ReadonlySet<string>;
   onToggleSelection: (summary: WebAnnotationSummary, selected: boolean) => void;
   selectionLimit: number;
   onOpen: (annotationId: string) => void;
@@ -116,6 +121,7 @@ export function AnnotationList({
       filter={effective}
       onFilterChange={onFilterChange}
       selection={selection}
+      excluded={excluded}
       onToggleSelection={onToggleSelection}
       selectionLimit={selectionLimit}
       onOpen={onOpen}
@@ -134,6 +140,7 @@ function AnnotationListBody({
   filter,
   onFilterChange,
   selection,
+  excluded,
   onToggleSelection,
   selectionLimit,
   onOpen,
@@ -148,6 +155,7 @@ function AnnotationListBody({
   filter: BrowserAnnotationPanelFilter;
   onFilterChange: (filter: BrowserAnnotationPanelFilter) => void;
   selection: AnnotationSelection;
+  excluded: ReadonlySet<string>;
   onToggleSelection: (summary: WebAnnotationSummary, selected: boolean) => void;
   selectionLimit: number;
   onOpen: (annotationId: string) => void;
@@ -194,9 +202,36 @@ function AnnotationListBody({
     }
   }, [annotationScope, captureKey, environmentId]);
 
+  const [sessionOptions, setSessionOptions] = useState<WebAnnotationDestinationOption[]>([]);
+  const connection = cache.connection;
+  useEffect(() => {
+    if (!componentScope) return;
+    let cancelled = false;
+    void webAnnotationCommand(
+      WEB_ANNOTATION_COMMANDS.destinations,
+      { environmentId },
+      undefined,
+      annotationScope,
+    ).then(
+      ({ options }) => {
+        if (!cancelled) setSessionOptions(options);
+      },
+      () => {
+        if (!cancelled) setSessionOptions([]);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [annotationScope, componentScope, connection, environmentId]);
+
+  const summaries = cache.summaries;
   const destinations = useMemo(() => {
     const map = new Map<string, string>();
-    for (const item of items) {
+    if (componentScope) {
+      for (const option of sessionOptions) map.set(option.destination.tabId, option.title);
+    }
+    for (const item of componentScope ? summaries.values() : items) {
       const destination = item.activeRequest?.destination ?? item.defaultDestination;
       if (destination) map.set(destination.tabId, destination.label ?? destination.agent);
     }
@@ -204,7 +239,7 @@ function AnnotationListBody({
       map.set(filter.destinationTabId, "Selected session");
     }
     return Array.from(map);
-  }, [filter.destinationTabId, items]);
+  }, [componentScope, filter.destinationTabId, items, sessionOptions, summaries]);
 
   const visibleIds = new Set(items.map((item) => item.id));
   // The Components scope lists notes per group rather than in this list, so
@@ -217,7 +252,7 @@ function AnnotationListBody({
   const firstIndex = (pageNumber - 1) * ANNOTATION_PAGE_SIZE;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-2 text-[11px]">
         <label className="flex items-center gap-1">
           <span className="sr-only">Pages</span>
@@ -310,6 +345,7 @@ function AnnotationListBody({
           filter={filter}
           onFilterChange={onFilterChange}
           selection={selection}
+          excluded={excluded}
           canSelect={canSelect && Boolean(onSelectGroup)}
           groupOrigin={groupOrigin}
           onSelectGroup={(items, origin) => onSelectGroup?.(items, origin)}
@@ -399,7 +435,9 @@ function AnnotationListBody({
                             )}
                           </div>
                         </button>
-                        {componentGroups && item.component && <ComponentChip summary={item} />}
+                        {componentGroups && item.component && (
+                          <ComponentChip summary={item} listed />
+                        )}
                       </div>
                     </li>
                   );

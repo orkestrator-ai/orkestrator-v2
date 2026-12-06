@@ -138,6 +138,10 @@ export const WEB_ANNOTATION_LIMITS = Object.freeze({
   reconcileIntervalMs: 3_000,
 });
 
+/** Shared-component requests additionally reserve one result capture per selected note. */
+export const WEB_ANNOTATION_MAX_RESULT_REVISION =
+  WEB_ANNOTATION_LIMITS.resultRevisions + WEB_ANNOTATION_LIMITS.briefAnnotations;
+
 export type WebAnnotationLimits = typeof WEB_ANNOTATION_LIMITS;
 
 // ---------------------------------------------------------------------------

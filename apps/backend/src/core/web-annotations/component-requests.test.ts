@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   WEB_ANNOTATION_EVIDENCE_CLOSE,
   WEB_ANNOTATION_EVIDENCE_OPEN,
+  WEB_ANNOTATION_LIMITS,
   type WebAnnotation,
   type WebAnnotationSharedComponent,
   type WebAnnotationSourceHint,
@@ -172,7 +173,7 @@ function selection(annotation: WebAnnotation) {
 function prepare(
   annotations: WebAnnotation[],
   sharedComponent?: WebAnnotationSharedComponent,
-  extra: { retargetOf?: string } = {},
+  extra: { retargetOf?: string; followUpOf?: string } = {},
 ) {
   return harness!.service.prepare({
     environmentId: ENV_A,
@@ -240,6 +241,101 @@ describe("preparing and sending a shared-component request", () => {
     expect(preparation.sendable).toBe(true);
     expect(preparation.sharedComponent).toEqual({ source: "user" });
     await expect(prepare([a], { source: "user" })).rejects.toThrow(/at least two notes/);
+  });
+
+  test("follow-up defaults use current notes and revalidate explicit framing", async () => {
+    await wired();
+    const a = await note("/a");
+    const b = await note("/b");
+    const framing = { source: "source-hint" as const, key: a.component!.key };
+    const preparation = await prepare([a, b], framing);
+    const service = harness!.service;
+    const { request } = await service.send({
+      environmentId: ENV_A,
+      preparationId: preparation.preparationId,
+      requestId: "request-follow-up",
+      bodyHash: preparation.bodyHash,
+    });
+    harness!.dispatch.observe_(request.id, "awaiting-review");
+    await service.reconcileOnce();
+    const base = fixtureCaptureInput("element");
+    await service.replaceCapture({
+      environmentId: ENV_A,
+      annotationId: b.id,
+      expectedContentRevision: b.contentRevision,
+      operationId: "follow-up-reselect",
+      capture: {
+        ...base,
+        page: { ...fixturePage, route: "/a" },
+        evidence: {
+          ...base.evidence!,
+          sourceHints: [BUTTON],
+        },
+      },
+    });
+    const followUp = await prepare([], undefined, { followUpOf: request.id });
+    expect(followUp.sharedComponent).toBeUndefined();
+    expect(followUp.selections.map((item) => item.annotationId)).toEqual([a.id, b.id]);
+    expect(followUp.selections[1]?.captureId).not.toBe(b.currentCaptureId);
+    await expect(prepare([], framing, { followUpOf: request.id })).rejects.toThrow(
+      /at least two pages/,
+    );
+  });
+
+  test("a 20-page request can record every page after an agent report", async () => {
+    await wired();
+    const notes = [];
+    const limit = WEB_ANNOTATION_LIMITS.briefAnnotations;
+    for (let index = 0; index < limit; index++) notes.push(await note(`/page-${index}`));
+    const preparation = await prepare(notes, {
+      source: "source-hint",
+      key: notes[0]!.component!.key,
+    });
+    const service = harness!.service;
+    const { request } = await service.send({
+      environmentId: ENV_A,
+      preparationId: preparation.preparationId,
+      requestId: "request-max-group",
+      bodyHash: preparation.bodyHash,
+    });
+    const report = {
+      requestId: request.id,
+      summary: "One change",
+      outcomes: [],
+      files: [],
+      checks: [],
+      limitations: [],
+      questions: [],
+    };
+    const scope = { environmentId: ENV_A, tabId: fixtureDestination.tabId };
+    for (let revision = 0; revision < WEB_ANNOTATION_LIMITS.resultRevisions; revision++) {
+      await service.toolHost().reportResult(scope, {
+        ...report,
+        expectedResultRevision: revision || null,
+      });
+    }
+    const base = fixtureCaptureInput("element");
+    for (const annotation of notes) {
+      await service.captureResult({
+        environmentId: ENV_A,
+        requestId: request.id,
+        annotationId: annotation.id,
+        operationId: `result-${annotation.id}`,
+        capture: { ...base, page: annotation.page },
+      });
+    }
+    const { results } = await service.getRequest(ENV_A, request.id);
+    expect(results).toHaveLength(limit + WEB_ANNOTATION_LIMITS.resultRevisions);
+    const latest = results.at(-1)!;
+    expect(latest.observations?.map((item) => item.annotationId)).toEqual(
+      notes.map((item) => item.id),
+    );
+    await expect(
+      service.toolHost().reportResult(scope, {
+        ...report,
+        expectedResultRevision: latest.revision,
+      }),
+    ).rejects.toThrow(/capacity exceeded/);
   });
 
   test("a retarget's default selection is revalidated, never inherited", async () => {

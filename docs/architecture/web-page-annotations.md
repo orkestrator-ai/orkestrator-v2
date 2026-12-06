@@ -175,11 +175,14 @@ note.
   a "Shared component" section asking for one change to the component and a
   note of any page needing its own fix, and the path, name and each note's
   page and line go inside the evidence envelope as untrusted page data. A
-  retarget keeps the old request's framing.
-- **Review.** A shared-component request's card lists every selected note
-  with its page, the agent's outcome, whether the result was captured there,
-  "Open page" and "Review note". Each note is still accepted and resolved in
-  its own thread.
+  retarget keeps the old request's framing. Changing the included notes,
+  desired outcomes or framing requires a fresh preview before sending.
+- **Review.** The card uses each selection's original capture for its page
+  and for "Open page". It credits an after-capture only when it is on that
+  logical page, and calls out selections whose original page is unavailable.
+  Each note is still accepted and resolved in its own thread. A
+  shared-component request reserves one result revision per selected note
+  for its first capture, in addition to the ordinary 20 revisions.
 - **Metrics.** `shared_component_requests|source=…|notes=…` with notes bucketed
   (2, 3-5, 6-10, 11-20). No path, name or note text is recorded anywhere.
 
@@ -923,7 +926,7 @@ What has actually been exercised on a real stack (sign-off and history under
 | Pins and Show on page | Reorder, hot reload, duplication, offscreen, closed and open modal, late-font shift (blocking and script-loaded), expired sign-in redirect (macOS; Linux headless) | — |
 | Open shadow roots | An element note and a quote inside an open root captured in the desktop's preview view (isolated world, main-side parse), stored, then pinned and shown on page again after a reload (Linux headless, 2026-11-11) | Closed roots (unsupported); a Linux Wayland or X11 window; macOS |
 | Same-origin iframes | Element notes inside a same-origin frame, a nested `srcdoc` frame and an open root inside a frame picked with real pointer input in headless Chromium, with the page scripts in a CDP isolated world (`browser-preview-frame-targets.integration.test.ts`, Linux, 2026-11-17): rectangles through border, padding and scale, resolution after a frame navigation and a reload, masking inside the frame; cross-origin and sandboxed frames captured as the frame only | The desktop's own preview view (Electron); macOS; a stored note's brief on a real agent turn |
-| Shared-component groups | A real Vite 8 dev server with the documented emitter on two routes, read by the desktop's anchor script and capture parser in headless Chromium, then saved, grouped, reloaded and prepared by the real backend service with no agent turn (`source-hint-component-groups.integration.test.ts`, macOS, 2026-12-06); the real panel in the component suite's fixture at desktop and phone widths (`AnnotationComponentGroups.spec.ts`) | A capture from the desktop's own preview view (the Electron spec's expectations name placement but were not run); a live shared-component implement request on a provider (manual-test checklist); the gateway web client and iOS against a real backend |
+| Shared-component groups | A real Vite 8 dev server with the documented emitter on two routes, read by the desktop's anchor script and capture parser in headless Chromium, then saved, grouped, reloaded and prepared by the real backend service with no agent turn (`source-hint-component-groups.integration.test.ts`, macOS, 2026-12-06); two native desktop Vite captures on separate routes followed by a renderer reload, keyed lookup and unsent preparation over the desktop gateway (`web-annotations-electron.spec.ts`, hidden macOS windows, 2026-12-06); the real panel and short tray at desktop and phone widths (`AnnotationComponentGroups.spec.ts`) | A live shared-component implement request on a provider (manual-test checklist); the standalone browser and iOS clients against a real backend |
 | Development source hints | Fixture HTML and a real Vite 8 dev server with the documented emitter, captured from the desktop in a local worktree and in a container (Linux, 2026-11-06); fixture HTML in a container (macOS desktop); the container path check through the gateway (Linux) | webpack, Next.js and other Babel setups (unqualified) |
 | Result captures | Stable, unstable (animation, loading font), route, viewport and target differences, expired sign-in (macOS) | The turn-end capture prompt after a real agent turn (unit-tested only) |
 | Advisory result diffs | Linux headless, 2026-11-18: native Electron capture and recapture of a fixture with controlled motion, manual redaction in the renderer editor, and a diff computed from the resulting stored image; decoder limits and agent tool rollout in the backend suite; retry and image overlay in the renderer harness | macOS; the capture prompt following a live model turn |

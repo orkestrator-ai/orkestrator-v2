@@ -59,6 +59,7 @@ export const VITE_APP = {
    * its nearest hint is its host's, an ancestor, so it never forms a group.
    */
   rawSelector: '[data-testid="vite-raw"]',
+  sameLayoutRoute: "/settings-alternate",
 } as const;
 
 const FILES: Record<string, string> = {

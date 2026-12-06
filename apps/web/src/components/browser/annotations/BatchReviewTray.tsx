@@ -113,6 +113,8 @@ export function batchEvidenceBudget(
  */
 export function BatchReviewTray({
   selection,
+  excluded,
+  onExcludedChange,
   limit,
   onDeselect,
   onClear,
@@ -120,6 +122,8 @@ export function BatchReviewTray({
   groupOrigin = null,
 }: {
   selection: ReadonlyMap<string, WebAnnotationSummary>;
+  excluded: ReadonlySet<string>;
+  onExcludedChange: (excluded: Set<string>) => void;
   limit: number;
   /** The component group the selection was filled from, if any. */
   groupOrigin?: GroupSelectionOrigin | null;
@@ -131,7 +135,6 @@ export function BatchReviewTray({
   const { environmentId, features } = useAnnotationPanel();
   const cache = useWebAnnotationCache(environmentId);
   const annotationScope = useWebAnnotationScope();
-  const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [outcomes, setOutcomes] = useState<Map<string, string>>(new Map());
   const [composer, setComposer] = useState<WebAnnotationRequestOperation | null>(null);
 
@@ -183,7 +186,8 @@ export function BatchReviewTray({
   return (
     <section
       aria-label="Batch review"
-      className="space-y-1.5 border-t border-border/70 p-3 text-[11px]"
+      tabIndex={0}
+      className="max-h-[60%] min-h-0 shrink-0 space-y-1.5 overflow-y-auto border-t border-border/70 bg-background p-3 text-[11px]"
     >
       <div className="flex items-center justify-between">
         <span className="font-medium">
@@ -285,7 +289,7 @@ export function BatchReviewTray({
                       const next = new Set(excluded);
                       if (event.target.checked) next.delete(item.id);
                       else next.add(item.id);
-                      setExcluded(next);
+                      onExcludedChange(next);
                     }}
                     aria-label={`Include “${annotationTitle(item)}” in this request`}
                   />

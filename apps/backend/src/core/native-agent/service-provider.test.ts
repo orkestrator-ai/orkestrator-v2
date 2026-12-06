@@ -1029,6 +1029,7 @@ describe("NativeAgentService", () => {
           // workspace path is fixed and a host path would be meaningless.
           expect(await internals(service).bridgeConnection(agent, environment)).toEqual({
             agent,
+            containerId: "container-1",
             baseUrl: "http://127.0.0.1:5123",
             authToken: "token",
             ...(agent === "claude" || agent === "codex" ? { accountId: "unknown" } : {}),

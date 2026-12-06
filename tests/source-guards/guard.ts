@@ -11,6 +11,7 @@ export const GUARD_IDS = [
   "window-orkestrator-portal",
   "workspace-command-bound-call",
   "raw-webrequest-listener",
+  "whole-portal-state",
 ] as const;
 
 export type GuardId = (typeof GUARD_IDS)[number];

@@ -1,3 +1,4 @@
+import type { PortalState } from "@/lib/portal/portal-store";
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, X } from "lucide-react";
 import {
@@ -5,7 +6,7 @@ import {
   nodeOutcomesStore,
   type NodeOutcomeRecord,
 } from "@/lib/portal/portal-store";
-import { useFederation } from "./FederationProvider";
+import { usePortalState } from "./FederationProvider";
 
 type NodeOutcome = NodeOutcomeRecord;
 
@@ -23,9 +24,11 @@ const COMMAND_LABELS: Record<string, string> = {
  * the command node against their original node. They are never resent
  * automatically; the user checks that node's state, then dismisses them.
  */
+const selectOutcomesRevision = (state: PortalState) => state.outcomesRevision;
+
 export function UnknownOutcomesNotice({ connectionId }: { connectionId: string }) {
   const [outcomes, setOutcomes] = useState<NodeOutcome[]>([]);
-  const outcomesRevision = useFederation().portalState.outcomesRevision;
+  const outcomesRevision = usePortalState(selectOutcomesRevision);
   const refresh = useCallback(() => {
     void nodeOutcomesStore.refresh(connectionId);
   }, [connectionId]);

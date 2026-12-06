@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { toast } from "sonner";
 import type { EnvironmentRef } from "@orkestrator/protocol/federation";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { reportFederatedActionError } from "@/components/federation/useFederatedEnvironmentActions";
 import type { MachineView } from "@/lib/federation/aggregate";
 import {
@@ -60,7 +60,7 @@ export function useSelectedEnvironmentActions({
   restartEnvironment: (environmentId: string) => Promise<unknown>;
   deleteEnvironment: (environmentId: string) => Promise<unknown>;
 }) {
-  const { portal } = useFederation();
+  const { portal } = useFederationScope();
   const pending = useSidebarActionStore((state) => state.pending);
   const deletingEnvironments = useEnvironmentStore((state) => state.deletingEnvironments);
   const selected = resolveSelectedEnvironments(

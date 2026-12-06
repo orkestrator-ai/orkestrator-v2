@@ -1,3 +1,5 @@
+import { serializedJsonOf } from "@orkestrator/protocol/gateway-event-stream";
+
 /**
  * Bounded, generation-scoped replay storage for authoritative gateway events.
  *
@@ -71,7 +73,14 @@ export function encodeGatewayFrame(frame: string): Buffer {
 }
 
 function formatDataMessage(cursor: string, event: string, payload: unknown): Buffer {
-  return encodeGatewayFrame(`id: ${cursor}\ndata: ${JSON.stringify({ event, payload })}\n\n`);
+  // A relayed frame carries the node's own payload text (G-11): spliced into
+  // the same document `JSON.stringify({ event, payload })` would write.
+  const serialized = serializedJsonOf(payload);
+  const data =
+    serialized === undefined
+      ? JSON.stringify({ event, payload })
+      : `{"event":${JSON.stringify(event)},"payload":${serialized}}`;
+  return encodeGatewayFrame(`id: ${cursor}\ndata: ${data}\n\n`);
 }
 
 export function formatGatewayCursor(generation: string, revision: number): string {

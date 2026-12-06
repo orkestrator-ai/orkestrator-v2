@@ -112,8 +112,13 @@ the walk is `listProductionSources`, which skips test files and test-support
 modules). They hold the node-scope boundaries of the unified federation work and
 are described in [Transports only through a scope](#transports-only-through-a-scope):
 `window-orkestrator-direct`, `direct-transport-import`,
-`lib-backend-command-default` and `workspace-command-bound-call`. One more
-holds an Electron main rule:
+`lib-backend-command-default` and `workspace-command-bound-call`. Other
+production guards cover renderer subscriptions and Electron listeners:
+
+- **`whole-portal-state`**: runtime imports of `useFederation` and imports
+  or re-exports of the entire `FederationProvider` module. Use
+  `useFederationScope` and read the needed portal slice through a selector.
+  The baseline holds the three consumers tracked by item 1004.
 
 - **`raw-webrequest-listener`**: a `webRequest.on*(...)` call in
   `apps/desktop/electron` whose listener is not wrapped in `answering` or

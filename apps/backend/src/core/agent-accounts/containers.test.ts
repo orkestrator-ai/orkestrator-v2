@@ -178,7 +178,9 @@ async function start(fake: ReturnType<typeof fakeRunners>): Promise<void> {
 if [ "$1" = "inspect" ]; then printf 'false\\n'; fi
 exit 0
 `,
-    async () => startContainerWithAgentAccounts(context, environment, "container-1", fake.runners),
+    async () => {
+      await startContainerWithAgentAccounts(context, environment, "container-1", fake.runners);
+    },
   );
 }
 
@@ -810,6 +812,51 @@ describe("syncContainerAgentAccountsOnStart", () => {
       false,
     );
     expect(fake.calls.some((call) => call.command.includes(".codex/auth.json"))).toBe(false);
+  });
+
+  test("re-reads the staged revision after the pre-start combined inspect fails", async () => {
+    await addAccounts({ claude: CLAUDE_ID, codex: CODEX_ID });
+    const fake = fakeRunners("revision-1");
+    let retryReads = 0;
+    fake.runners.label = async () => {
+      retryReads += 1;
+      return "revision-1";
+    };
+    await withDockerScript(
+      `#!/bin/sh
+case "$*" in
+  *State.Running*) printf 'false\n' ;;
+  *orkestrator-inputs-revision*orkestrator-project-files*) exit 1 ;;
+esac
+exit 0
+`,
+      async () => {
+        const { containerLabels } = await import("../portable-input-status.js");
+        fake.runners.labels = containerLabels;
+        const labels = await startContainerWithAgentAccounts(
+          context,
+          environment,
+          "container-1",
+          fake.runners,
+        );
+        expect(labels).toBeUndefined();
+        expect(retryReads).toBe(0);
+
+        await syncContainerAgentAccountsOnStart(
+          context,
+          environment,
+          "container-1",
+          { enabledAgentPlatforms: ["claude", "codex"] } as never,
+          fake.runners,
+          labels,
+        );
+        expect(retryReads).toBe(1);
+        expect(
+          fake.calls.some((call) => call.command === SYNC_CONTAINER_CLAUDE_ACCOUNT_COMMAND),
+        ).toBe(false);
+        expect(fake.calls.some((call) => call.command.includes(".codex/auth.json"))).toBe(false);
+      },
+    );
   });
 
   test("removes the previous credential before marking a signed-out account current", async () => {

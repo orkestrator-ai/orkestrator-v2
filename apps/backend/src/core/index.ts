@@ -913,7 +913,7 @@ export class OrkestratorBackend {
     this.context = context;
     // Never under `bun test`: a reply run would use this machine's real agent login.
     this.agentVoiceChatReplier = createAgentVoiceChatReplier(context);
-    context.runtime.gitHubCli.pin(resolveManagedBinary(context, "gh"));
+    context.runtime.gitHubCli.pin(() => resolveManagedBinary(context, "gh"));
     this.hostMaintenance.setReaders({
       impact: () => readRestartImpact(context),
       tools: () => readToolStatus(context, this.hostMaintenance.ghChannel()),
@@ -1283,6 +1283,14 @@ export class OrkestratorBackend {
           ? { sessionTitles: createSessionTitleService(context) }
           : {}),
         localBridgeAccountId: (key) => this.runtime.localServers.launchedAccountId(key),
+        checkedContainerBridgeConnection: (agent, containerId) =>
+          this.runtime.localServers.containerConnections.checked(agent, containerId),
+        forgetContainerBridgeConnection: (agent, containerId, connection) =>
+          this.runtime.localServers.containerConnections.forgetFailedConnection(
+            agent,
+            containerId,
+            connection,
+          ),
         openCodeServer,
         planUsage: this.runtime.accounts.planUsage,
         usageLimitStops: this.accountAutoSwitch,
@@ -2538,7 +2546,18 @@ export class OrkestratorBackend {
       globalMb: terminalHistoryConfig.terminalHistoryGlobalRetentionMb,
       days: terminalHistoryConfig.terminalHistoryRetentionDays,
     });
-    await this.runtime.terminals.history.pruneStorage(this.context.storage.getDataDir());
+    // Not awaited (efficiency D-5): the retention scan reads up to 8,192
+    // history directories, and nothing before the gateway listens depends on
+    // it. It marks the root pruned as it starts, so the first terminal session
+    // does not repeat it, and a session that starts meanwhile is never pruned.
+    void this.runtime.terminals.history
+      .pruneStorage(this.context.storage.getDataDir())
+      .catch((error: unknown) => {
+        log.warn("startup.step-failed", {
+          step: "terminal-history-prune",
+          error: formatLogError(error),
+        });
+      });
     if (!this.terminalStartupReconciled) {
       // A terminal session id names state owned by this backend process. On a
       // renderer-only reload the backend stays alive and the id remains valid;
@@ -2858,16 +2877,39 @@ export class OrkestratorBackend {
       log.warn("startup.step-failed", { step: "agent-mail", error: formatLogError(error) });
     });
     const reconcileOrphanedTabResources = this.commands.get("reconcile_orphaned_tab_resources");
-    if (reconcileOrphanedTabResources) {
-      await Promise.resolve(reconcileOrphanedTabResources({}, this.context)).catch(
-        (error: unknown) => {
-          log.warn("startup.step-failed", {
-            step: "orphaned-tab-resources",
-            error: formatLogError(error),
+    let orphanReconcileInFlight: Promise<void> | null = null;
+    const reconcileOrphanedTabResourcesOnce = (): void => {
+      if (!reconcileOrphanedTabResources) return;
+      recurringWorkMetrics.requested("tab-cleanup");
+      if (orphanReconcileInFlight) {
+        recurringWorkMetrics.coalesced("tab-cleanup");
+        return;
+      }
+      orphanReconcileInFlight = recurringWorkMetrics
+        // Async, so a handler that throws synchronously rejects into the
+        // catch below instead of escaping a caller that does not await.
+        .observe("tab-cleanup", async () => reconcileOrphanedTabResources({}, this.context))
+        .then(() => activityLog.recovered("job.failed", `${this.logScope}:orphaned-tab-resources`))
+        .catch((error: unknown) => {
+          activityLog.throttled("warn", "job.failed", {
+            scope: `${this.logScope}:orphaned-tab-resources`,
+            error,
+            fields: () => ({ error: formatLogError(error, { stack: false }) }),
           });
-        },
-      );
-    }
+        })
+        .finally(() => {
+          orphanReconcileInFlight = null;
+        });
+    };
+    // Started, not awaited (efficiency L-3): the sweep visits every
+    // environment in turn (a tmux listing, a Docker exec into each running
+    // container) and nothing before the gateway listens needs its result. The
+    // order is safe because the sweep reaps nothing younger than its one-hour
+    // grace (NATIVE_TAB_ORPHAN_GRACE_MS, and the tmux sweep's own hour counted
+    // from first sighting), so no tab this startup restores can be taken by
+    // it. Run through the 60 s job's coalescing guard, so the first job pass
+    // cannot start a second sweep beside this one.
+    reconcileOrphanedTabResourcesOnce();
     if (!this.setupStartupReconciled) {
       const environments = await this.context.storage.loadEnvironments();
       // Mark before starting any pending setup. If init is retried on this same
@@ -2944,7 +2986,10 @@ export class OrkestratorBackend {
         });
       });
     }
-    await this.agentMail.refreshPresence().catch((error) => {
+    // Started, not awaited (efficiency L-3): the presence refresh and the two
+    // drains below repeat as 2 s jobs, each coalesces a call made while one is
+    // in flight, and nothing before the gateway listens reads their result.
+    void this.agentMail.refreshPresence().catch((error) => {
       log.warn("startup.step-failed", {
         step: "agent-mail-presence",
         error: formatLogError(error),
@@ -2954,10 +2999,10 @@ export class OrkestratorBackend {
     // no renderer involved. NativeAgentService drains its own queues on its own
     // sweep; this one shares the activity sweep rather than adding a third
     // interval over the same store.
-    await this.promptQueues.drainAll().catch((error) => {
+    void this.promptQueues.drainAll().catch((error) => {
       log.warn("startup.step-failed", { step: "tmux-prompt-queues", error: formatLogError(error) });
     });
-    await this.agentMail.drainInjects().catch((error) => {
+    void this.agentMail.drainInjects().catch((error) => {
       log.warn("startup.step-failed", { step: "agent-mail-drain", error: formatLogError(error) });
     });
     let tabTeardownReconcileInFlight: Promise<void> | null = null;
@@ -2980,30 +3025,6 @@ export class OrkestratorBackend {
         })
         .finally(() => {
           tabTeardownReconcileInFlight = null;
-        });
-    };
-    let orphanReconcileInFlight: Promise<void> | null = null;
-    const reconcileOrphanedTabResourcesOnce = (): void => {
-      if (!reconcileOrphanedTabResources) return;
-      recurringWorkMetrics.requested("tab-cleanup");
-      if (orphanReconcileInFlight) {
-        recurringWorkMetrics.coalesced("tab-cleanup");
-        return;
-      }
-      orphanReconcileInFlight = recurringWorkMetrics
-        .observe("tab-cleanup", () =>
-          Promise.resolve(reconcileOrphanedTabResources({}, this.context)),
-        )
-        .then(() => activityLog.recovered("job.failed", `${this.logScope}:orphaned-tab-resources`))
-        .catch((error: unknown) => {
-          activityLog.throttled("warn", "job.failed", {
-            scope: `${this.logScope}:orphaned-tab-resources`,
-            error,
-            fields: () => ({ error: formatLogError(error, { stack: false }) }),
-          });
-        })
-        .finally(() => {
-          orphanReconcileInFlight = null;
         });
     };
     let coordinatorWorkflowReconcileInFlight: Promise<void> | null = null;

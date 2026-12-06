@@ -900,32 +900,30 @@ describe("ProviderMcpSettings on another machine", () => {
   });
 
   test("reads, watches and lists environments of the machine Settings edits", async () => {
-    spyOn(federation, "useFederation").mockReturnValue({
-      portalState: {
-        selfId: "command",
-        nodes: [
+    const nodes = [
+      {
+        nodeId: "leaf",
+        environments: [
           {
-            nodeId: "leaf",
-            environments: [
-              {
-                ref: { backendId: "leaf", environmentId: "leaf-env" },
-                name: "Leaf worktree",
-                environmentType: "local",
-                deleting: false,
-              },
-              toNodeEnvironmentSummary("leaf" as never, {
-                id: "failed-env",
-                projectId: "p",
-                name: "Failed worktree",
-                environmentType: "local",
-                deletionRequestedAt: "2026-11-05",
-                deletionError: "private failure",
-              })!,
-            ],
+            ref: { backendId: "leaf", environmentId: "leaf-env" },
+            name: "Leaf worktree",
+            environmentType: "local",
+            deleting: false,
           },
+          toNodeEnvironmentSummary("leaf" as never, {
+            id: "failed-env",
+            projectId: "p",
+            name: "Failed worktree",
+            environmentType: "local",
+            deletionRequestedAt: "2026-11-05",
+            deletionError: "private failure",
+          })!,
         ],
       },
-    } as never);
+    ];
+    spyOn(federation, "usePortalNode").mockImplementation(
+      (id) => (nodes.find((node) => node.nodeId === id) ?? null) as never,
+    );
     const routed: string[] = [];
     listenMock.mockClear();
     invokeMock.mockClear();

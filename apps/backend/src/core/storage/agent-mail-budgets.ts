@@ -377,7 +377,9 @@ export class AgentMailBudgets {
       for (const mailbox of changed) {
         this.context.changes.announce("agent-mail", mailbox.mailboxId, mailbox.projectId);
       }
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary(
+        Array.from(changed, (entry) => entry.projectId),
+      );
       return changed.size;
     });
   }

@@ -248,9 +248,15 @@ export function scopeRowsSource(
       const next = new Map<BackendId, ScopeRows>();
       for (const scope of windowScope.nodeScopes.get()) {
         const rows = readScopeRows(scope, projectsOnly);
-        if (rows) next.set(scope.nodeId, rows);
+        if (!rows) continue;
+        const previous = cached.get(scope.nodeId);
+        next.set(scope.nodeId, previous && sameRows(previous, rows) ? previous : rows);
       }
-      if (sameRows(cached, next)) return cached;
+      if (
+        cached.size === next.size &&
+        Array.from(next).every(([nodeId, rows]) => cached.get(nodeId) === rows)
+      )
+        return cached;
       cached = next.size === 0 ? EMPTY_ROWS : next;
       return cached;
     },
@@ -276,16 +282,6 @@ function watchScope(scope: NodeScope, listener: () => void, projectsOnly: boolea
   };
 }
 
-function sameRows(
-  a: ReadonlyMap<BackendId, ScopeRows>,
-  b: ReadonlyMap<BackendId, ScopeRows>,
-): boolean {
-  if (a.size !== b.size) return false;
-  for (const [nodeId, rows] of b) {
-    const other = a.get(nodeId);
-    if (!other || other.projects !== rows.projects || other.environments !== rows.environments) {
-      return false;
-    }
-  }
-  return true;
+function sameRows(a: ScopeRows, b: ScopeRows): boolean {
+  return a.projects === b.projects && a.environments === b.environments;
 }

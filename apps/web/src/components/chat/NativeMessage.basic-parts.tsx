@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import type { MeasuredWorkspaceChange } from "@orkestrator/protocol/tool-diff";
 import {
   Brain,
@@ -454,7 +454,12 @@ function ToolOutputTruncation({ tail }: { tail: ToolOutputTailView }) {
   );
 }
 
-export function ToolPart({
+/**
+ * Memoised (plan item 1004, U-4): a live row re-renders once per projection
+ * update, and every prop here is a primitive or a field of the part object,
+ * so a settled call above the streaming tail skips its render entirely.
+ */
+export const ToolPart = memo(function ToolPart({
   expansionKey,
   callId,
   occurrenceId,
@@ -635,7 +640,10 @@ export function ToolPart({
     return JSON.stringify(toolArgs, null, 2);
   };
 
-  const formattedInput = formatInput();
+  // Only while expanded: the collapsed row never shows it, and pretty-printing
+  // a large argument object on every render of a streaming turn is wasted work
+  // (U-4). The content has no exit animation, so it unmounts with `isOpen`.
+  const formattedInput = isOpen ? formatInput() : null;
   // Only while the call is actually running. A settled row showing a progress
   // line would report work that has already stopped.
   const livingProgress = toolState === "pending" ? progress : undefined;
@@ -797,7 +805,7 @@ export function ToolPart({
       )}
     </Collapsible>
   );
-}
+});
 
 const APPROXIMATE_CHANGES_TITLE =
   "Approximate: other changes were made in this worktree while the command ran";

@@ -1,6 +1,6 @@
 import { createSessionKey } from "@/lib/utils";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import * as realSortable from "@dnd-kit/sortable";
 import type { TabInfo } from "@/types/paneLayout";
@@ -35,6 +35,8 @@ let sortableListeners: Record<string, unknown> = {};
 let sortableTransform: unknown = null;
 let sortableTransition: string | null = null;
 let sortableHookId: unknown;
+/** One per DraggableTab render: the component calls `useSortable` once each time. */
+let sortableRenderCount = 0;
 const sortableSetNodeRefMock = mock((_node: HTMLElement | null) => {});
 const sortablePointerDownMock = mock((_event: unknown) => {});
 
@@ -52,6 +54,7 @@ function resetSortableMock() {
 mock.module("@dnd-kit/sortable", () => ({
   useSortable: ({ id }: { id: unknown }) => {
     sortableHookId = id;
+    sortableRenderCount++;
     return {
       attributes: sortableAttributes,
       listeners: sortableListeners,
@@ -236,6 +239,54 @@ describe("DraggableTab title precedence", () => {
     renderTab(tab, 2);
 
     expect(screen.getByText("Claude 3 · Custom")).toBeDefined();
+  });
+
+  test("re-renders for its own session's name, not for another terminal's session", () => {
+    const tab: TabInfo = { id: "tab-a", type: "plain" };
+    const session = (id: string, tabId: string, name: string) =>
+      [
+        id,
+        {
+          id,
+          environmentId: "env-1",
+          tabId,
+          name,
+          status: "connected",
+          sessionType: "plain",
+          containerId: "c-1",
+          createdAt: "2024-01-01T00:00:00.000Z",
+          lastActivityAt: "2024-01-01T00:00:00.000Z",
+          order: 0,
+        },
+      ] as const;
+    const sessions = appCommandStore(sessionStore);
+    sessions.setState({
+      sessions: new Map([session("sess-a", "tab-a", "Mine"), session("sess-b", "tab-b", "Other")]),
+    } as never);
+    renderTab(tab);
+    expect(screen.getByText("Mine 1")).toBeTruthy();
+    const rendersBefore = sortableRenderCount;
+
+    // Another tab's session changes: the Map is replaced, this tab's name is not.
+    act(() =>
+      sessions.setState({
+        sessions: new Map([
+          session("sess-a", "tab-a", "Mine"),
+          session("sess-b", "tab-b", "Renamed"),
+        ]),
+      } as never),
+    );
+    expect(sortableRenderCount).toBe(rendersBefore);
+
+    act(() =>
+      sessions.setState({
+        sessions: new Map([
+          session("sess-a", "tab-a", "Mine too"),
+          session("sess-b", "tab-b", "Renamed"),
+        ]),
+      } as never),
+    );
+    expect(screen.getByText("Mine too 1")).toBeTruthy();
   });
 
   test("review tabs keep their numbered workflow title after the agent names the session", () => {

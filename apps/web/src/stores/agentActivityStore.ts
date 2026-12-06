@@ -24,6 +24,18 @@ export interface AgentActivityStoreState {
   getContainerState: (environmentId: string) => AgentActivityState;
 }
 
+function shallowEqualRecord(
+  left: Readonly<Record<string, string>>,
+  right: Readonly<Record<string, string>>,
+): boolean {
+  const leftKeys = Object.keys(left);
+  if (leftKeys.length !== Object.keys(right).length) return false;
+  for (const key of leftKeys) {
+    if (!Object.hasOwn(right, key) || left[key] !== right[key]) return false;
+  }
+  return true;
+}
+
 /** Per node: tab and environment ids belong to one node (plan item 3003). */
 export const agentActivityStore = defineScopedStore<AgentActivityStoreState>(
   "agent-activity",
@@ -50,6 +62,16 @@ export const agentActivityStore = defineScopedStore<AgentActivityStoreState>(
         if (!environment.agentActivityState || !environment.agentActivityUpdatedAt) continue;
         containerStates[environment.id] = environment.agentActivityState;
         containerStateUpdatedAt[environment.id] = environment.agentActivityUpdatedAt;
+      }
+      // Environment records change for many reasons besides activity; an
+      // equal snapshot keeps the store state so the sidebar does not render
+      // and re-sort a second time per environment change (finding R-2).
+      const current = get();
+      if (
+        shallowEqualRecord(current.containerStates, containerStates) &&
+        shallowEqualRecord(current.containerStateUpdatedAt, containerStateUpdatedAt)
+      ) {
+        return;
       }
       set({ containerStates, containerStateUpdatedAt });
     },

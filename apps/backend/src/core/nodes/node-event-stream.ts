@@ -29,17 +29,22 @@ export const NODE_EVENT_STREAM_IDLE_MS = 75_000;
 export interface NodeEventTransport {
   baseUrl: string;
   headers: Record<string, string>;
+  /** A LAN or tailnet route: the node's gzip would only be decoded here (see `RelayTarget`). */
+  localNetwork?: boolean;
 }
 
 export class NodeEventStream {
   private abort: AbortController | null = null;
-  private readonly state = new GatewayEventStreamState();
+  private readonly state: GatewayEventStreamState;
 
   constructor(
     private readonly options: {
       transport: () => NodeEventTransport | null;
       prefixes: readonly string[];
-      onEvent: (event: string, payload: unknown) => void;
+      /** `payloadJson` is the payload's own text when `payloadJson` is asked for and the frame allows it. */
+      onEvent: (event: string, payload: unknown, payloadJson?: string) => void;
+      /** Slice each event's payload text out of its frame (G-11); the relay splices it. */
+      payloadJson?: boolean;
       onOpen?: () => void;
       /**
        * Every `gateway.connected` frame, with what it offered (the push
@@ -52,7 +57,9 @@ export class NodeEventStream {
       /** Test seam; production uses {@link NODE_EVENT_STREAM_IDLE_MS}. */
       idleMs?: number;
     },
-  ) {}
+  ) {
+    this.state = new GatewayEventStreamState({ payloadJson: options.payloadJson === true });
+  }
 
   get running(): boolean {
     return this.abort !== null;
@@ -99,7 +106,11 @@ export class NodeEventStream {
         url.searchParams.set("events", this.options.prefixes.join(","));
         if (this.state.cursor) url.searchParams.set(GATEWAY_EVENT_CURSOR_PARAM, this.state.cursor);
         const response = await fetchImpl(url, {
-          headers: { ...transport.headers, accept: "text/event-stream" },
+          headers: {
+            ...transport.headers,
+            accept: "text/event-stream",
+            ...(transport.localNetwork ? { "accept-encoding": "identity" } : {}),
+          },
           redirect: "manual",
           signal: connection.signal,
         });
@@ -120,8 +131,9 @@ export class NodeEventStream {
             if ((message.kind === "resync" || message.kind === "control") && message.connected) {
               this.options.onConnected?.(message.connected);
             }
-            if (message.kind === "event") this.options.onEvent(message.event, message.payload);
-            else if (message.kind === "resync") {
+            if (message.kind === "event") {
+              this.options.onEvent(message.event, message.payload, message.payloadJson);
+            } else if (message.kind === "resync") {
               this.options.onEvent(NATIVE_EVENT_STREAM_CONNECTED_EVENT, undefined);
             }
           },

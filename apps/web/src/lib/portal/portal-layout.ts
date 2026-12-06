@@ -9,6 +9,7 @@
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { useEffect } from "react";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { createStore } from "zustand/vanilla";
 import {
   emptyPortalLayout,
@@ -206,6 +207,14 @@ export function useManualOrderAvailability(): ManualOrderAvailability {
 export function usePortalLayout(): PortalLayout {
   useEffect(() => startPortalLayout(), []);
   return useStore(store, (state) => state.layout);
+}
+
+export function usePortalMachineOrder(): PortalLayout["machineOrder"] {
+  useEffect(() => startPortalLayout(), []);
+  return useStore(
+    store,
+    useShallow((state) => state.layout.machineOrder),
+  );
 }
 
 /** Test seam. */

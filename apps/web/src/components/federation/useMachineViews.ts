@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { FALLBACK_MACHINE_COLOR } from "@orkestrator/protocol/backend-profile";
 import type { NodeConnectionState } from "@orkestrator/protocol/command-nodes";
 import type { ConnectionTransportState } from "@orkestrator/protocol/connections";
@@ -36,8 +36,16 @@ import {
 } from "@/lib/federation/summaries";
 import type { Environment, Project } from "@/types";
 import type { MachineRelease } from "@orkestrator/protocol/fleet-currency";
+import type { PortalLayout } from "@orkestrator/protocol/portal-layout";
 import type { PortalState } from "@/lib/portal/portal-store";
-import { useFederation } from "./FederationProvider";
+import {
+  useFederationScope,
+  usePortalNode,
+  usePortalNodes,
+  usePortalSelfId,
+  usePortalState,
+  type BoundMachine,
+} from "./FederationProvider";
 
 const TRANSPORT_FOR_STATE: Record<NodeConnectionState, ConnectionTransportState> = {
   connecting: "connecting",
@@ -51,8 +59,50 @@ const TRANSPORT_FOR_STATE: Record<NodeConnectionState, ConnectionTransportState>
   disabled: "disabled",
 };
 
-/** One node of the portal, as the command node reports it. */
+/**
+ * How many times each machine projection was built. Every always-mounted
+ * caller of these hooks shares one projection per input change (R-7 of the
+ * 2026-12-05 efficiency review); the test counts the builds.
+ */
+export const machineViewBuilds = { node: 0, overlay: 0, bound: 0, remote: 0, ordered: 0 };
+
+/**
+ * A projection shared by every caller that passes the same inputs: the
+ * first caller builds it, the others reuse that result. The first input is
+ * the key (its identity, weakly held, so two scopes' inputs never evict each
+ * other); the rest are compared by identity. The stores keep an unchanged
+ * value's identity, which is what makes this a cache rather than a guess.
+ */
+function sharedProjection<K extends object, R extends readonly unknown[], T>(
+  build: (key: K, ...rest: R) => T,
+): (key: K, ...rest: R) => T {
+  const held = new WeakMap<K, { rest: R; value: T }>();
+  return (key, ...rest) => {
+    const entry = held.get(key);
+    if (
+      entry &&
+      entry.rest.length === rest.length &&
+      entry.rest.every((value, index) => Object.is(value, rest[index]))
+    ) {
+      return entry.value;
+    }
+    const value = build(key, ...rest);
+    held.set(key, { rest, value });
+    return value;
+  };
+}
+
+/**
+ * One node of the portal, as the command node reports it. Built once per
+ * summary object: the portal store keeps a node's object while it is
+ * unchanged, so a change to one node rebuilds that node's view alone.
+ */
 export function viewFromNodeSummary(node: NodeSummary): MachineView {
+  return nodeView(node);
+}
+
+const nodeView = sharedProjection((node: NodeSummary): MachineView => {
+  machineViewBuilds.node += 1;
   const environmentsByProject = new Map<string, FederatedEnvironment[]>();
   for (const environment of node.environments) {
     const list = environmentsByProject.get(environment.projectId) ?? [];
@@ -79,7 +129,7 @@ export function viewFromNodeSummary(node: NodeSummary): MachineView {
       ? { release: { version: node.version, domains: node.domains ?? null } }
       : {}),
   };
-}
+});
 
 function boundProjects(backendId: BackendId, projects: readonly Project[]): FederatedProject[] {
   return projects.map((project) => {
@@ -150,34 +200,29 @@ const BOUND_MACHINE_LOADED = 1;
  */
 function boundRelease(
   boundId: BackendId | null,
-  portalState: Pick<PortalState, "selfId" | "nodes" | "commandRelease">,
+  portalState: Pick<PortalState, "selfId" | "commandRelease"> & {
+    boundNode: NodeSummary | null;
+  },
 ): MachineRelease | null {
   if (!boundId) return null;
   if (boundId === portalState.selfId) return portalState.commandRelease;
-  const node = portalState.nodes.find((entry) => entry.nodeId === boundId);
+  const node = portalState.boundNode;
   return node ? (viewFromNodeSummary(node).release ?? null) : null;
 }
 
-/** The machine this window is bound to, projected from its own full stores. */
-export function useBoundMachineView(): MachineView | null {
-  const { bound, portalState } = useFederation();
-  const boundId = bound?.backendId ?? null;
-  const { selfId, nodes, commandRelease } = portalState;
-  const release = useMemo(
-    () => boundRelease(boundId, { selfId, nodes, commandRelease }),
-    [boundId, selfId, nodes, commandRelease],
-  );
-  const projects = useProjectStore((state) => state.projects);
-  const environments = useEnvironmentStore((state) => state.environments);
-  const projectsLoaded = useProjectStore((state) => state.hasLoaded && !state.isLoading);
-  const authoritativeProjectIds = useEnvironmentStore((state) => state.authoritativeProjectIds);
-  const boundEnvironmentsComplete =
-    projectsLoaded && projects.every((project) => authoritativeProjectIds.has(project.id));
-  const activeBuildEnvironmentIds = useBuildPipelineStore(
-    (state) => state.activeBuildEnvironmentIds,
-  );
-  return useMemo(() => {
-    if (!bound) return null;
+const selectCommandRelease = (state: PortalState) => state.commandRelease;
+
+/** The bound machine's view; keyed by the environments list, its largest input. */
+const boundView = sharedProjection(
+  (
+    environments: readonly Environment[],
+    bound: BoundMachine,
+    projects: readonly Project[],
+    activeBuildEnvironmentIds: ReadonlySet<string>,
+    boundEnvironmentsComplete: boolean,
+    release: MachineRelease | null,
+  ): MachineView => {
+    machineViewBuilds.bound += 1;
     return {
       connectionId: bound.connectionId,
       backendId: bound.backendId,
@@ -198,14 +243,35 @@ export function useBoundMachineView(): MachineView | null {
       loadedAt: BOUND_MACHINE_LOADED,
       ...(release ? { release } : {}),
     };
-  }, [
-    bound,
+  },
+);
+
+/** The machine this window is bound to, projected from its own full stores. */
+export function useBoundMachineView(): MachineView | null {
+  const { bound } = useFederationScope();
+  const boundId = bound?.backendId ?? null;
+  const selfId = usePortalSelfId();
+  const commandRelease = usePortalState(selectCommandRelease);
+  const boundNode = usePortalNode(boundId);
+  const release = boundRelease(boundId, { selfId, commandRelease, boundNode });
+  const projects = useProjectStore((state) => state.projects);
+  const environments = useEnvironmentStore((state) => state.environments);
+  const projectsLoaded = useProjectStore((state) => state.hasLoaded && !state.isLoading);
+  const authoritativeProjectIds = useEnvironmentStore((state) => state.authoritativeProjectIds);
+  const boundEnvironmentsComplete =
+    projectsLoaded && projects.every((project) => authoritativeProjectIds.has(project.id));
+  const activeBuildEnvironmentIds = useBuildPipelineStore(
+    (state) => state.activeBuildEnvironmentIds,
+  );
+  if (!bound) return null;
+  return boundView(
     environments,
+    bound,
     projects,
     activeBuildEnvironmentIds,
     boundEnvironmentsComplete,
     release,
-  ]);
+  );
 }
 
 /** The window's warm and live node scopes' own rows, by node (plan item 5007). */
@@ -214,33 +280,57 @@ function useScopeRows(): ReadonlyMap<BackendId, ScopeRows> {
   return useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
 }
 
+/** A node's summary view with the rows of its warm or live scope, when the window holds one. */
+const overlaidView = sharedProjection(
+  (view: MachineView, node: NodeSummary, rows: ScopeRows): MachineView => {
+    machineViewBuilds.overlay += 1;
+    return machineViewWithScopeRows(view, node, rows);
+  },
+);
+
+function remoteView(node: NodeSummary, rows: ScopeRows | undefined) {
+  const view = viewFromNodeSummary(node);
+  return rows ? overlaidView(view, node, rows) : view;
+}
+
+const remoteViews = sharedProjection(
+  (
+    nodes: readonly NodeSummary[],
+    boundId: BackendId | null,
+    scopeRows: ReadonlyMap<BackendId, ScopeRows>,
+  ): MachineView[] => {
+    machineViewBuilds.remote += 1;
+    return nodes
+      .filter((node) => node.nodeId !== boundId)
+      .map((node) => remoteView(node, scopeRows.get(node.nodeId)));
+  },
+);
+
 /**
  * Every machine but the window's own: its other nodes, from the command
  * node's read model, with the rows of a node whose scope the window holds
  * warm or live taken from that scope's stores (`scope-overlay.ts`).
  */
 export function useRemoteMachineViews(): MachineView[] {
-  const { portalState, bound } = useFederation();
-  const boundId = bound?.backendId ?? null;
+  const { bound } = useFederationScope();
+  const nodes = usePortalNodes();
   const scopeRows = useScopeRows();
-  return useMemo(() => {
-    return portalState.nodes
-      .filter((node) => node.nodeId !== boundId)
-      .map((node) => {
-        const view = viewFromNodeSummary(node);
-        const rows = scopeRows.get(node.nodeId);
-        return rows ? machineViewWithScopeRows(view, node, rows) : view;
-      });
-  }, [boundId, portalState.nodes, scopeRows]);
+  return remoteViews(nodes, bound?.backendId ?? null, scopeRows);
 }
 
-/** One of the window's other machines, as `useRemoteMachineViews` gives it. */
+/**
+ * One of the window's other machines, as `useRemoteMachineViews` gives it
+ * (the same object). It reads that node alone, so another node's change
+ * does not re-render it.
+ */
 export function useRemoteMachineView(nodeId: BackendId | null): MachineView | null {
-  const machines = useRemoteMachineViews();
-  return useMemo(
-    () => (nodeId ? (machines.find((machine) => machine.backendId === nodeId) ?? null) : null),
-    [machines, nodeId],
-  );
+  const { bound } = useFederationScope();
+  const node = usePortalNode(nodeId);
+  const source = scopeRowsSource(useWindowScopeWithFallback());
+  const getRows = () => (nodeId === null ? undefined : source.getSnapshot().get(nodeId));
+  const rows = useSyncExternalStore(source.subscribe, getRows, getRows);
+  if (!node || node.nodeId === (bound?.backendId ?? null)) return null;
+  return remoteView(node, rows);
 }
 
 /**
@@ -254,13 +344,30 @@ export function useRemoteMachineView(nodeId: BackendId | null): MachineView | nu
 export function useNodeScopeMachine(
   scope: Pick<NodeScope, "role" | "nodeId">,
 ): { name: string; colorToken: string } | null {
-  const { bound, boundMachine } = useFederation();
+  const { bound, boundMachine } = useFederationScope();
   const own = scope.role === "command" || scope.nodeId === (bound?.backendId ?? null);
   const remote = useRemoteMachineView(own ? null : scope.nodeId);
   if (own) return boundMachine;
   if (remote) return { name: remote.name, colorToken: remote.colorToken };
   return { name: "another machine", colorToken: FALLBACK_MACHINE_COLOR };
 }
+
+const orderedViews = sharedProjection(
+  (
+    remote: readonly MachineView[],
+    bound: MachineView | null,
+    layout: Pick<PortalLayout, "machineOrder">,
+    nodes: readonly NodeSummary[],
+    selfId: BackendId | null,
+  ): MachineView[] => {
+    machineViewBuilds.ordered += 1;
+    const machines = registryOrder(bound ? [bound, ...remote] : remote, [
+      ...(selfId ? [selfId] : []),
+      ...nodes.map((node) => node.nodeId),
+    ]);
+    return orderMachines(machines, layout, selfId);
+  },
+);
 
 /**
  * All machines, in the order the command node keeps for the sidebar: its own
@@ -270,21 +377,13 @@ export function useNodeScopeMachine(
 export function useMachineViews(): MachineView[] {
   const bound = useBoundMachineView();
   const remote = useRemoteMachineViews();
-  const { portalState } = useFederation();
+  const nodes = usePortalNodes();
+  const selfId = usePortalSelfId();
   const layout = usePortalLayout();
-  return useMemo(() => {
-    const machines = registryOrder(bound ? [bound, ...remote] : remote, [
-      ...(portalState.selfId ? [portalState.selfId] : []),
-      ...portalState.nodes.map((node) => node.nodeId),
-    ]);
-    return orderMachines(machines, layout, portalState.selfId);
-  }, [bound, layout, portalState.nodes, portalState.selfId, remote]);
+  return orderedViews(remote, bound, layout, nodes, selfId);
 }
 
 export function useMachineView(connectionId: string | null): MachineView | null {
   const machines = useMachineViews();
-  return useMemo(
-    () => machines.find((machine) => machine.connectionId === connectionId) ?? null,
-    [connectionId, machines],
-  );
+  return machines.find((machine) => machine.connectionId === connectionId) ?? null;
 }

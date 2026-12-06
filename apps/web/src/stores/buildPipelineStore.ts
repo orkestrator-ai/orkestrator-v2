@@ -88,11 +88,34 @@ function activeEnvironmentIds(pipelines: ReadonlyMap<string, BuildPipeline>): Se
   return ids;
 }
 
-function pipelineProjection(pipelines: Map<string, BuildPipeline>) {
+function sameMembers(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
+}
+
+/**
+ * The derived id Sets keep their identity while membership is unchanged, so a
+ * progress write on a running pipeline does not re-render (and re-sort) every
+ * subscriber of the Sets, such as the sidebar (efficiency finding R-6).
+ */
+function pipelineProjection(
+  pipelines: Map<string, BuildPipeline>,
+  previous: Pick<BuildPipelineState, "buildEnvironmentIds" | "activeBuildEnvironmentIds">,
+) {
+  const buildEnvironmentIds = environmentIds(pipelines);
+  const activeBuildEnvironmentIds = activeEnvironmentIds(pipelines);
   return {
     pipelines,
-    buildEnvironmentIds: environmentIds(pipelines),
-    activeBuildEnvironmentIds: activeEnvironmentIds(pipelines),
+    buildEnvironmentIds: sameMembers(buildEnvironmentIds, previous.buildEnvironmentIds)
+      ? previous.buildEnvironmentIds
+      : buildEnvironmentIds,
+    activeBuildEnvironmentIds: sameMembers(
+      activeBuildEnvironmentIds,
+      previous.activeBuildEnvironmentIds,
+    )
+      ? previous.activeBuildEnvironmentIds
+      : activeBuildEnvironmentIds,
   };
 }
 
@@ -147,7 +170,7 @@ export const buildPipelineStore = defineScopedStore<BuildPipelineState>(
         });
         const merged = carried ? { ...pipeline, sessions } : pipeline;
         pipelines.set(pipeline.id, merged);
-        return pipelineProjection(pipelines);
+        return pipelineProjection(pipelines, state);
       });
     },
 
@@ -159,7 +182,7 @@ export const buildPipelineStore = defineScopedStore<BuildPipelineState>(
         const viewedSessionIds = new Map(state.viewedSessionIds);
         viewedSessionIds.delete(pipelineId);
         return {
-          ...pipelineProjection(pipelines),
+          ...pipelineProjection(pipelines, state),
           viewedSessionIds,
         };
       }),
@@ -172,7 +195,7 @@ export const buildPipelineStore = defineScopedStore<BuildPipelineState>(
           Array.from(state.viewedSessionIds).filter(([pipelineId]) => pipelines.has(pipelineId)),
         );
         return {
-          ...pipelineProjection(pipelines),
+          ...pipelineProjection(pipelines, state),
           viewedSessionIds,
         };
       }),
@@ -188,7 +211,7 @@ export const buildPipelineStore = defineScopedStore<BuildPipelineState>(
           Array.from(state.viewedSessionIds).filter(([pipelineId]) => pipelines.has(pipelineId)),
         );
         return {
-          ...pipelineProjection(pipelines),
+          ...pipelineProjection(pipelines, state),
           viewedSessionIds,
         };
       }),

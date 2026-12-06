@@ -3,6 +3,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  lstat,
   readFile,
   rename,
   rm,
@@ -48,6 +49,15 @@ export const GITHUB_RANGES_SEED_FILENAME = "github-ranges";
 /** Where backends before the directory bind kept the seed; moved on first use. */
 export const LEGACY_GITHUB_RANGES_FILE = "github-ranges.txt";
 const REFRESH_AFTER_MS = 60 * 60_000;
+/**
+ * A seed younger than this is handed out at once while a refresh runs in the
+ * background (efficiency report D-8): the firewall accepts a seed up to a day
+ * old (`init-firewall.sh`, `ork_ranges_fresh_within ... 86400`), so a start
+ * need not wait on GitHub for one that is merely over an hour old. The hour
+ * short of a day leaves the container time to boot before the seed it was
+ * given crosses the firewall's own limit.
+ */
+export const GITHUB_RANGES_SERVE_WHILE_REFRESHING_MS = 23 * 60 * 60_000;
 const USABLE_FOR_MS = 7 * 24 * 60 * 60_000;
 /** After a failed fetch, starts and creates serve the old seed this long without asking again. */
 export const GITHUB_RANGES_RETRY_AFTER_FAILURE_MS = 5 * 60_000;
@@ -175,8 +185,7 @@ export async function ensureGithubRangesSeedDirectory(dataDir: string): Promise<
     () => false,
   );
   if (!present) {
-    // A rename keeps the old seed's mtime, so its age still decides whether
-    // it is refreshed.
+    // The dated header carries the legacy seed’s original fetch time.
     await rename(path.join(dataDir, LEGACY_GITHUB_RANGES_FILE), file).catch(() => undefined);
   }
   return directory;
@@ -189,18 +198,66 @@ const inFlight = new Map<string, Promise<string | null>>();
 const lastFailedFetch = new Map<string, number>();
 
 /**
- * Returns the seed file's path when a usable seed exists (refreshing it when
- * older than an hour), or null. Never throws: without a seed the container
- * falls back to fetching the ranges itself.
+ * Returns the seed file's path when a usable seed exists, or null. A seed
+ * under an hour old is served as it is; one under
+ * {@link GITHUB_RANGES_SERVE_WHILE_REFRESHING_MS} is served at once while a
+ * refresh runs in the background; an older or missing one waits for the
+ * refresh. Never throws: without a seed the container falls back to fetching
+ * the ranges itself.
  */
-export function githubRangesSeed(
+export async function githubRangesSeed(
   dataDir: string,
   options: SeedOptions = {},
 ): Promise<string | null> {
   const file = githubRangesSeedFile(dataDir);
   const pending = inFlight.get(file);
+  if (pending) {
+    // A refresh is already running; a seed young enough to serve does not
+    // wait for it.
+    const age = await seedAge(file, options.now ?? Date.now);
+    return age < GITHUB_RANGES_SERVE_WHILE_REFRESHING_MS ? file : pending;
+  }
+  const now = options.now ?? Date.now;
+  if (!(await ensureGithubRangesSeedDirectory(dataDir))) return null;
+  const age = await seedAge(file, now);
+  if (age < REFRESH_AFTER_MS) return file;
+  const work = refreshOnce(dataDir, file, age, options);
+  if (age < GITHUB_RANGES_SERVE_WHILE_REFRESHING_MS) {
+    // Never rejects (failures are logged and answered with the fallback);
+    // the handler only keeps an unforeseen one from being unhandled.
+    work.catch(() => undefined);
+    return file;
+  }
+  return work;
+}
+
+/**
+ * The refresh in flight for `dataDir`'s seed, if any. A start that was served
+ * a seed at once leaves its refresh running; tests await it here.
+ */
+export function pendingGithubRangesSeedRefresh(
+  dataDir: string,
+): Promise<string | null> | undefined {
+  return inFlight.get(githubRangesSeedFile(dataDir));
+}
+
+async function seedAge(file: string, now: () => number): Promise<number> {
+  const info = await lstat(file).catch(() => undefined);
+  if (!info?.isFile() || info.size > MAX_RANGES * 19 + 64) return Number.POSITIVE_INFINITY;
+  const seed = await readGithubRangesSeed(file);
+  const age = now() - Date.parse(seed?.fetchedAt ?? "");
+  return seed?.ranges.length && age >= 0 ? age : Number.POSITIVE_INFINITY;
+}
+
+function refreshOnce(
+  dataDir: string,
+  file: string,
+  age: number,
+  options: SeedOptions,
+): Promise<string | null> {
+  const pending = inFlight.get(file);
   if (pending) return pending;
-  const work = refreshGithubRangesSeed(dataDir, file, options).finally(() => {
+  const work = refreshGithubRangesSeed(dataDir, file, age, options).finally(() => {
     inFlight.delete(file);
   });
   inFlight.set(file, work);
@@ -210,15 +267,10 @@ export function githubRangesSeed(
 async function refreshGithubRangesSeed(
   dataDir: string,
   file: string,
+  age: number,
   options: SeedOptions,
 ): Promise<string | null> {
   const now = options.now ?? Date.now;
-  if (!(await ensureGithubRangesSeedDirectory(dataDir))) return null;
-  const age = await stat(file).then(
-    (info) => now() - info.mtimeMs,
-    () => Number.POSITIVE_INFINITY,
-  );
-  if (age < REFRESH_AFTER_MS) return file;
   // Keep serving the previous seed while it is still reasonably fresh.
   const fallback = age < USABLE_FOR_MS ? file : null;
   const failedAt = lastFailedFetch.get(file);

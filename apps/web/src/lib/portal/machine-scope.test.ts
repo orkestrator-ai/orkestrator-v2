@@ -130,6 +130,7 @@ describe("machineInvoke per tier (plan item 5004)", () => {
         accountId: "work",
       });
       expect(schedule).toHaveBeenCalledTimes(1);
+      expect(schedule).toHaveBeenCalledWith(LEAF);
     } finally {
       portalStore.scheduleRefresh = original;
     }

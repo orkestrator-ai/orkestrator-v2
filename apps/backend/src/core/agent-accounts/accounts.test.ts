@@ -1142,8 +1142,16 @@ describe("agent accounts", () => {
     expect(await applyActiveAgentAccountEnvironment(context, "codex", env)).toBe("default");
     expect(env.CODEX_HOME).toBeUndefined();
 
+    // A container bridge checked on the old account is not reused by reads.
+    context.runtime.localServers.containerConnections.rememberStart("codex", "container-1", {
+      hostPort: 5123,
+      authToken: "okb_old",
+    });
     const switched = await setActiveAgentAccount(context, "codex", accountId!);
     expect(switched.active.codex).toBe(accountId!);
+    expect(
+      context.runtime.localServers.containerConnections.checked("codex", "container-1"),
+    ).toBeUndefined();
     expect(await applyActiveAgentAccountEnvironment(context, "codex", env)).toBe(accountId!);
     expect(env.CODEX_HOME).toBe(path.join(root, "data", "agent-accounts", "codex", accountId!));
 

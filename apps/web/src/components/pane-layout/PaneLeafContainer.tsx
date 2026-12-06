@@ -166,17 +166,18 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
 }: PaneLeafContainerProps) {
   // Use selectors to only subscribe to the specific values we need
   // This prevents re-renders when other parts of the store change
-  const { setActivePane, setActiveTab, environments } = usePaneLayoutStore(
+  const { setActivePane, setActiveTab } = usePaneLayoutStore(
     useShallow((state) => ({
       setActivePane: state.setActivePane,
       setActiveTab: state.setActiveTab,
-      environments: state.environments,
     })),
   );
 
-  // Derive activePaneId from current environment state
-  const currentEnvState = environments.get(environmentId);
-  const activePaneId = currentEnvState?.activePaneId ?? "default";
+  // Only this environment's active pane id: the environments Map is replaced
+  // on every layout write for any environment.
+  const activePaneId = usePaneLayoutStore(
+    (state) => state.environments.get(environmentId)?.activePaneId ?? "default",
+  );
   const launches = useEnvironmentTabLaunches(environmentId);
   // A launched tab has focus before it exists, so the tab it replaces stands
   // down: a native preview view would otherwise stay on top of the outlines.

@@ -1,4 +1,11 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 import { MarkdownLink } from "@/components/chat/MessageMarkdown";
 import { type Components } from "react-markdown";
 import {
@@ -337,15 +344,15 @@ export interface NativeMessagePartRendererProps {
   embedded?: boolean;
 }
 
-export type NativeMessagePartRenderer = (props: NativeMessagePartRendererProps) => ReactNode;
-
 export const NativeMessagePartRendererContext = createContext<
-  NativeMessagePartRenderer | undefined
+  ComponentType<NativeMessagePartRendererProps> | undefined
 >(undefined);
 
 export function NativeMessagePartRenderer(props: NativeMessagePartRendererProps) {
-  const renderPart = useContext(NativeMessagePartRendererContext);
-  return renderPart ? renderPart(props) : null;
+  const Renderer = useContext(NativeMessagePartRendererContext);
+  // Providers supply a component with a stable identity, declared outside render.
+  // oxlint-disable-next-line react/static-components
+  return Renderer ? <Renderer {...props} /> : null;
 }
 
 export function stringToolArg(

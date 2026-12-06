@@ -22,6 +22,7 @@ import * as graphLaunch from "@/lib/backend/graph-launch";
 import { createUuid } from "@/lib/uuid";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useKanbanStore } from "@/stores/kanbanStore";
+import type { Environment } from "@/types";
 import {
   GraphLaunchEnvironmentField,
   GraphLaunchInputField,
@@ -55,6 +56,8 @@ export interface GraphLaunchDialogProps {
   ticketTaskId?: string | null;
   onLaunched?: (result: GraphLaunchResult) => void;
 }
+
+const NO_ENVIRONMENTS: readonly Environment[] = [];
 
 /**
  * "Run graph…" (item 214, D17): a launch form generated from a saved
@@ -108,7 +111,12 @@ export function GraphLaunchDialog({
   const catalog = useReviewModelCatalog(projectId, open);
   const models = useMemo(() => flatCatalog(catalog), [catalog]);
   const lensPresets = useReviewLensPresets();
-  const allEnvironments = useEnvironmentStore((state) => state.environments);
+  // Read only while open: the Kanban board keeps this dialog mounted, and a
+  // closed dialog subscribed to the whole list re-rendered the board on every
+  // environment change (efficiency item 1004, R-11).
+  const allEnvironments = useEnvironmentStore((state) =>
+    open ? state.environments : NO_ENVIRONMENTS,
+  );
   const environments = useMemo(
     () =>
       allEnvironments.filter(

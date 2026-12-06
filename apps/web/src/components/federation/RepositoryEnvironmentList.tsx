@@ -51,7 +51,7 @@ import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { useUIStore } from "@/stores/uiStore";
 import type { RepositoryMenuActions } from "@/components/sidebar/SortableProjectFolder";
-import { useFederation } from "./FederationProvider";
+import { usePortalSelfId, usePortalState } from "./FederationProvider";
 import { CommandNodeHomeIcon } from "./MachineDot";
 import {
   openWebPage,
@@ -166,7 +166,8 @@ export function RepositoryEnvironmentList({
   const layout = usePortalLayout();
   const manualOrderSupported = useManualOrderSupported();
   const ordering = manualOrderSupported ? preferredOrdering : "machine";
-  const { portalState } = useFederation();
+  const selfId = usePortalSelfId();
+  const leafMode = usePortalState((state) => state.status?.mode === "leaf");
   const collapsedFolderKeys = useMachineViewStore((state) => state.collapsedFolderKeys);
   const setFolderKeyCollapsed = useMachineViewStore((state) => state.setFolderKeyCollapsed);
   const revealed = useMachineViewStore((state) => state.revealedProject);
@@ -178,10 +179,10 @@ export function RepositoryEnvironmentList({
   );
 
   const repositories = useMemo(
-    () => repositoryEntries(machines, shownIds, layout, portalState.selfId),
-    [layout, machines, portalState.selfId, shownIds],
+    () => repositoryEntries(machines, shownIds, layout, selfId),
+    [layout, machines, selfId, shownIds],
   );
-  const commandNode = machines.find((machine) => machine.backendId === portalState.selfId);
+  const commandNode = machines.find((machine) => machine.backendId === selfId);
   const boundShown = machines.some(
     (machine) => machine.bound && shownIds.has(machine.connectionId),
   );
@@ -201,16 +202,13 @@ export function RepositoryEnvironmentList({
   const renderEntry = (entry: RepositoryEntry) => {
     const ordered = orderRepository(entry, machines, ordering, layout, environmentsOf);
     const opens =
-      entry.members.find((member) => member.machine.backendId === portalState.selfId) ??
-      entry.members[0]!;
+      entry.members.find((member) => member.machine.backendId === selfId) ?? entry.members[0]!;
     const collapsed = collapsedFolderKeys.includes(repositoryCollapseKey(entry.key));
-    const coordinatorGated = opens.machine.bound && portalState.status?.mode === "leaf";
+    const coordinatorGated = opens.machine.bound && leafMode;
     const open = (coordinator = false) =>
       openRepository({
-        commandHasCopy: entry.allMembers.some(
-          (member) => member.machine.backendId === portalState.selfId,
-        ),
-        onCommandNode: opens.machine.backendId === portalState.selfId,
+        commandHasCopy: entry.allMembers.some((member) => member.machine.backendId === selfId),
+        onCommandNode: opens.machine.backendId === selfId,
         repository: entry.key,
         projectKey: opens.id,
         connectionId: opens.machine.connectionId,
@@ -524,15 +522,15 @@ export function RepositoryEnvironmentRows({
 }) {
   const layout = usePortalLayout();
   const ordering = useManualOrderSupported() ? preferredOrdering : "machine";
-  const { portalState } = useFederation();
+  const selfId = usePortalSelfId();
   const { environmentsOf } = useRemoteEnvironments();
   const multiSelecting = useUIStore((state) => state.selectedEnvironmentIds.length > 0);
   const rows = useMemo(() => {
-    const entry = repositoryEntries(machines, shownIds, layout, portalState.selfId).entries.find(
+    const entry = repositoryEntries(machines, shownIds, layout, selfId).entries.find(
       (candidate) => candidate.key === repositoryKey,
     );
     return entry ? orderRepository(entry, machines, ordering, layout, environmentsOf).rows : [];
-  }, [environmentsOf, layout, machines, ordering, portalState.selfId, repositoryKey, shownIds]);
+  }, [environmentsOf, layout, machines, ordering, selfId, repositoryKey, shownIds]);
   if (rows.length === 0) return <>{empty}</>;
   return (
     <>

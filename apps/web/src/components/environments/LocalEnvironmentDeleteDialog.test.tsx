@@ -87,12 +87,13 @@ function leafSummary(nodeId: BackendId, displayName: string): NodeSummary {
 
 /** A window connected to "mini" (the command node) that also shows "mbp3". */
 function federatedWindow(nodes: NodeSummary[]) {
-  const portalState = { ...portalStore.getState(), selfId: COMMAND_NODE, nodes };
-  spyOn(federation, "useFederation").mockReturnValue({
+  spyOn(federation, "usePortalNode").mockImplementation(
+    (nodeId) => nodes.find((node) => node.nodeId === nodeId) ?? null,
+  );
+  spyOn(federation, "useFederationScope").mockReturnValue({
     portal: portalStore,
-    portalState,
     bound: { backendId: COMMAND_NODE, name: "mini" } as ReturnType<
-      typeof federation.useFederation
+      typeof federation.useFederationScope
     >["bound"],
     supported: true,
     enabled: true,
@@ -140,9 +141,8 @@ describe("LocalEnvironmentDeleteDialog on another node", () => {
 
 describe("LocalEnvironmentDeleteDialog warning parity", () => {
   test("names the owning machine in the confirmation, worktree warning and action", () => {
-    spyOn(federation, "useFederation").mockReturnValue({
+    spyOn(federation, "useFederationScope").mockReturnValue({
       portal: portalStore,
-      portalState: portalStore.getState(),
       bound: null,
       supported: true,
       enabled: false,

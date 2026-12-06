@@ -36,7 +36,7 @@ import type {
   ActionDefaultKey,
   ResolvedActionDefault,
 } from "@orkestrator/protocol/action-defaults";
-import { usePullRequest, useEnvironments } from "@/hooks";
+import { usePullRequest, useEnvironmentActions } from "@/hooks";
 import {
   createPushChangesPrompt,
   createReviewPrompt,
@@ -416,9 +416,15 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     environmentId: selectedEnvironmentId,
   });
 
-  const { deleteEnvironment } = useEnvironments(selectedProjectId, {
+  // Actions only: the list would re-render the whole bar on every environment
+  // change (efficiency finding R-5). The selected project's list is still
+  // loaded when it changes, as the list hook did here.
+  const { deleteEnvironment, loadEnvironments } = useEnvironmentActions({
     listenForRenameEvents: false,
   });
+  useEffect(() => {
+    if (selectedProjectId) void loadEnvironments(selectedProjectId);
+  }, [selectedProjectId, loadEnvironments]);
 
   const hasPR = !!prUrl;
   const createPrLaunchPending = Boolean(

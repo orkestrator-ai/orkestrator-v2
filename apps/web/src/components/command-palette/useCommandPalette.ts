@@ -13,7 +13,7 @@ import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { runFederatedEnvironmentPower } from "@/components/federation/useFederatedEnvironmentActions";
 import { useMachineViews } from "@/components/federation/useMachineViews";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
@@ -115,7 +115,7 @@ function toPaletteSelection(
 
 /** The machine views of a multi-machine view; empty for a single-machine client. */
 export function usePaletteMachines(): readonly MachineView[] {
-  const federation = useFederation();
+  const federation = useFederationScope();
   const views = useMachineViews();
   return federation.enabled ? views : [];
 }
@@ -261,7 +261,7 @@ export function useCommandRuntime({
   handlers: CommandPaletteHandlers;
   machines: readonly MachineView[];
 }): CommandRuntime {
-  const { portal } = useFederation();
+  const { portal } = useFederationScope();
   const latest = useRef({ handlers, machines });
   useEffect(() => {
     latest.current = { handlers, machines };

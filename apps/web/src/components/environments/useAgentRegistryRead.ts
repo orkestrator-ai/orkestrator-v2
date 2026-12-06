@@ -177,7 +177,16 @@ export function useAgentRegistryRead(
         pushClientFor(pushScope).noteRecoveryReadFoundChange(ENVIRONMENT_PUSH_TOPIC);
       }
       if (snapshot) previous = snapshot;
-      setResult({ environmentId, source, includePending, snapshot });
+      // An unchanged answer keeps the state, so the sidebar row and its
+      // attention line do not re-render on every recovery or pending read.
+      setResult((current) =>
+        current?.environmentId === environmentId &&
+        current.source === source &&
+        current.includePending === includePending &&
+        sameRead(current.snapshot, snapshot)
+          ? current
+          : { environmentId, source, includePending, snapshot },
+      );
       // A backend deadline may have returned a partial snapshot while its
       // cached provider read is still in progress.
       const missing = !snapshot || snapshot.entries.some((entry) => !entry.pending);

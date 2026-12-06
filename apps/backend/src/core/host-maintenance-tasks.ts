@@ -303,7 +303,7 @@ export async function applyGhChannel(
       return;
     }
   }
-  selection.select(selection.pinned);
+  selection.usePinned();
 }
 
 async function installLatestGh(
@@ -394,7 +394,7 @@ export function startGhUpdate(
   return background(service, "gh-update", `Switching gh to ${channel}`, async (stage) => {
     if (channel === "pinned") {
       service.setGhChannel("pinned");
-      selection.select(selection.pinned);
+      selection.usePinned();
       return { channel, executable: selection.pinned ? "managed" : "path" };
     }
     const { version } = await installLatestGh(dataDir, stage, options.fetchImpl);

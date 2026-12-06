@@ -297,27 +297,51 @@ ork_ranges_fresh_within() {
     [ $(( $(ork_now) - fetched )) -le "$max_age" ]
 }
 
+# Entries are queued and loaded by one `ipset restore` rather than one
+# `ipset add` process each (efficiency report D-6): GitHub's ranges alone are
+# hundreds of entries, twice over under policy 3. Every queued value has been
+# validated against ORK_CIDR, ORK_IPV4 or the entry grammar, so none can carry
+# a space or newline into the restore stream. `-exist` keeps `ipset add
+# -exist`'s meaning: an entry already present is updated, not an error.
+ORK_IPSET_BATCH=""
+
+# Queues one entry for the next ork_flush_entries.
+ork_queue_entry() {
+    ORK_IPSET_BATCH+="add $1 $2 timeout $3"$'\n'
+}
+
+# Loads every queued entry with one `ipset restore`; empty is a no-op.
+ork_flush_entries() {
+    local batch="$ORK_IPSET_BATCH"
+    ORK_IPSET_BATCH=""
+    [ -n "$batch" ] || return 0
+    printf '%s' "$batch" | ipset -exist restore
+}
+
 # Adds a GitHub ranges file to a set (permanently, until the next build).
 ork_load_github_ranges() {
     local set="$1" file="$2" cidr spec count=0
+    ORK_IPSET_BATCH=""
     while IFS= read -r cidr; do
         case "$cidr" in '#'*|'') continue ;; esac
         if [[ ! "$cidr" =~ $ORK_CIDR ]]; then
             echo "ERROR: Invalid CIDR range in GitHub ranges: $cidr"
+            ORK_IPSET_BATCH=""
             return 1
         fi
         # The bootstrap already added api.github.com's own /32, which the
         # published ranges usually repeat verbatim.
         if [ "$ORK_TUPLES" = 1 ]; then
             for spec in "${ORK_GITHUB_PORTS[@]}"; do
-                ipset add -exist "$set" "$cidr,$spec" timeout 0 || return 1
+                ork_queue_entry "$set" "$cidr,$spec" 0
             done
         else
-            ipset add -exist "$set" "$cidr" timeout 0 || return 1
+            ork_queue_entry "$set" "$cidr" 0
         fi
         count=$((count + 1))
     done < "$file"
-    [ "$count" -gt 0 ]
+    [ "$count" -gt 0 ] || { ORK_IPSET_BATCH=""; return 1; }
+    ork_flush_entries
 }
 
 ork_remember_github_ranges() {
@@ -365,17 +389,18 @@ ork_group_entries() {
     ORK_DOMAIN_LIST=("${domains[@]}")
 }
 
-# Adds one address of a domain: the address itself, or under policy 3 one
-# tuple per protocol and port the domain's entries name.
+# Queues one address of a domain: the address itself, or under policy 3 one
+# tuple per protocol and port the domain's entries name. ork_add_domains
+# loads the queue once every domain has been read.
 ork_add_address() {
     local set="$1" domain="$2" address="$3" timeout="$4" spec
     if [ "$ORK_TUPLES" != 1 ]; then
-        ipset add -exist "$set" "$address" timeout "$timeout"
+        ork_queue_entry "$set" "$address" "$timeout"
         return
     fi
     while IFS= read -r spec; do
         [ -n "$spec" ] || continue
-        ipset add -exist "$set" "$address,$spec" timeout "$timeout" || return 1
+        ork_queue_entry "$set" "$address,$spec" "$timeout"
     done <<< "${ORK_DOMAIN_PORTS[$domain]}"
 }
 
@@ -451,6 +476,7 @@ ork_add_domains() {
     ORK_CARRIED_DOMAINS=0
     ORK_MIN_TTL=0
     ORK_EARLIEST_EXPIRY=0
+    ORK_IPSET_BATCH=""
     index=0
     for domain in "${ORK_DOMAIN_LIST[@]}"; do
         if [ -e "$dir/skip.$index" ]; then
@@ -498,6 +524,7 @@ ork_add_domains() {
         index=$((index + 1))
     done
     rm -rf "$dir"
+    ork_flush_entries
 }
 
 ork_commit_addresses() {

@@ -30,7 +30,17 @@ export {
 } from "./node-event-multiplexer.js";
 export { NODE_HEARTBEAT_MS } from "./node-link.js";
 export { listProjectCopyCandidates, listProjectCopyFiles } from "./node-project-copy-files.js";
-export { NODE_RELAY_PREFIX, parseRelayPath, relayHttp, relayUpgrade } from "./node-relay.js";
+export {
+  identityEventSink,
+  NODE_RELAY_PREFIX,
+  openIdentityEventStream,
+  parseRelayPath,
+  relayHttp,
+  relayUpgrade,
+  writeHeldRelayBytes,
+  type RelayClientEncoder,
+  type RelayEventSink,
+} from "./node-relay.js";
 export { approveSetupCommandsOnNodes } from "./node-setup-approvals.js";
 export { admitsWorkspaceCommand } from "./workspace-grant-scope.js";
 export { readSeedManifest } from "./node-seed.js";

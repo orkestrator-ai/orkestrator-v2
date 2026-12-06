@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   defaultOwners,
   explicitOwners,
+  effectiveRootFiles,
   testSelectors,
 } from "../source-guards/test-suite-ownership";
 
@@ -21,6 +22,27 @@ describe("test suite ownership model", () => {
       'Tier wrapper without "--"',
     );
     expect(() => testSelectors("vitest run")).toThrow("Not a bun test invocation");
+  });
+
+  test("a classified file dropped from the node command is unowned", () => {
+    const dom = "tests/unit/dom.test.ts";
+    const node = "tests/unit/node.test.ts";
+    const register = "tests/unit/todo-index.test.ts";
+    const files = [dom, node, register];
+    const commands = [
+      {
+        args: [
+          "test",
+          "./tests",
+          `--path-ignore-patterns=${node}`,
+          `--path-ignore-patterns=${register}`,
+        ],
+      },
+      { args: ["test", `./${register}`, `./${node}`, `--path-ignore-patterns=${register}`] },
+      { args: ["test", `./${register}`] },
+    ];
+    expect(effectiveRootFiles(files, commands)).toEqual(files);
+    expect(effectiveRootFiles(files, [commands[0]!, commands[2]!])).toEqual([dom, register]);
   });
 
   test("a file has the default owners whose selectors reach it, and explicit owners by path", () => {

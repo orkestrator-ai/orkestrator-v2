@@ -578,13 +578,13 @@ classifier with `--write` now and then to move new node-only files over.
 
 A node-set file that touches `window`, `document`, `HTMLElement`, `Element`
 or `Node` fails with a `NodeOnlyDomAccessError` that names the fix: remove it
-from the list (deleting a line by hand is always safe) or rerun the
-classifier. A dependency that only probes for a DOM (`typeof document` inside
+from the list or run `bun scripts/classify-root-test-files.ts --write <test-file>`. A dependency that only probes for a DOM (`typeof document` inside
 `node_modules`) reads `undefined` instead, as it would under plain Bun. The
-aggregate, `mise run test:files` and the rerun of a failing file all run a
+aggregate, its documentation register guard stage, `mise run test:files` and the rerun of a failing file all run a
 node-set file the same way. A plain `bun test <file>` from the repository root
 uses the DOM set's preload; add `ORKESTRATOR_TEST_NODE_ONLY=1` to run a
-node-set file as the aggregate does.
+node-set file as the aggregate does. When root has one worker, the aggregate
+holds one admission ticket across both invocations.
 
 Happy DOM replaces `fetch`, `Response`, `AbortController` and the timer and
 microtask queues, and it reports errors thrown from its queues instead of

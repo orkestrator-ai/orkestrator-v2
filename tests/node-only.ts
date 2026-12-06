@@ -17,6 +17,9 @@ export const GUARDED_DOM_GLOBALS = [
   "HTMLElement",
   "Element",
   "Node",
+  "localStorage",
+  "KeyboardEvent",
+  "FileReader",
 ] as const;
 
 export function nodeOnlyDomMessage(name: string): string {
@@ -24,7 +27,7 @@ export function nodeOnlyDomMessage(name: string): string {
     `\`${name}\` is not available: this test file is in the root group's node set ` +
     "(scripts/root-node-test-files.ts), which runs without the DOM preload. " +
     "Fix: remove the file from that list (or rerun " +
-    "`bun scripts/classify-root-test-files.ts`) so it runs in the DOM set."
+    "`bun scripts/classify-root-test-files.ts --write <test-file>`) so it runs in the DOM set."
   );
 }
 

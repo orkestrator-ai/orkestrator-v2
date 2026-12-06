@@ -2,11 +2,13 @@
 // from test-all.test.ts, which is over the file-size guideline and in the slow
 // tier; nothing here starts a process.
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { createTestAdmission } from "../../scripts/test-admission";
 import {
   buildConcurrentGroups,
   GUARD_STAGE_TEST_FILES,
-  MAX_AGGREGATE_TEST_WORKERS,
   planWorkers,
   runAllTests,
   type CommandResult,
@@ -44,7 +46,7 @@ describe("splitting the root group", () => {
     expect(splitRootWorkers(4)).toEqual({ dom: 2, node: 2, sequential: false });
   });
 
-  test("never uses more workers at once than the plan gave root, so the ceiling holds", () => {
+  test("never uses more workers at once than the plan gave root", () => {
     for (let cores = 1; cores <= 64; cores += 1) {
       const plan = planWorkers(cores);
       const groups = buildConcurrentGroups(cores);
@@ -56,12 +58,18 @@ describe("splitting the root group", () => {
         cores,
         concurrentRoot: Math.min(plan.root, Math.max(1, cores)),
       });
-      expect(
-        1 + plan.root + plan.bridges + plan.workspace * plan.workspaceConcurrency,
-      ).toBeLessThanOrEqual(MAX_AGGREGATE_TEST_WORKERS);
       for (const group of [dom!, node!])
         expect(group.args).toContain(`--parallel=${group.workers}`);
     }
+  });
+
+  test("16-core reservations include the workspace backend override", () => {
+    const groups = buildConcurrentGroups(16);
+    const workspace = groups.find(({ args }) => args.includes("test:workspace"));
+    expect(workspace?.workers).toBe(6);
+    expect(
+      groups.filter(({ after }) => !after).reduce((sum, group) => sum + (group.workers ?? 1), 0),
+    ).toBe(10);
   });
 
   test("on a 16-core host: the DOM set first, then the node set, one worker each", () => {
@@ -179,6 +187,63 @@ describe("running the split root group", () => {
     expect(environments.get(ROOT_NODE_GROUP)![NODE_ONLY_TEST_ENV]).toBe("1");
     expect(environments.get(ROOT_NODE_GROUP)!.TEST_ALL_MARKER).toBe("kept");
     expect(environments.get(ROOT_DOM_GROUP)![NODE_ONLY_TEST_ENV]).toBeUndefined();
+  });
+
+  test("an exclusive aggregate cannot take the suite between root invocations", async () => {
+    const fixture = mkdtempSync(path.join(tmpdir(), "root-lane-admission-"));
+    const env = {
+      ORKESTRATOR_TEST_GROUPS: "root",
+      ORKESTRATOR_TEST_SCHEDULER_DIR: fixture,
+      ORKESTRATOR_TEST_HOST_WORKERS: "16",
+      ORKESTRATOR_TEST_HOST_MEMORY_MIB: "8192",
+    };
+    const queued = Promise.withResolvers<void>();
+    mkdirSync(path.join(fixture, "competitor"));
+    const competitor = createTestAdmission(
+      path.join(fixture, "competitor"),
+      env,
+      (message) => {
+        if (message.startsWith("QUEUED")) queued.resolve();
+      },
+      { exclusiveSuite: true, usageScope: fixture, queuePollMs: 5 },
+    );
+    const events: string[] = [];
+    let otherRun: Promise<CommandResult> | undefined;
+    try {
+      const status = await runAllTests({
+        ...dependencies(16).deps,
+        env,
+        root: fixture,
+        createAdmission: (root, environment, log, options) =>
+          createTestAdmission(root, environment, log, {
+            ...options,
+            usageScope: fixture,
+            queuePollMs: 5,
+          }),
+        runGroup: async (group) => {
+          events.push(group.name);
+          if (group.name === ROOT_DOM_GROUP) {
+            otherRun = competitor.run(
+              { name: "competitor", command: "bun", args: [] },
+              async () => {
+                events.push("competitor");
+                return { status: 0 };
+              },
+            );
+            await queued.promise;
+          }
+          return { status: 0 };
+        },
+      });
+      expect(status).toBe(0);
+      expect((await otherRun)?.status).toBe(0);
+      expect(events).toEqual([ROOT_DOM_GROUP, ROOT_NODE_GROUP, "competitor"]);
+    } finally {
+      competitor.cancel();
+      await otherRun;
+      competitor.close();
+      rmSync(fixture, { recursive: true, force: true });
+    }
   });
 
   test("the node set still runs and reports when the DOM set failed", async () => {

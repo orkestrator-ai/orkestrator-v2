@@ -226,6 +226,7 @@ export const ROOT_NODE_TEST_FILES: readonly string[] = [
   "tests/unit/relay-bytes.test.ts",
   "tests/unit/relay-transcript-bytes.test.ts",
   "tests/unit/retired-todo-citations.test.ts",
+  "tests/unit/root-classifier.integration.test.ts",
   "tests/unit/root-node-set-guard.integration.test.ts",
   "tests/unit/root-test-sets.test.ts",
   "tests/unit/run-logged.test.ts",

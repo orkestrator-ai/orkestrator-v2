@@ -2,9 +2,11 @@
 // `bun test` processes. The unit checks of the guard are in
 // root-test-sets.test.ts.
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { runRegisterTests } from "../../scripts/guards";
+import { GUARD_STAGE_TEST_FILES } from "../../scripts/root-test-sets";
 import { NODE_ONLY_TEST_ENV } from "../node-only";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
@@ -56,5 +58,30 @@ describe("the root preload", () => {
     expect(output).toContain("NodeOnlyDomAccessError");
     expect(output).toContain("`document` is not available");
     expect(output).toContain("scripts/root-node-test-files.ts");
+  });
+
+  test("registers run with their classified preload and report browser globals", async () => {
+    const root = path.join(fixtureDirectory, "registers");
+    const nodeFile = GUARD_STAGE_TEST_FILES[0];
+    const domFile = "tests/unit/register-dom-fixture.test.ts";
+    mkdirSync(path.join(root, "tests/unit"), { recursive: true });
+    const preload = path.join(repositoryRoot, "tests/root-preload.ts");
+    writeFileSync(
+      path.join(root, "bunfig.toml"),
+      `[test]\npreload = [${JSON.stringify(preload)}]\n`,
+    );
+    writeFileSync(
+      path.join(root, domFile),
+      'import { expect, test } from "bun:test"; test("DOM register", () => expect(document).toBeDefined());',
+    );
+    writeFileSync(
+      path.join(root, nodeFile),
+      'import { expect, test } from "bun:test"; test("node register", () => expect(FileReader).toBeDefined());',
+    );
+    const outcome = await runRegisterTests(root, { files: [nodeFile, domFile] });
+    expect(outcome.problems).toHaveLength(1);
+    expect(outcome.problems[0]).toContain("NodeOnlyDomAccessError");
+    expect(outcome.problems[0]).toContain("`FileReader` is not available");
+    expect(outcome.problems[0]).toContain("--write <test-file>");
   });
 });

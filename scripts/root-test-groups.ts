@@ -18,7 +18,7 @@ export const ROOT_NODE_GROUP = "root node-only tests";
  * two or more they run side by side and split the root share (the DOM set,
  * the heavier one, takes the odd worker); with one they run one after the
  * other in the same lane. Either way the root group never uses more workers
- * than `planWorkers` gave it, so the aggregate ceiling is unchanged.
+ * than `planWorkers` gave it.
  */
 export function splitRootWorkers(rootWorkers: number): {
   dom: number;

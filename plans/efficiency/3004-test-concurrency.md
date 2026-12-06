@@ -50,10 +50,10 @@ host-wide lock, so this bounds how many changes a host can validate per hour.
 
 ## Tests
 
-- [x] `tests/unit/test-all.test.ts` covers the two root invocations and their worker counts within the 8-worker ceiling.
+- [x] `tests/unit/test-all.test.ts` covers the root invocations and their shared worker allocation.
 - [x] The guard for V-7: a node-set file that needs the DOM fails with the naming message.
 - [ ] ~~Admission tests: with the gate on, a second run is admitted under headroom and queued without it; with the gate off, behaviour is today's.~~ Struck 2026-12-06: they belong to "V-1, if chosen", which awaits Decision 1; admission is unchanged.
-- [ ] `mise run test:full` passes with the split. Open 2026-12-06: not passing on this host for reasons outside this item (see Notes, "Slow tier with the split"); the pipeline's validation runs it on the committed branch.
+- ~~`mise run test:full` passes with the split.~~ Struck 2026-12-06. The recorded default command stopped at the startup handoff source guard and the slow command exited nonzero, including WebKit launch failures. There is no passing full-suite result for this experiment.
 
 ## Invariants to keep
 
@@ -165,12 +165,12 @@ build output"), which fails alone on `main` at `5124c9a58` (it expects
 | 3 | A | 364.5 s | 360.8 s | 80.5 s | 76.2 s | 59.4 s | 0.2 s | — |
 | 3 | B | 345.4 s | 345.1 s | 84.0 s | 75.4 s | 123.3 s | 75.8 s | bridges 54 s, protocol 76 s |
 
-Group durations include the time a group queued for slots.
+Group durations include time queued for slots. Pair wall time runs from A’s launch to the last completion, using the recorded five-second start offset for B.
 
 | Repeat | Both finished | Peak memory over idle | Min available | Peak / mean load | CPU pressure peak / mean (some avg10) | Memory pressure | Core dumps |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 377.1 s | 8.9 GiB | 33.6 GiB | 25.6 / 19.8 | 32.9 % / 18.8 % | 0 | 0 |
-| 2 | 358.4 s | 8.9 GiB | 33.2 GiB | 27.0 / 22.2 | 33.2 % / 23.5 % | 0 | 0 |
+| 1 | 382.1 s | 8.9 GiB | 33.6 GiB | 25.6 / 19.8 | 32.9 % / 18.8 % | 0 | 0 |
+| 2 | 363.4 s | 8.9 GiB | 33.2 GiB | 27.0 / 22.2 | 33.2 % / 23.5 % | 0 | 0 |
 | 3 | 364.5 s | 9.0 GiB | 33.1 GiB | 24.9 / 22.1 | 33.9 % / 23.9 % | 0 | 0 |
 
 Swap stayed at its idle 0.9 GiB throughout. CPU `full` pressure stayed 0.
@@ -183,9 +183,10 @@ SIGTERM/SIGSEGV class (no signal exit, no crash line, no core dump):
 - repeat 1, run B: `packages/protocol/src/node/preview-websocket.test.ts`,
   new flake case [10123](../../docs/tests/flaky-tests/previews-annotations-and-gateway/10123-preview-websocket-overlapped-aggregate-runs.md);
 - repeat 3, run A: `apps/backend/tests/gateway-sse-gzip-routes.test.ts`,
-  a real recurrence of resolved case
-  [9931](../../docs/tests/flaky-tests/previews-annotations-and-gateway/9931-gzip-sse-reconnect-first-upstream-wait.md)
-  (`mise run flaky:recurrence` verdict), reopened.
+  a file-level observation recorded alongside resolved case
+  [9931](../../docs/tests/flaky-tests/previews-annotations-and-gateway/9931-gzip-sse-reconnect-first-upstream-wait.md).
+  The tested base contains the old fix. The failing assertion is unknown, so
+  the case remains resolved.
 
 Neither reproduced under single-core contention afterwards (10 and 5 reruns
 each, all passing). The failing test names and messages were not retained:
@@ -194,9 +195,9 @@ artifacts, which this work was not permitted to read.
 
 ### What the figures say
 
-- **Throughput.** Two validations finished in 358–377 s (mean 367 s) side
+- **Throughput.** Two validations finished in 363–382 s (mean 370 s) side
   by side, against a mean of 251 s each alone, 502 s one after the other:
-  27 % less time for two runs.
+  26 % less time for two runs.
 - **Latency.** Each overlapped run took 339–377 s (mean 356 s), 42 % longer
   than alone. The workspace group (the long pole) slowed from 240–267 s to
   339–376 s.
@@ -204,8 +205,9 @@ artifacts, which this work was not permitted to read.
   memory pressure, no swap growth). CPU was contended: load averaged about 22
   on 16 cores and the CPU `some` pressure averaged 19–24 %, peaking at 34 %.
 - **Failures.** No crash class in nine runs. Two load-only test failures in
-  six overlapped runs (none in three alone): each would turn a validation red
-  until its file is rerun alone, which the aggregate already does.
+  six overlapped runs (none in three alone): both left the original validation red. A passing isolated rerun classifies
+  the failure. A new passing validation or an applicable merge decision is
+  still needed.
 
 ### Recommendation for Decision 1 (for the maintainer)
 
@@ -215,7 +217,7 @@ with a CPU pressure ceiling near the 20–25 % the overlapped runs averaged so
 a third run cannot join; keep the mutex as the default and the fallback.
 The figures meet the plan's condition (no crash class, slowdown less than
 proportional), but three clean repeats are weak evidence for an intermittent
-crash, and the two load flakes (10123, 9931) should be fixed or watched
+crash, and case 10123 and the unidentified gateway SSE failure warrant follow-up
 before it becomes a default. Keeping one run per host remains safe; raising
 the 8-worker ceiling for a single run was not measured here.
 
@@ -241,12 +243,17 @@ the 8-worker ceiling for a single run was not measured here.
 - **Shape.** The root group's two invocations share the workers `planWorkers`
   gave root: on hosts of eight cores or more (one root worker) the node set
   starts when the DOM set finishes, in the same lane; with two or more root
-  workers they run side by side and split them. The aggregate ceiling is
-  unchanged (`tests/unit/test-all-root-split.test.ts` checks 1 to 64 cores).
+  workers they run side by side and split them. A single admission ticket
+  holds the sequential lane across both invocations. The split preserves
+  root’s allocation (`tests/unit/test-all-root-split.test.ts` checks 1 to 64
+  cores). On 16 cores the existing backend override makes planned group
+  reservations total 10 slots: six workspace slots and four across root,
+  bridges and protocol. The eight-worker planning constant predates this
+  split and does not include that override.
   `mise run test:files` and the failing-file rerun run a node-set file the
   same way.
 - **Guard.** A node-set file that touches `window`, `document`,
-  `HTMLElement`, `Element` or `Node` fails with `NodeOnlyDomAccessError`,
+  `HTMLElement`, `Element`, `Node`, `localStorage`, `KeyboardEvent` or `FileReader` fails with `NodeOnlyDomAccessError`,
   naming the list and the classifier
   (`tests/unit/root-node-set-guard.integration.test.ts` runs a fixture both
   ways). A new file is in the DOM set until the classifier moves it.
@@ -274,7 +281,7 @@ and the three `content-server.engines-webkit-*.test.ts` files cannot launch
 WebKit on this host (Playwright reports missing system libraries, `libicu74`
 and `libxml2`; installing them needs root, which this work may not use). With
 the default tier's `package-config.test.ts` failure, `mise run test:full`
-cannot pass here until those are fixed, so its box stays open.
+did not have a passing result in this measurement round. The checklist records that gap.
 
 ### Found on `main`, not fixed here
 
@@ -297,4 +304,4 @@ fails the root typecheck (`window.orkestrator` at line 198). They are left to
 
 ## Work log
 
-- 2026-12-06: built the V-7 split, ran the baseline and the V-1 experiment on beelink2, recorded flake cases 10123 and 9931; Decision 1 awaits the maintainer.
+- 2026-12-06: built the V-7 split, ran the baseline and the V-1 experiment on beelink2, recorded case 10123 and a file-level observation in case 9931; Decision 1 awaits the maintainer.

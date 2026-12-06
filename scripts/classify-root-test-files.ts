@@ -26,7 +26,7 @@ import { ROOT_TEST_PATHS } from "./test-all";
 import { isBunTestFile, listTestFiles } from "./test-files";
 
 const root = path.resolve(import.meta.dir, "..");
-const LIST_FILE = path.join(root, "scripts/root-node-test-files.ts");
+const LIST_FILE = "scripts/root-node-test-files.ts";
 const FILE_TIMEOUT_MS = 10 * 60 * 1_000;
 const OUTPUT_TAIL_BYTES = 4_000;
 
@@ -63,7 +63,13 @@ interface FileRun {
   tail: string;
 }
 
-function runFile(file: string, nodeOnly: boolean): Promise<FileRun> {
+function runFile(
+  file: string,
+  nodeOnly: boolean,
+  cwd: string,
+  timeoutMs: number,
+  active: Set<() => void>,
+): Promise<FileRun> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.NODE_ENV;
   delete env[NODE_ONLY_TEST_ENV];
@@ -74,7 +80,7 @@ function runFile(file: string, nodeOnly: boolean): Promise<FileRun> {
       process.execPath,
       ["test", `./${file}`, "--parallel=1", "--only-failures"],
       {
-        cwd: root,
+        cwd,
         env,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
@@ -87,16 +93,22 @@ function runFile(file: string, nodeOnly: boolean): Promise<FileRun> {
     child.stdout.on("data", keep);
     child.stderr.on("data", keep);
     let timedOut = false;
+    // Our own detached child: its process group is ours to signal.
+    const terminate = () => {
+      if (!child.pid) return;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    };
+    active.add(terminate);
     const timer = setTimeout(() => {
       timedOut = true;
-      // Our own detached child: its process group is ours to signal.
-      if (child.pid) {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {}
-      }
-    }, FILE_TIMEOUT_MS);
+      terminate();
+    }, timeoutMs);
     const settle = (status: number | null) => {
+      active.delete(terminate);
       clearTimeout(timer);
       resolve({ status, ms: performance.now() - startedAt, timedOut, tail });
     };
@@ -105,12 +117,17 @@ function runFile(file: string, nodeOnly: boolean): Promise<FileRun> {
   });
 }
 
-async function pool<T, R>(items: readonly T[], jobs: number, work: (item: T) => Promise<R>) {
+async function pool<T, R>(
+  items: readonly T[],
+  jobs: number,
+  work: (item: T) => Promise<R>,
+  interrupted: () => boolean,
+) {
   const results: R[] = Array.from({ length: items.length });
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(jobs, items.length) }, async () => {
-      while (next < items.length) {
+      while (!interrupted() && next < items.length) {
         const index = next++;
         results[index] = await work(items[index]!);
       }
@@ -135,7 +152,40 @@ function median(values: number[]): number {
   return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
 
-async function main(argv: readonly string[]): Promise<number> {
+export async function runClassifier(
+  argv: readonly string[],
+  cwd = root,
+  timeoutMs = FILE_TIMEOUT_MS,
+): Promise<number> {
+  const active = new Set<() => void>();
+  let exitCode = 0;
+  const signals = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 } as const;
+  const handlers = (Object.keys(signals) as (keyof typeof signals)[]).map((signal) => {
+    const interrupt = () => {
+      exitCode ||= signals[signal];
+      for (const terminate of active) terminate();
+    };
+    process.on(signal, interrupt);
+    return { signal, interrupt };
+  });
+  try {
+    return await classify(
+      argv,
+      cwd,
+      (file, nodeOnly) => runFile(file, nodeOnly, cwd, timeoutMs, active),
+      () => exitCode,
+    );
+  } finally {
+    for (const { signal, interrupt } of handlers) process.off(signal, interrupt);
+  }
+}
+
+async function classify(
+  argv: readonly string[],
+  cwd: string,
+  executeFile: (file: string, nodeOnly: boolean) => Promise<FileRun>,
+  interrupted: () => number,
+): Promise<number> {
   const write = argv.includes("--write");
   const measure = argv.includes("--measure");
   const jobs = Math.max(
@@ -145,7 +195,7 @@ async function main(argv: readonly string[]): Promise<number> {
   const named = argv
     .filter((argument) => !argument.startsWith("--"))
     .map((file) => file.replace(/^\.\//, ""));
-  const all = rootTestFiles();
+  const all = rootTestFiles(cwd);
   const unknown = named.filter((file) => !all.includes(file));
   if (unknown.length > 0) {
     console.error(`Not root test files: ${unknown.join(", ")}`);
@@ -154,12 +204,18 @@ async function main(argv: readonly string[]): Promise<number> {
   const files = named.length > 0 ? named : all;
   console.log(`Classifying ${files.length} root test files, ${jobs} at a time…`);
   let done = 0;
-  const runs = await pool(files, jobs, async (file) => {
-    const run = await runFile(file, true);
-    done += 1;
-    if (done % 25 === 0 || done === files.length) console.log(`  ${done}/${files.length}`);
-    return run;
-  });
+  const runs = await pool(
+    files,
+    jobs,
+    async (file) => {
+      const run = await executeFile(file, true);
+      done += 1;
+      if (done % 25 === 0 || done === files.length) console.log(`  ${done}/${files.length}`);
+      return run;
+    },
+    () => Boolean(interrupted()),
+  );
+  if (interrupted()) return interrupted();
   const node: string[] = [];
   const dom: { file: string; why: string }[] = [];
   files.forEach((file, index) => {
@@ -181,11 +237,17 @@ async function main(argv: readonly string[]): Promise<number> {
     console.log(
       `\nTiming ${node.length} node files with and without the DOM preload, ${jobs} at a time…`,
     );
-    const pairs = await pool(node, jobs, async (file) => {
-      const withDom = await runFile(file, false);
-      const without = await runFile(file, true);
-      return { file, withDom, without };
-    });
+    const pairs = await pool(
+      node,
+      jobs,
+      async (file) => {
+        const withDom = await executeFile(file, false);
+        const without = interrupted() ? withDom : await executeFile(file, true);
+        return { file, withDom, without };
+      },
+      () => Boolean(interrupted()),
+    );
+    if (interrupted()) return interrupted();
     const both = pairs.filter((pair) => pair.withDom.status === 0 && pair.without.status === 0);
     const deltas = both.map((pair) => pair.withDom.ms - pair.without.ms);
     const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
@@ -201,13 +263,11 @@ async function main(argv: readonly string[]): Promise<number> {
 
   if (write) {
     const kept =
-      named.length > 0
-        ? ROOT_NODE_TEST_FILES.filter((file) => !named.includes(file) && all.includes(file))
-        : [];
-    writeFileSync(LIST_FILE, renderNodeTestFileList([...kept, ...node]));
-    console.log(`\nWrote ${path.relative(root, LIST_FILE)}.`);
+      named.length > 0 ? ROOT_NODE_TEST_FILES.filter((file) => !named.includes(file)) : [];
+    writeFileSync(path.join(cwd, LIST_FILE), renderNodeTestFileList([...kept, ...node]));
+    console.log(`\nWrote ${LIST_FILE}.`);
   }
   return 0;
 }
 
-if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = await runClassifier(process.argv.slice(2));

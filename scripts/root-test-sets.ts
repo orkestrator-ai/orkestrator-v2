@@ -35,3 +35,30 @@ export function isRootNodeTestFile(file: string): boolean {
 
 /** The environment the node set's invocation adds. */
 export const ROOT_NODE_TEST_ENV: Readonly<Record<string, string>> = { [NODE_ONLY_TEST_ENV]: "1" };
+
+/**
+ * Bun test files the guard stage runs whole (the documentation registers).
+ * The root group leaves them out once the stage has passed in the same run.
+ */
+export const GUARD_STAGE_TEST_FILES = [
+  "tests/unit/flaky-tests-index.test.ts",
+  "tests/unit/todo-index.test.ts",
+  "tests/unit/number-claims.test.ts",
+] as const;
+
+/** Register invocations share the same preload classification as aggregate and focused root tests. */
+export function registerTestInvocations(files: readonly string[] = GUARD_STAGE_TEST_FILES) {
+  const node = files.filter(isRootNodeTestFile);
+  const dom = files.filter((file) => !isRootNodeTestFile(file));
+  return [dom, node]
+    .filter((set) => set.length > 0)
+    .map((set) => ({
+      args: [
+        "test",
+        ...set.map((file) => `./${file}`),
+        `--parallel=${set.length}`,
+        "--only-failures",
+      ],
+      env: { [NODE_ONLY_TEST_ENV]: set === node ? "1" : "0" },
+    }));
+}

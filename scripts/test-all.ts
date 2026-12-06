@@ -65,7 +65,12 @@ import {
   type GitRunner,
 } from "./test-files";
 import { testTier, tierArguments, type TestTier } from "./test-tiers";
-import { ROOT_NODE_TEST_ENV, isRootNodeTestFile } from "./root-test-sets";
+import {
+  GUARD_STAGE_TEST_FILES,
+  NODE_ONLY_TEST_ENV,
+  ROOT_NODE_TEST_ENV,
+  isRootNodeTestFile,
+} from "./root-test-sets";
 import { buildRootGroups } from "./root-test-groups";
 import { TEST_TEMP_SWEPT_ENV } from "../tests/temp-sweep";
 import { sweepTestTempDirs } from "../tests/test-temp-sweeps";
@@ -151,6 +156,7 @@ export interface TestGroup {
 export interface TestAllDependencies {
   /** Runs one group to completion, capturing its output. */
   runGroup: (group: TestGroup, env: NodeJS.ProcessEnv) => Promise<CommandResult>;
+  createAdmission?: typeof createTestAdmission;
   exists: (target: string) => boolean;
   platform: NodeJS.Platform;
   env: NodeJS.ProcessEnv;
@@ -1093,15 +1099,7 @@ export const GUARD_STAGE: TestGroup = {
   timeoutMs: 5 * 60 * 1_000,
 };
 
-/**
- * Bun test files the guard stage runs whole (the documentation registers).
- * The root group leaves them out once the stage has passed in the same run.
- */
-export const GUARD_STAGE_TEST_FILES = [
-  "tests/unit/flaky-tests-index.test.ts",
-  "tests/unit/todo-index.test.ts",
-  "tests/unit/number-claims.test.ts",
-] as const;
+export { GUARD_STAGE_TEST_FILES } from "./root-test-sets";
 
 /** Whether this run starts with the guard stage: it stands in for root-group checks. */
 export function runsGuardStage(
@@ -1571,11 +1569,16 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
   try {
     tier = testTier(dependencies.env);
     selection = selectedTestGroups(dependencies.env);
-    if (usesDefaultRunner)
-      admission = createTestAdmission(dependencies.root, dependencies.env, dependencies.log, {
-        // Affected runs are small; complete runs queue behind each other.
-        exclusiveSuite: !affected && dependencies.env[TEST_ALLOW_CONCURRENT_ENV] !== "1",
-      });
+    if (usesDefaultRunner || dependencies.createAdmission)
+      admission = (dependencies.createAdmission ?? createTestAdmission)(
+        dependencies.root,
+        dependencies.env,
+        dependencies.log,
+        {
+          // Affected runs are small; complete runs queue behind each other.
+          exclusiveSuite: !affected && dependencies.env[TEST_ALLOW_CONCURRENT_ENV] !== "1",
+        },
+      );
   } catch (error) {
     dependencies.log(`INCOMPLETE: ${error instanceof Error ? error.message : String(error)}`);
     return 75;
@@ -1590,7 +1593,9 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
   // would outlive it, keep holding ports, and race the next run that the now
   // ownerless lease no longer blocks.
   const interruptSignals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+  let interrupted = false;
   const handleInterrupt = (signal: NodeJS.Signals) => {
+    interrupted = true;
     const trees = terminateActiveGroups("SIGTERM");
     dependencies.log(`\nReceived ${signal}; terminating ${trees} group process tree(s)…`);
     // Anything still alive after the grace period is not going to exit on its
@@ -1704,6 +1709,7 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
     // app) loads React's production build, which has no `act`, and fails every
     // component test in groups that Turbo does not already filter.
     delete sanitizedEnvironment.NODE_ENV;
+    delete sanitizedEnvironment[NODE_ONLY_TEST_ENV];
     // Test builds must stay unstamped and share their cache across commits,
     // even when the caller is running inside a stamped build environment.
     delete sanitizedEnvironment.ORKESTRATOR_BUILD_COMMIT;
@@ -1773,29 +1779,51 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
     const startedAt = Date.now();
     let completedCount = 0;
 
-    const runTestGroup = async (group: TestGroup): Promise<CompletedGroup> => {
-      const groupStartedAt = Date.now();
-      running.set(group.name, groupStartedAt);
-      const result = await runGroup(
-        group,
-        group.env ? { ...runEnvironment, ...group.env } : runEnvironment,
-      ).finally(() => running.delete(group.name));
-      const completed = { group, result, elapsedMs: Date.now() - groupStartedAt };
+    const execute = (group: TestGroup) =>
+      dependencies.runGroup(group, { ...runEnvironment, ...group.env });
+    const finishGroup = (completed: CompletedGroup) => {
+      const { group, result, elapsedMs } = completed;
       completedCount += 1;
-      // Appended only when host admission measured the group, so every other
-      // run keeps its finish line exactly.
+      const incomplete =
+        result.infrastructureError || result.timeoutReason || result.outputLimitExceeded;
       const observed =
         result.observedCores !== undefined && result.reservedSlots !== undefined
           ? `, observed ${result.observedCores.toFixed(1)} cores of ${result.reservedSlots} slots`
           : "";
       dependencies.log(
-        `${result.infrastructureError || result.timeoutReason || result.outputLimitExceeded ? "INCOMPLETE" : result.status === 0 ? "PASS" : "FAIL"} ${group.name} finished (${completedCount}/${groups.length}, ${formatDuration(completed.elapsedMs)}${observed})`,
+        `${incomplete ? "INCOMPLETE" : result.status === 0 ? "PASS" : "FAIL"} ${group.name} finished (${completedCount}/${groups.length}, ${formatDuration(elapsedMs)}${observed})`,
       );
       return completed;
     };
+    const runTestGroup = async (group: TestGroup, next?: TestGroup): Promise<CompletedGroup[]> => {
+      const groupStartedAt = Date.now();
+      running.set(group.name, groupStartedAt);
+      let firstResult: CompletedGroup | undefined;
+      let nextResult: CompletedGroup | undefined;
+      const executeLane = async (admitted: TestGroup): Promise<CommandResult> => {
+        const first = await execute(admitted);
+        if (!next || interrupted) return first;
+        running.delete(group.name);
+        firstResult = finishGroup({ group, result: first, elapsedMs: Date.now() - groupStartedAt });
+        const nextStartedAt = Date.now();
+        running.set(next.name, nextStartedAt);
+        const result = await execute({ ...next, onSpawn: admitted.onSpawn }).finally(() =>
+          running.delete(next.name),
+        );
+        nextResult = finishGroup({ group: next, result, elapsedMs: Date.now() - nextStartedAt });
+        // Keep lane-level admission metadata, with no single-invocation CPU sample.
+        return { ...first, cpu: undefined };
+      };
+      const result = await (
+        admission ? admission.run(group, executeLane) : executeLane(group)
+      ).finally(() => running.delete(group.name));
+      if (firstResult) firstResult.result = result;
+      else firstResult = finishGroup({ group, result, elapsedMs: Date.now() - groupStartedAt });
+      return nextResult ? [firstResult, nextResult] : [firstResult];
+    };
     const workspace = groups.find((group) => group.args.includes("test:workspace"));
     const workspaceRun = workspace && runTestGroup(workspace);
-    const startGroup = async (group: TestGroup): Promise<CompletedGroup> => {
+    const startGroup = async (group: TestGroup): Promise<CompletedGroup[]> => {
       if (group === workspace) return workspaceRun!;
       // The workspace task can rebuild CLI output while its tests read it.
       // Finish the entire task before the focused runner rebuilds that output.
@@ -1805,25 +1833,15 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       ) {
         await workspaceRun;
       }
-      return runTestGroup(group);
+      return runTestGroup(
+        group,
+        groups.find((candidate) => candidate.after === group.name),
+      );
     };
-    // A group with `after` waits for that group to finish, whatever its
-    // outcome. The callback runs in declaration order, so the group it waits
-    // for is already registered.
-    const groupRuns = new Map<string, Promise<CompletedGroup>>();
-    const groupResults = await Promise.all(
-      groups.map((group) => {
-        const predecessor = group.after ? groupRuns.get(group.after) : undefined;
-        const run = predecessor
-          ? predecessor.then(
-              () => startGroup(group),
-              () => startGroup(group),
-            )
-          : startGroup(group);
-        groupRuns.set(group.name, run);
-        return run;
-      }),
-    );
+    // A sequential root lane holds a single ticket until both invocations settle.
+    const groupResults = (
+      await Promise.all(groups.filter((group) => !group.after).map(startGroup))
+    ).flat();
     // The guard stage's log is retained or deleted with the groups'.
     const results = [...guardResults, ...groupResults];
 

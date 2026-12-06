@@ -1,7 +1,7 @@
 # Gateway gzip SSE reconnect: first request did not reach upstream in 2 s
 
 - **ID:** 9931
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-10
 
 Test: `gzip proxied event stream directly > a reconnect sends its cursor upstream and starts a fresh gzip stream`
@@ -87,11 +87,12 @@ either test's own assertions. Cause still unconfirmed.
 - **Reproduced:** no — the unchanged code passed under the same contention; the evidence is the removed deadline, not a reproduced failure, which is weaker.
 - **Stress:** `mise run test:logged -- --name gw-cont3 -- bun scripts/test-under-contention.ts --core 4 --burners 6 -- bash -c 'cd apps/backend && bun test tests/gateway-events.test.ts tests/gateway-proxy.test.ts tests/gateway-sse-gzip-routes.test.ts --preload ../../tests/setup-node.ts --parallel=1'` passed (65.9 s); each file also passed alone with `--rerun-each=2` (208, 66 and 190 tests).
 
-## Recurrence 2026-12-06 (reopened)
+## File-level observation 2026-12-06
 
-Counted with `mise run flaky:recurrence -- 9931 --base 5124c9a58 --registry-ref origin/main`
-(verdict: resolved, and the base contains its fix `6302f96c69`; a real
-recurrence). The case is reopened.
+`mise run flaky:recurrence -- 9931 --base 5124c9a58 --registry-ref origin/main`
+confirmed that the tested base includes fix `6302f96c69`. The test name and
+failure signature are unknown. This observation leaves the case resolved
+until a matching failure is identified.
 
 - **Branch:** `concurrency-overlap-test-4ee8277950fb-r1` (efficiency item
   3004), base `5124c9a58` (`main`), tested commit `04809f4ec`. The branch

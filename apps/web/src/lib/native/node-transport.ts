@@ -79,7 +79,11 @@ export const TERMINAL_OUTPUT_EVENT_PREFIX = "terminal-output-";
 const EVENT_SOURCE_CLOSED = 2;
 /** How long a shared-stream filter narrowing waits for its siblings. */
 const TERMINAL_FILTER_NARROW_DELAY_MS = 50;
-/** Give a current gateway's first frame time to arrive before legacy fallback. */
+/**
+ * A current gateway's stream id is the terminal stream's first frame, so it
+ * can trail the open by a moment. A filter change in this window after the
+ * open waits up to this long for the id before replacing the stream.
+ */
 export const TERMINAL_STREAM_IDENTITY_WAIT_MS = 1_000;
 /** An unanswered mutation leaves the live stream's filter unknown. */
 export const TERMINAL_FILTER_UPDATE_TIMEOUT_MS = 4_000;
@@ -477,6 +481,12 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
    * changes still replace the stream.
    */
   let sharedTerminalStreamId: string | null = null;
+  /**
+   * When the open shared stream opened, while it may still announce its id;
+   * `null` before the open and once the wait for the id has run out.
+   */
+  let sharedTerminalOpenedAt: number | null = null;
+  /** Armed only while a filter change waits for the stream id. */
   let sharedTerminalIdentityTimer: ReturnType<typeof setTimeout> | null = null;
   /** The last revision sent for this connection's filter; restarts per connection. */
   let sharedTerminalFilterRevision = 0;
@@ -925,11 +935,48 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     sharedTerminalSubscribedEvents = null;
     sharedTerminalConnectionOpen = false;
     sharedTerminalStreamId = null;
+    sharedTerminalOpenedAt = null;
     clearSharedTerminalIdentityTimer();
     sharedTerminalFilterRevision = 0;
     const update = sharedTerminalFilterUpdate;
     sharedTerminalFilterUpdate = null;
     update?.cancel();
+  };
+
+  /**
+   * Whether a filter change has to wait for the open stream's id. A change
+   * within `TERMINAL_STREAM_IDENTITY_WAIT_MS` of the open, before the id, may
+   * be racing a current gateway's first frame: replacing the stream then would
+   * cost every terminal on it a snapshot read the in-place change avoids. Such
+   * a change waits only until that window ends; the id's arrival or the
+   * timer refreshes.
+   * Once the window has passed without an id, the stream is an older
+   * backend's and changes replace it at once.
+   *
+   * The timer is armed only for a change that waits, so a stream whose filter
+   * never changes schedules nothing.
+   */
+  const awaitSharedTerminalIdentity = (): boolean => {
+    if (sharedTerminalIdentityTimer) return true;
+    if (
+      !sharedTerminalConnection ||
+      !sharedTerminalConnectionOpen ||
+      sharedTerminalStreamId ||
+      sharedTerminalOpenedAt === null
+    ) {
+      return false;
+    }
+    const remainingMs = sharedTerminalOpenedAt + TERMINAL_STREAM_IDENTITY_WAIT_MS - livenessNow();
+    if (remainingMs <= 0) return false;
+
+    sharedTerminalIdentityTimer = setTimeout(() => {
+      sharedTerminalIdentityTimer = null;
+      // No id in time: the stream's backend predates the in-place change.
+      sharedTerminalOpenedAt = null;
+      refreshSharedTerminalConnection();
+    }, remainingMs);
+    sharedTerminalIdentityTimer.unref?.();
+    return true;
   };
 
   const clearSharedTerminalReconnectTimer = () => {
@@ -1038,7 +1085,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
         return;
       }
 
-      if (events.length > 0 && sharedTerminalIdentityTimer) return;
+      if (events.length > 0 && awaitSharedTerminalIdentity()) return;
 
       // The open stream can change its filter in place: no terminal it already
       // carries loses a frame, so none of them reads a snapshot. An empty
@@ -1089,11 +1136,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
           if (sharedTerminalConnection !== connection) return;
           sharedTerminalConnectionOpen = true;
           sharedTerminalBackoff.connected();
-          sharedTerminalIdentityTimer = setTimeout(() => {
-            sharedTerminalIdentityTimer = null;
-            refreshSharedTerminalConnection();
-          }, TERMINAL_STREAM_IDENTITY_WAIT_MS);
-          sharedTerminalIdentityTimer.unref?.();
+          sharedTerminalOpenedAt = livenessNow();
           for (const event of subscribedEvents) {
             const stream = terminalEventStreams.get(event);
             if (stream && !stream.closed && stream.fallbackActive) {

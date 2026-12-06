@@ -5,6 +5,7 @@ import {
   TERMINAL_STREAM_IDENTITY_WAIT_MS,
 } from "./node-transport";
 import { createBrowserGatewayApi, disposeBrowserGatewayApi } from "./web-gateway";
+import { MockEventSource } from "./web-gateway.test-support";
 
 /**
  * A backend that announces its terminal stream's id changes that stream's
@@ -20,6 +21,7 @@ afterEach(() => {
   for (const api of apis.splice(0)) disposeBrowserGatewayApi(api);
   globalThis.fetch = originalFetch;
   globalThis.EventSource = originalEventSource;
+  MockEventSource.instances = [];
 });
 
 async function flush() {
@@ -115,10 +117,11 @@ function fakeGateway(
   };
 }
 
-function bearerApi() {
+function bearerApi(eventReconnectNow = () => 0) {
   const api = createBrowserGatewayApi({
     baseUrl: "https://workstation.tailnet.ts.net",
     token: "direct-token-123456",
+    eventReconnectNow,
   });
   apis.push(api);
   return api;
@@ -216,28 +219,64 @@ test("a terminal is ready only once the gateway has applied the widened filter",
   expect(gateway.streams).toHaveLength(1);
 });
 
-test("an older backend that announces no stream id still works by replacing the stream", async () => {
+test.each([0, 900])(
+  "an older backend replaces the stream at the original deadline after a filter change at %i ms",
+  async (elapsedMs) => {
+    const identityWait = installControlledTimeout(TERMINAL_STREAM_IDENTITY_WAIT_MS - elapsedMs);
+    const gateway = fakeGateway();
+    let now = 0;
+    const api = bearerApi(() => now);
+    try {
+      const payloads = { a: [] as unknown[], b: [] as unknown[] };
+      api.listen("terminal-output-a", (payload) => payloads.a.push(payload));
+      await api.eventStreamReady("terminal-output-a");
+      expect(identityWait.pendingCount()).toBe(0);
+
+      now += elapsedMs;
+      api.listen("terminal-output-b", (payload) => payloads.b.push(payload));
+      await flush();
+      expect(gateway.streams).toHaveLength(1);
+      expect(gateway.streams[0]!.signal.aborted).toBe(false);
+      expect(identityWait.pendingCount()).toBe(1);
+
+      now = TERMINAL_STREAM_IDENTITY_WAIT_MS;
+      expect(identityWait.advance()).toBe(1);
+      await api.eventStreamReady("terminal-output-b");
+      expect(gateway.filterCalls).toEqual([]);
+      expect(gateway.streams).toHaveLength(2);
+      expect(gateway.streams[0]!.signal.aborted).toBe(true);
+      expect(gateway.streams[1]!.events).toEqual(["terminal-output-a", "terminal-output-b"]);
+      // The terminal already connected missed output during the swap.
+      expect(desyncs(payloads.a)).toBe(1);
+      expect(desyncs(payloads.b)).toBe(0);
+      identityWait.assertDrained();
+    } finally {
+      disposeBrowserGatewayApi(api);
+      identityWait.restore();
+    }
+  },
+);
+
+test("an older backend's stream past the identity window is replaced at once, with no wait armed", async () => {
   const identityWait = installControlledTimeout(TERMINAL_STREAM_IDENTITY_WAIT_MS);
   try {
     const gateway = fakeGateway();
-    const api = bearerApi();
-    const payloads = { a: [] as unknown[], b: [] as unknown[] };
-    api.listen("terminal-output-a", (payload) => payloads.a.push(payload));
-    await flush();
+    let now = 0;
+    const api = bearerApi(() => now);
+    api.listen("terminal-output-a", () => undefined);
     await api.eventStreamReady("terminal-output-a");
-
-    api.listen("terminal-output-b", (payload) => payloads.b.push(payload));
+    // An open stream whose filter does not change schedules nothing.
     await flush();
-    expect(gateway.streams).toHaveLength(1);
-    expect(identityWait.advance()).toBe(1);
+    expect(identityWait.pendingCount()).toBe(0);
+
+    now += TERMINAL_STREAM_IDENTITY_WAIT_MS;
+    api.listen("terminal-output-b", () => undefined);
+    await flush();
     await api.eventStreamReady("terminal-output-b");
+    expect(identityWait.pendingCount()).toBe(0);
     expect(gateway.filterCalls).toEqual([]);
     expect(gateway.streams).toHaveLength(2);
     expect(gateway.streams[0]!.signal.aborted).toBe(true);
-    expect(gateway.streams[1]!.events).toEqual(["terminal-output-a", "terminal-output-b"]);
-    // The terminal already connected missed output during the swap.
-    expect(desyncs(payloads.a)).toBe(1);
-    expect(desyncs(payloads.b)).toBe(0);
     disposeBrowserGatewayApi(api);
     identityWait.assertDrained();
   } finally {
@@ -245,22 +284,92 @@ test("an older backend that announces no stream id still works by replacing the 
   }
 });
 
-test("a filter change waits for the delayed stream identity", async () => {
+test("a delayed stream identity cancels the pending wait and widens the stream in place", async () => {
+  const identityWait = installControlledTimeout(100);
   const gateway = fakeGateway();
-  const api = bearerApi();
-  const outputA = mock(() => undefined);
-  api.listen("terminal-output-a", outputA);
+  let now = 0;
+  const api = bearerApi(() => now);
+  try {
+    const outputA = mock(() => undefined);
+    api.listen("terminal-output-a", outputA);
+    await api.eventStreamReady("terminal-output-a");
+
+    now = TERMINAL_STREAM_IDENTITY_WAIT_MS - 100;
+    api.listen("terminal-output-b", () => undefined);
+    await flush();
+    expect(identityWait.pendingCount()).toBe(1);
+    expect(gateway.filterCalls).toEqual([]);
+    expect(gateway.streams).toHaveLength(1);
+
+    now = TERMINAL_STREAM_IDENTITY_WAIT_MS - 1;
+    gateway.streams[0]!.send("gateway.terminal-stream", { streamId: "stream-1" });
+    await api.eventStreamReady("terminal-output-b");
+    expect(gateway.filterCalls).toEqual([
+      { streamId: "stream-1", revision: 1, events: ["terminal-output-a", "terminal-output-b"] },
+    ]);
+    now = TERMINAL_STREAM_IDENTITY_WAIT_MS;
+    expect(identityWait.advance()).toBe(0);
+    expect(gateway.streams).toHaveLength(1);
+    expect(gateway.streams[0]!.signal.aborted).toBe(false);
+    expect(outputA).not.toHaveBeenCalled();
+  } finally {
+    disposeBrowserGatewayApi(api);
+    identityWait.restore();
+  }
+});
+
+test("a late identity from a replaced stream cannot update the replacement filter", async () => {
+  globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
+  const invoke = mock(async (_input: unknown, _init?: RequestInit) =>
+    Response.json({ result: { status: "applied" } }),
+  );
+  globalThis.fetch = invoke as unknown as typeof fetch;
+  let now = 0;
+  const api = createBrowserGatewayApi({
+    baseUrl: "http://localhost:4319",
+    terminalEventSource: true,
+    eventReconnectNow: () => now,
+  });
+  apis.push(api);
+
+  api.listen("terminal-output-a", () => undefined);
+  await flush();
+  const first = MockEventSource.instances[0]!;
+  first.open();
   await api.eventStreamReady("terminal-output-a");
+
+  now = TERMINAL_STREAM_IDENTITY_WAIT_MS + 1;
   api.listen("terminal-output-b", () => undefined);
   await flush();
-  expect(gateway.filterCalls).toEqual([]);
-  expect(gateway.streams).toHaveLength(1);
-
-  gateway.streams[0]!.send("gateway.terminal-stream", { streamId: "stream-1" });
+  expect(MockEventSource.instances).toHaveLength(2);
+  expect(first.closed).toBe(true);
+  const replacement = MockEventSource.instances[1]!;
+  replacement.open();
   await api.eventStreamReady("terminal-output-b");
-  expect(gateway.filterCalls).toHaveLength(1);
-  expect(gateway.streams).toHaveLength(1);
-  expect(outputA).not.toHaveBeenCalled();
+
+  const identity = (streamId: string) =>
+    new MessageEvent("message", {
+      data: JSON.stringify({ event: "gateway.terminal-stream", payload: { streamId } }),
+    });
+  // Deliver a queued callback from the closed connection after the new one opens.
+  first.onmessage!(identity("stream-1"));
+  api.listen("terminal-output-c", () => undefined);
+  await flush();
+  expect(invoke).not.toHaveBeenCalled();
+
+  replacement.onmessage!(identity("stream-2"));
+  await api.eventStreamReady("terminal-output-c");
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(invoke.mock.calls[0]![1]?.body))).toEqual({
+    command: "set_terminal_stream_events",
+    args: {
+      streamId: "stream-2",
+      revision: 1,
+      events: ["terminal-output-a", "terminal-output-b", "terminal-output-c"],
+    },
+  });
+  expect(MockEventSource.instances).toHaveLength(2);
+  expect(replacement.closed).toBe(false);
 });
 
 for (const outcome of ["applied", "lost", "stalled"] as const) {

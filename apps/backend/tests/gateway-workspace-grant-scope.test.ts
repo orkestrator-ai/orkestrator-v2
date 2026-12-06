@@ -7,6 +7,7 @@ import {
   registryCommandAccess,
   registryCommands,
 } from "../src/core/nodes/workspace-grant-test-support.js";
+import { SET_TERMINAL_STREAM_EVENTS_COMMAND } from "@orkestrator/protocol/gateway-event-stream";
 import { requestUrl, startGateway } from "./gateway-test-harness.js";
 
 /**
@@ -198,21 +199,42 @@ describe("the allow-list at the gateway (plan item 7012)", () => {
       });
   }
 
+  /**
+   * Workspace commands the gateway answers without calling the backend. A
+   * terminal stream lives in the gateway, so only it can change the stream's
+   * filter (`set_terminal_stream_events`, efficiency 2008 G-2).
+   * `push_set_subscriptions` reaches the backend here: this backend has no
+   * push hub.
+   */
+  const gatewayHandled = new Set<string>([SET_TERMINAL_STREAM_EVENTS_COMMAND]);
+
   test("a grant runs every workspace command and is refused every admin and internal one", async () => {
     const invoke = mock(async (_command: string) => null);
     const call = await grantGateway({ invoke, commandAccess: registryCommandAccess });
     const commands = registryCommands();
     const statuses: Record<string, number> = {};
+    const gatewayAnswers: Record<string, unknown> = {};
     for (const [command] of commands) {
-      statuses[command] = (await call(command)).status;
+      const response = await call(command);
+      statuses[command] = response.status;
+      if (gatewayHandled.has(command)) gatewayAnswers[command] = response.json();
     }
     const expected = Object.fromEntries(
       commands.map(([command, access]) => [command, access === "workspace" ? 200 : 403]),
     );
     expect(statuses).toEqual(expected);
-    // Every workspace command reached the backend, and nothing else did.
     const admitted = commands.filter(([, access]) => access === "workspace").map(([c]) => c);
-    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual([...admitted].sort());
+    // The gateway answers these itself, after the same access check, so a
+    // workspace grant runs them without the backend being asked.
+    for (const command of gatewayHandled) expect(admitted).toContain(command);
+    expect(gatewayAnswers).toEqual({
+      // The command's own refusal of the empty arguments, not the grant's.
+      [SET_TERMINAL_STREAM_EVENTS_COMMAND]: { result: { status: "refused", reason: "invalid" } },
+    });
+    // Every other workspace command reached the backend, and nothing else did.
+    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(
+      admitted.filter((command) => !gatewayHandled.has(command)).sort(),
+    );
   });
 
   test("an unregistered or undefined command is refused through a grant", async () => {

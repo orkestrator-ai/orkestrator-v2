@@ -121,6 +121,7 @@ export function gatewayShareMs(
   ids: CallIdentities,
   gatewayStepMs: number,
 ): number {
+  if (ids.gateway.length === 0) return 0;
   let share = gatewayStepMs;
   for (const call of calls) {
     if (call.step === GATEWAY_BOOT_STEP) continue;

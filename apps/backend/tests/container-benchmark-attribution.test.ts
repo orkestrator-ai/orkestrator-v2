@@ -166,7 +166,7 @@ describe("benchmark Docker call attribution", () => {
     // The gateway boot step's wall time counts whole, runtime inspect included;
     // outside it only calls on the gateway count (its create, the copy).
     expect(gatewayShareMs(calls, ids, 1_150)).toBe(1_150 + 170 + 25);
-    expect(gatewayShareMs(calls, { runtime: ["runtime-id"], gateway: [] }, 0)).toBe(0);
+    expect(gatewayShareMs(calls, { runtime: ["runtime-id"], gateway: [] }, 25)).toBe(0);
     expect(callDurations([], ids)).toEqual({});
   });
 });

@@ -37,7 +37,11 @@ import {
   type CallIdentities,
 } from "./container-benchmark-attribution";
 import type { Environment } from "../src/core/models";
-import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
+import {
+  lifecycleEnvironment,
+  memoryLifecycleContext,
+  withDockerScript,
+} from "./container-lifecycle-fixtures";
 
 const IMAGE = process.env.ORKESTRATOR_QUALIFICATION_IMAGE?.trim() ?? "";
 const ENABLED = process.env.RUN_CONTAINER_BENCHMARKS === "1" && IMAGE.length > 0;
@@ -283,45 +287,150 @@ async function writeReport(): Promise<void> {
   console.log(JSON.stringify(report, null, 2));
 }
 
-async function freshRuntime(id: string, mode: "restricted" | "full", attribute = false) {
-  const { createDockerContainer } = await import("../src/core/commands/containers");
+async function measureFreshStart<T extends { containerId: string; phases: Record<string, number> }>(
+  image: string,
+  attribute: boolean,
+  start: (imageId: string, step: (name: string) => void) => Promise<T>,
+) {
+  const started = performance.now();
   const { resolveDockerImage } = await import("../src/core/containers/image");
+  const resolved = await resolveDockerImage(image);
+  if (resolved.kind !== "present") throw new Error("image missing");
+  if (!attribute) {
+    const runtime = await start(resolved.imageId, () => undefined);
+    return { ...runtime, attribution: null };
+  }
+
+  // The wall clock includes image resolution. The call budget starts after
+  // that lookup, and only sequential samples can attribute their own calls.
+  const recorder = recordDockerCalls();
+  const measurement = await timed(() => start(resolved.imageId, recorder.step)).finally(
+    recorder.stop,
+  );
+  const totalMs = performance.now() - started;
+  const runtime = measurement.value;
+  const ids = freshIdentities(recorder.calls, runtime.containerId);
+  const calls = await Promise.all(
+    recorder.calls.map(async (call) => ({ ...call, durationMs: await call.durationMs })),
+  );
+  const gatewayMs = gatewayShareMs(calls, ids, runtime.phases["startToReady.gateway"]!);
+  return {
+    ...runtime,
+    attribution: {
+      totalMs,
+      dockerCalls: measurement.dockerCalls,
+      callBreakdown: attributeCalls(calls, ids),
+      dockerCallMs: callDurations(calls, ids),
+      gatewayShareMs: gatewayMs,
+      runtimePathMs: totalMs - gatewayMs,
+    },
+  };
+}
+
+test.each([true, false])(
+  "fresh start reconciles the measured call window and timing with gateway=%s",
+  async (withGateway) => {
+    const imageId = `sha256:${"a".repeat(64)}`;
+    await withDockerScript(
+      `#!/bin/sh
+case "$1 $2" in
+  "image inspect") printf '%s\\t[]\\tamd64\\n' '${imageId}' ;;
+esac
+`,
+      async () => {
+        let now = 0;
+        const clock = spyOn(performance, "now").mockImplementation(() => now);
+        const stop = observeCommandInvocations("docker", ([verb]) => {
+          if (verb === "image") now += 25;
+        });
+        try {
+          const { attribution } = await measureFreshStart(
+            "fixture-image",
+            true,
+            async (id, step) => {
+              expect(id).toBe(imageId);
+              step("create");
+              if (withGateway) {
+                const create = docker(["create", "--name", "runtime-egress"]);
+                now += 15;
+                await create;
+              }
+              const network = withGateway ? ["--network", "container:gateway-id"] : [];
+              const create = docker(["create", "--name", "runtime", ...network]);
+              now += 10;
+              await create;
+              step("boot.gateway");
+              now += 40; // Lookup and, if present, gateway boot.
+              step("boot.runtimeStart");
+              const start = docker(["start", "runtime-id"]);
+              now += 20;
+              await start;
+              return { containerId: "runtime-id", phases: { "startToReady.gateway": 40 } };
+            },
+          );
+          expect(attribution).toEqual({
+            totalMs: withGateway ? 110 : 95,
+            dockerCalls: withGateway ? 3 : 2,
+            callBreakdown: {
+              ...(withGateway ? { "create gateway create": 1 } : {}),
+              "create runtime create": 1,
+              "boot.runtimeStart runtime start": 1,
+            },
+            dockerCallMs: {
+              ...(withGateway ? { "create gateway create #1": 15 } : {}),
+              "create runtime create #1": 10,
+              "boot.runtimeStart runtime start #1": 20,
+            },
+            gatewayShareMs: withGateway ? 55 : 0,
+            runtimePathMs: withGateway ? 55 : 95,
+          });
+        } finally {
+          stop();
+          clock.mockRestore();
+        }
+      },
+    );
+  },
+);
+
+function freshRuntime(id: string, mode: "restricted" | "full", attribute = false) {
+  return measureFreshStart(IMAGE, attribute, (imageId, step) =>
+    provisionFreshRuntime(id, mode, imageId, step),
+  );
+}
+
+async function provisionFreshRuntime(
+  id: string,
+  mode: "restricted" | "full",
+  imageId: string,
+  step: (name: string) => void,
+) {
+  const { createDockerContainer } = await import("../src/core/commands/containers");
   const { ensureStorageVolumes, initializeStorageSet, planStorageSet } =
     await import("../src/core/containers/storage");
   const environment = lifecycleEnvironment({ id, networkAccessMode: mode });
   const fixture = benchContext([environment]);
-  const resolved = await resolveDockerImage(IMAGE);
-  if (resolved.kind !== "present") throw new Error("image missing");
   const storage = planStorageSet(id, owner, 1);
   const phases: Record<string, number> = {};
-  // Only sequential runs attribute: concurrent ones would see each other's calls.
-  const recorder = attribute ? recordDockerCalls() : null;
-  let containerId: string;
-  let dockerCalls: number;
-  try {
-    recorder?.step("storage");
-    const storageStep = await timed(async () => {
-      await ensureStorageVolumes(fixture.context, id, storage);
-      await initializeStorageSet(fixture.context, resolved.imageId, id, storage);
-    });
-    phases.storage = storageStep.ms;
-    recorder?.step("create");
-    const create = await timed(() =>
-      createDockerContainer(environment, fixture.context, {
-        imageId: resolved.imageId,
-        runtimeGeneration: 1,
-        storage,
-      }),
-    );
-    phases.create = create.ms;
-    containerId = create.value;
-    const boot = await timed(() => bootRuntime(containerId, (name) => recorder?.step(name), mode));
-    phases.startToReady = boot.ms;
-    for (const step of BOOT_STEPS) phases[`startToReady.${step}`] = boot.value[step];
-    dockerCalls = storageStep.dockerCalls + create.dockerCalls + boot.dockerCalls;
-  } finally {
-    recorder?.stop();
-  }
+  step("storage");
+  const storageStep = await timed(async () => {
+    await ensureStorageVolumes(fixture.context, id, storage);
+    await initializeStorageSet(fixture.context, imageId, id, storage);
+  });
+  phases.storage = storageStep.ms;
+  step("create");
+  const create = await timed(() =>
+    createDockerContainer(environment, fixture.context, {
+      imageId,
+      runtimeGeneration: 1,
+      storage,
+    }),
+  );
+  phases.create = create.ms;
+  const containerId = create.value;
+  const boot = await timed(() => bootRuntime(containerId, step, mode));
+  phases.startToReady = boot.ms;
+  for (const name of BOOT_STEPS) phases[`startToReady.${name}`] = boot.value[name];
   await fixture.context.storage.updateEnvironment(id, {
     containerId,
     status: "running",
@@ -334,29 +443,13 @@ async function freshRuntime(id: string, mode: "restricted" | "full", attribute =
         runtimeGeneration: 1,
         owner,
         imageRef: IMAGE,
-        imageId: resolved.imageId,
+        imageId,
       },
       storage,
       outcomes: [],
     },
   });
-  let attribution: {
-    callBreakdown: Record<string, number>;
-    dockerCallMs: Record<string, number>;
-    gatewayShareMs: number;
-  } | null = null;
-  if (recorder) {
-    const ids = freshIdentities(recorder.calls, containerId);
-    const calls = await Promise.all(
-      recorder.calls.map(async (call) => ({ ...call, durationMs: await call.durationMs })),
-    );
-    attribution = {
-      callBreakdown: attributeCalls(calls, ids),
-      dockerCallMs: callDurations(calls, ids),
-      gatewayShareMs: gatewayShareMs(calls, ids, phases["startToReady.gateway"]!),
-    };
-  }
-  return { fixture, containerId, mode, phases, dockerCalls, attribution };
+  return { fixture, containerId, mode, phases };
 }
 
 describe("container baselines", () => {
@@ -386,27 +479,33 @@ describe("container baselines", () => {
       let last: Awaited<ReturnType<typeof freshRuntime>> | null = null;
       const incomplete: string[] = [];
       for (let index = 0; index < 5; index += 1) {
-        const started = performance.now();
+        let runtime: Awaited<ReturnType<typeof freshRuntime>>;
         try {
-          const runtime = await freshRuntime(`env-${RUN}-fresh-${index}`, "restricted", true);
-          const total = performance.now() - started;
-          last = runtime;
-          fresh.total!.push(total);
-          for (const [phase, ms] of Object.entries(runtime.phases)) fresh[phase]!.push(ms);
-          freshCalls.push(runtime.dockerCalls);
-          const attribution = runtime.attribution!;
-          freshBreakdowns.push(attribution.callBreakdown);
-          for (const [key, ms] of Object.entries(attribution.dockerCallMs)) {
-            (freshCallMs[key] ??= []).push(ms);
-          }
-          gatewayShare.push(attribution.gatewayShareMs);
-          runtimePath.push(total - attribution.gatewayShareMs);
+          runtime = await freshRuntime(`env-${RUN}-fresh-${index}`, "restricted", true);
         } catch (error) {
           // Recorded, not retried: a fail-closed firewall start is a result.
           incomplete.push(
             /not-ready|container-exited/.test(String(error)) ? "boot-failed" : "error",
           );
+          continue;
         }
+        last = runtime;
+        const sample = runtime.attribution!;
+        expect(Object.values(sample.callBreakdown).reduce((sum, count) => sum + count, 0)).toBe(
+          sample.dockerCalls,
+        );
+        expect(Object.keys(sample.dockerCallMs)).toHaveLength(sample.dockerCalls);
+        expect(sample.runtimePathMs).toBeGreaterThanOrEqual(0);
+        expect(sample.runtimePathMs + sample.gatewayShareMs).toBeCloseTo(sample.totalMs);
+        fresh.total!.push(sample.totalMs);
+        for (const [phase, ms] of Object.entries(runtime.phases)) fresh[phase]!.push(ms);
+        freshCalls.push(sample.dockerCalls);
+        freshBreakdowns.push(sample.callBreakdown);
+        for (const [key, ms] of Object.entries(sample.dockerCallMs)) {
+          (freshCallMs[key] ??= []).push(ms);
+        }
+        gatewayShare.push(sample.gatewayShareMs);
+        runtimePath.push(sample.runtimePathMs);
       }
       if (!last) last = await freshRuntime(`env-${RUN}-fresh-full`, "full");
       results.appliedLimits = await inspectAppliedLimits(last.containerId);

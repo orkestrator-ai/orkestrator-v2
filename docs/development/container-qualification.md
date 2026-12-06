@@ -376,19 +376,21 @@ path 2.64 to 2.73 s, apart from each run's first start (3.75 to 3.84 s,
 which pays the process's one-off probes).
 
 **Fresh to ready.** 3.81 to 3.85 s, against 4.17 to 4.27 s on 2026-12-03.
-The gateway's boot step fell from 1.20 to 1.25 s to 0.95 s, which is 2002's
-batched firewall load; the other steps did not move. The gateway's share is
-that step plus its create (0.19 to 0.20 s, one `docker create`): 1.13 to
-1.14 s. The target states it as 1.2 s, those medians rounded up to the next
-tenth, so ordinary variance is not a miss but giving back 2002's gain is.
+The gateway's boot step fell from 1.20 to 1.25 s to 0.95 s after 2002 batched
+the firewall load. Runtime readiness also improved by 50 to 150 ms across
+the corresponding runs. The cause of that improvement is unknown.
+The gateway's share is its boot step plus its create (0.19 to 0.20 s, one
+`docker create`): 1.13 to 1.14 s. Rounding those medians up to 1.2 s makes
+room for ordinary variance while still catching a loss of 2002's gain.
 The runtime's own path, 2.67 to 2.68 s, is inside the 3 s it was always
 held to. The CI runners were not re-measured; their 2026-11-30 figures
 (3.15 s x64 and 3.70 s arm64, before 2002) are in the
 [2026-12-03 section](#reference-host-benchmarks-at-head-on-omarchy-hp-2026-12-03).
 
-**Calls.** Every steady fresh start cost the same 17 calls as on 2026-12-03,
-and every warm start 5. The ≤ 18 fresh target is 12 for the runtime's own
-path and 6 for its gateway:
+**Calls.** After resolving the image, every steady fresh start cost the
+same 17 calls as on 2026-12-03, and every warm start cost 5. The fresh
+wall-clock time also includes the initial `docker image inspect`. The
+≤ 18 fresh target is 12 for the runtime's own path and 6 for its gateway:
 
 - the gateway's 6: its create, the runtime's state inspect, two gateway
   inspects, its start, and one firewall read;
@@ -3964,13 +3966,13 @@ and qualification-document guards passed.
 Todo 0729 (retired 2026-12-06).
 The CI reports below come from GitHub runners (4 CPUs, Docker Engine
 28.0.4, built-in default budget), copied here before the artefacts expire.
-Bold marks a miss against the targets in [Benchmarks](#benchmarks); the
-calls column is judged against the re-baselined ≤ 27.
+Bold marks a miss against the historical targets shown in the table. See
+[Benchmarks](#benchmarks) for the current targets.
 
 | Measure (target) | arm64, run 40409285999 | x64, run 40409285999 | arm64, run 40746551838 | x64, run 40746551838 |
 | --- | --- | --- | --- | --- |
 | Fresh to ready (≤ 3 s) | 2.96 s | **3.40 s** | **3.14 s** | **3.33 s** |
-| Docker calls per fresh environment, median (max) | **28** (34) | **28** (34) | **28** (35) | **28** (34) |
+| Docker calls per fresh environment, median (max) (≤ 27) | **28** (34) | **28** (34) | **28** (35) | **28** (34) |
 | Three concurrent, slowdown (≤ 1.5×) | 1.11× | 1.44× | 1.24× | 1.29× |
 | Warm stop (≤ 1 s) | 0.10 s | 0.13 s | 0.13 s | 0.13 s |
 | Warm start (≤ 2 s) | 1.90 s | **2.14 s** | **2.28 s** | **2.08 s** |
@@ -4779,15 +4781,16 @@ durations only:
 - `freshRestricted.startToReady.gateway`, `.runtimeStart` and `.ready` split
   the boot into three steps: the gateway brought up to an applied firewall,
   the runtime's `docker start`, and the entrypoint to current-boot readiness.
-- `freshRestricted.dockerCallMs` gives each fresh-start call's duration
+- `freshRestricted.dockerCallMs` gives each counted fresh-start call's duration
   under `<step> <container> <verb> #n`, a repeated key numbered in call
   order, as `stopEnvironment.dockerCallMs` does.
 - `freshRestricted.gatewayShare` is the egress gateway's share of each fresh
   start: its whole `startToReady.gateway` step (it runs in series before
   the runtime's `docker start`, and the runtime's state inspect in it is
-  made for the gateway) plus its create. `freshRestricted.runtimePath` is
-  the rest of `total`, the runtime's own path. Both are summaries over the
-  sequential fresh starts.
+  made for the gateway) plus its create. When a start has no gateway, its
+  share is zero and the lookup overhead stays in `freshRestricted.runtimePath`.
+  The runtime's own path is the rest of `total`. Both are summaries over
+  the sequential fresh starts.
 - `warmStopStart.startSteps`, `startDockerCalls` and
   `startDockerCallBreakdown` do the same for warm starts.
 
@@ -4831,13 +4834,18 @@ a rise in either part stays visible:
   readiness window on a slow boot. `bootRuntime` calls the same seed
   helpers as the production start.
 
+The fresh call budget, counts and per-call durations cover storage setup,
+container creation and boot. They start after the initial
+`docker image inspect` that resolves the image. `freshRestricted.total`
+and `runtimePath` also include that lookup.
+
 | Measure (median unless stated) | Report field | Target |
 | --- | --- | --- |
 | Fresh restricted environment to ready | `freshRestricted.total` | ≤ 4.2 s (3 s for the runtime's own path, 1.2 s for its gateway) |
 | The runtime's own path of a fresh start | `freshRestricted.runtimePath` | ≤ 3 s |
 | The egress gateway's share of a fresh start | `freshRestricted.gatewayShare` | ≤ 1.2 s |
 | Incomplete fresh boots | `freshRestricted.incomplete` | none |
-| Docker CLI calls per fresh environment | `freshRestricted.dockerCalls` | ≤ 18 (12 for the runtime, 6 for its gateway) |
+| Docker CLI calls per fresh environment after image resolution | `freshRestricted.dockerCalls` | ≤ 18 (12 for the runtime, 6 for its gateway) |
 | Docker CLI calls per warm start | `warmStopStart.startDockerCalls` | ≤ 5 (2 for the runtime, 3 for its gateway) |
 | Three concurrent fresh environments, each against the sequential median | `freshConcurrent3.slowdownVsSequentialMedian` | ≤ 1.5× |
 | Warm stop (drain and `docker stop`) | `warmStopStart.stop` | ≤ 1 s |

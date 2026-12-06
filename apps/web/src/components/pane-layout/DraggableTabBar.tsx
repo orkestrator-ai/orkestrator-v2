@@ -2,7 +2,9 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState, useCallback } fro
 import { isMultiReviewTerminalPhase } from "@orkestrator/protocol/multi-review";
 import { toast } from "sonner";
 import { SortableContext, horizontalListSortingStrategy } from "@dnd-kit/sortable";
-import { multiReviewStore, usePaneLayoutStore, useFileDirtyStore } from "@/stores";
+import { multiReviewStore } from "@/stores/multiReviewStore";
+import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
+import { useFileDirtyStore } from "@/stores/fileDirtyStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import type { PaneLeaf } from "@/types/paneLayout";
 import { createDraggableTabId, getNativeAgentData, parseDraggableTabId } from "@/types/paneLayout";

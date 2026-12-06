@@ -15,41 +15,20 @@ import {
   type SemanticAnchor,
   type ScrollDiagnostics,
 } from "@/lib/transcript-scroll/transcript-scroll-controller";
+import {
+  PERSISTED_LAYOUT_VERSION,
+  persistedStates,
+  setPersistedState,
+  type PersistedEntry,
+} from "./virtuoso-persisted-state";
+
+export { clearPersistedVirtuosoState } from "./virtuoso-persisted-state";
 
 /** Virtuoso's reporting band; UI and follow intent use true-bottom geometry. */
 const AT_BOTTOM_THRESHOLD = 50;
 
-/** Maximum persisted scroll states to retain (LRU eviction) */
-const MAX_PERSISTED_STATES = 200;
-
 /** Readiness retries for activation positioning after the scroller has mounted */
 const ACTIVATION_SCROLL_READY_MAX_ATTEMPTS = 30;
-
-/**
- * Bumped when the meaning of a persisted entry changes, so an entry written by
- * another build is dropped rather than misread.
- */
-const PERSISTED_LAYOUT_VERSION = 3;
-
-interface PersistedEntry {
-  version: number;
-  snapshot: StateSnapshot;
-  wantsStick: boolean;
-  /**
-   * The reader's semantic place. Pixel snapshots are presentation state that
-   * a reflow (another width, font or projection) invalidates; this identity
-   * is what a detached reader is returned to.
-   */
-  anchor: SemanticAnchor | null;
-  /** Scroller width the snapshot was measured at. */
-  widthPx: number;
-  /**
-   * Window width and root font size at capture. Pixel sizes measured under
-   * another layout are stale after a reflow; the semantic anchor restores the
-   * place instead.
-   */
-  layout: string;
-}
 
 /** Layout the pixel snapshot depends on (window width, text scale). */
 function currentLayoutKey(): string {
@@ -57,8 +36,6 @@ function currentLayoutKey(): string {
   const font = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   return `${Math.round(window.innerWidth)}:${font}`;
 }
-
-const persistedStates = new Map<string, PersistedEntry>();
 
 /**
  * Whether a persisted snapshot is safe to hand back to Virtuoso.
@@ -99,22 +76,6 @@ export function isRestorableStateSnapshot(
       (previous === undefined || range.startIndex > previous.endIndex)
     );
   });
-}
-
-function setPersistedState(key: string, entry: PersistedEntry) {
-  persistedStates.delete(key);
-  persistedStates.set(key, entry);
-
-  if (persistedStates.size > MAX_PERSISTED_STATES) {
-    const oldestKey = persistedStates.keys().next().value;
-    if (oldestKey) {
-      persistedStates.delete(oldestKey);
-    }
-  }
-}
-
-export function clearPersistedVirtuosoState(persistKey: string) {
-  persistedStates.delete(persistKey);
 }
 
 /**

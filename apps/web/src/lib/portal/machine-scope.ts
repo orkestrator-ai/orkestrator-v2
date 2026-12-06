@@ -22,14 +22,12 @@ import { AGENT_SERVERS_COMMANDS } from "@orkestrator/protocol/contract/domains/a
 import { CONFIG_COMMANDS } from "@orkestrator/protocol/contract/domains/config";
 import { DOCKER_COMMANDS } from "@orkestrator/protocol/contract/domains/docker";
 import { ENVIRONMENTS_COMMANDS } from "@orkestrator/protocol/contract/domains/environments";
-import { GRAPHS_COMMANDS } from "@orkestrator/protocol/contract/domains/graphs";
 import { KANBAN_COMMANDS } from "@orkestrator/protocol/contract/domains/kanban";
 import { MCP_COMMANDS } from "@orkestrator/protocol/contract/domains/mcp";
 import { NODES_COMMANDS } from "@orkestrator/protocol/contract/domains/nodes";
 import { PREVIEWS_COMMANDS } from "@orkestrator/protocol/contract/domains/previews";
 import { PROJECTS_COMMANDS } from "@orkestrator/protocol/contract/domains/projects";
 import { SYSTEM_COMMANDS } from "@orkestrator/protocol/contract/domains/system";
-import { WEB_ANNOTATIONS_COMMANDS } from "@orkestrator/protocol/contract/domains/web-annotations";
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
@@ -44,6 +42,10 @@ import { portalStore } from "./portal-store";
  * profile and host maintenance) reach. `kanban` is here for the Linear
  * connect dialog, which sends the key to each machine on its own scope when
  * the window holds one, so it does not pass through the command node.
+ *
+ * `graphs` and `web-annotations` are not here: their contract modules load
+ * with the first call that needs them, not with the shell (plan item 2003),
+ * see {@link LAZY_MACHINE_DOMAIN_COMMANDS}.
  */
 const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
   ReadonlyArray<{ readonly name: string; readonly access: string }>
@@ -53,26 +55,44 @@ const MACHINE_DOMAIN_COMMANDS: ReadonlyArray<
   CONFIG_COMMANDS,
   DOCKER_COMMANDS,
   ENVIRONMENTS_COMMANDS,
-  GRAPHS_COMMANDS,
   KANBAN_COMMANDS,
   MCP_COMMANDS,
   NODES_COMMANDS,
   PREVIEWS_COMMANDS,
   PROJECTS_COMMANDS,
   SYSTEM_COMMANDS,
-  WEB_ANNOTATIONS_COMMANDS,
 ];
 
-let workspaceCommands: ReadonlySet<string> | null = null;
+/** The machine domains whose definitions load on the first machine call. */
+const LAZY_MACHINE_DOMAIN_COMMANDS = async () =>
+  Promise.all([
+    import("@orkestrator/protocol/contract/domains/graphs").then(
+      (domain) => domain.GRAPHS_COMMANDS,
+    ),
+    import("@orkestrator/protocol/contract/domains/web-annotations").then(
+      (domain) => domain.WEB_ANNOTATIONS_COMMANDS,
+    ),
+  ]);
+
+let workspaceCommands: Promise<ReadonlySet<string>> | null = null;
 
 /** Whether a workspace grant admits `command` (its definition says `access: "workspace"`). */
-export function isWorkspaceGrantCommand(command: string): boolean {
-  workspaceCommands ??= new Set(
-    MACHINE_DOMAIN_COMMANDS.flat()
-      .filter((definition) => definition.access === "workspace")
-      .map((definition) => definition.name),
+export async function isWorkspaceGrantCommand(command: string): Promise<boolean> {
+  workspaceCommands ??= LAZY_MACHINE_DOMAIN_COMMANDS().then(
+    (lazyDomains) =>
+      new Set(
+        [...MACHINE_DOMAIN_COMMANDS, ...lazyDomains]
+          .flat()
+          .filter((definition) => definition.access === "workspace")
+          .map((definition) => definition.name),
+      ),
+    (error: unknown) => {
+      // A chunk that failed to load is retried on the next call.
+      workspaceCommands = null;
+      throw error;
+    },
   );
-  return workspaceCommands.has(command);
+  return (await workspaceCommands).has(command);
 }
 
 /**
@@ -101,7 +121,7 @@ export async function invokeOnMachine<T>(
   command: string,
   args: Record<string, unknown> = {},
 ): Promise<T> {
-  const scope = isWorkspaceGrantCommand(command) ? hydratedMachineScope(nodeId) : null;
+  const scope = (await isWorkspaceGrantCommand(command)) ? hydratedMachineScope(nodeId) : null;
   if (!scope) return portalStore.invokeOnNode<T>(nodeId, command, args);
   const result = await scopeInvoker(scope)<T>(command, args);
   if (!isNodeReadCommand(command)) portalStore.scheduleRefresh(nodeId);

@@ -51,7 +51,6 @@ import { openInBrowser } from "@/lib/backend";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { useSystemUsage } from "@/hooks/useSystemUsage";
 import { ClaudeAccountSignInAction } from "@/components/claude/ClaudeAccountSignInAction";
-import { normalizeNativeMessages } from "@/lib/chat/native-message-adapters";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import {
   describeNativeAgentExecutionPolicy,
@@ -523,11 +522,14 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
     [nodeScope, activeSession, projections],
   );
   // Only the rewind and undo handlers need the normalised transcript, so it is
-  // built when one of them runs rather than on every projection update.
-  const latestUserMessage = () =>
-    normalizeNativeMessages((neutralProjection?.messages ?? []) as NativeMessage[])
+  // built when one of them runs rather than on every projection update. The
+  // adapters load then too, not with the shell (plan item 2003).
+  const latestUserMessage = async () => {
+    const { normalizeNativeMessages } = await import("@/lib/chat/native-message-adapters");
+    return normalizeNativeMessages((neutralProjection?.messages ?? []) as NativeMessage[])
       .filter((message) => message.role === "user")
       .at(-1);
+  };
   // The live projection's capabilities win; before one arrives, the shared
   // capability table answers for the platform instead of a provider list here.
   const sessionCapabilities =
@@ -1264,7 +1266,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
                         className="justify-start gap-2"
                         onClick={() =>
                           void runAction("rewind", async () => {
-                            const target = latestUserMessage();
+                            const target = await latestUserMessage();
                             if (!target?.id) throw new Error("No file checkpoint is available");
                             const { preview } = await backendForScope(
                               nodeScope,
@@ -1376,7 +1378,7 @@ export function AgentInfoButton({ activeTab, mobile = false }: AgentInfoButtonPr
                         className="justify-start gap-2"
                         onClick={() =>
                           void runAction("undo", async () => {
-                            const messageId = latestUserMessage()?.id;
+                            const messageId = (await latestUserMessage())?.id;
                             await backendForScope(nodeScope).performNativeAgentSessionAction({
                               environmentId: activeSession.environmentId,
                               agent: activeSession.provider,

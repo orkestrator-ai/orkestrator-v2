@@ -3,7 +3,7 @@ import { GitCommitHorizontal } from "lucide-react";
 import { shortDiffBaseRefName } from "@orkestrator/protocol/diff-stats";
 import { Button } from "@/components/ui/button";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { useEnvironmentStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
 import { saveDiffBase } from "./DiffBaseDialog";
 
 interface DiffBaseNoticeProps {

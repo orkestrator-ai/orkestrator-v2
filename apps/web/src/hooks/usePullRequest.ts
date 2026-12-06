@@ -12,7 +12,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { useCallback, useState } from "react";
-import { useEnvironmentStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
 import { usePrMonitorStore } from "@/stores/prMonitorStore";
 import { openPullRequestUrl } from "@/lib/pull-request-opener";
 import type { Environment, PrState } from "@/types";

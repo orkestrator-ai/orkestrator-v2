@@ -4,13 +4,10 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/componen
 import { FilesPanel } from "@/components/files-panel";
 import { DEFAULT_TERMINAL_APPEARANCE, resolveTerminalBackgroundColor } from "@/constants/terminal";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import {
-  getAllLeaves,
-  useConfigStore,
-  useFilesPanelStore,
-  usePaneLayoutStore,
-  useUIStore,
-} from "@/stores";
+import { getAllLeaves, usePaneLayoutStore } from "@/stores/paneLayoutStore";
+import { useConfigStore } from "@/stores/configStore";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { useUIStore } from "@/stores/uiStore";
 import {
   coordinatorConversationTab,
   useActiveCoordinatorConversationStore,

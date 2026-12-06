@@ -16,14 +16,36 @@ const SOURCE_EXTENSIONS = [".ts", ".tsx"];
 
 /** Each must load on demand; one static import from the startup graph puts it back in the bundle. */
 const ON_DEMAND_MODULES = [
+  "components/chat/AgentModelPicker.tsx",
   "components/chat/MessageMarkdown.tsx",
   "components/chat/NativeMessage.tsx",
   "components/chat/native-message-search.ts",
+  "components/chat/rich/ArtifactLiveHost.tsx",
+  "components/command-palette/useCommandPalette.ts",
+  "components/design/DesignWorkspaceDialog.tsx",
+  "components/environments/CreateEnvironmentDialog.tsx",
+  "components/environments/CreateEnvironmentFlowDialog.tsx",
+  "components/graph-launch/GraphLaunchDialog.tsx",
+  "components/launch/AgentLaunchDialog.tsx",
   "components/native-agent/AgentNativeTab.tsx",
   "components/projects/ProjectWorkspace.tsx",
   "components/pull-requests/PullRequestView.tsx",
+  "components/review/MultiReviewLaunchDialog.tsx",
+  "components/review/ReviewLaunchDialog.tsx",
+  "components/settings/HostUpdatesPanel.tsx",
+  "components/sidebar/ProjectSearchBar.tsx",
   "components/terminal/PersistentTerminal.tsx",
+  "hooks/useVirtuosoScrollState.ts",
+  "lib/chat/native-message-adapters.ts",
   "lib/terminal-xterm.ts",
+  // Shell code imports stores and hooks by path: each barrel holds feature
+  // stores (the graph designer, pull requests) and hooks the shell never uses.
+  "stores/index.ts",
+  "hooks/index.ts",
+  // Contract domains first paint never calls; their bindings load them on the first call.
+  "../../../packages/protocol/src/contract/domains/graphs/index.ts",
+  "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
+  "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
 ];
 const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", "react-virtuoso"];
 
@@ -32,11 +54,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * app and of `@orkestrator/protocol` (packages are named, not walked). Source
  * bytes are a proxy for shipped bytes, measured in a second with no build;
  * the shipped figure is `scripts/startup-closure.ts` over a manifest build.
- * Plan item 2003 set this at the graph's size on 2026-12-06, before shrinking
- * it: lower the budget when a change shrinks the graph, and never raise it to
- * admit a feature module that could load on demand.
+ * Plan item 2003 measured both (its Notes have the figures): lower the budget
+ * when a change shrinks the graph, and never raise it to admit a feature
+ * module that could load on demand.
  */
-const STARTUP_BUDGET = { modules: 1_233, sourceBytes: 11_444_071 };
+const STARTUP_BUDGET = { modules: 1063, sourceBytes: 9_680_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

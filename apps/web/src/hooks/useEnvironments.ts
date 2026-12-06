@@ -11,18 +11,12 @@ import {
 import { NATIVE_EVENT_STREAM_CONNECTED_EVENT, type UnlistenFn } from "@/lib/native/events";
 import { toast } from "sonner";
 import type { StoreApi } from "zustand";
-import {
-  buildPipelineStore,
-  createSessionKey,
-  environmentStore,
-  projectStore,
-  useEnvironmentStore,
-  formatErrorContext,
-  useErrorDialogStore,
-  terminalSessionStore,
-  paneLayoutStore,
-  getAllLeaves,
-} from "@/stores";
+import { buildPipelineStore } from "@/stores/buildPipelineStore";
+import { createSessionKey, terminalSessionStore } from "@/stores/terminalSessionStore";
+import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
+import { projectStore } from "@/stores/projectStore";
+import { formatErrorContext, useErrorDialogStore } from "@/stores/errorDialogStore";
+import { paneLayoutStore, getAllLeaves } from "@/stores/paneLayoutStore";
 import { createSessionKey as createNativeSessionKey } from "@/lib/utils";
 import type { EnvironmentLaunchBase } from "@/lib/launch-base";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
@@ -37,7 +31,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { appCommandScope, defineScopedSlot, listenInScope } from "@/lib/node-scope-slots";
 import { clearStoredPaneSelection } from "@/lib/pane-selection-storage";
-import type { ErrorContext } from "@/stores";
+import type { ErrorContext } from "@/stores/errorDialogStore";
 import type { EnvironmentState } from "@/stores/environmentStore";
 import type { ProjectState } from "@/stores/projectStore";
 import type {

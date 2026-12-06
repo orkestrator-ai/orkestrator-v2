@@ -20,7 +20,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useOptionalNodeScope } from "@/lib/node-scope/providers";
 import { isAppCommandScope } from "@/lib/node-scope-slots";
 import { getReadCoordinator, readCoordinatorFor } from "@/lib/read-coordinator";
-import { useProjectStore } from "@/stores";
+import { useProjectStore } from "@/stores/projectStore";
 import { cn } from "@/lib/utils";
 import { SystemUsagePanel } from "./AgentInfoButton.panels";
 

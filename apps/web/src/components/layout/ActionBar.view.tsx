@@ -5,6 +5,7 @@ import { ToPipelineButton } from "@/components/review/ToPipelineButton";
 import {
   cloneElement,
   createContext,
+  lazy,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -70,7 +71,7 @@ import {
   GrokBuildIcon,
   OpenCodeIcon,
 } from "@/components/icons/AgentIcons";
-import type { ProjectBoardTab } from "@/stores";
+import type { ProjectBoardTab } from "@/stores/uiStore";
 import { useCoordinatorActivity } from "@/stores/coordinatorActivityStore";
 import { useMultiReviewLaunchDefaults } from "@/hooks/useMultiReviewLaunchDefaults";
 import {
@@ -78,9 +79,8 @@ import {
   CoordinatorWorkingOutline,
 } from "@/components/projects/CoordinatorActivityIcon";
 import { cn } from "@/lib/utils";
-import { ReviewLaunchDialog } from "@/components/review/ReviewLaunchDialog";
-import { MultiReviewLaunchDialog, StackedEyes } from "@/components/review/MultiReviewLaunchDialog";
-import { AgentLaunchDialog } from "@/components/launch/AgentLaunchDialog";
+import { StackedEyes } from "@/components/icons/StackedEyesIcon";
+import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { LocalEnvironmentDeleteDialog } from "@/components/environments/LocalEnvironmentDeleteDialog";
 import { resolveDefaultReviewTabType } from "@/lib/review-launch-options";
 import { MOBILE_SHELL_MEDIA_QUERY, MOBILE_TOOLS_TRIGGER_SELECTOR } from "./MobileAppShellLayout";
@@ -108,6 +108,18 @@ import {
 } from "./PullRequestCheckStatus";
 import { FreshnessIndicator } from "@/components/freshness/FreshnessIndicator";
 import { formatObservedAt, hydrationFreshnessNotice } from "@/lib/view-freshness";
+
+// Plan item 2003: the launch dialogs (and the model picker they share) load
+// on first open, not with the shell.
+const ReviewLaunchDialog = lazy(async () => ({
+  default: (await import("@/components/review/ReviewLaunchDialog")).ReviewLaunchDialog,
+}));
+const MultiReviewLaunchDialog = lazy(async () => ({
+  default: (await import("@/components/review/MultiReviewLaunchDialog")).MultiReviewLaunchDialog,
+}));
+const AgentLaunchDialog = lazy(async () => ({
+  default: (await import("@/components/launch/AgentLaunchDialog")).AgentLaunchDialog,
+}));
 
 const ToolbarTooltipsEnabledContext = createContext(true);
 
@@ -1635,127 +1647,139 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
         )}
       </ToolbarTooltipsEnabledContext.Provider>
 
-      <ReviewLaunchDialog
-        open={reviewDialogOpen}
-        onOpenChange={setReviewDialogOpen}
-        defaultTabType={resolveDefaultReviewTabType({
-          defaultAgent: reviewLaunchDefaults.defaultAgent,
-          environment: selectedEnvironment ?? undefined,
-          global: config.global,
-          repositoryConfig: selectedProjectId ? config.repositories[selectedProjectId] : undefined,
-        })}
-        catalog={reviewModelCatalog}
-        preferredModels={reviewLaunchDefaults.preferredModels}
-        preferredReasoningEfforts={reviewLaunchDefaults.preferredReasoningEfforts}
-        preferredFastModes={reviewLaunchDefaults.preferredFastModes}
-        onConfirm={handleConfiguredReview}
-      />
-      <MultiReviewLaunchDialog
-        open={multiReviewDialogOpen}
-        onOpenChange={(open) => {
-          if (!multiReviewLaunchInFlightRef.current) setMultiReviewDialogOpen(open);
-        }}
-        defaultAgent={reviewLaunchDefaults.defaultAgent}
-        catalog={reviewModelCatalog}
-        preferredModels={reviewLaunchDefaults.preferredModels}
-        preferredReasoningEfforts={reviewLaunchDefaults.preferredReasoningEfforts}
-        preferredFastModes={reviewLaunchDefaults.preferredFastModes}
-        defaultAutoAddressFindings={multiReviewAutoAddressFindings}
-        defaultAutoPr={multiReviewAutoPr}
-        reviewerDefaults={multiReviewReviewerDefaults}
-        reviewModelDefaults={reviewPreparationLaunchDefaults}
-        addressFindingsModelDefaults={addressFindingsLaunchDefaults}
-        busy={multiReviewLaunchPending}
-        resolvedDefaults={multiReviewResolvedDefaults}
-        onConfirm={(selection) => void handleMultiReview(selection)}
-      />
-      <AgentLaunchDialog
-        kind="create-script"
-        open={scriptDialogOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            setScriptDialogEnvironmentId(null);
-            setScriptLaunchError(null);
+      <LazyDialogSlot open={reviewDialogOpen} label="Loading review options…">
+        <ReviewLaunchDialog
+          open={reviewDialogOpen}
+          onOpenChange={setReviewDialogOpen}
+          defaultTabType={resolveDefaultReviewTabType({
+            defaultAgent: reviewLaunchDefaults.defaultAgent,
+            environment: selectedEnvironment ?? undefined,
+            global: config.global,
+            repositoryConfig: selectedProjectId
+              ? config.repositories[selectedProjectId]
+              : undefined,
+          })}
+          catalog={reviewModelCatalog}
+          preferredModels={reviewLaunchDefaults.preferredModels}
+          preferredReasoningEfforts={reviewLaunchDefaults.preferredReasoningEfforts}
+          preferredFastModes={reviewLaunchDefaults.preferredFastModes}
+          onConfirm={handleConfiguredReview}
+        />
+      </LazyDialogSlot>
+      <LazyDialogSlot open={multiReviewDialogOpen} label="Loading Multi Review options…">
+        <MultiReviewLaunchDialog
+          open={multiReviewDialogOpen}
+          onOpenChange={(open) => {
+            if (!multiReviewLaunchInFlightRef.current) setMultiReviewDialogOpen(open);
+          }}
+          defaultAgent={reviewLaunchDefaults.defaultAgent}
+          catalog={reviewModelCatalog}
+          preferredModels={reviewLaunchDefaults.preferredModels}
+          preferredReasoningEfforts={reviewLaunchDefaults.preferredReasoningEfforts}
+          preferredFastModes={reviewLaunchDefaults.preferredFastModes}
+          defaultAutoAddressFindings={multiReviewAutoAddressFindings}
+          defaultAutoPr={multiReviewAutoPr}
+          reviewerDefaults={multiReviewReviewerDefaults}
+          reviewModelDefaults={reviewPreparationLaunchDefaults}
+          addressFindingsModelDefaults={addressFindingsLaunchDefaults}
+          busy={multiReviewLaunchPending}
+          resolvedDefaults={multiReviewResolvedDefaults}
+          onConfirm={(selection) => void handleMultiReview(selection)}
+        />
+      </LazyDialogSlot>
+      <LazyDialogSlot open={scriptDialogOpen} label="Loading script options…">
+        <AgentLaunchDialog
+          kind="create-script"
+          open={scriptDialogOpen}
+          onOpenChange={(open) => {
+            if (!open) {
+              setScriptDialogEnvironmentId(null);
+              setScriptLaunchError(null);
+            }
+          }}
+          defaultAgent={scriptLaunchDefaults.defaultAgent}
+          catalog={reviewModelCatalog}
+          enabledAgents={enabledAgentList}
+          preferredModels={scriptLaunchDefaults.preferredModels}
+          preferredReasoningEfforts={scriptLaunchDefaults.preferredReasoningEfforts}
+          preferredFastModes={scriptLaunchDefaults.preferredFastModes}
+          returnFocusRef={createScriptButtonRef}
+          returnFocusFallback={() =>
+            window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
+              ? document.querySelector<HTMLButtonElement>(MOBILE_TOOLS_TRIGGER_SELECTOR)
+              : null
           }
-        }}
-        defaultAgent={scriptLaunchDefaults.defaultAgent}
-        catalog={reviewModelCatalog}
-        enabledAgents={enabledAgentList}
-        preferredModels={scriptLaunchDefaults.preferredModels}
-        preferredReasoningEfforts={scriptLaunchDefaults.preferredReasoningEfforts}
-        preferredFastModes={scriptLaunchDefaults.preferredFastModes}
-        returnFocusRef={createScriptButtonRef}
-        returnFocusFallback={() =>
-          window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
-            ? document.querySelector<HTMLButtonElement>(MOBILE_TOOLS_TRIGGER_SELECTOR)
-            : null
-        }
-        confirmDisabled={scriptSubmitting || Boolean(scriptEligibilityError)}
-        error={scriptEligibilityError ?? scriptLaunchError}
-        onConfirm={handleConfiguredCreateScript}
-      />
-      <AgentLaunchDialog
-        open={prDialogOpen}
-        onOpenChange={(open) => {
-          if (!open) {
-            setPrDialogTarget(null);
-            setPrLaunchError(null);
+          confirmDisabled={scriptSubmitting || Boolean(scriptEligibilityError)}
+          error={scriptEligibilityError ?? scriptLaunchError}
+          onConfirm={handleConfiguredCreateScript}
+        />
+      </LazyDialogSlot>
+      <LazyDialogSlot open={prDialogOpen} label="Loading pull request options…">
+        <AgentLaunchDialog
+          open={prDialogOpen}
+          onOpenChange={(open) => {
+            if (!open) {
+              setPrDialogTarget(null);
+              setPrLaunchError(null);
+            }
+          }}
+          defaultAgent={prLaunchDefaults.defaultAgent}
+          catalog={reviewModelCatalog}
+          enabledAgents={enabledAgentList}
+          preferredModels={prLaunchDefaults.preferredModels}
+          preferredReasoningEfforts={prLaunchDefaults.preferredReasoningEfforts}
+          preferredFastModes={prLaunchDefaults.preferredFastModes}
+          targetBranch={prDialogTarget?.targetBranch ?? targetBranch}
+          editableTargetBranch
+          targetBranchSuggestions={prBranchSuggestions}
+          returnFocusRef={createPrButtonRef}
+          // Below the mobile breakpoint this toolbar lives inside the tools
+          // popover, which collapses as the dialog opens. The trigger stays
+          // mounted but hidden, so focus has to return to the popover's own
+          // trigger; the selector only matches while the popover is closed, which
+          // is exactly when the Create PR button is unreachable.
+          returnFocusFallback={() =>
+            window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
+              ? document.querySelector<HTMLButtonElement>(MOBILE_TOOLS_TRIGGER_SELECTOR)
+              : null
           }
-        }}
-        defaultAgent={prLaunchDefaults.defaultAgent}
-        catalog={reviewModelCatalog}
-        enabledAgents={enabledAgentList}
-        preferredModels={prLaunchDefaults.preferredModels}
-        preferredReasoningEfforts={prLaunchDefaults.preferredReasoningEfforts}
-        preferredFastModes={prLaunchDefaults.preferredFastModes}
-        targetBranch={prDialogTarget?.targetBranch ?? targetBranch}
-        editableTargetBranch
-        targetBranchSuggestions={prBranchSuggestions}
-        returnFocusRef={createPrButtonRef}
-        // Below the mobile breakpoint this toolbar lives inside the tools
-        // popover, which collapses as the dialog opens. The trigger stays
-        // mounted but hidden, so focus has to return to the popover's own
-        // trigger; the selector only matches while the popover is closed, which
-        // is exactly when the Create PR button is unreachable.
-        returnFocusFallback={() =>
-          window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
-            ? document.querySelector<HTMLButtonElement>(MOBILE_TOOLS_TRIGGER_SELECTOR)
-            : null
-        }
-        confirmDisabled={Boolean(prEligibilityError)}
-        error={prEligibilityError ?? prLaunchError}
-        onConfirm={handleConfiguredCreatePR}
-      />
-      <AgentLaunchDialog
-        kind="resolve-conflicts"
-        open={resolveDialogOpen}
-        onOpenChange={(open) => {
-          // The dialog also refuses dismiss while busy; keep the target so a
-          // refused createTab still has a surface after the arm resolves.
-          if (!open && resolveLaunchEnvironmentIdRef.current !== null) return;
-          if (!open) {
-            setResolveDialogTarget(null);
-            setResolveLaunchError(null);
+          confirmDisabled={Boolean(prEligibilityError)}
+          error={prEligibilityError ?? prLaunchError}
+          onConfirm={handleConfiguredCreatePR}
+        />
+      </LazyDialogSlot>
+      <LazyDialogSlot open={resolveDialogOpen} label="Loading conflict resolution options…">
+        <AgentLaunchDialog
+          kind="resolve-conflicts"
+          open={resolveDialogOpen}
+          onOpenChange={(open) => {
+            // The dialog also refuses dismiss while busy; keep the target so a
+            // refused createTab still has a surface after the arm resolves.
+            if (!open && resolveLaunchEnvironmentIdRef.current !== null) return;
+            if (!open) {
+              setResolveDialogTarget(null);
+              setResolveLaunchError(null);
+            }
+          }}
+          defaultAgent={resolveLaunchDefaults.defaultAgent}
+          catalog={reviewModelCatalog}
+          enabledAgents={enabledAgentList}
+          preferredModels={resolveLaunchDefaults.preferredModels}
+          preferredReasoningEfforts={resolveLaunchDefaults.preferredReasoningEfforts}
+          preferredFastModes={resolveLaunchDefaults.preferredFastModes}
+          targetBranch={resolveDialogTarget?.targetBranch ?? targetBranch}
+          returnFocusRef={resolveButtonRef}
+          returnFocusFallback={() =>
+            window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
+              ? document.querySelector<HTMLButtonElement>(MOBILE_TOOLS_TRIGGER_SELECTOR)
+              : null
           }
-        }}
-        defaultAgent={resolveLaunchDefaults.defaultAgent}
-        catalog={reviewModelCatalog}
-        enabledAgents={enabledAgentList}
-        preferredModels={resolveLaunchDefaults.preferredModels}
-        preferredReasoningEfforts={resolveLaunchDefaults.preferredReasoningEfforts}
-        preferredFastModes={resolveLaunchDefaults.preferredFastModes}
-        targetBranch={resolveDialogTarget?.targetBranch ?? targetBranch}
-        returnFocusRef={resolveButtonRef}
-        returnFocusFallback={() =>
-          window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches
-            ? document.querySelector<HTMLButtonElement>(MOBILE_TOOLS_TRIGGER_SELECTOR)
-            : null
-        }
-        confirmDisabled={Boolean(resolveEligibilityError)}
-        busy={resolveLaunchInFlight}
-        error={resolveEligibilityError ?? resolveLaunchError}
-        onConfirm={(selection) => void handleConfiguredResolve(selection)}
-      />
+          confirmDisabled={Boolean(resolveEligibilityError)}
+          busy={resolveLaunchInFlight}
+          error={resolveEligibilityError ?? resolveLaunchError}
+          onConfirm={(selection) => void handleConfiguredResolve(selection)}
+        />
+      </LazyDialogSlot>
 
       {/* Editor Error Dialog */}
       <AlertDialog open={!!editorError} onOpenChange={() => setEditorError(null)}>

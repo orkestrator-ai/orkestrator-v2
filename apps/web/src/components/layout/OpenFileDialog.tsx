@@ -7,7 +7,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { Loader2, Search } from "lucide-react";
-import { useEnvironmentStore, useUIStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { useUIStore } from "@/stores/uiStore";
 import { useTerminalContext } from "@/contexts";
 import { useFileSearch } from "@/hooks/useFileSearch";
 import { FileIcon } from "@/components/files-panel/FileIcon";

@@ -11,10 +11,7 @@
  * and derives stable operation identities so a retry after a lost response
  * can be recognized instead of repeated.
  */
-import {
-  webAnnotationsClient,
-  type WebAnnotationsApi,
-} from "@orkestrator/protocol/contract/domains/web-annotations";
+import type { WebAnnotationsApi } from "@orkestrator/protocol/contract/domains/web-annotations";
 import { incompatibilityOfAnyCommand } from "@orkestrator/protocol/contract/errors";
 import {
   WEB_ANNOTATION_CAPACITY,
@@ -37,19 +34,29 @@ import {
   commandBackendClient,
   scopeBackendClient,
   type AccountMachine,
+  type BackendClient,
   machineBackendClient,
 } from "@/lib/backend/client";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { defineScopedSlot, isAppCommandScope } from "@/lib/node-scope-slots";
-import { domainApi } from "@/lib/node-scope/domains/domain-api";
+import { lazyDomainApi } from "@/lib/node-scope/domains/lazy-domain-api";
 
 export type WebAnnotationCommandName = keyof WebAnnotationCommandArgs;
 
 type WebAnnotationsApiGetter = () => WebAnnotationsApi;
 
+// The domain's schemas load with the first annotation call, not with the
+// shell (plan item 2003); its constants and error parsing stay static.
+const loadWebAnnotationsClient = async () =>
+  (await import("@orkestrator/protocol/contract/domains/web-annotations")).webAnnotationsClient;
+
+function lazyApiGetter(client: BackendClient): WebAnnotationsApiGetter {
+  const api = lazyDomainApi(client, loadWebAnnotationsClient);
+  return () => api;
+}
+
 /** This view's backend (the command scope's client). */
-const commandScopeApi: WebAnnotationsApiGetter = () =>
-  domainApi(commandBackendClient, webAnnotationsClient);
+const commandScopeApi: WebAnnotationsApiGetter = lazyApiGetter(commandBackendClient);
 
 /** Other machines Settings asks through the command node, by node (`null`: the command node). */
 const machineApis = new Map<string | null, WebAnnotationsApiGetter>();
@@ -61,7 +68,7 @@ function apiFor(machine: AccountMachine): WebAnnotationsApiGetter {
   if (!api) {
     if (machineApis.size >= MAX_MACHINE_APIS) machineApis.clear();
     const machineClient = machineBackendClient(commandBackendClient, machine);
-    api = () => domainApi(machineClient, webAnnotationsClient);
+    api = lazyApiGetter(machineClient);
     machineApis.set(machine, api);
   }
   return api;
@@ -69,8 +76,7 @@ function apiFor(machine: AccountMachine): WebAnnotationsApiGetter {
 
 /** A node scope's own domain client (plan item 3012), made once per scope. */
 const scopeApis = defineScopedSlot<WebAnnotationsApiGetter>("web-annotations-domain", (scope) => {
-  const client = scopeBackendClient(scope);
-  return () => domainApi(client, webAnnotationsClient);
+  return lazyApiGetter(scopeBackendClient(scope));
 });
 
 /**

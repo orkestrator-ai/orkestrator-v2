@@ -3,7 +3,7 @@ import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AddProjectDialog } from "@/components/projects/AddProjectDialog";
 import { useSidebarHydration } from "@/components/sidebar/useSidebarHydration";
-import { useEnvironments } from "@/hooks";
+import { useEnvironments } from "@/hooks/useEnvironments";
 import { useEnvironmentListSync } from "@/hooks/useEnvironmentListSync";
 import { useProjects } from "@/hooks/useProjects";
 import { startsOnSelection } from "@/lib/environment-auto-start";

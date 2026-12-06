@@ -1,8 +1,13 @@
-import { useState } from "react";
+import { lazy, useState } from "react";
 import { Paintbrush } from "lucide-react";
 import type { CreatableTabType, CreateTabOptions } from "@/contexts/TerminalContext";
 import { Button } from "@/components/ui/button";
-import { DesignWorkspaceDialog } from "./DesignWorkspaceDialog";
+import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
+
+// Plan item 2003: the dialog loads on first open, not with the toolbar.
+const DesignWorkspaceDialog = lazy(async () => ({
+  default: (await import("./DesignWorkspaceDialog")).DesignWorkspaceDialog,
+}));
 
 /**
  * Toolbar entry for design workspaces. It stays focusable and enabled whenever
@@ -44,12 +49,18 @@ export function DesignLaunchButton({
         <Paintbrush className="size-4" />
       </Button>
       {environmentId && used && (
-        <DesignWorkspaceDialog
-          open={open}
-          onOpenChange={setOpen}
-          environmentId={environmentId}
-          createTab={createTab}
-        />
+        <LazyLoadBoundary
+          loadingFallback={
+            open ? <LazyDialogLoadingFallback label="Loading design workspaces…" /> : null
+          }
+        >
+          <DesignWorkspaceDialog
+            open={open}
+            onOpenChange={setOpen}
+            environmentId={environmentId}
+            createTab={createTab}
+          />
+        </LazyLoadBoundary>
       )}
     </>
   );

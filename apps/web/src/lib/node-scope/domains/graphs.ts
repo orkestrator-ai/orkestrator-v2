@@ -6,15 +6,20 @@
  * over the portal, carries no negotiated range and goes unnegotiated: today's
  * call by name.
  */
-import { graphsClient, type GraphsApi } from "@orkestrator/protocol/contract/domains/graphs";
+import type { GraphsApi } from "@orkestrator/protocol/contract/domains/graphs";
 import type { AccountMachine, BackendClient } from "@/lib/backend/client";
-import { domainApi } from "./domain-api";
+import { lazyDomainApi } from "./lazy-domain-api";
 import { machineBackendClient } from "@/lib/backend/client";
 
 export type { GraphsApi } from "@orkestrator/protocol/contract/domains/graphs";
 
+// The graph contract (schemas for templates, runs and compile results) is the
+// largest single domain, and first paint makes no graph call (plan item 2003).
+const loadGraphsClient = async () =>
+  (await import("@orkestrator/protocol/contract/domains/graphs")).graphsClient;
+
 export function graphs(client: BackendClient): GraphsApi {
-  return domainApi(client, graphsClient);
+  return lazyDomainApi(client, loadGraphsClient);
 }
 
 /** The `graphs` API on `machine` (`AccountMachine`; `undefined` is `client`'s own node). */

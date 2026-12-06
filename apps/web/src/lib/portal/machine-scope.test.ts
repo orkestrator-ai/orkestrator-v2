@@ -106,10 +106,10 @@ describe("machineInvoke per tier (plan item 5004)", () => {
 
   test("a command a workspace grant refuses keeps the command scope route on a live node", async () => {
     const { client } = openLeaf();
-    expect(isWorkspaceGrantCommand("list_agent_accounts")).toBe(true);
-    expect(isWorkspaceGrantCommand("update_backend_profile")).toBe(false);
-    expect(isWorkspaceGrantCommand("request_host_update")).toBe(false);
-    expect(isWorkspaceGrantCommand("not_a_defined_command")).toBe(false);
+    expect(await isWorkspaceGrantCommand("list_agent_accounts")).toBe(true);
+    expect(await isWorkspaceGrantCommand("update_backend_profile")).toBe(false);
+    expect(await isWorkspaceGrantCommand("request_host_update")).toBe(false);
+    expect(await isWorkspaceGrantCommand("not_a_defined_command")).toBe(false);
     routed({});
     await invokeOnMachine(LEAF, "update_backend_profile", { name: "Leaf" });
     await invokeOnMachine(LEAF, "not_a_defined_command", {});

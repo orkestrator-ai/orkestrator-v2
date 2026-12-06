@@ -1,9 +1,14 @@
-import { useState } from "react";
+import { lazy, useState } from "react";
 import { GraphPlayIcon } from "@/components/icons/GraphPlayIcon";
 import { Button } from "@/components/ui/button";
-import { GraphLaunchDialog } from "./GraphLaunchDialog";
+import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { openLaunchedGraphRun } from "./open-launched-run";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+
+// Plan item 2003: the dialog loads on first open, not with the toolbar.
+const GraphLaunchDialog = lazy(async () => ({
+  default: (await import("./GraphLaunchDialog")).GraphLaunchDialog,
+}));
 
 /**
  * "Run graph…" in the environment action bar (item 214, D17): opens the
@@ -42,15 +47,21 @@ export function RunGraphButton({
         {showLabel && <span className="truncate text-xs">Run graph…</span>}
       </Button>
       {used && environmentId && projectId && (
-        <GraphLaunchDialog
-          open={open}
-          onOpenChange={setOpen}
-          projectId={projectId}
-          environmentId={environmentId}
-          onLaunched={(result) =>
-            openLaunchedGraphRun({ result, environmentId, scope: launchScope })
+        <LazyLoadBoundary
+          loadingFallback={
+            open ? <LazyDialogLoadingFallback label="Loading graph launch…" /> : null
           }
-        />
+        >
+          <GraphLaunchDialog
+            open={open}
+            onOpenChange={setOpen}
+            projectId={projectId}
+            environmentId={environmentId}
+            onLaunched={(result) =>
+              openLaunchedGraphRun({ result, environmentId, scope: launchScope })
+            }
+          />
+        </LazyLoadBoundary>
       )}
     </>
   );

@@ -6,7 +6,7 @@
  *
  * | Consumer | Needs | Query |
  * | --- | --- | --- |
- * | Session catalogue (`getSessionMetaFromTranscriptPath`) | `session_meta` + first user message | `readTranscriptHead` — 64 KiB head, uncached, never indexed |
+ * | Session catalogue (`getSessionMetaFromTranscriptPath`) | `session_meta` + first user message | `readTranscriptHead` — 64 KiB head, never indexed; only the small derived facts are memoised per file (`history/session-head-memo.ts`) |
  * | Live sub-agent cards, parent rollout (`deriveTranscriptSubagentPartsForTurn`) | records at/after the turn start + first `session_meta` (agent path) | `readTurnRecords` → `readTranscriptSince` |
  * | Live and persisted sub-agent cards, child rollout | a reduction over the child's **whole** history (reusable threads reopen) | `readChildSummary` → `foldTranscript` (incremental, memoised) |
  * | Thread hydration on attach (`hydrateMessagesFromPersistedSession`) | a complete chronological replay | `acquireTranscriptSnapshot` + `forEachTranscriptBatch`; collaboration records are kept via `createCollaborationRecordFilter` |

@@ -406,6 +406,9 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
         host.sessionLabelFor(branch, index),
         {
           clientSessionKey: sessionKey,
+          ...(branch.agent === "grok" && host.capabilityPlugins
+            ? { capabilityPlugins: await host.capabilityPlugins(branch) }
+            : {}),
           mode: host.mode ?? "build",
           ...(host.mode === "plan" ? { readOnly: true } : {}),
           ...(host.reviewerSession?.(branch) !== false ? { reviewerSession: true } : {}),

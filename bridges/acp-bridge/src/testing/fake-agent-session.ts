@@ -157,7 +157,12 @@ export function handleSessionMessage(message: JsonObject): boolean {
           ? { authMethods: [{ id: process.env.FAKE_ACP_AUTH_METHOD, name: "Test login" }] }
           : {}),
         // Where Grok states its build. Standard ACP `agentInfo` is read too.
-        _meta: { agentVersion: "9.9.9" },
+        _meta: {
+          agentVersion: "9.9.9",
+          ...(process.env.FAKE_ACP_GROK_PLUGIN_CAPABILITY === "1"
+            ? { grokShell: true, "x.ai/pluginDirs": true }
+            : {}),
+        },
       },
     });
     return true;
@@ -673,6 +678,9 @@ function recordSessionRequest(message: JsonObject): void {
       method: message.method,
       // Which child received it, so a test can tell sibling sessions apart.
       pid: process.pid,
+      ...(process.env.FAKE_ACP_GROK_PLUGIN_CAPABILITY === "1"
+        ? { native: process.argv.includes("--no-leader") }
+        : {}),
       ...(typeof params.sessionId === "string" ? { sessionId: params.sessionId } : {}),
       mcpServers: params.mcpServers,
       ...(isObject(params._meta) ? { meta: params._meta } : {}),

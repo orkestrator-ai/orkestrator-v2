@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import type { CheckedContainerBridge } from "../container-bridge-connection-memo.js";
 import type { NativeAgentSuborkBatchView } from "@orkestrator/protocol/suborks";
 import { createHash, randomUUID } from "node:crypto";
@@ -640,7 +641,7 @@ export interface NativeAgentServiceOptions {
     policy?: import("@orkestrator/protocol/native-agent").NativeAgentExecutionPolicy;
   }) => Promise<void>;
   /**
-   * The plugin directories a Claude or Pi session's turns pass: what its launch
+   * The verified private plugins a session's turns pass: what its launch
    * delivered to it alone (Agent Capabilities). Throws when the session's
    * recorded plugin can no longer be produced.
    */
@@ -648,7 +649,7 @@ export interface NativeAgentServiceOptions {
     logicalSessionKey: string,
     environmentId: string,
     provider: AgentPlatform,
-  ) => Promise<string[]>;
+  ) => Promise<CapabilitySessionPlugin[]>;
   resolveAgentToolConnection?: (
     environmentId: string,
     projectId: string,

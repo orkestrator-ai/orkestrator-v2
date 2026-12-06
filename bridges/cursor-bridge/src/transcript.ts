@@ -108,6 +108,15 @@ export function boundTranscript(state: SessionState): boolean {
   }
   // Notes the retained rows that shed parts from their front.
   const trimmed = bounds.boundTranscript(state);
+  if (trimmed) {
+    const totals = childByteTotals.get(state);
+    if (totals?.size) {
+      const retained = new Set(state.messages.map((row) => row.id));
+      for (const id of Array.from(totals.keys())) {
+        if (!retained.has(id)) totals.delete(id);
+      }
+    }
+  }
   if (trimmed || childTrimmed) forgetEvictedOpenText(state);
   return trimmed || childTrimmed;
 }
@@ -461,14 +470,17 @@ export function indexedToolCallRow(
  * measure that row again. Held off the state object like the bound counters,
  * so no persistence path can pick it up; a restored session starts with none.
  */
-export const noteRowRevised = bounds.noteRowRevised;
+export function noteRowRevised(state: SessionState, id: string): void {
+  bounds.noteRowRevised(state, id);
+  childByteTotals.get(state)?.delete(id);
+}
 
 /**
  * Record a change to one row: note it and bump the revision readers compare.
  * Every in-place row change goes through here or `noteRowRevised`.
  */
 export function rowChanged(state: SessionState, row: BridgeMessage): void {
-  bounds.noteRowRevised(state, row.id);
+  noteRowRevised(state, row.id);
   transcriptChanged(state);
 }
 
@@ -484,6 +496,7 @@ export const revisedRowIds = bounds.revisedRowIds;
  */
 export function startTranscriptEpoch(state: SessionState): void {
   bounds.forgetRevisedRows(state);
+  childByteTotals.delete(state);
   state.transcriptEpoch = (state.transcriptEpoch ?? 0) + 1;
 }
 
@@ -514,6 +527,63 @@ function parentsByRow(
  * {@link jsonStringContentBytes} — or the streaming bound can fall behind.
  */
 export const chargeTranscript = bounds.chargeTranscript;
+
+/**
+ * Encoded bytes of each sub-agent's nested parts, per row (efficiency item
+ * 2006, B-7).
+ *
+ * The read-path bound measures every live row's children against their byte
+ * budget, which re-serialised every child part of every live row on each read
+ * after any change. A row's totals are reused until that row is revised:
+ * every in-place change to a row reaches `noteRowRevised`, which drops them,
+ * and they are also dropped when the row's part array is replaced or changes
+ * length (a front trim inside the shared bound). Held off the state object
+ * like the bound counters; at most {@link MAX_CHILD_TOTAL_ROWS} rows per
+ * session, each with at most one total per sub-agent on that row.
+ */
+interface RowChildTotals {
+  parts: BridgeMessagePart[];
+  length: number;
+  bytes: Map<string, number>;
+}
+const childByteTotals = new WeakMap<SessionState, Map<string, RowChildTotals>>();
+export const MAX_CHILD_TOTAL_ROWS = 256;
+let childPartMeasurements = 0;
+
+/** Child parts serialised to size them so far; a test counter. */
+export function childPartMeasurementsForTesting(): number {
+  return childPartMeasurements;
+}
+
+/** Rows whose child totals are remembered for `state`; a test accessor. */
+export function childTotalRowsForTesting(state: SessionState): number {
+  return childByteTotals.get(state)?.size ?? 0;
+}
+
+function childTotalsFor(state: SessionState, message: BridgeMessage): Map<string, number> {
+  let rows = childByteTotals.get(state);
+  if (!rows) {
+    rows = new Map();
+    childByteTotals.set(state, rows);
+  }
+  const cached = rows.get(message.id);
+  if (cached && cached.parts === message.parts && cached.length === message.parts.length) {
+    return cached.bytes;
+  }
+  const entry: RowChildTotals = {
+    parts: message.parts,
+    length: message.parts.length,
+    bytes: new Map(),
+  };
+  rows.delete(message.id);
+  rows.set(message.id, entry);
+  while (rows.size > MAX_CHILD_TOTAL_ROWS) {
+    const oldest = rows.keys().next().value;
+    if (oldest === undefined) break;
+    rows.delete(oldest);
+  }
+  return entry.bytes;
+}
 
 /**
  * The notice left where a sub-agent's oldest steps were dropped.
@@ -573,14 +643,20 @@ export function boundNestedParts(
   const evicted = new Set<number>();
   const notices: Array<{ parent: string; before: number; existing?: number }> = [];
   let openIds: Set<string> | undefined;
+  const totals = measureBytes && groups.size > 0 ? childTotalsFor(state, message) : undefined;
   for (const [parent, group] of groups) {
     const noticeSlots = group.notice === undefined ? 0 : 1;
     const overCount = group.children.length + noticeSlots > MAX_CHILD_PARTS_PER_TASK;
     let sizes: number[] | undefined;
     let bytes = 0;
-    if (measureBytes) {
+    if (totals) {
+      // Unchanged since it was last measured inside its budget: nothing to do.
+      const known = totals.get(parent);
+      if (!overCount && known !== undefined && known <= MAX_CHILD_BYTES_PER_TASK) continue;
       sizes = group.children.map((index) => encodedJsonBytes(message.parts[index]) + 1);
+      childPartMeasurements += sizes.length;
       bytes = sizes.reduce((total, size) => total + size, 0);
+      totals.set(parent, bytes);
     }
     const overBytes = measureBytes && bytes > MAX_CHILD_BYTES_PER_TASK;
     if (!overCount && !overBytes) continue;

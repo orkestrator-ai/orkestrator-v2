@@ -88,9 +88,9 @@ function random(seed: number): () => number {
   };
 }
 
-// Multibyte, astral (whose halves a chunk boundary can split), escapes, and
-// the notices themselves, so `endsWith(notice)` is exercised.
-const PIECES = ["a", "é", "中", "😀", "\uD83D", "\uDE00", "\n", '"', " ", PI_NOTICE];
+// Multibyte, astral, escapes, and the notices themselves. Split pairs have
+// their own assertions below because the legacy appenders counted them twice.
+const PIECES = ["a", "é", "中", "😀", "\n", '"', " ", PI_NOTICE];
 
 function chunk(next: () => number): string {
   const length = Math.floor(next() * 12);
@@ -195,6 +195,27 @@ describe("BoundedTextAppender", () => {
     expect(value).toBe("ab😀c");
     expect(appender.byteLength(value, owner)).toBe(Buffer.byteLength(value));
   });
+
+  test.each(["append-notice", "reserve-notice"] as const)(
+    "%s counts a split emoji once when it exactly fills the cap",
+    (policy) => {
+      const appender = new BoundedTextAppender({ notice: "!", policy });
+      const owner = {};
+      const first = appender.append("", "ab\uD83D", 6, owner);
+      const second = appender.append(first.value, "\uDE00", 6, owner);
+      expect(second).toEqual({ value: "ab😀", truncated: false });
+      expect(appender.byteLength(second.value, owner)).toBe(6);
+    },
+  );
+
+  test.each(["append-notice", "reserve-notice"] as const)(
+    "%s keeps a joined pair whole when truncating across it",
+    (policy) => {
+      const appender = new BoundedTextAppender({ notice: "!", policy });
+      expect(appender.append("ab\uD83D", "\uDE00xyz", 7).value).toBe("ab😀!");
+      expect(appender.append("ab\uD83D", "\uDE00xyz", 6).value).toBe("ab!");
+    },
+  );
 
   test("measures again when the owner's text was replaced by other code", () => {
     const appender = new BoundedTextAppender({ notice: PI_NOTICE, policy: "append-notice" });

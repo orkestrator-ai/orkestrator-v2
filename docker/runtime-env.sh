@@ -315,9 +315,13 @@ orkestrator_load_runtime_credentials() {
     # The backend refreshes this owner-only file whenever a container starts.
     # Its presence is authoritative even when empty, so switching credential
     # modes can override immutable environment variables from container creation.
+    # The Codex bridge only memoises refreshes when this read succeeds.
+    orkestrator_github_credential_read=ok
     if [ -f "$ORKESTRATOR_GITHUB_CREDENTIAL_FILE" ]; then
-        github_token="$(cat "$ORKESTRATOR_GITHUB_CREDENTIAL_FILE" 2>/dev/null || true)"
-        if [ -n "$github_token" ]; then
+        if ! github_token="$(cat "$ORKESTRATOR_GITHUB_CREDENTIAL_FILE" 2>/dev/null)"; then
+            orkestrator_github_credential_read=failed
+            unset GITHUB_TOKEN GH_TOKEN GITHUB_PERSONAL_ACCESS_TOKEN
+        elif [ -n "$github_token" ]; then
             GITHUB_TOKEN="$github_token"
             GH_TOKEN="$github_token"
             GITHUB_PERSONAL_ACCESS_TOKEN="$github_token"

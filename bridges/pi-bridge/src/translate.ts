@@ -32,7 +32,12 @@ import { noteCommandOutput } from "./commands.js";
 import { MAX_TOOL_TITLE_BYTES } from "./config.js";
 import { responseModelId } from "./models.js";
 import { accumulateResponseUsage } from "./turn-usage.js";
-import { renderToolCall, type RenderedToolCall } from "./tool-rendering.js";
+import {
+  renderToolCall,
+  renderToolInput,
+  type RenderedToolCall,
+  type ToolInputRendering,
+} from "./tool-rendering.js";
 import {
   appendBounded,
   boundText,
@@ -54,6 +59,7 @@ import {
   type BridgeTextPart,
   type BridgeToolPart,
   type JsonObject,
+  type RememberedToolInput,
   type SessionState,
 } from "./state.js";
 import { revisionChanged } from "./observation.js";
@@ -443,15 +449,36 @@ const MAX_TRACKED_TOOL_INPUTS = 256;
  * Remember what a tool call was started with.
  *
  * The end frame does not repeat the arguments, so without this every settled
- * card re-rendered from `{}`.
+ * card re-rendered from `{}`. Pi passes the same arguments object on the start
+ * frame and every update, so an entry for that object is kept as it is — with
+ * the title and arguments already rendered from it. A different object (a
+ * provider reusing a call id) replaces the entry and its rendering.
  */
-function rememberToolInput(state: SessionState, toolCallId: string, input: unknown): void {
-  if (!isObject(input)) return;
-  if (state.toolInputs.size >= MAX_TRACKED_TOOL_INPUTS) {
+function rememberToolInput(
+  state: SessionState,
+  toolCallId: string,
+  input: JsonObject,
+): RememberedToolInput {
+  const existing = state.toolInputs.get(toolCallId);
+  if (existing?.input === input) return existing;
+  if (!existing && state.toolInputs.size >= MAX_TRACKED_TOOL_INPUTS) {
     const oldest = state.toolInputs.keys().next();
     if (!oldest.done) state.toolInputs.delete(oldest.value);
   }
-  state.toolInputs.set(toolCallId, input);
+  const remembered: RememberedToolInput = { input };
+  state.toolInputs.set(toolCallId, remembered);
+  return remembered;
+}
+
+/** The call's title and bounded arguments, rendered once per input and tool name. */
+function rememberedInputRendering(
+  remembered: RememberedToolInput,
+  toolName: string,
+): ToolInputRendering {
+  if (remembered.rendering?.toolName !== toolName) {
+    remembered.rendering = renderToolInput(toolName, remembered.input);
+  }
+  return remembered.rendering;
 }
 
 function applyToolExecution(
@@ -461,22 +488,27 @@ function applyToolExecution(
 ): void {
   const toolCallId = nonBlank(event.toolCallId) ? event.toolCallId : undefined;
   if (!toolCallId) return;
+  const toolName = nonBlank(event.toolName) ? event.toolName : "tool";
   // Pi sends the arguments on the start frame only. Falling back to the
   // remembered input is what keeps a settled `bash` card titled with the
   // command it ran instead of the word "bash", and keeps the file path on an
   // edit or write diff — the diff itself only ever arrives on the end frame,
   // so it cannot be preserved by simply not re-rendering.
-  if (isObject(event.args)) rememberToolInput(state, toolCallId, event.args);
-  const input = isObject(event.args) ? event.args : state.toolInputs.get(toolCallId);
-  const rendered = renderToolCall({
-    toolName: nonBlank(event.toolName) ? event.toolName : "tool",
-    input,
-    // `tool_execution_update` streams a partial result under its own key; the
-    // end frame carries the final one. Both render through the same path so a
-    // long `bash` call fills in as it runs.
-    result: phase === "settled" ? event.result : event.partialResult,
-    isError: event.isError === true,
-  });
+  const remembered = isObject(event.args)
+    ? rememberToolInput(state, toolCallId, event.args)
+    : state.toolInputs.get(toolCallId);
+  const rendered = renderToolCall(
+    {
+      toolName,
+      input: remembered?.input,
+      // `tool_execution_update` streams a partial result under its own key; the
+      // end frame carries the final one. Both render through the same path so a
+      // long `bash` call fills in as it runs.
+      result: phase === "settled" ? event.result : event.partialResult,
+      isError: event.isError === true,
+    },
+    remembered ? rememberedInputRendering(remembered, toolName) : undefined,
+  );
 
   // Pi 0.99: a call another tool made through `ctx.executeTool()` carries that
   // tool's call id. The id is the whole link, so it is stamped once and kept.
@@ -499,9 +531,8 @@ function applyToolExecution(
   rememberToolCallRow(state, toolCallId, message.id);
   if (parentToolCallId) part.parentTaskUseId = parentToolCallId;
   part.toolName = rendered.toolName;
-  part.content = rendered.toolTitle
-    ? boundText(rendered.toolTitle, MAX_TOOL_TITLE_BYTES)
-    : rendered.toolName;
+  // Already bounded to MAX_TOOL_TITLE_BYTES by `renderToolInput`.
+  part.content = rendered.toolTitle || rendered.toolName;
   part.toolTitle = part.content;
   if (rendered.toolArgs) part.toolArgs = rendered.toolArgs;
   if (rendered.toolOutput !== undefined) part.toolOutput = rendered.toolOutput;

@@ -37,6 +37,7 @@ import type { PrDetectionResult } from "./review.js";
 import {
   readCheckoutBranch,
   reconcileProjectHomeEnvironment,
+  type ProjectHomeCheckoutReads,
 } from "../project-home-environment.js";
 import type { PrCheckSummary } from "@orkestrator/protocol/pr-monitor";
 import {
@@ -616,9 +617,10 @@ export function environmentToPrMonitorTarget(environment: Environment): PrMonito
 export async function projectHomePrTarget(
   environment: Environment,
   storage: StorageService,
+  reads?: ProjectHomeCheckoutReads,
 ): Promise<PrMonitorTarget> {
   if (!environment.projectHome) return environmentToPrMonitorTarget(environment);
-  const current = await reconcileProjectHomeEnvironment(environment, storage);
+  const current = await reconcileProjectHomeEnvironment(environment, storage, reads);
   const { defaultBranch, prBaseBranch } = await storage.getRepositoryConfig(current.projectId);
   const baseBranch = prBaseBranch?.trim() || defaultBranch;
   const eligible =

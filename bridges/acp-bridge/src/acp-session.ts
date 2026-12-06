@@ -2052,7 +2052,13 @@ export function applySessionUpdate(state: SessionState, params: JsonObject): voi
     // never touches the transcript — so the guard is spelled out here. A
     // hydrating load holds no snapshot of its own, and there its replay is the
     // only record the panel will ever get for that turn.
-    if (state.historyReplay !== "ignore") recordTurnUsage(state, update);
+    //
+    // Usage is state, never transcript, and an agent can report it on every
+    // chunk: it moves only the state revision and shares the streaming
+    // persist's one write a second (efficiency 1003, B-4).
+    if (state.historyReplay !== "ignore") {
+      recordTurnUsage(state, update, "notification", GROK_TICK_COSTS_QUALIFIED, "state-streaming");
+    }
     return;
   }
   if (kind === "notice") {
@@ -2578,6 +2584,7 @@ export function recordTurnUsage(
   payload: unknown,
   carrier: "notification" | "prompt-result" = "notification",
   ticksQualified = GROK_TICK_COSTS_QUALIFIED,
+  change: TurnUsageChange = "session",
 ): void {
   const turn = parseAcpTurnUsage(payload, { provider, carrier });
   if (!turn) return;
@@ -2661,9 +2668,23 @@ export function recordTurnUsage(
     ...(durationMs === undefined ? {} : { durationMs }),
     updatedAt: new Date().toISOString(),
   };
+  if (change === "state-streaming") {
+    markStateChanged(state);
+    scheduleStreamingPersist();
+    return;
+  }
   markSessionChanged(state);
   schedulePersist();
 }
+
+/**
+ * How a latched usage report is signalled and persisted. `session` (the
+ * default, for the once-per-turn carriers) moves both revisions and takes the
+ * prompt write; `state-streaming` (ACP `usage_update` and `state_update`, which
+ * can arrive per chunk) moves only the state revision, since usage is never
+ * in the transcript, and joins the one-a-second streaming write.
+ */
+export type TurnUsageChange = "session" | "state-streaming";
 
 /** Exact per-turn consumption when ACP or the vendor reports token counters. */
 export function acpTurnTokenCount(usage: AcpTurnUsage): number | undefined {

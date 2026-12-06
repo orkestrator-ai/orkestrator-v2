@@ -8,7 +8,8 @@ import {
   containerOpenCodeTerminalCommand,
   writeOpenCode2HostConfig,
 } from "../opencode2/index.js";
-import { canonicalWorktreePath } from "@orkestrator/protocol/node/worktree-paths";
+import { canonicalWorktreePathAsync } from "@orkestrator/protocol/node/worktree-paths";
+import { findRegisteredLocalRoot } from "./registered-local-root.js";
 import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
 import {
   bootstrapTerminalSessionCommand,
@@ -267,17 +268,14 @@ function spawnContainerTerminal(
 async function requireRegisteredLocalRoot(
   context: CommandContext,
   worktreePath: string,
-): Promise<{ environment: Environment & { worktreePath: string }; canonical: string }> {
-  const canonical = canonicalWorktreePath(worktreePath);
-  const environment = (await context.storage.loadEnvironments()).find(
-    (candidate) =>
-      candidate.environmentType === "local" &&
-      !!candidate.worktreePath &&
-      canonicalWorktreePath(candidate.worktreePath) === canonical,
+): Promise<Environment & { worktreePath: string }> {
+  const environment = await findRegisteredLocalRoot(
+    await context.storage.loadEnvironments(),
+    worktreePath,
   );
-  if (!environment?.worktreePath)
+  if (!environment)
     throw new Error("The path is not the worktree of a registered local environment");
-  return { environment: environment as Environment & { worktreePath: string }, canonical };
+  return environment;
 }
 
 /** Hold shared-checkout admission across a home file mutation. */
@@ -1098,7 +1096,7 @@ export function registerTerminalCommands(
   register(
     readLocalFileCommand,
     async ({ worktreePath, filePath: relativePath }, context) => {
-      const { environment } = await requireRegisteredLocalRoot(context, worktreePath);
+      const environment = await requireRegisteredLocalRoot(context, worktreePath);
       return readTextFile(environment.worktreePath, relativePath);
     },
     ASYNC_HANDLER,
@@ -1133,10 +1131,11 @@ export function registerTerminalCommands(
       try {
         // Coordinators stage pasted images through `write_coordinator_attachment`;
         // nothing may write a directory that is not an environment's worktree.
-        const { environment, canonical } = await requireRegisteredLocalRoot(context, root);
+        const environment = await requireRegisteredLocalRoot(context, root);
+        const canonical = await canonicalWorktreePathAsync(root);
         return await withLocalFileMutation(context, environment.id, async (current) => {
           const currentRoot = current.worktreePath!;
-          if (canonicalWorktreePath(currentRoot) !== canonical)
+          if ((await canonicalWorktreePathAsync(currentRoot)) !== canonical)
             throw new Error("The worktree moved; refresh before saving");
           try {
             // The helper checks the digest after the payload is staged beside

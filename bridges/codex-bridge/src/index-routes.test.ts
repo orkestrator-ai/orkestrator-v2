@@ -2249,7 +2249,7 @@ describe("progressive transcript route", () => {
 
   test("serves an attached tail as current so the backend can persist it", async () => {
     await withRuntimeMethod(
-      "getStatus",
+      "getTranscriptStamp",
       () => status,
       async () =>
         withRuntimeMethod(
@@ -2286,7 +2286,7 @@ describe("progressive transcript route", () => {
 
   test("reports the detached local tail as cached", async () => {
     await withRuntimeMethod(
-      "getStatus",
+      "getTranscriptStamp",
       () => status,
       async () =>
         withRuntimeMethod(
@@ -2305,7 +2305,7 @@ describe("progressive transcript route", () => {
     // could not be resumed. Reporting it as complete is what hid the dropped
     // messages: the tail fits the window, so nothing else marks the gap.
     await withRuntimeMethod(
-      "getStatus",
+      "getTranscriptStamp",
       () => status,
       async () =>
         withRuntimeMethod(
@@ -2329,7 +2329,7 @@ describe("progressive transcript route", () => {
   test("invalidates a cold incomplete token once an empty restored thread is complete", async () => {
     let complete = false;
     await withRuntimeMethod(
-      "getStatus",
+      "getTranscriptStamp",
       () => ({
         ...status,
         messageRevision: 0,
@@ -2361,34 +2361,41 @@ describe("progressive transcript route", () => {
     );
   });
 
-  test("answers unchanged for a matching token and never touches liveness", async () => {
-    const touches: boolean[] = [];
+  test("answers unchanged for a matching token and never reads the full status", async () => {
+    // The full status touches liveness when asked and sorts the dispatch
+    // journal; a display poll needs neither.
+    let statusReads = 0;
     await withRuntimeMethod(
       "getStatus",
-      (_sessionId: string, touch = true) => {
-        touches.push(touch);
+      () => {
+        statusReads += 1;
         return status;
       },
       async () =>
         withRuntimeMethod(
-          "getCachedMessages",
-          () => ({ messages: [message("m1")], freshness: "current", complete: true }),
-          async () => {
-            const first = await app.request("/session/session-1/transcript?version=1");
-            const token = (await first.json()).token as string;
-            const second = await app.request(
-              `/session/session-1/transcript?version=1&knownToken=${encodeURIComponent(token)}`,
-            );
-            expect(await second.json()).toEqual({ version: 1, status: "unchanged", token });
-            expect(touches).toEqual([false, false]);
-          },
+          "getTranscriptStamp",
+          () => status,
+          async () =>
+            withRuntimeMethod(
+              "getCachedMessages",
+              () => ({ messages: [message("m1")], freshness: "current", complete: true }),
+              async () => {
+                const first = await app.request("/session/session-1/transcript?version=1");
+                const token = (await first.json()).token as string;
+                const second = await app.request(
+                  `/session/session-1/transcript?version=1&knownToken=${encodeURIComponent(token)}`,
+                );
+                expect(await second.json()).toEqual({ version: 1, status: "unchanged", token });
+                expect(statusReads).toBe(0);
+              },
+            ),
         ),
     );
   });
 
   test("compresses with a Vary header so a cache cannot serve gzip to a plain client", async () => {
     await withRuntimeMethod(
-      "getStatus",
+      "getTranscriptStamp",
       () => status,
       async () =>
         withRuntimeMethod(
@@ -2412,7 +2419,7 @@ describe("progressive transcript route", () => {
 
   test("reports an unknown session as missing", async () => {
     await withRuntimeMethod(
-      "getStatus",
+      "getTranscriptStamp",
       () => null,
       async () =>
         withRuntimeMethod(

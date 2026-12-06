@@ -81,7 +81,7 @@ export type StartupWindowHandle<W> = {
 };
 
 /** Electron reports a superseded main-frame load as Chromium net error -3. */
-export async function loadStartupDocument<W extends StartupWindowLike>(
+export async function loadStartupDocument<W extends Pick<StartupWindowLike, "isDestroyed">>(
   window: W,
   load: (window: W) => Promise<void>,
 ): Promise<void> {
@@ -89,9 +89,8 @@ export async function loadStartupDocument<W extends StartupWindowLike>(
     await load(window);
   } catch (error) {
     if (window.isDestroyed()) return;
-    if (!(error instanceof Error) || !("code" in error) || error.code !== "ERR_ABORTED") {
-      throw error;
-    }
+    const failure = error as NodeJS.ErrnoException | null;
+    if (failure?.errno !== -3 && failure?.code !== "ERR_ABORTED") throw error;
     // A reload can restart the tagged document. Retry the intended URL once
     // so the handoff cannot succeed while the window still has the tag.
     try {

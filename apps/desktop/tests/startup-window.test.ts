@@ -263,16 +263,18 @@ describe("startup window", () => {
     });
   }
 
-  test("a reload that aborts the workspace navigation retries the untagged load once", async () => {
-    const { deps, tracker } = harness();
-    const handle = await openStartupWindow(deps, tracker, null);
-    deps.loadWorkspace.mockRejectedValueOnce(
-      Object.assign(new Error("navigation cancelled"), { code: "ERR_ABORTED" }),
-    );
-    await bindStartupWindow(deps, handle, tracker);
-    expect(handle.window.isDestroyed()).toBe(false);
-    expect(deps.loadWorkspace.mock.calls).toEqual([[handle.window], [handle.window]]);
-    expect(tracker.loaded).toHaveBeenCalledTimes(1);
-    expect(deps.attach).toHaveBeenCalledTimes(1);
-  });
+  for (const errorFields of [{ errno: -3 }, { code: "ERR_ABORTED" }]) {
+    test(`a reload that aborts with ${JSON.stringify(errorFields)} retries the untagged load once`, async () => {
+      const { deps, tracker } = harness();
+      const handle = await openStartupWindow(deps, tracker, null);
+      deps.loadWorkspace.mockRejectedValueOnce(
+        Object.assign(new Error("navigation cancelled"), errorFields),
+      );
+      await bindStartupWindow(deps, handle, tracker);
+      expect(handle.window.isDestroyed()).toBe(false);
+      expect(deps.loadWorkspace.mock.calls).toEqual([[handle.window], [handle.window]]);
+      expect(tracker.loaded).toHaveBeenCalledTimes(1);
+      expect(deps.attach).toHaveBeenCalledTimes(1);
+    });
+  }
 });

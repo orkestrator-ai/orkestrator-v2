@@ -62,7 +62,7 @@ the work.
 | --- | --- | --- |
 | 1, small and local | Fixes whose mechanism is plain and whose change is confined to a few files each. No baseline needed. | 1001–1005 |
 | 2, medium projects | Changes across several files or with a new small mechanism. Most need a counter or a test seam first. | 2001–2009 |
-| 3, structural | Changes to ordering, cadence or build shape. Measure before changing. | 3001–3004 |
+| 3, structural | Changes to ordering, cadence or build shape. Measure before changing. | 3001–3005 |
 
 ## What can run in parallel
 
@@ -141,10 +141,11 @@ second.
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
-| 3001 | [3001-launch-path.md](3001-launch-path.md) | not-started | — | D-2, D-3, D-4, D-9, D-10 | Measure desktop launch end to end, then take the login shell, permission splash, double toolchain pass and double remote dial off the path to the first window. |
+| 3001 | [3001-launch-path.md](3001-launch-path.md) | done | — | D-2, D-3, D-4, D-9, D-10 | Measure desktop launch end to end, then take the login shell, permission splash, double toolchain pass and double remote dial off the path to the first window. |
 | 3002 | [3002-react-compiler-decision.md](3002-react-compiler-decision.md) | not-started | 2004 | U-3 | Decide whether the React Compiler is applied in the build or its rules stay lint-only, with a measurement. |
 | 3003 | [3003-idle-tabs-container-prs-and-scope-scans.md](3003-idle-tabs-container-prs-and-scope-scans.md) | not-started | 1001 | L-2, L-5, L-7, S-5, S-7, S-8 | Relax the idle tmux tab poll, batch container PR reads, memoise operation volume, share Git scope reads, stamp-skip container captures. |
 | 3004 | [3004-test-concurrency.md](3004-test-concurrency.md) | not-started | 1005 | V-1 (pressure gate), V-7 | Run the two-concurrent-runs experiment the pressure gate waits on, and split the root test group into DOM and node invocations. |
+| 3005 | [3005-window-during-backend-start.md](3005-window-during-backend-start.md) | not-started | 3001 | D-4 (large part) | Create the first window while the Local backend starts and show its connecting state, split from 3001 after its measurement. |
 
 ## Finding to item
 
@@ -178,6 +179,7 @@ second.
 | | D-1, D-6, D-7, D-8, D-11 | 2002 |
 | | D-12, D-13 | 2003 |
 | | D-2, D-3, D-4, D-9, D-10 | 3001 |
+| | D-4 (large part) | 3005 |
 | V, validation | V-1 (root allowance), V-2, V-8, V-9, V-10, V-11 | 1005 |
 | | V-3, V-4, V-5, V-6 | 2007 |
 | | V-1 (pressure gate), V-7 | 3004 |
@@ -225,3 +227,4 @@ node. Each item repeats its own.
 | [3001](3001-launch-path.md) | Launch timings on the user's real install, and the macOS permission prompt path | The production install and macOS privacy prompts are the user's. |
 | [3003](3003-idle-tabs-container-prs-and-scope-scans.md) | Container PR batch reads with a host token entitled to the repository | Uses the user's GitHub account. |
 | [3004](3004-test-concurrency.md) | Raising or keeping the 8-worker ceiling | To-do 0030 records "keep the 8-worker aggregate ceiling" as a constraint; changing it is the maintainer's decision. |
+| [3005](3005-window-during-backend-start.md) | Launch timings on the user's real install | The production install is the user's. |

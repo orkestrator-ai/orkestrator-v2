@@ -183,7 +183,7 @@ describe("shared-component requests (to-do 8339)", () => {
     // Each page opens on its own; each note is accepted from its own thread.
     fireEvent.click(within(rows[1]!).getByRole("button", { name: "Open page" }));
     expect(navigateToPageMock).toHaveBeenCalledTimes(1);
-    expect(within(review).queryByRole("button", { name: /Accept/ })).toBeNull();
+    expect(within(review).queryByRole("button", { name: /Accept/ }) === null).toBe(true);
     fireEvent.click(within(rows[2]!).getByRole("button", { name: "Review note" }));
     await waitFor(() => expect(panelState()?.selectedAnnotationId).toBe("on-team"));
   });

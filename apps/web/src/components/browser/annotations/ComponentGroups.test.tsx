@@ -106,7 +106,7 @@ describe("component groups (to-do 8339)", () => {
     const groups = await screen.findByRole("list", { name: "Shared components" });
     expect(within(groups).getAllByRole("listitem")).toHaveLength(1);
     expect(within(groups).getByText("2 notes on 2 pages")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Open component Card/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open component Card/ }) === null).toBe(true);
     const members = await openGroup();
     await waitFor(() => expect(within(members).getAllByRole("listitem")).toHaveLength(2));
     expect(within(members).getAllByText("line 12")).toHaveLength(2);
@@ -215,7 +215,9 @@ describe("component groups (to-do 8339)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Replace selection with group" }));
     const tray = await screen.findByRole("region", { name: "Batch review" });
     await waitFor(() =>
-      expect(within(tray).queryByRole("checkbox", { name: /Include “Unrelated”/ })).toBeNull(),
+      expect(within(tray).queryByRole("checkbox", { name: /Include “Unrelated”/ }) === null).toBe(
+        true,
+      ),
     );
     expect(within(tray).getAllByRole("checkbox", { name: /Include “on-/ })).toHaveLength(2);
     // Back to the list: adding the unrelated note breaks the automatic framing.
@@ -307,8 +309,8 @@ describe("component groups (to-do 8339)", () => {
     renderInAppCommandScope(<AnnotationHarness />);
     const select = (await screen.findByRole("combobox", { name: "Pages" })) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe("page"));
-    expect(within(select).queryByRole("option", { name: "Components" })).toBeNull();
-    expect(document.querySelector("[data-component-chip]")).toBeNull();
+    expect(within(select).queryByRole("option", { name: "Components" }) === null).toBe(true);
+    expect(document.querySelector("[data-component-chip]") === null).toBe(true);
     expect(backend.callsOf("web_annotation_component_groups")).toHaveLength(0);
   });
 });

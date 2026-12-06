@@ -481,10 +481,10 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   older run of CI. A regression on `main` shows on the next completed run.
 - Draft pull requests run no jobs; marking one ready for review starts them.
 - A first `changes` job lists what a pull request's merge commit changes and
-  `scripts/ci-changes.ts` turns it into path flags. The six narrow job runs
-  (the preview worker context and its two parity hosts, the mobile shell in
-  two browsers, Claude's Windows hook-only qualification) run only when their
-  flag is set, so a documentation-only pull request skips them. Lint,
+  `scripts/ci-changes.ts` turns the NUL-delimited paths into flags. The six
+  narrow job runs (the preview worker context and its two parity hosts, the
+  mobile shell in two browsers, Claude's Windows hook-only qualification) run
+  only when their flag is set, so a documentation-only pull request skips them. Lint,
   typecheck and the test shards always run, and a push to `main` runs every
   job, so a missing pattern costs one pull request's signal at most.
 - Every job installs through `.github/actions/install-dependencies`, which
@@ -2241,10 +2241,11 @@ remote cache.
 
 Bundle-only builds (the backend, the CLI and the bridges) leave test files
 out of their Turbo `inputs` (`*.test.ts`, `*.test.tsx`, `__snapshots__/`,
-`tests/`, `test-fixtures/`, `tsconfig.test.json`), so a test-only edit there
-replays every build from the cache. A package whose `build` depends on its
-own `typecheck` (web, desktop, web-public, protocol) still rebuilds when its
-typecheck, which covers tests, reruns. The Pi and Cursor bridges vendor their
+`tests/`, `test-fixtures/`, `tsconfig.test.json`), so a test-only edit leaves
+their file inputs unchanged. A clean-to-dirty edit also clears the build
+commit stamp, which changes the backend build key and the desktop build that
+depends on it. A package whose `build` depends on its own `typecheck` (web,
+desktop, web-public, protocol) still rebuilds when its typecheck reruns. The Pi and Cursor bridges vendor their
 SDK closure in a separate `vendor` task keyed on their manifest, vendor script
 and the lockfile, so a source-only edit re-bundles without re-copying
 `dist/node_modules`.

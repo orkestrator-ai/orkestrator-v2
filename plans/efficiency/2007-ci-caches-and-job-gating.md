@@ -24,9 +24,9 @@ updated: 2026-12-06
 ## Goal
 
 A CI run does not rebuild what an earlier run built, does not run jobs that
-cannot be affected by the change, and a test-only edit does not invalidate
-build caches. There were 859 first-parent commits on `main` in the 30 days
-before the review.
+cannot be affected by the change, and bundle-only build tasks exclude test
+files from their cache inputs. There were 859 first-parent commits on `main`
+in the 30 days before the review.
 
 ## Findings covered
 
@@ -52,7 +52,7 @@ before the review.
 
 - [x] `tests/unit/ci-workflows.test.ts` passes, and gains a case that the required gate job has no path condition.
 - [x] `tests/unit/bridge-packaging.test.ts` passes: every bridge that builds is still in `build.extraResources`, and a packaged Pi and Cursor bridge still contain their vendored modules.
-- [x] A second local `mise run build` after a test-only edit is a full Turbo cache hit for bundle-only packages.
+- [ ] Full `mise run build` cache replay after a clean-to-dirty test-only edit remains open. With a fixed build stamp, bundle-only hashes stay stable (see V-6 dry runs).
 - [ ] ~~A documentation-only pull request skips the six narrow jobs and still gets a passing `test` gate (observe on the item's own pull request, or a throwaway one).~~ Struck 2026-12-06: open. This pull request touches CI, so its own run runs every job, and the ticket forbids throwaway pull requests. The gate logic is covered by `tests/unit/ci-workflows.test.ts` (a documentation-only change sets every flag false, and the gate passes with the six runs skipped); the live observation is left open for the maintainer in Notes.
 
 ## Invariants to keep
@@ -79,7 +79,7 @@ before the review.
 
 - [ ] ~~Before and after per-job durations are in Notes.~~ Struck 2026-12-06: the before half is in Notes ("Baseline"); the after half needs CI runs after the change and is open in Notes ("After the change").
 - [ ] ~~A documentation-only change skips the narrow jobs.~~ Struck 2026-12-06: open until observed on a documentation-only pull request after this merges; covered by the `ci-workflows` cases until then (see Notes).
-- [x] V-6 is fixed or dropped with the dry-run evidence.
+- [x] V-6 excludes tests from bundle-only file inputs. Full cache replay across a clean-to-dirty transition remains open.
 
 ## Validation
 
@@ -160,7 +160,9 @@ Open (2026-12-06). Per-job durations for the first five CI runs after the
 change, and a documentation-only pull request showing the six narrow runs
 skipped with a green `Unit and integration tests`, can only be read from CI
 once this pull request has run and merged. Record them here with
-`gh run view --json jobs`. Watch in particular whether restoring Bun's install
+`gh run view --json jobs`. Inspect the install and Turbo cache steps in the
+run logs for a successful save on a cold run and a restore on a later run
+with the same lockfiles. Watch in particular whether restoring Bun's install
 cache on Linux is slower than the 4-7 s network install it replaces (the cache
 pays off most on Windows and macOS); if it is, gate the install cache to those
 hosts in `.github/actions/install-dependencies`.
@@ -178,14 +180,20 @@ them. With fresh test-only edits in Pi, Cursor and the CLI,
 `bunx turbo run build` (all 18 tasks) and the `mise run build` graph (8 tasks)
 were full Turbo cache hits.
 
-One limit, recorded rather than changed: `mise run build` builds the desktop
+The cache-hit measurements above held build provenance fixed. A normal
+clean-to-dirty test-only edit changes `ORKESTRATOR_BUILD_COMMIT` from HEAD to
+an empty value. The backend hashes that value, and the desktop build depends
+on the backend build, so both miss the cache on this transition. Preserving
+accurate commit provenance takes priority.
+
+Separately, `mise run build` builds the desktop
 app, whose `build` depends on its `typecheck`, which depends on the backend's
 `typecheck` through `^typecheck`. A backend test-only edit therefore reruns
 `@orkestrator/backend#typecheck` (correctly: it checks tests) and with it
 `@orkestrator/desktop#typecheck` and `#build`; `@orkestrator/backend#build`
-itself is a hit. Likewise `@orkestrator/protocol#build` has no script but
-depends on the protocol `typecheck`, so a protocol test edit still moves every
-dependent build. Neither package is bundle-only. Narrowing those typecheck
+itself is a hit when the build stamp is fixed. Likewise
+`@orkestrator/protocol#build` has no script but depends on the protocol
+`typecheck`, so a protocol test edit still moves every dependent build. Neither package is bundle-only. Narrowing those typecheck
 dependencies is a typecheck-graph change outside this item.
 
 ### V-5 measurement

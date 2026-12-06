@@ -51,9 +51,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          paths_file="$(mktemp)"
+          trap 'rm -f -- "$paths_file"' EXIT
           if [ "$EVENT_NAME" = pull_request ] && git rev-parse --verify --quiet HEAD^2 >/dev/null \
-            && files="$(git diff --name-only --no-renames HEAD^1 HEAD)"; then
-            printf '%s\n' "$files" | bun scripts/ci-changes.ts | tee -a "$GITHUB_OUTPUT"
+            && git diff --name-only -z --no-renames HEAD^1 HEAD > "$paths_file"; then
+            bun scripts/ci-changes.ts < "$paths_file" | tee -a "$GITHUB_OUTPUT"
           else
             bun scripts/ci-changes.ts --all | tee -a "$GITHUB_OUTPUT"
           fi
@@ -582,21 +584,25 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          jq -rn --argjson needs "$NEEDS" '
-            {
-              "worker-context": "worker-context",
-              "worker-context-parity": "worker-context",
-              "mobile-shell-browser": "mobile-shell",
-              "claude-hook-only-windows": "claude-windows"
-            } as $flag_of
-            | ($needs.changes.outputs // {}) as $flags
-            | [ $needs | to_entries[]
-                | select(.value.result != "success")
-                | select(.value.result != "skipped"
-                    or $flag_of[.key] == null
-                    or $flags[$flag_of[.key]] != "false")
-                | "\(.key): \(.value.result)" ] as $failed
-            | if ($needs | length) == 0 then "no jobs to check\n" | halt_error(1)
-              elif ($failed | length) > 0 then ($failed | join("\n")) + "\n" | halt_error(1)
-              else "Every job passed or was skipped by its path flag." end'
+          node - <<'JS'
+          const needs = JSON.parse(process.env.NEEDS);
+          const flags = needs.changes?.outputs ?? {};
+          const flagOf = new Map(Object.entries({
+            "worker-context": "worker-context",
+            "worker-context-parity": "worker-context",
+            "mobile-shell-browser": "mobile-shell",
+            "claude-hook-only-windows": "claude-windows",
+          }));
+          const jobs = Object.entries(needs);
+          const failures = jobs.flatMap(([id, { result }]) => {
+            const flag = flagOf.get(id);
+            const allowedSkip = result === "skipped" && flag && flags[flag] === "false";
+            return result === "success" || allowedSkip ? [] : [`${id}: ${result}`];
+          });
+          if (jobs.length === 0 || failures.length > 0) {
+            console.error(failures.join("\n") || "no jobs to check");
+            process.exitCode = 1;
+          } else {
+            console.log("Every job passed or was skipped by its path flag.");
+          }
+          JS

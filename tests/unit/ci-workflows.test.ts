@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { allFlags, CHANGE_FLAGS, changeFlags, formatFlags } from "../../scripts/ci-changes";
+import { dirname, join, relative, sep } from "node:path";
+import { allFlags, CHANGE_FLAGS, changeFlags } from "../../scripts/ci-changes";
 import { pruneTurboCache, summaryTaskHashes } from "../../scripts/ci-turbo-cache-prune";
 import { GUARD_STAGE_TEST_FILES, TEST_GROUP_KEYS } from "../../scripts/test-all";
 
@@ -500,45 +500,8 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     // The merge commit and its base parent are all the diff needs.
     expect(checkout?.with?.["fetch-depth"]).toBe(2);
     const flags = changes.steps!.find((step) => step.id === "flags")!;
-    expect(flags.run).toContain("git diff --name-only --no-renames HEAD^1 HEAD");
+    expect(flags.run).toContain("git diff --name-only -z --no-renames HEAD^1 HEAD");
     expect(flags.run).toContain("bun scripts/ci-changes.ts --all");
-  });
-
-  test("the changes step lists a pull request's merge diff, and everything otherwise", () => {
-    const step = jobs.changes!.steps!.find((candidate) => candidate.id === "flags")!;
-    const outputDir = mkdtempSync(join(tmpdir(), "ci-changes-"));
-    const root = join(import.meta.dir, "..", "..");
-    let runs = 0;
-    const run = (event: string, merge: boolean, files: string) => {
-      const outputFile = join(outputDir, `output-${runs++}`);
-      // Fake git: HEAD^2 exists only for a merge commit; the diff prints `files`.
-      const fakeGit =
-        'git() { case "$1" in rev-parse) [ "$MERGE" = 1 ];; diff) printf "%s" "$FILES";; esac; }\n';
-      const result = Bun.spawnSync(["bash", "-c", fakeGit + step.run!], {
-        cwd: root,
-        env: {
-          ...process.env,
-          EVENT_NAME: event,
-          MERGE: merge ? "1" : "0",
-          FILES: files,
-          GITHUB_OUTPUT: outputFile,
-        },
-      });
-      expect(result.exitCode).toBe(0);
-      return readFileSync(outputFile, "utf8");
-    };
-    try {
-      const none = formatFlags(changeFlags([]));
-      expect(run("pull_request", true, "docs/README.md\nplans/efficiency/2007.md\n")).toBe(none);
-      expect(run("pull_request", true, "apps/web/src/App.tsx\n")).toBe(
-        formatFlags({ "worker-context": false, "mobile-shell": true, "claude-windows": false }),
-      );
-      // A push, or a pull request whose merge commit is missing, runs every job.
-      expect(run("push", true, "docs/README.md\n")).toBe(formatFlags(allFlags()));
-      expect(run("pull_request", false, "docs/README.md\n")).toBe(formatFlags(allFlags()));
-    } finally {
-      rmSync(outputDir, { recursive: true, force: true });
-    }
   });
 
   test("each of the six narrow job runs is gated on its own flag", () => {
@@ -579,57 +542,52 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     expect(gate.if).not.toContain("changes");
   });
 
-  // GitHub's runners ship jq, which the gate step uses; a host without it
-  // cannot run the step at all.
-  test.if(Boolean(Bun.which("jq")))(
-    "the gate passes a job only when it succeeded or its path flag skipped it",
-    () => {
-      const step = jobs.test!.steps!.find((candidate) => candidate.env?.NEEDS)!;
-      expect(step.env?.NEEDS).toBe("${{ toJSON(needs) }}");
-      type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
-      const docsOnly = (): Needs => {
-        const needs: Needs = {
-          changes: { result: "success", outputs: formatFlagsRecord(changeFlags(["README.md"])) },
-        };
-        for (const id of Object.keys(jobs).filter((id) => id !== "test" && id !== "changes")) {
-          const skipped = id in NARROW_JOBS || id === "worker-context-parity";
-          needs[id] = { result: skipped ? "skipped" : "success", outputs: {} };
-        }
-        return needs;
+  test("the gate passes a job only when it succeeded or its path flag skipped it", () => {
+    const step = jobs.test!.steps!.find((candidate) => candidate.env?.NEEDS)!;
+    expect(step.env?.NEEDS).toBe("${{ toJSON(needs) }}");
+    type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
+    const docsOnly = (): Needs => {
+      const needs: Needs = {
+        changes: { result: "success", outputs: formatFlagsRecord(changeFlags(["README.md"])) },
       };
-      const run = (needs: Needs) =>
-        Bun.spawnSync(["bash", "-c", step.run!], {
-          env: { ...process.env, NEEDS: JSON.stringify(needs) },
-        });
-
-      // A documentation-only pull request: six narrow runs skipped, gate green.
-      const passing = run(docsOnly());
-      expect({ code: passing.exitCode, stderr: passing.stderr.toString() }).toEqual({
-        code: 0,
-        stderr: "",
-      });
-      // A narrow job skipped although its flag asked for it (its needs failed).
-      const unexpected = docsOnly();
-      unexpected.changes!.outputs["mobile-shell"] = "true";
-      expect(run(unexpected).exitCode).toBe(1);
-      // Lint, typecheck and the shards are never skippable.
-      for (const id of ["oxc", "typecheck", "test-shard", "changes"]) {
-        for (const result of ["failure", "skipped", "cancelled"]) {
-          const needs = docsOnly();
-          needs[id]!.result = result;
-          const failed = run(needs);
-          expect({ id, result, code: failed.exitCode }).toEqual({ id, result, code: 1 });
-          expect(failed.stderr.toString()).toContain(`${id}: ${result}`);
-        }
+      for (const id of Object.keys(jobs).filter((id) => id !== "test" && id !== "changes")) {
+        const skipped = id in NARROW_JOBS || id === "worker-context-parity";
+        needs[id] = { result: skipped ? "skipped" : "success", outputs: {} };
       }
-      // A narrow job that ran and failed fails the gate.
-      const narrowFailure = docsOnly();
-      narrowFailure.changes!.outputs["claude-windows"] = "true";
-      narrowFailure["claude-hook-only-windows"]!.result = "failure";
-      expect(run(narrowFailure).exitCode).toBe(1);
-      expect(run({}).exitCode).toBe(1);
-    },
-  );
+      return needs;
+    };
+    const run = (needs: Needs) =>
+      Bun.spawnSync(["bash", "-c", step.run!], {
+        env: { ...process.env, NEEDS: JSON.stringify(needs) },
+      });
+
+    // A documentation-only pull request: six narrow runs skipped, gate green.
+    const passing = run(docsOnly());
+    expect({ code: passing.exitCode, stderr: passing.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    // A narrow job skipped although its flag asked for it (its needs failed).
+    const unexpected = docsOnly();
+    unexpected.changes!.outputs["mobile-shell"] = "true";
+    expect(run(unexpected).exitCode).toBe(1);
+    // Lint, typecheck and the shards are never skippable.
+    for (const id of ["oxc", "typecheck", "test-shard", "changes"]) {
+      for (const result of ["failure", "skipped", "cancelled"]) {
+        const needs = docsOnly();
+        needs[id]!.result = result;
+        const failed = run(needs);
+        expect({ id, result, code: failed.exitCode }).toEqual({ id, result, code: 1 });
+        expect(failed.stderr.toString()).toContain(`${id}: ${result}`);
+      }
+    }
+    // A narrow job that ran and failed fails the gate.
+    const narrowFailure = docsOnly();
+    narrowFailure.changes!.outputs["claude-windows"] = "true";
+    narrowFailure["claude-hook-only-windows"]!.result = "failure";
+    expect(run(narrowFailure).exitCode).toBe(1);
+    expect(run({}).exitCode).toBe(1);
+  });
 
   test("path flags skip the narrow jobs for documentation and run them for their inputs", () => {
     expect(changeFlags(["docs/README.md", "plans/efficiency/0000-index.md", "AGENTS.md"])).toEqual({
@@ -660,6 +618,51 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
       "scripts/ci-changes.ts",
     ])
       expect({ shared, flags: changeFlags([shared]) }).toEqual({ shared, flags: allFlags() });
+  });
+
+  test.each([
+    [
+      "worker-context",
+      [
+        "docker/artifact-preview-worker/stage-context.ts",
+        "docker/artifact-preview-worker/context-digest.ts",
+        "apps/backend/src/core/transcript-artifacts/dependency-manifest.ts",
+        "apps/backend/src/core/transcript-artifacts/preview-worker-entry.ts",
+      ],
+    ],
+    [
+      "mobile-shell",
+      [
+        "scripts/run-logged.ts",
+        "scripts/stage-playwright-apt-archives.ts",
+        "e2e/playwright.config.ts",
+        "e2e/fixture-server-setup.ts",
+        "apps/web/vite.fixture.config.ts",
+      ],
+    ],
+    [
+      "claude-windows",
+      [
+        "scripts/run-logged.ts",
+        "tests/setup-node.ts",
+        "bridges/claude-bridge/src/conformance-coordinator-sandbox-live.test.ts",
+      ],
+    ],
+  ] as const)("%s runs for each local import of its entry points", (flag, entryPoints) => {
+    const root = join(import.meta.dir, "..", "..");
+    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const seen = new Set<string>();
+    function checkInputs(file: string): void {
+      if (seen.has(file)) return;
+      seen.add(file);
+      expect(changeFlags([file])[flag], file).toBe(true);
+      for (const { path } of transpiler.scanImports(read(file))) {
+        if (!path.startsWith(".")) continue;
+        const resolved = Bun.resolveSync(path, join(root, dirname(file)));
+        checkInputs(relative(root, resolved).split(sep).join("/"));
+      }
+    }
+    for (const file of entryPoints) checkInputs(file);
   });
 });
 

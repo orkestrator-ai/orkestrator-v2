@@ -14,10 +14,10 @@
  * paths cannot be listed, so a missing pattern here costs at most one pull
  * request's signal: the next `main` run still runs every job.
  *
- * Reads newline-separated repository paths on stdin and prints `flag=true|false`
+ * Reads NUL-delimited repository paths on stdin and prints `flag=true|false`
  * lines for `$GITHUB_OUTPUT`.
  *
- * Usage: git diff --name-only --no-renames HEAD^1 HEAD | bun scripts/ci-changes.ts
+ * Usage: git diff --name-only -z --no-renames HEAD^1 HEAD | bun scripts/ci-changes.ts
  *        bun scripts/ci-changes.ts --all
  */
 
@@ -27,6 +27,13 @@ export const SHARED_PATHS = [
   ".github/actions/**",
   "scripts/ci-changes.ts",
   "scripts/run-logged.ts",
+  "scripts/test-all.ts",
+  "scripts/test-admission.ts",
+  "scripts/test-files.ts",
+  "scripts/test-tiers.ts",
+  "tests/temp-sweep.ts",
+  "tests/test-temp-sweeps.ts",
+  "tests/private-tmpdir.ts",
   "package.json",
   "bun.lock",
   "bunfig.toml",
@@ -52,6 +59,7 @@ export const CHANGE_FLAGS = {
     "e2e/**",
     "packages/**",
     "scripts/stage-playwright-apt-archives.ts",
+    "tests/playwright-*.ts",
   ],
   /** `claude-hook-only-windows` (one run). */
   "claude-windows": [
@@ -77,9 +85,8 @@ function matches(pattern: string, file: string): boolean {
 
 /** Each narrow job's flag for a list of changed repository paths. */
 export function changeFlags(files: readonly string[]): Record<ChangeFlag, boolean> {
-  const changed = files.map((file) => file.trim().replace(/^\.\//, "")).filter(Boolean);
   const touches = (patterns: readonly string[]) =>
-    changed.some((file) => patterns.some((pattern) => matches(pattern, file)));
+    files.some((file) => patterns.some((pattern) => matches(pattern, file)));
   const shared = touches(SHARED_PATHS);
   return Object.fromEntries(
     Object.entries(CHANGE_FLAGS).map(([flag, patterns]) => [flag, shared || touches(patterns)]),
@@ -101,12 +108,8 @@ export function formatFlags(flags: Record<ChangeFlag, boolean>): string {
 
 if (import.meta.main) {
   const all = process.argv.includes("--all");
-  const files = all ? [] : (await Bun.stdin.text()).split("\n");
+  const files = all ? [] : (await Bun.stdin.text()).split("\0").filter(Boolean);
   const flags = all ? allFlags() : changeFlags(files);
-  process.stderr.write(
-    all
-      ? "Every narrow job runs.\n"
-      : `${files.filter((file) => file.trim()).length} changed path(s).\n`,
-  );
+  process.stderr.write(all ? "Every narrow job runs.\n" : `${files.length} changed path(s).\n`);
   process.stdout.write(formatFlags(flags));
 }

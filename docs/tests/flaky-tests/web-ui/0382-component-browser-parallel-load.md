@@ -801,3 +801,22 @@ Against the 150 failures of the 2026-11-15 omarchy-hp run (30 s budget, six work
 - **Recurrence check:** `mise run flaky:recurrence -- 0382 --base 00a44c9eb581a28cc7c5462eda5028e0f96c68bf --registry-ref origin/main`
   reported `open`. No notice implementation, assertion, deadline or skip was
   changed. The cause remains unconfirmed.
+
+## Recurrence 2026-12-06 (terminal identity deadline review repair)
+
+- **Branch and base.** `fix-failing-tests-6c06d4845153-r1` at `aaea21bc0`,
+  base `a6acb1ed3664794fd129b2cb9006abc9b0c806b4`. The failing fixture
+  renders the actions panel with a local React state callback for navigation.
+- **Aggregate run.** `mise run test:logged -- --name findings-browser -- mise run test:browser`
+  used five Chromium workers. The component suite reported 2,049 passed,
+  166 skipped and one failure in 871.9 s. The command exited 1 before the
+  public-site phase.
+- **Failure.** The mobile Chromium case `floating actions fit their icon, reopen with keyboard, and navigate`
+  (`e2e/CoordinatorActions.spec.ts:4`) timed out after 30 s at line 26.
+  The navigation's `anchor` output stayed empty when the test expected `assistant`.
+  The compressed log is `/tmp/orkestrator-test-run.4JjosM/findings-browser.log.gz`.
+- **Isolated run.** `mise run test:logged -- --name findings-coordinator-owner --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CoordinatorActions.spec.ts --workers=1 --output output/playwright/findings-coordinator-owner`
+  passed all 38 tests in 123.5 s. The failure matches the previously recorded
+  empty-anchor assertion. Its cause remains unconfirmed.
+- **Recurrence check.** `mise run flaky:recurrence -- 0382 --base a6acb1ed3664794fd129b2cb9006abc9b0c806b4 --registry-ref origin/main`
+  reported `open`.

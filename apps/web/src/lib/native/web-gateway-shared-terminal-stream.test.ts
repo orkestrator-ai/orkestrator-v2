@@ -1,4 +1,6 @@
 import { afterEach, expect, mock, test } from "bun:test";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import { TERMINAL_STREAM_IDENTITY_WAIT_MS } from "./node-transport";
 import { createBrowserGatewayApi } from "./web-gateway";
 
 /**
@@ -6,6 +8,11 @@ import { createBrowserGatewayApi } from "./web-gateway";
  * every terminal on one filtered stream rather than one request each: on
  * HTTP/1.1 a browser has about six connections per host, and each streaming
  * response can also hold one of the gateway's few gzip slots.
+ *
+ * These fakes announce no stream id, so they stand for a backend from before
+ * `set_terminal_stream_events` (efficiency 2008, G-2): a filter change replaces
+ * the stream. `web-gateway-terminal-stream-filter.test.ts` covers the current
+ * backend, whose stream changes its filter in place.
  */
 const originalFetch = globalThis.fetch;
 const originalEventSource = globalThis.EventSource;
@@ -66,11 +73,23 @@ function recordEventSources(): string[] {
 }
 
 test("a bearer client carries every terminal on one authenticated fetch stream", async () => {
+  const identityWait = installControlledTimeout(TERMINAL_STREAM_IDENTITY_WAIT_MS);
+  try {
+    await bearerClientCarriesEveryTerminal(identityWait);
+  } finally {
+    identityWait.restore();
+  }
+});
+
+async function bearerClientCarriesEveryTerminal(
+  identityWait: ReturnType<typeof installControlledTimeout>,
+) {
   const requests = terminalStreams();
   const eventSources = recordEventSources();
   const api = createBrowserGatewayApi({
     baseUrl: "https://workstation.tailnet.ts.net",
     token: "direct-token-123456",
+    eventReconnectNow: () => 0,
   });
   const payloads = { a: [] as unknown[], b: [] as unknown[], c: [] as unknown[] };
   const stopA = api.listen("terminal-output-a", (payload) => payloads.a.push(payload));
@@ -92,10 +111,15 @@ test("a bearer client carries every terminal on one authenticated fetch stream",
   expect(payloads.a).toEqual([{ bytesBase64: "YQ==" }]);
   expect(payloads.b).toEqual([{ bytesBase64: "Yg==" }]);
 
-  // A new terminal rebuilds the one stream. The terminals it already carried
-  // missed output during the swap, so each is told to re-read its snapshot;
-  // the new one has nothing to reconcile against.
+  // A new terminal this soon after the open first waits for a stream id a
+  // current gateway would send as its first frame. None comes, so it rebuilds
+  // the one stream. The terminals it already carried missed output during the
+  // swap, so each is told to re-read its snapshot; the new one has nothing to
+  // reconcile against.
   const stopC = api.listen("terminal-output-c", (payload) => payloads.c.push(payload));
+  await flush();
+  expect(requests).toHaveLength(1);
+  expect(identityWait.advance()).toBe(1);
   await flush();
   expect(requests).toHaveLength(2);
   expect(requests[0]!.signal.aborted).toBe(true);
@@ -126,7 +150,9 @@ test("a bearer client carries every terminal on one authenticated fetch stream",
   await flush();
   expect(requests[1]!.signal.aborted).toBe(true);
   expect(requests).toHaveLength(2);
-});
+  // The replacement's own window held no change, so nothing else waited.
+  identityWait.assertDrained();
+}
 
 test("a cross-origin client without a token shares one credential-free fetch stream", async () => {
   const requests = terminalStreams();

@@ -138,7 +138,7 @@ probe-network sweep on omarchy-hp (0241 (retired) task 1). It removed the 29
 pre-fix probe networks and nothing else, and a container fixture then got a
 default-pool network. The item left the decisions section. The evidence is in
 [container qualification](../../development/container-qualification.md#probe-network-sweep-on-omarchy-hps-pre-fix-backlog-2026-11-26).
-It unblocks the reference-host runs of 0729 task 5 and 0870 task 3.
+It unblocks the reference-host runs of 0729 (retired) task 5 and 0870 (retired) task 3.
 
 Updated 2026-11-26: with the user's one-off go-ahead, an agent then ran the
 same sweep on beelink (3320 (retired) task 2). The 29 networks the item

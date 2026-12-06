@@ -678,6 +678,14 @@ export function PipelineFlowView({
     selected.session === currentSession &&
     pipelineAcceptsMessages(pipeline);
   const showTranscript = selected.session !== undefined && !selected.placeholder;
+  // A step that failed for want of a login is retried from its sign-in card,
+  // with the same control its context menu offers.
+  const selectedRetry = (nodeActions.get(selected.id) ?? actionsFor(selected)).find(
+    (action) => action.key === "retry-stage" || action.key === "retry-reviewer",
+  );
+  const retryAfterSignIn = selectedRetry
+    ? { label: selectedRetry.label, run: selectedRetry.onSelect }
+    : undefined;
   const graphToggleProps = {
     type: "button",
     "aria-expanded": !collapsed,
@@ -868,6 +876,7 @@ export function PipelineFlowView({
                 environmentId={environmentId}
                 containerId={containerId}
                 composer={composer}
+                retryAfterSignIn={retryAfterSignIn}
               />
             </FlowInspectorPanel>
           </div>

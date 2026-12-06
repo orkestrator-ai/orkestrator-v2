@@ -23,8 +23,11 @@ const CROSS_PROVIDER_WORDING: Record<ProviderFailureReason, readonly string[]> =
     // Claude
     'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}',
     "Not logged in · Please run /login",
+    "OAuth session expired and could not be refreshed",
     // Codex
     "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+    "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+    "Codex's ChatGPT login was refused. Sign in to Codex again to keep working.",
     // OpenCode
     "Model request failed (HTTP 401): Invalid API key",
     "ProviderAuthError: credentials not found",

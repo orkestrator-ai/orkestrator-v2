@@ -152,6 +152,12 @@ const AUTHENTICATION_PATTERNS: readonly RegExp[] = [
   /\b(?:incorrect|missing|expired|revoked) api key\b/i,
   /\bnot (?:logged|signed) in\b/i,
   /\bplease (?:run \/login|log ?in again|sign in again)\b/i,
+  // Codex's refused ChatGPT login and its failed token renewal ("… could not
+  // be refreshed … Please log out and sign in again"), and Claude's
+  // `claude -p` "OAuth session expired and could not be refreshed".
+  /\bsign in (?:to [\w .-]{1,40} )?again\b/i,
+  /\blogin (?:was|has been) refused\b/i,
+  /\b(?:access token|oauth session|session) (?:has )?(?:expired and )?could not be refreshed\b/i,
   /\b(?:oauth )?token (?:has )?(?:expired|been revoked|revoked)\b/i,
   /\bunauthori[sz]ed\b/i,
   /\bProviderAuthError\b/,

@@ -1,5 +1,5 @@
-import { useId, useState } from "react";
-import { Check, KeyRound, Loader2, LogIn, UserRound } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Check, KeyRound, Loader2, LogIn, RefreshCw, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AgentAccountLoginPanel } from "@/components/settings/AgentAccountLoginPanel";
 import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
@@ -26,6 +26,14 @@ interface ClaudeAuthRecoveryCardProps {
    * the user to resend it.
    */
   resendsAfterSignIn?: boolean;
+  /**
+   * What the card does once the login is renewed, for a place with no prompt
+   * to resend: a failed pipeline step retries. `run` fires once, for a sign-in
+   * this card watched; a sign-in that finished before the card mounted (in
+   * another client, or before the reader looked away and back) offers a
+   * button with `label` instead, so opening a view never starts work.
+   */
+  afterSignIn?: { label: string; run: () => void };
 }
 
 /**
@@ -44,6 +52,7 @@ export function ClaudeAuthRecoveryCard({
   containerId,
   placement = "transcript",
   resendsAfterSignIn = false,
+  afterSignIn,
 }: ClaudeAuthRecoveryCardProps) {
   const headingId = useId();
   const createTab = useOptionalTerminalContext()?.createTab;
@@ -59,6 +68,25 @@ export function ClaudeAuthRecoveryCard({
   const automaticResend = !isolatedContainer && !terminalSignIn && resendsAfterSignIn;
   const signedIn = !isolatedContainer && reauth.progress.state === "succeeded";
   const signingIn = reauth.progress.state === "pending";
+  // A terminal sign-in is invisible to the backend, so nothing can follow it.
+  const followUp = isolatedContainer || terminalSignIn ? undefined : afterSignIn;
+  const signInOperation = reauth.progress.operationId;
+  // The sign-in this card watched while it was pending. Only that one runs the
+  // follow-up on its own; one that finished before this card saw it asks.
+  const [watchedOperation, setWatchedOperation] = useState<string | undefined>(undefined);
+  if (signingIn && signInOperation && watchedOperation !== signInOperation) {
+    setWatchedOperation(signInOperation);
+  }
+  const followsUpAutomatically = Boolean(
+    followUp && signedIn && signInOperation && watchedOperation === signInOperation,
+  );
+  const followedOperation = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!followsUpAutomatically || !followUp || !signInOperation) return;
+    if (followedOperation.current === signInOperation) return;
+    followedOperation.current = signInOperation;
+    followUp.run();
+  }, [followUp, followsUpAutomatically, signInOperation]);
   // The login being renewed is this machine's; with several machines, say which.
   const machineName = useSessionMachineName();
   // The sign-in renews the machine's active account, so the card names it. A
@@ -76,40 +104,46 @@ export function ClaudeAuthRecoveryCard({
     });
   };
 
-  const actions =
-    signedIn || signingIn ? null : isolatedContainer ? (
-      canOpenTerminal ? (
-        <Button type="button" size="sm" className="gap-2" onClick={openSignInTerminal}>
+  const actions = signedIn ? (
+    followUp && !followsUpAutomatically ? (
+      <Button type="button" size="sm" className="gap-2" onClick={followUp.run}>
+        <RefreshCw aria-hidden="true" className="size-4" />
+        {followUp.label}
+      </Button>
+    ) : null
+  ) : signingIn ? null : isolatedContainer ? (
+    canOpenTerminal ? (
+      <Button type="button" size="sm" className="gap-2" onClick={openSignInTerminal}>
+        <LogIn aria-hidden="true" className="size-4" />
+        Sign in to Claude
+      </Button>
+    ) : null
+  ) : (
+    <>
+      {canOpenTerminal ? (
+        <Button type="button" size="sm" variant="ghost" onClick={openSignInTerminal}>
+          Use a terminal instead
+        </Button>
+      ) : null}
+      <Button
+        type="button"
+        size="sm"
+        className="gap-2"
+        disabled={reauth.starting}
+        onClick={() => {
+          setTerminalSignIn(false);
+          void reauth.start();
+        }}
+      >
+        {reauth.starting ? (
+          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+        ) : (
           <LogIn aria-hidden="true" className="size-4" />
-          Sign in to Claude
-        </Button>
-      ) : null
-    ) : (
-      <>
-        {canOpenTerminal ? (
-          <Button type="button" size="sm" variant="ghost" onClick={openSignInTerminal}>
-            Use a terminal instead
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          size="sm"
-          className="gap-2"
-          disabled={reauth.starting}
-          onClick={() => {
-            setTerminalSignIn(false);
-            void reauth.start();
-          }}
-        >
-          {reauth.starting ? (
-            <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-          ) : (
-            <LogIn aria-hidden="true" className="size-4" />
-          )}
-          Sign in to Claude
-        </Button>
-      </>
-    );
+        )}
+        Sign in to Claude
+      </Button>
+    </>
+  );
 
   // The same surface as the question and approval cards beside it: a neutral
   // panel with a header strip, a body, and a footer strip for the actions.
@@ -149,17 +183,25 @@ export function ClaudeAuthRecoveryCard({
           {machineName
             ? `Each machine keeps its own Claude login, and ${machineName}'s needs signing in again.`
             : "Claude needs you to sign in again."}{" "}
-          {automaticResend
-            ? "Once you sign in, Claude continues automatically."
-            : "After signing in, return here and resend your message."}
+          {afterSignIn
+            ? followUp
+              ? "Once you sign in here, this step is retried automatically."
+              : "After signing in, retry this step."
+            : automaticResend
+              ? "Once you sign in, Claude continues automatically."
+              : "After signing in, return here and resend your message."}
         </p>
 
         {signedIn ? (
           <p role="status" className="mt-3 flex items-center gap-2 text-xs text-success">
             <Check aria-hidden="true" className="size-3.5" />
-            {automaticResend
-              ? "Signed in. Continuing automatically…"
-              : "Signed in. Resend your message to continue."}
+            {followUp
+              ? followsUpAutomatically
+                ? "Signed in. Retrying the step…"
+                : "Signed in."
+              : automaticResend
+                ? "Signed in. Continuing automatically…"
+                : "Signed in. Resend your message to continue."}
           </p>
         ) : signingIn ? (
           <div className="mt-3">

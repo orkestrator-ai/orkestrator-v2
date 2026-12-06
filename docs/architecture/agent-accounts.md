@@ -285,6 +285,38 @@ Info account card and on the Claude settings sign-in card. Claude's bridge
 hint names those cards rather than a terminal; its route kind stays
 `terminal`, because the CLI's own `/login` is still the fallback they offer.
 
+### Signing in from a failed pipeline step
+
+A pipeline step its provider refused for want of a login shows a sign-in card
+at the end of its transcript in the pipeline view (`PipelineSignInCard`, under
+`PipelineSessionTranscript`), whenever the pipeline offers **Retry failed
+step** or **Retry reviewer** for it. A pipeline on a leaf is shown in that
+leaf's scope, so the sign-in renews the leaf's login, not the command node's.
+The card hands the step's retry control to the sign-in, since there is no
+prompt to resend.
+
+`stepSignInNeed` (`build-pipeline/pipeline-sign-in.ts`) decides it. Claude's
+login refusal reply, or a failure row whose reason classifies as
+`authentication`, counts while it is the step's latest exchange; a failure row
+for another reason settles it as not a sign-in. Otherwise the failed
+pipeline's own error decides, for the session the pipeline is on: the step
+transcript leaves out Codex's and Pi's error status lines, and a prompt the
+bridge refused before any turn ran leaves no row. Only the provider's part of
+`The <step> session failed: <provider error>`, or an error naming the
+provider, is classified, so a Git or GitHub 401 never offers a provider
+sign-in. While the card shows, transcript rows leave their own sign-in out
+(`TranscriptSignInOwnerContext`), so there is one.
+
+| Provider | Sign-in in the card | Retry |
+| --- | --- | --- |
+| Claude | `ClaudeAuthRecoveryCard`, renewing the machine's active account | Automatic for a sign-in the card saw pending; one finished before the card mounted shows the retry as a button, so opening the view never starts work |
+| Codex, Cursor | The tab's in-card sign-in through the step's bridge (`begin_native_agent_sign_in` with the step's session key; device code on a remote connection) | Automatic once the bridge's auth status goes from not signed in (or a sign-in pending) to signed in; otherwise the button |
+| OpenCode | The refused model provider's own sign-in (`OpenCodeAuthRecoveryAction`); without a known provider, Settings locally or `opencode auth login` in a container's terminal | Automatic after a local provider sign-in. A container copies logins in only when it starts, so it asks for a restart instead |
+| Grok, Pi, Antigravity | A terminal tab in the environment running the fixed login command (`agentTerminalSignInCommand`) | The button. Grok's status check only finds its file, so a terminal sign-in is not promised to be observed |
+
+Every card keeps the retry button. A refused login the provider still reports
+as signed in never auto-retries: only an observed change does.
+
 ## Sign-in readiness
 
 Every platform reports a missing login before a send as

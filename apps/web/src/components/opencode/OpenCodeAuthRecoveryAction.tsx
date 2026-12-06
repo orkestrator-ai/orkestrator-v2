@@ -21,9 +21,15 @@ function messageOf(cause: unknown): string {
 export function OpenCodeAuthRecoveryAction({
   providerId,
   containerId,
+  onSignedIn,
+  signedInText,
 }: {
   providerId: string;
   containerId?: string;
+  /** Runs once the provider is signed in, e.g. to retry a failed pipeline step. */
+  onSignedIn?: () => void;
+  /** What the card says once signed in, in place of the resend reminder. */
+  signedInText?: string;
 }) {
   const nodeBackend = useScopeBackend();
   const [provider, setProvider] = useState<OpenCodeProviderAuthEntry | null>(null);
@@ -60,7 +66,7 @@ export function OpenCodeAuthRecoveryAction({
         <Check aria-hidden="true" className="size-3.5" />
         {containerId
           ? `Signed in to ${label}. This environment's container copies the login in when it starts, so restart it before resending.`
-          : `Signed in to ${label}. Resend your message to continue.`}
+          : (signedInText ?? `Signed in to ${label}. Resend your message to continue.`)}
       </p>
     );
   }
@@ -70,7 +76,12 @@ export function OpenCodeAuthRecoveryAction({
       {provider ? (
         <OpenCodeProviderSignIn
           provider={provider}
-          onSignedIn={() => setSignedIn(true)}
+          onSignedIn={() => {
+            setSignedIn(true);
+            // A container only picks the login up when it restarts, so a
+            // retry now would be refused again.
+            if (!containerId) onSignedIn?.();
+          }}
           onCancel={() => setProvider(null)}
         />
       ) : (

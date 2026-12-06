@@ -1913,6 +1913,58 @@ describe("native agent progressive remainder", () => {
     );
   });
 
+  test("a push observation's changed read skips the delta it would discard", async () => {
+    let revision = 1;
+    const transcriptSnapshot = mock(async () => ({
+      messages: [
+        {
+          id: "m1",
+          role: "assistant",
+          content: revision === 1 ? "running" : "done",
+          parts: [],
+          createdAt: "2026-09-09T00:00:00.000Z",
+        },
+      ],
+      complete: true,
+      revision,
+      sourceToken: `source-${revision}`,
+      freshness: "current" as const,
+    }));
+    const stub = createProviderStub("cursor", { transcriptSnapshot });
+    await withService(
+      { prefix: "orkestrator-progressive-observer-delta-", provider: async () => stub.provider },
+      async ({ service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "cursor" as const,
+          logicalSessionKey: "env-env-1:progressive-observer-delta",
+        };
+        await service.ensureSession(identity);
+        const first = await service.getTranscriptUpdate({
+          ...identity,
+          viewVersion: 1,
+          liveWindow,
+          pushObservation: true,
+        });
+        if (first.status !== "snapshot") throw new Error("expected snapshot");
+        revision = 2;
+        // The observer compares tokens only: it gets the moved token with the
+        // view, never a delta computed for nobody.
+        const observed = await service.getTranscriptUpdate({
+          ...identity,
+          viewVersion: 1,
+          liveWindow,
+          knownToken: first.token,
+          pushObservation: true,
+        });
+        expect(observed.status).toBe("snapshot");
+        if (observed.status !== "snapshot") throw new Error("expected snapshot");
+        expect(observed.token).not.toBe(first.token);
+        expect(observed.value.messages[0]).toMatchObject({ content: "done" });
+      },
+    );
+  });
+
   test("records transcript metrics without session identifiers", async () => {
     const stub = createProviderStub("cursor", {
       transcriptSnapshot: async () => ({
@@ -2497,6 +2549,87 @@ describe("native agent progressive remainder", () => {
           knownToken: first.token,
         });
         expect(second.status).toBe("unchanged");
+      },
+    );
+  });
+
+  test("reuses the state token without rehashing until the composer, queue or models change", async () => {
+    const state = {
+      selectedModelId: "pi/model-a",
+      models: [
+        { platform: "pi" as const, id: "pi/model-a", label: "Model A" },
+        { platform: "pi" as const, id: "pi/model-b", label: "Model B" },
+      ],
+      queue: [{ id: "q-1", text: "Follow-up", mode: "follow-up" }],
+    };
+    const stub = createProviderStub("pi", {
+      sessionStateSnapshot: async () => ({
+        status: "idle" as const,
+        phase: "idle" as const,
+        composer: {
+          models: state.models.map((model) => ({ ...model })),
+          selectedModelId: state.selectedModelId,
+          fastModeEnabled: false,
+          fastModeAvailable: false,
+          modes: [],
+        },
+        providerQueue: { items: state.queue.map((item) => ({ ...item })) },
+      }),
+    });
+    await withService(
+      { prefix: "orkestrator-progressive-state-token-", provider: async () => stub.provider },
+      async ({ service }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "pi" as const,
+          logicalSessionKey: "env-env-1:progressive-state-token",
+        };
+        await service.ensureSession(identity);
+        const hashes = () => projectionInternals(service).stateTokenHashCount();
+        const read = async (knownToken?: string) => {
+          const update = await service.getSessionStateUpdate({
+            ...identity,
+            viewVersion: 1,
+            ...(knownToken ? { knownToken } : {}),
+          });
+          if (update.status !== "snapshot" && update.status !== "unchanged") {
+            throw new Error(`unexpected ${update.status}`);
+          }
+          return update;
+        };
+        const first = await read();
+        const baseline = hashes();
+        expect(baseline).toBeGreaterThan(0);
+
+        // Nothing changed: the same token, from the cached view, with no hash.
+        const quiet = await read(first.token);
+        expect(quiet.status).toBe("unchanged");
+        expect(quiet.token).toBe(first.token);
+        const again = await read();
+        expect(again.token).toBe(first.token);
+        expect(hashes()).toBe(baseline);
+
+        // Each backend-visible change moves the token, and is hashed once.
+        state.selectedModelId = "pi/model-b";
+        const composer = await read(first.token);
+        expect(composer.status).toBe("snapshot");
+        expect(composer.token).not.toBe(first.token);
+        expect(hashes()).toBe(baseline + 1);
+
+        state.queue = [...state.queue, { id: "q-2", text: "Another", mode: "follow-up" }];
+        const queue = await read(composer.token);
+        expect(queue.status).toBe("snapshot");
+        expect(queue.token).not.toBe(composer.token);
+
+        state.models = [...state.models, { platform: "pi", id: "pi/model-c", label: "Model C" }];
+        const models = await read(queue.token);
+        expect(models.status).toBe("snapshot");
+        expect(models.token).not.toBe(queue.token);
+        expect(hashes()).toBe(baseline + 3);
+
+        const settled = await read(models.token);
+        expect(settled.status).toBe("unchanged");
+        expect(hashes()).toBe(baseline + 3);
       },
     );
   });

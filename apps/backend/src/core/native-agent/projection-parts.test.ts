@@ -68,6 +68,25 @@ describe("NativeAgentProjectionParts", () => {
     expect(Array.from(parts.forTesting().toolDetailCache.keys())).toEqual(["b", "a"]);
   });
 
+  test("eviction skips pinned details oldest first and stops when only pins remain", () => {
+    const parts = createParts({ toolDetailCacheMaxEntries: 2 });
+    const prune = () =>
+      (parts as unknown as { pruneToolDetailCache(): void }).pruneToolDetailCache();
+    for (const ref of ["a", "b", "c", "d"]) seed(parts, ref, entry("s1", 10));
+    parts.pinToolDetail("a");
+    parts.pinToolDetail("c");
+    prune();
+    // The oldest unpinned entries go first; pinned ones keep their place.
+    expect(Array.from(parts.forTesting().toolDetailCache.keys())).toEqual(["a", "c"]);
+    expect(parts.cacheGauges().toolDetailBytes).toBe(20);
+
+    // Over the bound with nothing evictable: the walk ends instead of spinning.
+    seed(parts, "e", entry("s1", 10));
+    parts.pinToolDetail("e");
+    prune();
+    expect(Array.from(parts.forTesting().toolDetailCache.keys())).toEqual(["a", "c", "e"]);
+  });
+
   test("a pin is counted until released", () => {
     const parts = createParts();
     parts.pinToolDetail("ref");

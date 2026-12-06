@@ -31,6 +31,7 @@ import {
   type InteractiveSnapshotShare,
   type NativeAgentProjectionContext,
 } from "./projection-context.js";
+import { encodedBytesWithMessages } from "./projection-encoding.js";
 
 /** How long a push-observed session's settled read answers equivalent reads. */
 export const OBSERVED_SETTLED_SHARE_MS = 750;
@@ -40,6 +41,46 @@ const MAX_PROGRESSIVE_SOURCE_READS = 8;
 const MAX_OBSERVER_SOURCE_READS = 6;
 const MAX_QUEUED_OBSERVER_READS = 1024;
 const DISCOVERY_KEY_PREFIX = "\0progressive-v1\0discovery:";
+
+/**
+ * The charge of one settled read in the observed-share cache: UTF-16 storage
+ * for its serialized form and its cache key.
+ *
+ * A transcript projection's rows are measured through the per-row encoding
+ * memo (`encodedBytesWithMessages`), which the transcript cache commit reuses
+ * for its own size, so settling no longer serializes the whole projection (up
+ * to 512 KiB) on every read, unchanged ones included (efficiency 2005, T-6).
+ * The memo counts UTF-8 bytes, never fewer than the UTF-16 code units the old
+ * whole-value charge counted, so the cache bound is kept or tightened, never
+ * loosened. Other values (state views, discovery) are serialized as before.
+ */
+export function observedSettledBytes(key: string, value: unknown): number {
+  return 2 * (key.length + settledEncodedLength(value));
+}
+
+function hasMessageRows(
+  value: unknown,
+): value is { messages: readonly unknown[]; revisedMessages?: readonly unknown[] } {
+  if (!value || typeof value !== "object") return false;
+  const record = value as { messages?: unknown; revisedMessages?: unknown };
+  return (
+    Array.isArray(record.messages) &&
+    (record.revisedMessages === undefined || Array.isArray(record.revisedMessages))
+  );
+}
+
+function settledEncodedLength(value: unknown): number {
+  if (hasMessageRows(value)) return encodedBytesWithMessages(value);
+  if (value && typeof value === "object" && hasMessageRows((value as { value?: unknown }).value)) {
+    const { value: view, ...rest } = value as { value: unknown };
+    return (
+      Buffer.byteLength(JSON.stringify(rest)) +
+      encodedBytesWithMessages(view as { messages: readonly unknown[] }) +
+      '"value":,'.length
+    );
+  }
+  return JSON.stringify(value)?.length ?? 0;
+}
 
 /**
  * How the progressive transcript, session-state and discovery reads run:
@@ -225,8 +266,7 @@ export class NativeAgentProgressiveReads {
       this.observedSettled.get(key)?.epoch === epoch
     )
       return;
-    // Charge UTF-16 storage for the serialized projection and its cache key.
-    const bytes = 2 * (key.length + (JSON.stringify(value)?.length ?? 0));
+    const bytes = observedSettledBytes(key, value);
     this.removeObservedSettled(key);
     if (bytes > MAX_OBSERVED_SETTLED_BYTES) return;
     this.observedSettled.set(key, {

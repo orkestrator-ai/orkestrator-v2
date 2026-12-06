@@ -40,6 +40,7 @@ import {
   goalProjectionField,
 } from "./projection-context.js";
 import { nativeAgentQueueEditingField } from "./queue-editing.js";
+import { sameJsonEncoding } from "./json-equality.js";
 
 const log = createLogger("native-agent");
 
@@ -60,9 +61,17 @@ export class NativeAgentProgressiveSessionState {
     this.catalogs = context.catalogs;
   }
 
+  /** Whole-view hashes computed for state tokens; a reused view adds none. */
+  private stateTokenHashes = 0;
+
   /** Key count of the state cache, for `native-projection` diagnostics. */
   cacheGauges(): Record<string, number> {
     return { progressiveStates: this.progressiveStateCache.size };
+  }
+
+  /** Content-free count of state-token hashes, for tests and the efficiency harness. */
+  stateTokenHashCount(): number {
+    return this.stateTokenHashes;
   }
 
   /** Drop every cached state view (shutdown). */
@@ -453,7 +462,7 @@ export class NativeAgentProgressiveSessionState {
     const phases = new ProgressiveReadPhaseTimer();
     try {
       const held = await this.context.reads.heldCoordinatorRead(input);
-      const value = held
+      const built = held
         ? await this.context.reads.heldCoordinatorSessionState(input, held.message)
         : await phases.covering(() =>
             this.context.reads.progressiveReadCovering(
@@ -466,7 +475,7 @@ export class NativeAgentProgressiveSessionState {
               input.pushObservation,
             ),
           );
-      if (!value) {
+      if (!built) {
         this.context.reads.recordProgressiveMetric(
           "state",
           startedAt,
@@ -476,6 +485,14 @@ export class NativeAgentProgressiveSessionState {
         );
         return { viewVersion: 1, status: "missing" };
       }
+      const previous = this.progressiveStateCache.get(key);
+      // An unchanged view (a bridge that answered `unchanged`, with the same
+      // backend-side inputs) builds a view that encodes exactly like the cached
+      // one. Keep that view and its token instead of serializing and hashing
+      // the whole view again, composer models and queue included (efficiency
+      // 2005, T-5). Any difference, however small, hashes as before.
+      const reused = previous && sameJsonEncoding(previous.value, built) ? previous : undefined;
+      const value = reused ? reused.value : built;
       this.context.queuedTurnLog.observe({
         agent: input.agent,
         environmentId: input.environmentId,
@@ -483,10 +500,15 @@ export class NativeAgentProgressiveSessionState {
         phase: value.turn.phase,
         queued: value.queue?.items.length ?? 0,
       });
-      const token = phases.normalize(() =>
-        createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 43),
-      );
-      const previous = this.progressiveStateCache.get(key);
+      const token =
+        reused?.token ??
+        phases.normalize(() => {
+          this.stateTokenHashes += 1;
+          return createHash("sha256")
+            .update(JSON.stringify(value))
+            .digest("base64url")
+            .slice(0, 43);
+        });
       this.progressiveStateCache.delete(key);
       this.progressiveStateCache.set(key, { token, value });
       while (this.progressiveStateCache.size > 128) {

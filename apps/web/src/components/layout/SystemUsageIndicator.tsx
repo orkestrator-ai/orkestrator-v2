@@ -22,7 +22,7 @@ import { isAppCommandScope } from "@/lib/node-scope-slots";
 import { getReadCoordinator, readCoordinatorFor } from "@/lib/read-coordinator";
 import { useProjectStore } from "@/stores/projectStore";
 import { cn } from "@/lib/utils";
-import { SystemUsagePanel } from "./AgentInfoButton.panels";
+import { SystemUsagePanel } from "./SystemUsagePanel";
 
 /** Cadence for the always-mounted title-bar meters. */
 export const SYSTEM_USAGE_POLL_INTERVAL_MS = 5_000;

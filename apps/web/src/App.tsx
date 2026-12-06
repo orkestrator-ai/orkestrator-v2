@@ -78,7 +78,7 @@ import { CoordinatorAccountSwitchNotices } from "@/components/federation/Coordin
 import { ProjectCopyDialog } from "@/components/federation/ProjectCopyDialog";
 import { CommandHandoverDialog } from "@/components/federation/CommandHandoverDialog";
 import { NodeSshPromptDialog } from "@/components/settings/machines/NodeSshPromptDialog";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import {
   CommandNodeScopeProvider,
   NodeScopeProvider,

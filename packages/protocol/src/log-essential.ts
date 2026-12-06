@@ -1,26 +1,22 @@
 import { isEssentialLabel } from "./log-essential-labels.js";
 import type { LogErrorDetails } from "./log-error.js";
-import {
-  LOG_VOCABULARY,
-  type EssentialFieldKind,
-  type EssentialLogEvent,
-  type LogAreaSpec,
-} from "./log-vocabulary/index.js";
-import type { LogLevel, LogRecord, LogWireValue } from "./logger.js";
+import { registeredLogArea } from "./log-areas.js";
+import type { EssentialFieldKind, EssentialLogEvent } from "./log-vocabulary/define.js";
+import type { LogLevel, LogRecord, LogWireValue } from "./logger-core.js";
 
 export { CODEX_ROUTE_TEMPLATES, isEssentialLabel } from "./log-essential-labels.js";
 
 /**
  * Decides what the always-on essential log may hold; `node/essential-log.ts`
- * writes it. Browser-safe and dependency-free apart from the vocabulary.
+ * writes it. Browser-safe and dependency-free. It reads the areas the process
+ * registered (`log-areas.ts`); the essential log's writer runs where `logger.ts`
+ * has registered all of them.
  *
  * Nobody chose to save this, so nothing reaches it because a call site passed it:
  * an essential event keeps only the fields its definition declares, and any other
  * `error` keeps numbers, booleans and a short list of fixed labels. An error
  * keeps its identity. Its message, stack and cause never do.
  */
-
-const vocabulary = LOG_VOCABULARY as Readonly<Record<string, LogAreaSpec>>;
 
 const TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
@@ -61,7 +57,7 @@ const ERROR_IDENTITY_KINDS: Readonly<Partial<Record<keyof LogErrorDetails, Essen
 };
 
 function eventSpec(area: string, event: string): EssentialLogEvent | null {
-  const spec = Object.hasOwn(vocabulary, area) ? vocabulary[area] : undefined;
+  const spec = registeredLogArea(area);
   if (!spec || !Object.hasOwn(spec.events, event)) return null;
   const definition = spec.events[event]!;
   return typeof definition === "object" && definition.essential ? definition : null;
@@ -74,7 +70,7 @@ function declaredEssential(area: string, event: string, level: LogLevel): Essent
 
 /** Whether an area lists any essential event, so a logger can skip the lookup for good. */
 export function hasEssentialEvents(area: string): boolean {
-  const spec = Object.hasOwn(vocabulary, area) ? vocabulary[area] : undefined;
+  const spec = registeredLogArea(area);
   return (
     spec !== undefined &&
     Object.values(spec.events).some((event) => typeof event === "object" && event.essential)

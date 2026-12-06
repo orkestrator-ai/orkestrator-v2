@@ -15,9 +15,13 @@
 
 import { isDomainNameShape, MAX_DOMAIN_VERSION } from "./contract/domain.js";
 import { isBackendId, type BackendId } from "./federation.js";
-import { createLogger } from "./logger.js";
+import { CONTRACT_LOG_AREAS } from "./log-vocabulary/contract.js";
+import { createLogger, registerLogAreas } from "./logger-core.js";
 import type { NegotiatedDomainRange, NegotiatedDomains } from "./node-client.js";
 
+// Its own area only, so the renderer's first paint, which loads this module,
+// does not carry the whole vocabulary (efficiency item 2011).
+registerLogAreas(CONTRACT_LOG_AREAS);
 const contractLog = createLogger("contract");
 
 export const MACHINE_COLOR_TOKENS = [

@@ -19,8 +19,11 @@ import {
   type NativeAgentSessionProjection,
 } from "@orkestrator/protocol/native-agent";
 import { resetReadCoordinatorForTests } from "@/lib/read-coordinator";
-import { AgentInfoButton } from "./AgentInfoButton";
+import { AgentInfoButton, preloadAgentInfoPopover } from "./AgentInfoButton";
 import { appCommandStore } from "@/test/app-command-store";
+
+// The popover loads on first use; once its code is here a first open renders at once.
+await preloadAgentInfoPopover();
 
 const ENVIRONMENT_ID = "env-1";
 const nativeInvokeMock = nativeInvoke as ReturnType<typeof mock>;

@@ -9,7 +9,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { openPullRequestInApp, type PullRequestOpener } from "@/lib/pull-request-opener";
 import { configStore } from "@/stores/configStore";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("terminal");
 

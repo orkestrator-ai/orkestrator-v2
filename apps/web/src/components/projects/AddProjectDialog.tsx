@@ -15,7 +15,7 @@ import { GithubIcon } from "@/components/icons/GithubIcon";
 import { usePickHostPath } from "@/lib/host-path-picker";
 import { cn } from "@/lib/utils";
 import { GitHubRepositoryPicker, type GitHubRepositoryPickerProps } from "./GitHubRepositoryPicker";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.project");

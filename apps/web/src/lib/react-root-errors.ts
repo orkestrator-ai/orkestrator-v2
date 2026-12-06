@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import type { RootOptions } from "react-dom/client";
 import { boundaryOf, recordRendererFailure } from "./renderer-error-ring";
 

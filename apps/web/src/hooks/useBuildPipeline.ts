@@ -23,7 +23,7 @@ import type { DefaultAgent, EnvironmentType, NetworkAccessMode } from "@/types";
 import type { KanbanTask } from "@/lib/backend";
 import type { PaneNode } from "@/types/paneLayout";
 import type { LinearIssueDetail } from "@/types/linear";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { createLaunchesApi } from "@/lib/backend/launches";
 import { machineBackendClient, scopeBackendClient } from "@/lib/backend/client";

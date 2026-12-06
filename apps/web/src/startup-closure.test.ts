@@ -26,6 +26,9 @@ const ON_DEMAND_MODULES = [
   "components/environments/CreateEnvironmentDialog.tsx",
   "components/environments/CreateEnvironmentFlowDialog.tsx",
   "components/graph-launch/GraphLaunchDialog.tsx",
+  // The title bar shows the trigger; the popover and its panels load on first use (2011).
+  "components/layout/AgentInfoButton.panels.tsx",
+  "components/layout/AgentInfoPopover.tsx",
   "components/launch/AgentLaunchDialog.tsx",
   "components/native-agent/AgentNativeTab.tsx",
   "components/projects/ProjectWorkspace.tsx",
@@ -46,6 +49,11 @@ const ON_DEMAND_MODULES = [
   "../../../packages/protocol/src/contract/domains/graphs/index.ts",
   "../../../packages/protocol/src/contract/domains/rich-interactions/index.ts",
   "../../../packages/protocol/src/contract/domains/web-annotations/index.ts",
+  // The log vocabulary: renderer code logs through `lib/logger.ts`, which
+  // registers its areas after first paint (plan item 2011).
+  "../../../packages/protocol/src/logger.ts",
+  "../../../packages/protocol/src/log-vocabulary/index.ts",
+  "../../../packages/protocol/src/log-vocabulary/renderer.ts",
 ];
 const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", "react-virtuoso"];
 
@@ -54,11 +62,12 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * app and of `@orkestrator/protocol` (packages are named, not walked). Source
  * bytes are a proxy for shipped bytes, measured in a second with no build;
  * the shipped figure is `scripts/startup-closure.ts` over a manifest build.
- * Plan item 2003 measured both (its Notes have the figures): lower the budget
- * when a change shrinks the graph, and never raise it to admit a feature
- * module that could load on demand.
+ * Plan items 2003 and 2011 measured both (their Notes have the figures):
+ * lower the budget when a change shrinks the graph, and never raise it to
+ * admit a feature module that could load on demand. 2011 left 946 modules and
+ * 8,096,561 source bytes.
  */
-const STARTUP_BUDGET = { modules: 1_050, sourceBytes: 8_760_000 };
+const STARTUP_BUDGET = { modules: 965, sourceBytes: 8_230_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });
@@ -152,7 +161,7 @@ describe("renderer startup closure (WEB-9)", () => {
   test("walks the real startup graph", () => {
     expect(importedBy.size).toBeGreaterThan(500);
     expect(importedBy.has(join(SOURCE_ROOT, "components/layout/AppShell.tsx"))).toBe(true);
-    expect(importedBy.has(join(PROTOCOL_ROOT, "src/logger.ts"))).toBe(true);
+    expect(importedBy.has(join(PROTOCOL_ROOT, "src/logger-core.ts"))).toBe(true);
     expect(packages.has("react-dom/client")).toBe(true);
   });
 

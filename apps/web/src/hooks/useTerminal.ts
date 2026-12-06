@@ -8,7 +8,7 @@ import {
   UnlistenFn,
 } from "@/lib/native/events";
 import { toast } from "sonner";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import {
   TERMINAL_INPUT_CLOSED_MESSAGE,
   TERMINAL_INPUT_NOT_DELIVERED_MESSAGE,

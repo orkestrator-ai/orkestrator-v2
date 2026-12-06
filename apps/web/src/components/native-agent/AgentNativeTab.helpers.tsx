@@ -1,5 +1,5 @@
 import type { CoordinatorOpeningPrompt } from "./startup-prompt-preview";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { parseCommandToken } from "@orkestrator/protocol/agent-slash-commands";
 import { parseUserCommand } from "@orkestrator/protocol/user-commands";
 import { resolvedDefaultAgent, resolvedPlatformSettings } from "@/lib/agent-settings";

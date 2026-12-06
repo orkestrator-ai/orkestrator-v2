@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { toast } from "sonner";
 import type { EnvironmentRef } from "@orkestrator/protocol/federation";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useFederationScope } from "@/components/federation/FederationProvider";
 import { reportFederatedActionError } from "@/components/federation/useFederatedEnvironmentActions";
 import type { MachineView } from "@/lib/federation/aggregate";

@@ -6,7 +6,6 @@ import {
   formatLogAreaLevels,
   legacyDebugLogDetail,
   LOG_DETAIL_EXPIRY_MS,
-  logDetailAreas,
   logDetailExpiryAction,
   logDetailIsRaised,
   nextLogDetailExpiresAt,
@@ -17,6 +16,7 @@ import {
   parseLogDetail,
   resolveLogDetail,
 } from "./log-policy.js";
+import { logDetailAreas } from "./log-detail-areas.js";
 import { LOG_VOCABULARY } from "./log-vocabulary/index.js";
 
 describe("the upgrade from a single debug switch", () => {

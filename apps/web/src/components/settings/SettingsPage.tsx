@@ -60,7 +60,7 @@ import {
 import { MachineConfigProvider, useSettingsConfig } from "./settings-config";
 import { SettingsMachineStrip } from "./SettingsMachineStrip";
 import type { GlobalSettingsSection } from "@/lib/settings-navigation";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import {
   globalSettingsLabel,
   isCommandNodeSettingsSection,

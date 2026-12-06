@@ -13,7 +13,7 @@ import {
 } from "@orkestrator/protocol/agent-mail";
 import { SETTINGS_CARD_CLASS, SettingsPageLayout, SettingsRow } from "./SettingsPageLayout";
 import { cn } from "@/lib/utils";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.settings");
 

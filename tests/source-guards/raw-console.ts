@@ -39,7 +39,7 @@ export const PERMANENT: readonly string[] = [
   "**/*.live-probe.ts",
   "packages/cli/**",
   "docker/**",
-  "packages/protocol/src/logger.ts",
+  "packages/protocol/src/logger-core.ts",
   "packages/protocol/src/node/application-logging.ts",
   "packages/protocol/src/fatal-rejections.ts",
   "apps/backend/src/bounded-console.ts",

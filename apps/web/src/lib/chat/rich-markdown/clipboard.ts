@@ -1,4 +1,4 @@
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import { toast } from "sonner";
 import { writeTextWithHtml } from "@/lib/clipboard-html-write";
 import { writeText } from "@/lib/native/clipboard";

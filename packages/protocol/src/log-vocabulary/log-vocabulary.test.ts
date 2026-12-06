@@ -68,7 +68,7 @@ const DOMAIN_FILES = readdirSync(import.meta.dir).filter(
   (name) =>
     name.endsWith(".ts") &&
     !name.endsWith(".test.ts") &&
-    !["define.ts", "index.ts", "command-failure-reasons.ts"].includes(name),
+    !["define.ts", "index.ts", "renderer.ts", "command-failure-reasons.ts"].includes(name),
 );
 
 async function domainAreas(): Promise<Array<[file: string, area: string]>> {
@@ -218,5 +218,25 @@ describe("command failure reasons", () => {
     const section = guide.slice(guide.indexOf("### The reasons"));
     const listed = Array.from(section.matchAll(/^\| `([a-z-]+)` \|/gm), (match) => match[1]);
     expect(listed.sort()).toEqual(reasons.map(([reason]) => reason).sort());
+  });
+});
+
+describe("the renderer's areas", () => {
+  test("are areas of the full vocabulary, with the same definitions", async () => {
+    const { RENDERER_LOG_VOCABULARY } = await import("./renderer.js");
+    for (const [area, spec] of Object.entries(RENDERER_LOG_VOCABULARY)) {
+      expect(areas[area]).toBe(spec as LogAreaSpec);
+    }
+  });
+
+  test("include every web area and the shared ones the renderer logs to", async () => {
+    const { RENDERER_LOG_VOCABULARY } = await import("./renderer.js");
+    const registered = new Set(Object.keys(RENDERER_LOG_VOCABULARY));
+    for (const area of Object.keys(areas).filter((name) => name.startsWith("web."))) {
+      expect(registered.has(area)).toBe(true);
+    }
+    for (const area of ["terminal", "terminal.setup", "contract", "environment", "logging"]) {
+      expect(registered.has(area)).toBe(true);
+    }
   });
 });

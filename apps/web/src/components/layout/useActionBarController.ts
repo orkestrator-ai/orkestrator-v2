@@ -81,7 +81,7 @@ import { mergePrControl } from "@/lib/merge-pr-control";
 import { useMergePrRequestStore } from "@/stores/mergePrRequestStore";
 import { toast } from "sonner";
 import type { ResolveLaunchResult } from "./ActionBar.types";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.action-bar");

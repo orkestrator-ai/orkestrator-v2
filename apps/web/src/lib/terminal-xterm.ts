@@ -11,7 +11,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { writeText } from "@/lib/native/clipboard";
 import { installOsc52ClipboardHandler } from "@/lib/terminal-osc52";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("terminal");
 

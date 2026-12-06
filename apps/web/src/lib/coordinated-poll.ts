@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { getReadCoordinator, readCoordinatorFor, type ReadPriority } from "@/lib/read-coordinator";
 

@@ -17,7 +17,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { PreviousSession } from "@/lib/claude-tmux-client";
 import { formatRelativeTimeFromUnixSeconds } from "@/lib/format-relative-time";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useClaudeTmuxClient } from "@/lib/claude-tmux-scope";
 
 const log = createLogger("web.claude-tmux");

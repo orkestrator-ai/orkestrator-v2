@@ -11,7 +11,7 @@ import {
   PUSH_STREAM_STATE_EVENT,
   parsePushStreamState,
 } from "@orkestrator/protocol/push-events";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { windowScopeOf } from "@/lib/node-scope/window-scope";

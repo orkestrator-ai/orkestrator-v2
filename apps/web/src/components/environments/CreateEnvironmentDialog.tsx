@@ -135,7 +135,7 @@ import {
 } from "@/components/settings/agent/refresh-model-catalog";
 import { useAgentAccountsChanged } from "@/hooks/useAgentAccountsChanged";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { launchBaseForCreate, type EnvironmentLaunchBase } from "@/lib/launch-base";
 import { LaunchBaseRow } from "./LaunchBaseRow";

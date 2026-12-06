@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+// Registers every area, which the essential projection reads.
+import "./logger.js";
 import { isEssentialLabel } from "./log-essential-labels.js";
 import { hasEssentialEvents, isEssentialEntry, projectEssentialRecord } from "./log-essential.js";
 import { LOG_VOCABULARY, type LogAreaSpec } from "./log-vocabulary/index.js";

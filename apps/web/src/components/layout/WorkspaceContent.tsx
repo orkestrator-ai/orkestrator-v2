@@ -1,6 +1,6 @@
 import { lazy, useCallback, useEffect, useMemo } from "react";
 import { toast } from "sonner";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
 import { ProjectLauncher } from "@/components/projects";
 import { TerminalContainer } from "@/components/terminal";

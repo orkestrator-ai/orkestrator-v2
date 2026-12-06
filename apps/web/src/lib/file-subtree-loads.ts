@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import type { ConditionalSnapshot, FileSubtree } from "@/lib/backend";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { defineScopedSlot } from "@/lib/node-scope-slots";

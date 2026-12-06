@@ -91,7 +91,7 @@ import {
   SettingsPageLayout,
   SettingsSectionHeader,
 } from "@/components/settings/SettingsPageLayout";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.environment");

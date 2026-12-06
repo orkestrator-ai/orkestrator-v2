@@ -11,7 +11,7 @@ import {
   type AnyEventDef,
   type PayloadOf,
 } from "@orkestrator/protocol/contract/event";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import type { NodeClient, Unlisten } from "@orkestrator/protocol/node-client";
 
 const log = createLogger("contract");

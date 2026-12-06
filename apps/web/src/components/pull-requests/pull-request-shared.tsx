@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useState, type KeyboardEvent, type ReactNode, type TimeHTMLAttributes } from "react";
 import type { Components, ExtraProps } from "react-markdown";
 import remarkBreaks from "remark-breaks";

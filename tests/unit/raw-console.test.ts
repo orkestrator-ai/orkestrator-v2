@@ -125,7 +125,7 @@ describe("raw console lint rule", () => {
   });
 
   test.each([
-    ["packages/protocol/src/logger.ts"],
+    ["packages/protocol/src/logger-core.ts"],
     ["packages/protocol/src/node/application-logging.ts"],
     ["apps/backend/src/bounded-console.ts"],
     ["apps/backend/scripts/probe.ts"],

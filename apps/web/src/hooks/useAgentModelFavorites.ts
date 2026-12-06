@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useCallback } from "react";
 import { toast } from "sonner";
 import type { AgentModel, AgentModelRef } from "@orkestrator/protocol/native-agent";

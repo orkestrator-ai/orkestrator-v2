@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { emitDesktopStartupMarker } from "./desktop-startup-marker";
 
 const log = createLogger("web.startup");

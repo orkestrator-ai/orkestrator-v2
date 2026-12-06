@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";

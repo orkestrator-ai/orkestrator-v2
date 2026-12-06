@@ -39,7 +39,7 @@ import {
 import { useCreateEnvironmentTarget } from "./useCreateEnvironmentTarget";
 import { useEnvironmentActions } from "@/hooks";
 import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailable";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { startEnvironmentInBackground } from "./start-environment-in-background";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import {

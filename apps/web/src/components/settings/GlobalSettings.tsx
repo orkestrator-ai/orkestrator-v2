@@ -75,7 +75,7 @@ import { cn } from "@/lib/utils";
 import { SETTINGS_CATALOG } from "@/lib/settings-catalog/catalog";
 import { SETTING_TIMING_SHORT } from "@/lib/settings-catalog/scope";
 import { useSettingsDraftRegistry } from "./search/settings-explain";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.settings");
 

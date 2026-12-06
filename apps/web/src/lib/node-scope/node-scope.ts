@@ -33,7 +33,7 @@ import {
   type DomainClientDef,
 } from "@orkestrator/protocol/contract/client";
 import type { BackendId } from "@orkestrator/protocol/federation";
-import { createLogger, logErrorKind } from "@orkestrator/protocol/logger";
+import { createLogger, logErrorKind } from "@/lib/logger";
 import type { NodeClient, ReadableSignal } from "@orkestrator/protocol/node-client";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { recordDomainAdapterUsage } from "@/lib/domain-adapter-usage-ring";

@@ -6,7 +6,7 @@ import type {
   SelfImprovementStatus,
   SelfImprovementStep,
 } from "@orkestrator/protocol/self-improvement";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import * as backend from "@/lib/backend";
 import { openTicketOnBoard } from "@/lib/open-ticket-on-board";
 import { useConfigStore } from "@/stores";

@@ -12,7 +12,7 @@
 // `debug` and passes a function for its fields, or guards other work with
 // `log.isEnabled("debug")`, so that with the preference off it builds nothing.
 
-import { configureLogger } from "@orkestrator/protocol/logger";
+import { configureLogger } from "@/lib/logger";
 
 /** localStorage key that raises the renderer's log level to `debug`. */
 export const DEBUG_LOG_STORAGE_KEY = "orkestrator:debug";

@@ -22,7 +22,7 @@ import { useHostPathPickerStore } from "@/lib/host-path-picker";
 import { CreateEnvironmentDialog, type ClaudeOptions } from "./CreateEnvironmentDialog";
 import { appCommandStore } from "@/test/app-command-store";
 import * as backend from "@/lib/backend";
-import { configureLogger, resetLogger } from "@orkestrator/protocol/logger";
+import { configureLogger, resetLogger } from "@/lib/logger";
 import type { ComponentProps } from "react";
 import type { BuildIntent } from "@/lib/feature-build-launch";
 

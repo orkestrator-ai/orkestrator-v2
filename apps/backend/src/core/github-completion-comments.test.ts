@@ -14,7 +14,7 @@ import {
   type GitHubCommentTargetResolver,
 } from "./github-completion-comments.js";
 import { IntegrationLocks } from "./integration-locks.js";
-import { LINEAR_WRITE_RETRY_MS } from "./linear-write-drain.js";
+import { LINEAR_WRITE_RETRY_MS } from "./linear/write-drain.js";
 import { StorageService } from "./storage/service.js";
 
 /**

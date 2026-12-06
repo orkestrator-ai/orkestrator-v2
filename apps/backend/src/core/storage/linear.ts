@@ -53,7 +53,7 @@ export type LinearIssueCreateRecord = {
 
 /**
  * A Linear-sourced build whose pull request merged and whose issue must get
- * the `merged` label (`linear-merged-label.ts`). Kept until the label lands,
+ * the `merged` label (`linear/merged-label.ts`). Kept until the label lands,
  * retried with backoff; one record per issue and pull request, so a replayed
  * merge never labels twice.
  */
@@ -111,7 +111,7 @@ export type LinearMergedLabelInput = Pick<
 export type LinearCommentOutcome = "complete" | "failed";
 
 /**
- * A finished Linear-sourced build's latest comment (`linear-completion-comments.ts`).
+ * A finished Linear-sourced build's latest comment (`linear/completion-comments.ts`).
  * One per pipeline, kept until delivery and status reconciliation succeed.
  */
 export type LinearPendingComment = {

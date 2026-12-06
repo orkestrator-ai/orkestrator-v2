@@ -9,13 +9,13 @@ import {
   parseLinearOwedWrite,
   revalidateLinearWrite,
   settleLinearWrites,
-} from "../src/core/linear-write-relay";
-import { LINEAR_WRITE_RETRY_MS } from "../src/core/linear-write-drain";
+} from "../src/core/linear/write-relay";
+import { LINEAR_WRITE_RETRY_MS } from "../src/core/linear/write-drain";
 import { linearBoardLinkKey } from "../src/core/storage/linear";
 import { lifecycleMachine } from "../src/core/build-pipeline/kanban-transitions-test-support";
-import { LinearCompletionComments } from "../src/core/linear-completion-comments";
+import { LinearCompletionComments } from "../src/core/linear/completion-comments";
 import { IntegrationLocks } from "../src/core/integration-locks";
-import { linearKeyFingerprint } from "../src/core/linear-boards";
+import { linearKeyFingerprint } from "../src/core/linear/boards";
 import { NodeLinearSync, type LinearSyncLink } from "../src/core/nodes/node-linear-sync";
 import { StorageService } from "../src/core/storage/service";
 import { createCommandFixtures } from "./command-fixtures";
@@ -575,7 +575,7 @@ describe("a build on a machine that is not connected to Linear", () => {
       ).toBe(0);
     }
     expect(await revalidateLinearWrite(storage, second, retry, () => later)).toBe(true);
-    const { performLinearWrite } = await import("../src/core/linear-write-relay");
+    const { performLinearWrite } = await import("../src/core/linear/write-relay");
     const repeated = await performLinearWrite(
       command.syncStorage,
       KEY,
@@ -832,7 +832,7 @@ describe("a build on a machine that is not connected to Linear", () => {
         expect(record?.receipt).toBeUndefined();
         const [retry] = await claimLinearWrites(leaf.context.storage, COMMAND_ID, later);
         if (!retry) throw new Error("Expected expired claim to be due again");
-        const { performLinearWrite } = await import("../src/core/linear-write-relay");
+        const { performLinearWrite } = await import("../src/core/linear/write-relay");
         const result = await performLinearWrite(
           command.syncStorage,
           KEY,

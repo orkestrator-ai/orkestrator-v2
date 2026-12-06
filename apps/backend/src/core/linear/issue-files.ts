@@ -10,7 +10,7 @@ import {
   linearFileUrl,
   type LinearFileReference,
 } from "@orkestrator/protocol/linear-files";
-import { issueIsOnBoard, type LinearIssueBoard } from "../linear-boards.js";
+import { issueIsOnBoard, type LinearIssueBoard } from "./boards.js";
 import {
   asString,
   isRecord,
@@ -18,7 +18,7 @@ import {
   nextPageCursor,
   optionalString,
   type LinearBoardFilter,
-} from "../linear.js";
+} from "./client.js";
 
 /**
  * With this header Linear adds a signature to every file link it returns, so

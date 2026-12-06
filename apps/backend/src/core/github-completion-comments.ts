@@ -27,7 +27,7 @@ import {
   linearWriteRetryDelay,
   raceAbort,
   type LinearDrainClock,
-} from "./linear-write-drain.js";
+} from "./linear/index.js";
 import type {
   GitHubCommentOutcome,
   GitHubCommentsStorage,

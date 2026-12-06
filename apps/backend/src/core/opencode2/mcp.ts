@@ -41,7 +41,7 @@ import {
 } from "@orkestrator/protocol/native-agent";
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { ORKESTRATOR_ARTIFACT_MCP_PATH } from "@orkestrator/protocol/transcript-artifacts";
-import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "../linear-files/index.js";
+import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "../linear/index.js";
 import { ProviderDispatchPreparationError } from "../agent-provider-contract.js";
 import { MAX_OPENCODE_CONFIGURED_MCP_SERVERS } from "./policy-rules.js";
 import type { OpenCode2Client } from "./client.js";

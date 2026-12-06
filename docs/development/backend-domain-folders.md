@@ -15,7 +15,8 @@ The folders came from to-do 0012 (retired 2026-11-26), which moved the
 `git show 8950e12e2:docs/todo/backend-structure/0012-backend-core-domain-folders.md`.
 The root groups it did not plan for are [to-do 8324](../todo/backend-structure/8324-backend-core-root-groups.md),
 which moves them the same way, one per pull request: `graph-*` became
-`graph/` on 2026-12-06.
+`graph/` on 2026-12-06, and `linear-*` joined the `linear-files/` modules in
+`linear/` the same day.
 
 ## Layout
 

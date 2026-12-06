@@ -14,7 +14,11 @@ import {
 } from "@orkestrator/protocol/linear-files";
 import { Schema } from "effect";
 import { describe, list, str, toolInput } from "../tool-schema.js";
-import type { LinearFileScope, LinearFileService, LinearFileDownloadGrant } from "./service.js";
+import type {
+  LinearFileScope,
+  LinearFileService,
+  LinearFileDownloadGrant,
+} from "./files-service.js";
 
 export type LinearFileToolHost = Pick<LinearFileService, "offered" | "download">;
 

@@ -5,18 +5,18 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { lifecycleMachine } from "./build-pipeline/kanban-transitions-test-support.js";
-import type { CommandContext } from "./commands/context.js";
-import { EnvironmentLifecycleTaskTracker } from "./environments/lifecycle-tasks.js";
-import { LinearMergedLabels } from "./linear-merged-label.js";
+import { lifecycleMachine } from "../build-pipeline/kanban-transitions-test-support.js";
+import type { CommandContext } from "../commands/context.js";
+import { EnvironmentLifecycleTaskTracker } from "../environments/lifecycle-tasks.js";
+import { LinearMergedLabels } from "./merged-label.js";
 import {
   LINEAR_WRITE_MAX_RETRY_MS,
   LINEAR_WRITE_RETRY_MS,
   LINEAR_WRITE_TIMEOUT_MS,
   linearWriteRetryDelay,
-} from "./linear-write-drain.js";
-import { PrMonitorRuntime } from "./git/pr-monitor-runtime.js";
-import { StorageService } from "./storage/service.js";
+} from "./write-drain.js";
+import { PrMonitorRuntime } from "../git/pr-monitor-runtime.js";
+import { StorageService } from "../storage/service.js";
 
 /**
  * The `merged` label on a Linear-sourced build's issue

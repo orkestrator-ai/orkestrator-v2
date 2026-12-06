@@ -63,8 +63,8 @@ export interface HttpBridgeStateReadsMetrics {
 }
 
 /**
- * The backend's conditional state read of one HTTP bridge connection (to-do
- * 8102 task 2, design D7; the contract is
+ * The backend's conditional state read of one HTTP bridge connection (push-events.md,
+ * design D7; the contract is
  * `@orkestrator/protocol/bridge-state-revision`).
  *
  * - The state route is read with the last `stateRevision` this connection got

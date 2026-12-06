@@ -9,9 +9,10 @@ expanded running tool row (`tool-output`) and a Multi Review reviewer's or
 step's transcript (`review-transcript`). A later surface adds a topic rather
 than a poller. Windows
 reach other machines' topics through their command node (see
-[Relayed nodes](#relayed-nodes)). The design and its baseline are in to-do
-[8102](../todo/transcripts-and-observation/8102-push-event-layer.md); this file
-describes what is built.
+[Relayed nodes](#relayed-nodes)). This file describes what is built; why it
+is built this way, with the alternatives and the open questions, is under
+[Design record](#design-record), and the polling baseline it was measured
+against is under [Measured result](#measured-result).
 
 ## In one paragraph
 
@@ -194,7 +195,7 @@ stops it. The observer:
   dispatch, title, discovery renewals) arrive this way on every provider;
 - otherwise reads by the bridge wake rules below, or on the cadence.
 
-**Bridge wake rules** (to-do 8102 task 2, design D7). Every HTTP bridge
+**Bridge wake rules** ([design D7](#d7-bridge-revisions-are-the-change-signal)). Every HTTP bridge
 (Claude, Codex, Cursor, Pi, ACP/Grok) serves the content-free observe stream
 (`GET /event/subscribe?observe=1`); the provider holds one per bridge
 connection (`http-bridge/observation-stream.ts`), and each frame names a
@@ -590,9 +591,8 @@ Two running backends exercise it in `mise run test:agent:federation:two-profile`
 ([agent-testing.md](../development/agent-testing.md#federation-between-two-profiles-remote-activity-relayed-events)):
 two command-node windows viewing different sessions on the leaf, the relay
 replacing its leaf stream while both are subscribed, then one window changing
-its set and closing. The measured delivery and recovery are in to-do
-[8102](../todo/transcripts-and-observation/8102-push-event-layer.md#8-qualify-the-node-subscription-controller-across-two-live-profiles)
-task 8.
+its set and closing. The measured delivery and recovery are under
+[Two profiles, one leaf](#two-profiles-one-leaf-2026-12-03).
 
 ## Client
 
@@ -667,9 +667,122 @@ local invalidation to projection application.
 
 ## Measured result
 
-Measured 2026-11-19 against the baseline in to-do
-[8102](../todo/transcripts-and-observation/8102-push-event-layer.md#the-polling-baseline-2026-11-15)
-(task 7).
+A structural change of this kind needs a baseline before any code
+([efficiency-harness.md](../development/efficiency-harness.md#rules-for-efficiency-changes)),
+so the polling baseline was taken first (2026-11-15), and the layer was
+measured against it on a deterministic fixture and live spec B (2026-11-19),
+with real Claude (2026-11-28) and across two live profiles (2026-12-03). Every
+figure is a count, a byte size or a time; no prompt, row content, token or
+session id was recorded.
+
+The acceptance targets were at least 90% fewer recurring requests per viewer
+while quiet, no doubling of bridge reads for a second viewer, and a p95
+observation latency under 250 ms on a local fixture. All three were met.
+
+### The polling baseline (2026-11-15)
+
+Taken with the two live specs the efficiency rules name for transport
+changes, on isolated `dev:test` profiles on arktech-mini (macOS, Apple
+silicon, other work running) at `a8b89f154`. Before push, a visible running
+Claude tab sent about 2.1 requests a second (to-do 1202, retired, task 4),
+one combined read (`get_native_agent_live_update`) per 500 ms round.
+
+**A. The named workload: `running-quiet`, real Claude (Haiku), 40 s window**
+(`agent-tab-requests-live.spec.ts`), one visible tab while the turn waits on
+a foreground `sleep`, so nothing in the session moves. The spec's
+`running-quiet-two-viewers` case opens the same tab in a second browser
+context during the same kind of wait, because push removes the per-viewer
+multiplier. Session invoke wire bytes are the page's request and response
+headers and bodies for session-scoped `/__orkestrator/invoke` calls; gateway
+answer bytes count response bodies. The two-viewer case ran twice.
+
+| Measure | One viewer | Two viewers, run 1 (first / second) | Two viewers, run 2 (first / second) |
+| --- | --- | --- | --- |
+| Requests | 88 (84 live updates, 4 discovery) | 87 / 88 (84 / 85 live updates, 3 / 3 discovery) | 84 / 83 (83 / 82 live updates, 1 / 1 discovery) |
+| Requests a second | 2.20 | 2.17 / 2.20 (4.37 together) | 2.10 / 2.07 (4.17 together) |
+| Session invoke wire bytes in 40 s | 228,813 (5.7 KB/s) | 219,830 / 222,065 (11.0 KB/s together) | 196,614 / 194,370 (9.8 KB/s together) |
+| Live update answers (gateway) | 84; 126,739 B (1.51 KB each) | 169; 254,467 B (1.51 KB each) | 165; 193,350 B (1.17 KB each) |
+| Discovery answers (gateway) | 4; 129,636 B (32.4 KB each) | 6; 194,808 B (32.5 KB each) | 2; 64,464 B (32.2 KB each) |
+| Gateway handler time per live update | 2.2 ms mean | 1.5 ms mean | 1.5 ms mean |
+
+A live update request body is 444 B. The reconnect case (page offline 6 s
+and its event stream cut during a second running turn) made its first read
+57 ms after the page came back online and showed the turn's answer without a
+reload.
+
+**B. A streaming turn, loopback model (credential-free), 20 s windows**
+(`conditional-reads-live.spec.ts`): a loopback model streams a scripted turn
+into the real Claude CLI and the real Codex app-server, 18 rounds of 5 s each
+at 1.2 KB/s, then idle. Requests are bridge requests per window, counted by
+route; "repeats" are state bodies byte-identical to the session's previous
+one.
+
+| Measure | Claude, one viewer | Claude, two viewers | Codex, one viewer | Codex, two viewers |
+| --- | --- | --- | --- | --- |
+| Renderer live updates per viewer | 40 (transcript `delta` 40, state `unchanged` 36) | 40 each (same split) | 40 (`delta` 39, state `unchanged` 36) | 40 each (`delta` 40, state `unchanged` 36) |
+| Renderer bytes per viewer; round trip p50 | 169,721 B; 4 ms | 170,290 / 170,759 B; 4 ms | 138,108 B; 5 ms | 141,330 / 141,770 B; 5–6 ms |
+| Bridge state polls; repeated bodies | 40; 36 | 80; 76 | 40; 1 | 80; 17 |
+| Bridge requests per state poll | 5: state, `/questions`, `/plan-approvals`, `/interactions`, transcript | 5 | 5: `/status`, `/approvals`, `/interactions`, transcript, `/config` | 5 |
+| Bridge transcript reads; snapshots | 40; 40 | 80; 61 | 40; 39 | 80; 63 |
+| Transcript decoded / wire bytes | 1,574,907 / 51,246 | 6,598,340 / 147,620 | 1,457,500 / 50,213 | 6,904,394 / 157,835 |
+| Mean bridge time: state / transcript | 0.12 / 0.29 ms | 0.09 / 0.29 ms | 0.13 / 0.33 ms (`/config` 0.59 ms) | 0.11 / 0.37 ms |
+| Estimated delta / snapshot decoded bytes | 317,587 / 1,574,907 (5.0× smaller) | 465,178 / 6,596,497 (14.2×) | 310,281 / 1,457,404 (4.7×) | 494,292 / 6,902,745 (14.0×) |
+| Backend's own: health probes; activity sweeps | 9; 10 | 10; 10 | 9; 10 | 9; 10 |
+
+Idle, 30 s, one viewer: 3 live updates (all `unchanged`) and 2 discovery reads
+on both platforms (Claude 64,283 B, Codex 20,481 B), so 3 state polls and 3
+transcript reads at the bridge.
+
+What the baseline showed, and what the design took from it:
+
+- **Every viewer was a full poller.** Two viewers cost twice the renderer
+  requests and twice the bridge reads: the shared coordinated read
+  (`native-session-shared-reads.ts`) joins views inside one page, not
+  across clients.
+- **A quiet running turn was all waste.** In A, 84 live updates in 40 s
+  answered nothing new.
+- **Discovery was up to half of the quiet bytes.** Each Claude discovery
+  answer in A was about 32 KB, a whole body rather than an `unchanged`
+  answer. To-do 8151 (retired 2026-11-16) found the causes and made an
+  unchanged renewal answer `unchanged`
+  ([native-transcripts.md](native-transcripts.md#one-request-per-round)).
+- **Streaming had to stay no more expensive.** Nearly every streaming round
+  really had a change (transcript `delta` on 39–40 of 40), so push saves
+  little there.
+- **The bridge side was cheap per read but multiplied**: 0.1 ms a state read
+  and 0.3 ms a transcript read, five bridge requests a poll, doubled per
+  viewer. Claude's state body repeated on 36 of 40 streaming polls; Codex's
+  changed on almost every one (1 of 40 repeated), so for Codex a revision is
+  worth more as a change signal than as a saving.
+
+Raw results were git-ignored under `output/agent-testing/push-quiet/`,
+`push-baseline-claude/` and `push-baseline-codex/`. To repeat it (on the old
+commit and the new one, same host), then stop and reset each profile:
+
+```bash
+# A: real Claude (billed), the host's Claude login
+mise run dev:test --profile push-quiet --fixture --headless --credential-source claude --agent-platforms claude
+ORKESTRATOR_AGENT_TEST_PROFILE=push-quiet ORKESTRATOR_AGENT_TEST_RUN_ID=push-quiet \
+  ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS=1 \
+  mise run test:logged -- --name push-quiet -- bunx playwright test \
+  --config e2e/agent-testing/playwright.browser.config.ts agent-tab-requests-live.spec.ts \
+  --workers=1 --reporter=line --grep running-quiet
+
+# B: credential-free loopback models (E10_PLATFORM=codex for Codex)
+ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile push-baseline \
+  --fixture --headless --no-agent-credentials --agent-platforms claude,codex
+ORKESTRATOR_AGENT_TEST_PROFILE=push-baseline ORKESTRATOR_AGENT_TEST_RUN_ID=push-baseline-claude \
+  ORKESTRATOR_AGENT_TEST_E10_BASELINE=1 \
+  mise run test:logged -- --name push-baseline -- bunx playwright test \
+  --config e2e/agent-testing/playwright.browser.config.ts conditional-reads-live.spec.ts --workers=1
+```
+
+When the shell descends from a running Orkestrator, unset every inherited
+`ORKESTRATOR_*`, `CLAUDE*` and `ANTHROPIC*` variable and `NODE_ENV` for
+`dev:test`, `dev:login`, the spec and the clean-up: otherwise the profile's
+Claude lookup follows `CLAUDE_CONFIG_DIR` into the real data directory.
+`ORKESTRATOR_AGENT_TEST_TAB_REQUESTS_SKIP_RECONNECT=1` ends `running-quiet`
+after its window, one billed turn fewer.
 
 ### Deterministic fixture
 
@@ -812,6 +925,155 @@ Claude run does not use the Pi bridge.
 - **Renderer live updates while streaming:** 40 per viewer, the same as the
   baseline.
 
+### Live spec A, real Claude (2026-11-28)
+
+Baseline A rerun with push on beelink (Linux x64, other work running) at
+`a8e5ea708`, isolated profile `push-quiet-beelink` (`--headless`,
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, `--credential-source claude`),
+with the user's approval for three billed turns: `running-quiet` sends two
+(the quiet turn and the reconnect turn) and `running-quiet-two-viewers` one,
+each running a foreground `sleep`. The spec selects the catalogue's Haiku
+entry. Both cases passed at the first attempt. The spec does not record the
+`push` block, so a side process polled `/__orkestrator/metrics` every 2 s and
+kept only that block; it started late, so the one-viewer `push` figures cover
+22.095 s of the 40 s window and the two-viewer ones 38.221 s.
+
+| Measure | Baseline A, one viewer | Push, one viewer | Push, two viewers (first / second) |
+| --- | --- | --- | --- |
+| Requests in 40 s | 88 (84 live updates, 4 discovery) | 5 (3 live updates, 2 discovery) | 5 / 4 (3 / 3 live updates, 2 / 1 discovery) |
+| Requests a second | 2.20 | 0.12 | 0.12 / 0.10 |
+| Session invoke wire bytes in 40 s | 228,813 | 17,223 | 17,221 / 15,587 |
+| Live update answers (gateway) | 84; 126,739 B | 3; 3,326 B (1.1 KB average) | 6; 6,654 B (1.1 KB average) |
+| Discovery answers (gateway) | 4; 129,636 B | 2; 33,670 B (16.8 KB average) | 3; 66,859 B (22.3 KB average) |
+| `push`: frames; change entries; frame bytes | — | 1; 1; 260 B | 2; 2; 516 B (one change published, one frame to each viewer) |
+| `push`: `native-session` observer reads; wakes; bridge wakes | — | 2; 3; 1 | 3; 3; 1 |
+| `push`: subscriptions; observed keys; observers; bridge observers | — | 1; 1; 1; 1 | 2; 1; 1; 1 |
+| `push`: back-pressure holds, pending entries, resyncs, denials, set refusals | — | all 0 | all 0 |
+| Reconnect: first read after the page came back online | 57 ms | 51 ms | — |
+
+- **96% fewer recurring reads per viewer**: 3 live updates per viewer in
+  40 s. Each sampled push interval captured one real session change, and the
+  read its frame triggered was one of the three.
+- **One observer served both viewers**, and the change went out as one frame
+  to each.
+- **92.5% fewer session invoke wire bytes** for one viewer. Discovery carried
+  most of what was left; the next run says why.
+
+### Discovery answers in a quiet running Claude tab (2026-11-28)
+
+The beelink averages (16.8 and 22.3 KB) were far above the few hundred bytes
+an `unchanged` discovery answer costs, and the gateway's totals could not say
+how many were `unchanged`. Measured per answer on arktech-mini at
+`a8e5ea708` (two billed Haiku turns, Claude CLI 2.1.326, a profile with
+`--no-host-seed --credential-source claude`, reconnect turn skipped):
+
+| 40 s window | Discovery answers | `unchanged` | Snapshots | Bytes |
+| --- | --- | --- | --- | --- |
+| One viewer | 2 | 1 (481 B) | 1 (26,693 B) | 27,174 |
+| Two viewers, first | 2 | 1 (481 B) | 1 (26,693 B) | 27,174 |
+| Two viewers, second | 1 | 0 | 1 (26,693 B) | 26,693 |
+
+Beelink's totals fit the same split exactly: 33,670 = 481 + 33,189 and
+66,859 = 481 + 2 × 33,189 (its command catalogue is larger).
+
+- **What changed.** The first renewal after the view mounted (about 30 s
+  later) found the turn's Claude CLI running: `mcp` went from no servers to
+  one (48 to 1,004 B) and `runtime` from `detached` to `attached` (91 to
+  113 B). The renewal was announced (`discovery-renewal`), so each viewer
+  read once.
+- **Why it was 26.7 KB.** A discovery snapshot is the whole view: `commands`
+  21,304 B (53 commands), `models` 3,699 B, `mcp` 1,004 B, `runtime` 113 B.
+  The 1.1 KB that changed resent 25 KB that had not.
+- **The token path works.** Every read sent the token it held and the backend
+  honoured it; an `unchanged` answer is token plus identity, 477 to 481 B
+  whatever the view's size (`getDiscoveryUpdate`,
+  `progressive-discovery.ts`).
+- **Steady state.** On the loopback model (same day, a turn held in a `Bash`
+  wait) the same change cost one 24 KB snapshot at the first backstop and
+  every later backstop was `unchanged` (477 B): about 1 KB a quiet minute per
+  viewer. A whole view goes again on each runtime change a view shows: a CLI
+  launch, an idle detach, a change in the MCP server set or the command
+  catalogue.
+- **Mount bursts cost more than the quiet window.** With one viewer the mount
+  produced 13 discovery answers (127,260 B) in 1.1 s, 10 of them snapshots
+  as the catalogue settled (`loading`, `stale`, then two revisions). The
+  second of two viewers received 3 identical `initial` snapshots (77,127 B)
+  in 105 ms. Every round that is not a background round reads discovery
+  (`claimExplicit`), and the read is not joined with one already in flight,
+  so overlapping mount rounds send their reads without the token the first
+  answer would have taught them.
+- **A latent case.** A renewal whose only change is the runtime drift counter
+  (`unknownEvents`) is stored and served but not announced (pinned by "does
+  not announce a renewal whose only change is the runtime drift counter" in
+  `service-progressive.test.ts`); the view's token then moves silently and
+  the next 30 s backstop answers a whole snapshot. No drift appeared in
+  these runs.
+- **Scale and CPU.** An answer is one session's view, so it does not grow
+  with sessions, environments or projects, only with visible tabs times
+  viewers, installed commands and skills (about 400 B a command) and MCP
+  servers. Building one is a cached read, a JSON serialization and a SHA-256
+  of the view: 2 to 3 answers took 1 to 2 ms in total.
+
+`agent-tab-requests-live.spec.ts` writes each discovery answer's
+content-free shape (`running-quiet-discovery` and
+`running-quiet-two-viewers-discovery` in `agent-tab-requests.json`).
+
+### Two profiles, one leaf (2026-12-03)
+
+The [Relayed nodes](#relayed-nodes) controller, qualified on macOS (arm64)
+at `7bf5f8aee` by the case "relayed push subscriptions survive a replaced
+leaf stream and a departing client" in
+`e2e/agent-testing/federation-two-profile.spec.ts`
+(`mise run test:agent:federation:two-profile`, credential-free: the leaf's Pi
+turns go to the loopback fake model). Two command-node windows, A and B, in
+separate browser contexts each view their own Pi session on the leaf. The
+spec reads their push frames off their main streams, their
+`push_set_subscriptions` calls for the leaf off the network, and the relay's
+upstream offer over a loopback forwarding link. Delivery runs from dispatch
+to the first `push.changed` naming that session in the window. Six runs
+passed: three of the case alone, three of the whole spec.
+
+| Step | Result (six runs) |
+| --- | --- |
+| Both subscribe | Each window's set holds its own session only, answered `ok`. Controller: 1 node, 2 downstream sets, 4 keys (each view holds a `native-session` and a `workflow` key); the leaf observes 2 `native-session` keys. From the start of sidebar navigation, A's set was answered in 0.76–1.06 s (9.3–9.5 s for the leaf scope's first open after startup) and B's in 0.75–0.90 s. |
+| 1. Both receive push | A's turn reached A in 145–230 ms, B's turn reached B in 176–209 ms, one change frame each; the other window received 0 changes for it. |
+| 2. Relay replaces its leaf stream | A `watch_node_events` lease for a new prefix. Both windows got a `node-reset` resync 2–25 ms after the call and had their sets answered again with their key `ok` 10–53 ms after it. Controller: +1 resync, +1 set call to the leaf (the new stream's union), both windows' re-sent sets answered from held stamps, no set failure, no leaf `seq` gap. The next turns reached A in 140–200 ms and B in 140–150 ms, again only the viewing window. |
+| 3. B changes its set to A's session | B's set without its own key was answered 78–182 ms from the start of sidebar navigation. Controller keys fell from 4 to 2. A turn on A's session reached both windows in 138–145 ms; a turn on B's session reached neither. |
+| 4. B closes | The controller dropped B's set (`downstreamSets` 2 → 1) 38–50 ms after the context close started. The leaf then observed only A's session. A turn on A's session reached A in 140–145 ms. |
+| Whole case, window A | 10–12 push frames (9–10 change, 1–2 resync), 0 `seq` gaps, 3 set calls for the leaf. |
+
+How the case is built:
+
+- **The clients are real app windows**, each viewing a leaf session in its
+  remote workspace region, so the real `PushSubscriptionClient` routing
+  (`pushRouteFor`), set revisions and `node-reset` handling are exercised.
+  Protocol clients opened by the spec would be quicker and deterministic but
+  would test a client written for the spec.
+- **A watch for an unused prefix forces the stream replacement.**
+  `NodeEventRelay.sync()` replaces a node's stream when a watched prefix is
+  not covered by those it holds, so the spec leases `watch_node_events` for a
+  prefix no event has, then releases it. That is the relay's own path, with
+  no test hook in the backend; restarting the leaf or disabling the node
+  would also end its session observers or the node link. The wire offer on
+  the new stream identifies the replacement, and recovery requires a
+  distinct offer, a set request after each window's reset and fresh reads of
+  that window's transcript and state.
+- **B moves to A's session rather than to nothing**, so A's key becomes
+  shared and closing B tests the reference count that must keep it. The
+  leaf's observed `native-session` keys must go 0, 2, 1 and stay 1 after B
+  closes.
+
+### Not measured
+
+- **The host effect.** The polling baseline ran only on arktech-mini and the
+  real-Claude push rerun only on beelink; the baseline's 2.2 requests a
+  second agrees with 1202's 2.1, but the old commit was not rerun on
+  beelink.
+- **A link between two machines.** The two-profile case runs both backends
+  on one host and loopback, so a slow or lossy link is not exercised, and
+  the leaf's `seq` gap path (a frame the command node lost) is covered only
+  by unit and relay tests, since nothing on loopback drops a frame.
+
 ### Rerun
 
 ```bash
@@ -838,10 +1100,343 @@ older command node is never sent one and its window's leaf scopes keep
 polling. An older node behind a current command node offers no push on the
 relay's stream, and its keys are answered `unavailable`.
 
+## Design record
+
+The layer was designed in to-do 8102 (retired 2026-12-06), which came from
+to-do 1202 (retired) task 4 and to-do 6680 (retired) task 2. On 2026-11-14
+the user (maintainer) chose push over long-polling or neither, scoped as a
+general event layer that many kinds of data flow over, the live agent view
+first, with reconnect, resume and back-pressure, a recovery poll kept only as
+a safety net, and the bridge state revision from 6680 as its change signal.
+The design (D1 to D13) and the baseline were written on 2026-11-15, and the
+layer was built on 2026-11-19 on the user's ticket "Push live updates
+efficiently with performance budgets". This section keeps the decisions
+that still describe the built layer; the sections above describe the layer
+itself.
+
+### Goals and non-goals
+
+Goals:
+
+- One push channel per client connection carrying many topics, a
+  subscription per topic and key, so a new live surface adds a topic rather
+  than a poller.
+- A quiet surface costs nothing but a slow recovery poll; a busy one costs
+  no more than polling did, within the latency target (see
+  [the throttle](#d6-the-throttle-is-150-ms-not-500-ms)).
+- Every missed change is detectable and recovered from the authoritative
+  read the surface already has (root `AGENTS.md` invariants 3, 4, 6, 7, 8
+  and 11).
+- One contract for the Electron window, the browser and iOS gateway clients,
+  and node scopes reached through a command node.
+
+Non-goals:
+
+- Carrying data in frames (D4).
+- Replacing terminal output streams, the transcript window contract or the
+  bridges' own protocols.
+- Shims for older peers (the user's decision). The offer alone decides
+  ([Compatibility](#compatibility)): an older peer offers nothing and is
+  polled as before.
+
+The layer composes pieces that already held the transport invariants: the
+authenticated event stream with its replay ring, cursor echo and per-client
+write limits, and its shared client core
+(`packages/protocol/src/gateway-event-stream.ts`); the node relay
+(`NodeEventRelay`); the stamped `native-agent-session-activity` and
+`resource-changed` invalidations; the view-sync contract; the bridges'
+content-free observe streams; and the conditional reads that already
+answered `unchanged`. See
+[event-snapshot-recovery.md](event-snapshot-recovery.md).
+
+### D3. Subscribing is a command naming the stream
+
+Frames ride each client's existing authoritative stream, and a client sets
+its whole subscription set with `push_set_subscriptions` naming the stream's
+`streamId` ([Wire contract](#wire-contract)).
+
+- **A command naming the connection's `streamId` (chosen).** Pros: no
+  reconnect to change topics; checked by the same command auth as the read
+  it replaces; reaches other nodes through the command node (D10). Cons: a
+  connection-scoped id to validate, and the set is re-sent after each
+  reconnect.
+- **Topics in the stream URL (`?topics=`).** Pros: simplest. Cons: every
+  mount, unmount or tab switch reconnects the stream that carries every
+  other event; URL length bounds the set.
+- **A separate WebSocket for push.** Pros: bidirectional. Cons: a second
+  connection, auth path and reconnect ladder, which the layer exists to
+  remove.
+
+The command is a registered `system` command (so grants, the manifest and the
+domain client know it), but the gateway answers it, because only the gateway
+knows which credential opened the stream; the registry handler refuses an
+in-process caller.
+
+### D4. A frame is a change signal, not data
+
+A change names a topic, a key, a stamp and the parts that moved; the client
+then reads through the conditional read it already has.
+
+- **A change signal (chosen).** Pros: payloads keep one source of truth and
+  one size bound; a dropped frame costs one read; works for every data type
+  without a per-type wire format. Cons: one read per change, so a streaming
+  turn still makes reads, though only when something moved.
+- **The changed data in the frame (deltas or snapshots).** Pros: fewest
+  round trips. Cons: a second encoding of every surface, bigger frames to
+  bound, and a delta protocol per type.
+
+### D5. One `seq` per connection, never reset
+
+Set answers come back on the invoke response and frames on the event stream,
+so either can arrive first. `seq` is contiguous for the life of the
+connection and the answer's `seqBase` marks where a new set took effect.
+
+- **Monotonic per connection, with `seqBase` (chosen).** Pros: gap detection
+  does not depend on which channel arrives first; a `seq` of 1 can only mean
+  a new connection; a set change needs no epoch in every frame. Cons: a
+  frame sent under the old set can reach a client after it changed its set,
+  costing at most one redundant conditional read.
+- **Reset `seq` on every answer and put `setRevision` in every frame.** Pros:
+  frames from a superseded set can be dropped exactly. Cons: larger frames;
+  the client must hold frames until their answer arrives before it can check
+  contiguity, and a reset looks like a gap whenever a frame overtakes its
+  answer.
+
+A review of the draft found the first version reset `seq` at every answer
+while `seqBase` assumed it did not; the monotonic rule replaced it.
+
+**Hidden documents unsubscribe.** The draft kept a hidden document's
+subscriptions and deferred its reads. Because the observer's reads touch
+provider liveness (the tab-facing routes in
+[bridges/AGENTS.md](../../bridges/AGENTS.md)), a hidden document sends an
+empty set instead, so nothing keeps an unwatched session attached; returning
+re-subscribes and the answer's stamps say what moved.
+
+### D6. Back-pressure is a coalescing map
+
+Pending changes per connection are a map keyed by subscription holding the
+latest stamp and the union of parts, so their size follows the subscription
+count, not the change rate; every drop becomes a `seq` gap or a
+`push.resync`, never silence ([The hub](#the-hub)).
+
+#### D6. The throttle is 150 ms, not 500 ms
+
+The draft recommended 500 ms per key, the polling rate while streaming. The
+build ticket's p95 target, under 250 ms on a local fixture, also applies to a
+continuously streamed delta: at 500 ms the fixture measured p95 551 ms, at
+200 ms 251 ms and at 150 ms 201 ms. The per-key throttle and the bridge wake
+floor now share `PUSH_KEY_THROTTLE_MS` = 150 ms, and a throttled frame goes
+out at its deadline without a second coalescing wait.
+
+- **150 ms (chosen).** Pros: meets the target with margin; a bridge round is
+  two requests, so the bridge still costs less than two polling viewers.
+  Cons: while streaming each viewer reads up to once per frame (383 a minute
+  against 120 polling), and one viewer's bridge cost rises from 600 to 766
+  requests a minute.
+- **500 ms.** Pros: fewer reads while streaming. Cons: misses the latency
+  target by more than double.
+- **250 ms.** Pros: smoother than 500 ms. Cons: still misses the target.
+
+A bridge hint also stopped dropping the observer's settled answer (doing so
+cost one extra provider round per frame); backend-originated invalidations
+still drop it.
+
+### D7. Bridge revisions are the change signal
+
+Every HTTP bridge keeps a per-session `stateRevision` and a separate
+`transcriptRevision`, carries both on its `?observe=1` frames and answers a
+matching `knownStateRevision` with `unchanged`
+([bridges/AGENTS.md](../../bridges/AGENTS.md#state-revisions), the
+[wake rules](#the-native-session-topic)). Each bridge has a revision harness
+test that fails when a mutation changes the state read without moving the
+revision (`session-state-revision.test.ts` for Claude, `state-revision.test.ts`
+for Codex, Cursor and Pi, `acp-state-revision.test.ts` for ACP).
+
+- **How it is exposed: on the existing observe stream, plus a known
+  revision the state route answers `unchanged` to (chosen).** Pros: reuses
+  the content-free observer the backend already keeps connected; the
+  conditional read keeps working when a wakeup is missed. Cons: every state
+  mutation site in five bridges moves it, with a test per bridge. A new
+  bridge push route would be purpose-built but a second stream per bridge.
+- **The side routes fold into the revision (chosen).** Questions, plan
+  approvals, interactions, approvals and Codex's `/config` move the same
+  revision, so one `unchanged` answer replaces the state and side-route
+  requests and a poll with nothing new costs two bridge requests (state and
+  transcript) instead of five. Revisioning the main body only would touch
+  fewer sites but keep three side-route requests per poll.
+- **Pi's composer and model list have their own `composerRevision`** and are
+  sent only when it moved (the user's decision), which removes the largest
+  repeated body (130 KB with 300 models on the fake bridge) at the cost of a
+  cached composer per session in the backend.
+- **A read-time digest backs every bump (chosen over bumps only).** Each
+  state read also digests what it returns and moves the revision when the
+  digest differs, so an `unchanged` answer is always correct even where a
+  mutation site was missed; a missed bump costs latency up to the 30 s
+  backstop, never a stale view. The cost is one digest per state read; with
+  bumps only, a forgotten site would keep a stale body indefinitely. The
+  harness tests still catch missed sites.
+- **The transcript keeps its own revision**, because it can change while the
+  state does not.
+
+**The observer behind each subscribed session.** The draft made bridge
+revisions the first migration step. The build put a backend observer per
+subscribed session in front of them: it reads the live update with its own
+tokens, wakes on the session's activity announcements and invalidations, and
+announces a change when a token moves; viewers' follow-up reads take its
+settled answer ([Sharing the observer's read](#sharing-the-observers-read)).
+
+- **Backend observer (chosen).** Pros: works for every provider with no
+  bridge change; one provider read per session per round however many
+  viewers; quiet sessions cost nothing on the wire. Cons: on a bridge
+  without revisions a quiet session is still read at a single viewer's old
+  cadence.
+- **Bridge revisions alone.** Pros: a quiet session costs no bridge read.
+  Cons: five bridges' mutation sites and harnesses before any client
+  benefits.
+
+Bridge revisions landed the same day, so on a bridge that announces them the
+observer reads only on its hints plus the 30 s backstop, and the cadence is
+the fallback. OpenCode is not an HTTP bridge and stays on the cadence (open
+question 5).
+
+### D8. The recovery poll
+
+- **30 s while the subscription is healthy, the old cadence while it is not
+  (chosen).** Pros: a broken channel degrades to polling, never worse. Cons:
+  two modes to test.
+- **No poll while healthy.** Pros: fewest requests. Cons: a silent bug in
+  the layer would freeze a view; the user's decision keeps a recovery poll.
+
+So the 500 ms and 1.5 s rounds and the quiet ladder were kept, not removed:
+they are what a view uses with no offer, a dropped stream or a gap being
+recovered. A recovery read that finds a change no frame announced is counted
+(`recoveryFoundChange`, by topic), so a silent bug shows as a counter.
+
+### D9. Which surfaces moved
+
+The order was by exposure, highest first, from the code's cadences in
+[recurring-work.md](recurring-work.md): C23 (2 s whenever the environment
+toolbar has an active tab), C24 (1.5 s, also while hidden), C22 (2 s), C05
+and C21 (4 s), then the surfaces the ticket named (environment lifecycle,
+attention, workflow status, command output).
+
+- **Move only surfaces with a poll to retire (chosen).** Pros: every move
+  saves requests. Cons: event-led views keep relying on the replayed
+  `resource-changed` events, which already have gap recovery. Subscribing
+  every workflow view would be one mechanism everywhere but would add
+  observer reads with no poll removed, so the pipeline, Multi Review, graph
+  run and scheduled-job views gained no subscription.
+- **Polls left in place**, none on a surface the ticket named: C06 (review
+  validation output, 2 s in a modal), C02 (Files panel, already
+  revision-led) and C07 (initialization logs, already shared across clients
+  in the backend).
+- **`attention` is an urgent part**, so an approval or question goes out
+  within the coalescing window even while the same or another key is
+  throttled, and a verbose session cannot delay another session's decision.
+- **The tool-output tail rides the session's observer** instead of reading
+  the provider again; a settled call expanded after it finished still uses
+  the full detail read, because question, wakeup and artifact parsing need
+  the whole output.
+- **Auto-pipeline is a `workflow` kind with a digest** rather than a topic
+  of its own: it reuses the topic's baseline, join, retry and release logic
+  at the cost of more wake sources. The service announces its own changes
+  (`onAutoPipelineChange`) rather than through a new `resource-changed`
+  kind, which would have widened the broadcast every client receives.
+- **Reviewer transcripts are announced by their bridge's hints**, with no
+  backend read, so the viewers' conditional read is the only bridge read
+  and two viewers cost one hint; the cost is one more observe stream per
+  Multi Review environment and agent while a reviewer view is subscribed. A
+  backend observer polling the conditional read would add its own read to
+  each viewer's on every change, so it is only the fallback for a bridge
+  without revisions. `transcript` is spaced 1 s per key because the views
+  are glance views over a bounded tail.
+
+### D10. The command node owns a leaf's subscriptions
+
+`NodeEventRelay` keeps one upstream stream per node for every lease that
+watches it and may replace it when a new prefix is added. If each window
+sent its set to the leaf on that shared stream, two windows viewing
+different sessions would replace each other's set and their independent
+`setRevision` values would make the leaf ignore one of them
+([Relayed nodes](#relayed-nodes)).
+
+- **A subscription controller on the command node that unions and
+  reference-counts downstream sets over the shared leaf stream (chosen).**
+  Pros: works with the relay as built; one subscriber per key at the leaf
+  however many windows view it, so a second viewer adds no leaf traffic; one
+  `setRevision` writer per upstream stream. Cons: a fan-out component with
+  its own bounds and tests; a leaf gap resyncs every window viewing that
+  node.
+- **A leaf stream per downstream client.** Pros: no shared state. Cons: it
+  abandons the relay's one stream per node or runs a second relay path, and
+  leaf connections and frames multiply per viewer.
+
+Every leaf scope subscribes through the command node, including one a
+browser reaches directly, which before held its own leaf connection; against
+a command node that does not offer `nodes: true` its keys poll. A
+subscription is checked like the read it replaces: each key is resolved by
+the same lookup, and a key the caller could not read answers `denied` or
+`missing`. A workspace grant is refused a `nodeId` set.
+
+### How it is tested
+
+- **Protocol:** `push-events.test.ts`, `push-client.test.ts` and
+  `push-client-nodes.test.ts` in `packages/protocol/src` (set order, `seq`
+  gaps, resyncs, frames that overtake their answer, node routing).
+- **Backend:** `push-hub.test.ts` and a test per topic in
+  `apps/backend/src/core/push/` (throttle, coalescing bounds, limits,
+  per-connection cleanup, unsubscribed keys costing nothing), the per-bridge
+  revision harnesses (D7), and the acceptance fixture and slow-consumer run
+  under [Measured result](#measured-result).
+- **Web:** `useNativeAgentSession.push.test.tsx`,
+  `push-subscriptions.test.ts`, `web-gateway-push.test.ts` and a
+  `*.push.test.tsx` per subscribing view (frame-driven reads, the 30 s
+  recovery poll, the fallback cadence while unhealthy).
+- **Live:** baselines A and B, and the two-profile federation case.
+
+### Open questions
+
+1. **Recovery poll length.** 30 s while healthy (D8), or longer once the
+   `recoveryFoundChange` counter has stayed at zero for a release.
+2. **Discovery in the topic.** Built as a part of `native-session`; a topic
+   of its own would let a discovery-heavy surface subscribe without the
+   transcript.
+3. **OpenCode's change signal.** Whether OpenCode 2's own `/api/event`
+   stream is enough as a change signal for every part, or OpenCode sessions
+   keep a faster recovery poll. The request count per observer round is
+   known (efficiency item 2005, finding T-2, 2026-12-06; harness workload
+   `q-opencode-observer-round`, `scripts/efficiency/workloads-opencode.ts`,
+   against the in-process fake server). Before 2005 one idle round
+   (transcript window with its previous token, state snapshot, pending
+   interactions) made 8 requests with the event stream live, 4 of them
+   `GET /api/session/:id` (2 one-row message reads, the permission and form
+   lists), and 11 with the stream down (4 session reads, 3 message reads,
+   `/api/session/active`, `/api/experimental/job`, permission, form). After
+   2005 a combined round shares one session read with the stream live or
+   down: the live round makes three requests (session, permission, form) and
+   reconciles the revert marker before a matching transcript token is
+   accepted, and the stream-down round makes eight. The cadence stays at
+   500 ms running and 1.5 s idle.
+
+The draft's other open questions are settled: the throttle (D6), and
+window-level subscriptions in Electron, where each window keeps its own push
+stream (held for it in the main process on the IPC transport,
+[`push_set_subscriptions`](#push_set_subscriptions)).
+
 ## Related
 
 - [event-snapshot-recovery.md](event-snapshot-recovery.md): the transport
   recovery contract this extends, and the push stamp in its sequence table.
 - [recurring-work.md](recurring-work.md): C01, the live view's cadence.
-- To-do [8102](../todo/transcripts-and-observation/8102-push-event-layer.md):
-  the design, the baseline and the decision record.
+- [agent-testing.md](../development/agent-testing.md#live-requests-of-a-running-agent-tab):
+  the specs that took the baseline.
+- To-do 8102 (retired 2026-12-06): the original design draft, task records
+  and decision log,
+  `git show 5124c9a58:docs/todo/transcripts-and-observation/8102-push-event-layer.md`.
+- To-do 8151 (retired 2026-11-16), discovery reads during a quiet turn,
+  found by the baseline:
+  `git show eb32124cc:docs/todo/transcripts-and-observation/8151-discovery-reads-during-a-quiet-turn.md`.
+- To-do 1202 (retired 2026-11-10) task 4:
+  `git show 76a0bb93a^:docs/todo/cross-cutting/1202-efficiency-review-follow-ups.md`.
+- To-do 6680 (retired) task 2:
+  `git show 1ac78be57^:docs/todo/transcripts-and-observation/6680-conditional-reads-and-deltas-measured.md`.

@@ -518,8 +518,8 @@ ordered by value.
 - **Fix (Medium):** read the session once per round; answer state from a view
   keyed on the session revision while the event stream is live; move the
   transcript's `getSession` after the `unchanged` check.
-- **Tracked:** the cadence only, as an open question in
-  [8102](../todo/transcripts-and-observation/8102-push-event-layer.md).
+- **Tracked:** the cadence only, as an open question in to-do 8102 (retired), now in
+  [push-events.md](../architecture/push-events.md#open-questions).
 
 #### T-3 to T-9
 

@@ -1,5 +1,5 @@
 /**
- * The change signal (to-do 8102 task 2, D7): the state revision moves on every
+ * The change signal (push-events.md, design D7): the state revision moves on every
  * change of what the backend's state read gets, `/status` answers a
  * still-current `knownStateRevision` with `unchanged`, and the observe stream
  * announces each change with the revisions.

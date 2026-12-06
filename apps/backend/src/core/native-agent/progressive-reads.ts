@@ -182,7 +182,7 @@ export class NativeAgentProgressiveReads {
   }
 
   /**
-   * A bridge hint says the session moved (to-do 8102 task 2). The observer's
+   * A bridge hint says the session moved (push-events.md, design D7). The observer's
    * next read must not join provider work that started before the hint, but
    * the settled answer stays shared: viewers read only after the frame the
    * observer's own read announces, so the share they take is that answer.

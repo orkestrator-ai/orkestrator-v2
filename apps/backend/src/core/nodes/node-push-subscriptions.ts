@@ -23,7 +23,7 @@ const log = createLogger("push");
 
 /**
  * The command node's push subscription controller for the nodes it relays
- * (design D10 in to-do 8102; docs/architecture/push-events.md, "Relayed
+ * (docs/architecture/push-events.md, design D10 and "Relayed
  * nodes").
  *
  * A window sends its set for another node to this command node, on its own

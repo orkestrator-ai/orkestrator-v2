@@ -1,5 +1,5 @@
 /**
- * Push event layer acceptance measurement (to-do 8102 task 7):
+ * Push event layer acceptance measurement (push-events.md, "Measured result"):
  *
  *   mise exec -- bun apps/backend/scripts/push-acceptance.ts \
  *     [--quiet-minutes 10] [--streaming-seconds 20] [--announced 20] [--out result.json]

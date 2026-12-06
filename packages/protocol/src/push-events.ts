@@ -123,7 +123,7 @@ export const PUSH_COALESCE_MS = 50;
  * A key that keeps changing is announced at most this often (leading edge).
  * The same spacing bounds how often a bridge hint may make the backend read
  * a session (`NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS`). The 250 ms p95 target for
- * a streamed delta (to-do 8102 task 7) set it: a delta waits up to one
+ * a streamed delta (push-events.md, design D6) set it: a delta waits up to one
  * spacing for the next read and frame, plus the frames' 50 ms offset from the
  * leading edge's coalescing window. 200 ms measured a p95 of 250.6 ms; 150 ms
  * keeps it near 200.

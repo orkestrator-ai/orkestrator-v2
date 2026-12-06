@@ -2082,7 +2082,7 @@ export async function prepareCompressedBody(
   }
 }
 
-export function writePreparedBody(
+export function writePreparedBodyHead(
   response: ServerResponse,
   statusCode: number,
   headers: OutgoingHttpHeaders,
@@ -2102,6 +2102,15 @@ export function writePreparedBody(
     // callers remove origin validators before reaching this helper.
   }
   response.writeHead(statusCode);
+}
+
+export function writePreparedBody(
+  response: ServerResponse,
+  statusCode: number,
+  headers: OutgoingHttpHeaders,
+  prepared: PreparedBody,
+): void {
+  writePreparedBodyHead(response, statusCode, headers, prepared);
   response.end(prepared.body);
 }
 

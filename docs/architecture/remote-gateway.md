@@ -209,8 +209,9 @@ A command node's relay to a leaf (`/__orkestrator/nodes/<id>/…` in
 to the dynamic proxy budget when the leaf declares a length. Declared identity
 bodies fill one reserved buffer. Coded bodies grow their reservation in place
 and charge both copies before joining decoded chunks. If the budget cannot
-cover the join, the chunks stream as identity. The reservation covers the
-response until it settles or a buffered fallback drains. A leaf's
+cover the join, the chunks stream as identity. The relay keeps its reservation
+until the downstream write callbacks retire the buffered bytes. Each write
+has 30 seconds to complete before the relay closes the response. A leaf's
 coded answer is decoded by `fetch`, so any `content-encoding` sent is the
 command node's own. A response without a declared length streams immediately. An event stream is gzip,
 sync-flushed per write, inside the streaming slots. A leaf marks its event

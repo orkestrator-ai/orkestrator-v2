@@ -84,7 +84,7 @@ const MAX_RELAY_BUFFERED_BYTES = 48 * 1024 * 1024;
 const MIN_RELAY_BUFFERED_BYTES = 1024;
 /**
  * What is first reserved for a body the leaf sent coded, whose decoded size
- * is not known up front. The reservation doubles as the body grows, up to
+ * is not known up front. The reservation grows to cover the decoded bytes, up to
  * {@link MAX_RELAY_BUFFERED_BYTES}; a body the budget cannot hold is sent
  * identity.
  */
@@ -93,6 +93,8 @@ const CODED_UPSTREAM_MIN_RESERVATION = 64 * 1024;
 const MAX_RELAY_BUFFERED_CHUNKS = 4096;
 /** A held body the leaf stops sending for this long is abandoned (502). */
 const RELAY_BODY_IDLE_TIMEOUT_MS = 30_000;
+const RELAY_WRITE_IDLE_TIMEOUT_MS = 30_000;
+const RELAY_WRITE_CHUNK_BYTES = 64 * 1024;
 
 export interface RelayTarget {
   baseUrl: string;
@@ -138,16 +140,15 @@ export interface RelayClientEncoder {
   prepareResponse(status: number, headers: Record<string, string>): void;
   /** Marks negotiable responses with Vary and returns whether the client wants coding. */
   negotiateBody(contentType: string | null, headers: Record<string, string>): boolean;
-  /** Reserves room for a held body in the gateway's shared buffer budget; null when full. */
+  /** Reserves room for a held body. The returned release is idempotent. */
   reserveBody(bytes: number): { (): void; resize(bytes: number): boolean } | null;
-  /** Sends a whole body and takes ownership of its reservation through finish or close. */
+  /** Sends a whole body, settling once its buffered bytes have been written or abandoned. */
   sendBody(
     response: ServerResponse,
     status: number,
     headers: Record<string, string>,
     body: Buffer,
     contentType: string | null,
-    releaseOnSettled: () => void,
   ): Promise<void>;
   /**
    * Writes the head of an event stream and returns its sink: gzip when the
@@ -308,9 +309,47 @@ function mediaType(contentType: string | null): string {
 }
 
 function parseLength(value: string | null): number | null {
-  if (!/^(?:0|[1-9]\d*)$/.test(value ?? "")) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) ? parsed : null;
+  if (value === null || !/^\d+$/.test(value)) return null;
+  // Callers compare against small byte caps, so even an enormous declaration
+  // that rounds or overflows Number is still recognized as oversized.
+  return Number(value);
+}
+
+/** Retire bytes in bounded writes so a slow but progressing client can keep its reservation. */
+export async function writeHeldRelayBytes(
+  response: ServerResponse,
+  bytes: Uint8Array,
+): Promise<boolean> {
+  for (let offset = 0; offset < bytes.byteLength; offset += RELAY_WRITE_CHUNK_BYTES) {
+    if (response.destroyed) return false;
+    const chunk = bytes.subarray(offset, offset + RELAY_WRITE_CHUNK_BYTES);
+    const sent = await new Promise<boolean>((resolve, reject) => {
+      const settle = (ok: boolean) => {
+        clearTimeout(idle);
+        response.off("close", closed);
+        resolve(ok);
+      };
+      const closed = () => settle(false);
+      const idle = setTimeout(() => {
+        response.destroy();
+        settle(false);
+      }, RELAY_WRITE_IDLE_TIMEOUT_MS);
+      idle.unref?.();
+      response.once("close", closed);
+      try {
+        response.write(chunk, (error) => {
+          if (error) response.destroy();
+          settle(!error && !response.destroyed);
+        });
+      } catch (error) {
+        clearTimeout(idle);
+        response.off("close", closed);
+        reject(error);
+      }
+    });
+    if (!sent) return false;
+  }
+  return !response.destroyed;
 }
 
 /** Writes `body` into `sink`, honouring backpressure; false when the client went away. */
@@ -627,16 +666,14 @@ async function relayEncoded(
   if (reservation < MIN_RELAY_BUFFERED_BYTES || !encoder.negotiateBody(contentType, headers)) {
     return false;
   }
-  let releaseHeld = encoder.reserveBody(reservation);
+  const releaseHeld = encoder.reserveBody(reservation);
   if (!releaseHeld) return false;
-  const release = () => releaseHeld?.();
   const reader = body.getReader();
   try {
     const held = await holdBody(reader, reservation, coded, abort, releaseHeld.resize);
     if (held.kind === "complete") {
       if (!response.destroyed) {
-        await encoder.sendBody(response, status, headers, held.body, contentType, releaseHeld);
-        releaseHeld = null; // The encoder now owns the reservation through finish or close.
+        await encoder.sendBody(response, status, headers, held.body, contentType);
       }
       return true;
     }
@@ -651,8 +688,8 @@ async function relayEncoded(
       return true;
     }
     // Flush the bounded prefix, then give back its reservation before reading
-    // more upstream data. The last write callback also covers bytes queued
-    // below the socket's backpressure threshold.
+    // more upstream data. Write callbacks also cover bytes queued below the
+    // socket's backpressure threshold.
     if (abort.signal.aborted || response.destroyed) return true;
     response.writeHead(status, headers);
     const sink = identityEventSink(response);
@@ -660,21 +697,9 @@ async function relayEncoded(
       if (abort.signal.aborted || response.destroyed) return true;
       const chunk = held.chunks[index]!;
       held.chunks[index] = undefined;
-      if (index === held.chunks.length - 1) {
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            response.off("close", done);
-            resolve();
-          };
-          response.once("close", done);
-          response.write(chunk, done);
-        });
-      } else if (!sink.write(chunk)) {
-        await sink.drained();
-      }
+      if (!(await writeHeldRelayBytes(response, chunk))) return true;
     }
-    release();
-    releaseHeld = null;
+    releaseHeld();
     if (abort.signal.aborted || response.destroyed) return true;
     // The read that crossed the bound is the first ordinary streaming chunk.
     if (held.nextChunk) {
@@ -695,7 +720,7 @@ async function relayEncoded(
     }
     return true;
   } finally {
-    release();
+    releaseHeld();
     await reader.cancel().catch(() => undefined);
   }
 }

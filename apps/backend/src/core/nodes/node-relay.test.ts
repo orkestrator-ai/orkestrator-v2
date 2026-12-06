@@ -253,7 +253,6 @@ describe("relay buffer ownership", () => {
     const overflow = new PausedResponse(true);
     const completed = relayBody(complete, budget, () => source([32 * KiB], true));
     await complete.firstWrite.promise;
-    await completed;
     const streamed = relayBody(overflow, budget, () => source([32 * KiB, 40 * KiB, 3], true));
     await overflow.firstWrite.promise;
 
@@ -264,6 +263,7 @@ describe("relay buffer ownership", () => {
 
     const finished = once(complete, "finish");
     complete.resumeWrites();
+    await completed;
     await finished;
     expect(budget.snapshot()).toEqual({ activeCount: 1, activeBytes: 64 * KiB });
     overflow.resumeWrites();
@@ -287,15 +287,52 @@ describe("relay buffer ownership", () => {
     expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
   });
 
+  test.each(["complete", "overflow"])(
+    "a stalled %s body releases its reservation and admits the next response",
+    async (kind) => {
+      const clock = installControlledTimeout(30_000);
+      const budget = new DynamicCompressionBufferBudget(1, 64 * KiB);
+      const response = new PausedResponse(true);
+      const next = new PausedResponse(false);
+      const cancelled = mock(() => {});
+      try {
+        const closed = once(response, "close");
+        const relayed = relayBody(response, budget, () =>
+          kind === "complete"
+            ? source([32 * KiB], true, cancelled)
+            : source([16 * KiB, 16 * KiB, 40 * KiB], false, cancelled),
+        );
+        await response.firstWrite.promise;
+        expect(budget.tryReserve(1)).toBeNull();
+        expect(clock.advance()).toBe(1);
+        expect(await relayed).toBe(true);
+        await closed;
+        expect(response.writableFinished).toBe(false);
+        expect(cancelled).toHaveBeenCalledTimes(kind === "overflow" ? 1 : 0);
+        expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+
+        await relayBody(next, budget, () => source([32 * KiB], true));
+        expect(next.headers["content-encoding"]).toBe("gzip");
+        clock.assertDrained();
+      } finally {
+        response.destroy();
+        next.destroy();
+        clock.restore();
+      }
+    },
+  );
+
   test("a decoded body can grow beyond its initial reservation", async () => {
     const budget = new DynamicCompressionBufferBudget();
     const response = new PausedResponse(true);
-    await relayBody(response, budget, () => source([48 * KiB, 36 * KiB], true));
+    const relayed = relayBody(response, budget, () => source([48 * KiB, 36 * KiB], true));
+    await response.firstWrite.promise;
     expect(response.headers["content-encoding"]).toBe("gzip");
     expect(budget.snapshot().activeBytes).toBeGreaterThan(64 * KiB);
     const closed = once(response, "close");
     response.destroy();
     await closed;
+    await relayed;
     expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
   });
 
@@ -342,11 +379,12 @@ describe("relay buffer ownership", () => {
         if (bytes === 32 * MiB) peaks.push(budget.snapshot());
         return allocate(bytes);
       });
+      const relayed = relayBody(response, budget, () => source([20 * MiB, 12 * MiB], true), {
+        ...CODED_HEADERS,
+        "content-length": String(6 * MiB),
+      });
       try {
-        await relayBody(response, budget, () => source([20 * MiB, 12 * MiB], true), {
-          ...CODED_HEADERS,
-          "content-length": String(6 * MiB),
-        });
+        await response.firstWrite.promise;
         const otherBytes = unrelated ? KiB : 0;
         const activeCount = unrelated ? 2 : 1;
         expect(peaks).toEqual([{ activeCount, activeBytes: 64 * MiB + otherBytes }]);
@@ -357,6 +395,7 @@ describe("relay buffer ownership", () => {
         const closed = once(response, "close");
         response.destroy();
         await closed;
+        await relayed;
         unrelated?.();
       }
       expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });

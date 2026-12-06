@@ -579,20 +579,23 @@ describe("relayed invoke bodies (G-6)", () => {
     expect(leaf.seen).toHaveLength(0);
   });
 
-  test("an oversized Content-Length gets a complete 413 without an upload", async () => {
-    const leaf = await fakeLeaf((_request, response) => response.end());
-    const { info } = await commandFor(leaf.baseUrl);
-    const declared = await requestUrl(invokeUrl(info.url), {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${info.token}`,
-        "content-length": String(49 * 1024 * 1024),
-      },
-    });
-    expect(declared.status).toBe(413);
-    expect(declared.json()).toEqual({ error: "The relayed request is too large." });
-    expect(leaf.seen).toHaveLength(0);
-  });
+  test.each(["", "000"])(
+    "an oversized Content-Length with prefix %j gets a 413 without an upload",
+    async (prefix) => {
+      const leaf = await fakeLeaf((_request, response) => response.end());
+      const { info } = await commandFor(leaf.baseUrl);
+      const declared = await requestUrl(invokeUrl(info.url), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${info.token}`,
+          "content-length": prefix + String(49 * 1024 * 1024),
+        },
+      });
+      expect(declared.status).toBe(413);
+      expect(declared.json()).toEqual({ error: "The relayed request is too large." });
+      expect(leaf.seen).toHaveLength(0);
+    },
+  );
 
   test("an in-flight chunked upload gets a complete 413 after crossing the limit", async () => {
     const leaf = await fakeLeaf((_request, response) => response.end());

@@ -4,6 +4,7 @@ import { constants as zlibConstants, createGzip, type Gzip } from "node:zlib";
 
 import {
   openIdentityEventStream,
+  writeHeldRelayBytes,
   type RelayClientEncoder,
   type RelayEventSink,
 } from "./core/nodes/index.js";
@@ -22,9 +23,8 @@ import {
   isCompressibleContentType,
   negotiateEncoding,
   prepareCompressedBody,
-  releaseReservationOnResponseSettled,
   responseCompressionContexts,
-  writePreparedBody,
+  writePreparedBodyHead,
   type GatewayMetricsStore,
 } from "./gateway-support-core.js";
 import { stripTransformedRepresentationHeaders } from "./gateway-support-extra.js";
@@ -93,12 +93,9 @@ export function createRelayClientEncoder(
       return negotiateEncoding(negotiated.acceptEncoding) !== "identity";
     },
     reserveBody: (bytes) => dynamicProxyCompressionBufferBudget.tryReserve(bytes),
-    async sendBody(target, status, headers, body, contentType, releaseOnSettled) {
+    async sendBody(target, status, headers, body, contentType) {
       const prepared = await prepareCompressedBody(body, contentType, context());
-      if (target.destroyed) {
-        releaseOnSettled();
-        return;
-      }
+      if (target.destroyed) return;
       const out: OutgoingHttpHeaders = { ...headers };
       // Validators and digests computed over the leaf's identity bytes cannot
       // describe a body coded here.
@@ -109,9 +106,9 @@ export function createRelayClientEncoder(
         stripTransformedRepresentationHeaders(out);
         if (etag) out.etag = etag;
       }
-      releaseReservationOnResponseSettled(target, releaseOnSettled);
       // negotiateBody already set Vary, including preserving a wildcard.
-      writePreparedBody(target, status, out, { ...prepared, variesByEncoding: false });
+      writePreparedBodyHead(target, status, out, { ...prepared, variesByEncoding: false });
+      if (await writeHeldRelayBytes(target, prepared.body)) target.end();
     },
     openEventStream(target, status, headers) {
       const negotiated = context();

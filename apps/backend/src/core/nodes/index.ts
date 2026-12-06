@@ -37,6 +37,7 @@ export {
   parseRelayPath,
   relayHttp,
   relayUpgrade,
+  writeHeldRelayBytes,
   type RelayClientEncoder,
   type RelayEventSink,
 } from "./node-relay.js";

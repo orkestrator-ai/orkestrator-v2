@@ -65,6 +65,8 @@ import {
   type GitRunner,
 } from "./test-files";
 import { testTier, tierArguments, type TestTier } from "./test-tiers";
+import { ROOT_NODE_TEST_ENV, isRootNodeTestFile } from "./root-test-sets";
+import { buildRootGroups } from "./root-test-groups";
 import { TEST_TEMP_SWEPT_ENV } from "../tests/temp-sweep";
 import { sweepTestTempDirs } from "../tests/test-temp-sweeps";
 
@@ -138,6 +140,12 @@ export interface TestGroup {
    * what is left, so a budget set before queuing still holds after it.
    */
   deadline?: number;
+  /**
+   * Name of a group in the same run that must finish before this one starts.
+   * The two then share one lane of the worker plan: the root group's DOM and
+   * node invocations do when the plan gives root a single worker.
+   */
+  after?: string;
 }
 
 export interface TestAllDependencies {
@@ -1109,7 +1117,7 @@ export function runsGuardStage(
  * matches packages/*\/tests. Explicit relative paths confine discovery to the
  * repository's root tests and prevent package build/test races.
  */
-const ROOT_TEST_PATHS = [
+export const ROOT_TEST_PATHS = [
   "./tests",
   "./e2e/agent-testing/agent-tab-requests-support.test.ts",
   "./e2e/agent-testing/artifact-sanitizer.test.ts",
@@ -1285,7 +1293,29 @@ export function buildConcurrentGroups(
   // Turbo's `--affected` compares against `main` unless told otherwise.
   const turboAffectedEnv: Record<string, string> =
     base && base !== "main" ? { TURBO_SCM_BASE: base } : {};
-  const rootSelection = tierArguments(tier, root, ".", ROOT_TEST_PATHS);
+  const guardStageIgnores = afterGuardStage
+    ? GUARD_STAGE_TEST_FILES.map((file) => `--path-ignore-patterns=${file}`)
+    : [];
+  // The DOM and node sets of the root group (V-7, scripts/root-test-groups.ts).
+  const rootGroups = selection.has("root")
+    ? buildRootGroups(
+        tier,
+        tierArguments(tier, root, ".", ROOT_TEST_PATHS),
+        workers.root,
+        (name, parallel) => [
+          ...guardStageIgnores,
+          "--only-failures",
+          // One dot per finished test keeps the no-progress watchdog following
+          // real progress while passing output stays hidden (test-progress-dots.ts).
+          "--dots",
+          ...changedArguments,
+          ...(timingsDirectory
+            ? ["--timings", path.join(timingsDirectory, `${name}.json`), "--update-timings"]
+            : []),
+          `--parallel=${parallel}`,
+        ],
+      )
+    : [];
   const groups: (TestGroup | false | undefined)[] = [
     changedFiles.length > 0 && {
       // The branch's own test files, by explicit path from their owning
@@ -1325,28 +1355,7 @@ export function buildConcurrentGroups(
         ...turboAffectedEnv,
       },
     },
-    selection.has("root") &&
-      rootSelection && {
-        name: "root and agent-support tests",
-        workers: workers.root,
-        command: "bun",
-        args: [
-          "test",
-          ...rootSelection,
-          ...(afterGuardStage
-            ? GUARD_STAGE_TEST_FILES.map((file) => `--path-ignore-patterns=${file}`)
-            : []),
-          "--only-failures",
-          // One dot per finished test keeps the no-progress watchdog following
-          // real progress while passing output stays hidden (test-progress-dots.ts).
-          "--dots",
-          ...changedArguments,
-          ...(timingsDirectory
-            ? ["--timings", path.join(timingsDirectory, "root.json"), "--update-timings"]
-            : []),
-          `--parallel=${workers.root}`,
-        ],
-      },
+    ...rootGroups,
     selection.has("bridges") && {
       // Bridges use a separate Turbo task without a build dependency, which
       // preserves the previous cold-run shape. The task is declared
@@ -1493,6 +1502,10 @@ async function rerunFailingFiles(
           cwd: target.directory === "." ? undefined : target.directory,
           command: "bun",
           args: ["test", `./${file.replace(/^\.\//, "")}`, ...target.flags],
+          // A node-set root file reruns the way it ran: without the DOM preload.
+          ...(target.directory === "." && isRootNodeTestFile(repositoryFile)
+            ? { env: { ...ROOT_NODE_TEST_ENV } }
+            : {}),
         },
       });
     }
@@ -1782,18 +1795,33 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
     };
     const workspace = groups.find((group) => group.args.includes("test:workspace"));
     const workspaceRun = workspace && runTestGroup(workspace);
+    const startGroup = async (group: TestGroup): Promise<CompletedGroup> => {
+      if (group === workspace) return workspaceRun!;
+      // The workspace task can rebuild CLI output while its tests read it.
+      // Finish the entire task before the focused runner rebuilds that output.
+      if (
+        group.name === CHANGED_TEST_FILES_GROUP &&
+        group.args.some((arg) => arg.startsWith(`${CLI_TEST_OWNER}/`))
+      ) {
+        await workspaceRun;
+      }
+      return runTestGroup(group);
+    };
+    // A group with `after` waits for that group to finish, whatever its
+    // outcome. The callback runs in declaration order, so the group it waits
+    // for is already registered.
+    const groupRuns = new Map<string, Promise<CompletedGroup>>();
     const groupResults = await Promise.all(
-      groups.map(async (group) => {
-        if (group === workspace) return workspaceRun!;
-        // The workspace task can rebuild CLI output while its tests read it.
-        // Finish the entire task before the focused runner rebuilds that output.
-        if (
-          group.name === CHANGED_TEST_FILES_GROUP &&
-          group.args.some((arg) => arg.startsWith(`${CLI_TEST_OWNER}/`))
-        ) {
-          await workspaceRun;
-        }
-        return runTestGroup(group);
+      groups.map((group) => {
+        const predecessor = group.after ? groupRuns.get(group.after) : undefined;
+        const run = predecessor
+          ? predecessor.then(
+              () => startGroup(group),
+              () => startGroup(group),
+            )
+          : startGroup(group);
+        groupRuns.set(group.name, run);
+        return run;
       }),
     );
     // The guard stage's log is retained or deleted with the groups'.
@@ -1882,7 +1910,10 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
           dependencies.resolveRerun ?? packageRerunTargets(dependencies.root),
           (group) => {
             running.set(group.name, Date.now());
-            return runGroup(group, runEnvironment).finally(() => running.delete(group.name));
+            return runGroup(
+              group,
+              group.env ? { ...runEnvironment, ...group.env } : runEnvironment,
+            ).finally(() => running.delete(group.name));
           },
           dependencies.log,
         );

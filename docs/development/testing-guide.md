@@ -565,12 +565,33 @@ package's preload and is typechecked by that package's configuration:
 | `apps/web/src` | Beside the source; older renderer suites remain under `tests/unit/` | Happy DOM and renderer mocks |
 | Repository scripts, release configuration, documentation and cross-package contracts | `tests/unit/` | Happy DOM and renderer mocks |
 
-The root `tests/` tree loads Happy DOM for every file. Happy DOM replaces
-`fetch`, `Response`, `AbortController` and the timer and microtask queues,
-and it reports errors thrown from its queues instead of letting them become
-uncaught exceptions. A server-side test there is not exercising the runtime the
-code ships in. `tests/unit/test-suite-ownership.test.ts` therefore rejects
-root tests that import backend or desktop sources.
+The root group runs in two invocations (efficiency item 3004, V-7). The
+**node set**, the checked-in list in `scripts/root-node-test-files.ts`, runs
+with `ORKESTRATOR_TEST_NODE_ONLY=1`: the root preload (`tests/root-preload.ts`)
+then loads only `tests/setup-node.ts`, with no Happy DOM and no renderer mocks.
+Every other root file is in the **DOM set** and loads Happy DOM and
+`tests/setup.ts`, as the whole tree used to. A file is in the node set only
+because it ran green that way (`bun scripts/classify-root-test-files.ts`),
+never by reading its source. A new file runs in the DOM set until the
+classifier moves it, so it cannot land in the wrong set by default; rerun the
+classifier with `--write` now and then to move new node-only files over.
+
+A node-set file that touches `window`, `document`, `HTMLElement`, `Element`
+or `Node` fails with a `NodeOnlyDomAccessError` that names the fix: remove it
+from the list (deleting a line by hand is always safe) or rerun the
+classifier. A dependency that only probes for a DOM (`typeof document` inside
+`node_modules`) reads `undefined` instead, as it would under plain Bun. The
+aggregate, `mise run test:files` and the rerun of a failing file all run a
+node-set file the same way. A plain `bun test <file>` from the repository root
+uses the DOM set's preload; add `ORKESTRATOR_TEST_NODE_ONLY=1` to run a
+node-set file as the aggregate does.
+
+Happy DOM replaces `fetch`, `Response`, `AbortController` and the timer and
+microtask queues, and it reports errors thrown from its queues instead of
+letting them become uncaught exceptions. A server-side test in the DOM set is
+not exercising the runtime the code ships in.
+`tests/unit/test-suite-ownership.test.ts` therefore rejects root tests that
+import backend or desktop sources.
 
 The same guard gives every test file exactly one owner. It derives the owners
 from what actually runs: the aggregate's groups (`buildConcurrentGroups` in
@@ -2398,7 +2419,11 @@ ports, drive happy-dom) rather than CPU, so it parallelizes well:
   protocol groups concurrently, with bounded worker pools (`planWorkers`) so
   the three worker-consuming groups cannot oversubscribe a small CI runner.
   Larger hosts give each package task a second worker while keeping at most
-  two package tasks active; the root group takes the remainder. iOS is opt-in through `test:all` and runs
+  two package tasks active; the root group takes the remainder. The root
+  group's DOM and node invocations share its workers: side by side when it
+  has two or more, one after the other in a single lane when it has one (every
+  host of eight cores or more), so the split never raises the aggregate
+  ceiling. iOS is opt-in through `test:all` and runs
   last and alone because the simulator is a single shared resource.
 
 Group output streams to private bounded files while only the head and tail of

@@ -61,6 +61,7 @@ import {
   type TestGroup,
 } from "../../scripts/test-all";
 import { SLOW_TESTS, TEST_TIER_ENV } from "../../scripts/test-tiers";
+import { ROOT_NODE_TEST_FILES } from "../../scripts/root-test-sets";
 
 test("real Turbo invalidates both stamp-consuming builds and restores the matching cached artifacts", async () => {
   const repositoryRoot = path.resolve(import.meta.dir, "../..");
@@ -280,6 +281,8 @@ function createDependencies(
 
 const WORKSPACE = "workspace (web, backend, desktop, web-public, cli, protocol, toolchain)";
 const ROOT = "root and agent-support tests";
+/** The root group's node-set invocation, after ROOT in the one-worker lane (V-7). */
+const ROOT_NODE = "root node-only tests";
 const BRIDGES = "bridges";
 const PROTOCOL = "codex protocol lockfile";
 
@@ -298,7 +301,7 @@ describe("scripts/test-all.ts", () => {
 
     expect(await runAllTests(dependencies)).toBe(0);
     expect(invocations.map((entry) => entry.name).sort()).toEqual(
-      [WORKSPACE, ROOT, BRIDGES, PROTOCOL].sort(),
+      [WORKSPACE, ROOT, ROOT_NODE, BRIDGES, PROTOCOL].sort(),
     );
     for (const invocation of invocations) {
       // Every group inherits the parent environment. Group-specific variables
@@ -465,7 +468,7 @@ describe("scripts/test-all.ts", () => {
       expect(guardRuns).toEqual([{ group: GUARD_STAGE, startedGroups: 0 }]);
       expect(GUARD_STAGE.args).toEqual(["scripts/guards.ts"]);
       expect(invocations.map((entry) => entry.name).sort()).toEqual(
-        [WORKSPACE, ROOT, BRIDGES, PROTOCOL].sort(),
+        [WORKSPACE, ROOT, ROOT_NODE, BRIDGES, PROTOCOL].sort(),
       );
       const rootArgs = invocations.find((entry) => entry.name === ROOT)!.args;
       for (const file of GUARD_STAGE_TEST_FILES)
@@ -509,8 +512,13 @@ describe("scripts/test-all.ts", () => {
       expect(await runAllTests(dependencies)).toBe(0);
       expect(guardRuns).toHaveLength(0);
       const rootArgs = invocations.find((entry) => entry.name === ROOT)!.args;
-      for (const file of GUARD_STAGE_TEST_FILES)
-        expect(rootArgs).not.toContain(`--path-ignore-patterns=${file}`);
+      const rootNodeArgs = invocations.find((entry) => entry.name === ROOT_NODE)?.args ?? [];
+      // Each file runs in whichever root invocation its set belongs to (V-7).
+      for (const file of GUARD_STAGE_TEST_FILES) {
+        expect(rootNodeArgs).not.toContain(`--path-ignore-patterns=${file}`);
+        if (ROOT_NODE_TEST_FILES.includes(file)) expect(rootNodeArgs).toContain(`./${file}`);
+        else expect(rootArgs).not.toContain(`--path-ignore-patterns=${file}`);
+      }
     });
 
     test("runs only with the root group, and not in the slow tier", async () => {
@@ -542,8 +550,13 @@ describe("scripts/test-all.ts", () => {
     const groups = buildConcurrentGroups(8, false, undefined, "slow");
     expect(groups.map((group) => group.name)).not.toContain(PROTOCOL);
     const rootArgs = groups.find((group) => group.name === ROOT)!.args;
+    const rootNodeArgs = groups.find((group) => group.name === ROOT_NODE)?.args ?? [];
     expect(rootArgs).not.toContain("./tests");
-    expect(rootArgs).toContain("./tests/unit/firewall-policy.test.ts");
+    // Each slow root file runs in exactly one of the two invocations (V-7).
+    const slowFile = "./tests/unit/firewall-policy.test.ts";
+    expect([rootArgs.includes(slowFile), rootNodeArgs.includes(slowFile)].filter(Boolean)).toEqual([
+      true,
+    ]);
     expect(rootArgs.some((argument) => argument.startsWith("--path-ignore-patterns"))).toBe(false);
   });
 
@@ -552,7 +565,12 @@ describe("scripts/test-all.ts", () => {
       (group) => group.name === ROOT,
     )!.args;
     expect(rootArgs.slice(0, 2)).toEqual(["test", "./tests"]);
-    expect(rootArgs.some((argument) => argument.startsWith("--path-ignore-patterns"))).toBe(false);
+    // Only the node set, which runs in its own invocation, is left out (V-7).
+    expect(
+      rootArgs
+        .filter((argument) => argument.startsWith("--path-ignore-patterns="))
+        .map((argument) => argument.slice("--path-ignore-patterns=".length)),
+    ).toEqual([...ROOT_NODE_TEST_FILES]);
   });
 
   test("an unknown tier fails before any group starts", async () => {
@@ -571,7 +589,9 @@ describe("scripts/test-all.ts", () => {
     });
 
     expect(await runAllTests(dependencies)).toBe(0);
-    expect(invocations.map((entry) => entry.name).sort()).toEqual([BRIDGES, PROTOCOL, ROOT].sort());
+    expect(invocations.map((entry) => entry.name).sort()).toEqual(
+      [BRIDGES, PROTOCOL, ROOT, ROOT_NODE].sort(),
+    );
   });
 
   test("an unknown or empty group selection fails before any group starts", async () => {
@@ -595,7 +615,8 @@ describe("scripts/test-all.ts", () => {
     const expectedNames = [
       ["backend"],
       ["workspace (web, desktop, web-public, cli, protocol, toolchain)"],
-      [ROOT, BRIDGES, PROTOCOL],
+      // The node set starts once the DOM set has finished: root has one worker.
+      [ROOT, BRIDGES, PROTOCOL, ROOT_NODE],
     ];
     const shards = workflow.jobs["test-shard"].strategy.matrix.include;
     expect(shards).toHaveLength(expectedNames.length);
@@ -1047,8 +1068,9 @@ describe("scripts/test-all.ts", () => {
     });
 
     expect(await runAllTests(dependencies)).toBe(7);
-    // Every group still ran; a re-run should not be needed to see both failures.
-    expect(invocations).toHaveLength(4);
+    // Every group still ran (the root node set too, after the failed DOM
+    // set); a re-run should not be needed to see both failures.
+    expect(invocations).toHaveLength(5);
     const report = logs.join("\n");
     expect(report).toContain(`FAIL  ${ROOT}`);
     expect(report).toContain(`FAIL  ${BRIDGES}`);
@@ -1224,7 +1246,7 @@ describe("scripts/test-all.ts", () => {
     });
 
     expect(await runAllTests(dependencies)).toBe(10);
-    expect(invocations).toHaveLength(5);
+    expect(invocations).toHaveLength(6);
   });
 
   test("skips iOS tests when Xcode is missing on macOS", async () => {
@@ -1236,7 +1258,7 @@ describe("scripts/test-all.ts", () => {
 
     expect(await runAllTests(dependencies)).toBe(0);
     expect(existsChecks).toHaveLength(1);
-    expect(invocations).toHaveLength(4);
+    expect(invocations).toHaveLength(5);
   });
 
   test("does not inspect Xcode or run iOS tests on non-macOS platforms", async () => {
@@ -1248,7 +1270,7 @@ describe("scripts/test-all.ts", () => {
 
     expect(await runAllTests(dependencies)).toBe(0);
     expect(existsChecks).toHaveLength(0);
-    expect(invocations).toHaveLength(4);
+    expect(invocations).toHaveLength(5);
   });
 
   test("keeps the default suite platform-independent and leaves iOS opt-in", async () => {
@@ -2055,14 +2077,14 @@ describe("group CPU observation", () => {
 
     expect(await runAllTests(dependencies)).toBe(0);
     const lines = finishLines(logs);
-    expect(lines).toHaveLength(4);
+    expect(lines).toHaveLength(5);
     expect(lines.filter((line) => line.includes("observed"))).toHaveLength(1);
     expect(lines.find((line) => line.includes(BRIDGES))).toMatch(
-      /^PASS bridges finished \(\d\/4, [\d.]+m?s, observed 1\.4 cores of 6 slots\)$/,
+      /^PASS bridges finished \(\d\/5, [\d.]+m?s, observed 1\.4 cores of 6 slots\)$/,
     );
     // Everything else keeps today's exact format.
     for (const line of lines.filter((entry) => !entry.includes(BRIDGES)))
-      expect(line).toMatch(/^PASS .+ finished \(\d\/4, [\d.]+m?s\)$/);
+      expect(line).toMatch(/^PASS .+ finished \(\d\/5, [\d.]+m?s\)$/);
   });
 
   test("a half-measured result adds nothing to the finish line", async () => {

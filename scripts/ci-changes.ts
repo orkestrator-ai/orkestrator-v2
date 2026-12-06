@@ -31,6 +31,11 @@ export const SHARED_PATHS = [
   "scripts/test-admission.ts",
   "scripts/test-files.ts",
   "scripts/test-tiers.ts",
+  // The root group's node set (V-7), imported by the runners above.
+  "scripts/root-test-sets.ts",
+  "scripts/root-test-groups.ts",
+  "scripts/root-node-test-files.ts",
+  "tests/node-only.ts",
   "tests/temp-sweep.ts",
   "tests/test-temp-sweeps.ts",
   "tests/private-tmpdir.ts",

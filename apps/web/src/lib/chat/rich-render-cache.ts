@@ -395,3 +395,121 @@ const readEpoch = () => richRenderScheduler.epoch();
 export function useRichRenderEpoch(): number {
   return useSyncExternalStore(subscribeEpoch, readEpoch, readEpoch);
 }
+
+// ---------------------------------------------------------------------------
+// Parsed markdown
+// ---------------------------------------------------------------------------
+
+export interface ParsedMarkdownCounters {
+  hits: number;
+  misses: number;
+  stored: number;
+  /** Entries dropped to stay within the count or byte bound. */
+  evicted: number;
+  /** Entries never stored because one alone exceeds a quarter of the byte bound. */
+  oversized: number;
+}
+
+/**
+ * Settled markdown, already through the parser, by source and render options.
+ *
+ * A transcript row that scrolls out of the virtual window unmounts; scrolling
+ * back used to run remark over every block again (about 10 ms for a 9 KB
+ * block). The parse is a pure function of the source and of the plugin list
+ * and component map, which `MessageMarkdown` keeps as hoisted constants, so
+ * its element tree can be reused by the next mount (efficiency plan item 2004,
+ * U-8). Only settled text is cached; a streaming block renders incrementally.
+ *
+ * Synchronous, unlike the highlight and diagram lanes, and bounded on both
+ * axes: at most `maxEntries` entries and `maxBytes` estimated bytes, least
+ * recently used first out. The estimate charges each entry for its source
+ * twice over (the source, and the text nodes and elements built from it) plus
+ * a fixed overhead. The cache holds message text, so the protected-content
+ * resets clear it (`rich-content-reset.ts`). Counters are content-free.
+ */
+export class ParsedMarkdownCache {
+  private readonly entries = new Map<string, { value: unknown; bytes: number }>();
+  private bytes = 0;
+  private readonly optionIds = new WeakMap<object, number>();
+  private nextOptionId = 1;
+  readonly counters: ParsedMarkdownCounters = {
+    hits: 0,
+    misses: 0,
+    stored: 0,
+    evicted: 0,
+    oversized: 0,
+  };
+
+  constructor(
+    private readonly limits: { maxEntries: number; maxBytes: number } = {
+      maxEntries: 256,
+      maxBytes: 8 * 1024 * 1024,
+    },
+  ) {}
+
+  /** Estimated retained bytes of a parsed block (UTF-16 source, element tree). */
+  static estimateBytes(source: string): number {
+    return 512 + source.length * 4;
+  }
+
+  private optionId(option: object): number {
+    let id = this.optionIds.get(option);
+    if (id === undefined) {
+      id = this.nextOptionId++;
+      this.optionIds.set(option, id);
+    }
+    return id;
+  }
+
+  /** The key for `source` rendered with these (identity-compared) options. */
+  key(source: string, ...options: object[]): string {
+    return `${options.map((option) => this.optionId(option)).join(",")}\u0000${source}`;
+  }
+
+  /** The cached parse (most recently used afterwards), or undefined. */
+  get<T>(key: string): T | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) {
+      this.counters.misses++;
+      return undefined;
+    }
+    this.counters.hits++;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.value as T;
+  }
+
+  set(key: string, value: unknown, bytes: number): void {
+    if (bytes > this.limits.maxBytes / 4) {
+      this.counters.oversized++;
+      return;
+    }
+    const previous = this.entries.get(key);
+    if (previous) {
+      this.entries.delete(key);
+      this.bytes -= previous.bytes;
+    }
+    this.entries.set(key, { value, bytes });
+    this.bytes += bytes;
+    this.counters.stored++;
+    for (const [candidate, entry] of Array.from(this.entries.entries())) {
+      if (this.entries.size <= this.limits.maxEntries && this.bytes <= this.limits.maxBytes) break;
+      if (candidate === key) continue;
+      this.entries.delete(candidate);
+      this.bytes -= entry.bytes;
+      this.counters.evicted++;
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.bytes = 0;
+  }
+
+  stats(): { entries: number; bytes: number } {
+    return { entries: this.entries.size, bytes: this.bytes };
+  }
+}
+
+/** One parsed-markdown lane per renderer window. */
+export const parsedMarkdownCache = new ParsedMarkdownCache();

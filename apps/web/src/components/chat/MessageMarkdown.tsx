@@ -56,6 +56,7 @@ import {
 } from "@/lib/chat/rich-markdown/incremental-parse";
 import { SourceViewerDialog } from "@/components/chat/rich/CodeBlockViewer";
 import { cn } from "@/lib/utils";
+import { ParsedMarkdownCache, parsedMarkdownCache } from "@/lib/chat/rich-render-cache";
 
 const log = createLogger("web.chat");
 
@@ -353,6 +354,41 @@ export const InlineMessageMarkdown = memo(function InlineMessageMarkdown({
  * An inline object literal there would defeat this silently, so keep those
  * maps hoisted out of render.
  */
+/**
+ * One merged component map per caller map, so the parsed-markdown cache sees
+ * the same options object on every mount (callers pass hoisted maps).
+ */
+const mergedComponentMaps = new WeakMap<Components, Components>();
+
+function mergedMarkdownComponents(components: Components | undefined): Components {
+  if (!components) return DEFAULT_COMPONENTS;
+  let merged = mergedComponentMaps.get(components);
+  if (!merged) {
+    merged = { ...DEFAULT_COMPONENTS, ...components };
+    mergedComponentMaps.set(components, merged);
+  }
+  return merged;
+}
+
+/** A settled block's element tree, from the shared parsed-markdown lane when it has it. */
+function parseSettledMarkdown(
+  source: string,
+  plugins: PluggableList,
+  components: Components,
+): ReactElement {
+  const key = parsedMarkdownCache.key(source, plugins, components);
+  const cached = parsedMarkdownCache.get<ReactElement>(key);
+  if (cached) return cached;
+  const parsed = Markdown({
+    components,
+    urlTransform: markdownUrlTransform,
+    children: source,
+    remarkPlugins: plugins,
+  });
+  parsedMarkdownCache.set(key, parsed, ParsedMarkdownCache.estimateBytes(source));
+  return parsed;
+}
+
 /** The children of the fragment `Markdown` returns. */
 function renderedBlocks(fragment: ReactElement): readonly ReactNode[] {
   const { children } = fragment.props as { children?: ReactNode };
@@ -379,10 +415,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
     () => pluginOverride ?? blockMarkdownPlugins({ rich, enableBreaks, clipped }),
     [pluginOverride, rich, enableBreaks, clipped],
   );
-  const mergedComponents = useMemo(
-    () => (components ? { ...DEFAULT_COMPONENTS, ...components } : DEFAULT_COMPONENTS),
-    [components],
-  );
+  const mergedComponents = useMemo(() => mergedMarkdownComponents(components), [components]);
   // While the part streams, the completed prefix's elements are rendered once
   // and reused; only the tail goes through the pipeline per update. The final
   // (non-live) render always runs in full. A new configuration gets a fresh cache.
@@ -412,19 +445,25 @@ export const MessageMarkdown = memo(function MessageMarkdown({
   // Called rather than mounted, so a live render and the final one are the same
   // fragment of the same keyed blocks, and the final one updates them in place.
   const options = { components: mergedComponents, urlTransform: markdownUrlTransform };
-  const markdown = live
-    ? jsxs(Fragment, {
-        children: incremental.render(renderSource.source, (range) =>
-          renderedBlocks(
-            Markdown({
-              ...options,
-              children: renderSource.source,
-              remarkPlugins: [[remarkParseRange, range], ...plugins],
-            }),
-          ),
+  // Settled text is parsed once per source and configuration, across mounts:
+  // a row scrolled out of the virtual window and back reuses the parse.
+  const settled = useMemo(
+    () => (live ? null : parseSettledMarkdown(renderSource.source, plugins, mergedComponents)),
+    [live, renderSource.source, plugins, mergedComponents],
+  );
+  const markdown =
+    settled ??
+    jsxs(Fragment, {
+      children: incremental.render(renderSource.source, (range) =>
+        renderedBlocks(
+          Markdown({
+            ...options,
+            children: renderSource.source,
+            remarkPlugins: [[remarkParseRange, range], ...plugins],
+          }),
         ),
-      })
-    : Markdown({ ...options, children: renderSource.source, remarkPlugins: plugins });
+      ),
+    });
 
   return (
     <div className={cn(DEFAULT_MARKDOWN_CLASSNAME, className)}>

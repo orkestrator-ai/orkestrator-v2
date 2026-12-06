@@ -423,45 +423,16 @@ export function VirtualizedMessageList<TMessage>({
   annotation,
 }: VirtualizedMessageListProps<TMessage>) {
   const rootRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root || !onVisibleEnd) return;
-    let frame: number | null = null;
-    const measure = () => {
-      frame = null;
-      const viewport = root.querySelector("[data-virtuoso-scroller]")?.getBoundingClientRect();
-      if (!viewport || viewport.height <= 0) return;
-      let end = -1;
-      for (const row of root.querySelectorAll<HTMLElement>("[data-chat-message-index]")) {
-        const rect = row.getBoundingClientRect();
-        if (rect.top < viewport.bottom && rect.bottom > viewport.top) {
-          end = Math.max(end, Number(row.dataset.chatMessageIndex));
-        }
-      }
-      if (end >= 0) onVisibleEnd(end);
-    };
-    const schedule = () => {
-      if (frame === null) frame = requestAnimationFrame(measure);
-    };
-    root.addEventListener("scroll", schedule, true);
-    const observer = new ResizeObserver(schedule);
-    observer.observe(root);
-    const observeRows = () => {
-      observer.disconnect();
-      observer.observe(root);
-      for (const row of root.querySelectorAll("[data-chat-message-index]")) observer.observe(row);
-      schedule();
-    };
-    const mutations = new MutationObserver(observeRows);
-    mutations.observe(root, { childList: true, subtree: true });
-    observeRows();
-    return () => {
-      root.removeEventListener("scroll", schedule, true);
-      observer.disconnect();
-      mutations.disconnect();
-      if (frame !== null) cancelAnimationFrame(frame);
-    };
-  }, [messages, onVisibleEnd]);
+  // The visible end comes from Virtuoso's own range report (`handleRangeChanged`
+  // below), not from measuring rows: re-observing and measuring every mounted
+  // row on each DOM mutation cost a layout read per row per streamed token
+  // (efficiency plan item 2004, U-5).
+  const onVisibleEndRef = useRef(onVisibleEnd);
+  useLayoutEffect(() => {
+    onVisibleEndRef.current = onVisibleEnd;
+  }, [onVisibleEnd]);
+  /** The last reported end, as Virtuoso's absolute index (stable across prepends). */
+  const visibleEndAbsoluteRef = useRef<number | null>(null);
   const findInstanceId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const matchHighlightName = `agent-chat-find-match-${findInstanceId}`;
   const currentHighlightName = `agent-chat-find-current-${findInstanceId}`;
@@ -775,6 +746,8 @@ export function VirtualizedMessageList<TMessage>({
         }
       }
       latestRangeRef.current = range;
+      visibleEndAbsoluteRef.current = range.endIndex + firstItemIndex;
+      if (range.endIndex >= 0) onVisibleEndRef.current?.(range.endIndex);
 
       if (protectedRow === null) return;
       if (keepMountedOverscan(protectedRow, range) === null) {
@@ -793,6 +766,13 @@ export function VirtualizedMessageList<TMessage>({
     },
     [appliedOverscan, firstItemIndex, messages.length],
   );
+  // Earlier history paged in front moves every local index without a new
+  // range report; re-express the last end, and report it to a late listener.
+  useEffect(() => {
+    const absolute = visibleEndAbsoluteRef.current;
+    if (absolute === null || !onVisibleEnd || messages.length === 0) return;
+    onVisibleEnd(Math.max(0, Math.min(absolute - firstItemIndex, messages.length - 1)));
+  }, [firstItemIndex, messages.length, onVisibleEnd]);
   // A bounded navigation's target row stays mounted while it converges,
   // within the same bound as a selection; beyond it the target is released
   // (the navigation then re-navigates by index rather than holding it).

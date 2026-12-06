@@ -32,7 +32,7 @@
  *
  * Counters are content-free.
  */
-import { richRenderScheduler } from "@/lib/chat/rich-render-cache";
+import { parsedMarkdownCache, richRenderScheduler } from "@/lib/chat/rich-render-cache";
 import {
   richBackendPrefixes,
   richScopePrefixes,
@@ -132,11 +132,14 @@ export function clearProtectedRichContent(
   if (nodeId === undefined) {
     richContentResetCounters.all++;
     richRenderScheduler.clear();
+    parsedMarkdownCache.clear();
     useRichContentViewStore.getState().reset();
     each((cache) => cache.clearAll(reason));
     return;
   }
   richContentResetCounters.node++;
+  // Parsed markdown is keyed on text alone, with no scope: it clears whole.
+  parsedMarkdownCache.clear();
   const ids = nodeAliases(nodeId);
   // Scheduler cache keys carry the scope after the kind: ["cache", kind, backend, env, session, …].
   richRenderScheduler.clearMatching((key) => ids.includes(decodeRichKey(key)?.[2] as string));
@@ -153,6 +156,7 @@ export function clearProtectedRichContent(
 /** An environment was deleted: drop its view state and derived content. */
 export function clearRichEnvironmentContent(environmentId: string): void {
   richContentResetCounters.environment++;
+  parsedMarkdownCache.clear();
   clearRichViewEnvironment(environmentId);
   // Scheduler cache keys carry the scope after the kind: ["cache", kind, backend, env, session, …].
   richRenderScheduler.clearMatching((key) => decodeRichKey(key)?.[3] === environmentId);
@@ -162,6 +166,7 @@ export function clearRichEnvironmentContent(environmentId: string): void {
 /** A conversation was deleted or access to it revoked. */
 export function clearRichConversationContent(scope: RichConversationScope): void {
   richContentResetCounters.conversation++;
+  parsedMarkdownCache.clear();
   useRichContentViewStore.getState().clearPrefixes(richScopePrefixes(scope));
   richRenderScheduler.clearMatching((key) => {
     const parts = decodeRichKey(key);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { useBuildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
 import type { BuildPipelineRestartSelection } from "@orkestrator/protocol/build-pipeline-restart-selection";
@@ -21,12 +21,16 @@ export function usePipelineControls(pipeline: BuildPipeline | undefined, onFollo
   const replacePipeline = useBuildPipelineStore((state) => state.replacePipeline);
   const [pending, setPending] = useState(false);
 
-  const run = async (action: () => Promise<void>) => {
-    if (!pipeline || pending) return;
+  const pendingRef = useRef(false);
+
+  const run = async <T>(action: (pipelineId: string) => Promise<T>): Promise<T | undefined> => {
+    if (!pipeline || pendingRef.current) return undefined;
+    pendingRef.current = true;
     setPending(true);
     try {
-      await action();
+      return await action(pipeline.id);
     } finally {
+      pendingRef.current = false;
       setPending(false);
     }
   };
@@ -60,23 +64,25 @@ export function usePipelineControls(pipeline: BuildPipeline | undefined, onFollo
       }
     });
 
-  const retryStage = () =>
-    run(async () => {
+  const retryStage = async (): Promise<string | null> => {
+    const result = await run(async (pipelineId) => {
       try {
-        const updated = await nodeBackend.retryBuildPipelineStage(pipeline!.id);
+        const updated = await nodeBackend.retryBuildPipelineStage(pipelineId);
         replacePipeline(updated);
-        onFollow();
         if (updated.phase === "failed") {
-          toast.error("Failed to restart the stage", {
-            description: updated.error ?? "The stage failed again before it could restart",
-          });
-          return;
+          throw new Error(updated.error ?? "The stage failed again before it could restart");
         }
+        onFollow();
         toast.success("Failed stage restarted");
+        return null;
       } catch (error) {
-        toast.error("Failed to restart the stage", { description: describe(error) });
+        const failure = describe(error);
+        toast.error("Failed to restart the stage", { description: failure });
+        return failure;
       }
     });
+    return result === undefined ? "Another pipeline control is still running" : result;
+  };
 
   const restartStage = (stageId: string) =>
     run(async () => {
@@ -144,15 +150,25 @@ export function usePipelineControls(pipeline: BuildPipeline | undefined, onFollo
       }
     });
 
-  const retryReviewer = (reviewerId: string) =>
-    run(async () => {
+  const retryReviewer = async (reviewerId: string): Promise<string | null> => {
+    const result = await run(async (pipelineId) => {
       try {
-        replacePipeline(await nodeBackend.retryBuildPipelineReviewer(pipeline!.id, reviewerId));
+        const updated = await nodeBackend.retryBuildPipelineReviewer(pipelineId, reviewerId);
+        replacePipeline(updated);
+        const reviewer = updated.reviewFanout?.reviewers.find(({ id }) => id === reviewerId);
+        if (reviewer?.status === "failed") {
+          throw new Error(reviewer.error ?? "The reviewer failed again before it could restart");
+        }
         toast.success("Reviewer restarted");
+        return null;
       } catch (error) {
-        toast.error("Failed to retry the reviewer", { description: describe(error) });
+        const failure = describe(error);
+        toast.error("Failed to retry the reviewer", { description: failure });
+        return failure;
       }
     });
+    return result === undefined ? "Another pipeline control is still running" : result;
+  };
 
   const restartReviewer = (reviewerId: string) =>
     run(async () => {
@@ -180,12 +196,12 @@ export function usePipelineControls(pipeline: BuildPipeline | undefined, onFollo
     resume: () => void runControl("resume"),
     cancel: () => void runControl("cancel"),
     restartCurrentStage: (label: string | undefined) => void restartCurrentStage(label),
-    retryStage: () => void retryStage(),
+    retryStage,
     restartStage: (stageId: string) => void restartStage(stageId),
     restartStageIn,
     rewindCode,
     skipStage: (stageId: string) => void skipStage(stageId),
-    retryReviewer: (reviewerId: string) => void retryReviewer(reviewerId),
+    retryReviewer,
     restartReviewer: (reviewerId: string) => void restartReviewer(reviewerId),
     stopReviewer: (reviewerId: string) => void stopReviewer(reviewerId),
   };

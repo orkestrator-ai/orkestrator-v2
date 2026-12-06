@@ -285,6 +285,38 @@ Info account card and on the Claude settings sign-in card. Claude's bridge
 hint names those cards rather than a terminal; its route kind stays
 `terminal`, because the CLI's own `/login` is still the fallback they offer.
 
+### Signing in from a failed pipeline step
+
+A pipeline step its provider refused for want of a login shows a sign-in card
+at the end of its transcript in the pipeline view (`PipelineSignInCard`, under
+`PipelineSessionTranscript`), whenever the pipeline offers **Retry failed
+step** or **Retry reviewer** for it. A pipeline on a leaf is shown in that
+leaf's scope, so the sign-in renews the leaf's login, not the command node's.
+The card hands the step's retry control to the sign-in, since there is no
+prompt to resend.
+
+`stepSignInNeed` reads the stored transcript before display conversion, so a
+structured failure reason or an error status part can identify the failure.
+Claude's login refusal reply also counts. The latest exchange governs recovery.
+For a refusal with no transcript row, the card uses the selected reviewer's or
+stage's own error, or a pipeline error attributed to that session. An ambiguous
+401 from source control or the bridge transport does not ask for a provider
+sign-in. The card replaces the matching transcript row's sign-in action while
+it is visible.
+
+| Provider | Sign-in in the card | Retry |
+| --- | --- | --- |
+| Claude | `ClaudeAuthRecoveryCard`, renewing the machine's active account | Automatic for the successful account login started from that card. A terminal sign-in or an account login started elsewhere uses the Retry button |
+| Codex, Cursor | The tab's in-card sign-in through the step's bridge (`begin_native_agent_sign_in` with the step's session key; device code on a remote connection) | Automatic after a confirmed signed-out, needs-auth or expired status changes to signed in with no pending operation. Use Retry if the bridge cannot confirm the change |
+| OpenCode | The refused model provider's own sign-in (`OpenCodeAuthRecoveryAction`); without a known provider, Settings locally or `opencode auth login` in a container's terminal | Automatic after a local provider sign-in. For a container, restart it to pick up the login, then use Retry |
+| Grok, Pi, Antigravity | A terminal tab in the environment running the fixed login command (`agentTerminalSignInCommand`) | Use Retry after signing in |
+
+Every card keeps the Retry button. Pipeline controls share a pending state, and
+a failed retry keeps its error and the retry action in the card. When an in-card
+login expires, the card clears its link and code and offers a fresh sign-in.
+Moving to another step leaves the sign-in on its machine and ends the previous
+card's automatic follow-up.
+
 ## Sign-in readiness
 
 Every platform reports a missing login before a send as

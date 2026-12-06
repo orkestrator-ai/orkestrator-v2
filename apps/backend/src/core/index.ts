@@ -910,7 +910,7 @@ export class OrkestratorBackend {
     this.context = context;
     // Never under `bun test`: a reply run would use this machine's real agent login.
     this.agentVoiceChatReplier = createAgentVoiceChatReplier(context);
-    context.runtime.gitHubCli.pin(resolveManagedBinary(context, "gh"));
+    context.runtime.gitHubCli.pin(() => resolveManagedBinary(context, "gh"));
     this.hostMaintenance.setReaders({
       impact: () => readRestartImpact(context),
       tools: () => readToolStatus(context, this.hostMaintenance.ghChannel()),

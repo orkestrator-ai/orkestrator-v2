@@ -49,7 +49,7 @@ export type DesktopLaunchStage = (typeof DESKTOP_LAUNCH_STAGES)[number];
 export type BackendLaunchStage = `backend.${BackendStartupPhase}`;
 export type LaunchStage = DesktopLaunchStage | BackendLaunchStage;
 
-/** Every stage, in the order a successful launch reaches them. */
+/** Stage names in their usual order. Stream open, load and paint can overlap. */
 export const LAUNCH_STAGES: readonly LaunchStage[] = [
   ...DESKTOP_LAUNCH_STAGES.slice(0, DESKTOP_LAUNCH_STAGES.indexOf("backend-spawned") + 1),
   ...BACKEND_STARTUP_PHASES.map((phase): BackendLaunchStage => `backend.${phase}`),

@@ -7,6 +7,7 @@ export const MAX_DEBUG_LOG_RETENTION_DAYS = 3650;
 export const DESKTOP_STARTUP_EVENTS = [
   "checking",
   "ready",
+  "mounted",
   "bridge-unavailable",
   "backend-unavailable",
   "renderer-load-failed",

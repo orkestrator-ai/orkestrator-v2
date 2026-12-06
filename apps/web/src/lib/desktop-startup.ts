@@ -102,6 +102,25 @@ function showStartupScreen(document: Document, failed: boolean, reload: () => vo
   root.replaceChildren(panel);
 }
 
+/**
+ * Calls `onCommit` once, when something next changes `#root`'s children: the
+ * workspace's first React commit, which replaces the startup screen. A
+ * mutation observer rather than an animation frame, because a hidden window
+ * (`dev:test`) never runs animation frames. Returns a function that stops
+ * waiting.
+ */
+export function onFirstRootCommit(document: Document, onCommit: () => void): () => void {
+  const root = document.getElementById("root");
+  const Observer = document.defaultView?.MutationObserver ?? globalThis.MutationObserver;
+  if (!root || typeof Observer !== "function") return () => undefined;
+  const observer = new Observer(() => {
+    observer.disconnect();
+    onCommit();
+  });
+  observer.observe(root, { childList: true });
+  return () => observer.disconnect();
+}
+
 export async function startDesktopRenderer({
   start,
   target = window,
@@ -112,6 +131,7 @@ export async function startDesktopRenderer({
   connect?: () => Promise<ConnectionResult>;
 }): Promise<void> {
   const desktop = isDesktopRenderer(target);
+  let stopWaitingForMount: () => void = () => undefined;
   try {
     if (desktop) {
       showStartupScreen(target.document, false, () => target.location.reload());
@@ -123,9 +143,14 @@ export async function startDesktopRenderer({
         return;
       }
       emitDesktopStartupMarker("ready");
+      // The launch timing's `workspace-mounted` stage (efficiency plan 3005).
+      stopWaitingForMount = onFirstRootCommit(target.document, () =>
+        emitDesktopStartupMarker("mounted"),
+      );
     }
     await start();
   } catch (error) {
+    stopWaitingForMount();
     emitDesktopStartupMarker("renderer-load-failed");
     log.error("renderer.load-failed", { error: formatLogError(error) });
     showStartupScreen(target.document, true, () => target.location.reload());

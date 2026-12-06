@@ -1,3 +1,4 @@
+import { desktopStartupEventOf } from "@orkestrator/protocol/debug-logging";
 import { createLogger } from "@orkestrator/protocol/logger";
 import {
   BACKEND_STARTUP_PHASES,
@@ -8,8 +9,9 @@ import {
  * Timing marks along the path from launching the desktop to its first window
  * (efficiency plan item 3001). Each mark is one `desktop.launch` `mark` line
  * with the stage name, the milliseconds since the main process started, and
- * the milliseconds since the previous mark. Once the first window has both
- * loaded and painted, one `complete` line carries every stage at once.
+ * the milliseconds since the previous mark. Once the first window has loaded,
+ * painted and mounted its workspace, one `complete` line carries every stage
+ * at once.
  *
  * The lines are content-free: a stage is a fixed name from {@link LAUNCH_STAGES},
  * never a path, token or command line. `scripts/measure-launch.ts` reads them
@@ -42,6 +44,11 @@ export const DESKTOP_LAUNCH_STAGES = [
   "first-window-loaded",
   /** The first main window was ready to show (its first paint, hidden or not). */
   "first-window-shown",
+  /**
+   * The first main window's renderer committed its workspace's first render
+   * (its `[DesktopStartup] mounted` marker, efficiency plan item 3005).
+   */
+  "workspace-mounted",
 ] as const;
 
 export type DesktopLaunchStage = (typeof DESKTOP_LAUNCH_STAGES)[number];
@@ -104,8 +111,12 @@ export function createLaunchTimeline(
       sink.mark({ stage, atMs, stepMs: Math.max(0, atMs - previous) });
       previous = atMs;
       // The window's load and its first paint finish in either order; the
-      // launch ends when both have.
-      if (marks.has("first-window-loaded") && marks.has("first-window-shown")) {
+      // launch ends when both have and its workspace has mounted.
+      if (
+        marks.has("first-window-loaded") &&
+        marks.has("first-window-shown") &&
+        marks.has("workspace-mounted")
+      ) {
         completed = true;
         sink.complete({ ...timeline.snapshot(), totalMs: atMs });
       }
@@ -120,16 +131,37 @@ export function createLaunchTimeline(
   return timeline;
 }
 
-/** Tracks both milestones on the one window designated by startup. */
+/** The parts of a window and its renderer startup tracking reads. */
+export type StartupWindowLike = {
+  once(event: "ready-to-show" | "closed", callback: () => void): unknown;
+  webContents?: {
+    mainFrame?: unknown;
+    on(
+      event: "console-message",
+      listener: (details: { frame?: unknown; message?: unknown }) => void,
+    ): unknown;
+  };
+};
+
+/**
+ * Tracks the startup window's milestones: loaded and painted (`onReady`, which
+ * starts deferred maintenance), and its workspace mounted, which the renderer
+ * reports with its exact `[DesktopStartup] mounted` marker.
+ */
 export function trackStartupWindow(timeline: LaunchTimeline, onReady?: () => void) {
   let loaded = false;
   let painted = false;
   let closed = false;
   return {
-    created(window: { once(event: "ready-to-show" | "closed", callback: () => void): unknown }) {
+    created(window: StartupWindowLike) {
       timeline.mark("first-window-created");
       window.once("closed", () => {
         closed = true;
+      });
+      const contents = window.webContents;
+      contents?.on("console-message", ({ frame, message }) => {
+        if (closed || frame !== contents.mainFrame || typeof message !== "string") return;
+        if (desktopStartupEventOf(message) === "mounted") timeline.mark("workspace-mounted");
       });
       window.once("ready-to-show", () => {
         if (closed) return;

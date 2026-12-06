@@ -228,6 +228,38 @@ describe("desktop startup screen", () => {
     expect(view.document.getElementById("root")?.children).toHaveLength(1);
   });
 
+  test("reports the workspace mounted once its first render replaces the startup screen", async () => {
+    const view = target();
+    const info = spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      let mount!: () => void;
+      const start = mock(async () => {
+        // React commits after `render()` returns, in a later task.
+        mount = () =>
+          view.document
+            .getElementById("root")!
+            .replaceChildren(view.document.createElement("section"));
+      });
+      await startDesktopRenderer({ target: view as never, start, connect: async () => "ready" });
+      await Promise.resolve();
+      expect(info.mock.calls.flat()).toEqual([
+        "[DesktopStartup] checking",
+        "[DesktopStartup] ready",
+      ]);
+      mount();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      view.document.getElementById("root")!.append(view.document.createElement("div"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(info.mock.calls.flat()).toEqual([
+        "[DesktopStartup] checking",
+        "[DesktopStartup] ready",
+        "[DesktopStartup] mounted",
+      ]);
+    } finally {
+      info.mockRestore();
+    }
+  });
+
   test("ordinary browser gateways bypass the desktop check", async () => {
     const view = target("https:", "Chrome/140");
     const connect = mock(async () => "ready" as const);

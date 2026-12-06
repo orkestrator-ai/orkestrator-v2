@@ -368,6 +368,26 @@ if [ "$FILTER_STATE" = enforced ]; then
     trap 'rm -f "$ORK_FILTER_QUIET"' EXIT
     : > "$ORK_FILTER_QUIET"
 fi
+# The readiness probes below are independent, so they run together and are
+# judged afterwards in a fixed order (efficiency report D-6): a boot waits for
+# the slowest probe rather than their sum. Each runs in its own subshell with
+# errexit and the fail-closed trap off, because a probe that is meant to fail
+# must not end the boot; its verdict is the status it records.
+PROBE_DIR=$(mktemp -d)
+PROBE_PIDS=()
+run_probe() {
+    local name="$1"
+    shift
+    (
+        trap - ERR
+        set +e
+        "$@"
+        printf '%s\n' "$?" > "$PROBE_DIR/$name"
+    ) &
+    PROBE_PIDS+=("$!")
+}
+probe_status() { cat "$PROBE_DIR/$1" 2>/dev/null || echo 99; }
+
 # Probe a reserved example host the allowlist does not name: a user may allow
 # example.com itself, which must not make every boot fail.
 BLOCKED_PROBE=""
@@ -382,10 +402,48 @@ for candidate in example.com example.net example.org; do
     BLOCKED_PROBE="$candidate"
     break
 done
+blocked_probe() { curl --connect-timeout 5 "https://$BLOCKED_PROBE" >/dev/null 2>&1; }
+# 0 passed; 1 DNS answered a name off the allowlist; 2 api.github.com did not
+# resolve; 3 an allowed address accepted a name off the allowlist.
+filter_probe() {
+    local answer address
+    # A name off the allowlist gets no answer, and an allowed address asked
+    # for a name off the allowlist refuses the connection.
+    answer=$(ork_dig +time=3 +tries=1 orkestrator-dns-probe.invalid A 2>&1 || true)
+    case "$answer" in *"status: REFUSED"*) ;; *) return 1 ;; esac
+    address=$( { ork_dig +short A api.github.com || true; } | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !found++')
+    [ -n "$address" ] || return 2
+    if curl -k -sS -o /dev/null --connect-timeout 5 --max-time 10 \
+        --resolve "orkestrator-sni-probe.invalid:443:$address" https://orkestrator-sni-probe.invalid/ >/dev/null 2>&1; then
+        return 3
+    fi
+    return 0
+}
+# Any HTTP answer proves the path is open; the web host is used rather than
+# the API, whose unauthenticated calls count against a 60-an-hour budget per
+# address.
+github_probe() { curl -sS -o /dev/null --connect-timeout 5 --max-time 15 https://github.com/ >/dev/null 2>&1; }
+
+wait_probes() {
+    local pid
+    for pid in "${PROBE_PIDS[@]}"; do wait "$pid" || true; done
+    PROBE_PIDS=()
+}
+
+if [ -n "$BLOCKED_PROBE" ]; then run_probe blocked blocked_probe; fi
+# With name checks the GitHub probe is a counted connection, so it waits for
+# the probes the quiet marker covers; otherwise all of them run together.
+if [ "$FILTER_STATE" = enforced ]; then
+    run_probe filter filter_probe
+else
+    run_probe github github_probe
+fi
+wait_probes
+
 if [ -z "$BLOCKED_PROBE" ]; then
     iptables -C OUTPUT -j REJECT --reject-with icmp-admin-prohibited
     echo "Firewall verification passed - every example host is allowed; the final REJECT rule is in place"
-elif curl --connect-timeout 5 "https://$BLOCKED_PROBE" >/dev/null 2>&1; then
+elif [ "$(probe_status blocked)" = 0 ]; then
     echo "ERROR: Firewall verification failed - was able to reach https://$BLOCKED_PROBE"
     exit 1
 else
@@ -393,39 +451,39 @@ else
 fi
 
 if [ "$FILTER_STATE" = enforced ]; then
-    # A name off the allowlist gets no answer, and an allowed address asked
-    # for a name off the allowlist refuses the connection.
-    PROBE_ANSWER=$(ork_dig +time=3 +tries=1 orkestrator-dns-probe.invalid A 2>&1 || true)
-    case "$PROBE_ANSWER" in
-        *"status: REFUSED"*) ;;
-        *)
+    case "$(probe_status filter)" in
+        0) ;;
+        1)
             echo "ERROR: Firewall verification failed - a name off the allowlist was not refused by DNS"
             exit 1
             ;;
+        2)
+            echo "ERROR: Firewall verification failed - api.github.com did not resolve through the name checks"
+            exit 1
+            ;;
+        3)
+            echo "ERROR: Firewall verification failed - an allowed address accepted a name off the allowlist"
+            exit 1
+            ;;
+        *)
+            echo "ERROR: Firewall verification failed - the name-check probe did not finish"
+            exit 1
+            ;;
     esac
-    PROBE_ADDRESS=$( { ork_dig +short A api.github.com || true; } | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !found++')
-    if [ -z "$PROBE_ADDRESS" ]; then
-        echo "ERROR: Firewall verification failed - api.github.com did not resolve through the name checks"
-        exit 1
-    fi
-    if curl -k -sS -o /dev/null --connect-timeout 5 --max-time 10 \
-        --resolve "orkestrator-sni-probe.invalid:443:$PROBE_ADDRESS" https://orkestrator-sni-probe.invalid/ >/dev/null 2>&1; then
-        echo "ERROR: Firewall verification failed - an allowed address accepted a name off the allowlist"
-        exit 1
-    fi
     echo "Firewall verification passed - names off the allowlist are refused by DNS and at TLS"
     rm -f "$ORK_FILTER_QUIET"
+    run_probe github github_probe
+    wait_probes
 fi
 
-# Verify GitHub is reachable. Any HTTP answer proves the path is open; the
-# web host is used rather than the API, whose unauthenticated calls count
-# against a 60-an-hour budget per address.
-if ! curl -sS -o /dev/null --connect-timeout 5 --max-time 15 https://github.com/ >/dev/null 2>&1; then
+# Verify GitHub is reachable.
+if [ "$(probe_status github)" != 0 ]; then
     echo "ERROR: Firewall verification failed - unable to reach https://github.com"
     exit 1
 else
     echo "Firewall verification passed - able to reach https://github.com as expected"
 fi
+rm -rf "$PROBE_DIR"
 
 NOW=$(ork_now)
 NEXT_DELAY=$(ork_next_delay 0)

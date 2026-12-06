@@ -283,6 +283,7 @@ and no site logs a stderr tail.
 | `storage` | `lease.heartbeat-failed` | `warn`, throttled by lease name | A lease heartbeat failed, which only shortens the lease. |
 | `storage` | `scrub.checkpoint-failed` | `warn`, throttled under `scrub` | The truncating checkpoint threw, or SQLite reported it blocked (`kind=busy`), which it does in a result row rather than as an error. Scrubbing is a [privacy step](storage.md#durability-and-deletion). |
 | `storage` | `checkpoint.background-failed` | `warn` | The worker thread that checkpoints a database's WAL could not start or failed (`database`, `reason`, SQLite's `code`). Its connections return to SQLite's default automatic checkpoint threshold ([storage.md](storage.md#durability-and-deletion)). |
+| `storage` | `checkpoint.threshold-failed` | `warn` | A connection's `wal_autocheckpoint` could not be changed when its background checkpoint worker started, stopped or failed (`database`, `pages`, SQLite's `code`), usually because its file was removed before it was closed. The connection is skipped; the others are still updated, and the failure no longer escapes the worker's message handler. |
 
 The lines the [essential log](#the-essential-event-log) lists are always kept there;
 the rest reach disk only while **Save logs to disk** is on. A normal agent close

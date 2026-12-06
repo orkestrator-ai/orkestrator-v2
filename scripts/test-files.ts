@@ -458,13 +458,30 @@ export function changedTestFiles(
 // The CLI suite reads the bundles and staged resources produced by its build.
 export const CLI_TEST_OWNER = "packages/cli";
 
+/**
+ * Builds the CLI through Turbo from the repository root, never with a bare
+ * `bun run build` in the package. Turbo restores the build from its cache when
+ * nothing it bundles changed, as it is right after the aggregate run's
+ * workspace group built it; a package build rebuilt the CLI and the backend
+ * inside it every time (V-8 of docs/reports/2026-12-05-efficiency.md).
+ */
+export const CLI_BUILD_ARGS = [
+  "x",
+  "turbo",
+  "run",
+  "build",
+  "--filter=orkestrator",
+  "--output-logs=new-only",
+] as const;
+
 export interface FocusedRunnerDependencies {
   root: string;
   /** Directories inputs are resolved against, in order. */
   bases: string[];
   env: NodeJS.ProcessEnv;
   log: (message: string) => void;
-  buildCli: (cwd: string, env: NodeJS.ProcessEnv) => Promise<number>;
+  /** Builds the CLI's test artifacts; `root` is the repository root ({@link CLI_BUILD_ARGS}). */
+  buildCli: (root: string, env: NodeJS.ProcessEnv) => Promise<number>;
   /** Runs `bun test <args>` in `cwd`; resolves to its exit status. */
   runBun: (cwd: string, args: string[], env: NodeJS.ProcessEnv) => Promise<number>;
   /** Reads the JUnit report, or undefined when Bun wrote none. */
@@ -521,8 +538,8 @@ export async function runFocusedTests(
       const report = path.join(reportDirectory, `suite-${index}.xml`);
       const cwd = path.join(dependencies.root, run.owner.directory);
       if (run.owner.directory === CLI_TEST_OWNER) {
-        log(`\n$ (cd ${CLI_TEST_OWNER} && bun run build)`);
-        const status = await dependencies.buildCli(cwd, env);
+        log(`\n$ bun ${CLI_BUILD_ARGS.join(" ")}`);
+        const status = await dependencies.buildCli(dependencies.root, env);
         if (status !== 0) {
           log(`CLI build failed (exit ${status}); its tests could not run.`);
           failedStatus ||= status;
@@ -609,7 +626,7 @@ const defaultDependencies = (): FocusedRunnerDependencies => ({
   ),
   env: process.env,
   log: (message) => console.log(message),
-  buildCli: (cwd, env) => runChild(cwd, ["run", "build"], env),
+  buildCli: (root, env) => runChild(root, [...CLI_BUILD_ARGS], env),
   runBun: (cwd, args, env) => runChild(cwd, ["test", ...args], env),
   readReport: (file) => {
     try {

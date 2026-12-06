@@ -155,8 +155,9 @@ describe("monorepo orchestration scripts", () => {
     const bundle = read("apps/desktop/scripts/electron-bundle.ts");
     const dev = read("apps/desktop/scripts/dev.ts");
     const lifecycle = read("apps/desktop/scripts/dev/lifecycle.ts");
-    expect(build).toContain("result.status ?? 1");
-    expect(build).toContain('run("bun", ["check", "-p"');
+    // The type gate is Turbo's `build` → `typecheck` edge, not a second
+    // `bun check` inside the build (see the test below).
+    expect(build).not.toContain('"check"');
     expect(build).toContain("dependencies.bundle ?? bundleElectron");
     expect(build).toContain("if (!result.success)");
     expect(bundle).toContain("Bun.build(");
@@ -676,11 +677,44 @@ if (!result.success) throw new Error("Bundle failed");
     }
   });
 
+  test("a build reuses its package's cached typecheck instead of re-running bun check", () => {
+    // `build` used to run `bun check` itself in these packages, so a
+    // validation typechecked them twice and the build's copy was never cached.
+    for (const directory of ["apps/web", "apps/web-public", "apps/desktop", "packages/protocol"]) {
+      const config = JSON.parse(read(`${directory}/turbo.json`)) as {
+        tasks?: Record<string, { dependsOn?: string[] }>;
+      };
+      expect(config.tasks?.build?.dependsOn, directory).toEqual(["^build", "typecheck"]);
+      const scripts =
+        (JSON.parse(read(`${directory}/package.json`)) as { scripts?: Record<string, string> })
+          .scripts ?? {};
+      expect(scripts.build ?? "", directory).not.toContain("bun check");
+      expect(scripts.typecheck, directory).toContain("bun check");
+    }
+
+    // The root `tests/` and `e2e/` projects are one cached Turbo root task.
+    const turbo = JSON.parse(read("turbo.json")) as {
+      tasks: Record<string, { inputs?: string[]; outputs?: string[] }>;
+    };
+    expect(turbo.tasks["//#typecheck:root"]?.outputs).toEqual([]);
+    const rootScripts =
+      (JSON.parse(read("package.json")) as { scripts?: Record<string, string> }).scripts ?? {};
+    for (const project of [
+      "tests/tsconfig.json",
+      "e2e/tsconfig.json",
+      "e2e/agent-testing/tsconfig.json",
+    ]) {
+      expect(rootScripts["typecheck:root"]).toContain(`bun check -p ${project}`);
+    }
+    expect(miseTasks().typecheck?.run).toBe("bunx turbo --cwd . run typecheck typecheck:root");
+  });
+
   test("root commands are mise tasks and iOS tasks use Bun entrypoints", () => {
     const rootPackage = JSON.parse(read("package.json")) as { scripts?: Record<string, string> };
     const tasks = miseTasks();
 
-    expect(rootPackage.scripts).toBeUndefined();
+    // Only Turbo root tasks (see mise-tasks.test.ts).
+    expect(Object.keys(rootPackage.scripts ?? {})).toEqual(["typecheck:root"]);
     expect(tasks["dev:ios"]?.run).toBe("bun scripts/run-ios-simulator.ts");
     expect(tasks["test:ios"]?.run).toBe("bun scripts/test-ios.ts");
   });

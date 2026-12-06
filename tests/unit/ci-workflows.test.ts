@@ -367,7 +367,7 @@ describe("CI workflow contracts", () => {
       "kernel.apparmor_restrict_unprivileged_userns=0",
       "bunx playwright install --with-deps chromium",
       "bun run --cwd apps/backend build",
-      "bun run --cwd apps/web build",
+      "bun x turbo run build --filter=@orkestrator/web",
     ]) {
       const step = steps.findIndex((candidate) => (candidate.run ?? "").includes(need));
       expect(step, need).toBeGreaterThanOrEqual(0);

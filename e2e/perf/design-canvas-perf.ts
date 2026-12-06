@@ -14,11 +14,11 @@
  * `vite preview`. `--rev` builds the web code of a committed revision instead of
  * the working tree (`git archive` of `apps/web`, `e2e`, `packages` and
  * `apps/backend/src`, which some component fixtures import, with this
- * checkout's node_modules linked in and this harness's own fixture files,
- * `DesignLibraryPerfFixture.tsx` and `main.tsx`, laid over it), so uncommitted
- * product edits in the checkout cannot leak into the measurement. Modules
- * resolved through node_modules (`@orkestrator/protocol`) still come from this
- * checkout; the report records whether those paths were clean. Each run
+ * checkout's node_modules linked in and the benchmark's design-only entry
+ * and library fixture laid over it), so uncommitted
+ * product edits in the checkout cannot leak into the renderer build. Workspace
+ * dependencies resolve inside the archive. The hosted backend still uses the
+ * checkout, and the report records its dirty paths. Each run
  * launches a fresh installed Google Chrome (`channel: "chrome"`, headless), or
  * with `--browser chromium` Playwright's own Chromium build (`channel:
  * "chromium"`, the full browser in new headless mode) on hosts without Chrome.
@@ -69,6 +69,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -183,10 +185,16 @@ function run(command: string[], cwd: string, logFile: string): Promise<void> {
     child.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => chunks.push(chunk));
     child.on("error", reject);
-    child.on("exit", (code) => {
-      writeFileSync(logFile, Buffer.concat(chunks));
+    child.on("close", (code) => {
+      const output = Buffer.concat(chunks);
+      writeFileSync(logFile, output);
       if (code === 0) resolve();
-      else reject(new Error(`${command.slice(0, 3).join(" ")} exited ${code}; log: ${logFile}`));
+      else
+        reject(
+          new Error(
+            `${command.slice(0, 3).join(" ")} exited ${code}:\n${output.subarray(-8192).toString("utf8")}`,
+          ),
+        );
     });
   });
 }
@@ -206,20 +214,47 @@ function exportRevision(rev: string, workDir: string): string {
   if (archive.status !== 0) throw new Error(`git archive ${rev} failed`);
   const tar = spawnSync("tar", ["-x", "-C", root], { input: archive.stdout });
   if (tar.status !== 0) throw new Error("tar -x failed");
-  // The archived HTML chooses the entry. Only overlay the app and benchmark
-  // fixture so revisions that predate browser-entry.ts can still build.
-  for (const file of ["e2e/fixture/DesignLibraryPerfFixture.tsx", "e2e/fixture/main.tsx"])
-    copyFileSync(path.join(repositoryRoot, file), path.join(root, file));
+  const fixtureDir = path.join(root, "e2e/fixture");
+  copyFileSync(
+    path.join(repositoryRoot, "e2e/fixture/DesignLibraryPerfFixture.tsx"),
+    path.join(fixtureDir, "DesignLibraryPerfFixture.tsx"),
+  );
+  copyFileSync(
+    path.join(repositoryRoot, "e2e/fixture/design-perf-entry.tsx"),
+    path.join(fixtureDir, "design-perf-entry.tsx"),
+  );
+  const htmlFile = path.join(fixtureDir, "index.html");
+  const html = readFileSync(htmlFile, "utf8").replace(
+    /src="\/(?:main\.tsx|browser-entry\.ts)"/,
+    'src="/design-perf-entry.tsx"',
+  );
+  if (!html.includes('src="/design-perf-entry.tsx"'))
+    throw new Error(`Unrecognized fixture entry in revision ${rev}`);
+  writeFileSync(htmlFile, html);
   for (const file of ["package.json", "tsconfig.json"])
     if (existsSync(path.join(repositoryRoot, file)))
       copyFileSync(path.join(repositoryRoot, file), path.join(root, file));
-  symlinkSync(path.join(repositoryRoot, "node_modules"), path.join(root, "node_modules"));
-  for (const app of ["web", "backend"])
-    if (existsSync(path.join(repositoryRoot, `apps/${app}/node_modules`)))
-      symlinkSync(
-        path.join(repositoryRoot, `apps/${app}/node_modules`),
-        path.join(root, `apps/${app}/node_modules`),
-      );
+  const dependencyDirectories = [
+    "node_modules",
+    "apps/web/node_modules",
+    "apps/backend/node_modules",
+    ...readdirSync(path.join(root, "packages")).map((name) => `packages/${name}/node_modules`),
+  ];
+  for (const directory of dependencyDirectories) {
+    const installed = path.join(repositoryRoot, directory);
+    if (!existsSync(installed)) continue;
+    const linked = path.join(root, directory);
+    mkdirSync(path.join(linked, "@orkestrator"), { recursive: true });
+    for (const name of readdirSync(installed)) {
+      if (name !== "@orkestrator") symlinkSync(path.join(installed, name), path.join(linked, name));
+    }
+    const scope = path.join(installed, "@orkestrator");
+    if (!existsSync(scope)) continue;
+    for (const name of readdirSync(scope)) {
+      const archived = path.join(root, "packages", name);
+      if (existsSync(archived)) symlinkSync(archived, path.join(linked, "@orkestrator", name));
+    }
+  }
   return root;
 }
 
@@ -1886,7 +1921,8 @@ async function main() {
       options.rev
         ? file.startsWith("packages/") ||
           file.startsWith("apps/backend/src/") ||
-          file === "e2e/fixture/main.tsx" ||
+          file === "e2e/fixture/design-perf-entry.tsx" ||
+          file === "e2e/fixture/DesignLibraryPerfFixture.tsx" ||
           file.startsWith("e2e/design-service")
         : file.startsWith("apps/web/") ||
           file.startsWith("packages/") ||

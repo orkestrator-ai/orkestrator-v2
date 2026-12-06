@@ -118,7 +118,6 @@ describe("Electron bundle", () => {
     const errors: string[] = [];
     let removedOutput = false;
     const status = await buildDesktop({
-      typecheck: () => 0,
       removeOutput: () => {
         removedOutput = true;
       },

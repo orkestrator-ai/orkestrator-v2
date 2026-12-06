@@ -24,7 +24,9 @@ describe("public client deployment configuration", () => {
       scripts: Record<string, string>;
     };
     expect(manifest.name).toBe("@orkestrator/web-public");
-    expect(manifest.scripts.build).toContain("bun check");
+    // The type gate is Turbo's cached `build` → `typecheck` edge (turbo.json).
+    expect(manifest.scripts.build).not.toContain("bun check");
+    expect(manifest.scripts.typecheck).toBe("bun check");
     expect(manifest.scripts.build).toContain("vite build");
     // scripts/test-all.ts supplies the worker count through the environment so
     // every package task shares the aggregate budget. It deliberately does not
@@ -46,6 +48,15 @@ describe("public client deployment configuration", () => {
       'preload = ["../../tests/register-dom.ts", "../../tests/setup.ts"]',
     );
     expect(readSharedWeb("src/index.css")).toContain('@source "./"');
+  });
+
+  test("typechecks before the configured deployment build", () => {
+    const config = JSON.parse(read("vercel.json")) as { buildCommand: string };
+    expect(config.buildCommand.split(" && ")).toEqual([
+      "cd ../..",
+      "scripts/vercel-bun.sh run --cwd apps/web-public typecheck",
+      "scripts/vercel-bun.sh run --cwd apps/web-public build",
+    ]);
   });
 
   test("serves the SPA without proxying backend traffic and applies browser hardening headers", () => {

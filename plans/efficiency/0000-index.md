@@ -127,7 +127,7 @@ second.
 | 1002 | [1002-backend-process-spawns-and-idle-sweeps.md](1002-backend-process-spawns-and-idle-sweeps.md) | not-started | — | S-6, S-9, S-14, S-15, L-6, L-9, G-5 | Memoise the diff baseline check, stop content edits re-walking the tree, bound PR-monitor git spawns, remember a missing `lsof`, back off two idle loops. |
 | 1003 | [1003-bridges-small-fixes.md](1003-bridges-small-fixes.md) | not-started | — | B-3, B-4, B-5, B-8, B-9, B-10, B-12, B-13, B-14 | Codex sub-agent cards, unused resume history and token-first routes; ACP usage updates and chunk appends; Cursor list and persist; Pi tool card. |
 | 1004 | [1004-shell-rerenders-and-polls.md](1004-shell-rerenders-and-polls.md) | done | — | R-1, R-2, R-5, R-6, R-8, R-9, R-10, R-11, R-12, U-4, U-6, U-9, U-10 | Stop the root and sidebar re-rendering on every environment change; narrow broad subscriptions; gate three ungated polls; memoise message parts, file tree nodes and diff lines. |
-| 1005 | [1005-validation-plan-and-tooling.md](1005-validation-plan-and-tooling.md) | not-started | — | V-1 (root allowance), V-2, V-8, V-9, V-10, V-11, M-1 | Give the root test group more than one worker, size the CI workspace shard for its runner, remove duplicate builds and typechecks, make the efficiency harness exit 0. |
+| 1005 | [1005-validation-plan-and-tooling.md](1005-validation-plan-and-tooling.md) | done | — | V-1 (root allowance), V-2, V-8, V-9, V-10, V-11, M-1 | Measure a larger root test group allowance (it slowed the run, so root keeps one worker), size the CI workspace shard for its runner, remove duplicate builds and typechecks, make the efficiency harness exit 0. |
 
 ## Phase 2: medium projects
 

@@ -4,12 +4,12 @@
 - **Status:** resolved
 - **Date observed:** 2026-11-19
 - **Test:** `competing implementations > a branch that submits with uncommitted work is refused and corrects itself`
-- **File:** `apps/backend/src/core/graph/isolated-branches.test.ts`
+- **File:** `apps/backend/src/core/graph-isolated-branches.test.ts`
 - **Branch base:** `fb2c01e830f497e51745bebd8d73a093fb4af90a`
 - **Original command:** `mise run test:logged -- --name merge-suite -- mise run test`
 - **Worker configuration:** Bun 1.4.4 with six granted worker slots for the workspace group, alongside the other default-tier groups.
 - **Failure:** At 296.79 ms, the supposed refusal was an accepted workflow result. The backend package reported 19,784 passed, two failed and 152 skipped.
-- **Isolated rerun:** The aggregate runner's isolated rerun of the owning file passed. A separate `bun test --cwd apps/backend ./src/core/graph/isolated-branches.test.ts --parallel=1 --rerun-each=12 --only-failures` run through `test:logged` reproduced the mismatch seven times, with 53 passes.
+- **Isolated rerun:** The aggregate runner's isolated rerun of the owning file passed. A separate `bun test --cwd apps/backend ./src/core/graph-isolated-branches.test.ts --parallel=1 --rerun-each=12 --only-failures` run through `test:logged` reproduced the mismatch seven times, with 53 passes.
 
 ## Resolution
 

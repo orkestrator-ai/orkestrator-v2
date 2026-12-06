@@ -1321,7 +1321,7 @@ Suspicious but not confirmed. Each needs a trace before it becomes a finding.
   index; the latter runs in every mailbox sync.
 - `apps/backend/src/core/project-git-service.ts:486-535`: about eight git
   processes per project status probe, every 60 s per open coordinator panel.
-- `apps/backend/src/core/graph/run-transcripts.ts:80-124`: a whole-transcript
+- `apps/backend/src/core/graph-run-transcripts.ts:80-124`: a whole-transcript
   read, fingerprint and commit every 15 s while a slot changes.
 - `apps/backend/src/core/change-tracking/projection-service.ts:159-204`: the
   `revisions` map gains an entry per resource key and `forget` clears only

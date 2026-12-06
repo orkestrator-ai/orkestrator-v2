@@ -1408,6 +1408,10 @@ exit 1
         prState: "open",
         prMergeCommented: false,
       };
+      context.storage.kanban.kanbanStoreRevision = () => 0;
+      context.storage.buildPipelineStoreRevision = () => 0;
+      context.storage.kanban.findKanbanTaskForEnvironment = async (projectId, environmentId) =>
+        projectId === task.projectId && environmentId === task.environmentId ? task : null;
       context.storage.kanban.getKanbanTasks = mock(async (_projectId: string) => [task]);
       context.storage.kanban.updateKanbanTask = mock(
         async (_taskId: string, taskUpdates: Partial<KanbanTask>) => ({

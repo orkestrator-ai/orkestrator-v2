@@ -46,7 +46,7 @@ together or not at all.
 - [x] **Baseline, read path.** Add a spawn-count seam on container connection resolution and a harness workload (or a focused test) that counts Docker process spawns and HTTP probes per progressive read of a container session. Record the count before changing anything.
 - [x] **T-1.** Remember the last fully checked `{hostPort, authToken}` per `agent:container` and return it without Docker calls for a short window. Invalidate on stop or restart, account or credential-mode change, container lifecycle change, and any failed or 401 bridge request. Mutations that dispatch keep the full path.
 - [x] **T-3 fast path.** Validate a control change against the progressive state view's composer and preserve the caller's transcript window in the response.
-- [ ] **T-3 tail limit.** Return only a tail after both renderer callers can merge it without shrinking the visible transcript.
+- [ ] ~~**T-3 tail limit.** Return only a tail after both renderer callers can merge it without shrinking the visible transcript.~~ Struck 2026-12-06; see Notes, "Struck boxes".
 - [x] **T-4.** On a bridge hint, read only the parts the hint named.
 - [x] **Baseline, start path.** Point `container-benchmarks.test.ts` (or a new case beside it) at the real start path, from the start command to the last post-ready step, and record the figure.
 - [x] **D-1.** Read the container label once and pass it on; run the five post-ready groups together; skip the project-files exec when nothing was staged.
@@ -61,7 +61,7 @@ together or not at all.
 - [x] N consecutive reads of a healthy container session inside the window spawn no Docker process; the first read after the window, after a container restart, after an account change and after a 401 each run the full check.
 - [x] A replaced bridge (new host port or token) is noticed by the first read after a failed request.
 - [x] A control change with an available state composer does one bounded projection read.
-- [ ] A control change with unavailable state or an empty model catalogue after discovery does at most one bounded projection read. The current fallback reads the projection to validate and then reads it again for the response.
+- [ ] ~~A control change with unavailable state or an empty model catalogue after discovery does at most one bounded projection read. The current fallback reads the projection to validate and then reads it again for the response.~~ Struck 2026-12-06; see Notes, "Struck boxes".
 - [x] A transcript-only hint issues no state read.
 - [x] The post-ready groups run concurrently and one failing group does not hide another's result.
 - [x] `init-firewall.sh` produces the same sets through `ipset restore` as through per-entry adds (compare `ipset save` output in the image test).
@@ -211,7 +211,8 @@ commit, so an approximate before: claude 4,424 KiB, codex 8,136, acp 2,300, pi
   stores the projection whole), so a 32-message tail would shrink the
   transcript on every control change. The answer keeps the session's own
   window, which is bounded (`NATIVE_PROJECTION_MAX_WINDOW_MESSAGES` and
-  bytes). The box's goal, one bounded read per change, is met.
+  bytes). The normal path does one bounded read per change; the tail-limit
+  box and the fallback one-read box are struck (see "Struck boxes").
 - **T-4, when a hint narrows the read:** only a read that hints alone made
   due, with settled tokens for the part it skips, and only while the last
   full read is within the bridge backstop (30 s), so a run of single-part
@@ -242,6 +243,36 @@ commit, so an approximate before: claude 4,424 KiB, codex 8,136, acp 2,300, pi
   after a failure). 23 h rather than 24 h leaves an hour for the container
   that receives it to boot before the firewall's one-day limit. An older
   seed, or none, still waits for the fetch and fails closed without one.
+
+### Struck boxes (2026-12-06)
+
+Two T-3 boxes are struck, not ticked. Neither was done, and neither is
+claimed done. T-3's finding, two full projection reads per control change, is
+fixed for the normal path: one body-free state read and one bounded window
+read (see Measurements). Both struck boxes are outside this item's scope and
+are candidate follow-ups (named in the PR's Needs a look). This item may edit
+only its own row in the index, so no new item was opened here.
+
+- **T-3 tail limit** (struck 2026-12-06). The box's own precondition is not
+  met: both renderer callers replace their visible messages with the answer
+  (`applyMutationProjection` in `apps/web` keeps only paged-in history;
+  `AgentInfoButton` stores the projection whole). A tail answer would shrink
+  the visible transcript on every control change. Meeting the precondition
+  needs a renderer merge change in `apps/web`, outside this item's area
+  (backend native agent and containers, `docker/`). The answer keeps the
+  session's own window, which is bounded by
+  `NATIVE_PROJECTION_MAX_WINDOW_MESSAGES` and its byte cap.
+- **Fallback one-read test** (struck 2026-12-06). The fallback in
+  `updateProjectionControls` (`native-agent/session-operations.ts`) still
+  reads twice when the state view is unavailable or the catalogue is empty
+  after discovery. The validation read happens before the provider applies
+  the change, so its projection is stale by the time the answer is built,
+  and the answer read cannot reuse it. Removing the second read needs either
+  a composer-only read from every provider (a provider contract change) or a
+  way to patch the pre-change projection with the applied controls; both
+  are larger than this item's T-3 scope. The fallback stays as it is;
+  `native-agent/session-operations.test.ts` ("a state view %s falls back to
+  the full read to validate") pins its two reads.
 
 ### Open: D-7, the bare `sync` (needs maintainer sign-off)
 

@@ -52,7 +52,7 @@ in the 30 days before the review.
 
 - [x] `tests/unit/ci-workflows.test.ts` passes, and gains a case that the required gate job has no path condition.
 - [x] `tests/unit/bridge-packaging.test.ts` passes: every bridge that builds is still in `build.extraResources`, and a packaged Pi and Cursor bridge still contain their vendored modules.
-- [ ] Full `mise run build` cache replay after a clean-to-dirty test-only edit remains open. With a fixed build stamp, bundle-only hashes stay stable (see V-6 dry runs).
+- [x] A second local `mise run build` after a test-only edit is a full Turbo cache hit for bundle-only packages. Observed 2026-12-06 from a clean tree, across the clean-to-dirty transition (see Notes, "Build replay").
 - [ ] ~~A documentation-only pull request skips the six narrow jobs and still gets a passing `test` gate (observe on the item's own pull request, or a throwaway one).~~ Struck 2026-12-06: open. This pull request touches CI, so its own run runs every job, and the ticket forbids throwaway pull requests. The gate logic is covered by `tests/unit/ci-workflows.test.ts` (a documentation-only change sets every flag false, and the gate passes with the six runs skipped); the live observation is left open for the maintainer in Notes.
 
 ## Invariants to keep
@@ -79,7 +79,7 @@ in the 30 days before the review.
 
 - [ ] ~~Before and after per-job durations are in Notes.~~ Struck 2026-12-06: the before half is in Notes ("Baseline"); the after half needs CI runs after the change and is open in Notes ("After the change").
 - [ ] ~~A documentation-only change skips the narrow jobs.~~ Struck 2026-12-06: open until observed on a documentation-only pull request after this merges; covered by the `ci-workflows` cases until then (see Notes).
-- [x] V-6 excludes tests from bundle-only file inputs. Full cache replay across a clean-to-dirty transition remains open.
+- [x] V-6 is fixed or dropped with the dry-run evidence. Fixed: build `inputs` exclude test files; see Notes ("V-6 dry runs" and "Build replay").
 
 ## Validation
 
@@ -181,10 +181,11 @@ them. With fresh test-only edits in Pi, Cursor and the CLI,
 were full Turbo cache hits.
 
 The cache-hit measurements above held build provenance fixed. A normal
-clean-to-dirty test-only edit changes `ORKESTRATOR_BUILD_COMMIT` from HEAD to
-an empty value. The backend hashes that value, and the desktop build depends
-on the backend build, so both miss the cache on this transition. Preserving
-accurate commit provenance takes priority.
+clean-to-dirty edit changes `ORKESTRATOR_BUILD_COMMIT` from HEAD to an empty
+value, because `scripts/build-commit.ts` prints a commit only for a clean
+tree. The backend and the CLI hash that value, and the desktop build depends
+on the backend build. Preserving accurate commit provenance takes priority;
+see "Build replay" for what this means in practice.
 
 Separately, `mise run build` builds the desktop
 app, whose `build` depends on its `typecheck`, which depends on the backend's
@@ -195,6 +196,35 @@ itself is a hit when the build stamp is fixed. Likewise
 `@orkestrator/protocol#build` has no script but depends on the protocol
 `typecheck`, so a protocol test edit still moves every dependent build. Neither package is bundle-only. Narrowing those typecheck
 dependencies is a typecheck-graph change outside this item.
+
+### Build replay (2026-12-06, `afb18f741`)
+
+Run on beelink2 from a clean worktree, through the real `mise` tasks (which
+export the build stamp), each test edit appending a random comment so its
+content had never been hashed before; the edits were reverted afterwards.
+
+| Step | Tree | Turbo result |
+| --- | --- | --- |
+| `mise run build`, twice | clean | 6/8, then 8/8 cached |
+| Edit `bridges/cursor-bridge/src/agent-session.test.ts`, `mise run build` | dirty | 8/8 cached |
+| A second edit to the same file, `mise run build` | dirty | 8/8 cached |
+| `mise run build:all`, twice | clean | 17/18, then 18/18 cached |
+| Edit `bridges/cursor-bridge/src/agent-session.test.ts`, `mise run build:all` | dirty | 18/18 cached |
+| Also edit `packages/cli/tests/attention-ticket-mail-command.test.ts`, `mise run build:all` | dirty | 18/18 cached |
+
+`mise run build` builds only the desktop graph (protocol, toolchain, web,
+backend, desktop), so the bridges and the CLI are measured through
+`build:all`, which builds every package with the same stamp. Every bundle-only
+build (the five bridges, Pi and Cursor `vendor`, the CLI) replayed from the
+cache after a test-only edit.
+
+The tasks that hash the build stamp (backend, CLI, and the desktop through the
+backend) hit on the clean-to-dirty step because the cache already held an
+entry for this tree's source with an empty stamp. The first time a tree at a
+new commit becomes dirty, they build once under the empty stamp and replay
+from then on. That rebuild follows from any edit, a documentation edit
+included, because it records that the build no longer matches a commit; it is
+not a test file entering the cache key, which is what V-6 removes.
 
 ### V-5 measurement
 
@@ -252,3 +282,9 @@ with `@cursor/sdk-linux-x64`).
   the CLI's explicit list. Tests added to `tests/unit/ci-workflows.test.ts`
   and `tests/unit/bridge-packaging.test.ts`; the testing guide's CI and Turbo
   cache sections updated.
+- 2026-12-06, rework: measured the local build replay from a clean tree
+  (Notes, "Build replay"): `mise run build` and `mise run build:all` were full
+  Turbo cache hits after test-only edits in the Cursor bridge and the CLI,
+  across the clean-to-dirty transition. Ticked the replay Tests box and the
+  V-6 Done-when box on that evidence, and recorded the build stamp's one-off
+  rebuild per commit as provenance rather than a test input.

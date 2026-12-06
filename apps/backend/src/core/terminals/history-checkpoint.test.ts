@@ -110,6 +110,10 @@ describe("terminal checkpoint serialisation", () => {
     sizes.length = 0;
     const later = serializedState(target, session);
     expect(Buffer.byteLength(later, "utf8")).toBeLessThanOrEqual(TERMINAL_STATE_TARGET_BYTES);
+    // More output can trigger a wider probe. With no further changes the
+    // following snapshot needs only the fitted pass again.
+    depths.length = 0;
+    expect(serializedState(target, session)).toBe(later);
     expect(depths).toHaveLength(1);
   });
 
@@ -129,5 +133,53 @@ describe("terminal checkpoint serialisation", () => {
     depths.length = 0;
     serializedState(target, session);
     expect(depths.at(-1)!).toBeGreaterThan(shallow);
+  });
+
+  test("a failed wider probe takes one pass on subsequent checkpoints until history changes", async () => {
+    const cols = 160;
+    const target = await configured("mixed", cols);
+    const { session, depths, sizes } = countSerializations(target, "mixed");
+    target.append("mixed", colourfulLines(1_400, cols), 1, 1);
+    await target.settled();
+    target.append("mixed", "plain recent output\r\n".repeat(600), 2, 1);
+    await target.settled();
+    depths.length = 0;
+    sizes.length = 0;
+    serializedState(target, session);
+    expect(depths).toEqual([500, 1_000, 2_000]);
+    expect(sizes[1]!).toBeLessThanOrEqual(TERMINAL_STATE_TARGET_BYTES);
+    expect(sizes[2]!).toBeGreaterThan(TERMINAL_STATE_TARGET_BYTES);
+
+    depths.length = 0;
+    session.lastCheckpointAt = 0;
+    target.append("mixed", "one more line\r\n", 3, 1);
+    await target.settled();
+    serializedState(target, session);
+    expect(depths).toEqual([1_000, 1_000]);
+  });
+
+  test("regrows the fitted depth even when its byte count stays above half the target", async () => {
+    const target = await configured("regrow");
+    const { session, depths } = countSerializations(target, "regrow");
+    // Pin the byte distribution across the two candidates independently of
+    // xterm's encoding. The real parser still drives probe invalidation.
+    let widerBytes = TERMINAL_STATE_TARGET_BYTES + 1;
+    const fittedBytes = (TERMINAL_STATE_TARGET_BYTES * 3) / 4;
+    const serialize = session.serializer.serialize;
+    session.serializer.serialize = (options) => {
+      const output = serialize(options);
+      if (options?.scrollback === 2_000) return "w".repeat(widerBytes);
+      return output.padEnd(fittedBytes, "s");
+    };
+    target.append("regrow", "line\r\n".repeat(1_500), 1, 1);
+    await target.settled();
+    expect(depths).toEqual([2_000, 1_000]);
+
+    widerBytes = TERMINAL_STATE_TARGET_BYTES - 1;
+    target.append("regrow", "changed row\r\n".repeat(800), 2, 1);
+    await target.settled();
+    depths.length = 0;
+    expect(serializedState(target, session)).toHaveLength(widerBytes);
+    expect(depths).toEqual([1_000, 2_000]);
   });
 });

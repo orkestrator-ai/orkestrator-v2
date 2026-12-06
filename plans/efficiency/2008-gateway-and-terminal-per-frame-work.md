@@ -7,7 +7,7 @@ status: done
 depends_on: [1001]
 blocked_by: ""
 owner: "build pipeline (efficiency 2008)"
-branch: "gateway-terminal-work-79e4287be5c5-r1"
+branch: "efficiency-2008-gateway-terminal-work-79e4287be5c5-r1"
 pr: "opened by this branch's pipeline"
 updated: 2026-12-06
 ---
@@ -145,12 +145,10 @@ No finding was wrong or already fixed, so no box is struck. Drift:
   channel is told it reconnected and reads its snapshot, as before.
 - **G-4 (Decision 2):** the recommended option; nothing moved off the loop.
   The search starts at the depth that fitted last time and halves as before.
-  To get depth back after output shrinks, it doubles while the output is at
-  most half the target and scrollback beyond the depth exists. In the case
-  where doubling would have fitted but the output is just over half the
-  target, a checkpoint keeps less scrollback than the old search did and may
-  set `historyTruncated` where the old one would not; the flag still tells the
-  truth about the checkpoint.
+  After a wider window exceeds the target, the search waits for 8 KiB of
+  parsed output, a decrease in scrollback rows, or a resize before probing
+  again. A wider probe can regain depth even when the fitted window uses
+  more than half the target.
 - **G-7:** `PushConnectionSink.write` answers the bytes written (`number`) or
   `false`; the hub counts frame bytes from that, and measures a batch's empty
   frame arithmetically.

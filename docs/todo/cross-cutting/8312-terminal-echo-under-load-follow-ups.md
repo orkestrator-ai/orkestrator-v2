@@ -106,9 +106,10 @@ more for one over it, on every checkpoint. Now `serializedState` starts at the
 depth that fitted last time and measures each output once: one pass in the
 steady state, whether the session is within the target or over it; one pass
 plus one per halving on the checkpoint where a session outgrows its depth;
-and one extra pass per doubling while a session whose output shrank gets its
-depth back. The change removes headless work, so the rule above does not ask
-for a rerun of the heavy cells.
+and one extra pass per doubling when probing for more retained history. A
+rejected depth waits for further parsed output, a decrease in scrollback
+rows, or a resize before the next probe. The change removes headless work, so
+the rule above does not ask for a rerun of the heavy cells.
 
 **Decisions.**
 

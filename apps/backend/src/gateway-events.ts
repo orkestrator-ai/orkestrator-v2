@@ -533,18 +533,26 @@ export class GatewayEvents {
     if (revision <= stream.revision) return { status: "stale" };
     stream.revision = revision;
     const next = new Set(events as string[]);
-    for (const previous of state.includedPrefixes ?? []) {
-      if (next.has(previous)) continue;
-      const sessionId = previous.slice(DROPPABLE_EVENT_PREFIX.length);
-      state.desyncedSessions.delete(sessionId);
-      const retained = this.ctx.droppedTmuxFrames.get(client);
-      retained?.delete(sessionId);
-      if (retained?.size === 0) this.ctx.droppedTmuxFrames.delete(client);
-    }
     state.includedPrefixes = [...next];
     // A stream that asked for exact names keeps them exact; an older client's
     // prefix stream keeps matching by prefix.
     if (state.terminalEventNames) state.terminalEventNames = next;
+    const retained = this.ctx.droppedTmuxFrames.get(client);
+    for (const sessionId of Array.from(state.desyncedSessions)) {
+      const event = `${DROPPABLE_EVENT_PREFIX}${sessionId}`;
+      const included = state.terminalEventNames
+        ? state.terminalEventNames.has(event)
+        : eventMatchesSubscription(
+            event,
+            state.prefixes,
+            state.includedPrefixes,
+            state.excludedPrefixes,
+          );
+      if (included) continue;
+      state.desyncedSessions.delete(sessionId);
+      retained?.delete(sessionId);
+    }
+    if (retained?.size === 0) this.ctx.droppedTmuxFrames.delete(client);
     return { status: "applied" };
   }
 

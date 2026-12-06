@@ -737,10 +737,12 @@ the stream, and refuses a list that is empty or leaves the
 `terminal-output-` namespace. The change takes effect before the answer, and
 an added terminal reads its snapshot only after the answer, so it misses
 nothing. The terminals already on the stream keep their connection and read
-nothing (efficiency finding G-2). Against a backend that announces no stream
-id, or when the change is refused or fails, the renderer reopens the stream
-instead, and every terminal it already carried is told to re-read its
-snapshot (version-compatibility.md, Register).
+nothing (efficiency finding G-2). The renderer gives the stream id one
+second to arrive after the connection opens before treating the peer as
+legacy. It reopens the stream if the peer lacks the id or a filter update
+fails, is refused, or goes unanswered for four seconds. The replacement
+uses the current subscriptions and tells previously connected terminals to
+re-read their snapshots (version-compatibility.md, Register).
 
 A real headless Chromium showed this on 2026-11-13 (`17d28238c`,
 `bearer-terminal-stream-live.spec.ts`,
@@ -753,6 +755,9 @@ terminal rebuilt the stream once (the new one opens before the old one closes,
 so two were open for about a second) and sent all seven earlier terminals a
 re-read. Six per-terminal bearer streams opened by hand, as clients did
 before, held an `/invoke` unanswered for the whole 4 s the control waited.
+On 2026-12-06, the same live test confirmed the 2008 filter update. The
+eighth terminal delivered output while exactly one terminal stream stayed
+open and none of the seven earlier terminals received a desync.
 Which protocol real Tailscale Serve and hosted routes negotiate is an item on
 the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 

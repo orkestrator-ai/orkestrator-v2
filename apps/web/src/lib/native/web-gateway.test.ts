@@ -1165,7 +1165,11 @@ describe("web gateway browser API", () => {
     await api.eventStreamReady("terminal-output-one");
 
     const stopSecond = api.listen("terminal-output-two", secondOutput);
-    await Promise.resolve();
+    await waitForCondition(
+      () => firstSource.closed,
+      "Legacy identity deadline did not reconnect",
+      5_000,
+    );
     const secondSource = MockEventSource.instances[1]!;
     expect(firstSource.closed).toBe(true);
     expect(secondSource.url).toBe(
@@ -1185,7 +1189,7 @@ describe("web gateway browser API", () => {
     expect(secondOutput).not.toHaveBeenCalled();
 
     stopSecond();
-    await Promise.resolve();
+    await waitForCondition(() => secondSource.closed, "Legacy narrowing did not reconnect", 5_000);
     const thirdSource = MockEventSource.instances[2]!;
     expect(secondSource.closed).toBe(true);
     expect(thirdSource.url).toBe(
@@ -1349,7 +1353,11 @@ describe("web gateway browser API", () => {
     await api.eventStreamReady("terminal-output-one");
 
     const stopSecond = api.listen("terminal-output-two", () => undefined);
-    await Promise.resolve();
+    await waitForCondition(
+      () => staleSource.closed,
+      "Legacy identity deadline did not reconnect",
+      5_000,
+    );
     expect(MockEventSource.instances).toHaveLength(2);
     expect(staleSource.closed).toBe(true);
 

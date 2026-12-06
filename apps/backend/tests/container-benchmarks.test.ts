@@ -607,3 +607,84 @@ describe("stop_environment", () => {
     TIMEOUT,
   );
 });
+
+describe("start_environment", () => {
+  bench(
+    "start_environment through the backend, from the command to the last post-ready step",
+    async () => {
+      const { startEnvironmentOnce, stopEnvironmentOnce } =
+        await import("../src/core/commands/environment");
+      const id = `env-${RUN}-start`;
+      const runtime = await freshRuntime(id, "restricted");
+      const { containerId, fixture } = runtime;
+      // Setup already ran for this runtime, as on any restart after the first,
+      // so the start ends at its last post-ready step rather than in a setup
+      // script. The fixture is an agent-test profile: the GitHub credential
+      // group is skipped there, as it is in the user's agent-test profiles.
+      await fixture.context.storage.updateEnvironment(id, {
+        setupScriptsComplete: true,
+        setupPhase: "ready",
+      });
+      const ids: CallIdentities = {
+        runtime: [containerId],
+        gateway: [(await egressGatewayOf(containerId)) ?? ""].filter(Boolean),
+      };
+      const total: number[] = [];
+      const outsideOperation: number[] = [];
+      const dockerCalls: number[] = [];
+      const phases: Record<string, number[]> = {};
+      const breakdowns: Array<Record<string, number>> = [];
+      const callMs: Record<string, number[]> = {};
+      for (let index = 0; index < 5; index += 1) {
+        await stopEnvironmentOnce(id, fixture.context, () => undefined);
+        const recorder = recordDockerCalls();
+        recorder.step("start");
+        // When each call began, keyed `<target> <verb> #n`; concurrent calls
+        // overlap, so a call's figure is the gap to the next one to begin.
+        const starts: Array<{ at: number; key: string }> = [];
+        const seen: Record<string, number> = {};
+        const stopTiming = observeCommandInvocations("docker", (args) => {
+          const call = Object.keys(attributeCalls([{ step: "start", args }], ids))[0]!;
+          seen[call] = (seen[call] ?? 0) + 1;
+          starts.push({ at: performance.now(), key: `${call} #${seen[call]}` });
+        });
+        const start = await timed(() =>
+          startEnvironmentOnce(id, fixture.context, () => undefined),
+        ).finally(() => {
+          recorder.stop();
+          stopTiming();
+        });
+        const ended = performance.now();
+        starts.forEach((call, at) => {
+          (callMs[call.key] ??= []).push((starts[at + 1]?.at ?? ended) - call.at);
+        });
+        total.push(start.ms);
+        dockerCalls.push(start.dockerCalls);
+        breakdowns.push(attributeCalls(recorder.calls, ids));
+        const record = parseContainerLifecycle(
+          (await fixture.context.storage.getEnvironment(id))?.containerLifecycle,
+        );
+        const outcome = record.supported ? record.record.outcomes.at(-1) : undefined;
+        expect(outcome?.kind).toBe("start");
+        expect(outcome?.status).toBe("succeeded");
+        // After the operation commits: the second post-ready group, the
+        // status write and the diff and PR monitors.
+        outsideOperation.push(start.ms - (outcome?.durationMs ?? 0));
+        for (const entry of outcome?.phases ?? []) (phases[entry.phase] ??= []).push(entry.ms);
+      }
+      results.startEnvironment = {
+        total: summarize(total),
+        outsideOperation: summarize(outsideOperation),
+        phases: Object.fromEntries(
+          Object.entries(phases).map(([phase, samples]) => [phase, summarize(samples)]),
+        ),
+        dockerCalls: summarize(dockerCalls),
+        dockerCallBreakdown: collectBreakdowns(breakdowns),
+        dockerCallMs: Object.fromEntries(
+          Object.entries(callMs).map(([key, samples]) => [key, summarize(samples)]),
+        ),
+      };
+    },
+    TIMEOUT,
+  );
+});

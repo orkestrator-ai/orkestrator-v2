@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import { rendererSecurityPlugin } from "./vite-plugin-renderer-security";
+import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
 const host = process.env.VITE_DEV_HOST;
 const configuredPort = Number.parseInt(process.env.VITE_DEV_PORT ?? "1420", 10);
@@ -16,7 +17,13 @@ export default defineConfig(async () => ({
   // Use relative asset paths so the packaged app can load assets over file://
   base: "./",
 
-  plugins: [react(), tailwindcss(), rendererSecurityPlugin()],
+  plugins: [
+    // Efficiency item 3002: empty unless ORKESTRATOR_REACT_COMPILER is set.
+    ...(await reactCompilerExperimentPlugins()),
+    react(),
+    tailwindcss(),
+    rendererSecurityPlugin(),
+  ],
 
   resolve: {
     alias: {

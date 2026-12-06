@@ -62,3 +62,25 @@ Every `CompactRepositoryPopover` case passed both repeats on both projects.
 Both are waits for an element that never appeared under a five-worker
 suite. The cause is unconfirmed. Neither owner nor its fixture is changed
 by the branch.
+
+## Recurrences
+
+### 2026-12-06, efficiency 3002 branch
+
+- **Base:** `5124c9a58` (`mise run flaky:recurrence -- 10016 --base 5124c9a58`
+  answered "open. Record the failure as a recurrence").
+- **Command:** `mise run test:logged -- --name browser-off --show-output --
+  mise run test:browser` on beelink (Linux x64), the suite's default workers,
+  with the branch's default build (byte-identical to `main`'s; the branch adds
+  only an opt-in React Compiler experiment that was off for this run).
+- **Failure:** `[desktop-chromium] › e2e/CompactRepositoryPopover.spec.ts:86:1 ›
+  closing restores focus and makes the exiting rows inert`:
+  `getByTestId('compact-repository-popover')` not found for 30 s while
+  waiting for `data-state="closed"` at line 102, as in the original run.
+- **Suite counts:** 2,051 passed, 1 failed, 166 skipped in 16.5 min; the
+  public-site suite did not run because the component suite failed first.
+- **Isolated rerun:** `env -u NODE_ENV mise run test:logged -- --name
+  popover-alone -- bun scripts/loopback-network.ts --free-port
+  ORKESTRATOR_E2E_PORT -- bunx playwright test --config
+  e2e/playwright.config.ts e2e/CompactRepositoryPopover.spec.ts
+  --repeat-each 3`: 18 passed, 18 skipped, 15.5 s.

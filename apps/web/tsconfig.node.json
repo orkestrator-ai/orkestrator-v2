@@ -10,6 +10,7 @@
     "vite.config.ts",
     "vite.fixture.config.ts",
     "vite-plugin-renderer-security.ts",
+    "react-compiler-experiment.ts",
     "../../e2e/fixture-server-identity.ts"
   ]
 }

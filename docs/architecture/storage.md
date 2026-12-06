@@ -287,13 +287,15 @@ every board read held the event loop 250–450 ms (`operation.slow`,
 row by key the same way. `listStoreRowKeysByOwner` lists one owner's keys
 without reading a value, plus the store's rows that have no owner, for the
 caller to check. `loadStoreRowFieldsByOwner` reads named top-level fields of
-one owner's rows with SQLite's `json_extract`, so JavaScript parses none of
-them. Boolean fields arrive as 1 or 0, arrays and objects as JSON text,
-and invalid JSON rows are skipped. The lookup answers `undefined` for a
+one owner's rows with SQLite's `json_extract`. Boolean fields arrive as 1 or
+0, arrays and objects as JSON text, and invalid JSON rows are skipped.
+Callers can request JSON text for selected fields to preserve their types. The lookup answers `undefined` for a
 store held as a document or buffered by an atomic scope, where the caller
 reads rows instead. A Kanban
 column move or create decides the ticket's order from one board's `id`,
-`status`, `order` and `labels` this way rather than parsing the board.
+`status`, `order` and `labels` this way rather than parsing the board. Only
+finite numeric orders and string entries in label arrays contribute to the
+decision.
 
 ### Project environment reads
 

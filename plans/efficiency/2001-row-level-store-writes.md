@@ -161,7 +161,7 @@ tabs, reload, and check the inactive-environment path.
   and the Kanban and build-pipeline store revisions read before it. Unchanged
   revisions reuse the lookup. When a revision changes, the monitor uses the
   project's link fields to pick the first matching ticket in stored order and
-  reads its body with `loadStoreRow`. The fallback uses
+  reads its body with `loadStoreRow` in the same SQLite snapshot. The fallback uses
   `listBuildPipelinesForEnvironment`, sorted by `updatedAt` as
   `listBuildPipelines` was. The box also named the detection's `(url, state)`
   as a re-read trigger; it is not needed, because the lookup's answer depends

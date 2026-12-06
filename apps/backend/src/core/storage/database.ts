@@ -637,6 +637,11 @@ export class StorageDatabase {
     return result;
   }
 
+  /** Shares one SQLite snapshot across synchronous reads without taking a write lock. */
+  readSnapshot<T>(read: () => T): T {
+    return this.db.transaction(read).deferred();
+  }
+
   private setCache(store: string, entry: CachedStore | null): void {
     if (this.pendingCache) {
       this.pendingCache.set(store, entry);
@@ -775,6 +780,8 @@ export class StorageDatabase {
    * ticket of the board (efficiency 2001, S-2). Each field names a top-level
    * property. Strings and numbers come back as themselves, booleans as 1 or
    * 0, arrays and objects as JSON text, and null or missing fields as `null`.
+   * Fields selected in `jsonFields` instead return JSON text that preserves
+   * their type, or null when missing.
    * Invalid JSON rows are skipped. Rows come in stored order. `null` when the store is
    * absent or held whole as a document, where the caller reads the rows.
    */
@@ -782,8 +789,10 @@ export class StorageDatabase {
     store: string,
     owner: string,
     fields: readonly string[],
+    jsonFields: readonly string[] = [],
   ): Array<Record<string, unknown>> | null {
-    for (const field of fields) {
+    const selected = [...fields, ...jsonFields];
+    for (const field of selected) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)) throw new Error(`Invalid row field ${field}`);
     }
     this.timing.store = store;
@@ -792,8 +801,13 @@ export class StorageDatabase {
         const header = this.readStoreHeader(store);
         if (!header || header.mode !== "rows") return null;
         this.observe?.("read");
-        const columns = fields
-          .map((field, index) => `json_extract(value, '$.${field}') AS f${index}`)
+        const columns = selected
+          .map((field, index) => {
+            const jsonPath = `'$.${field}'`;
+            const expression =
+              index < fields.length ? `json_extract(value, ${jsonPath})` : `value -> ${jsonPath}`;
+            return `${expression} AS f${index}`;
+          })
           .join(", ");
         const rows = this.db
           .query(
@@ -805,7 +819,7 @@ export class StorageDatabase {
         let length = 0;
         const result = rows.map((row) => {
           const item: Record<string, unknown> = {};
-          fields.forEach((field, index) => {
+          selected.forEach((field, index) => {
             const value = row[`f${index}`];
             if (typeof value === "string") length += value.length;
             item[field] = value ?? null;

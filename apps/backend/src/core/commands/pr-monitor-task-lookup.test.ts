@@ -119,6 +119,88 @@ describe("PR monitor task lookup", () => {
     });
   });
 
+  test("keeps a direct ticket when another connection unlinks it after projection", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      const projectId = "proj-1";
+      const environment = createEnvironment(projectId, { environmentType: "local" });
+      await storage.addEnvironment(environment);
+      const first = await storage.kanban.addKanbanTask(projectId, "First", "");
+      const second = await storage.kanban.addKanbanTask(projectId, "Second", "");
+      const fallback = await storage.kanban.addKanbanTask(projectId, "Pipeline", "");
+      for (const task of [first, second]) {
+        await storage.kanban.updateKanbanTask(task.id, { environmentId: environment.id });
+      }
+      await storage.saveBuildPipeline("pipeline-1", projectId, environment.id, 1, {
+        taskId: fallback.id,
+        source: { type: "kanban" },
+      });
+      const unlinked = readStoredValue<KanbanTask[]>(dataDir, "kanban.json")!.map((task) =>
+        task.id === first.id ? { ...task, environmentId: undefined } : task,
+      );
+      const context = storageInternals(storage).context;
+      const projectFields = context.loadStoreRowFieldsByOwner.bind(context);
+      const fields = spyOn(context, "loadStoreRowFieldsByOwner").mockImplementationOnce(
+        (...args) => {
+          const projected = projectFields(...args);
+          // seedStore commits on its own connection while the reader is paused.
+          seedStore(dataDir, "kanban.json", unlinked);
+          return projected;
+        },
+      );
+      const pipelines = spyOn(storage, "listBuildPipelinesForEnvironment");
+      try {
+        await expect(findKanbanTaskForEnvironment(storage, environment.id)).resolves.toMatchObject({
+          taskId: first.id,
+        });
+        await expect(findKanbanTaskForEnvironment(storage, environment.id)).resolves.toMatchObject({
+          taskId: second.id,
+        });
+        expect(pipelines).toHaveBeenCalledTimes(0);
+      } finally {
+        fields.mockRestore();
+        pipelines.mockRestore();
+      }
+    });
+  });
+
+  test("reselects after a project change and evicts after removal at unchanged revisions", async () => {
+    await withTemporaryStorage(async (storage, dataDir) => {
+      const environment = createEnvironment("proj-1", { environmentType: "local" });
+      await storage.addEnvironment(environment);
+      const first = await storage.kanban.addKanbanTask("proj-1", "First project", "");
+      const second = await storage.kanban.addKanbanTask("proj-2", "Second project", "");
+      for (const task of [first, second]) {
+        await storage.kanban.updateKanbanTask(task.id, { environmentId: environment.id });
+      }
+      const revisions = () => [
+        storage.kanban.kanbanStoreRevision(),
+        storage.buildPipelineStoreRevision(),
+      ];
+      const before = revisions();
+
+      expect((await findKanbanTaskForEnvironment(storage, environment.id))?.taskId).toBe(first.id);
+
+      const moved = { ...environment, projectId: "proj-2" };
+      seedStore(dataDir, "environments.json", [moved]);
+      expect((await findKanbanTaskForEnvironment(storage, environment.id))?.taskId).toBe(second.id);
+
+      await storage.removeEnvironment(environment.id);
+      await expect(findKanbanTaskForEnvironment(storage, environment.id)).resolves.toBeNull();
+
+      await storage.addEnvironment(moved);
+      const direct = spyOn(storage.kanban, "findKanbanTaskForEnvironment");
+      try {
+        expect((await findKanbanTaskForEnvironment(storage, environment.id))?.taskId).toBe(
+          second.id,
+        );
+        expect(direct).toHaveBeenCalledTimes(1);
+        expect(revisions()).toEqual(before);
+      } finally {
+        direct.mockRestore();
+      }
+    });
+  });
+
   test("finds the pipeline's project-local ticket on a document board", async () => {
     await withTemporaryStorage(async (storage, dataDir) => {
       const environment = createEnvironment("proj-1", { environmentType: "local" });

@@ -333,7 +333,7 @@ export class KanbanRepository {
 
   async updateKanbanTask(
     taskId: string,
-    updates: Partial<Omit<KanbanTask, "sections" | "sectionsBasis" | "sync">> &
+    updates: Partial<Omit<KanbanTask, "id" | "sections" | "sectionsBasis" | "sync">> &
       KanbanTaskContentInput,
     expectedProjectId?: string,
     options: {
@@ -350,6 +350,11 @@ export class KanbanRepository {
       canMoveOnAdmission?: () => Promise<boolean>;
     } = {},
   ): Promise<KanbanTask> {
+    const { id: suppliedId, ...patch } = updates as typeof updates & { id?: unknown };
+    if (suppliedId !== undefined && suppliedId !== taskId) {
+      throw new Error("Kanban task ID cannot change");
+    }
+    updates = patch;
     const lifecycle = options.lifecycle === true;
     if (
       updates.status !== undefined &&
@@ -523,12 +528,14 @@ export class KanbanRepository {
     closures?: readonly KanbanMergeClosure[],
   ): Promise<string[]> {
     return this.board.enqueue(async () => {
-      // Named closures read their tickets' rows; the sweep of every board's
-      // recorded merges reads the whole store, as it must.
-      const all = closures ? undefined : await this.board.loadTasks();
+      // Named closures on a keyed board read only their ticket rows. On a
+      // whole board, share the same objects for lookup and ordering so each
+      // duplicate occurrence keeps its own column and order.
+      const all =
+        !closures || this.board.usesWholeBoard() ? await this.board.loadTasks() : undefined;
       const due = closures ?? pendingMergeClosures(all!.map(normalizeKanbanTask));
       const changes: Array<{ before: KanbanTask; stored: KanbanTask }> = [];
-      const moved: string[] = [];
+      const moved = new Map<string, KanbanTask>();
       // Each ticket read once, so a second closure for it sees the first's change.
       const read = new Map<string, KanbanTask | null>();
       const ticket = (taskId: string) => {
@@ -558,24 +565,24 @@ export class KanbanRepository {
         if (!task || !kanbanTaskAwaitsMergeClosure(task, prUrl)) continue;
         const before = normalizeKanbanTask(structuredClone(task));
         if (task.status !== "done") {
-          moved.push(task.id);
           // Tickets this pass already moved count with their new column.
-          const column = projectBoard(task.projectId).map(
-            (candidate) => read.get(candidate.id) ?? candidate,
-          );
+          const board = projectBoard(task.projectId);
+          const column = all
+            ? board
+            : board.map((candidate) => moved.get(candidate.id) ?? candidate);
           task.order =
             Math.max(
               -1,
               ...column
                 .filter(
                   (candidate) =>
-                    candidate.projectId === task.projectId &&
-                    candidate.status === "done" &&
-                    candidate.id !== taskId,
+                    candidate.projectId === task.projectId && candidate.status === "done",
                 )
-                .map((candidate) => candidate.order),
+                .map((candidate) => candidate.order)
+                .filter(Number.isFinite),
             ) + 1;
           task.status = "done";
+          moved.set(task.id, task);
           task.lifecycleStatus = "done";
           if (task.sync?.replica) task.lifecycleEcho = true;
         }
@@ -587,7 +594,7 @@ export class KanbanRepository {
       for (const projectId of new Set(changes.map(({ stored }) => stored.projectId))) {
         this.context.changes.announce("kanban", projectId);
       }
-      return moved;
+      return Array.from(moved.keys());
     });
   }
 

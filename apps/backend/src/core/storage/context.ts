@@ -698,11 +698,12 @@ export class StorageContext {
     filePath: string,
     owner: string,
     fields: readonly string[],
+    jsonFields?: readonly string[],
   ): Array<Record<string, unknown>> | undefined {
     const store = this.storeForFile(filePath);
     if (store === null) throw new Error("loadStoreRowFieldsByOwner requires a database store");
     if (this.openAtomicScope()?.writes.has(store)) return undefined;
-    return this.database.readStoreRowFieldsByOwner(store, owner, fields) ?? undefined;
+    return this.database.readStoreRowFieldsByOwner(store, owner, fields, jsonFields) ?? undefined;
   }
 
   /**

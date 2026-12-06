@@ -27,6 +27,22 @@ export type KanbanTicketFacts = Pick<
   "id" | "projectId" | "status" | "order" | "labels"
 >;
 
+function ticketFacts(
+  { id, projectId, status }: Pick<KanbanTicketFacts, "id" | "projectId" | "status">,
+  order: unknown,
+  labels: unknown,
+): KanbanTicketFacts {
+  return {
+    id,
+    projectId,
+    status,
+    order: typeof order === "number" && Number.isFinite(order) ? order : -1,
+    ...(Array.isArray(labels)
+      ? { labels: labels.filter((label): label is string => typeof label === "string") }
+      : {}),
+  };
+}
+
 /**
  * A stored row as current content. Every stored row has sections (rows
  * written before them were given theirs once, `upgradeKanbanTaskRecords`).
@@ -96,11 +112,16 @@ export class KanbanBoardStore {
   projectTask(projectId: string, taskId: string): KanbanTask | null {
     const task = this.task(taskId);
     if (task?.projectId === projectId) return task;
-    const file = this.files.kanbanFile();
-    if (this.context.atomicScopeBuffers(file) || this.context.storeHeldAsDocument(file)) {
+    if (this.usesWholeBoard()) {
       return this.projectRows(projectId).find((task) => task.id === taskId) ?? null;
     }
     return null;
+  }
+
+  /** A document or buffered board can contain multiple occurrences of one id. */
+  usesWholeBoard(): boolean {
+    const file = this.files.kanbanFile();
+    return this.context.atomicScopeBuffers(file) || this.context.storeHeldAsDocument(file);
   }
 
   /**
@@ -122,66 +143,58 @@ export class KanbanBoardStore {
    * board held whole, or buffered by an atomic scope, reads its rows instead.
    */
   projectTicketFacts(projectId: string): KanbanTicketFacts[] {
-    const fields = this.context.loadStoreRowFieldsByOwner(this.files.kanbanFile(), projectId, [
-      "id",
-      "projectId",
-      "status",
-      "order",
-      "labels",
-    ]);
-    if (!fields) return this.projectRows(projectId);
+    const fields = this.context.loadStoreRowFieldsByOwner(
+      this.files.kanbanFile(),
+      projectId,
+      ["id", "projectId", "status"],
+      ["order", "labels"],
+    );
+    if (!fields) {
+      return this.projectRows(projectId).map((task) => ticketFacts(task, task.order, task.labels));
+    }
     const facts: KanbanTicketFacts[] = [];
     for (const row of fields) {
       if (row.projectId !== projectId || typeof row.id !== "string") continue;
-      let labels: string[] | undefined;
-      if (typeof row.labels === "string") {
-        try {
-          const parsed = JSON.parse(row.labels) as unknown;
-          if (Array.isArray(parsed)) {
-            labels = parsed.filter((label): label is string => typeof label === "string");
-          }
-        } catch {
-          // A label list that is not JSON contributes no spelling.
-        }
-      }
-      facts.push({
-        id: row.id,
-        projectId,
-        status: row.status as KanbanTask["status"],
-        order: row.order as number,
-        ...(labels ? { labels } : {}),
-      });
+      facts.push(
+        ticketFacts(
+          { id: row.id, projectId, status: row.status as KanbanTask["status"] },
+          typeof row.order === "string" ? (JSON.parse(row.order) as unknown) : undefined,
+          typeof row.labels === "string" ? (JSON.parse(row.labels) as unknown) : undefined,
+        ),
+      );
     }
     return facts;
   }
 
   /**
    * The first ticket of a project's board linked to an environment, in board
-   * order. Selects by link fields before loading the body. A board held
-   * whole, or buffered by an atomic scope, reads its rows instead.
+   * order. Selects by link fields and loads the body in one SQLite snapshot.
+   * A board held whole, or buffered by an atomic scope, reads its rows instead.
    */
   taskForEnvironment(projectId: string, environmentId: string): KanbanTask | null {
-    const fields = this.context.loadStoreRowFieldsByOwner(this.files.kanbanFile(), projectId, [
-      "id",
-      "projectId",
-      "environmentId",
-    ]);
-    if (!fields) {
-      return (
-        this.projectRows(projectId).find(
-          (row) => row.environmentId === environmentId && typeof row.id === "string",
-        ) ?? null
+    return this.context.database.readSnapshot(() => {
+      const fields = this.context.loadStoreRowFieldsByOwner(this.files.kanbanFile(), projectId, [
+        "id",
+        "projectId",
+        "environmentId",
+      ]);
+      if (!fields) {
+        return (
+          this.projectRows(projectId).find(
+            (row) => row.environmentId === environmentId && typeof row.id === "string",
+          ) ?? null
+        );
+      }
+      const match = fields.find(
+        (row) =>
+          row.projectId === projectId &&
+          row.environmentId === environmentId &&
+          typeof row.id === "string",
       );
-    }
-    const match = fields.find(
-      (row) =>
-        row.projectId === projectId &&
-        row.environmentId === environmentId &&
-        typeof row.id === "string",
-    );
-    if (typeof match?.id !== "string") return null;
-    const task = this.task(match.id);
-    return task?.projectId === projectId && task.environmentId === environmentId ? task : null;
+      if (typeof match?.id !== "string") return null;
+      const task = this.task(match.id);
+      return task?.projectId === projectId && task.environmentId === environmentId ? task : null;
+    });
   }
 
   /** The board's committed revision, read without loading it; null before its first write. */
@@ -224,6 +237,11 @@ export class KanbanBoardStore {
     changes: ReadonlyArray<{ before: KanbanTask | null; stored: KanbanTask | null }>,
     loaded?: { store: KanbanSyncStore; fresh: boolean },
   ): Promise<void> {
+    for (const { before, stored } of changes) {
+      if (before && stored && before.id !== stored.id) {
+        throw new Error("Kanban task ID cannot change");
+      }
+    }
     const { store, fresh } = loaded ?? (await this.loadSyncStore());
     const sequence = store.nextSeq;
     const now = nowIso();

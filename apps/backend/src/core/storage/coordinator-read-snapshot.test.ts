@@ -108,8 +108,9 @@ describe("coordinator read snapshot", () => {
       await storage.coordinators.mutateCoordinatorWorkspace("p1", () => workspace("p1", "One"));
       const committed = await storage.coordinators.readCoordinatorSnapshot();
       const context = storageInternals(storage).context;
-      await context
-        .atomically(async () => {
+      const rollback = new Error("roll back");
+      await expect(
+        context.atomically(async () => {
           const value = await context.loadJson<{
             workspaces: Record<string, CoordinatorWorkspace>;
           }>(context.file("coordinators.json"), () => ({ workspaces: {} }));
@@ -117,9 +118,9 @@ describe("coordinator read snapshot", () => {
           await context.saveSensitiveJson(context.file("coordinators.json"), value);
           const inside = await storage.coordinators.readCoordinatorSnapshot();
           expect(inside.workspaces[0]?.conversations[0]?.title).toBe("Buffered");
-          throw new Error("roll back");
-        })
-        .catch(() => undefined);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
       const after = await storage.coordinators.readCoordinatorSnapshot();
       expect(after).toBe(committed);
       expect(after.workspaces[0]?.conversations[0]?.title).toBe("One");

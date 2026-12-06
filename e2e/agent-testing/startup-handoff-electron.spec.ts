@@ -114,12 +114,9 @@ async function startVite(
     const url = `http://127.0.0.1:${port}`;
     // In the regression case, let the blocker receive the probe before Vite
     // attempts to bind. The pipe gates the real command without a sleep.
-    const command = firstCollision ? "sh" : "bun";
-    const args = firstCollision ? ["-c", "read -r start && exec bun run dev"] : ["run", "dev"];
-    const vite = spawn(command, args, {
+    const viteOptions = {
       cwd: web,
       detached: true,
-      stdio: [firstCollision ? "pipe" : "ignore", "pipe", "pipe"],
       env: {
         ...process.env,
         VITE_DEV_HOST: "127.0.0.1",
@@ -127,7 +124,13 @@ async function startVite(
         VITE_ORKESTRATOR_PROFILE: profileId,
         ORKESTRATOR_RENDERER_INSTANCE: instance,
       },
-    });
+    };
+    const vite = firstCollision
+      ? spawn("sh", ["-c", "read -r start && exec bun run dev"], {
+          ...viteOptions,
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+      : spawn("bun", ["run", "dev"], { ...viteOptions, stdio: ["ignore", "pipe", "pipe"] });
     ownProcessGroup(vite);
     if (firstCollision && vite.stdin) {
       const stdin = vite.stdin;

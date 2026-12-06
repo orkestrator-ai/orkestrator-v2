@@ -133,7 +133,6 @@ type SessionTranscriptState = {
   revert?: string;
   revision: number;
   epoch: number;
-  revertCheckedAt?: number;
   revised: RecentlyRevisedRows;
   /** `revised.version` when each noted row last changed. */
   rowVersions: Map<string, number>;
@@ -163,10 +162,7 @@ export class OpenCode2TranscriptState {
    */
   private counter = 0;
 
-  constructor(
-    private readonly live: () => boolean,
-    private readonly now: () => number = Date.now,
-  ) {}
+  constructor(private readonly live: () => boolean) {}
 
   private state(sessionId: string): SessionTranscriptState {
     let state = this.sessions.get(sessionId);
@@ -192,7 +188,6 @@ export class OpenCode2TranscriptState {
 
   syncRevert(sessionId: string, messageId: string | undefined): void {
     const state = this.state(sessionId);
-    state.revertCheckedAt = this.now();
     if (state.revert === messageId) return;
     state.revert = messageId;
     this.observe(sessionId, { type: "session.revert.committed", data: { sessionID: sessionId } });
@@ -241,10 +236,9 @@ export class OpenCode2TranscriptState {
     this.sessions.delete(sessionId);
   }
 
-  /** Periodically check REST even while the stream is live: a revert can be silent. */
-  canAnswerUnchanged(sessionId: string): boolean {
-    const checked = this.state(sessionId).revertCheckedAt;
-    return this.live() && checked !== undefined && this.now() - checked < 30_000;
+  /** REST checks the revert marker; a live stream covers message changes. */
+  canAnswerUnchanged(): boolean {
+    return this.live();
   }
 
   revision(sessionId: string): number {
@@ -408,14 +402,12 @@ export async function openCode2TranscriptSnapshot(
   options: OpenCode2TranscriptReadOptions,
   onUnknown?: (type: string) => void,
   liveSessions?: OpenCode2LiveSessions,
+  readSession = () => client.getSession(sessionId),
 ): Promise<ProviderTranscriptSnapshot | { unchanged: true; sourceToken: string }> {
   const count = readLimit(options.limit);
   const tokenOf = () =>
     `opencode2:${state.historyEpoch(sessionId)}:${state.revision(sessionId)}:${count}:${options.targetBytes}`;
-  if (state.canAnswerUnchanged(sessionId) && options.knownSourceToken === tokenOf()) {
-    return { unchanged: true, sourceToken: tokenOf() };
-  }
-  const session = await client.getSession(sessionId).catch((error: unknown) => {
+  const session = await readSession().catch((error: unknown) => {
     if (error instanceof OpenCode2RequestError && error.status === 404) return undefined;
     throw error;
   });
@@ -425,6 +417,9 @@ export async function openCode2TranscriptSnapshot(
   const revision = state.revision(sessionId);
   const historyEpoch = state.historyEpoch(sessionId);
   const sourceToken = tokenOf();
+  if (session && state.canAnswerUnchanged() && options.knownSourceToken === sourceToken) {
+    return { unchanged: true, sourceToken };
+  }
   let page;
   try {
     // One row more than the window, so a session that fits says so.

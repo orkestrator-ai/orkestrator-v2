@@ -155,6 +155,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     stageImages?: HttpBridgeProviderDependencies["stageImages"],
     observationHint?: ProviderCommonDependencies["onObservationHint"],
     private readonly planUsage?: PlanUsageState,
+    revisionGateTimers?: ConstructorParameters<typeof HttpBridgeStateReads>[3],
   ) {
     this.agent = connection.agent as HttpBridgeAgent;
     this.steerQualification = new HttpBridgeSteerQualification(this.agent, connection, fetchImpl);
@@ -166,7 +167,12 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     this.transcripts = new HttpBridgeTranscriptReader(this.agent, connection, fetchImpl);
     this.stageImages = stageImages;
     this.interactionAdapter = new HttpBridgeInteractionAdapter(this.agent, connection, fetchImpl);
-    this.stateReads = new HttpBridgeStateReads(this.agent, connection, fetchImpl);
+    this.stateReads = new HttpBridgeStateReads(
+      this.agent,
+      connection,
+      fetchImpl,
+      revisionGateTimers,
+    );
     this.interactionAdapter.sideRouteCache = this.stateReads;
     this.catalogAdapter = new HttpBridgeCatalogAdapter(this.agent, connection, fetchImpl);
     this.activityBatchReader = new HttpBridgeActivityBatchReader(connection, fetchImpl);
@@ -503,8 +509,15 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
    * session costs one small request, shared with an interaction read beside
    * it. A bridge without revisions gets the read it always got.
    */
-  async observeSession(sessionId: string): Promise<ProviderSessionObservation> {
-    const read = await this.stateReads.readBody(sessionId);
+  canJoinInteractionObservation(): boolean {
+    return this.stateReads.canJoinInteractionObservation();
+  }
+
+  async observeSession(
+    sessionId: string,
+    options?: { fresh?: boolean },
+  ): Promise<ProviderSessionObservation> {
+    const read = await this.stateReads.readBody(sessionId, options?.fresh);
     if (read === "missing") return { status: "missing" };
     const body = read.payload;
     const failure = throwExplainedTurnFailure(this.agent, body);

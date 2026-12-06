@@ -1436,9 +1436,11 @@ export class BuildPipelineReviewFanout {
       consolidation.providerSessionId,
       async () => {},
     );
-    // The interaction gate can bypass a slow status request. Let that
-    // request drain so the post-answer read cannot join the pre-answer one.
-    if (answered > 0) await statusRead?.catch(() => undefined);
+    // An answer supersedes the earlier observation even if it is still pending.
+    const currentStatus =
+      answered > 0 && statusRead
+        ? provider.observeSession?.(consolidation.providerSessionId, { fresh: true })
+        : statusRead;
     const {
       status,
       error: statusDetail,
@@ -1452,7 +1454,7 @@ export class BuildPipelineReviewFanout {
       provider,
       consolidation.providerSessionId,
       consolidation.requestId,
-      answered === 0 ? statusRead : undefined,
+      currentStatus,
     );
     if ((status === "idle" || status === "error") && turnSettled === false)
       return { kind: "working" };

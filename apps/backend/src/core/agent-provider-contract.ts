@@ -915,7 +915,12 @@ export interface AgentSessionProvider {
    * snapshot. Providers should implement this only when both values come from
    * the same upstream read; callers otherwise fall back to status().
    */
-  observeSession?(sessionId: string): Promise<ProviderSessionObservation>;
+  observeSession?(
+    sessionId: string,
+    options?: { fresh?: boolean },
+  ): Promise<ProviderSessionObservation>;
+  /** Whether an interaction read can share a concurrent status observation. */
+  canJoinInteractionObservation?(): boolean;
   /**
    * Ask the provider for its most detailed usage/account snapshot.
    * Optional because several providers expose usage only on ordinary status reads.

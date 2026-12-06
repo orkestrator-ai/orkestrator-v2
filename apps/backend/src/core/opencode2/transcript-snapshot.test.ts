@@ -33,11 +33,8 @@ async function setup(rows: number, live = true) {
       }),
     );
   }
-  const liveness = { live, now: 0 };
-  const state = new OpenCode2TranscriptState(
-    () => liveness.live,
-    () => liveness.now,
-  );
+  const liveness = { live };
+  const state = new OpenCode2TranscriptState(() => liveness.live);
   return { server, client, sessionId: created.id, ids, state, liveness };
 }
 
@@ -359,7 +356,7 @@ describe("OpenCode 2 transcript windows", () => {
 });
 
 test("staged Undo hides an off-window boundary, expires retained pages and restores on Redo without events", async () => {
-  const { server, client, state, sessionId, ids, liveness } = await setup(12);
+  const { server, client, state, sessionId, ids } = await setup(12);
   const options = { limit: 2, targetBytes: 1e6 };
   const before = snapshot(await openCode2TranscriptSnapshot(client, state, sessionId, options));
   const pageBefore = await openCode2TranscriptPage(client, state, sessionId, {
@@ -369,13 +366,6 @@ test("staged Undo hides an off-window boundary, expires retained pages and resto
   expect(pageBefore.status).toBe("page");
   const otherClient = server.client();
   await stageOpenCode2Revert(otherClient, sessionId, ids[4]!);
-  expect(
-    await openCode2TranscriptSnapshot(client, state, sessionId, {
-      ...options,
-      knownSourceToken: before.sourceToken,
-    }),
-  ).toEqual({ unchanged: true, sourceToken: before.sourceToken! });
-  liveness.now += 30_000;
   const undone = snapshot(
     await openCode2TranscriptSnapshot(client, state, sessionId, {
       ...options,
@@ -399,7 +389,6 @@ test("staged Undo hides an off-window boundary, expires retained pages and resto
   });
   expect(page).toMatchObject({ status: "page", messages: ids.slice(0, 2).map((id) => ({ id })) });
   await clearOpenCode2Revert(otherClient, sessionId);
-  liveness.now += 30_000;
   const redone = snapshot(
     await openCode2TranscriptSnapshot(client, state, sessionId, {
       ...options,
@@ -519,7 +508,7 @@ test("an older revised launch consults live sessions outside the window", async 
   );
 });
 
-test("a live, still-current token is answered without reading the session (efficiency 2005, T-2)", async () => {
+test("a live, still-current token checks the session without listing messages", async () => {
   const { server, client, state, sessionId, ids } = await setup(4);
   const options = { limit: 2, targetBytes: 1e6 };
   const first = snapshot(await openCode2TranscriptSnapshot(client, state, sessionId, options));
@@ -530,11 +519,10 @@ test("a live, still-current token is answered without reading the session (effic
       knownSourceToken: first.sourceToken,
     }),
   ).toEqual({ unchanged: true, sourceToken: first.sourceToken! });
-  expect(server.calls).toEqual([]);
-  // A staged revert reaches a live reader through the session's event (or the
-  // provider's own invalidation after an Undo): the next read re-reads it.
+  expect(server.calls.map((call) => call.path)).toEqual([`/api/session/${sessionId}`]);
+  server.calls.length = 0;
+  // The next conditional read sees a revert even without an event.
   server.sessions.get(sessionId)!.revert = { messageID: ids[2]! };
-  state.invalidate(sessionId);
   const undone = snapshot(
     await openCode2TranscriptSnapshot(client, state, sessionId, {
       ...options,

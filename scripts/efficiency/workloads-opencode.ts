@@ -65,6 +65,9 @@ export async function openCodeObserverRoundWorkload(
   const environmentModule = await context.loadOptional<{
     OpenCodeEnvironmentProvider: new (dependencies: Json) => EnvironmentProvider;
   }>("apps/backend/src/core/opencode2/environment-provider.ts");
+  const observer = await context.loadOptional<{
+    withOpenCode2ObserverRound<T>(read: (finishState: () => void) => Promise<T>): Promise<T>;
+  }>("apps/backend/src/core/opencode2/observer-round.ts");
   const unsupported =
     !fakeModule || !providerModule || !environmentModule
       ? "the OpenCode 2.x provider or its fake server does not exist at this revision"
@@ -96,19 +99,20 @@ export async function openCodeObserverRoundWorkload(
       server.pushRow(sessionId, { type: "user", text: "hello" });
       server.pushRow(sessionId, { type: "assistant", text: "done" });
       let token: string | undefined;
-      const round = async () => {
+      const readRound = async (finishState?: () => void) => {
         const [transcript] = await Promise.all([
           environment.transcriptSnapshot(sessionId, {
             ...WINDOW,
             representation: "summary",
             ...(token ? { knownSourceToken: token } : {}),
           }),
-          environment.sessionStateSnapshot(sessionId),
+          environment.sessionStateSnapshot(sessionId).finally(finishState),
           environment.interactions.listPendingInteractions(sessionId),
         ]);
         if (typeof transcript.sourceToken === "string") token = transcript.sourceToken;
         return transcript;
       };
+      const round = () => (observer ? observer.withOpenCode2ObserverRound(readRound) : readRound());
       await round();
       if (live) {
         // Settle on a token minted while the stream was connected.

@@ -5,6 +5,8 @@
  * them. An idle round reads the session once; a change is still seen within
  * one round, with the event stream connected and without it.
  */
+import { withOpenCode2ObserverRound } from "./observer-round.js";
+import { clearOpenCode2Revert, stageOpenCode2Revert } from "./revert.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { FakeOpenCode2Server } from "./fake-server.test-support.js";
 import { OpenCode2Provider } from "./provider.js";
@@ -58,25 +60,26 @@ async function setup(live: boolean) {
   });
   const router = environment;
   const sessionId = await router.createSession("build", "observer");
-  fake.pushRow(sessionId, { type: "user", text: "hello" });
+  const userId = fake.pushRow(sessionId, { type: "user", text: "hello" });
   fake.pushRow(sessionId, { type: "assistant", content: [{ type: "text", text: "done" }] });
   let token: string | undefined;
-  const round = async () => {
-    const [transcript, state] = await Promise.all([
-      router.transcriptSnapshot(sessionId, {
-        ...WINDOW,
-        ...(token ? { knownSourceToken: token } : {}),
-      }),
-      router.sessionStateSnapshot(sessionId),
-      router.interactions.listPendingInteractions(sessionId),
-    ]);
-    if ("sourceToken" in transcript && transcript.sourceToken) token = transcript.sourceToken;
-    return { transcript, state };
-  };
+  const round = () =>
+    withOpenCode2ObserverRound(async (finishState) => {
+      const [transcript, state] = await Promise.all([
+        router.transcriptSnapshot(sessionId, {
+          ...WINDOW,
+          ...(token ? { knownSourceToken: token } : {}),
+        }),
+        router.sessionStateSnapshot(sessionId).finally(finishState),
+        router.interactions.listPendingInteractions(sessionId),
+      ]);
+      if ("sourceToken" in transcript && transcript.sourceToken) token = transcript.sourceToken;
+      return { transcript, state };
+    });
   const sessionReads = () =>
     fake.calls.filter((call) => call.method === "GET" && call.path === `/api/session/${sessionId}`)
       .length;
-  return { server: fake, client, sessionId, round, sessionReads, advanceClock };
+  return { server: fake, client, sessionId, userId, round, sessionReads, advanceClock };
 }
 
 describe("OpenCode observer round", () => {
@@ -96,6 +99,52 @@ describe("OpenCode observer round", () => {
       server.calls.map((call) => `${call.method} ${call.path.split("/").slice(-1)[0]}`),
     ).toHaveLength(3);
     expect(provider!.stateViewReuses).toBeGreaterThan(0);
+  });
+
+  test("the next live round reconciles eventless Undo and Redo with one session read", async () => {
+    const { server, sessionId, userId, round, sessionReads } = await setup(true);
+    await until(async () => "unchanged" in (await round()).transcript);
+    const oldEpoch = provider!.reads.transcript.historyEpoch(sessionId);
+    const external = server.client();
+    await stageOpenCode2Revert(external, sessionId, userId);
+    server.calls.length = 0;
+    const undone = await round();
+    expect(undone.state.notices).toContainEqual(
+      expect.objectContaining({ occurrenceId: `opencode-revert:${userId}:` }),
+    );
+    expect(undone.transcript).toMatchObject({ messages: [] });
+    expect(provider!.reads.transcript.historyEpoch(sessionId)).not.toBe(oldEpoch);
+    expect(sessionReads()).toBe(1);
+
+    const undoEpoch = provider!.reads.transcript.historyEpoch(sessionId);
+    await clearOpenCode2Revert(external, sessionId);
+    server.calls.length = 0;
+    const redone = await round();
+    expect(redone.state.notices ?? []).toEqual([]);
+    if ("unchanged" in redone.transcript) throw new Error("expected restored transcript");
+    expect(redone.transcript.messages).toHaveLength(2);
+    expect(redone.transcript.historyEpoch).not.toBe(undoEpoch);
+    expect(sessionReads()).toBe(1);
+  });
+
+  test("an unchanged live round after 30 seconds checks the session without rereading the transcript", async () => {
+    const { server, client, sessionId, round, sessionReads, advanceClock } = await setup(true);
+    await until(async () => "unchanged" in (await round()).transcript);
+    advanceClock(30_000);
+    server.calls.length = 0;
+    const list = spyOn(client, "listMessages");
+    try {
+      expect(await round()).toMatchObject({ transcript: { unchanged: true } });
+      expect(sessionReads()).toBe(1);
+      // State may read single-row run boundaries after its cache expires.
+      expect(
+        list.mock.calls.filter(
+          ([id, options]) => id === sessionId && options?.limit === WINDOW.limit + 1,
+        ),
+      ).toHaveLength(0);
+    } finally {
+      list.mockRestore();
+    }
   });
 
   test("with the stream live, a state change reaches the next round", async () => {
@@ -131,8 +180,7 @@ describe("OpenCode observer round", () => {
     const next = await round();
     expect(next.state.title).toBe("Renamed");
     expect("unchanged" in next.transcript).toBe(false);
-    // The transcript's own read and the state round's one shared read.
-    expect(sessionReads()).toBe(2);
+    expect(sessionReads()).toBe(1);
     expect(provider!.stateViewReuses).toBe(0);
   });
 

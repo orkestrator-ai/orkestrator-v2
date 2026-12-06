@@ -16,7 +16,7 @@
  * So the splice needs, against the copy's own probe:
  *
  * - the same history epoch, generation and reconciliation token;
- * - every revised row outside the raw window with the summary it had then;
+ * - no revised-row notes outside the raw window;
  * - the raw window overlapping the copy's newest row (which may have changed
  *   while it was newest, when no note is written), at the absolute position
  *   the copy holds it: that also proves the copy starts at the history's
@@ -31,7 +31,6 @@
  * tail rewrite too) is not done here: it changes what is durable when and
  * needs the maintainer's sign-off (plan item 2005, Decision 3).
  */
-import { createHash } from "node:crypto";
 import type { PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import type {
   AgentSessionProvider,
@@ -61,8 +60,8 @@ export interface TranscriptSummaryState {
   startIndex: number;
   /** Ids of the probe window's rows, oldest first (at most the probe's limit). */
   windowIds: readonly string[];
-  /** Summary digest of every row the probe listed as revised before its window. */
-  revised: ReadonlyMap<string, string>;
+  /** Ids of rows the probe listed as revised before its window. */
+  revised: ReadonlySet<string>;
 }
 
 /** How a refresh obtained the copy it observed, for content-free measurement. */
@@ -88,12 +87,6 @@ function rowIds(rows: readonly unknown[]): string[] | undefined {
   return ids;
 }
 
-function rowDigest(row: unknown): string {
-  return createHash("sha256")
-    .update(JSON.stringify(row) ?? "")
-    .digest("hex");
-}
-
 /**
  * The state a summary probe certifies, or undefined when it cannot certify
  * anything (a raw window, no absolute position, rows without ids).
@@ -113,11 +106,11 @@ export function summaryStateOf(snapshot: SnapshotAnswer): TranscriptSummaryState
   }
   const windowIds = rowIds(snapshot.messages);
   if (!windowIds) return undefined;
-  const revised = new Map<string, string>();
+  const revised = new Set<string>();
   for (const row of snapshot.revisedMessages ?? []) {
     const id = rowId(row);
     if (id === undefined) return undefined;
-    revised.set(id, rowDigest(row));
+    revised.add(id);
   }
   return {
     historyEpoch: snapshot.historyEpoch,
@@ -198,10 +191,12 @@ export function spliceTranscriptWindow(input: {
   }
   const inWindow = new Set(ids);
   if (!current.windowIds.every((id) => inWindow.has(id))) return undefined;
-  for (const [id, digest] of current.revised) {
-    if (inWindow.has(id)) continue;
-    // A row revised outside the window since the copy was taken.
-    if (baseState.revised.get(id) !== digest) return undefined;
+  // Revision notes carry a lossy summary. Even a repeated note with the
+  // same summary cannot certify raw bytes outside the observed window.
+  for (const notes of [baseState.revised, current.revised]) {
+    for (const id of notes) {
+      if (!inWindow.has(id)) return undefined;
+    }
   }
   const candidate = [...base.slice(0, start), ...window.messages];
   // Match the 16 MiB legacy bridge limit and its reserve for response metadata

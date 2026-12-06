@@ -1,3 +1,4 @@
+import { withOpenCode2ObserverRound } from "../opencode2/index.js";
 import {
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
   NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
@@ -42,10 +43,24 @@ const PENDING: NativeAgentPendingUpdate = {
  * A push observation may name `parts`: a part it leaves out is not read and
  * answers `pending` (efficiency report T-4).
  */
-export async function readNativeAgentLiveUpdate(
+export function readNativeAgentLiveUpdate(
   reads: NativeAgentLiveUpdateReads,
   input: NativeAgentLiveUpdateInput,
   deadlineMs: number = NATIVE_AGENT_LIVE_UPDATE_PART_DEADLINE_MS,
+): Promise<NativeAgentLiveUpdate> {
+  if (input.agent === "opencode") {
+    return withOpenCode2ObserverRound((finishState) =>
+      readLiveUpdateParts(reads, input, deadlineMs, finishState),
+    );
+  }
+  return readLiveUpdateParts(reads, input, deadlineMs);
+}
+
+async function readLiveUpdateParts(
+  reads: NativeAgentLiveUpdateReads,
+  input: NativeAgentLiveUpdateInput,
+  deadlineMs: number,
+  finishState?: () => void,
 ): Promise<NativeAgentLiveUpdate> {
   const session = {
     environmentId: input.environmentId,
@@ -69,8 +84,11 @@ export async function readNativeAgentLiveUpdate(
         }),
       ).then((update) => {
         state = update;
+        finishState?.();
       }),
     );
+  } else {
+    finishState?.();
   }
   if (!only || only.has("transcript")) {
     parts.push(

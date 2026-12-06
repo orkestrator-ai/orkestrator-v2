@@ -45,18 +45,19 @@ repeat hashing, sizing or ledger reads within one read.
 - [x] **Baseline.** Add a harness workload that counts bridge requests per pipeline pass against a counting stub bridge that reports revisions (and one that does not), and one that counts OpenCode HTTP requests per idle observer round. Record both before changing anything.
 - [x] **L-1.** Let a pipeline pass use the conditional state read: route the pass's status read through `stateReads`, or let `revisionGate` issue the conditional read for a session it has not seen when the bridge reports revisions. A bridge without revisions keeps the full read.
 - [x] **L-1, same pattern elsewhere.** Check Multi Review's consolidation step (`build-pipeline/review-fanout.ts:1427-1445` is an unverified lead) and fix it in the same change if it repeats the pattern.
-- [ ] ~~**T-2.** Read the session once per round and share it; answer state from a view keyed on the session revision while the event stream is live; move the transcript's `getSession` after the `unchanged` check.~~ Struck 2026-12-06: with the event stream down an idle round still reads the session twice (from 4), once for the transcript and once shared by status and state; see Notes, "Struck boxes".
-- [x] **T-2, as built.** Share one session read between the round's status and state; answer state from a view keyed on the session revision while the event stream is live; move the transcript's `getSession` after the `unchanged` check (one read per idle round with the stream live).
+- [ ] ~~**T-2.** Read the session once per round and share it; answer state from a view keyed on the session revision while the event stream is live; move the transcript's `getSession` after the `unchanged` check.~~ Struck 2026-12-06: the initial implementation shared only status and state with the stream down. The review fix shares their ordered session read with the transcript and reconciles reverts before answering `unchanged`.
+- [x] **T-2, as built.** Share the ordered session read among status, state and transcript in a combined round. Reconcile the revert marker before comparing the transcript token. Reuse state views while the event stream and cache key are current.
 - [x] **T-5.** Reuse the previous view and token when the bridge answered `unchanged` and the backend-side inputs match.
 - [x] **T-6.** Size the settled projection from the per-row memo the cache already keeps.
 - [x] **T-7.** Read the ledger revision once per transcript read and pass it through.
 - [x] **T-8.** Iterate and break in `pruneToolDetailCache`; skip the delta the observer discards.
-- [x] **T-9.** Refresh a moved pipeline transcript from the v2 window or a history cursor, not a whole `/messages` read. Sealing the tail inside a long turn changes what is durable when; see Decisions.
+- [ ] ~~**T-9.** Refresh a moved pipeline transcript from the v2 window or a history cursor, not a whole `/messages` read. Sealing the tail inside a long turn changes what is durable when; see Decisions.~~ Struck 2026-12-06: the splice uses a bounded raw v1 window.
+- [x] **T-9, as built.** Splice the bounded raw v1 window when its revision and overlap certify the retained copy and all noted revisions are inside the window. Read the whole transcript when those checks fail and at the terminal boundary.
 
 ## Tests
 
-- [ ] ~~The harness counters: a pipeline pass over an unchanged session makes one conditional request; an idle OpenCode round issues one `getSession`.~~ Struck 2026-12-06: true with the event stream live, but an idle round with the stream down issues two (workload `q`: 4 to 2); see Notes, "Struck boxes".
-- [x] The harness counters, as built: a pipeline pass over an unchanged session makes one conditional request; an idle OpenCode round with the event stream live issues one `getSession`.
+- [ ] ~~The harness counters: a pipeline pass over an unchanged session makes one conditional request; an idle OpenCode round issues one `getSession`.~~ Struck 2026-12-06: the initial stream-down round made two reads. The review fix shares one ordered read in a combined round (workload `q`).
+- [x] The harness counters, as built: a warm pipeline pass over an unchanged session makes one conditional request; a combined idle OpenCode round issues one `getSession` with the stream live or down.
 - [x] A pending approval raised between two passes is seen by the next pass and still denied on timeout within its 2 s budget.
 - [x] A bridge that reports no revisions gets full side-route reads, as today.
 - [x] An OpenCode state change is visible within one round with the stream live and with the stream down.
@@ -153,7 +154,7 @@ with warm caches; before `eff2005-p-before`, after `eff2005-p-after`):
 | Codex, revisions, moving every pass | 3 | 3 | 40 | 40 |
 | Claude, no revisions | 4 | 4 (unconditional, as before) | 60 | 60 |
 | Codex, no revisions | 3 | 3 (unconditional, as before) | 40 | 40 |
-| Claude, revisions, unchanged, sequential reads (a reviewer poll's order) | 4 | 2 | 60 | 0 (after its first counted pass) |
+| Claude, revisions, unchanged, sequential reads (a reviewer poll's order) | 4 | 4 | 60 | 60 |
 
 Before, every pass made an unconditional status read and read every side
 route. After, an unchanged pass is one conditional request; a moving session
@@ -167,13 +168,12 @@ interactions started together, against the fake OpenCode server):
 | Round | Requests, before | After | `GET /api/session/:id`, before | After |
 | --- | --- | --- | --- | --- |
 | Event stream live | 8 | 3 | 4 | 1 |
-| Event stream down | 11 | 9 | 4 | 2 |
+| Event stream down | 11 | 8 | 4 | 1 |
 
-Live, after: one session read, the permission list and the form list; the
-transcript answers `unchanged` before reading the session. Down, after: two
-session reads (one for the transcript, one shared by the round's status and
-state), three message reads, `/api/session/active`,
-`/api/experimental/job`, permission, form.
+Live, after: one shared session read, the permission list and the form list.
+The transcript reconciles the revert marker before comparing its token.
+Down, after: one shared session read, three message reads,
+`/api/session/active`, `/api/experimental/job`, permission and form.
 
 **T-9, pipeline transcript checkpoints** (workload `n`, 20 passes over a
 200-message, 1 KiB-per-message fixture; before `eff2005-n-before`, after
@@ -204,17 +204,11 @@ allocates no key array.
 
 ### Decisions taken
 
-- **L-1, how the gate engages (Decision 1):** `revisionGate` issues the
-  conditional read itself (recommended). It reads only once the bridge has
-  answered a state read on this connection with a `stateRevision`
-  (`reportsRevisions`), so a bridge without revisions, or one not yet heard
-  from, keeps today's reads and never pays an extra state request. The read
-  it makes is a new body-only conditional read (`readBody`), the state route
-  alone with no Codex `/config` or Pi `/queue`: using the client's full read
-  there would have cost a moving Codex session 5 requests per pass instead
-  of 3. The pass's status read (`observeSession`) uses the same `readBody`,
-  with the status read's own 16 MiB budget and labels, so for an older
-  bridge it is byte-for-byte the request it was.
+- **L-1, how the gate engages (Decision 1):** a bridge that reports revisions
+  can share a concurrent status observation with the interaction read. An
+  interaction-only poll reads the side routes directly so it never starts a
+  tab-facing status request. All interaction lists joining the same pending
+  status request share one 100 ms wait budget.
 - **L-1, one request per pass:** the supervisor starts the status read
   beside the interaction snapshot (`build-pipeline/pass-observation.ts`,
   `observePipelinePass`), and the gate joins it in flight. Reading the status
@@ -230,20 +224,14 @@ allocates no key array.
   body is not kept, so its next read is unconditional) and in total by
   16 MiB, oldest first. A reused body is only ever returned on the bridge's
   own `unchanged` answer for that revision.
-- **L-1, same pattern elsewhere:** Multi Review's consolidation step
-  (`review-fanout.ts:1427-1445`) did repeat it. It now starts its status read
-  beside the interaction snapshot too, and reads the status again, after the
-  answer, when it answered an interaction
-  (`answerUnattendedReviewerInteractions` returns the count). Reviewer polls
-  (`agent-branch-runner.ts`, shared by eight hosts) keep their order; the
-  gate alone takes an unchanged reviewer poll from 4 requests to 2
-  (workload `p`, sequential case). Joining them too needs the same change in
-  each host and is left as a candidate follow-up (PR, Needs a look).
-- **T-2, sharing the session read:** a per-round lazy memo
-  (`OpenCode2SessionRound`) shared by the round's status and state, not an
-  in-flight join in `OpenCode2Client`: a joined read could have started
-  before a caller's ordering point (the run boundary precedes the status
-  read). The kept state view is keyed on the session's event revision,
+- **L-1, same pattern elsewhere:** consolidation starts an independent
+  status read immediately after answering an interaction when an earlier
+  observation was started. Sequential reviewer polls still read the side
+  routes. Joining them across their eight hosts remains a follow-up.
+- **T-2, sharing the session read:** the status and state share a lazy memo
+  (`OpenCode2SessionRound`). Within a combined read, the transcript uses the
+  session read from that state round, after its run boundary. The state
+  view is keyed on the session's event revision,
   history epoch and the job tracker's version, kept only while the stream is
   connected, the session is registered and jobs come from events, stored only
   if nothing moved during the read, and bounded (256 views, 64 KiB each,
@@ -266,8 +254,7 @@ allocates no key array.
   measured during the fingerprint pass). When the summary probe moved, the
   raw v1 window (32 rows, 512 KiB) is spliced onto it only when the probe
   certifies the rows before the window unchanged: same epoch, generation and
-  reconciliation token, every revised row outside the window with the summary
-  digest it had, the window overlapping the copy's newest row at the copy's
+  reconciliation token, all revision notes inside the raw window, the window overlapping the copy's newest row at the copy's
   own absolute position (which also proves `/messages` had not trimmed the
   copy's head), no part cut from the window's first row, and every probe-window
   row inside it. Anything else reads the whole transcript as before. The pass
@@ -278,21 +265,14 @@ allocates no key array.
 
 ### Struck boxes (2026-12-06)
 
-Acceptance review found three ticked boxes that the Notes above showed were
-only partly done. Each is struck with its reason, and a narrower ticked box
-beside it covers only the part that is done.
+The acceptance and consolidation reviews identified four partial boxes.
+The replacement boxes describe the behavior covered by tests.
 
-- **Work, T-2** ("Read the session once per round and share it; ..."):
-  struck. With the event stream live an idle round reads the session once
-  (workload `q`: 4 to 1). With it down the round still reads it twice (4 to
-  2; 11 to 9 requests): the transcript's read and the read shared by status
-  and state. Joining the transcript's read too would hand the state round a
-  read started before its run boundary (Decisions taken, T-2), which this
-  item does not trade away. Closing the gap needs an ordering change and
-  belongs in a new item if wanted.
-- **Tests, the harness counters** ("... an idle OpenCode round issues one
-  `getSession`"): struck for the same stream-down round. The pipeline half
-  and the stream-live OpenCode half hold and are kept as a narrowed box.
+- **Work, T-2** and **Tests, the harness counters** were struck for the
+  original stream-down limitation. The review fix shares the state round's
+  session read with the transcript. State keeps its run-boundary ordering.
+- **Work, T-9** was struck because the splice uses a bounded raw v1 window.
+  A summary revision note outside that window requires a whole read.
 - **Done when, no unconditional side-route read**: struck. An unchanged pass
   makes none (60 to 0 for Claude, 40 to 0 for Codex in 20 passes), but a pass
   over a session whose revision moved reads every side route in full, as it
@@ -309,21 +289,13 @@ to accept more, smaller sealed chunks. It stays open for the maintainer.
 
 ### Notes for review
 
-- **T-2 with the event stream down** still reads the session twice per idle
-  round (from 4): the transcript and the state round are separate provider
-  calls, and sharing across them would hand the state round a read started
-  before its run boundary. The boxes that claimed one read for every round
-  are struck (see "Struck boxes"); the narrowed boxes cover the stream-live
-  round only.
-- **OpenCode revert markers from another client.** Whether OpenCode 2.x emits
-  a session event when another client (a TUI in a terminal tab) stages or
-  clears a revert was not verified. The live-stream fixtures suppress the
-  event and exercise the 30 s REST backstop for both staging and clearing.
-- **Approval timing.** The keyed supervisor test raises an approval between
-  polls and verifies that the policy denies it at the next 1.5 s tick while
-  status is still pending. Unknown and legacy bridges use the interaction
-  routes immediately. A revision-aware bridge gets up to 100 ms to answer
-  before the same fallback.
+- **OpenCode revert markers from another client.** The live-stream fixture
+  stages and clears a revert through a second client without emitting an
+  event. The next round updates the notice and transcript epoch from the
+  same session read. Event delivery on a real OpenCode server remains unverified.
+- **Approval timing.** The keyed supervisor test drives the gate, approval
+  deadline, route delay and journal delay on one clock. It asserts the denial
+  POST arrives before expiry with the earlier status request still pending.
 
 ### Open: needs live evidence
 

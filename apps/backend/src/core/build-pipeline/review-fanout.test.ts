@@ -951,8 +951,12 @@ describe("build pipeline multi-model review", () => {
         const consolidation = (await read(started.id)).reviewFanout?.consolidation;
         expect(consolidation?.state).toBe("sent");
         const id = consolidation!.providerSessionId;
-        provider.observeSession = async (sessionId) => {
-          if (sessionId === id) events.push("status");
+        const held = Promise.withResolvers<Awaited<ReturnType<typeof originalObserve>>>();
+        Object.assign(provider, { canJoinInteractionObservation: () => true });
+        provider.observeSession = async (sessionId, options?: { fresh?: boolean }) => {
+          if (sessionId !== id) return originalObserve(sessionId);
+          events.push(options?.fresh ? "fresh status" : "status");
+          if (pending && !options?.fresh) return held.promise;
           return originalObserve(sessionId);
         };
         Object.assign(provider, {
@@ -969,10 +973,16 @@ describe("build pipeline multi-model review", () => {
             },
           },
         });
-        await service.advanceNow(started.id);
-        expect(events).toEqual(
-          pending ? ["status", "interactions", "answer", "status"] : ["status", "interactions"],
-        );
+        try {
+          await service.advanceNow(started.id);
+          expect(events).toEqual(
+            pending
+              ? ["status", "interactions", "answer", "fresh status"]
+              : ["status", "interactions"],
+          );
+        } finally {
+          held.resolve({ status: "running" });
+        }
       });
     },
   );

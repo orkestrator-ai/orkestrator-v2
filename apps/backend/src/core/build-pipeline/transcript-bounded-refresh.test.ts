@@ -202,9 +202,39 @@ describe("bounded refresh of a moving pipeline transcript", () => {
       await pass(provider);
       expect(bridge.wholeReads).toBe(2);
       expect(await committed()).toEqual(bridge.rows);
-      // The same note, unchanged since the copy, no longer blocks the window.
+      // A repeated note still cannot certify the retained raw row.
       move(1);
       await pass(provider);
+      expect(bridge.wholeReads).toBe(3);
+      expect(await committed()).toEqual(bridge.rows);
+    });
+  });
+
+  test("captures a second revision of an older row whose summary stays identical", async () => {
+    await withCheckpoints(async ({ pass, committed }) => {
+      const { bridge, provider, move } = fakeBridge(80);
+      const image = (fileUrl: string) => ({
+        type: "image",
+        content: "/workspace/picture.png",
+        fileUrl,
+      });
+      bridge.revisedIds.push("row-3");
+      bridge.rows[3]!.parts = [image("data:image/png;base64,AAAA")];
+      await pass(provider);
+      const probe = () =>
+        provider.transcriptSnapshot!("provider-session", {
+          representation: "summary",
+          limit: 4,
+          targetBytes: 512 * 1024,
+        });
+      const before = await probe();
+      bridge.rows[3]!.parts = [image("data:image/png;base64,BBBB")];
+      move(1);
+      const after = await probe();
+      if ("unchanged" in before || "unchanged" in after) throw new Error("expected snapshots");
+      expect(before.revisedMessages).toHaveLength(1);
+      expect(after.revisedMessages).toEqual(before.revisedMessages);
+      expect(await pass(provider)).toBe(true);
       expect(bridge.wholeReads).toBe(2);
       expect(await committed()).toEqual(bridge.rows);
     });
@@ -352,7 +382,7 @@ describe("spliceTranscriptWindow", () => {
     generation: "g",
     startIndex: 4,
     windowIds: ["r4", "r5", "r6"],
-    revised: new Map(),
+    revised: new Set(),
     ...overrides,
   });
   const window = (overrides: Record<string, unknown> = {}) => ({
@@ -377,7 +407,7 @@ describe("spliceTranscriptWindow", () => {
     ["a moved reconciliation token", { reconciliation: "lost" }, {}],
     ["a window at another position", {}, { historyStartIndex: 3 }],
     ["a window past the copy's newest row", {}, { historyStartIndex: 6 }],
-    ["a newly revised row before the window", { revised: new Map([["r1", "digest"]]) }, {}],
+    ["a newly revised row before the window", { revised: new Set(["r1"]) }, {}],
     ["a probe row outside the window", { windowIds: ["r4", "r5", "r7"] }, {}],
   ] as const)("refuses %s", (_name, current, overrides) => {
     expect(
@@ -390,8 +420,8 @@ describe("spliceTranscriptWindow", () => {
     ).toBeUndefined();
   });
 
-  test("keeps a revised row whose summary has not changed since the copy", () => {
-    const revised = new Map([["r1", "same"]]);
+  test("rejects an older revised row even when its note is repeated", () => {
+    const revised = new Set(["r1"]);
     expect(
       spliceTranscriptWindow({
         base,
@@ -399,6 +429,6 @@ describe("spliceTranscriptWindow", () => {
         current: state({ revised }),
         window: window(),
       }),
-    ).toHaveLength(7);
+    ).toBeUndefined();
   });
 });

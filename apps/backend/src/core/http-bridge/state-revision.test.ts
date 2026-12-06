@@ -128,7 +128,7 @@ function fakeBridge(agent: "codex" | "claude" | "pi", options: { revisions: bool
     });
     return { result, seen, requests: requests.filter((path) => !path.endsWith("/runtime-health")) };
   };
-  return { provider, state, round, pass, composer };
+  return { provider, state, round, pass, composer, requests };
 }
 
 function approval(id: string) {
@@ -355,6 +355,55 @@ describe("HttpBridgeStateReads: build-pipeline passes (efficiency item 2005, L-1
       expect(again.requests.some((path) => path.includes("knownStateRevision"))).toBe(false);
     },
   );
+
+  test("a legacy bridge pass that handles an approval skips the unused status read", async () => {
+    const bridge = fakeBridge("codex", { revisions: false });
+    await bridge.pass();
+    bridge.state.approvals = [approval("legacy-approval")];
+    const pass = await bridge.pass();
+    expect(pass.result).toEqual({ handled: true });
+    expect(pass.requests).not.toContain("/session/s1/status");
+    expect(bridge.state.decisions).toHaveLength(1);
+  });
+
+  test.each(["claude", "codex"] as const)(
+    "interaction-only %s polls never hit a tab-facing state route after revisions are known",
+    async (agent) => {
+      const bridge = fakeBridge(agent, { revisions: true });
+      await bridge.pass();
+      await bridge.pass();
+      bridge.requests.length = 0;
+      await bridge.provider.interactions.listPendingInteractions("s1");
+      expect(bridge.requests.sort()).toEqual(
+        agent === "claude"
+          ? ["/session/s1/interactions", "/session/s1/plan-approvals", "/session/s1/questions"]
+          : ["/session/s1/approvals", "/session/s1/interactions"],
+      );
+    },
+  );
+
+  test("fresh observation does not join or wait for the old HTTP status request", async () => {
+    const bridge = fakeBridge("codex", { revisions: true });
+    await bridge.pass();
+    const held = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    bridge.state.beforeState = () => {
+      entered.resolve();
+      return held.promise;
+    };
+    const original = bridge.provider.observeSession("s1");
+    try {
+      await entered.promise;
+      bridge.state.beforeState = undefined;
+      bridge.state.status = { status: "idle" };
+      expect(await bridge.provider.observeSession("s1", { fresh: true })).toMatchObject({
+        status: "idle",
+      });
+    } finally {
+      held.resolve();
+      await original;
+    }
+  });
 
   test("a moving session costs no more requests than before the gate", async () => {
     const bridge = fakeBridge("codex", { revisions: true });

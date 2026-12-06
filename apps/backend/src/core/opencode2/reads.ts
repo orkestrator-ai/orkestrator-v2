@@ -1,3 +1,4 @@
+import { readOpenCode2ObserverSession } from "./observer-round.js";
 /**
  * The read side of an OpenCode 2.x provider: transcript windows and pages,
  * session state, the interactive snapshot, usage and interaction cards
@@ -69,10 +70,9 @@ export class OpenCode2SessionReads {
     private readonly liveSessions?: OpenCode2LiveSessions,
     /** The session's background tasks for its state snapshots (`jobs.ts`). */
     private readonly backgroundTasks?: OpenCode2BackgroundTaskReader,
-    now?: () => number,
   ) {
     this.interactions = new OpenCode2InteractionAdapter(client, client.directory);
-    this.transcript = new OpenCode2TranscriptState(live, now);
+    this.transcript = new OpenCode2TranscriptState(live);
   }
 
   register(sessionId: string, registration?: ProviderSessionRegistration): void {
@@ -98,6 +98,7 @@ export class OpenCode2SessionReads {
       options,
       (type) => this.recordUnknown(type),
       this.liveSessions,
+      () => readOpenCode2ObserverSession(this, sessionId, () => this.client.getSession(sessionId)),
     );
   }
 

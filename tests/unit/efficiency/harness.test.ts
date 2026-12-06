@@ -432,12 +432,12 @@ describe("supervision workloads", () => {
   });
 
   // Plan item 2005, T-2: an idle OpenCode round with the event stream live
-  // reads the session once.
+  // shares one session read with the transcript.
   test("an idle OpenCode observer round reads the session once", async () => {
     const round = (caseId: string) =>
       counters(openCodeObserverRoundWorkload as typeof activitySweepWorkload, caseId);
     expect(await round("idle-stream-live")).toMatchObject({ requests: 3, getSession: 1 });
-    expect(await round("idle-stream-down")).toMatchObject({ getSession: 2 });
+    expect(await round("idle-stream-down")).toMatchObject({ requests: 8, getSession: 1 });
   });
 
   test.each(["legacy", "current"] as const)(

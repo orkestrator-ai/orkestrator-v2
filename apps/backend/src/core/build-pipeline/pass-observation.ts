@@ -6,7 +6,7 @@ import {
 
 type PassProvider = Pick<
   AgentSessionProvider,
-  "status" | "observeSession" | "settleTurn" | "dispatchStatus"
+  "status" | "observeSession" | "settleTurn" | "dispatchStatus" | "canJoinInteractionObservation"
 >;
 
 export type PipelinePassObservation =
@@ -16,11 +16,12 @@ export type PipelinePassObservation =
  * One supervisor pass's two bridge reads of the current session: its pending
  * interactions, then its status (efficiency item 2005, L-1).
  *
- * The status read starts beside the interaction snapshot rather than after
- * it, so an HTTP bridge that reports state revisions answers both with one
+ * An HTTP bridge that has reported state revisions starts its status read
+ * beside the interaction snapshot, so it can answer both with one
  * conditional request when the interaction adapter's gate can join the
  * status read in time. The side routes are read directly when revision
- * support is unknown or the gate cannot obtain a revision in time.
+ * support is unknown or the gate cannot obtain a revision in time. Other
+ * providers read status after enforcement, if the pass still needs it.
  *
  * Reading the status first changes nothing a pass decides on.
  * `enforcePendingInteraction` returns false only when it applied nothing to
@@ -51,11 +52,11 @@ export async function observePipelinePass(input: {
  * unhandled rejection; `readProviderStatus` still sees the failure.
  */
 export function startSessionObservation(
-  provider: Pick<AgentSessionProvider, "observeSession">,
+  provider: Pick<PassProvider, "observeSession" | "canJoinInteractionObservation">,
   sessionId: string,
 ): Promise<ProviderSessionObservation> | undefined {
-  if (!provider.observeSession) return undefined;
-  const observation = provider.observeSession(sessionId);
-  observation.catch(() => undefined);
+  if (!provider.canJoinInteractionObservation?.()) return undefined;
+  const observation = provider.observeSession?.(sessionId);
+  observation?.catch(() => undefined);
   return observation;
 }

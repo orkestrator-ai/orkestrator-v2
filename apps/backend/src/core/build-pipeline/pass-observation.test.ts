@@ -9,6 +9,7 @@ describe("observePipelinePass", () => {
     const order: string[] = [];
     const provider = {
       status: async () => "idle" as const,
+      canJoinInteractionObservation: () => true,
       observeSession: async (): Promise<ProviderSessionObservation> => {
         order.push("status");
         return { status: "running" };
@@ -29,6 +30,7 @@ describe("observePipelinePass", () => {
   test("a pass that ends on its interaction drops a failed status read without an unhandled rejection", async () => {
     const provider = {
       status: async () => "idle" as const,
+      canJoinInteractionObservation: () => true,
       observeSession: async (): Promise<ProviderSessionObservation> => {
         throw new Error("bridge reset");
       },
@@ -46,6 +48,7 @@ describe("observePipelinePass", () => {
   test("a failed status read reaches the pass when it continues", async () => {
     const provider = {
       status: async () => "idle" as const,
+      canJoinInteractionObservation: () => true,
       observeSession: async (): Promise<ProviderSessionObservation> => {
         throw new Error("bridge reset");
       },
@@ -57,6 +60,34 @@ describe("observePipelinePass", () => {
         enforcePendingInteraction: async () => false,
       }),
     ).rejects.toThrow("bridge reset");
+  });
+
+  test("an OpenCode-style provider keeps its separate status read after enforcement", async () => {
+    const order: string[] = [];
+    const provider = {
+      status: async () => "idle" as const,
+      observeSession: async (): Promise<ProviderSessionObservation> => {
+        order.push("status");
+        return { status: "running" };
+      },
+    };
+    const enforcePendingInteraction = async () => {
+      order.push("interactions");
+      return true;
+    };
+    expect(
+      await observePipelinePass({ provider, sessionId: "s1", enforcePendingInteraction }),
+    ).toEqual({ handled: true });
+    expect(order).toEqual(["interactions"]);
+    await observePipelinePass({
+      provider,
+      sessionId: "s1",
+      enforcePendingInteraction: async () => {
+        order.push("quiet interactions");
+        return false;
+      },
+    });
+    expect(order).toEqual(["interactions", "quiet interactions", "status"]);
   });
 
   test("a provider without observeSession keeps its status read after the snapshot", async () => {

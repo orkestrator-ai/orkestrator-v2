@@ -17,6 +17,7 @@
  *   `capabilityLimits`, which the projection uses to narrow the tab to what
  *   its session offers.
  */
+import { shareOpenCode2ObserverSession } from "./observer-round.js";
 import {
   AGENT_INTERACTION_CONTRACT_VERSION,
   type AgentInteractionSnapshot,
@@ -340,6 +341,7 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
         () => round.session(),
         () => round.session(),
       );
+    shareOpenCode2ObserverSession(provider.reads, sessionId, afterState);
     const [settled, features] = await Promise.all([
       state,
       provider.features.sessionState(sessionId, afterState),

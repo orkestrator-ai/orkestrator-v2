@@ -231,7 +231,6 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
       () => this.streamConnected,
       () => this.runningSessions([]),
       (sessionId) => this.background.tasks(sessionId),
-      () => this.now(),
     );
     this.jobs = new OpenCode2JobTracker(client, {
       live: () => this.streamConnected,

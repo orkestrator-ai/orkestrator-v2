@@ -1,6 +1,6 @@
 import { InteractionDeadline } from "@orkestrator/protocol/agent-interaction-deadline";
 import { HttpBridgeProvider } from "../http-bridge/provider.js";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
@@ -315,6 +315,28 @@ describe("BuildPipelineService keyed scheduling", () => {
       let expired = false;
       const decisions: Array<{ at: number; body: unknown }> = [];
       const statusTimes: number[] = [];
+      const sideTimes: number[] = [];
+      const delays = new Map<number, () => void>();
+      let closing = false;
+      const sleep = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (closing) return resolve();
+          const handle = time.setTimeout(() => {
+            delays.delete(handle);
+            resolve();
+          }, ms);
+          delays.set(handle, resolve);
+        });
+      const updateJournal = context.storage.updateAgentInteractionResolutionJournal.bind(
+        context.storage,
+      );
+      const journal = spyOn(
+        context.storage,
+        "updateAgentInteractionResolutionJournal",
+      ).mockImplementation(async (...args) => {
+        if (approval && decisions.length === 0) await sleep(50);
+        return updateJournal(...args);
+      });
       const bridge = new HttpBridgeProvider(
         { agent: "codex", baseUrl: "http://bridge.invalid", authToken: "fixture" },
         (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -328,6 +350,10 @@ describe("BuildPipelineService keyed scheduling", () => {
             });
           }
           if (url.pathname.endsWith("/approvals")) {
+            if (approval) {
+              sideTimes.push(time.now());
+              await sleep(75);
+            }
             return Response.json({
               approvals:
                 approval && !expired && decisions.length === 0
@@ -347,6 +373,7 @@ describe("BuildPipelineService keyed scheduling", () => {
             });
           }
           if (url.pathname.endsWith("/approvals/short-approval") && init?.method === "POST") {
+            await sleep(25);
             if (expired) return new Response(null, { status: 409 });
             decisions.push({ at: time.now(), body: JSON.parse(String(init.body)) });
             approval!.settle();
@@ -355,11 +382,16 @@ describe("BuildPipelineService keyed scheduling", () => {
           if (url.pathname.endsWith("/interactions")) return Response.json({ interactions: [] });
           return new Response(null, { status: 404 });
         }) as typeof fetch,
+        undefined,
+        undefined,
+        undefined,
+        { setTimeout: time.timerFactory.set, clearTimeout: time.timerFactory.clear },
       );
       const supervisor = service(context, "keyed", time, {
         provider: async () =>
           Object.assign(base, {
             observeSession: bridge.observeSession.bind(bridge),
+            canJoinInteractionObservation: bridge.canJoinInteractionObservation.bind(bridge),
             interactions: bridge.interactions,
           }),
       });
@@ -381,14 +413,30 @@ describe("BuildPipelineService keyed scheduling", () => {
         });
         await advanceKeyedWork(time, [supervisor], 1_499, 1_499);
         expect(decisions).toEqual([]);
-        await advanceKeyedWork(time, [supervisor], 1, 1);
-        expect(statusTimes).toEqual([raisedAt, raisedAt + 1_500]);
+        await advanceKeyedWork(time, [supervisor], 1, 1, { allowInFlight: 1 });
+        // Advance past the gate, three side reads, journal writes and POST on
+        // the very same clock as the approval's deadline.
+        for (let elapsed = 0; elapsed < 500 && decisions.length === 0; elapsed += 5) {
+          await time.advance(5);
+          await settleKeyedWork(time, [supervisor], { allowInFlight: 1, maxRounds: 2 });
+        }
+        expect(statusTimes).toEqual(revisions ? [raisedAt, raisedAt + 1_500] : [raisedAt]);
         expect(heldStatus.settled).toBe(false);
-        expect(decisions).toEqual([{ at: raisedAt + 1_500, body: { decision: "deny" } }]);
-        await time.advance(500);
+        expect(sideTimes.slice(0, 3)).toHaveLength(3);
+        expect(sideTimes[0]).toBe(raisedAt + (revisions ? 1_600 : 1_500));
+        expect(decisions).toEqual([{ at: expect.any(Number), body: { decision: "deny" } }]);
+        expect(decisions[0]!.at).toBeLessThan(approval.expiresAt);
         expect(expired).toBe(false);
       } finally {
+        closing = true;
+        for (const [handle, resolve] of delays) {
+          time.clear(handle);
+          resolve();
+        }
+        delays.clear();
+        journal.mockRestore();
         approval?.settle();
+        approval = undefined;
         heldStatus.resolve();
       }
     },

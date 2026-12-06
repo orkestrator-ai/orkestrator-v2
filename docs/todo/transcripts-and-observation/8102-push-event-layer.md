@@ -1220,12 +1220,12 @@ the review:
    live, 4 of them `GET /api/session/:id` (2 one-row message reads, the
    permission and form lists), and 11 with the stream down (4 session reads,
    3 message reads, `/api/session/active`, `/api/experimental/job`,
-   permission, form). After 2005 it makes 3 with the stream live (1 session
-   read, permission, form: the transcript answers `unchanged` before reading
-   the session, and the state answers from a view kept against the session's
-   event revision) and 9 with it down (2 session reads, the rest
-   unchanged). The cadence itself (500 ms running, 1.5 s idle) is unchanged;
-   the question above stays open.
+   permission, form). After 2005 a combined round shares one session read
+   with the stream live or down. The live round makes three requests (session,
+   permission, form) and reconciles the revert marker before a matching
+   transcript token is accepted. The stream-down round makes eight requests.
+   The cadence stays at 500 ms running and 1.5 s idle. The change-signal
+   question remains open.
 
 ## Needs verification
 

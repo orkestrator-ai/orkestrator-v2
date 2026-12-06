@@ -4,6 +4,9 @@
  * sidebar. Rows are counted through a memoised wrapper around the real
  * `EnvironmentItem`, so the count follows the same prop comparison the real
  * row's `memo` makes.
+ *
+ * Efficiency item 3002 reports two of its captures from here: the field
+ * change, and opening the sidebar's largest project.
  */
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
@@ -13,6 +16,7 @@ import { FederationProvider } from "@/components/federation/FederationProvider";
 import { useGlobalActivityMonitor } from "@/hooks/useGlobalActivityMonitor";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
+import { reportRenderCapture, resetRenderProbe } from "@/test/react-render-probe";
 import { environmentStore, projectStore, uiStore } from "@/stores";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import type { Environment, Project } from "@/types";
@@ -109,6 +113,7 @@ async function renderTenEnvironmentSidebar(sortMode: "project" | "activity") {
   await act(async () => undefined);
   rowRenders.clear();
   commits = 0;
+  resetRenderProbe();
   return { commits: () => commits };
 }
 
@@ -138,8 +143,68 @@ for (const sortMode of ["project", "activity"] as const) {
       `[1004 render-count] sidebar ${sortMode}: commits=${sidebar.commits()} ` +
         `changedRow=${rowRenders.get("env-7") ?? 0} unrelatedRows=${unrelatedRowRenders}\n`,
     );
+    // Efficiency 3002, capture 2 (plans/efficiency/3002-react-compiler-decision.md).
+    reportRenderCapture(`environment-field-sidebar-${sortMode}`, {
+      commits: sidebar.commits(),
+      changedRowRenders: rowRenders.get("env-7") ?? 0,
+      unrelatedRowRenders,
+    });
     expect(unrelatedRowRenders).toBe(0);
     expect(rowRenders.get("env-7")).toBe(1);
     expect(sidebar.commits()).toBe(1);
   });
 }
+
+const smallProject: Project = { ...project, id: "small", name: "Small", order: 1 };
+const LARGEST_PROJECT_SIZE = 40;
+
+test("opening the largest project renders each of its rows once", async () => {
+  if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => {};
+  const large = Array.from({ length: LARGEST_PROJECT_SIZE }, (_, index) => environment(index));
+  const small = Array.from({ length: 3 }, (_, index) => ({
+    ...environment(100 + index),
+    projectId: "small",
+  }));
+  appCommandStore(projectStore).setState({ projects: [project, smallProject], hasLoaded: true });
+  appCommandStore(environmentStore).setState({
+    environments: [...large, ...small],
+    deletingEnvironments: new Set(),
+  });
+  useUIChromeStore.setState({ environmentSortMode: "project" });
+  appCommandStore(uiStore).getState().setProjectCollapsed("p", true);
+  let commits = 0;
+  renderInAppCommandScope(
+    <FederationProvider>
+      <ActivityMonitor />
+      <Profiler id="sidebar" onRender={() => (commits += 1)}>
+        <HierarchicalSidebar />
+      </Profiler>
+    </FederationProvider>,
+  );
+  await waitFor(() => expect(rowRenders.size).toBe(3));
+  await act(async () => undefined);
+  expect(screen.queryByText("Environment 39") === null).toBe(true);
+  rowRenders.clear();
+  commits = 0;
+  resetRenderProbe();
+
+  act(() => {
+    appCommandStore(uiStore).getState().toggleProjectCollapse("p");
+  });
+  await act(async () => undefined);
+
+  const openedRows = large.filter((entry) => rowRenders.has(entry.id)).length;
+  const smallRowRenders = small.reduce((sum, entry) => sum + (rowRenders.get(entry.id) ?? 0), 0);
+  // Efficiency 3002, capture 3 (plans/efficiency/3002-react-compiler-decision.md).
+  reportRenderCapture("open-largest-project", {
+    environments: LARGEST_PROJECT_SIZE,
+    commits,
+    openedRows,
+    openedRowRenders: large.reduce((sum, entry) => sum + (rowRenders.get(entry.id) ?? 0), 0),
+    otherProjectRowRenders: smallRowRenders,
+  });
+  expect(screen.getByText("Environment 39")).toBeTruthy();
+  expect(openedRows).toBe(LARGEST_PROJECT_SIZE);
+  for (const entry of large) expect(rowRenders.get(entry.id)).toBe(1);
+  expect(smallRowRenders).toBe(0);
+});

@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "composite": true,
+    "types": ["bun"],
     "skipLibCheck": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
@@ -10,6 +11,9 @@
     "vite.config.ts",
     "vite.fixture.config.ts",
     "vite-plugin-renderer-security.ts",
+    "react-compiler-experiment.ts",
+    "scripts/react-compiler-experiment/dev-costs.ts",
+    "scripts/react-compiler-experiment/run.ts",
     "../../e2e/fixture-server-identity.ts"
   ]
 }

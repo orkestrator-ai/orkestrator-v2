@@ -201,7 +201,7 @@ describe("shared-component requests (to-do 8339)", () => {
       expect(found).toBeTruthy();
       return found!;
     });
-    expect(chip.textContent).toContain("also noted on 2 other pages");
+    expect(chip.getAttribute("aria-label")).toContain("also noted on 2 other pages");
   });
 
   test("a retarget keeps the old request's shared-component framing", async () => {

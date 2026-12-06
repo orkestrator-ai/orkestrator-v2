@@ -28,7 +28,8 @@ function countLabel(notes: number, pages: number): string {
 }
 
 /**
- * "Shared component: Button, also noted on 2 other pages" on a grouped note.
+ * "Button · also on 2 other pages" on a grouped note (its accessible name
+ * says "Shared component: Button, also noted on 2 other pages").
  * Reads the note's group under the panel's filters; renders nothing until the
  * note is known to be in a group that qualifies under them.
  */
@@ -46,18 +47,20 @@ export function ComponentChip({
   const group = view.data?.group ?? null;
   if (!key || !group) return null;
   const others = Math.max(0, group.pages - 1);
+  const otherPages = `${others} other page${others === 1 ? "" : "s"}`;
   return (
     <button
       type="button"
       className="inline-flex max-w-full items-center gap-1 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] text-foreground/90 outline-none hover:bg-muted focus-hairline"
       data-component-chip={key}
+      aria-label={`Shared component: ${group.name}${others > 0 ? `, also noted on ${otherPages}` : ""}. Open the group.`}
       title={`${group.path} · ${COMPONENT_PROVENANCE}`}
       onClick={() => openComponentGroup(key)}
     >
       <Puzzle className="h-3 w-3 shrink-0" aria-hidden />
       <span className="truncate">
-        Shared component: {group.name}
-        {others > 0 ? `, also noted on ${others} other page${others === 1 ? "" : "s"}` : ""}
+        {group.name}
+        {others > 0 ? ` · also on ${otherPages}` : ""}
       </span>
     </button>
   );

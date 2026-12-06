@@ -157,7 +157,10 @@ describe("component groups (to-do 8339)", () => {
       expect(found).toBeTruthy();
       return found!;
     });
-    expect(chip.textContent).toContain("Shared component: Button, also noted on 1 other page");
+    expect(chip.getAttribute("aria-label")).toContain(
+      "Shared component: Button, also noted on 1 other page",
+    );
+    expect(chip.textContent).toBe("Button · also on 1 other page");
     fireEvent.click(chip);
     await screen.findByRole("list", { name: "Notes on this component" });
     expect(panelState()?.filter).toMatchObject({ scope: "component", componentKey: BUTTON.key });

@@ -207,7 +207,11 @@ function AnnotationListBody({
   }, [filter.destinationTabId, items]);
 
   const visibleIds = new Set(items.map((item) => item.id));
-  const hiddenSelected = Array.from(selection.keys()).filter((id) => !visibleIds.has(id)).length;
+  // The Components scope lists notes per group rather than in this list, so
+  // its selection is not "hidden" by the filter.
+  const hiddenSelected = componentScope
+    ? 0
+    : Array.from(selection.keys()).filter((id) => !visibleIds.has(id)).length;
   const pageNumber = cursors.length;
   const total = state?.total ?? 0;
   const firstIndex = (pageNumber - 1) * ANNOTATION_PAGE_SIZE;

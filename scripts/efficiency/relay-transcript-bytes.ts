@@ -11,8 +11,8 @@
  * directory, never the host's `~/.pi`), creates a local environment and sends
  * `--turns` prompts. Each answer is `--chars` characters of a fixed slice of a
  * repository document, chosen by the turn's marker, so the same seed always
- * writes the same conversation. The session's identity (environment id and
- * logical key, no content) goes to `output/efficiency/relay-transcript-session.json`.
+ * writes the same conversation. The session identity and leaf backend ID go to
+ * `output/efficiency/relay-transcript-session-<leaf>.json`.
  *
  * `measure` attaches the leaf to the command node (as `relay-bytes.ts` does)
  * and reads that session's transcript the way a tab does on open
@@ -26,16 +26,20 @@
  *   bun scripts/efficiency/relay-transcript-bytes.ts measure \
  *     --command r2009t-cmd --leaf r2009t-leaf --label after
  */
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { canonicalJson } from "@orkestrator/protocol/canonical-json";
+import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import { DEFAULT_NATIVE_AGENT_LIVE_WINDOW } from "@orkestrator/protocol/native-agent";
+import { normalizeRuntimeProfileId } from "@orkestrator/protocol/node/runtime-profile-status";
+import { loadRuntimeProfileSync } from "../../apps/desktop/electron/runtime-profile";
 import {
   argument,
   attachBenchmarkLeaf,
+  benchmarkLeafId,
   decoded,
   invoke,
   profileStatus,
@@ -46,7 +50,7 @@ import {
 } from "./relay-bytes";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
-const sessionFile = path.join(repositoryRoot, "output/efficiency/relay-transcript-session.json");
+const outputDirectory = path.join(repositoryRoot, "output/efficiency");
 const PROVIDER = "relay-transcript-loopback";
 const MODEL = "loop-1";
 const TAB = "relay-transcript";
@@ -54,7 +58,62 @@ const MARKER = /\bRTX(\d+)\b/g;
 const SOURCE_DOCUMENT = "docs/reports/2026-12-05-efficiency.md";
 const STREAM_CHUNK_CHARS = 512;
 
-type Session = { environmentId: string; logicalSessionKey: string; agent: "pi"; turns: number };
+type Session = {
+  leafBackendId: BackendId;
+  environmentId: string;
+  logicalSessionKey: string;
+  agent: "pi";
+  turns: number;
+};
+
+function sessionPath(directory: string, leaf: string): string {
+  if (normalizeRuntimeProfileId(leaf) !== leaf) throw new Error("Invalid leaf profile name");
+  return path.join(directory, `relay-transcript-session-${leaf}.json`);
+}
+
+export function saveSession(directory: string, leaf: string, session: Session): void {
+  const file = sessionPath(directory, leaf);
+  mkdirSync(directory, { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+export function readSession(directory: string, leaf: string): Session {
+  const file = sessionPath(directory, leaf);
+  if (!existsSync(file))
+    throw new Error(`No transcript seed for ${leaf}. Seed this profile first.`);
+  const session = JSON.parse(readFileSync(file, "utf8")) as Partial<Session> | null;
+  if (
+    !session ||
+    !isBackendId(session.leafBackendId) ||
+    typeof session.environmentId !== "string" ||
+    !session.environmentId ||
+    typeof session.logicalSessionKey !== "string" ||
+    !session.logicalSessionKey ||
+    session.agent !== "pi" ||
+    typeof session.turns !== "number" ||
+    !Number.isSafeInteger(session.turns) ||
+    session.turns < 1
+  ) {
+    throw new Error(`Invalid transcript seed for ${leaf}. Seed this profile again.`);
+  }
+  return session as Session;
+}
+
+export function requireCredentialFreeSeedProfile(leaf: string, dataDir: string): void {
+  const profile = loadRuntimeProfileSync(path.join(path.dirname(dataDir), "profile.json"));
+  if (profile.id !== leaf || profile.flavor !== "agent-test" || profile.dataDir !== dataDir) {
+    throw new Error("The leaf status and managed profile do not match");
+  }
+  if (profile.credentialSources.length !== 0) {
+    throw new Error("The transcript seed requires a profile started with --no-agent-credentials");
+  }
+}
 
 /**
  * The scripted answer to turn `turn` (1-based): `chars` characters of
@@ -248,7 +307,8 @@ function pointPiAt(dataDir: string, origin: string): void {
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 async function seed(): Promise<void> {
-  const leafStatus = profileStatus(argument("leaf"));
+  const leaf = argument("leaf");
+  const leafStatus = profileStatus(leaf);
   const turns = Number(argument("turns", "8"));
   const chars = Number(argument("chars", "24000"));
   if (!Number.isSafeInteger(turns) || turns < 1 || turns > 40) throw new Error("--turns 1..40");
@@ -256,8 +316,10 @@ async function seed(): Promise<void> {
     throw new Error("--chars 1..200000");
   if (!leafStatus.dataDir || !leafStatus.testProject)
     throw new Error("The leaf profile needs a data directory and a fixture project");
+  requireCredentialFreeSeedProfile(leaf, leafStatus.dataDir);
   const leafBase = leafStatus.browserUrl;
   const leafToken = token(leafStatus);
+  const leafBackendId = await benchmarkLeafId(leafBase, leafToken);
   const call = <T>(command: string, args: Record<string, unknown> = {}) =>
     invoke<T>(leafBase, leafToken, command, args);
 
@@ -302,9 +364,7 @@ async function seed(): Promise<void> {
         await sleep(1_000);
       }
     }
-    const session: Session = { ...identity, turns };
-    mkdirSync(path.dirname(sessionFile), { recursive: true });
-    writeFileSync(sessionFile, `${JSON.stringify(session, null, 2)}\n`);
+    saveSession(outputDirectory, leaf, { ...identity, leafBackendId, turns });
     console.log(JSON.stringify({ seeded: { turns, charsPerReply: chars } }, null, 2));
   } finally {
     model.stop();
@@ -359,16 +419,41 @@ export function compareTranscriptReads(direct: Raw, relayedCoded: Raw, relayedId
   return summaries;
 }
 
+type TranscriptRoute = "direct" | "relayedCoded" | "relayedIdentity";
+
+export async function sampleStableTranscript(read: (route: TranscriptRoute) => Promise<Raw>) {
+  let direct = await read("direct");
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const coded = await read("relayedCoded");
+    const identity = await read("relayedIdentity");
+    const after = await read("direct");
+    // A warm-up read can trigger a provider-side revision update. Retry only
+    // when the direct snapshot itself changed across the relayed reads.
+    if (summarise(direct).snapshotSha256 === summarise(after).snapshotSha256) {
+      return compareTranscriptReads(direct, coded, identity);
+    }
+    direct = after;
+  }
+  throw new Error("The direct transcript changed during every measurement attempt");
+}
+
 async function measure(): Promise<void> {
   const commandStatus = profileStatus(argument("command"));
-  const leafStatus = profileStatus(argument("leaf"));
+  const leaf = argument("leaf");
+  const leafStatus = profileStatus(leaf);
   const label = argument("label");
-  const session = JSON.parse(readFileSync(sessionFile, "utf8")) as Session;
+  const session = readSession(outputDirectory, leaf);
   const commandBase = commandStatus.browserUrl;
   const leafBase = leafStatus.browserUrl;
   const commandToken = token(commandStatus);
   const leafToken = token(leafStatus);
-  const nodeId = await attachBenchmarkLeaf(commandBase, commandToken, leafBase, leafToken);
+  const nodeId = await attachBenchmarkLeaf(
+    commandBase,
+    commandToken,
+    leafBase,
+    leafToken,
+    session.leafBackendId,
+  );
   await waitForConnectedLeaf(commandBase, commandToken, nodeId);
 
   const body = {
@@ -387,11 +472,15 @@ async function measure(): Promise<void> {
     request(base, bearer, "POST", pathname, body, undefined, acceptEncoding);
   // The first read may attach the leaf's Pi bridge to the persisted session.
   await read(leafBase, leafToken, "/__orkestrator/invoke", "identity");
-  const summaries = compareTranscriptReads(
-    await read(leafBase, leafToken, "/__orkestrator/invoke", "identity"),
-    await read(commandBase, commandToken, relayed, "gzip, br"),
-    await read(commandBase, commandToken, relayed, "identity"),
-  );
+  const summaries = await sampleStableTranscript((route) => {
+    if (route === "direct") return read(leafBase, leafToken, "/__orkestrator/invoke", "identity");
+    return read(
+      commandBase,
+      commandToken,
+      relayed,
+      route === "relayedCoded" ? "gzip, br" : "identity",
+    );
+  });
   console.log(
     JSON.stringify(
       {

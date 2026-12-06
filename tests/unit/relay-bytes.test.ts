@@ -115,6 +115,21 @@ test("the benchmark attaches and then updates the requested identity with an unr
   ]);
 });
 
+test("a reseeded backend identity is required before changing the command registry", async () => {
+  const leaf = await serve((_request, response) =>
+    response.end(JSON.stringify({ installationId: LEAF })),
+  );
+  let requests = 0;
+  const command = await serve((_request, response) => {
+    requests += 1;
+    response.writeHead(500).end();
+  });
+  await expect(
+    attachBenchmarkLeaf(command, "command-token", leaf, "leaf-token", "bk_old" as BackendId),
+  ).rejects.toThrow("Seed this profile again");
+  expect(requests).toBe(0);
+});
+
 const CONNECTED = '{"event":"gateway.connected","payload":{"status":"fresh"}}';
 const change = (projectId: string) =>
   JSON.stringify({ event: "resource-changed", payload: { resource: "project", id: projectId } });

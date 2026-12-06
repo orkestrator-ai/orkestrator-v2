@@ -314,19 +314,27 @@ export function measureEventStream(
 
 type RegisteredNodes = { nodes: Array<{ nodeId: string; connection: { state: string } }> };
 
-export async function attachBenchmarkLeaf(
-  commandBase: string,
-  commandToken: string,
-  leafBase: string,
-  leafToken: string,
-): Promise<BackendId> {
+export async function benchmarkLeafId(leafBase: string, leafToken: string): Promise<BackendId> {
   const hello = await request(leafBase, leafToken, "GET", BACKEND_HELLO_PATH);
   if (hello.status !== 200) throw new Error(`Leaf hello answered ${hello.status}`);
   const { installationId } = JSON.parse(decoded(hello).toString("utf8")) as {
     installationId?: unknown;
   };
   if (!isBackendId(installationId)) throw new Error("Leaf hello returned no backend identity");
+  return installationId;
+}
 
+export async function attachBenchmarkLeaf(
+  commandBase: string,
+  commandToken: string,
+  leafBase: string,
+  leafToken: string,
+  expectedLeafId?: BackendId,
+): Promise<BackendId> {
+  const installationId = await benchmarkLeafId(leafBase, leafToken);
+  if (expectedLeafId !== undefined && installationId !== expectedLeafId) {
+    throw new Error("The leaf backend has changed. Seed this profile again before measuring.");
+  }
   const nodes = await invoke<RegisteredNodes>(commandBase, commandToken, "list_nodes");
   const routes = [
     { id: "loopback", kind: "https", enabled: true, origin: new URL(leafBase).origin },

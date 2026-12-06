@@ -1,10 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { gzipSync } from "node:zlib";
+import type { BackendId } from "@orkestrator/protocol/federation";
 
 import {
   compareTranscriptReads,
   lastTurnMarker,
+  readSession,
+  requireCredentialFreeSeedProfile,
+  sampleStableTranscript,
+  saveSession,
   scriptedReply,
   startScriptedModel,
   type ScriptedModel,
@@ -15,6 +23,69 @@ const models: ScriptedModel[] = [];
 
 afterEach(() => {
   for (const model of models.splice(0)) model.stop();
+});
+
+test("the seed preflight requires an explicitly credential-free managed profile", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "relay-seed-profile-"));
+  try {
+    const profile = {
+      version: 1,
+      flavor: "agent-test",
+      id: "leaf",
+      displayName: "leaf",
+      electronTitle: "Orkestrator AI — DEV [leaf]",
+      repositoryRoot: root,
+      profileRoot: root,
+      dataDir: path.join(root, "data"),
+      runtimeDir: path.join(root, "runtime"),
+      worktreeDir: path.join(root, "worktrees"),
+      logDir: path.join(root, "logs"),
+      fixtureDir: path.join(root, "fixtures"),
+      dockerOwner: "relay-benchmark-fixture",
+      dockerImage: "orkestrator-v2:dev-fixture",
+      rendererHost: "127.0.0.1",
+      rendererPort: 0,
+      gatewayHost: "127.0.0.1",
+      gatewayPort: 0,
+      credentialSources: ["pi"],
+    };
+    const manifest = path.join(profile.profileRoot, "profile.json");
+    writeFileSync(manifest, JSON.stringify(profile));
+    expect(() => requireCredentialFreeSeedProfile(profile.id, profile.dataDir)).toThrow(
+      "--no-agent-credentials",
+    );
+    writeFileSync(manifest, JSON.stringify({ ...profile, credentialSources: undefined }));
+    expect(() => requireCredentialFreeSeedProfile(profile.id, profile.dataDir)).toThrow(
+      "credentialSources",
+    );
+    writeFileSync(manifest, JSON.stringify({ ...profile, credentialSources: [] }));
+    expect(() => requireCredentialFreeSeedProfile("other", profile.dataDir)).toThrow(
+      "status and managed profile do not match",
+    );
+    expect(() => requireCredentialFreeSeedProfile(profile.id, profile.dataDir)).not.toThrow();
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test("two leaves in one output directory can be read back in reverse seed order", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "relay-seed-sessions-"));
+  const session = (leaf: string) => ({
+    leafBackendId: `bk_${leaf}` as BackendId,
+    environmentId: `environment-${leaf}`,
+    logicalSessionKey: `env-environment-${leaf}:relay-transcript`,
+    agent: "pi" as const,
+    turns: 4,
+  });
+  try {
+    saveSession(directory, "alpha", session("alpha"));
+    saveSession(directory, "beta", session("beta"));
+    expect(readSession(directory, "beta")).toEqual(session("beta"));
+    expect(readSession(directory, "alpha")).toEqual(session("alpha"));
+    expect(() => readSession(directory, "missing")).toThrow("Seed this profile first");
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
 });
 
 test("each turn's scripted reply is a fixed, wrapping slice of the source", () => {
@@ -82,6 +153,33 @@ test("the measurement aborts on equal-size differences in messages or snapshot m
   expect(() => compareTranscriptReads(direct, coded, raw(["message 1"], "Session B"))).toThrow(
     "relayedIdentity transcript snapshot differs",
   );
+});
+
+test("sampling retries an advancing direct revision and rejects a stable relay mismatch", async () => {
+  const raw = (providerRevision: number) => ({
+    status: 200,
+    headers: {},
+    wire: Buffer.from(
+      JSON.stringify({
+        result: { status: "snapshot", value: { messages: ["row"], providerRevision } },
+      }),
+    ),
+  });
+  const settled = raw(2);
+  let directReads = 0;
+  let relayReads = 0;
+  const measured = await sampleStableTranscript(async (route) => {
+    if (route === "direct") return ++directReads === 1 ? raw(1) : settled;
+    relayReads += 1;
+    return settled;
+  });
+  expect(directReads).toBe(3);
+  expect(relayReads).toBe(4);
+  expect(measured.relayedCoded.snapshotSha256).toBe(measured.direct.snapshotSha256);
+
+  await expect(
+    sampleStableTranscript(async (route) => (route === "relayedCoded" ? raw(1) : settled)),
+  ).rejects.toThrow("relayedCoded transcript snapshot differs");
 });
 
 test("the loopback model streams the turn's reply and records the turn", async () => {

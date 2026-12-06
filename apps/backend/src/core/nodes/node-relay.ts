@@ -74,6 +74,10 @@ const DROPPED_RESPONSE_HEADERS = new Set([
 ]);
 
 const MAX_RELAYED_INVOKE_BYTES = 48 * 1024 * 1024;
+/** Give an in-flight upload a bounded chance to finish before closing with 413. */
+const MAX_REJECTED_UPLOAD_DRAIN_BYTES = 2 * 1024 * 1024;
+const REJECTED_UPLOAD_DRAIN_MS = 250;
+const RELAY_REQUEST_TOO_LARGE = "The relayed request is too large.";
 /** The most a relayed response is held to be compressed whole (the gateway's own source bound). */
 const MAX_RELAY_BUFFERED_BYTES = 48 * 1024 * 1024;
 /** Too small to be worth holding back: `prepareCompressedBody` would leave it identity anyway. */
@@ -408,9 +412,9 @@ async function holdBody(
   }
 }
 
-async function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
+async function readBody(request: IncomingMessage, limit: number): Promise<Buffer | undefined> {
   if ((parseLength(request.headers["content-length"] ?? null) ?? 0) > limit) {
-    throw new Error("The relayed request is too large.");
+    return undefined;
   }
   const chunks: Buffer[] = [];
   let size = 0;
@@ -418,10 +422,38 @@ async function readBody(request: IncomingMessage, limit: number): Promise<Buffer
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     size += buffer.length;
-    if (size > limit) throw new Error("The relayed request is too large.");
+    if (size > limit) return undefined;
     chunks.push(buffer);
   }
   return Buffer.concat(chunks);
+}
+
+/** Discard, within a byte and time budget, what the client already started sending. */
+function drainRejectedUpload(request: IncomingMessage): Promise<void> {
+  if (request.readableEnded || request.destroyed) return Promise.resolve();
+  return new Promise((resolve) => {
+    let remaining = MAX_REJECTED_UPLOAD_DRAIN_BYTES;
+    const drain = (chunk: Buffer) => {
+      remaining -= chunk.byteLength;
+      if (remaining <= 0) finish();
+    };
+    const finish = () => {
+      clearTimeout(timer);
+      request.pause();
+      request.off("data", drain);
+      request.off("end", finish);
+      request.off("close", finish);
+      request.off("error", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, REJECTED_UPLOAD_DRAIN_MS);
+    timer.unref?.();
+    request.once("end", finish);
+    request.once("close", finish);
+    request.once("error", finish);
+    request.on("data", drain);
+    request.resume();
+  });
 }
 
 /** Relay one HTTP request. Returns false when the path is not a relay path. */
@@ -448,6 +480,14 @@ export async function relayHttp(
     } catch (error) {
       response.setHeader("connection", "close");
       json(response, 413, { error: error instanceof Error ? error.message : "Too large" });
+      return true;
+    }
+    if (body === undefined) {
+      await drainRejectedUpload(request);
+      if (!response.destroyed) {
+        response.setHeader("connection", "close");
+        json(response, 413, { error: RELAY_REQUEST_TOO_LARGE });
+      }
       return true;
     }
     if (parsed.path === "/__orkestrator/invoke") {
@@ -575,7 +615,7 @@ async function relayEncoded(
   const declared = parseLength(upstream.headers.get("content-length"));
   // Some loopback origins send already-coded incremental bodies. An encoding
   // alone gives no evidence that the response is finite.
-  if (declared === null) return false;
+  if (declared === null || declared > MAX_RELAY_BUFFERED_BYTES) return false;
   const leafEncoding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
   const coded = leafEncoding !== "" && leafEncoding !== "identity";
   const reservation = coded
@@ -584,11 +624,7 @@ async function relayEncoded(
         Math.max(CODED_UPSTREAM_MIN_RESERVATION, declared * CODED_UPSTREAM_EXPANSION),
       )
     : declared;
-  if (
-    reservation < MIN_RELAY_BUFFERED_BYTES ||
-    reservation > MAX_RELAY_BUFFERED_BYTES ||
-    !encoder.negotiateBody(contentType, headers)
-  ) {
+  if (reservation < MIN_RELAY_BUFFERED_BYTES || !encoder.negotiateBody(contentType, headers)) {
     return false;
   }
   let releaseHeld = encoder.reserveBody(reservation);

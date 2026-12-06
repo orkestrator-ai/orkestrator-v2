@@ -215,7 +215,8 @@ needs two machines). It stays under "Needs live evidence or user approval".
   declared coded length, grown in place, and compressed afresh. Declared
   identity bodies fill a reserved buffer directly. Joining decoded chunks
   requires enough budget for both copies, with identity streaming as fallback.
-  A body without a declared length streams immediately. The reservation stays
+  A body without a declared length or with a declared length above 48 MiB
+  streams immediately, including coded leaf responses. The reservation stays
   with the bytes until the response settles or a buffered fallback drains.
   Eligible representations add `Accept-Encoding` to the gateway and leaf
   variation. Compressed loopback previews retain conditional revalidation
@@ -232,12 +233,15 @@ needs two machines). It stays under "Needs live evidence or user approval".
   SSH route, which is a loopback forward of a remote host, is not marked.
 - **G-6.** `relayedInvokeCommand` fully parses the size-bounded body so the
   command node can reject malformed JSON before forwarding. Valid requests
-  forward a view over the original buffer.
+  forward a view over the original buffer. On overflow the relay discards up
+  to 2 MiB of the remaining upload for up to 250 ms before sending 413 and
+  closing the connection.
 - **G-11.** `NodeEventStream` with `payloadJson` hands back the payload's
   own text when the frame is exactly `{"event":…,"payload":…}` with single-line payload JSON
   (`gatewayPayloadJson`). The relay remembers it on the frame
   (`withSerializedJson`), and the replay ring splices it rather than
-  serialising the parsed copy.
+  serialising the parsed copy. Multiline payloads and frames with repeated
+  envelope keys go through normal serialization.
 - **G-3.** `StorageChanges.announceAgentMailSummary` names the project when
   every changed mailbox is in one project. Every mail store call site passes
   its mailboxes' projects. The read model re-reads that project alone, and
@@ -257,13 +261,16 @@ needs two machines). It stays under "Needs live evidence or user approval".
   `useFederation()`. Settings' scope banner and section frame read
   `useFederationScope()`, and `ProviderMcpSettings` and
   `useSettingsModelCatalog` read only the edited machine with
-  `usePortalNode`, so another node's change does not re-render them. 1004's
+  `usePortalNode`. The Settings machine picker selects stable machine
+  metadata, so a project or environment row change on another node leaves the
+  open Settings section alone. 1004's
   `AgentInfoButton`, `AppDialogHost` and `HierarchicalSidebar` still call
   the compatible `useFederation()`: the ticket for this item forbids
   editing item 1004's files while 1004 runs. Moving them is a follow-up,
   Kanban ticket "Efficiency follow-up: move item 1004's three federation
   consumers to the portal selector hooks" (2026-12-06), to run after 1004
-  merges. The test fixture `test/RepositoryEnvironmentListFixture.tsx` reads
+  merges. The source guard permits only those three existing production
+  imports. The test fixture `test/RepositoryEnvironmentListFixture.tsx` reads
   `usePortalSelfId()`.
 - **R-7.** The machine views are shared projections keyed by their inputs'
   identity (`sharedProjection` in `useMachineViews.ts`): one per node

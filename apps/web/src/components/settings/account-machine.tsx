@@ -9,9 +9,16 @@
  */
 import { createContext, useContext, useMemo } from "react";
 import { create } from "zustand";
-import { useFederationScope, usePortalSelfId } from "@/components/federation/FederationProvider";
-import { useMachineViews } from "@/components/federation/useMachineViews";
-import { portalStore } from "@/lib/portal/portal-store";
+import { FALLBACK_MACHINE_COLOR } from "@orkestrator/protocol/backend-profile";
+import {
+  useFederationScope,
+  usePortalSelfId,
+  usePortalState,
+  type BoundMachine,
+} from "@/components/federation/FederationProvider";
+import { inMachineOrder } from "@/lib/federation/sidebar-layout";
+import { usePortalMachineOrder } from "@/lib/portal/portal-layout";
+import { portalStore, type PortalState } from "@/lib/portal/portal-store";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 
 interface AccountMachineState {
@@ -60,6 +67,54 @@ export interface AccountMachineOption {
   connected: boolean;
 }
 
+/** Keep the picker snapshot stable when only a node's project or environment rows change. */
+function machineOptionsSelector(bound: BoundMachine | null, enabled: boolean) {
+  let lastNodes: PortalState["nodes"] | undefined;
+  let lastSelfId: PortalState["selfId"] | undefined;
+  let options: AccountMachineOption[] = [];
+  return ({ selfId, nodes }: PortalState) => {
+    if (!enabled || (nodes === lastNodes && selfId === lastSelfId)) return options;
+    lastNodes = nodes;
+    lastSelfId = selfId;
+    const boundOption = bound && {
+      nodeId: bound.backendId === selfId ? null : bound.backendId,
+      name: bound.name,
+      colorToken: bound.colorToken,
+      connected: true,
+    };
+    const next = nodes.map(({ nodeId, view }) => {
+      if (boundOption && nodeId === bound?.backendId) return boundOption;
+      return {
+        nodeId: nodeId === selfId ? null : nodeId,
+        name: view.displayName,
+        colorToken: view.colorToken ?? FALLBACK_MACHINE_COLOR,
+        connected: view.connection.state === "connected" || view.connection.state === "degraded",
+      };
+    });
+    if (boundOption && !nodes.some((node) => node.nodeId === bound?.backendId)) {
+      next.push(boundOption);
+    }
+    // The stored order extends the registry order, which leads with self.
+    const selfIndex = next.findIndex((option) => option.nodeId === null);
+    if (selfIndex > 0) next.unshift(next.splice(selfIndex, 1)[0]!);
+    if (
+      next.length !== options.length ||
+      next.some((option, index) => {
+        const previous = options[index]!;
+        return (
+          option.nodeId !== previous.nodeId ||
+          option.name !== previous.name ||
+          option.colorToken !== previous.colorToken ||
+          option.connected !== previous.connected
+        );
+      })
+    ) {
+      options = next;
+    }
+    return options;
+  };
+}
+
 /** The machine Settings acts on, resolved against the machines the portal knows. */
 export function useResolvedAccountMachine(): {
   /** `null` is the command node. */
@@ -68,31 +123,34 @@ export function useResolvedAccountMachine(): {
   /** Every machine, the command node first; empty while there is only one. */
   options: AccountMachineOption[];
 } {
-  const { enabled } = useFederationScope();
+  const { bound, enabled } = useFederationScope();
   const commandNodeId = usePortalSelfId();
-  const machines = useMachineViews();
+  const selectOptions = useMemo(() => machineOptionsSelector(bound, enabled), [bound, enabled]);
+  const registryOptions = usePortalState(selectOptions);
+  const machineOrder = usePortalMachineOrder();
+  const options = useMemo(
+    () =>
+      inMachineOrder(
+        registryOptions,
+        (option) => option.nodeId ?? commandNodeId!,
+        machineOrder,
+        commandNodeId,
+      ),
+    [registryOptions, machineOrder, commandNodeId],
+  );
   const chosen = useAccountMachineStore((state) => state.chosen);
   const explicitTarget = useAccountMachineStore((state) => state.explicitTarget);
   const onScreen = useRemoteWorkspaceStore((state) => state.active?.nodeId ?? null);
   return useMemo(() => {
-    const selfId = commandNodeId;
-    const options: AccountMachineOption[] = machines.map((machine) => ({
-      nodeId: machine.backendId === selfId ? null : machine.backendId,
-      name: machine.name,
-      colorToken: machine.colorToken,
-      connected: machine.transport === "connected",
-    }));
-    // The command node leads; the others keep the sidebar's order.
-    options.sort((a, b) => Number(a.nodeId !== null) - Number(b.nodeId !== null));
     if (!enabled || options.length < 2) {
       return { machine: explicitTarget ? (chosen ?? null) : null, name: null, options: [] };
     }
-    const wanted = chosen !== undefined ? chosen : onScreen === selfId ? null : onScreen;
+    const wanted = chosen !== undefined ? chosen : onScreen === commandNodeId ? null : onScreen;
     const selected = options.find((option) => option.nodeId === wanted);
     return {
       machine: explicitTarget && chosen !== undefined ? chosen : (selected?.nodeId ?? null),
       name: selected?.name ?? null,
       options,
     };
-  }, [chosen, commandNodeId, enabled, explicitTarget, machines, onScreen]);
+  }, [chosen, commandNodeId, enabled, explicitTarget, options, onScreen]);
 }

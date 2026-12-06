@@ -166,9 +166,8 @@ function parseGatewayEventObject(data: string): { event?: unknown; payload?: unk
  * The payload's JSON text inside `data`, without serialising anything: only
  * for a frame of exactly two keys written as `{"event":<event>,"payload":…}`
  * with nothing after the payload but the closing brace. `parsed` is `data`
- * already parsed. Two keys rule out a third key hiding after the payload
- * (an escaped key name included); a repeated `payload` key is harmless,
- * since the spliced text parses to the same last value.
+ * already parsed. Its key count rules out distinct extra keys. The raw slice
+ * must also contain a single value, since parsing collapses repeated keys.
  */
 export function gatewayPayloadJson(
   data: string,
@@ -179,8 +178,27 @@ export function gatewayPayloadJson(
   const prefix = `{"event":${JSON.stringify(parsed.event)},"payload":`;
   if (!data.startsWith(prefix) || !data.endsWith("}")) return undefined;
   const payload = data.slice(prefix.length, -1);
-  // The replay writer puts this text on a single SSE data line.
-  return /[\r\n]/.test(payload) ? undefined : payload;
+  // The replay writer puts this text on a single SSE data line. The input
+  // has already passed JSON.parse, so a top-level comma starts another member.
+  if (/[\r\n]/.test(payload)) return undefined;
+  let depth = 0;
+  let inString = false;
+  for (let index = 0; index < payload.length; index++) {
+    const char = payload[index];
+    if (inString) {
+      if (char === "\\") index++;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === "{" || char === "[") {
+      depth++;
+    } else if (char === "}" || char === "]") {
+      depth--;
+    } else if (char === "," && depth === 0) {
+      return undefined;
+    }
+  }
+  return payload;
 }
 
 const serializedJson = new WeakMap<object, string>();

@@ -2,6 +2,11 @@ import { describe, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter, once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Writable } from "node:stream";
+import type { BackendId } from "@orkestrator/protocol/federation";
+import {
+  encodeMultiplexedNodeFrame,
+  encodeSseFrame,
+} from "@orkestrator/protocol/multiplexed-relay-events";
 
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout.js";
 import { createRelayClientEncoder } from "../../gateway-relay-encoding.js";
@@ -12,7 +17,12 @@ import {
 } from "../../gateway-support-core.js";
 
 import { NodeEventMultiplexer } from "./node-event-multiplexer.js";
-import { isLocalNetworkHost, relayHttp, relayedInvokeCommand } from "./node-relay.js";
+import {
+  isLocalNetworkHost,
+  relayHttp,
+  relayedInvokeCommand,
+  type RelayEventSink,
+} from "./node-relay.js";
 
 const body = (text: string) => Buffer.from(text, "utf8");
 
@@ -121,8 +131,8 @@ class PausedResponse extends Writable {
   private pending: (() => void) | undefined;
   private paused: boolean;
 
-  constructor(paused: boolean) {
-    super({ highWaterMark: 1, autoDestroy: false });
+  constructor(paused: boolean, highWaterMark = 1) {
+    super({ highWaterMark, autoDestroy: false });
     this.paused = paused;
   }
 
@@ -206,6 +216,37 @@ function source(sizes: number[], close: boolean, cancel = () => {}) {
 }
 
 describe("relay buffer ownership", () => {
+  test("a declared coded length over the cap streams decoded bytes before EOF", async () => {
+    const budget = new DynamicCompressionBufferBudget(1, 96 * MiB);
+    const reserve = spyOn(budget, "tryReserve");
+    const response = new PausedResponse(false);
+    let upstream!: ReadableStreamDefaultController<Uint8Array>;
+    const finished = once(response, "finish");
+    try {
+      await relayBody(
+        response,
+        budget,
+        () =>
+          new ReadableStream({
+            start(controller) {
+              upstream = controller;
+              controller.enqueue(new Uint8Array(8 * KiB));
+            },
+          }),
+        { ...CODED_HEADERS, "content-length": String(49 * MiB) },
+      );
+      await response.firstWrite.promise;
+      expect(response.status).toBe(200);
+      expect(response.headers["content-encoding"]).toBeUndefined();
+      expect(response.written).toBe(8 * KiB);
+      expect(reserve).not.toHaveBeenCalled();
+      upstream.close();
+      await finished;
+    } finally {
+      response.destroy();
+    }
+  });
+
   test("concurrent complete and overflowing bodies keep their reservations while writes are paused", async () => {
     const budget = new DynamicCompressionBufferBudget(4, 128 * KiB);
     const complete = new PausedResponse(true);
@@ -425,3 +466,71 @@ test.each(["drain", "deadline"])(
     }
   },
 );
+
+test("the multiplexer counts pending gzip and response bytes before accepting another frame", async () => {
+  const nodeId = "bk_leaf" as BackendId;
+  const data = JSON.stringify({ event: "updated", payload: "x".repeat(512) });
+  const maxQueuedBytes = Buffer.byteLength(encodeMultiplexedNodeFrame(nodeId, "c1", data));
+  const response = new PausedResponse(true, 4096);
+  const target = response as unknown as ServerResponse;
+  const metrics = new GatewayMetricsStore("on");
+  responseCompressionContexts.set(target, { mode: "on", acceptEncoding: "gzip" });
+  const encoder = createRelayClientEncoder(metrics, target);
+  const clock = installControlledTimeout(1_000);
+  const stopped = Promise.withResolvers<void>();
+  let leaf!: ReadableStreamDefaultController<Uint8Array>;
+  const mux = new NodeEventMultiplexer({
+    relayTarget: () => ({ baseUrl: "https://leaf.test", headers: {} }),
+    workspaceOpen: () => true,
+    keepaliveMs: 25_000,
+    maxQueuedBytes,
+    fetchImpl: (async (_url: unknown, init: RequestInit) => {
+      init.signal!.addEventListener("abort", () => stopped.resolve(), { once: true });
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            leaf = controller;
+          },
+        }),
+      );
+    }) as typeof fetch,
+  });
+  let sink!: RelayEventSink;
+  try {
+    mux.serve(
+      Object.assign(new EventEmitter(), { method: "GET" }) as IncomingMessage,
+      target,
+      new URL("https://command.test/__orkestrator/nodes/events?nodes=bk_leaf&workspace.bk_leaf=w"),
+      {
+        ...encoder,
+        openEventStream(...args) {
+          sink = encoder.openEventStream(...args);
+          return sink;
+        },
+      },
+    );
+    // Before zlib can run, its pending input already counts toward the bound.
+    expect(response.writableLength).toBe(0);
+    expect(sink.writableLength).toBeGreaterThan(0);
+    await response.firstWrite.promise;
+    expect(response.headers["content-encoding"]).toBe("gzip");
+    expect(response.writableLength).toBeGreaterThan(0);
+    expect(sink.writableLength).toBeGreaterThanOrEqual(response.writableLength);
+    expect(sink.needsDrain).toBe(false);
+    // This frame alone fits. Even after the codec writes, pending response
+    // bytes still put the total over budget.
+    leaf.enqueue(new TextEncoder().encode(encodeSseFrame({ id: "c1", data })));
+    await stopped.promise;
+    expect(mux.size).toBe(0);
+    expect(metrics.snapshot().compression.streamingActive).toBe(1);
+    const closed = once(response, "close");
+    expect(clock.advance()).toBe(1);
+    await closed;
+    expect(metrics.snapshot().compression.streamingActive).toBe(0);
+    clock.assertDrained();
+  } finally {
+    mux.closeAll();
+    response.destroy();
+    clock.restore();
+  }
+});

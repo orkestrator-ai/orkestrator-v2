@@ -88,13 +88,16 @@ describe("relaying another node's events on request", () => {
     expect(serializedJsonOf(frame)).toBe(JSON.stringify(frame));
   });
 
-  test("replays a multiline leaf SSE payload as a complete event", async () => {
+  test.each([
+    ["multiline payload", '{"kind":"deleted",\ndata: "resourceKey":"key"}'],
+    ["repeated payload key", 'null,"payload":{"kind":"deleted","resourceKey":"key"}'],
+  ])("normalizes a leaf frame with a %s before replay", async (_case, payloadText) => {
     const { command, leaf } = await commandWithLeaf();
     const event = "change-projection-changed";
     command.portal.events.watch({ nodeId: "bk_leaf", prefixes: [event] });
     await settle(40);
     const text = new TextEncoder().encode(
-      `id: c100\ndata: {"event":"${event}","payload":{"kind":"deleted",\ndata: "resourceKey":"key"}}\n\n`,
+      `id: c100\ndata: {"event":"${event}","payload":${payloadText}}\n\n`,
     );
     for (const stream of leaf.streams) stream.enqueue(text);
     await settle(40);
@@ -113,6 +116,7 @@ describe("relaying another node's events on request", () => {
     try {
       const encoded = replay.append(relayedName, frame).message.toString();
       const data = parseSseBlock(encoded).data;
+      expect(data).toBe(JSON.stringify({ event: relayedName, payload: expected }));
       expect(data && parseGatewayEventData(data)).toEqual({
         event: relayedName,
         payload: expected,

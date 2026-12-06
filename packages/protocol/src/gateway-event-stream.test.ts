@@ -321,7 +321,7 @@ describe("payload text for a relay that forwards it unchanged (G-11)", () => {
     for (const payload of [
       { resource: "environment", id: "e1", revision: 3 },
       [1, "two", { three: null }],
-      'text with "quotes" and \\ and \u00e9',
+      'text with "quotes", {braces}, [brackets], \\ and \u00e9',
       0,
       false,
       null,
@@ -349,13 +349,14 @@ describe("payload text for a relay that forwards it unchanged (G-11)", () => {
     }
   });
 
-  test("a repeated payload key splices to the same value JSON.parse kept", () => {
-    const data = '{"event":"x","payload":1,"payload":{"kept":true}}';
-    const text = sliced(data);
-    // The relay always splices the text as its frame's last key, `payload`.
-    expect(JSON.parse(`{"nodeId":"n","payload":${text}}`).payload).toEqual(
-      JSON.parse(data).payload,
-    );
+  test("repeated envelope keys have no raw payload slice", () => {
+    for (const data of [
+      '{"event":"x","payload":1,"payload":{"kept":true}}',
+      '{"event":"x","payload":[],"payl\\u006fad":true}',
+      '{"event":"x","payload":{"nested":true},"event":"x"}',
+    ]) {
+      expect(sliced(data)).toBeUndefined();
+    }
   });
 
   test("the stream state hands the slice back only when asked to", () => {

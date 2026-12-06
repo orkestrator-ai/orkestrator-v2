@@ -543,7 +543,7 @@ describe("relayed invoke bodies (G-6)", () => {
     expect(leaf.seen.at(-1)?.body.equals(Buffer.from(body))).toBe(true);
   });
 
-  test("malformed, refused and oversized bodies are refused before the leaf sees them", async () => {
+  test("malformed and disallowed invokes are refused before the leaf sees them", async () => {
     const leaf = await fakeLeaf((_request, response) => {
       response.writeHead(200, { "content-type": "application/json" });
       response.end('{"result":null}');
@@ -576,13 +576,12 @@ describe("relayed invoke bodies (G-6)", () => {
         )
       ).status,
     ).toBe(403);
-    const oversized = await relayedInvoke(
-      info.url,
-      info.token,
-      null,
-      JSON.stringify({ command: "get_projects", args: { text: "x".repeat(49 * 1024 * 1024) } }),
-    );
-    expect(oversized.status).toBe(413);
+    expect(leaf.seen).toHaveLength(0);
+  });
+
+  test("an oversized Content-Length gets a complete 413 without an upload", async () => {
+    const leaf = await fakeLeaf((_request, response) => response.end());
+    const { info } = await commandFor(leaf.baseUrl);
     const declared = await requestUrl(invokeUrl(info.url), {
       method: "POST",
       headers: {
@@ -591,6 +590,59 @@ describe("relayed invoke bodies (G-6)", () => {
       },
     });
     expect(declared.status).toBe(413);
+    expect(declared.json()).toEqual({ error: "The relayed request is too large." });
+    expect(leaf.seen).toHaveLength(0);
+  });
+
+  test("an in-flight chunked upload gets a complete 413 after crossing the limit", async () => {
+    const leaf = await fakeLeaf((_request, response) => response.end());
+    const { info } = await commandFor(leaf.baseUrl);
+    const chunk = Buffer.alloc(1024 * 1024, "x");
+    const refused = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      let receivedRefusal = false;
+      const request = httpRequest(
+        invokeUrl(info.url),
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${info.token}`,
+            "content-type": "application/json",
+            "transfer-encoding": "chunked",
+          },
+        },
+        (response) => {
+          receivedRefusal = response.statusCode === 413;
+          let body = "";
+          response.setEncoding("utf8");
+          response.on("data", (text: string) => {
+            body += text;
+          });
+          response.once("aborted", () => reject(new Error("Incomplete relay refusal")));
+          response.once("error", reject);
+          response.once("end", () => resolve({ status: response.statusCode ?? 0, body }));
+        },
+      );
+      request.once("error", (error: NodeJS.ErrnoException) => {
+        if (!receivedRefusal || (error.code !== "EPIPE" && error.code !== "ECONNRESET")) {
+          reject(error);
+        }
+      });
+      // Keep only one chunk outstanding until the limit; then cross it while
+      // there is still a suffix and a terminating chunk on the wire.
+      let remaining = 48;
+      const writeNext = (error?: Error | null) => {
+        if (error) return;
+        if (remaining-- > 0) request.write(chunk, writeNext);
+        else {
+          request.write(chunk.subarray(0, 1));
+          request.end(chunk);
+        }
+      };
+      request.setTimeout(3_000, () => request.destroy(new Error("Relay refusal timed out")));
+      writeNext();
+    });
+    expect(refused.status).toBe(413);
+    expect(JSON.parse(refused.body)).toEqual({ error: "The relayed request is too large." });
     expect(leaf.seen).toHaveLength(0);
   });
 });

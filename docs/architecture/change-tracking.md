@@ -38,6 +38,15 @@ ones are recomputed after each settled environment scan for
 `gitScopeDemandTtlMs` (2 min) after the last read. Their resource keys are
 `<scope>/environment/<environmentId>/live` (`commit/environment/<id>@<sha>/pinned`).
 
+The scopes one scan refreshes share their reads (`GitScanShare`, efficiency
+plan 3003): `HEAD` and, when a `pull-request` scope is demanded, its base
+branch's refs resolve in one `git cat-file --batch-check`, and the filter
+configuration is read once. A tree-mode scope (`committed-net`,
+`pull-request`) whose two commits, checkout incarnation and Git version match
+its last published answer keeps that answer and runs no Git; a merge base is
+remembered by its two tips. Three demanded scopes cost 5 Git processes per
+unchanged scan, 10 before. A read always recomputes.
+
 A view reads a resource once and then follows its events, so reads say nothing
 about whether it is still open. The first scan past the window therefore does
 not recompute: it marks the resource stale and sends a `reset` event
@@ -1138,8 +1147,14 @@ mtime and ctime were already `STAT_SETTLE_WINDOW_MS` (2 s) old when it was
 read. A younger file is read on every capture, because a same-size rewrite
 inside one filesystem timestamp tick leaves the stamp unchanged (Git's
 "racily clean" case). A watcher hint for a path drops that path's entry, so
-the next capture reads it whatever its stamp says. Container captures still
-hash every file in place. Comparisons memoise line counts by blob pair in a
+the next capture reads it whatever its stamp says. Container captures apply
+the same rule inside the container (efficiency plan 3003, S-8): the capture
+helper receives each settled regular file's previous stamp and blob id and
+answers a matching file unread. A container read counts as settled only if
+its mtime also has a sub-second part, because a filesystem with whole-second
+timestamps cannot tell two writes in one second apart, and one capture every
+ten minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) trusts no stamp. The helper
+travels with every `docker exec`, so it needs no image capability. Comparisons memoise line counts by blob pair in a
 bounded LRU (`snapshot-diff.ts`; 8,192 entries, 4 MiB estimated); a hit is
 used only while the store still holds both blobs, and unavailable bodies and
 `cpu-budget` limits are never cached.
@@ -1300,7 +1315,12 @@ Recorded so no capability is advertised beyond what is implemented:
   paths `git-filter-unsupported`.
 - Two live identities whose counts are equal share one measurement row; the
   identity id hashes the endpoint blobs, so bodies never mix.
-- A thread segment's recorded edit activity (`operation-volume`) is summed from
+- A thread segment's recorded edit activity (`operation-volume`) is folded
+  from each turn's items in thread order (`operation-volume.ts`). A turn's
+  items are cached until the ledger writes one of their inputs (its operation
+  list, an operation row, a selection, any retirement), bounded at 4,096
+  turns and 16 MiB, so an evidence pull late in a long thread costs what an
+  early one does (efficiency plan 3003, S-5). It is summed from
   the operations still retained, so a thread older than the archive window reports
   only its recent activity once it next publishes one. Its net result is
   unaffected, because that comes from the pinned baseline.

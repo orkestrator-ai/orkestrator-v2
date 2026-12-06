@@ -353,8 +353,11 @@ non-required failing check); merged PRs return `UNKNOWN`, which is not ready.
 Every `gh` call the monitor makes draws on the GitHub user's budget (5,000
 GraphQL points an hour, shared by every token, app, agent and machine signed
 in as that user), so a busy account can run it dry. The monitor batches open
-local PRs into one query per credential and polls quiet PRs every two minutes
-to spend less (`commands/pr-monitor-batch.ts`). When GitHub still refuses:
+PRs into one query per credential and polls quiet PRs every two minutes to
+spend less (`commands/pr-monitor-batch.ts`). A container's PRs join the
+host's batch when the host's credential can read them, and otherwise one batch
+per container that runs in that container with its own credential, so a
+container with several open PRs costs one `docker exec` per poll round. When GitHub still refuses:
 
 - The refused scope (the host's local `gh` credential, or one container)
   cools down. With no retry timing from `gh` the cooldown is two minutes,

@@ -148,7 +148,7 @@ second.
 | --- | --- | --- | --- | --- | --- |
 | 3001 | [3001-launch-path.md](3001-launch-path.md) | not-started | — | D-2, D-3, D-4, D-9, D-10 | Measure desktop launch end to end, then take the login shell, permission splash, double toolchain pass and double remote dial off the path to the first window. |
 | 3002 | [3002-react-compiler-decision.md](3002-react-compiler-decision.md) | not-started | 2004 | U-3 | Decide whether the React Compiler is applied in the build or its rules stay lint-only, with a measurement. |
-| 3003 | [3003-idle-tabs-container-prs-and-scope-scans.md](3003-idle-tabs-container-prs-and-scope-scans.md) | not-started | 1001 | L-2, L-5, L-7, S-5, S-7, S-8 | Relax the idle tmux tab poll, batch container PR reads, memoise operation volume, share Git scope reads, stamp-skip container captures. |
+| 3003 | [3003-idle-tabs-container-prs-and-scope-scans.md](3003-idle-tabs-container-prs-and-scope-scans.md) | done | 1001 | L-2, L-5, L-7, S-5, S-7, S-8 | Relax the idle tmux tab poll, batch container PR reads, memoise operation volume, share Git scope reads, stamp-skip container captures. |
 | 3004 | [3004-test-concurrency.md](3004-test-concurrency.md) | not-started | 1005 | V-1 (pressure gate), V-7 | Run the two-concurrent-runs experiment the pressure gate waits on, and split the root test group into DOM and node invocations. |
 
 ## Finding to item

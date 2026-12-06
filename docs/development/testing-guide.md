@@ -1150,7 +1150,13 @@ Generate the reference before making the change; no artifact is committed
   (reuse of already-decoded records) and `storageBytes` (what those reads
   fetched from SQLite; cache-served reads fetch nothing). The test holds every attempt to a
   per-domain budget (`STORAGE_PER_ATTEMPT` in `recurring-baseline.test.ts`),
-  so one extra read per pass fails it.
+  so one extra read per pass fails it. `tmuxTabs`
+  (`recurring-baseline-tmux.ts`) runs the real claude-tmux tab loop
+  (`TmuxSession`) of one bound idle tab, local and in a container (no
+  doorbell, a confirmed doorbell, and a confirmed doorbell on a tmux that
+  refuses the `session-closed` ring), with mail presence asking every 2 s,
+  and reports spawns per idle minute and presence's answers (efficiency plan
+  3003).
 
 It is a call-count model, not a profile. It does not measure durations, CPU,
 RSS or I/O bytes; provider, transcript and storage cost behind the modelled

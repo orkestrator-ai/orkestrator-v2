@@ -2411,6 +2411,7 @@ ring) once per container, and a ring wakes every tab loop of that container.
 | Busy, or within eight quiet ticks of activity | either | one snapshot every 250 ms |
 | Idle | no (older image, unarmed, demoted) | one snapshot a second; liveness every other one |
 | Idle | yes | a ring reads at once; otherwise one safety snapshot every 2.5 s with liveness and the pane (`TMUX_SIGNALLED_IDLE_INTERVAL_MS`) |
+| Idle, bound, alive | yes, and the session-closed ring is armed | a ring reads at once; otherwise one safety snapshot every 30 s (`TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS`) |
 
 A ring only ends a wait early, and a woken loop still keeps 250 ms after its
 previous read, so a container can never cause more reads than the per-tick
@@ -2418,6 +2419,26 @@ poll. A safety read that finds a hook file no ring announced, with still no
 ring by the next read, revokes the credential (`missed-change`); the container
 is armed again after 5 min. Diagnostics report it as the `tmux-hook-signal`
 signal source. Host tabs have no doorbell (their listings are syscalls).
+
+A tab whose doorbell is confirmed also arms tmux's own end-of-session ring,
+once per loop on its first signalled idle tick (`tmuxLifecycleRingArgs`,
+efficiency plan 3003): `set-option -s exit-empty
+off` and a global `session-closed[4711]` hook that runs the same
+`orkestrator-state-signal hook` (if present, in the background). tmux runs it
+when any session on the server ends, by exit or `kill-session`, the last one
+included (exit-empty off keeps the server up to run it). With that armed, a
+bound idle tab whose last liveness read said alive waits 30 s between safety
+reads instead of 2.5 s: a session ending rings within the ring's latency, and
+anything Claude does rings through its own hooks. Mail presence takes the
+tab's last alive answer at any age while the tab sits in that watched wait
+(`recentLiveness`); a wake or a container end withdraws it at once, and a
+`docker events` container death answers absent. A tmux that refuses the hook
+(older than 3.x) keeps 2.5 s. A pane-activity hook was not used: tmux raises
+activity alerts only for attached sessions, and the tab's is detached.
+
+A local tab asks tmux for liveness and the pane in one invocation
+(`has-session -t S ; capture-pane -t S -p -J`); a failed sequence falls back
+to a lone `has-session`, so a missing session still answers dead.
 
 Measured with `apps/backend/scripts/tmux-exec-count.ts` (the real loop against
 a fake container, 600 simulated seconds per tab): idle 1.85 execs/s before,

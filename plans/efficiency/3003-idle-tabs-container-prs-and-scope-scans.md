@@ -3,13 +3,13 @@ id: 3003
 title: "Idle tmux tabs, container PR reads and change-tracking scans"
 phase: 3
 plan: "L-2, L-5, L-7, S-5, S-7, S-8"
-status: not-started
+status: done
 depends_on: [1001]
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-05
+owner: "build pipeline (efficiency 3003)"
+branch: "scope-scans-a68324b6efa2-r1"
+pr: "opened by this branch's pipeline"
+updated: 2026-12-06
 ---
 
 # 3003 · Idle tmux tabs, container PR reads and change-tracking scans
@@ -45,25 +45,25 @@ drive the per-tab tmux loop, so L-2 is on top of that figure.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **Baseline, tmux.** Extend `apps/backend/scripts/recurring-baseline.ts` to drive the tmux tab loop for idle local and container tabs, and record spawns per idle minute.
-- [ ] **L-5.** Ask tmux for both answers in one invocation. This part is small and has no cadence change.
-- [ ] **L-2.** Ring the doorbell from tmux `session-closed` and pane-activity hooks, stretch the signalled-idle read towards the 30 s safety interval the Claude state poll uses, and let mail presence accept the doorbell-confirmed state in place of a read under 3 s old. See Decisions.
-- [ ] **L-7.** Use the host batch reader for a container PR when the host holds a token entitled to the repository; otherwise read all of a container's PRs in one exec. See Needs live evidence.
-- [ ] **Baseline, change tracking.** Extend `scripts/efficiency/ledger-scale.ts` (or add a workload) to a thread of several hundred turns, and record the time and SQLite statements of one evidence pull at the start and the end of the thread. Add a counter of git processes per environment scan with three demanded scopes.
-- [ ] **S-5.** Cache each finished turn's contribution to operation volume by its measurement id, with a count bound, and add the live turn's delta; or recompute the total only at turn end.
-- [ ] **S-7.** Read HEAD and the filter inputs once per scan and share them across scopes; skip a tree-mode scope whose oids did not move.
-- [ ] **S-8.** Pass each path's previous stat stamp to the in-container capture helper so it can skip unchanged files, as the host executor does. Gate it on an image capability so older images keep the full read.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **Baseline, tmux.** Extend `apps/backend/scripts/recurring-baseline.ts` to drive the tmux tab loop for idle local and container tabs, and record spawns per idle minute.
+- [x] **L-5.** Ask tmux for both answers in one invocation. This part is small and has no cadence change.
+- [x] **L-2.** Ring the doorbell from tmux `session-closed` ~~and pane-activity~~ hooks (pane-activity struck 2026-12-06, see Notes), stretch the signalled-idle read towards the 30 s safety interval the Claude state poll uses, and let mail presence accept the doorbell-confirmed state in place of a read under 3 s old. See Decisions.
+- [x] **L-7.** Use the host batch reader for a container PR when the host holds a token entitled to the repository; otherwise read all of a container's PRs in one exec. See Needs live evidence.
+- [x] **Baseline, change tracking.** Extend `scripts/efficiency/ledger-scale.ts` (or add a workload) to a thread of several hundred turns, and record the time and SQLite statements of one evidence pull at the start and the end of the thread. Add a counter of git processes per environment scan with three demanded scopes.
+- [x] **S-5.** Cache each finished turn's contribution to operation volume by its measurement id, with a count bound, and add the live turn's delta; or recompute the total only at turn end.
+- [x] **S-7.** Read HEAD and the filter inputs once per scan and share them across scopes; skip a tree-mode scope whose oids did not move.
+- [x] **S-8.** Pass each path's previous stat stamp to the in-container capture helper so it can skip unchanged files, as the host executor does. ~~Gate it on an image capability so older images keep the full read.~~ (Struck 2026-12-06: the helper is not in the image; it travels inline with every `docker exec`, so every image runs the same helper and there is nothing to gate. See Notes.)
 
 ## Tests
 
-- [ ] The harness shows fewer spawns per idle minute for a signalled idle tab, and the same liveness answers.
-- [ ] A tmux session that ends while its tab is idle is detected through the hook within the old 2.5 s bound; with the hook unavailable the loop falls back to the old cadence.
-- [ ] Mail presence reports a doorbell-confirmed idle tab as present, and a tab whose container died as absent (the `docker events` follower already reports that).
-- [ ] A container PR poll with several open PRs issues one read.
-- [ ] One evidence pull late in a long thread costs the same order of work as one early in it; the published volume equals the full recomputation on a property test over random turn sequences.
-- [ ] A scan with unchanged oids spawns no git process for tree-mode scopes.
-- [ ] A container capture with unchanged files reads none of them, and a file whose content changed with the same size is still detected (the stamp includes mtime and the helper falls back to hashing when the stamp is unreliable).
+- [x] The harness shows fewer spawns per idle minute for a signalled idle tab, and the same liveness answers.
+- [x] A tmux session that ends while its tab is idle is detected through the hook within the old 2.5 s bound; with the hook unavailable the loop falls back to the old cadence.
+- [x] Mail presence reports a doorbell-confirmed idle tab as present, and a tab whose container died as absent (the `docker events` follower already reports that).
+- [x] A container PR poll with several open PRs issues one read.
+- [x] One evidence pull late in a long thread costs the same order of work as one early in it; the published volume equals the full recomputation on a property test over random turn sequences.
+- [x] A scan with unchanged oids spawns no git process for tree-mode scopes.
+- [x] A container capture with unchanged files reads none of them, and a file whose content changed with the same size is still detected (the stamp includes mtime and the helper falls back to hashing when the stamp is unreliable).
 
 ## Invariants to keep
 
@@ -91,8 +91,8 @@ drive the per-tab tmux loop, so L-2 is on top of that figure.
 
 ## Done when
 
-- [ ] Before and after spawn counts per idle minute, and before and after evidence-pull cost on a long thread, are in Notes.
-- [ ] Each box is ticked or struck with a dated reason.
+- [x] Before and after spawn counts per idle minute, and before and after evidence-pull cost on a long thread, are in Notes.
+- [x] Each box is ticked or struck with a dated reason.
 
 ## Validation
 
@@ -114,4 +114,113 @@ session ends while unviewed, mail delivered to an idle tab.
 
 ## Notes
 
+### Drift (re-opened on `064bbf4bb`, 2026-12-06)
+
+Every cited site was where the report put it or within a few lines; no
+finding was wrong or already fixed. The tmux loop is
+`TmuxSession.spawnPollLoop` at `session-manager.ts:683` (cited `:694`), its
+liveness cadence at `:722-725` and the signalled-idle interval at `:907`;
+`TMUX_SIGNALLED_IDLE_INTERVAL_MS` is at `shared.ts:72`. The local poll
+snapshot is `backend.ts:446-468`. In `git-scopes.ts` `compute` starts at
+`:351` (cited `:304-333`, which is now `runner` and `resolve`); the merge base
+is at `:417` and the filter read at `:438`. In `capture.ts` the container
+helper is `:487-569` and its `describe` `:691`. The rest matched.
+
+### Measurements
+
+**Idle tmux tabs** (`apps/backend/scripts/recurring-baseline-tmux.ts`, the
+real `TmuxSession` loop on a manual clock, a 5-minute idle window after a
+30 s warm-up, mail presence asking every 2 s with `livenessMaxAgeMs` 3 s).
+Before is the base commit's tmux sources under the same harness.
+
+| Tab | Spawns per idle minute, before | After | Presence answers (alive / asked), before and after | Presence probes |
+| --- | --- | --- | --- | --- |
+| Local | 49.8 | 39.8 | 150 / 150 | 0 |
+| Container, no doorbell | 59.8 | 59.8 | 150 / 150 | 0 |
+| Container, doorbell confirmed | 23.8 | 1.8 | 150 / 150 | 0 |
+| Container, doorbell confirmed, tmux refuses the ring | 23.8 | 23.8 | 150 / 150 | 0 |
+
+**Long-thread evidence pull** (`scripts/efficiency/long-thread-volume.ts`,
+400 turns, one structured edit each; medians of the first and last five
+pulls). Durations are wall time on a shared Linux host.
+
+| Pull | Before | After |
+| --- | --- | --- |
+| Early (turns 1–5) | 2.82 ms, 124 statements | 2.41–2.77 ms, 103 statements |
+| Late (turns 396–400) | 10.57 ms, 2,889 statements | 2.36–4.30 ms, 103 statements |
+
+**Git scopes** (same script, three demanded scopes: `uncommitted-net`,
+`staged`, `committed-net`): 10 Git processes per unchanged scan before, 5
+after (one `cat-file` for HEAD, one filter `config` read, the two worktree
+diffs and the untracked listing; `committed-net` runs none).
+
+**Container captures**: an unchanged settled file is no longer read in the
+container (`capture-container-stat-reuse.test.ts`: four paths, three regular
+files answered from their stamps on the second pass, the symlink read).
+
+### Decisions taken
+
+- **L-2.** The signalled-idle read stretches to 30 s
+  (`TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS`) only when the doorbell is
+  confirmed, tmux accepted the `session-closed` ring, the transcript is bound
+  and the last liveness read said alive. Mail presence takes that last alive
+  answer at any age while the tab is in that wait; a wake or container end
+  withdraws it at once. A tmux that refuses the hook keeps 2.5 s; an
+  unconfirmed doorbell keeps 1 s.
+- **S-5.** Each turn's volume items are cached until the ledger writes one of
+  their inputs (the turn's operation list, an operation row, a selection one
+  of them was read through, or any retirement), bounded at 4,096 turns and
+  16 MiB. Each item carries the contribution's measurement id, and a
+  superseded measurement is a selection swap, which drops the turn, so a
+  cached contribution is never served for a measurement that is no longer
+  selected. The fold runs over the items in thread order on every publish
+  (`addLineCounts` is not associative, so no partial sums are kept); a
+  property test over random turn sequences, with edits that finish in later
+  turns, holds the published volume to the full recomputation and fails when
+  invalidation is turned off.
+- **S-8.** The stamp skip applies on every image, with a full hash every
+  10 minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) and coarse timestamps never
+  trusted (a read settles only if its mtime has a sub-second part).
+
+### Deviations from the item
+
+- **L-2, pane-activity hook (struck 2026-12-06).** tmux raises activity
+  alerts (`alert-activity`) only for attached clients' sessions, and a
+  claude-tmux tab's session is detached, so the hook never fires (checked on
+  tmux 3.8). What it would have announced is Claude's own work, which
+  already rings the doorbell through Claude's hooks; the 30 s safety read
+  stays as the backstop.
+- **S-8, image capability (struck 2026-12-06).** The capture helper is
+  inline JavaScript sent with each `docker exec ... node -e`, not a file in
+  the image, so no image can hold an older helper. Coarse timestamps are
+  handled in the helper instead, and the periodic full hash bounds the rest.
+  No image file changed, so the image smoke does not apply.
+- **S-8, pre-existing bug fixed.** The helper's ancestor walk passed a
+  Buffer to `process.chdir`, which accepts only a string, so every file
+  below the worktree root was omitted from container captures as
+  `unreadable` (on the base commit too). It now decodes the directory name
+  as UTF-8 and refuses a name that does not round-trip. The new tests
+  compare container and host manifests with a nested file.
+- **Branch name.** The pipeline named the branch
+  (`scope-scans-a68324b6efa2-r1`) without the ID; the ID is in every commit
+  title and goes in the PR title.
+
+### Needs live evidence
+
+- L-7's host batch read for a container PR against a real repository with a
+  real token: not attempted (it uses the user's GitHub account). The
+  agent-side proof is `pr-monitor-container-batch.test.ts` with a stubbed
+  reader. Put it in the PR's Needs a look.
+- The `session-closed` ring inside a real container on the live stack, and
+  the inactive-environment path on a `dev:test` profile (an idle tab, a tab
+  whose session ends while unviewed, mail delivered to an idle tab): see the
+  work log for what ran.
+
 ## Work log
+
+- 2026-12-06: L-2 and L-5 with the tmux harness phase (`372ba7e0c`); L-7
+  (`10dc2ba2e`); S-5 and the long-thread harness (`f933a3241`); S-7
+  (`41363ef6e`); S-8 and the helper's nested-path fix (`48c2819be`). Docs:
+  `change-tracking.md`, `container-lifecycle.md`, `recurring-work.md`,
+  `github-pull-requests.md`, `testing-guide.md`, `efficiency-harness.md`;
+  to-do 0048 task 12.

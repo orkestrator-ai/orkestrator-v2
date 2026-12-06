@@ -25,6 +25,14 @@ import {
   isSafeCapabilityRelativePath,
 } from "@orkestrator/protocol/capability-resources";
 
+import {
+  CAPABILITY_PLUGIN_MARKER_FILE as CAPABILITY_MARKER_FILE,
+  CAPABILITY_PLUGIN_LOCATION_INDEX as CAPABILITY_LOCATION_INDEX,
+  capabilityTreeDigest as treeDigest,
+  isCapabilityMarker as isMarkerPath,
+} from "@orkestrator/protocol/node/capability-session-plugin";
+export { CAPABILITY_MARKER_FILE, CAPABILITY_LOCATION_INDEX, treeDigest, isMarkerPath };
+
 export class CapabilityError extends Error {
   constructor(
     readonly code:
@@ -56,10 +64,6 @@ export interface PackageFile {
 
 /** Directory names never read into a package. */
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", ".DS_Store"]);
-/** Marker files Orkestrator itself writes; excluded from digests. */
-export const CAPABILITY_MARKER_FILE = ".orkestrator-capability.json";
-export const CAPABILITY_LOCATION_INDEX = ".orkestrator-capabilities.json";
-
 function isInside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
@@ -114,29 +118,9 @@ export function sha256Digest(data: Buffer | string): string {
   return `sha256:${sha256Hex(data)}`;
 }
 
-/**
- * The content digest of a file tree: paths, the executable bit and each
- * file's hash, in path order. Independent of timestamps, owners and the
- * order the filesystem lists entries in.
- */
-export function treeDigest(
-  files: ReadonlyArray<Pick<PackageFile, "path" | "executable" | "sha256">>,
-): string {
-  const lines = [...files]
-    .filter((file) => !isMarkerPath(file.path))
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .map((file) => `${file.path}\0${file.executable ? 1 : 0}\0${file.sha256}\n`);
-  return sha256Digest(lines.join(""));
-}
-
 /** Code-point order: the same on every machine and locale. */
 function byPath(a: { path: string }, b: { path: string }): number {
   return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
-}
-
-export function isMarkerPath(relative: string): boolean {
-  const base = relative.split("/").pop() ?? relative;
-  return base === CAPABILITY_MARKER_FILE || base === CAPABILITY_LOCATION_INDEX;
 }
 
 export interface ReadTreeOptions {

@@ -1169,7 +1169,7 @@ and the result it submits. The supervisor takes session labels, phases,
 result kinds and the read-only and guarded boundaries from it. The built-in
 Build Pipeline graph template (`@orkestrator/protocol/graphs/builtins`,
 plan item 108) describes the same stages, and
-`graph-builtin-templates.test.ts` pins the two together with the routing
+`graph/builtin-templates.test.ts` pins the two together with the routing
 rules (`stageAfterReview`, `verificationPassed`,
 `pullRequestNeedsConflictResolution`), the default and maximum iterations,
 the reviewer cap and the saved step defaults. Change a stage, a rule or a

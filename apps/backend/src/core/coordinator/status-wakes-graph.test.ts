@@ -2,7 +2,7 @@
  * Graph run status wakes (items 208 and 214, D6) on the real mail world: a
  * coordinator that launched a run hears once when it ends, and nothing about
  * runs it did not launch. Waits are covered by
- * `graph-run-coordinator-status.test.ts`. Storage, routes, budgets and the injection drain are production
+ * `graph/run-coordinator-status.test.ts`. Storage, routes, budgets and the injection drain are production
  * code; only the agents, the clock and the timers are simulated.
  */
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
@@ -12,7 +12,7 @@ import {
   COORDINATOR_STATUS_COALESCE_MS,
   type CoordinatorStatusWakeTimers,
 } from "./status-wakes.js";
-import { graphRunFixture } from "../graph-run-test-support.js";
+import { graphRunFixture } from "../graph/run-test-support.js";
 
 class ManualTimers implements CoordinatorStatusWakeTimers {
   private current = Date.now();
@@ -127,7 +127,7 @@ describe("graph run status wakes", () => {
     expect(current.wakes(coordinator)).toBe(0);
 
     // Ended: exactly one wake, then nothing (waits are item 208's
-    // graph-run-coordinator-status.test.ts).
+    // graph/run-coordinator-status.test.ts).
     await saveRun(current, worker, {
       status: "complete",
       activations: [],

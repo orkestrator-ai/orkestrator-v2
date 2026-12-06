@@ -175,7 +175,7 @@ describe("/event/subscribe", () => {
       status: "connected",
       revision: before,
       observe: true,
-      // Frames carry state and transcript revisions (to-do 8102 task 2).
+      // Frames carry state and transcript revisions (push-events.md, design D7).
       revisions: 1,
     });
   });

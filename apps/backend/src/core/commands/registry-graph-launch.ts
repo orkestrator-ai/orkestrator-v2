@@ -6,7 +6,7 @@ import {
 } from "@orkestrator/protocol/contract/domains/graphs";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { GraphLaunchError, type GraphRunLaunchService } from "../graph-run-launch.js";
+import { GraphLaunchError, type GraphRunLaunchService } from "../graph/index.js";
 
 /**
  * Graph launches from the app (item 214; shapes in

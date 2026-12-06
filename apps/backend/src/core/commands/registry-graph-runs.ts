@@ -40,10 +40,15 @@ import {
 } from "@orkestrator/protocol/contract/domains/graphs";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { GraphAgentQuestionError, type GraphAgentQuestions } from "../graph-agent-questions.js";
-import { GraphHumanAnswerError, type GraphHumanAnswers } from "../graph-node-human.js";
-import { GraphRunRewindError } from "../graph-run-rewind.js";
-import { GraphRunServiceError, type GraphRunService } from "../graph-run-service.js";
+import {
+  GraphAgentQuestionError,
+  type GraphAgentQuestions,
+  GraphHumanAnswerError,
+  type GraphHumanAnswers,
+  GraphRunRewindError,
+  GraphRunServiceError,
+  type GraphRunService,
+} from "../graph/index.js";
 
 /**
  * Graph run commands. The run view's reads and controls (item 211; shapes in

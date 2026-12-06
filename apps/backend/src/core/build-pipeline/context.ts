@@ -150,7 +150,7 @@ export type BuildPipelineServiceOptions = {
   branchPushState?: (environmentId: string) => Promise<BranchPushState>;
   /**
    * The build found its pull request merged (`persistPullRequest`): queues the
-   * `merged` label for a Linear-sourced build's issue (`linear-merged-label.ts`).
+   * `merged` label for a Linear-sourced build's issue (`linear/merged-label.ts`).
    * Must not throw or wait on Linear. Absent: the PR monitor and the startup
    * sweep still queue it.
    */
@@ -181,7 +181,7 @@ export type BuildPipelineServiceOptions = {
   ) => Promise<void>;
   /**
    * Downloads a Linear-sourced build's ticket files into its workspace before
-   * the Build prompt (`linear-files/service.ts`). Bounded in time and never
+   * the Build prompt (`linear/files-service.ts`). Bounded in time and never
    * throws. Absent: the prompt only names the links.
    */
   prepareLinearFiles?: (

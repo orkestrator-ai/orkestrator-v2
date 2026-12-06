@@ -42,8 +42,7 @@ import type { WorkflowResultKind } from "@orkestrator/protocol/workflow-results"
 import { isAgentBranchFenceError } from "../agent-branch-commits.js";
 import { AgentBranchRunner } from "../agent-branch-runner.js";
 import { agentBranchSettled, type AgentBranchPollGate } from "../agent-branch-types.js";
-import type { GraphAgentProviders } from "../graph-agent-providers.js";
-import { createGraphRunTranscriptCapture } from "../graph-run-transcripts.js";
+import { type GraphAgentProviders, createGraphRunTranscriptCapture } from "../graph/index.js";
 import type { AppConfig, Environment } from "../models.js";
 import { MultiReviewProgressTracker } from "../review/index.js";
 import { SuborkBranchHost, SuborkFenceError, type SuborkHostDependencies } from "./subork-host.js";

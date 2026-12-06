@@ -1,5 +1,5 @@
 /**
- * The bridge's change signal (to-do 8102 task 2, design D7).
+ * The bridge's change signal (push-events.md, design D7).
  *
  * Two revisions per session, moved by the helpers below and announced on
  * `GET /event/subscribe?observe=1`:

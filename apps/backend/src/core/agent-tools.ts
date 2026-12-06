@@ -63,7 +63,7 @@ import {
   registerWorkflowResultTools,
   type WorkflowResultService,
 } from "./workflows/index.js";
-import type { GraphActivationToolHost } from "./graph-agent-tools.js";
+import type { GraphActivationToolHost } from "./graph/index.js";
 import {
   authenticatePipelineWorkerMailCapability,
   type BuildPipelineKeyInformationHost,
@@ -75,8 +75,8 @@ import { registerKeyInformationTools } from "./build-pipeline/key-information-to
 import {
   LINEAR_FILE_WORKFLOW_MCP_PATH,
   LINEAR_FILE_WRITE_RESULT_KINDS,
-} from "./linear-files/authorization.js";
-import { registerLinearFileTool, type LinearFileToolHost } from "./linear-files/tool.js";
+} from "./linear/files-authorization.js";
+import { registerLinearFileTool, type LinearFileToolHost } from "./linear/files-tool.js";
 import {
   registerAutoPipelineTool,
   type AutoPipelineToolHost,

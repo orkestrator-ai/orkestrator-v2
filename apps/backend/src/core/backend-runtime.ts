@@ -24,9 +24,12 @@ import { GitHubCliSelection } from "./git/index.js";
 import { PrMonitorRuntime, type PrMonitorRuntimeOptions } from "./git/pr-monitor-runtime.js";
 import { IntegrationLocks } from "./integration-locks.js";
 import { GitHubCompletionComments } from "./github-completion-comments.js";
-import { LinearCompletionComments } from "./linear-completion-comments.js";
-import type { LinearDrainClock } from "./linear-write-drain.js";
-import { LinearMergedLabels, type LinearMergedLabelsOptions } from "./linear-merged-label.js";
+import {
+  LinearCompletionComments,
+  LinearMergedLabels,
+  type LinearDrainClock,
+  type LinearMergedLabelsOptions,
+} from "./linear/index.js";
 import { LocalServerRuntime, type LocalServerRuntimeOptions } from "./local-server-runtime.js";
 import { PublicApiReconciliations } from "./public-api/index.js";
 import { TerminalRuntime, type TerminalRuntimeOptions } from "./terminals/index.js";

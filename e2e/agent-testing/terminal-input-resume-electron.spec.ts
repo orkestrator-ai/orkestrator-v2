@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { closeElectronWithin } from "./design-electron-cleanup";
 import { expect, test } from "./electron-fixtures";
 import { ownProcessGroup, stopProcessGroup } from "../process-cleanup";
@@ -10,7 +10,10 @@ import os from "node:os";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 
-import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
+import {
+  AGENT_TEST_HIDDEN_WINDOWS_ENV,
+  resolveRuntimeProfile,
+} from "../../apps/desktop/electron/runtime-profile";
 import { prepareFixtureRepository } from "../../apps/desktop/scripts/dev/fixture";
 import { initializeProfile, reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
 import {
@@ -205,6 +208,12 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
         ELECTRON_DEV: "1",
         VITE_DEV_SERVER_URL: rendererUrl,
         ORKESTRATOR_RUNTIME_PROFILE_FILE: profilePath,
+        // macOS has no headless Ozone: keep the window and Dock icon off the
+        // signed-in desktop, as `dev:test` does. The window still has its
+        // native size and the renderer still paints, so the resize below is
+        // as real as on a shown window. The inherited variable is scrubbed
+        // (`scrubProfileEnvironment`), so only this override can set it.
+        ...(process.platform === "darwin" ? { [AGENT_TEST_HIDDEN_WINDOWS_ENV]: "1" } : {}),
       }),
     });
     recordElectronDiagnostics(app);
@@ -219,6 +228,14 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     // host load that startup takes longer than expect's 5 s default. A start
     // that lost its modules to ERR_NETWORK_CHANGED is reloaded (flake 2340).
     await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
+    if (process.platform === "darwin") {
+      // Take a visibility snapshot after the initial title loads.
+      const onDesktop = await electronApp.evaluate(({ app: main, BrowserWindow }) => ({
+        visibleWindows: BrowserWindow.getAllWindows().filter((each) => each.isVisible()).length,
+        dock: main.dock?.isVisible() ?? false,
+      }));
+      expect(onDesktop).toEqual({ visibleWindows: 0, dock: false });
+    }
     if (headless) {
       // Headless Ozone ignores the constructor size and starts at 1x1, so the
       // native resize below would have nothing to shrink.
@@ -298,14 +315,25 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
     await window.reload();
     await startup.waitForTitle(window, profile.electronTitle, { timeoutMs: 60_000 });
     startup.dispose();
-    const openEnvironment = async (page: Page, name: string) => {
+    const openEnvironment = async (
+      page: Page,
+      name: string,
+      afterSidebarReady?: (expand: Locator) => Promise<void>,
+    ) => {
       const expand = page.getByRole("button", { name: `Expand project ${project.name}` });
       const entry = page.getByText(name, { exact: true }).first();
       await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
-      if (await expand.isVisible()) await expand.click();
-      // The entry renders after the project expands; a startup dialog handler
-      // may also run first (flake 1320). Wait for the entry, then act.
-      await expect(entry).toBeVisible({ timeout: 60_000 });
+      await afterSidebarReady?.(expand);
+      // A startup dialog (gh or Docker missing) can open between these steps.
+      // A modal hides the sidebar from role queries, and `isVisible()` neither
+      // waits nor runs the dismissing locator handlers, so a single check
+      // could skip the expand and leave the project collapsed (flake 1320).
+      // Retry until the entry shows; the button is named "Expand" only while
+      // the project is collapsed, so a retry cannot collapse it again.
+      await expect(async () => {
+        if (await expand.isVisible()) await expand.click({ timeout: 10_000 });
+        await expect(entry).toBeVisible({ timeout: 5_000 });
+      }).toPass({ timeout: 60_000 });
       await page.mouse.move(0, 0);
       await page.keyboard.press("Escape");
       await entry.click();
@@ -318,7 +346,33 @@ test("Electron keeps a lost terminal write fenced until Resume, without restarti
       await terminal.click({ trial: true, position: { x: 12, y: 12 } });
       await terminal.locator(".xterm-helper-textarea").focus();
     };
-    await openEnvironment(window, target.name);
+    await test.step("Open the environment after a startup dialog interrupts project expansion", async () => {
+      const dismissLabel = "Dismiss test startup dialog";
+      const dismiss = window.getByRole("button", { name: dismissLabel, exact: true });
+      await window.addLocatorHandler(dismiss, (button) => button.click(), { times: 1 });
+      await openEnvironment(window, target.name, async (expand) => {
+        // Install the modal after the ready check and before the first expand
+        // attempt. Mirror the aria-hidden that Radix applies to the sidebar.
+        await expand.evaluate((button, label) => {
+          const previous = button.getAttribute("aria-hidden");
+          const dialog = document.createElement("dialog");
+          const dismiss = document.createElement("button");
+          dismiss.textContent = label;
+          dismiss.addEventListener("click", () => {
+            if (previous === null) button.removeAttribute("aria-hidden");
+            else button.setAttribute("aria-hidden", previous);
+            dialog.close();
+            dialog.remove();
+          });
+          dialog.append(dismiss);
+          document.body.append(dialog);
+          dialog.showModal();
+          button.setAttribute("aria-hidden", "true");
+        }, dismissLabel);
+        expect(await expand.isVisible(), "the dialog hides Expand from role queries").toBe(false);
+      });
+      await expect(dismiss).toHaveCount(0);
+    });
     await focusTerminal();
 
     await window.keyboard.type("echo PID=$$");

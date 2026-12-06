@@ -8,15 +8,14 @@ import {
 } from "@orkestrator/protocol/contract/domains/graphs";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import type { GraphMockRuns } from "../graph-mock-launch.js";
-import { GraphRunServiceError } from "../graph-run-service.js";
+import { type GraphMockRuns, GraphRunServiceError } from "../graph/index.js";
 
 /**
  * Mock runs (item 213, plan P2.13) and the effect journal of a run.
  *
  * `graph_run_mock` compiles a stored template and starts a mock run: no
  * provider sessions, no tokens, no side effects, no environment unless one
- * is named (`graph-mock-launch.ts`).
+ * is named (`graph/mock-launch.ts`).
  *
  * `{ ref, projectId, environmentId?, inputs?, params?, roles?, pins?, panel?, stepMs? }`
  * → `GraphMockLaunchResult` (`{ run, pins, exampleInputs, placeholderRoles }`).

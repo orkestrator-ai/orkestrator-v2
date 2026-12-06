@@ -1,3 +1,8 @@
+import {
+  advertisesGrokSessionPlugins,
+  copyGrokSessionPlugins,
+  sameGrokSessionPlugins,
+} from "./grok-session-plugins.js";
 import { assertExecutionPolicyNotWidened } from "@orkestrator/protocol/execution-policy-narrowing";
 import { AGENT_GOAL_TOOL_NAMES } from "@orkestrator/protocol/native-agent-goal";
 import { AGENT_SUBORK_TOOL_NAMES } from "@orkestrator/protocol/suborks";
@@ -408,7 +413,13 @@ export async function resumeSessionReserved(
         additionalDirectories: [],
         mcpServers: child.configuredMcpServers(state.agentMcp),
         sessionId: acpSessionId,
-        ...(await sessionInstructionFields(child, "load", effectiveTurnExecutionPolicy(state))),
+        ...(await sessionResourceFields(
+          child,
+          initialized,
+          "load",
+          state,
+          state.capabilityPlugins,
+        )),
       },
       RPC_TIMEOUT_MS,
       signal,
@@ -478,6 +489,9 @@ export async function createSession(
         // review boundary must move the session rather than silently keep the
         // looser one. A boundary that did not change closes nothing, and one
         // that did cannot close a child in the middle of its own turn.
+        if (!sameGrokSessionPlugins(existing.capabilityPlugins, spawnOptions.capabilityPlugins)) {
+          throw new HttpError(409, "Start a new Grok session to change its private capabilities");
+        }
         if (typeof spawnOptions.readOnly === "boolean") {
           if (
             (existing.readOnly === true) !== spawnOptions.readOnly &&
@@ -522,6 +536,12 @@ export async function createSessionReserved(
   spawnOptions: AcpSpawnOptions & AcpComposerPatch = {},
 ): Promise<SessionState> {
   if (
+    spawnOptions.capabilityPlugins?.length &&
+    (spawnOptions.readOnly || spawnOptions.policy?.id === "coordinator-read-only")
+  ) {
+    throw new HttpError(409, "Private Grok capabilities are unavailable in read-only sessions");
+  }
+  if (
     await acpSignInMissing(provider, providerConfig.authMethodEnv, {
       ...process.env,
       ...providerConfig.env,
@@ -535,26 +555,26 @@ export async function createSessionReserved(
     // A read-only session spawns its first child under the review boundary.
     // `setSessionReadOnly` would otherwise have to close a permissive child
     // that was already talking to the agent.
+    capabilityPlugins: spawnOptions.capabilityPlugins,
     policy: effectiveTurnExecutionPolicy({
       policy: spawnOptions.policy,
       readOnly: spawnOptions.readOnly,
     }),
   });
   try {
-    await child.initialize(signal);
+    const initialized = await child.initialize(signal);
     const created = await child.request(
       "session/new",
       {
         cwd: workingDirectory,
         additionalDirectories: [],
         mcpServers: child.configuredMcpServers(spawnOptions.agentMcp),
-        ...(await sessionInstructionFields(
+        ...(await sessionResourceFields(
           child,
+          initialized,
           "new",
-          effectiveTurnExecutionPolicy({
-            policy: spawnOptions.policy,
-            readOnly: spawnOptions.readOnly,
-          }),
+          spawnOptions,
+          spawnOptions.capabilityPlugins,
         )),
       },
       RPC_TIMEOUT_MS,
@@ -643,6 +663,9 @@ function newSessionState(
     transcriptTruncated: false,
     sessionConfig,
     ...(spawnOptions.policy ? { policy: spawnOptions.policy } : {}),
+    ...(spawnOptions.capabilityPlugins?.length
+      ? { capabilityPlugins: spawnOptions.capabilityPlugins }
+      : {}),
     ...(typeof spawnOptions.readOnly === "boolean" ? { readOnly: spawnOptions.readOnly } : {}),
     attachedMcpKey: mcpConnectionKey(spawnOptions.agentMcp),
     ...(spawnOptions.agentMcp ? { agentMcp: spawnOptions.agentMcp } : {}),
@@ -731,16 +754,17 @@ async function startDeferredSession(state: SessionState): Promise<AcpProcess> {
     model: requested.selectedModelId,
     effort: requested.selectedReasoningId,
     policy: effectiveTurnExecutionPolicy(state),
+    capabilityPlugins: state.capabilityPlugins,
   });
   try {
-    await child.initialize();
+    const initialized = await child.initialize();
     const created = await child.request(
       "session/new",
       {
         cwd: workingDirectory,
         additionalDirectories: [],
         mcpServers: child.configuredMcpServers(state.agentMcp),
-        ...(await sessionInstructionFields(child, "new", effectiveTurnExecutionPolicy(state))),
+        ...(await sessionResourceFields(child, initialized, "new", state, state.capabilityPlugins)),
       },
       RPC_TIMEOUT_MS,
     );
@@ -1264,6 +1288,9 @@ export async function ensureSessionProcess(
 
 export async function setSessionReadOnly(state: SessionState, readOnly: boolean): Promise<void> {
   if ((state.readOnly === true) === readOnly) return;
+  if (readOnly && state.capabilityPlugins?.length) {
+    throw new HttpError(409, "Start a separate Grok session for read-only work");
+  }
   const previous = state.child;
   state.child = null;
   clearApprovals(state);
@@ -1296,10 +1323,39 @@ async function sessionInstructionFields(
   );
 }
 
+async function sessionResourceFields(
+  child: AcpProcess,
+  initialized: Record<string, unknown>,
+  lifecycle: "new" | "load",
+  state: Pick<SessionState, "policy" | "readOnly">,
+  plugins: SessionState["capabilityPlugins"],
+): Promise<Record<string, unknown>> {
+  const instructions = await sessionInstructionFields(
+    child,
+    lifecycle,
+    effectiveTurnExecutionPolicy(state),
+  );
+  if (!plugins?.length) return instructions;
+  if (
+    state.readOnly ||
+    state.policy?.id === "coordinator-read-only" ||
+    !advertisesGrokSessionPlugins(initialized)
+  ) {
+    throw new HttpError(409, "Private Grok capabilities require a writable native Grok session");
+  }
+  const copy = await copyGrokSessionPlugins(plugins);
+  await child.ownSessionPluginCopy(copy.dispose);
+  const previous = "_meta" in instructions ? instructions._meta : {};
+  return { ...instructions, _meta: { ...previous, pluginDirs: copy.directories } };
+}
+
 export async function spawnAndLoadSession(state: SessionState): Promise<AcpProcess> {
   if (state.child) return state.child;
   if (!state.acpSessionId) return startDeferredSession(state);
-  const child = new AcpProcess({ policy: effectiveTurnExecutionPolicy(state) });
+  const child = new AcpProcess({
+    policy: effectiveTurnExecutionPolicy(state),
+    capabilityPlugins: state.capabilityPlugins,
+  });
   try {
     const initialized = await child.initialize();
     const capabilities = isObject(initialized.agentCapabilities)
@@ -1330,7 +1386,13 @@ export async function spawnAndLoadSession(state: SessionState): Promise<AcpProce
         additionalDirectories: [],
         mcpServers: child.configuredMcpServers(state.agentMcp),
         sessionId: state.acpSessionId,
-        ...(await sessionInstructionFields(child, "load", effectiveTurnExecutionPolicy(state))),
+        ...(await sessionResourceFields(
+          child,
+          initialized,
+          "load",
+          state,
+          state.capabilityPlugins,
+        )),
       },
       RPC_TIMEOUT_MS,
     );

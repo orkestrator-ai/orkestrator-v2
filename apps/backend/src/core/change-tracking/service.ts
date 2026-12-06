@@ -180,6 +180,14 @@ export class ChangeTrackingService {
   private readonly sources = new Map<string, EvidenceSource>();
   private readonly unsupported = new Map<string, number>();
   /**
+   * Evidence-source ownership rows (`environmentId\0sourceKey`) this process
+   * has committed. The row is a value-only upsert with no timestamp and no
+   * liveness reader, so a pull that finds its key here skips the write
+   * (efficiency S-11, maintainer sign-off 2026-12-06). Bounded like `sources`;
+   * an evicted key is simply written again on its next pull.
+   */
+  private readonly recordedEvidenceSources = new Set<string>();
+  /**
    * Per source, the last `epoch\0upTo` the producer accepted an
    * acknowledgment for in this process. An acknowledgment releases every
    * entry at or below `upTo`, and the spool only issues sequence numbers
@@ -309,7 +317,10 @@ export class ChangeTrackingService {
       bodies: this.bodies,
       policies: this.policies,
       readerPins: () => this.diffBodies.readerPins.keys(),
-      onPurgeFinished: (id) => this.deletedEnvironments.delete(id),
+      onPurgeFinished: (id) => {
+        this.deletedEnvironments.delete(id);
+        this.forgetRecordedEvidenceSources(id);
+      },
     });
     this.restore = new ChangeRestoreService({
       ledger: this.ledger,
@@ -445,6 +456,7 @@ export class ChangeTrackingService {
     const { purges } = this.retention;
     purges.ensureIndexes();
     this.deletedEnvironments.add(environmentId);
+    this.forgetRecordedEvidenceSources(environmentId);
     const worktreeIds = purges
       .environmentWorktrees(environmentId)
       .filter((worktreeId) => !purges.worktreeUsedElsewhere(worktreeId, environmentId));
@@ -781,14 +793,36 @@ export class ChangeTrackingService {
   // -------------------------------------------------------------------------
 
   /**
+   * Persist source ownership unless this process already committed the same
+   * row. Remembered only after the transaction commits, so a failed write is
+   * retried by the next pull.
+   */
+  private recordEvidenceSourceOnce(environmentId: string, sourceKey: string): void {
+    const key = `${environmentId}\0${sourceKey}`;
+    if (this.recordedEvidenceSources.has(key)) return;
+    this.ledger.transaction(() => this.ledger.recordEvidenceSource(environmentId, sourceKey));
+    this.recordedEvidenceSources.add(key);
+    if (this.recordedEvidenceSources.size > 1_024) {
+      const oldest = this.recordedEvidenceSources.values().next().value;
+      if (oldest !== undefined) this.recordedEvidenceSources.delete(oldest);
+    }
+  }
+
+  /** Forget an environment's remembered ownership rows; its purge deletes them. */
+  private forgetRecordedEvidenceSources(environmentId: string): void {
+    const prefix = `${environmentId}\0`;
+    for (const key of Array.from(this.recordedEvidenceSources)) {
+      if (key.startsWith(prefix)) this.recordedEvidenceSources.delete(key);
+    }
+  }
+
+  /**
    * Pull, durably ingest and acknowledge one producer's evidence. Single
    * flight per producer; a bridge without the route is rechecked later.
    */
   pullEvidence(source: EvidenceSource): Promise<number> {
     if (this.deletedEnvironments.has(source.environmentId)) return Promise.resolve(0);
-    this.ledger.transaction(() =>
-      this.ledger.recordEvidenceSource(source.environmentId, source.sourceKey),
-    );
+    this.recordEvidenceSourceOnce(source.environmentId, source.sourceKey);
     this.sources.set(`${source.environmentId}\0${source.provider}`, source);
     if (this.sources.size > 1_024) {
       const oldest = this.sources.keys().next().value;

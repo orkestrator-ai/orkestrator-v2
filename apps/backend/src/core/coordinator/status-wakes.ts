@@ -9,7 +9,7 @@
  * that stalls, a delegated tab blocked on an approval or a
  * question (named from its pending interactions when they can be read), a
  * graph run that waits on a person or ends (item 208; the reduction is in
- * `graph-run-coordinator-status.ts`, one notice per wait), and a worker's
+ * `graph/run-coordinator-status.ts`, one notice per wait), and a worker's
  * pull request the coordinator raised, resolved or got from its review's
  * auto-PR (a `pull-request` association; the reduction is in
  * `pr-status.ts`), including its Resolve tab finishing, and a
@@ -64,7 +64,7 @@ import { observeCoordinatorFeaturePlan } from "./feature-plan-status.js";
 import {
   graphRunCoordinatorStatus,
   graphRunWaitNoticeIsNew,
-} from "../graph-run-coordinator-status.js";
+} from "../graph/run-coordinator-status.js";
 import type { CoordinatorRemoteAccess } from "./remote.js";
 import {
   prKeyTag,

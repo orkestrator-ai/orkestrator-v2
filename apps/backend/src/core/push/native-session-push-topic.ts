@@ -51,7 +51,7 @@ export const NATIVE_SESSION_OBSERVE_ERROR_MS = 2_000;
 /**
  * The backstop read of a session whose bridge announces its changes: the
  * observer reads on the bridge's hints and otherwise only this often
- * (to-do 8102 task 2). Also reconciles a hint that was lost.
+ * (push-events.md, design D7). Also reconciles a hint that was lost.
  */
 export const NATIVE_SESSION_BRIDGE_BACKSTOP_MS = 30_000;
 /**
@@ -63,7 +63,7 @@ export const NATIVE_SESSION_BRIDGE_BACKSTOP_MS = 30_000;
 export const NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS = PUSH_KEY_THROTTLE_MS;
 
 /**
- * How a session's bridge may wake its observer (to-do 8102 task 2):
+ * How a session's bridge may wake its observer (push-events.md, design D7):
  * `revisions`: the observe stream is live and announces every change of the
  * state and transcript reads, so a running or idle session is read on its
  * hints plus the backstop; `hints`: a live stream without revisions (an older
@@ -177,7 +177,7 @@ export interface NativeSessionPushTopicMetrics {
   readFailures: number;
   changes: number;
   wakes: number;
-  /** Bridge hints that woke an observer reading on hints (to-do 8102 task 2). */
+  /** Bridge hints that woke an observer reading on hints (push-events.md, design D7). */
   bridgeWakes: number;
   /** Observers currently reading on bridge hints plus the backstop. */
   bridgeObservers: number;
@@ -377,7 +377,7 @@ export class NativeSessionPushTopic implements PushTopicProvider {
   }
 
   /**
-   * A bridge frame is a wake hint (to-do 8102 task 2). It wakes only an
+   * A bridge frame is a wake hint (push-events.md, design D7). It wakes only an
    * observer reading on hints (`bridgeBackoff`) or an in-flight read that
    * may be about to switch onto hints. `providerSessionId` undefined means the stream lost or
    * regained continuity: every such observer of the provider reads, and falls
@@ -690,7 +690,7 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     }
     const bridge = this.bridgeWake(observer);
     // A bridge that announces every state and transcript change: read on its
-    // hints, running or idle, with the backstop (to-do 8102 task 2).
+    // hints, running or idle, with the backstop (push-events.md, design D7).
     if (bridge === "revisions" && observer.providerSessionId !== undefined) {
       return NATIVE_SESSION_BRIDGE_BACKSTOP_MS;
     }

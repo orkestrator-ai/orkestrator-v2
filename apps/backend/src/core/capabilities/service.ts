@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 /**
  * The Agent Capabilities manager on this backend
  * (docs/architecture/agent-capabilities-management.md).
@@ -755,12 +756,22 @@ export class CapabilityService {
    * Throws when a recorded plugin can no longer be produced, so a turn never
    * runs without what the session launched with.
    */
-  sessionPlugins(
+  async sessionPlugins(
     sessionKey: string,
     environmentId: string,
     provider: AgentPlatform,
   ): Promise<string[]> {
-    return this.preflight.sessionPlugins(sessionKey, environmentId, provider);
+    return (await this.sessionPluginBindings(sessionKey, environmentId, provider)).map(
+      (entry) => entry.directory,
+    );
+  }
+
+  sessionPluginBindings(
+    sessionKey: string,
+    environmentId: string,
+    provider: AgentPlatform,
+  ): Promise<CapabilitySessionPlugin[]> {
+    return this.preflight.sessionPluginBindings(sessionKey, environmentId, provider);
   }
 
   // --- Environment copies (`scoped-delivery.ts`, `container-staging.ts`) ---------

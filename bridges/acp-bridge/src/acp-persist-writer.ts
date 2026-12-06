@@ -189,6 +189,7 @@ export function persistedSnapshot(): PersistedState {
       ...(typeof state.readOnly === "boolean" ? { readOnly: state.readOnly } : {}),
       ...(state.clientSessionKey ? { clientSessionKey: state.clientSessionKey } : {}),
       acpSessionId: state.acpSessionId,
+      ...(state.capabilityPlugins?.length ? { capabilityPlugins: state.capabilityPlugins } : {}),
       status: state.status === "running" ? "error" : state.status,
       ...(state.status === "running"
         ? { error: `${provider} prompt outcome is unknown after bridge restart` }

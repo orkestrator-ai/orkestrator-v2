@@ -42,6 +42,7 @@
     "./node/bridge-credential": "./src/node/bridge-credential.ts",
     "./node/bridge-state-revision": "./src/node/bridge-state-revision.ts",
     "./node/bridge-observation-stream": "./src/node/bridge-observation-stream.ts",
+    "./node/capability-session-plugin": "./src/node/capability-session-plugin.ts",
     "./node/bridge-authority": "./src/node/bridge-authority.ts",
     "./node/local-bridge-readiness": "./src/node/local-bridge-readiness.ts",
     "./node/bridge-launch-environment": "./src/node/bridge-launch-environment.ts",

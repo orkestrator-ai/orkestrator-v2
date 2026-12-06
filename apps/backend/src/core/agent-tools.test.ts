@@ -26,7 +26,7 @@ import {
   consumeAgentMailRateLimit,
   dropInheritedAgentToolConnection,
 } from "./agent-tools.js";
-import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "./linear-files/authorization.js";
+import { LINEAR_FILE_WORKFLOW_MCP_PATH } from "./linear/files-authorization.js";
 import { StorageService } from "./storage/service.js";
 import { seedUnreadableStore } from "./storage/test-support.js";
 import { WorkflowResultService } from "./workflows/result-service.js";

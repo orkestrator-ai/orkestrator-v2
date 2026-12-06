@@ -636,12 +636,12 @@
               },
               {
                 "group": [
-                  "**/linear-files/*",
-                  "!**/linear-files/index.js",
-                  "!**/linear-files/authorization.js",
-                  "!**/linear-files/tool.js"
+                  "**/linear/*",
+                  "!**/linear/index.js",
+                  "!**/linear/files-authorization.js",
+                  "!**/linear/files-tool.js"
                 ],
-                "message": "Import the linear-files domain through linear-files/index.js."
+                "message": "Import the linear domain through linear/index.js."
               },
               {
                 "group": ["**/push/*", "!**/push/index.js"],
@@ -650,6 +650,19 @@
               {
                 "group": ["**/rich-interactions/*", "!**/rich-interactions/index.js"],
                 "message": "Import the rich-interactions domain through rich-interactions/index.js."
+              },
+              {
+                "group": [
+                  "**/graph/*",
+                  "!**/graph/index.js",
+                  "!**/graph/agent-builtins.js",
+                  "!**/graph/agent-state.js",
+                  "!**/graph/run-coordinator-status.js",
+                  "!**/graph/run-errors.js",
+                  "!**/graph/run-launch.js",
+                  "!**/graph/template-signing.js"
+                ],
+                "message": "Import the graph domain through graph/index.js."
               }
             ]
           }
@@ -913,11 +926,8 @@
                 "message": "Import the credentials domain through credentials/index.js."
               },
               {
-                "group": [
-                  "**/backend/src/core/linear-files/*",
-                  "!**/backend/src/core/linear-files/index.js"
-                ],
-                "message": "Import the linear-files domain through linear-files/index.js."
+                "group": ["**/backend/src/core/linear/*", "!**/backend/src/core/linear/index.js"],
+                "message": "Import the linear domain through linear/index.js."
               },
               {
                 "group": ["**/backend/src/core/push/*", "!**/backend/src/core/push/index.js"],
@@ -929,6 +939,10 @@
                   "!**/backend/src/core/rich-interactions/index.js"
                 ],
                 "message": "Import the rich-interactions domain through rich-interactions/index.js."
+              },
+              {
+                "group": ["**/backend/src/core/graph/*", "!**/backend/src/core/graph/index.js"],
+                "message": "Import the graph domain through graph/index.js."
               }
             ]
           }

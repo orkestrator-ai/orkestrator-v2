@@ -15,8 +15,7 @@ import {
 import type { CommandContext } from "./context.js";
 import { registerGraphSharingCommands } from "./registry-graph-sharing.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { GraphTemplateError } from "../graph-template-errors.js";
-import type { GraphTemplateService } from "../graph-template-service.js";
+import { GraphTemplateError, type GraphTemplateService } from "../graph/index.js";
 
 /**
  * The graph template library (item 109, plan P1.9): list, read, save

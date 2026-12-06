@@ -1965,7 +1965,11 @@ away. The spec now fits its window to the work area and picks a resize the
 minimum cannot undo, and passed at 1280x800 and 1920x1200 with and without
 openbox and with `GDK_SCALE` set and unset (2181, "Terminal resume on a
 small screen"). Electron sizes are in DIPs, so a display scale inherited
-from the desktop session shrinks the screen a spec sees.
+from the desktop session shrinks the screen a spec sees. On macOS the spec
+launches with `ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS` and checks once, after
+the initial title loads, that no window or Dock icon is visible. It passed
+10 of 10 runs that way on `arktech-mini` on 2026-12-06 (2181, "Terminal
+resume on macOS").
 
 With neither `DISPLAY` nor `WAYLAND_DISPLAY` the run stops before its first
 launch and says this (`electron-display-setup.ts`), rather than letting every
@@ -3100,8 +3104,8 @@ whether the sent token matched, and per section availability, revision, bytes
 and a short value hash), so a large answer names the section that moved.
 `ORKESTRATOR_AGENT_TEST_TAB_REQUESTS_SKIP_RECONNECT=1` ends `running-quiet`
 after its window, one billed turn fewer. The push event layer's
-before-measurement (to-do
-[8102](../todo/transcripts-and-observation/8102-push-event-layer.md#the-polling-baseline-2026-11-15))
+before-measurement
+([push-events.md](../architecture/push-events.md#the-polling-baseline-2026-11-15))
 was taken with them and with the conditional-reads spec below.
 
 ### Live revision tokens with inactive views
@@ -3817,9 +3821,8 @@ moves the leaf's activity between working and idle on cue.
   goes away (document hidden, offline, streams dropped) while the leaf changes
   and starts a turn; on return, and again after a reload, the badge and the
   activity must match the leaf's.
-- **Relayed push subscriptions** (to-do
-  [8102](../todo/transcripts-and-observation/8102-push-event-layer.md#8-qualify-the-node-subscription-controller-across-two-live-profiles)
-  task 8). Two more command-node windows, A and B, each in its own browser
+- **Relayed push subscriptions**
+  ([push-events.md](../architecture/push-events.md#two-profiles-one-leaf-2026-12-03)). Two more command-node windows, A and B, each in its own browser
   context, view different Pi sessions on the leaf (a second leaf environment
   is created for B), so the command node's subscription controller holds both
   in one union on the relay's shared leaf stream. The spec reads each
@@ -3851,7 +3854,8 @@ reopened after the reload. Frames are reduced by `frameFacts`, the helper the
 support unit test covers.
 
 The relayed-push case passed on macOS on 2026-12-03 (`7bf5f8aee` plus the
-case), six runs; the timings and counts are in to-do 8102, task 8. Each
+case), six runs; the timings and counts are in
+[push-events.md](../architecture/push-events.md#two-profiles-one-leaf-2026-12-03). Each
 turn's change reached the window viewing it in 138–230 ms and never the other
 window. The replaced stream's `node-reset` reached both windows within 25 ms
 of the watch, and both sets were answered again within 53 ms, from one new

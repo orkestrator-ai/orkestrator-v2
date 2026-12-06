@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import type {
   NativeAgentToolOutputRead,
   ToolOutputReadRequest,
@@ -465,6 +466,8 @@ export type ProviderNativeAgentSessionAction =
     };
 
 export interface ProviderCreateSessionOptions {
+  /** Verified private plugin directories from the owning launch. */
+  capabilityPlugins?: CapabilitySessionPlugin[];
   /** Explicit tool restriction for providers without a native read-only mode. */
   readOnly?: boolean;
   /**
@@ -609,17 +612,12 @@ export interface ProviderSendOptions {
      */
     artifacts?: { token: string };
   };
-  /**
-   * Claude and Pi (`takesCapabilitySessionPlugins`): plugin directories
-   * Orkestrator staged for this session alone (Agent Capabilities
-   * session-private delivery). Frozen at launch; every turn of the session
-   * passes the same directories. Claude loads them as inline plugins, Pi
-   * loads their `skills/` as the session's own skill paths.
-   */
-  capabilityPlugins?: string[];
+  /** Verified private capability plugins from this session's launch record. */
+  capabilityPlugins?: CapabilitySessionPlugin[];
 }
 
 export type ProviderPrepareDispatchOptions = {
+  capabilityPlugins?: ProviderSendOptions["capabilityPlugins"];
   readOnly?: boolean;
   /**
    * The tab-scoped Orkestrator MCP credential this turn will use.
@@ -984,7 +982,7 @@ export interface AgentSessionProvider {
   observationStreamLive?(): boolean;
   /**
    * Whether that stream is live and carries each session's state and
-   * transcript revisions (to-do 8102 task 2), so every change of what a
+   * transcript revisions (push-events.md, design D7), so every change of what a
    * session's state or transcript read returns is announced through
    * `onObservationHint`. Only then may the push observer stop polling a
    * subscribed session on a timer, running or idle; absent or `false` keeps

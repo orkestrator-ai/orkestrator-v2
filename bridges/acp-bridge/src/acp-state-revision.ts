@@ -3,7 +3,7 @@ import { BridgeStateRevisions } from "@orkestrator/protocol/node/bridge-state-re
 import type { JsonObject, SessionState } from "./acp-context.js";
 
 /**
- * The change signal (to-do 8102 task 2, design D7): one state revision per
+ * The change signal (push-events.md, design D7): one state revision per
  * session and the backend observer's `GET /event/subscribe?observe=1` stream.
  *
  * - The **state revision** covers everything the backend's state read gets for

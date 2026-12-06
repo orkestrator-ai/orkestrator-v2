@@ -80,7 +80,7 @@ export function bridgePromptBody(
           promptSuggestions: options.promptSuggestions,
           agentMcp,
           ...(options.capabilityPlugins && options.capabilityPlugins.length > 0
-            ? { capabilityPlugins: options.capabilityPlugins }
+            ? { capabilityPlugins: options.capabilityPlugins.map((entry) => entry.directory) }
             : {}),
           permissionMode: options.readOnly
             ? "dontAsk"
@@ -107,12 +107,20 @@ export function bridgePromptBody(
               reasoningEffort: options.effort ?? connection.effort,
               mode: options.mode,
               agentMcp,
-              // Pi loads a session's private plugin's skills as that session's
-              // own skill paths; a prompt that names none holds none.
-              ...(agent === "pi" &&
+              // Pi and Grok verify private plugins against the launch's digest.
+              ...((agent === "pi" || agent === "grok") &&
               options.capabilityPlugins &&
               options.capabilityPlugins.length > 0
-                ? { capabilityPlugins: options.capabilityPlugins }
+                ? {
+                    capabilityPluginBindings: options.capabilityPlugins,
+                    ...(agent === "pi"
+                      ? {
+                          capabilityPlugins: options.capabilityPlugins.map(
+                            (entry) => entry.directory,
+                          ),
+                        }
+                      : {}),
+                  }
                 : {}),
               // These bridges gate tools themselves, so a read-only turn needs
               // to know which attempt's tools it may let through.

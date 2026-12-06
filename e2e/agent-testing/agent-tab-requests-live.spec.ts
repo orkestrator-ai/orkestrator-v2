@@ -377,7 +377,7 @@ test.describe("Requests of a visible running agent tab", () => {
   /*
    * The same workload with a second page on the same tab, in its own browser
    * context (a second client, as two windows or a window and a phone would
-   * be). The baseline for to-do 8102: what each extra viewer of a quiet
+   * be). The push layer's polling baseline (push-events.md): what each extra viewer of a quiet
    * running turn costs today.
    */
   test("running-quiet-two-viewers: two visible pages on one tab", async ({ page, browser }) => {

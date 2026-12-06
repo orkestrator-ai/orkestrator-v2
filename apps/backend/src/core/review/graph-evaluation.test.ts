@@ -51,22 +51,22 @@ import {
   type StructuredReviewReport,
 } from "@orkestrator/protocol/structured-review";
 import type { WorkflowResultValidationIssue } from "@orkestrator/protocol/workflow-results";
-import { GraphArtifactStore } from "../graph-artifacts.js";
-import { graphBuiltInPromptText, graphReviewCoverageGapIds } from "../graph-agent-builtins.js";
-import { graphAgentPolicy } from "../graph-agent-policy.js";
+import { GraphArtifactStore } from "../graph/artifacts.js";
+import { graphBuiltInPromptText, graphReviewCoverageGapIds } from "../graph/agent-builtins.js";
+import { graphAgentPolicy } from "../graph/agent-policy.js";
 import {
   graphInputItemIds,
   loadGraphAgentInputs,
   renderGraphAgentPrompt,
   type GraphAgentInputs,
-} from "../graph-agent-prompt.js";
-import { GraphAgentResults } from "../graph-agent-results.js";
-import { compiledPlan } from "../graph-run-executor-test-support.js";
+} from "../graph/agent-prompt.js";
+import { GraphAgentResults } from "../graph/agent-results.js";
+import { compiledPlan } from "../graph/run-executor-test-support.js";
 import {
   GRAPH_FIXTURE_AT,
   graphEnvironmentFixture,
   graphRunFixture,
-} from "../graph-run-test-support.js";
+} from "../graph/run-test-support.js";
 import { evaluationCorpus, type EvaluationCase } from "./evaluation-corpus.js";
 import {
   evaluationConsolidationPrompt,

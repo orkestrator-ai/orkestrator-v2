@@ -266,7 +266,7 @@ export class CodexRuntimeApprovals {
 
   /**
    * A moved deadline changes what `/approvals` and `/interactions` list, which
-   * the state revision covers (to-do 8102 task 2): tell the observe stream.
+   * the state revision covers (push-events.md, design D7): tell the observe stream.
    */
   private announceHold(sessionId: string, response: ParkedHoldResponse): ParkedHoldResponse {
     if (response.status === "applied" || response.status === "unknown") {

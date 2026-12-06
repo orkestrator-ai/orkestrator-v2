@@ -13,12 +13,12 @@
  * isolated by construction, and its skills are namespaced
  * (`orkestrator-session:<name>`), so a personal copy cannot shadow them.
  *
- * Pi on a host takes skills the same way: the same directory, whose `skills/`
- * the Pi bridge passes to that session's resource loader as its own
- * `additionalSkillPaths` (per session in the pinned SDK). Pi skills are not
- * namespaced, and Pi keeps the first skill of a name it loads, so a shared
- * skill of the same name wins; runtime proof then reports the shared path,
- * never the private one (`runtime-proof.ts`).
+ * Pi uses the staged `skills/` as session skill paths and supplies verified
+ * bytes from `commands/` to the session's template loader. The bridge gives
+ * private templates precedence over shared namesakes, and runtime proof
+ * checks the exact staged path and the approved tree digest.
+ *
+ * Grok uses a verified copy of the session plugin on the native ACP route.
  *
  * The directory is frozen at launch: the launch record names its digest and
  * every later turn passes the same bytes, so a running session never gains or
@@ -36,6 +36,10 @@ import {
   type CapabilityTarget,
   type EffectiveAgentResources,
 } from "@orkestrator/protocol/capability-resources";
+import {
+  readSessionPluginTree,
+  SESSION_PLUGIN_LIMITS,
+} from "@orkestrator/protocol/node/capability-session-plugin";
 import { canonicalCapabilityJson } from "@orkestrator/protocol/capability-resources-resolve";
 
 import type { CapabilityArtifactStore } from "./artifact-store.js";
@@ -44,7 +48,6 @@ import { installName } from "./native-ownership.js";
 import { sha256 } from "./planning.js";
 import {
   CapabilityError,
-  readPackageTree,
   replaceDirectoryAtomically,
   sha256Hex,
   treeDigest,
@@ -59,8 +62,6 @@ export const SESSION_PLUGIN_NAME = "orkestrator-session";
 export const SESSION_PLUGINS_DIRECTORY = CAPABILITY_SESSION_PLUGINS_DIRECTORY;
 /** Bumped whenever the layout changes, so an old directory is never reused. */
 const SESSION_PLUGIN_FORMAT = 1;
-/** Bytes one session's plugin may hold. */
-export const SESSION_PLUGIN_LIMITS = { files: 2_000, bytes: 32 * 1024 * 1024 } as const;
 /** Unreferenced plugin directories younger than this are kept (a launch in flight). */
 const PRUNE_GRACE_MS = 60 * 60 * 1000;
 
@@ -73,14 +74,17 @@ const PRIVATE_KINDS = new Set<CapabilityComponent["kind"]>([
 
 /**
  * The kinds each provider's bridge loads from a session's private plugin:
- * Claude every kind a plugin carries, Pi skills (its bridge passes the
- * plugin's `skills/` as the session's skill paths).
+ * Claude every kind a plugin carries, Pi skills and prompt templates (its
+ * bridge passes the plugin's `skills/` and `commands/` as the session's skill
+ * and template paths). Pi has no command kind of its own (a reusable prompt
+ * is a template) and no subagents.
  */
 const PRIVATE_KINDS_BY_PROVIDER: Partial<
   Record<CapabilityTarget["provider"], ReadonlySet<CapabilityComponent["kind"]>>
 > = {
   claude: PRIVATE_KINDS,
-  pi: new Set<CapabilityComponent["kind"]>(["skill"]),
+  grok: PRIVATE_KINDS,
+  pi: new Set<CapabilityComponent["kind"]>(["skill", "prompt"]),
 };
 
 export interface SessionPrivateItem {
@@ -264,15 +268,7 @@ export async function stageSessionPlugin(input: {
 
 async function readBack(root: string, directory: string): Promise<string | null> {
   try {
-    const stat = await fs.lstat(directory);
-    if (!stat.isDirectory()) return null;
-    return treeDigest(
-      await readPackageTree(directory, {
-        within: root,
-        maxFiles: SESSION_PLUGIN_LIMITS.files + 1,
-        maxBytes: SESSION_PLUGIN_LIMITS.bytes + 64 * 1024,
-      }),
-    );
+    return treeDigest((await readSessionPluginTree(directory, root)).files);
   } catch {
     return null;
   }

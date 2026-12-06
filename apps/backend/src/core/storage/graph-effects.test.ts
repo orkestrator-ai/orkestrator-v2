@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { GraphStorageError } from "../graph-run-errors.js";
-import { graphEnvironmentFixture, graphRunFixture } from "../graph-run-test-support.js";
+import { GraphStorageError } from "../graph/run-errors.js";
+import { graphEnvironmentFixture, graphRunFixture } from "../graph/run-test-support.js";
 import { GRAPH_EFFECT_MAX_DATA_BYTES } from "./graph-effects.js";
 import { StorageService } from "./service.js";
 

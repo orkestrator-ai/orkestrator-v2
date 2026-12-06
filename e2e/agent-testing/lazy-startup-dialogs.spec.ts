@@ -47,6 +47,9 @@ for (const dialog of [
     try {
       await login(page, testInfo);
       await selectEnvironment(page, "fixture-local");
+      // Connecting the fixture's terminal can focus it. Let that finish
+      // before moving focus to the toolbar to start the interaction.
+      await expect(page.locator(".xterm-helper-textarea:focus")).toHaveCount(1);
       const trigger = page.getByRole("button", { name: dialog.trigger, exact: true });
       const open = async () => {
         await trigger.focus();

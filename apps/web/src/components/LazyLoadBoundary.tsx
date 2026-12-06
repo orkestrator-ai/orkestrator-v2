@@ -274,9 +274,12 @@ export function LazyDialogLoadingFallback({
   const cancellable = onCancel !== undefined;
   useLayoutEffect(() => {
     if (!cancellable) return;
-    previousFocus.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    cancelButton.current?.focus();
+    const active = document.activeElement;
+    // Strict Mode can run this effect again with Cancel already focused.
+    if (active !== cancelButton.current) {
+      previousFocus.current = active instanceof HTMLElement ? active : null;
+      cancelButton.current?.focus();
+    }
     const keyDown = (event: KeyboardEvent) => onKeyDown(event);
     window.addEventListener("keydown", keyDown, true);
     return () => window.removeEventListener("keydown", keyDown, true);

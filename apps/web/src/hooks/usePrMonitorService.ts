@@ -36,7 +36,7 @@ import {
 } from "@orkestrator/protocol/pr-monitor";
 import { readViewRevisionStamp, type ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import { usePrMonitorStore } from "@/stores/prMonitorStore";
-import { environmentStore } from "@/stores";
+import { environmentStore } from "@/stores/environmentStore";
 import * as backend from "@/lib/backend";
 import {
   BoundedKeySet,

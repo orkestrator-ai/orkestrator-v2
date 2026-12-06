@@ -4,7 +4,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
 import { ProjectLauncher } from "@/components/projects";
 import { TerminalContainer } from "@/components/terminal";
-import { useEnvironmentActions } from "@/hooks";
+import { useEnvironmentActions } from "@/hooks/useEnvironments";
 import { useEnvironmentLifecycleService } from "@/hooks/useEnvironments";
 import { useGlobalActivityMonitor } from "@/hooks/useGlobalActivityMonitor";
 import { useHydrateOncePerEnvironment } from "@/hooks/useHydrateOncePerEnvironment";
@@ -30,14 +30,10 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { createPromptQueueSources } from "@/lib/prompt-queue-sources";
 import { cn } from "@/lib/utils";
-import {
-  claudeOptionsStore,
-  environmentStore,
-  useClaudeOptionsStore,
-  useConfigStore,
-  useEnvironmentStore,
-  useUIStore,
-} from "@/stores";
+import { claudeOptionsStore, useClaudeOptionsStore } from "@/stores/claudeOptionsStore";
+import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
+import { useConfigStore } from "@/stores/configStore";
+import { useUIStore } from "@/stores/uiStore";
 import { useProjectStore } from "@/stores/projectStore";
 import type { Environment } from "@/types";
 

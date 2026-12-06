@@ -23,7 +23,8 @@ import {
   useSidebarActionStore,
 } from "@/stores/sidebarActionStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { uiStore, useEnvironmentStore } from "@/stores";
+import { uiStore } from "@/stores/uiStore";
+import { useEnvironmentStore } from "@/stores/environmentStore";
 import type { Environment } from "@/types";
 
 const log = createLogger("web.sidebar");

@@ -58,6 +58,7 @@ import {
 } from "@orkestrator/protocol/agent-accounts";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
+import { accountOptionLabel } from "./account-option-label";
 import { MachineSection, MachineStatusDot } from "./machine-ui";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
@@ -73,11 +74,7 @@ function machineTarget(machine: MachineAgentAccounts): string | null {
   return machine.self ? null : machine.nodeId;
 }
 
-export function accountOptionLabel(account: AgentAccountSummary): string {
-  const email = account.identity.email;
-  const name = email && email !== account.label ? `${account.label} (${email})` : account.label;
-  return account.signedIn ? name : `${name} — signed out`;
-}
+export { accountOptionLabel };
 
 /** Open the platform's own settings section on one machine, to add or manage its accounts. */
 function manageOn(

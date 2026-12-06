@@ -37,8 +37,8 @@ import { createClaudeTmuxStateKey, useClaudeTmuxStore } from "@/stores/claudeTmu
 import { createSessionKey } from "@/lib/utils";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useMultiReviewStore } from "@/stores/multiReviewStore";
-import { StackedEyes } from "@/components/review/MultiReviewLaunchDialog";
-import { useFileDirtyStore } from "@/stores";
+import { StackedEyes } from "@/components/icons/StackedEyesIcon";
+import { useFileDirtyStore } from "@/stores/fileDirtyStore";
 import { agentMailCapabilities, resolveTabDisplayName } from "@orkestrator/protocol/agent-mail";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { getAllLeaves, usePaneLayoutStore } from "@/stores/paneLayoutStore";

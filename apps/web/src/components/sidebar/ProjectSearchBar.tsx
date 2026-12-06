@@ -87,6 +87,11 @@ import { useExpandMachineProject } from "@/components/federation/useRevealMachin
 import { useMachineViews } from "@/components/federation/useMachineViews";
 import type { Environment, Project } from "@/types";
 import { useProjectSearchResults } from "./useProjectSearchResults";
+import {
+  ProjectSearchTrigger,
+  projectSearchBarClassName,
+  searchShortcutLabel,
+} from "./ProjectSearchTrigger";
 
 const RESULTS_LIST_ID = "project-search-results";
 const MACHINE_FILTER_THIS_LABEL = "This machine";
@@ -127,12 +132,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tagName === "input" || tagName === "textarea" || tagName === "select";
 }
 
-/** The open-search shortcut accepts either modifier; label it the way the platform does. */
-export function searchShortcutLabel(): string {
-  if (typeof navigator === "undefined") return "Ctrl K";
-  const platform = navigator.platform || navigator.userAgent;
-  return /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘K" : "Ctrl K";
-}
+export { searchShortcutLabel };
 
 const AVAILABILITY_LABELS: Record<Exclude<ProjectSearchAvailability, "live">, string> = {
   offline: "offline",
@@ -332,8 +332,21 @@ export function ProjectSearchBar({
   onSelectMachineProject,
   commandHandlers = NO_HANDLERS,
   iconOnly = false,
+  defaultOpen = false,
+  restoreFocusTo = null,
 }: {
   iconOnly?: boolean;
+  /**
+   * Mount open: the light launcher (`LazyProjectSearchBar`) loads this
+   * palette on its first activation and hands over to it already open.
+   */
+  defaultOpen?: boolean;
+  /**
+   * With `defaultOpen`, where focus was when the launcher was activated;
+   * `"trigger"` when it was the launcher's own trigger, which this palette's
+   * trigger replaces.
+   */
+  restoreFocusTo?: HTMLElement | "trigger" | null;
   projects: Project[];
   environments: Environment[];
   /**
@@ -351,7 +364,7 @@ export function ProjectSearchBar({
   /** The sidebar's own environment and project handlers, which commands reuse. */
   commandHandlers?: CommandPaletteHandlers;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PaletteFilter>("all");
   const [machineFilterChoice, setMachineFilter] =
@@ -367,7 +380,8 @@ export function ProjectSearchBar({
   const inputRef = useRef<HTMLInputElement>(null);
   const selectedItemRef = useRef<HTMLButtonElement | null>(null);
   /** Where focus was when the palette opened; dismissing returns it there. */
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const restoreFocusRef = useRef<HTMLElement | "trigger" | null>(restoreFocusTo);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   /** The palette closed because a result ran: the destination takes focus. */
   const destinationTakesFocusRef = useRef(false);
 
@@ -822,7 +836,6 @@ export function ProjectSearchBar({
     }
   };
 
-  const shortcutLabel = useMemo(() => searchShortcutLabel(), []);
   const projectHeading = hasQuery ? "Projects" : "Recent projects";
   const environmentHeading = hasQuery ? "Environments" : "Recent environments";
   const actionsHeading = hasQuery || filter !== "all" ? "Actions" : "Suggested actions";
@@ -894,40 +907,8 @@ export function ProjectSearchBar({
   );
 
   return (
-    <div
-      data-testid="project-search-bar"
-      className={cn(
-        "flex min-w-0 items-center",
-        iconOnly ? "w-8 shrink-0 md:w-7" : "@container flex-1",
-      )}
-    >
-      <button
-        type="button"
-        data-testid="project-search-trigger"
-        aria-label="Search projects and environments"
-        aria-keyshortcuts="Meta+K Control+K"
-        onClick={openSearch}
-        className={cn(
-          "flex h-8 w-full min-w-0 items-center rounded-lg text-muted-foreground transition-colors hover:bg-elevated hover:text-foreground md:h-7",
-          iconOnly ? "justify-center" : "gap-2 bg-input-surface px-2 text-left text-sm",
-        )}
-      >
-        <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        {iconOnly ? null : (
-          <>
-            <span className="min-w-0 truncate">Search projects, environments...</span>
-            <kbd
-              data-testid="project-search-shortcut"
-              aria-hidden="true"
-              // Shown only once the field has room for the placeholder as well, so
-              // a 280px sidebar reads "Search projects, …" rather than "Search proj…".
-              className="ml-auto hidden shrink-0 rounded-[5px] border border-border/70 bg-zinc-900 px-1.5 py-px font-sans text-[11px] font-medium text-zinc-300 @[15rem]:inline-block"
-            >
-              {shortcutLabel}
-            </kbd>
-          </>
-        )}
-      </button>
+    <div data-testid="project-search-bar" className={projectSearchBarClassName(iconOnly)}>
+      <ProjectSearchTrigger ref={triggerRef} iconOnly={iconOnly} onClick={openSearch} />
 
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <SearchDialogContent
@@ -947,7 +928,8 @@ export function ProjectSearchBar({
             // Dismissed: back to where the user was. Activated: the
             // destination owns focus now.
             event.preventDefault();
-            const previous = restoreFocusRef.current;
+            const previous =
+              restoreFocusRef.current === "trigger" ? triggerRef.current : restoreFocusRef.current;
             restoreFocusRef.current = null;
             if (!destinationTakesFocusRef.current && previous?.isConnected) previous.focus();
           }}

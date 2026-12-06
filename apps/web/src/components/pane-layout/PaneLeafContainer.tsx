@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { useShallow } from "zustand/react/shallow";
-import { usePaneLayoutStore } from "@/stores";
+import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { useMultiReviewStore } from "@/stores/multiReviewStore";
 import { useTerminalPortalNodeId, useTerminalPortalStore } from "@/stores/terminalPortalStore";
 import type { MultiReviewTabData, NativeAgentData, PaneLeaf, TabInfo } from "@/types/paneLayout";
@@ -22,7 +22,7 @@ import {
 import { cn } from "@/lib/utils";
 import { fileTabChangeDiffTarget } from "@/components/terminal/change-diff-target";
 import { multiReviewReviewerScrollKey } from "@/lib/multi-review-keys";
-import { clearPersistedVirtuosoState } from "@/hooks";
+import { clearPersistedVirtuosoState } from "@/hooks/virtuoso-persisted-state";
 import { cancelTabLaunchFocus } from "@/lib/tab-launch";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { DraggableTabBar } from "./DraggableTabBar";

@@ -15,7 +15,7 @@ import {
   formatWorkflowPushKey,
 } from "@orkestrator/protocol/push-events";
 import type { CreateTabOptions } from "@/contexts/TerminalContext";
-import { getAllLeaves, usePaneLayoutStore } from "@/stores";
+import { getAllLeaves, usePaneLayoutStore } from "@/stores/paneLayoutStore";
 
 /**
  * How often the active tab's eligibility is re-read while the window is

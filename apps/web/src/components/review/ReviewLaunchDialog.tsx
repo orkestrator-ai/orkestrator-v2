@@ -31,13 +31,21 @@ import {
   toPickerModel,
   type AgentModelCatalog,
   type AgentModelOption,
-  type LaunchAgent,
 } from "@/lib/agent-launch";
 import { cn } from "@/lib/utils";
+import {
+  getReviewAgent,
+  REVIEW_TAB_OPTIONS,
+  type ReviewAgent,
+  type ReviewTabType,
+} from "./review-tab-options";
 
-export type ReviewTabType = LaunchAgent;
-
-export type ReviewAgent = LaunchAgent;
+export {
+  getReviewAgent,
+  REVIEW_TAB_OPTIONS,
+  type ReviewAgent,
+  type ReviewTabType,
+} from "./review-tab-options";
 
 export type ReviewModelOption = AgentModelOption;
 
@@ -48,23 +56,6 @@ export interface ReviewLaunchSelection {
   model: string;
   reasoningEffort?: string;
   fastMode?: boolean;
-}
-
-export const REVIEW_TAB_OPTIONS: Array<{
-  value: ReviewTabType;
-  label: string;
-  agent: ReviewAgent;
-  mode: "native";
-}> = [
-  { value: "claude", label: "Claude Native", agent: "claude", mode: "native" },
-  { value: "codex", label: "Codex Native", agent: "codex", mode: "native" },
-  { value: "cursor", label: "Cursor Agent", agent: "cursor", mode: "native" },
-  { value: "grok", label: "Grok Build", agent: "grok", mode: "native" },
-  { value: "opencode", label: "OpenCode Native", agent: "opencode", mode: "native" },
-];
-
-export function getReviewAgent(tabType: ReviewTabType): ReviewAgent {
-  return REVIEW_TAB_OPTIONS.find((option) => option.value === tabType)?.agent ?? "claude";
 }
 
 function nativeTabType(agent: ReviewAgent): ReviewTabType {

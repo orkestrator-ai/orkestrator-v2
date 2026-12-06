@@ -29,7 +29,7 @@ import type { MultiReviewTabData } from "@/types/paneLayout";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
 import { StructuredReviewReportView } from "./StructuredReviewReportView";
-import { StackedEyes } from "./MultiReviewLaunchDialog";
+import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { useMultiReviewStore } from "@/stores/multiReviewStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { useEnvironmentStore } from "@/stores/environmentStore";

@@ -84,7 +84,8 @@ describe("DesignLaunchButton", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "New design workspace" }));
     });
-    const dialog = screen.getByRole("dialog", { name: "Design workspace" });
+    // The dialog's code loads on its first open (plan item 2003).
+    const dialog = await screen.findByRole("dialog", { name: "Design workspace" });
     expect(dialog.className).toContain("max-w-(--modal-limit)");
     expect(dialog.className).toContain("[--modal-max-width:42rem]");
     expect(dialog.className).toContain(

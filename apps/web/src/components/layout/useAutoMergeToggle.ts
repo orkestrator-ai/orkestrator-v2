@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import type { EnvironmentPrDestination } from "@/lib/backend/config-integrations";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
-import { useEnvironmentStore } from "@/stores";
+import { useEnvironmentStore } from "@/stores/environmentStore";
 import type { Environment } from "@/types";
 
 /**

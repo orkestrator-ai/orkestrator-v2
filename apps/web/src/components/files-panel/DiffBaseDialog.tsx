@@ -24,7 +24,8 @@ import { backendForScope } from "@/lib/backend/scope-backend";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { environmentStore, useConfigStore, useEnvironmentStore } from "@/stores";
+import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
+import { useConfigStore } from "@/stores/configStore";
 import type { Environment } from "@/types";
 
 interface DiffBaseDialogProps {

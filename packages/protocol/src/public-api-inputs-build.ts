@@ -6,7 +6,7 @@
  */
 
 import { AGENT_PLATFORMS } from "./agent-platforms.js";
-import { BUILD_STEP_KEYS, MAX_BUILD_PIPELINE_ITERATIONS } from "./build-pipeline.js";
+import { BUILD_STEP_KEYS, MAX_BUILD_PIPELINE_ITERATIONS } from "./build-pipeline-steps.js";
 import { MAX_BUILD_STEP_INSTRUCTIONS_BYTES } from "./build-pipeline-stage-instructions.js";
 import { PUBLIC_API_LIMITS } from "./public-api.js";
 import type {

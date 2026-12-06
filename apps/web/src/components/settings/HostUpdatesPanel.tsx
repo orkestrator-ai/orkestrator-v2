@@ -35,6 +35,7 @@ import { Z_FULLSCREEN_DIALOG, Z_FULLSCREEN_DIALOG_POPOVER } from "@/constants/z-
 import type { HostMaintenanceClient } from "@/lib/host-maintenance-client";
 import { HostDependencySettings, type OutdatedEnvironment } from "./HostDependencySettings";
 import { summarizeUpdateError, updateErrorDetails } from "./host-update-errors";
+import { describeHostUpdateJob } from "./host-update-job-text";
 import { SettingsSectionHeader } from "./SettingsPageLayout";
 
 function errorText(error: unknown): string {
@@ -76,46 +77,7 @@ export function describeRestartImpact(impact: HostRestartImpact): string {
   return parts.length > 0 ? parts.join(" · ") : "Nothing is running on the host right now.";
 }
 
-/**
- * One line about a host update job. `host` names the machine being updated
- * ("mini"); without it the text says "the host", for places where the
- * machine is already clear from the surrounding row or page.
- */
-export function describeHostUpdateJob(
-  job: HostUpdateJob,
-  secondsLeft: number | null,
-  host?: string,
-): string {
-  const target = job.targetVersion ?? job.requestedVersion ?? "the newest release";
-  const on = host ?? "the host";
-  const On = host ?? "The host";
-  switch (job.state) {
-    case "requested":
-      return `Starting the update to ${target}…`;
-    case "downloading":
-      return `Downloading ${target}${job.progressPercent !== null ? ` (${job.progressPercent}%)` : ""}…`;
-    case "waiting-for-idle":
-      return `${target} is ready. Waiting until nothing is running on ${on}${
-        job.idleDeadline
-          ? ` (at most until ${new Date(job.idleDeadline).toLocaleTimeString()})`
-          : ""
-      }.`;
-    case "awaiting-restart":
-      return secondsLeft !== null && secondsLeft > 0
-        ? `${target} is ready. ${On} restarts in ${secondsLeft} s unless someone there postpones it.`
-        : `${target} is ready. ${On} is restarting…`;
-    case "restarting":
-      return `Restarting ${on} to install ${target}. This page reconnects when it is back.`;
-    case "succeeded":
-      return `Updated from ${job.fromVersion} to ${job.targetVersion ?? target}.`;
-    case "postponed":
-      return `Postponed on ${on}. ${target} installs the next time Orkestrator quits there.`;
-    case "cancelled":
-      return "The update was canceled.";
-    case "failed":
-      return `The update failed: ${job.error ? summarizeUpdateError(job.error) : "unknown error"}`;
-  }
-}
+export { describeHostUpdateJob };
 
 /** A one-line summary of an updater error, with the full message on request. */
 function UpdateError({ prefix, error }: { prefix: string; error: string }) {

@@ -39,10 +39,8 @@ import { SidebarRootDropZone } from "./SidebarRootDropZone";
 import { AddProjectDialog } from "@/components/projects/AddProjectDialog";
 import { suggestedCloneDirectory } from "@/lib/github-clone";
 import { AddToFolderDialog } from "@/components/projects/AddToFolderDialog";
-import {
-  CreateEnvironmentFlowDialog,
-  startEnvironmentInBackground,
-} from "@/components/environments/CreateEnvironmentFlowDialog";
+import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
+import { startEnvironmentInBackground } from "@/components/environments/start-environment-in-background";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -62,14 +60,9 @@ import {
   displayedActivityResolver,
   sortEnvironmentsByActivity,
 } from "@/lib/environment-activity-sort";
-import {
-  environmentStore,
-  projectStore,
-  uiStore,
-  useUIStore,
-  useProjectStore,
-  useEnvironmentStore,
-} from "@/stores";
+import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
+import { projectStore, useProjectStore } from "@/stores/projectStore";
+import { uiStore, useUIStore } from "@/stores/uiStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -77,7 +70,7 @@ import { drainProjectHomeEnsures } from "@/hooks/useFilesPanel";
 import { useEnvironmentDiffStats } from "@/hooks/useEnvironmentDiffStats";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import type { Environment, EnvironmentType, Project } from "@/types";
-import { ProjectSearchBar } from "./ProjectSearchBar";
+import { LazyProjectSearchBar } from "./LazyProjectSearchBar";
 import type { CommandPaletteHandlers } from "@/components/command-palette/useCommandPalette";
 import { SidebarBottomBar } from "./SidebarBottomBar";
 import {
@@ -1304,7 +1297,7 @@ export function HierarchicalSidebar() {
         {compactActive ? (
           sortMenu
         ) : (
-          <ProjectSearchBar
+          <LazyProjectSearchBar
             projects={projects}
             environments={sidebarEnvironments}
             allEnvironments={allEnvironments}
@@ -1514,7 +1507,7 @@ export function HierarchicalSidebar() {
       />
 
       {/* Create Environment Dialog */}
-      <CreateEnvironmentFlowDialog
+      <LazyCreateEnvironmentFlowDialog
         open={showCreateEnvDialog}
         onOpenChange={(open) => {
           setShowCreateEnvDialog(open);

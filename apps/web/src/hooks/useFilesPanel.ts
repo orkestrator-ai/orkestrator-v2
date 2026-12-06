@@ -2,8 +2,12 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { useEffect, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { toast } from "sonner";
-import { useFilesPanelStore, useConfigStore, paneLayoutStore } from "@/stores";
-import { projectStore, useUIStore, useEnvironmentStore, useProjectStore } from "@/stores";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { useConfigStore } from "@/stores/configStore";
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { projectStore, useProjectStore } from "@/stores/projectStore";
+import { useUIStore } from "@/stores/uiStore";
+import { useEnvironmentStore } from "@/stores/environmentStore";
 import {
   filesPanelStore,
   isFilesPanelFileTab,

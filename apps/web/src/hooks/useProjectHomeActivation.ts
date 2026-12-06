@@ -1,13 +1,9 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { errorText } from "@/components/settings/machines/machine-ui";
-import {
-  environmentStore,
-  uiStore,
-  useEnvironmentStore,
-  useProjectStore,
-  useUIStore,
-} from "@/stores";
+import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
+import { uiStore, useUIStore } from "@/stores/uiStore";
+import { useProjectStore } from "@/stores/projectStore";
 import { ensureProjectHomeInStore, isProjectHomeDeletionInProgress } from "@/hooks/useFilesPanel";
 import { filesPanelStore, projectRootFilesTargetId } from "@/stores/filesPanelStore";
 import { useNodeScope } from "@/lib/node-scope/providers";

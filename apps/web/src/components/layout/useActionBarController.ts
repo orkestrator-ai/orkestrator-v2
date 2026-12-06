@@ -18,15 +18,12 @@ import {
 import { isEnvironmentSetupSettled } from "@orkestrator/protocol/environment-readiness";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import {
-  useUIStore,
-  type ProjectBoardTab,
-  useEnvironmentStore,
-  useProjectStore,
-  useConfigStore,
-  useFilesPanelStore,
-  multiReviewStore,
-} from "@/stores";
+import { useUIStore, type ProjectBoardTab } from "@/stores/uiStore";
+import { useEnvironmentStore } from "@/stores/environmentStore";
+import { useProjectStore } from "@/stores/projectStore";
+import { useConfigStore } from "@/stores/configStore";
+import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { multiReviewStore } from "@/stores/multiReviewStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useTerminalContext, MAX_TABS, type AgentLaunchModeOverride } from "@/contexts";
@@ -36,7 +33,8 @@ import type {
   ActionDefaultKey,
   ResolvedActionDefault,
 } from "@orkestrator/protocol/action-defaults";
-import { usePullRequest, useEnvironmentActions } from "@/hooks";
+import { usePullRequest } from "@/hooks/usePullRequest";
+import { useEnvironmentActions } from "@/hooks/useEnvironments";
 import {
   createPushChangesPrompt,
   createReviewPrompt,
@@ -56,8 +54,9 @@ import { onAppShortcut } from "@/lib/app-shortcuts";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { beginTabLaunch, claimTabLaunch, type TabLaunchHandle } from "@/lib/tab-launch";
 import type { TabLaunchSurface } from "@/stores/tabLaunchStore";
-import { getReviewAgent, type ReviewLaunchSelection } from "@/components/review/ReviewLaunchDialog";
-import { type MultiReviewLaunchSelection } from "@/components/review/MultiReviewLaunchDialog";
+import type { ReviewLaunchSelection } from "@/components/review/ReviewLaunchDialog";
+import { getReviewAgent } from "@/components/review/review-tab-options";
+import type { MultiReviewLaunchSelection } from "@/components/review/MultiReviewLaunchDialog";
 import { type AgentLaunchSelection } from "@/components/launch/AgentLaunchDialog";
 import { useReviewModelCatalog } from "@/hooks/useBuildLaunchOptions";
 import { modelSupportsSpeed } from "@/lib/agent-launch";

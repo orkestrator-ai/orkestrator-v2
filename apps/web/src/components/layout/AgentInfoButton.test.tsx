@@ -3913,6 +3913,23 @@ describe("AgentInfoButton session actions", () => {
     );
   });
 
+  test("does not send Undo when the provider session changes during the adapter import", async () => {
+    seedOpenCodeSession();
+    renderInAppCommandScope(<AgentInfoButton activeTab={openCodeTab()} />);
+    open();
+
+    // The same tab and logical key now point to a different provider session.
+    // Commit the replacement in this task, before the dynamic import can resolve.
+    fireEvent.click(screen.getByRole("button", { name: /Undo turn/ }));
+    act(() => seedOpenCodeProjection("opencode-session-replacement"));
+    await act(async () => {
+      await import("@/lib/chat/native-message-adapters");
+    });
+
+    expect(mockNativeAction).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalledWith("Session reverted");
+  });
+
   test("passes no message id when undoing without a user message", async () => {
     seedOpenCodeProjection("opencode-session-1", {
       messages: [

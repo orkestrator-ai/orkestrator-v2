@@ -8,7 +8,7 @@
  * path-tracking collector in `field-validation.ts`; they measure text in UTF-8
  * bytes, because bytes are what storage, prompts and wire frames pay for.
  */
-import { MAX_BUILD_PIPELINE_ITERATIONS } from "../build-pipeline.js";
+import { MAX_BUILD_PIPELINE_ITERATIONS } from "../build-pipeline-steps.js";
 import {
   FieldErrorCollector,
   checkArray,

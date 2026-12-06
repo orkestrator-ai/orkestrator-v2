@@ -112,6 +112,17 @@ export async function withFakeTmuxRuntime(
 printf '%s\\n' "$*" >> "$FAKE_TMUX_LOG"
 command="$1"
 all_args="$*"
+# A command sequence as the poll sends it (\`has-session -t S ; capture-pane
+# -t S -p -J\`, efficiency plan 3003 L-5): tmux runs the capture only when
+# the session exists, and the sequence fails as has-session does.
+case "$all_args" in
+  "has-session -t "*" ; capture-pane -t "*)
+    sequence_session="$3"
+    [ -n "$sequence_session" ] && [ -f "$FAKE_TMUX_ALIVE/$sequence_session" ] || exit 1
+    shift 4
+    exec "$0" "$@"
+    ;;
+esac
 session_name=''
 buffer_name=''
 while [ "$#" -gt 0 ]; do

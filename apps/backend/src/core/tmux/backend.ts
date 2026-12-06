@@ -450,22 +450,15 @@ export class TmuxBackend {
   ): Promise<TmuxPollSnapshot> {
     if (this.kind === "local") {
       const tmux = extras.tmux;
-      const [pending, timeouts, transcriptSize, candidateSize, alive, pane] = await Promise.all([
+      const [pending, timeouts, transcriptSize, candidateSize, answer] = await Promise.all([
         this.listDir(paths.pendingDir),
         this.listDir(paths.timeoutDir),
         transcriptPath ? this.fileSize(transcriptPath) : Promise.resolve(0),
         extras.candidatePath ? this.existingFileSize(extras.candidatePath) : undefined,
-        tmux?.liveness
-          ? this.exec([tmux.command, "has-session", "-t", tmux.session]).then(
-              (out) => out.status === 0,
-            )
-          : undefined,
-        tmux?.pane
-          ? this.exec([tmux.command, "capture-pane", "-t", tmux.session, "-p", "-J"]).then((out) =>
-              out.status === 0 ? out.stdout : null,
-            )
-          : undefined,
+        tmux ? this.localTmuxAnswer(tmux) : undefined,
       ]);
+      const alive = answer?.alive;
+      const pane = answer?.pane;
       return {
         pending,
         timeouts,
@@ -482,6 +475,32 @@ export class TmuxBackend {
       pollSnapshotScript(paths.pendingDir, paths.timeoutDir, transcriptPath, extras),
     ]);
     return parsePollSnapshotExecOutput(out, extras.tmux?.pane ? extras.nonce : undefined);
+  }
+
+  /**
+   * Liveness and the pane of a local tab in one `tmux` process when both are
+   * due (efficiency plan 3003, L-5): `has-session` and `capture-pane` as one
+   * command sequence. tmux stops a sequence at its first failing command, so
+   * a zero status answers both. A non-zero one cannot tell a gone session
+   * from a failed capture, so liveness is then asked on its own, as before.
+   */
+  private async localTmuxAnswer(
+    tmux: NonNullable<PollSnapshotExtras["tmux"]>,
+  ): Promise<{ alive?: boolean; pane?: string | null }> {
+    const hasSession = [tmux.command, "has-session", "-t", tmux.session];
+    const capture = ["capture-pane", "-t", tmux.session, "-p", "-J"];
+    if (tmux.liveness && tmux.pane) {
+      const both = await this.exec([...hasSession, ";", ...capture]);
+      if (both.status === 0) return { alive: true, pane: both.stdout };
+      const alive = (await this.exec(hasSession)).status === 0;
+      return { alive, pane: null };
+    }
+    if (tmux.liveness) return { alive: (await this.exec(hasSession)).status === 0 };
+    if (tmux.pane) {
+      const out = await this.exec([tmux.command, ...capture]);
+      return { pane: out.status === 0 ? out.stdout : null };
+    }
+    return {};
   }
 
   /** Size of a local file, or null when it does not exist. */

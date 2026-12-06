@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TmuxBackend } from "./backend.js";
 import { parsePollSnapshotOutput, pollSnapshotScript } from "./shared.js";
 
 /**
@@ -119,5 +120,64 @@ exit 2
         nonce: "short",
       }),
     ).toThrow("nonce");
+  });
+});
+
+/**
+ * A local tab's tmux answers (efficiency plan 3003, L-5): liveness and the
+ * pane are one `tmux` process when both are due.
+ */
+describe("local tmux poll snapshot", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ork-local-snapshot-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  const paths = () => ({
+    pendingDir: join(dir, "pending"),
+    timeoutDir: join(dir, "timeout"),
+  });
+  const extras = (liveness: boolean, pane: boolean) => ({
+    tmux: { command: "tmux", session: "ork-tab", liveness, pane },
+  });
+
+  test("liveness and the pane come from one tmux process", async () => {
+    const backend = TmuxBackend.local(dir);
+    const exec = spyOn(backend, "exec").mockResolvedValue({
+      status: 0,
+      stdout: "> \n",
+      stderr: "",
+    });
+    const snapshot = await backend.pollSnapshot(paths() as never, undefined, extras(true, true));
+    expect(snapshot).toMatchObject({ pending: [], timeouts: [], alive: true, pane: "> \n" });
+    expect(exec.mock.calls).toEqual([
+      [["tmux", "has-session", "-t", "ork-tab", ";", "capture-pane", "-t", "ork-tab", "-p", "-J"]],
+    ]);
+  });
+
+  test("a failed sequence asks liveness on its own, so a failed capture never reads as gone", async () => {
+    const backend = TmuxBackend.local(dir);
+    const exec = spyOn(backend, "exec").mockImplementation(async (args: string[]) => ({
+      status: args.includes(";") ? 1 : 0,
+      stdout: "",
+      stderr: "",
+    }));
+    const snapshot = await backend.pollSnapshot(paths() as never, undefined, extras(true, true));
+    expect(snapshot).toMatchObject({ alive: true, pane: null });
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(exec.mock.calls[1]![0]).toEqual(["tmux", "has-session", "-t", "ork-tab"]);
+  });
+
+  test("one answer alone is still one process", async () => {
+    const backend = TmuxBackend.local(dir);
+    const exec = spyOn(backend, "exec").mockResolvedValue({ status: 1, stdout: "", stderr: "" });
+    expect(
+      await backend.pollSnapshot(paths() as never, undefined, extras(true, false)),
+    ).toMatchObject({ alive: false });
+    expect(
+      await backend.pollSnapshot(paths() as never, undefined, extras(false, true)),
+    ).toMatchObject({ pane: null });
+    expect(exec.mock.calls.map(([args]) => args[1])).toEqual(["has-session", "capture-pane"]);
   });
 });

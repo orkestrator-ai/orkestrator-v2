@@ -343,8 +343,9 @@ function parseMonitorDetection(
 /**
  * The batch group of a local known-PR lookup: one per GitHub host and
  * Settings credential source. Every local `gh` run uses that credential
- * (`gitHubCliEnv`), so members provably share it; containers never batch.
- * Null for a PR a batch cannot name (another host).
+ * (`gitHubCliEnv`), so members provably share it. A container's PR asks this
+ * group first ({@link detectEnvironmentPullRequest}). Null for a PR a batch
+ * cannot name (another host).
  */
 export async function localPrBatchGroup(
   prUrl: string,
@@ -355,6 +356,87 @@ export async function localPrBatchGroup(
   const global = (await storage?.loadConfig())?.global;
   const source = global ? gitHubCredentialSource(global) : "host-cli";
   return { key: `local-gh:${repository.host}:${source}`, host: repository.host };
+}
+
+/**
+ * The batch group of a container's known-PR lookups: the container's own
+ * runtime credential, so the query runs in that container (`containerId`)
+ * and no other environment shares it. One query reads the PR and its head's
+ * check rollup, where the per-PR path cost two login-shell `docker exec`s.
+ */
+export function containerPrBatchGroup(containerId: string, prUrl: string): PrBatchGroup | null {
+  const repository = prViewerRepository(prUrl);
+  if (!repository || !prBatchMember(prUrl)) return null;
+  return {
+    key: `container:${containerId}:${repository.host}`,
+    host: repository.host,
+    containerId,
+  };
+}
+
+/** `gh <args>` in a container, with its runtime credential, through a login shell. */
+export function runContainerGh(
+  containerId: string,
+  args: readonly string[],
+  timeoutMs: number,
+): Promise<string> {
+  return dockerExec(
+    containerId,
+    withContainerRuntimeCredential(["gh", ...args].map(quoteShell).join(" ")),
+    timeoutMs,
+  );
+}
+
+// Leave the container its own detection budget even if host gh is slow.
+export const CONTAINER_PR_HOST_PROBE_MS = 1_000;
+
+async function opportunisticHostPrBatch(
+  batch: PrMonitorBatchReader,
+  prUrl: string,
+  options: { storage?: StorageService; fresh?: boolean },
+): Promise<PrBatchReading | null> {
+  let host: PrBatchGroup | null = null;
+  let expired = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        expired = true;
+        resolve(null);
+      }, CONTAINER_PR_HOST_PROBE_MS);
+    });
+    const lookup = async () => {
+      host = await localPrBatchGroup(prUrl, options.storage);
+      if (!host || expired) return null;
+      return batch.read(host, prUrl, { fresh: options.fresh, respectRateLimit: true });
+    };
+    const reading = await Promise.race([deadline, lookup()]).catch(() => null);
+    if (!reading && host) batch.forget(host, prUrl);
+    return reading;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Prefer the host batch when it can answer the requested fields in time.
+ * Fall back to the container batch, then to individual reads if needed.
+ */
+async function containerPrBatchReading(
+  batch: PrMonitorBatchReader,
+  containerId: string,
+  prUrl: string,
+  options: { storage?: StorageService; fresh?: boolean; includeCheckSummary?: boolean },
+): Promise<PrBatchReading | null> {
+  const host = await opportunisticHostPrBatch(batch, prUrl, options);
+  if (host && (!options.includeCheckSummary || host.pullRequest.state !== "OPEN" || host.rollup)) {
+    return host;
+  }
+  const own = containerPrBatchGroup(containerId, prUrl);
+  if (!own) return host;
+  const reading = await batch.read(own, prUrl, { fresh: options.fresh });
+  if (!reading) batch.forget(own, prUrl);
+  return reading ?? host;
 }
 
 export function parsePrMonitorDetectionResponse(
@@ -491,9 +573,10 @@ export async function detectEnvironmentPullRequest(
     /** Fills the check summary's `requiredFailed` when a check fails; omitted, it stays absent. */
     requiredChecks?: PrRequiredChecksCache;
     /**
-     * Reads a local open PR together with the others of its host and
-     * credential (`pr-monitor-batch.ts`); omitted, every lookup is
-     * its own `gh pr view`. Containers never batch.
+     * Reads a known PR together with the others of its host and credential
+     * (`pr-monitor-batch.ts`); omitted, every lookup is its own `gh pr view`.
+     * A container's PR is read by the host's group when the host can read
+     * it, else by a group of its own container.
      */
     batch?: PrMonitorBatchReader;
     /** Skip a shared reading: someone is waiting on GitHub's current answer. */
@@ -531,16 +614,20 @@ export async function detectEnvironmentPullRequest(
       reading = await options.batch.read(batch, request.knownPrUrl, { fresh: options.fresh });
       if (!reading) options.batch.forget(batch, request.knownPrUrl);
     }
+    const worktreePath = target.worktreePath;
+    const read = async () =>
+      (
+        await runCommand(gitHubCli(options.gitHubCli), request.args, {
+          cwd: worktreePath,
+          timeoutMs: PR_DETECTION_TIMEOUT_MS,
+          env: await gitHubCliEnv(options.storage),
+        })
+      ).stdout;
     const stdout = reading
       ? JSON.stringify(reading.pullRequest)
-      : (
-          await runCommand(gitHubCli(options.gitHubCli), request.args, {
-            cwd: target.worktreePath,
-            timeoutMs: PR_DETECTION_TIMEOUT_MS,
-            env: await gitHubCliEnv(options.storage),
-          })
-        ).stdout;
-    const worktreePath = target.worktreePath;
+      : batch && options.batch
+        ? await options.batch.readUnbatched(batch, read)
+        : await read();
     const parsed = parseMonitorDetection(request, stdout);
     if (!parsed) return null;
     const detection = await withViewerPermission(
@@ -600,14 +687,20 @@ export async function detectEnvironmentPullRequest(
     }
   }
   if (!target.containerId) throw new Error("Container environment has no container id");
+  const containerId = target.containerId;
+  const reading =
+    options.batch && request.knownPrUrl
+      ? await containerPrBatchReading(options.batch, containerId, request.knownPrUrl, options)
+      : null;
   // Same budget as the local `gh` call. The generic docker exec default is two
   // minutes, which would hold one of the two shared detection slots that long.
-  const output = await dockerExec(
-    target.containerId,
-    withContainerRuntimeCredential(request.shellCommand),
-    PR_DETECTION_TIMEOUT_MS,
-  );
-  const containerId = target.containerId;
+  const output = reading
+    ? JSON.stringify(reading.pullRequest)
+    : await dockerExec(
+        containerId,
+        withContainerRuntimeCredential(request.shellCommand),
+        PR_DETECTION_TIMEOUT_MS,
+      );
   const parsed = parseMonitorDetection(request, output);
   if (!parsed) return null;
   const detection = await withViewerPermission(parsed, target, options.viewerPermissions, (args) =>
@@ -621,16 +714,25 @@ export async function detectEnvironmentPullRequest(
     return { ...detection, checkSummaryStatus: "skipped" };
   }
   const checkRequest = getPrMonitorCheckRequest(detection.url);
+  // The batch read the rollup with the head it describes, as for a local PR.
+  const batchRollup =
+    reading?.rollup && reading.pullRequest.headRefOid === detection.headSha
+      ? JSON.stringify({
+          headRefOid: reading.pullRequest.headRefOid,
+          statusCheckRollup: reading.rollup,
+        })
+      : null;
   try {
     recurringWorkMetrics.requested("pr-check-rollup");
     const checkSummary = await recurringWorkMetrics.observe("pr-check-rollup", async () =>
       withRequiredFailures(
         parsePrMonitorCheckRollup(
-          await dockerExec(
-            containerId,
-            withContainerRuntimeCredential(checkRequest.shellCommand),
-            10_000,
-          ),
+          batchRollup ??
+            (await dockerExec(
+              containerId,
+              withContainerRuntimeCredential(checkRequest.shellCommand),
+              10_000,
+            )),
           detection.headSha,
         ),
         detection.url,

@@ -257,6 +257,49 @@ export function sessionHookPaths(
 export const TMUX_HOOK_DOORBELL_COMMAND = "/usr/local/bin/orkestrator-state-signal";
 
 /**
+ * The array slot of `session-closed` this backend owns on a container's tmux
+ * server. Setting the same slot again replaces it, so arming is idempotent
+ * and never disturbs a hook anyone else put in another slot.
+ */
+export const TMUX_LIFECYCLE_HOOK_INDEX = 4711;
+
+/**
+ * One tmux invocation that makes a container's tmux server ring the hook
+ * doorbell whenever one of its sessions closes, however it closed (the pane
+ * exited, `kill-session`, a detached `exit`), so a tab's poll loop reads its
+ * liveness when it changes instead of every 2.5 s (efficiency plan 3003, L-2).
+ *
+ * - The hook is global: tmux runs a session's own `session-closed` hook only
+ *   while another session keeps the server alive, while a global one also
+ *   fires for the last session (tmux 3.3 and 3.8, checked 2026-12-06).
+ * - `exit-empty off` keeps the server up when its last session closes, which
+ *   is what lets that last `run-shell` start. An empty server costs nothing.
+ * - The ring carries nothing and never fails: without the doorbell config,
+ *   or on an image without the script, it is a no-op, and the loop's safety
+ *   read still finds the session gone.
+ *
+ * Containers only: on the host a tab shares the user's own tmux server,
+ * whose options and global hooks are not this backend's to change. A tmux
+ * older than 3.0 has no hook arrays and refuses this; the tab then keeps the
+ * 2.5 s read.
+ */
+export function tmuxLifecycleRingArgs(tmuxCommand: string): string[] {
+  const ring = `if [ -x ${TMUX_HOOK_DOORBELL_COMMAND} ]; then ${TMUX_HOOK_DOORBELL_COMMAND} hook </dev/null >/dev/null 2>&1; fi; true`;
+  return [
+    tmuxCommand,
+    "set-option",
+    "-s",
+    "exit-empty",
+    "off",
+    ";",
+    "set-hook",
+    "-g",
+    `session-closed[${TMUX_LIFECYCLE_HOOK_INDEX}]`,
+    `run-shell -b '${ring}'`,
+  ];
+}
+
+/**
  * `doorbell` (container hooks) rings the backend after each hook file is
  * written (`hook-signal.ts`). An image without the `hook` mode, or a
  * container with no doorbell config, makes the ring a no-op; the backend then

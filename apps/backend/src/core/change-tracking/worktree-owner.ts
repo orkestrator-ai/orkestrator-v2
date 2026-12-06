@@ -122,7 +122,7 @@ export interface OwnerDependencies {
   /** Cap on concurrent container captures inside the shared pool. */
   remoteSlots?: RemoteSlots;
   now?: () => number;
-  /** Host captures only; tests shorten it (see `STAT_SETTLE_WINDOW_MS`). */
+  /** Tests shorten the capture settle window (see `STAT_SETTLE_WINDOW_MS`). */
   statSettleWindowMs?: number;
 }
 
@@ -192,7 +192,10 @@ export class WorktreeChangeOwner {
   ) {
     this.executor =
       identity.runtimeKind === "container"
-        ? new ContainerCaptureExecutor(identity.runtimeId, identity.canonicalRoot)
+        ? new ContainerCaptureExecutor(identity.runtimeId, identity.canonicalRoot, {
+            settleWindowMs: deps.statSettleWindowMs,
+            now: deps.now,
+          })
         : new HostCaptureExecutor(identity.canonicalRoot, deps.statSettleWindowMs);
   }
 

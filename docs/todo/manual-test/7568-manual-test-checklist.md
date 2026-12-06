@@ -386,7 +386,7 @@ agent can apply it.
 
 | Area | Manual tests and live checks | Decisions, approvals and outward actions |
 | --- | --- | --- |
-| Agent engines and provider SDKs | 76 | 2 |
+| Agent engines and provider SDKs | 77 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
@@ -395,7 +395,7 @@ agent can apply it.
 | MCP | 8 | 0 |
 | Service previews and web annotations | 18 | 1 |
 | Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 374 | 12 |
+| **Total** | 375 | 12 |
 
 
 
@@ -404,6 +404,8 @@ agent can apply it.
 ### Manual tests and live checks
 
 #### Agent engines and provider SDKs
+
+- [ ] **8342 (retired) task 1: qualify Grok Build 2.0 over ACP.** Before a move to 2.0, authorise the signed-in run in an isolated fixture with a disposable `GROK_HOME` and the bridge's policy. Open a new `agent stdio` session, complete a turn, close it, and check which path holds its history (`$GROK_HOME/sessions/<encoded-cwd>/<id>/`, `$GROK_HOME/daemon/run/<profile>`, or both). Check `session/load` against a disposable 1.x session. Exercise the ACP updates and run the restricted-container turn with the candidate Cursor hosts refused, as described in [Grok Build 2.0 (unified)](../../development/upgrade-agents.md#grok-build-20-unified). Record: the candidate version, policy and observed write paths (or a version-matched vendor source identifying the ACP write location), history retention and restore results, ACP scenarios and notifications observed, refused hostnames, and turn outcome in that runbook section.
 
 - [ ] **[0007](../agent-engines/0007-provider-sdk-adoption-backlog.md) task 14: signed-in re-qualification at the 2026-12-03 pins.** ([runbook](../../development/upgrade-agents.md#re-qualify-live-features-after-a-bump)). Billed; approved in principle by the user on 2026-12-03, but run separately from any pipeline. Pins: Claude CLI 2.1.335 / Agent SDK 0.3.335, Codex 0.173.0, OpenCode 2.4.4, Cursor SDK 1.5.3, Grok 1.0.100, Pi 1.8.0, Antigravity 1.5.23. Cursor, Grok and Antigravity need you to sign in first. In a throwaway profile (`mise run dev:test --profile qa-bump-20261203 --fixture`), for each of the seven providers whose pin moved:
   1. The slash-command re-qualification: `slash-command-inactive.spec.ts` for that provider, and `mise run test:cli:scenarios -- --scenario live-session --provider <name>` ([cli-testing.md](../../development/cli-testing.md)).

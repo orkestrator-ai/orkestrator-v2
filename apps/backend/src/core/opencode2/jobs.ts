@@ -319,6 +319,14 @@ export class OpenCode2JobTracker {
     this.synced = false;
   }
 
+  /**
+   * Moves with every job event and every invalidation, so a view keyed on it
+   * (the provider's state views) is not reused across a job change.
+   */
+  get version(): string {
+    return `${this.generation}:${this.epoch}`;
+  }
+
   /** Whether reads are served from events alone. */
   get current(): boolean {
     return this.synced && this.deps.live();

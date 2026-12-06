@@ -64,7 +64,12 @@ import {
   updateOpenCode2Session,
   type OpenCode2SessionDetails,
 } from "./sessions.js";
-import type { OpenCode2FileInput, OpenCode2Message, OpenCode2ModelRef } from "./types.js";
+import type {
+  OpenCode2FileInput,
+  OpenCode2Message,
+  OpenCode2ModelRef,
+  OpenCode2Session,
+} from "./types.js";
 
 /** Newest rows a visible-history read takes by default. */
 const DEFAULT_HISTORY_LIMIT = 200;
@@ -325,6 +330,8 @@ export class OpenCode2SessionFeatures {
    */
   async sessionState(
     sessionId: string,
+    /** The state round's shared session read (`OpenCode2SessionRound`); else read here. */
+    readSession?: () => Promise<OpenCode2Session>,
   ): Promise<
     Pick<
       ProviderSessionStateSnapshot,
@@ -334,7 +341,7 @@ export class OpenCode2SessionFeatures {
     const [catalogue, profiles, session] = await Promise.all([
       this.models.readOrUndefined(),
       this.agents.read().catch(() => undefined),
-      this.client.getSession(sessionId).catch(() => undefined),
+      (readSession ? readSession() : this.client.getSession(sessionId)).catch(() => undefined),
     ]);
     const details = session ? openCode2SessionDetails(session) : {};
     const revert = openCode2RevertMarker(session);

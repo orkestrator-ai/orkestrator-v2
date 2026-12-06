@@ -26,6 +26,7 @@ import {
   openCode2RunBoundary,
   openCode2SessionState,
   type OpenCode2BackgroundTaskReader,
+  type OpenCode2SessionRound,
   type OpenCode2RunBoundary,
   type OpenCode2SessionState,
 } from "./session-state.js";
@@ -117,6 +118,7 @@ export class OpenCode2SessionReads {
     sessionId: string,
     status: ProviderStatus,
     runBoundary?: OpenCode2RunBoundary,
+    round?: OpenCode2SessionRound,
   ): Promise<OpenCode2SessionState> {
     return openCode2SessionState(
       this.client,
@@ -125,6 +127,7 @@ export class OpenCode2SessionReads {
       undefined,
       runBoundary,
       this.backgroundTasks,
+      round ? () => round.session() : undefined,
     );
   }
 

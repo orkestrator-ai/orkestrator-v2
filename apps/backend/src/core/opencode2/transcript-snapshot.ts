@@ -403,19 +403,25 @@ export async function openCode2TranscriptSnapshot(
   onUnknown?: (type: string) => void,
   liveSessions?: OpenCode2LiveSessions,
 ): Promise<ProviderTranscriptSnapshot | { unchanged: true; sourceToken: string }> {
+  const count = readLimit(options.limit);
+  const tokenOf = () =>
+    `opencode2:${state.historyEpoch(sessionId)}:${state.revision(sessionId)}:${count}:${options.targetBytes}`;
+  // Before the session read (efficiency 2005, T-2): a live stream moves the
+  // revision on every event that names the session, a staged or committed
+  // revert included, so a still-current token needs no read at all.
+  if (state.canAnswerUnchanged() && options.knownSourceToken === tokenOf()) {
+    return { unchanged: true, sourceToken: tokenOf() };
+  }
   const session = await client.getSession(sessionId).catch((error: unknown) => {
     if (error instanceof OpenCode2RequestError && error.status === 404) return undefined;
     throw error;
   });
   const revert = openCode2RevertMarker(session);
+  // A revert marker this state had not seen moves the revision and the epoch.
   state.syncRevert(sessionId, revert?.messageId);
   const revision = state.revision(sessionId);
   const historyEpoch = state.historyEpoch(sessionId);
-  const count = readLimit(options.limit);
-  const sourceToken = `opencode2:${historyEpoch}:${revision}:${count}:${options.targetBytes}`;
-  if (state.canAnswerUnchanged() && options.knownSourceToken === sourceToken) {
-    return { unchanged: true, sourceToken };
-  }
+  const sourceToken = tokenOf();
   let page;
   try {
     // One row more than the window, so a session that fits says so.

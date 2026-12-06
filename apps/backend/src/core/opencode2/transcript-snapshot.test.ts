@@ -355,7 +355,10 @@ describe("OpenCode 2 transcript windows", () => {
 });
 
 test("staged Undo hides an off-window boundary, expires retained pages and restores on Redo without events", async () => {
-  const { server, client, state, sessionId, ids } = await setup(12);
+  // No live stream: nothing vouches for an unchanged window, so every read
+  // reads the session and notices the marker. With a live stream the stage's
+  // own event, or the provider's invalidation after its Undo, moves the token.
+  const { server, client, state, sessionId, ids } = await setup(12, false);
   const options = { limit: 2, targetBytes: 1e6 };
   const before = snapshot(await openCode2TranscriptSnapshot(client, state, sessionId, options));
   const pageBefore = await openCode2TranscriptPage(client, state, sessionId, {
@@ -499,4 +502,31 @@ test("an older revised launch consults live sessions outside the window", async 
       }),
     ]),
   );
+});
+
+test("a live, still-current token is answered without reading the session (efficiency 2005, T-2)", async () => {
+  const { server, client, state, sessionId, ids } = await setup(4);
+  const options = { limit: 2, targetBytes: 1e6 };
+  const first = snapshot(await openCode2TranscriptSnapshot(client, state, sessionId, options));
+  server.calls.length = 0;
+  expect(
+    await openCode2TranscriptSnapshot(client, state, sessionId, {
+      ...options,
+      knownSourceToken: first.sourceToken,
+    }),
+  ).toEqual({ unchanged: true, sourceToken: first.sourceToken! });
+  expect(server.calls).toEqual([]);
+  // A staged revert reaches a live reader through the session's event (or the
+  // provider's own invalidation after an Undo): the next read re-reads it.
+  server.sessions.get(sessionId)!.revert = { messageID: ids[2]! };
+  state.invalidate(sessionId);
+  const undone = snapshot(
+    await openCode2TranscriptSnapshot(client, state, sessionId, {
+      ...options,
+      knownSourceToken: first.sourceToken,
+    }),
+  );
+  expect(undone.historyEpoch).not.toBe(first.historyEpoch);
+  expect(undone.messages.map((row) => (row as { id: string }).id)).toEqual(ids.slice(0, 2));
+  expect(server.calls.filter((call) => call.path === `/api/session/${sessionId}`)).toHaveLength(1);
 });

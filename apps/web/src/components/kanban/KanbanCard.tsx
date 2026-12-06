@@ -17,6 +17,7 @@ import {
   isActiveBuildPhase,
   useBuildPipelineStore,
   type BuildPhase,
+  type BuildPipeline,
 } from "@/stores/buildPipelineStore";
 import { Button } from "@/components/ui/button";
 import { ContextMenuItem } from "@/components/ui/context-menu";
@@ -173,6 +174,32 @@ export function isKanbanBuildRunning(phase: BuildPhase | undefined): boolean {
   return phase !== undefined && phase !== "complete" && phase !== "failed";
 }
 
+type PipelineMap = ReadonlyMap<string, BuildPipeline>;
+
+/** Per pipeline-map identity: each task's newest pipeline, built once for every card. */
+const newestPipelineIndex = new WeakMap<PipelineMap, ReadonlyMap<string, BuildPipeline>>();
+
+/**
+ * Each task's newest pipeline (the last of equal `createdAt` in map order).
+ * Every card's selector runs on every pipeline write; without the shared index
+ * each one scanned every pipeline, O(cards x pipelines) per write.
+ */
+function newestPipelineByTask(pipelines: PipelineMap): ReadonlyMap<string, BuildPipeline> {
+  let index = newestPipelineIndex.get(pipelines);
+  if (!index) {
+    const newest = new Map<string, BuildPipeline>();
+    for (const candidate of pipelines.values()) {
+      const current = newest.get(candidate.taskId);
+      if (!current || candidate.createdAt >= current.createdAt) {
+        newest.set(candidate.taskId, candidate);
+      }
+    }
+    index = newest;
+    newestPipelineIndex.set(pipelines, index);
+  }
+  return index;
+}
+
 export function KanbanCard({
   task,
   onClick,
@@ -226,13 +253,7 @@ export function KanbanCard({
   const pipeline = useBuildPipelineStore((s) => {
     const linked = task.buildPipelineId ? s.pipelines.get(task.buildPipelineId) : undefined;
     if (linked?.taskId === task.id) return linked;
-    let newest;
-    for (const candidate of s.pipelines.values()) {
-      if (candidate.taskId === task.id && (!newest || candidate.createdAt >= newest.createdAt)) {
-        newest = candidate;
-      }
-    }
-    return newest;
+    return newestPipelineByTask(s.pipelines).get(task.id);
   });
   const buildStart = useKanbanStore((s) => s.buildStarts.get(task.id));
   const buildStarting = buildStart?.status === "starting";

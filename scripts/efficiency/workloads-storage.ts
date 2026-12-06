@@ -2,8 +2,7 @@
  * Storage workloads: display-tail persistence (E04) and Codex rollout reads
  * (E08). Both run against temporary directories that are removed afterwards.
  */
-import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { measureIo } from "./counters.js";
 import {
@@ -14,6 +13,7 @@ import {
   textMessages,
 } from "./fixtures.js";
 import type { CaseDefinition, WorkloadContext, WorkloadDefinition } from "./harness.js";
+import { loadCheckpointPause, withTempDir } from "./workload-temp-dir.js";
 
 type Json = Record<string, unknown>;
 
@@ -35,19 +35,11 @@ function kib(bytes: number | undefined): number {
   return bytes === undefined ? -1 : Math.round(bytes / 1024);
 }
 
-async function withTempDir<T>(prefix: string, run: (directory: string) => Promise<T>): Promise<T> {
-  const directory = await mkdtemp(path.join(tmpdir(), prefix));
-  try {
-    return await run(directory);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-}
-
 // --- (d) Display-tail storage ----------------------------------------------------
 
 interface StorageLike {
   init(): Promise<void>;
+  close?(): void;
   getNativeAgentDisplayTail(key: string): Promise<unknown>;
   putNativeAgentDisplayTail(key: string, tail: unknown): Promise<boolean>;
   nativeAgentDisplayTailStore?: () => {
@@ -59,6 +51,7 @@ interface StorageLike {
 }
 
 export async function displayTailWorkload(context: WorkloadContext): Promise<WorkloadDefinition> {
+  const pauseCheckpoints = await loadCheckpointPause(context);
   const storageModule = await context.load<{
     StorageService: new (dataDir: string) => StorageLike;
   }>("apps/backend/src/core/storage/service.ts");
@@ -118,46 +111,52 @@ export async function displayTailWorkload(context: WorkloadContext): Promise<Wor
     description: `${records} persisted tails of ~40 KiB; update one, then cold-read one`,
     repetitions: 3,
     run: () =>
-      withTempDir("orkestrator-efficiency-tails-", async (dataDir) => {
-        const storage = new storageModule.StorageService(dataDir);
-        await storage.init();
-        for (let index = 0; index < records; index += 1) {
-          if (!(await storage.putNativeAgentDisplayTail(key(index), tail(index, 1)))) {
-            throw new Error("display tail fixture was rejected");
+      withTempDir(
+        "orkestrator-efficiency-tails-",
+        async (dataDir, opened) => {
+          const storage = opened(new storageModule.StorageService(dataDir));
+          await storage.init();
+          for (let index = 0; index < records; index += 1) {
+            if (!(await storage.putNativeAgentDisplayTail(key(index), tail(index, 1)))) {
+              throw new Error("display tail fixture was rejected");
+            }
           }
-        }
-        const updateBefore = recordStats(storage);
-        const started = performance.now();
-        const update = await measureIo(() => storage.putNativeAgentDisplayTail(key(0), tail(0, 2)));
-        const updateMs = performance.now() - started;
-        const updateStats = statDelta(updateBefore, recordStats(storage));
+          const updateBefore = recordStats(storage);
+          const started = performance.now();
+          const update = await measureIo(() =>
+            storage.putNativeAgentDisplayTail(key(0), tail(0, 2)),
+          );
+          const updateMs = performance.now() - started;
+          const updateStats = statDelta(updateBefore, recordStats(storage));
 
-        const cold = new storageModule.StorageService(dataDir);
-        await cold.init();
-        const coldBefore = recordStats(cold);
-        const read = await measureIo(() => cold.getNativeAgentDisplayTail(key(records - 1)));
-        const coldStats = statDelta(coldBefore, recordStats(cold));
-        if (!read.result) throw new Error("cold read missed the persisted tail");
-        return {
-          counters: {
-            store: !recordStore
-              ? "shared-file"
-              : storage.nativeAgentDisplayTailStore?.().records
-                ? "keyed-records"
-                : "database-rows",
-            updateKiBRead: kib(update.io?.readBytes),
-            updateKiBWritten: kib(update.io?.writeBytes),
-            // The shared file is parsed and rewritten whole: every record is a
-            // payload read on each operation. Derived, not observed.
-            updatePayloadReads: recordStore ? updateStats.payloadReads! : records,
-            updatePayloadWrites: recordStore ? updateStats.payloadWrites! : records,
-            coldReadKiBRead: kib(read.io?.readBytes),
-            coldReadPayloadReads: recordStore ? coldStats.payloadReads! : records,
-            diskKiB: kib(await directoryBytes(dataDir)),
-          },
-          measuredMs: updateMs,
-        };
-      }),
+          const cold = opened(new storageModule.StorageService(dataDir));
+          await cold.init();
+          const coldBefore = recordStats(cold);
+          const read = await measureIo(() => cold.getNativeAgentDisplayTail(key(records - 1)));
+          const coldStats = statDelta(coldBefore, recordStats(cold));
+          if (!read.result) throw new Error("cold read missed the persisted tail");
+          return {
+            counters: {
+              store: !recordStore
+                ? "shared-file"
+                : storage.nativeAgentDisplayTailStore?.().records
+                  ? "keyed-records"
+                  : "database-rows",
+              updateKiBRead: kib(update.io?.readBytes),
+              updateKiBWritten: kib(update.io?.writeBytes),
+              // The shared file is parsed and rewritten whole: every record is a
+              // payload read on each operation. Derived, not observed.
+              updatePayloadReads: recordStore ? updateStats.payloadReads! : records,
+              updatePayloadWrites: recordStore ? updateStats.payloadWrites! : records,
+              coldReadKiBRead: kib(read.io?.readBytes),
+              coldReadPayloadReads: recordStore ? coldStats.payloadReads! : records,
+              diskKiB: kib(await directoryBytes(dataDir)),
+            },
+            measuredMs: updateMs,
+          };
+        },
+        pauseCheckpoints,
+      ),
   });
 
   const scheduler = await context.loadOptional<{

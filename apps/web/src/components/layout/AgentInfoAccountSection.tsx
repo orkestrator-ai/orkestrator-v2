@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/select";
 import { AutoSwitchBadge } from "@/components/settings/AutoSwitchBadge";
 import { accountOptionLabel } from "@/components/settings/machines/MachineAgentAccountsSection";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope, usePortalNode } from "@/components/federation/FederationProvider";
 import { useAgentAccountsChanged } from "@/hooks/useAgentAccountsChanged";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
@@ -44,13 +44,11 @@ function messageOf(cause: unknown): string {
  * tree, plan item 5002), else the machine this document is bound to.
  */
 export function useSessionMachineName(): string | null {
-  const { enabled, bound, portalState } = useFederation();
+  const { enabled, bound } = useFederationScope();
   const { scope } = useScopesWithCommandFallback();
+  const node = usePortalNode(scope.role !== "command" ? scope.nodeId : null);
   if (!enabled) return null;
-  if (scope.role !== "command") {
-    const node = portalState.nodes.find((candidate) => candidate.nodeId === scope.nodeId);
-    return node?.view.displayName || null;
-  }
+  if (scope.role !== "command") return node?.view.displayName || null;
   return bound ? bound.name : null;
 }
 

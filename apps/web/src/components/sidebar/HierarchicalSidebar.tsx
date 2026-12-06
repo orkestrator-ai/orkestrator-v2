@@ -10,6 +10,7 @@ import {
   useState,
   useEffect,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ReactNode,
@@ -456,15 +457,25 @@ export function HierarchicalSidebar() {
       ),
     [runtimeActivityStates, runtimeActivityUpdatedAt, activeBuildEnvironmentIds],
   );
+  // The activity order is shown only in activity mode; project mode does not
+  // pay for the sort (efficiency finding R-2).
+  const activityMode = environmentSortMode === "activity";
   const activityEnvironments = useMemo(
     () =>
-      sortEnvironmentsByActivity(
-        sidebarEnvironments,
-        projects,
-        activitySortOrder,
-        displayedActivity,
-      ),
-    [sidebarEnvironments, projects, activitySortOrder, displayedActivity],
+      activityMode
+        ? sortEnvironmentsByActivity(
+            sidebarEnvironments,
+            projects,
+            activitySortOrder,
+            displayedActivity,
+          )
+        : sidebarEnvironments,
+    [activityMode, sidebarEnvironments, projects, activitySortOrder, displayedActivity],
+  );
+  // One id lookup per render instead of a `find` per row.
+  const sidebarEnvironmentsById = useMemo(
+    () => new Map(sidebarEnvironments.map((environment) => [environment.id, environment])),
+    [sidebarEnvironments],
   );
   const defaultCloneDirectory = useMemo(
     () => suggestedCloneDirectory(projects.map((project) => project.localPath)),
@@ -718,6 +729,14 @@ export function HierarchicalSidebar() {
     setShowCreateEnvDialog(true);
   };
 
+  // The row handlers read the list when they run, so their identities do not
+  // follow it: a change to one environment must not give every memoised row
+  // new props (efficiency finding R-2).
+  const environmentsRef = useRef(allEnvironments);
+  useLayoutEffect(() => {
+    environmentsRef.current = allEnvironments;
+  }, [allEnvironments]);
+
   // useCallback so memo(EnvironmentItem) rows are not invalidated every render.
   const handleSelectEnvironment = useCallback(
     (environmentId: string, modifiers: { shiftKey?: boolean; metaKey?: boolean } = {}) => {
@@ -728,7 +747,7 @@ export function HierarchicalSidebar() {
         document.activeElement.blur();
       }
       clearMultiSelection();
-      const environment = allEnvironments.find((e) => e.id === environmentId);
+      const environment = environmentsRef.current.find((entry) => entry.id === environmentId);
       if (environment) {
         selectProjectAndEnvironment(environment.projectId, environmentId);
         // The phone drawer closes even when this is the environment already shown.
@@ -753,7 +772,7 @@ export function HierarchicalSidebar() {
         // phase from the persisted environment snapshot.
       }
     },
-    [isMobile, clearMultiSelection, allEnvironments, selectProjectAndEnvironment, startEnvironment],
+    [isMobile, clearMultiSelection, selectProjectAndEnvironment, startEnvironment],
   );
 
   const revealProject = useCallback(
@@ -787,13 +806,13 @@ export function HierarchicalSidebar() {
 
   const handleSearchSelectEnvironment = useCallback(
     (environmentId: string) => {
-      const environment = allEnvironments.find((entry) => entry.id === environmentId);
+      const environment = environmentsRef.current.find((entry) => entry.id === environmentId);
       if (environment) {
         revealProject(environment.projectId);
       }
       handleSelectEnvironment(environmentId);
     },
-    [allEnvironments, handleSelectEnvironment, revealProject],
+    [handleSelectEnvironment, revealProject],
   );
 
   // The ⌘K palette's commands run the same handlers as this sidebar's rows.
@@ -828,7 +847,7 @@ export function HierarchicalSidebar() {
   const handleForkEnvironment = useCallback(
     (environmentId: string, environmentType: EnvironmentType) =>
       forkSidebarEnvironment(environmentId, environmentType, {
-        allEnvironments,
+        allEnvironments: environmentsRef.current,
         dockerAvailable,
         projectsById,
         forkEnvironment,
@@ -837,7 +856,6 @@ export function HierarchicalSidebar() {
         startEnvironment,
       }),
     [
-      allEnvironments,
       dockerAvailable,
       forkEnvironment,
       projectsById,
@@ -1074,11 +1092,11 @@ export function HierarchicalSidebar() {
   };
 
   const boundDisplayedActivity = (environmentId: string) => {
-    const environment = sidebarEnvironments.find((entry) => entry.id === environmentId);
+    const environment = sidebarEnvironmentsById.get(environmentId);
     return environment ? displayedActivity(environment) : undefined;
   };
   const renderFederatedActivityRow = (environmentId: string) => {
-    const environment = sidebarEnvironments.find((entry) => entry.id === environmentId);
+    const environment = sidebarEnvironmentsById.get(environmentId);
     return environment ? renderActivityItem(environment) : null;
   };
   const renderFederatedActivityHome = (environmentId: string) => {
@@ -1088,7 +1106,7 @@ export function HierarchicalSidebar() {
 
   const boundRendering: BoundEnvironmentRendering = {
     renderEnvironment: (environmentId) => {
-      const environment = sidebarEnvironments.find((entry) => entry.id === environmentId);
+      const environment = sidebarEnvironmentsById.get(environmentId);
       return environment ? (
         <EnvironmentItem
           environment={environment}

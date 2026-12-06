@@ -716,7 +716,9 @@ export class AgentMailboxDirectory {
       if (changedMailboxIds.size === 0) return;
       store.revision += 1;
       await this.store.save(store);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary(
+        Array.from(changedMailboxIds, (mailboxId) => store.mailboxes[mailboxId]?.projectId),
+      );
       for (const mailboxId of changedMailboxIds) {
         this.context.changes.announce(
           "agent-mail",
@@ -1126,7 +1128,7 @@ export class AgentMailboxDirectory {
       store.revision += 1;
       await this.store.save(store);
       this.context.changes.announce("agent-mail", mailbox.mailboxId, mailbox.projectId);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary([mailbox.projectId]);
       return this.descriptor(mailbox, defaultPolicy);
     });
   }

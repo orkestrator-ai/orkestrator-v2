@@ -190,6 +190,27 @@ export class StorageChanges {
   }
 
   /**
+   * Announces a change to the agent-mail summary (the rows' mail badges).
+   * Its id stays `all`, which is what clients coalesce on; when every changed
+   * mailbox belongs to one project, that project rides along, so a command
+   * node re-reads one project's rows instead of all of them (G-3 of the
+   * 2026-12-05 efficiency review). Mailboxes of several projects, or one
+   * with none, name no project: readers then refresh everything, as before.
+   */
+  announceAgentMailSummary(projectIds: Iterable<string | null | undefined> = []): void {
+    let only: string | undefined;
+    let several = false;
+    for (const projectId of projectIds) {
+      if (!projectId || (only !== undefined && only !== projectId)) {
+        several = true;
+        break;
+      }
+      only = projectId;
+    }
+    this.announce("agent-mail-summary", "all", several ? undefined : only);
+  }
+
+  /**
    * Returns an opaque, content-free revision for one authoritative store.
    *
    * A database store's committed revision moves on every write by any backend

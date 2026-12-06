@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertTriangle, Share2 } from "lucide-react";
 import {
   TICKET_SYNC_STATUS_EVENT,
@@ -16,9 +16,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { NATIVE_EVENT_STREAM_CONNECTED_EVENT, listen } from "@/lib/native/events";
+import { listenInScope } from "@/lib/node-scope-slots";
 import { cn } from "@/lib/utils";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import type { ScopeBackend } from "@/lib/backend/scope-backend";
+import { startCoordinatedPoll } from "@/lib/coordinated-poll";
+import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 
 /**
  * The board's one line about other machines (docs/architecture/tickets.md,
@@ -51,6 +54,112 @@ const STATE_DOTS: Record<TicketSyncNodeState["state"], string> = {
 
 export type BoardTicketSyncStatus = TicketSyncStatusResult & { error?: string };
 
+/** How often a board re-reads its sync status while the window is shown. */
+export const TICKET_SYNC_POLL_INTERVAL_MS = 30_000;
+/** A burst of board changes (a drag, a bulk edit) shares one re-read. */
+export const TICKET_SYNC_BOARD_CHANGE_DEBOUNCE_MS = 300;
+
+interface TicketSyncReadOptions<T> {
+  /** Names the poll in the read coordinator's diagnostics. */
+  resource: string;
+  /** Events that re-read at once. */
+  event?: string;
+  /** One read; `null` keeps what is shown. Module-level, so effect-stable. */
+  read: (nodeBackend: ScopeBackend, projectId: string) => Promise<T | null>;
+  /** What to show after a failed read, from what was shown; absent keeps it. */
+  failed?: (previous: T | null, projectId: string) => T;
+}
+
+/**
+ * One board's sync read, kept current: on mount, on its events, on a board
+ * change (debounced) and on the read coordinator's poll, which does not read
+ * while the window is hidden and reads once when it returns after the
+ * interval. A board change re-reads without tearing down the listeners or
+ * the poll, and an answer equal to the shown one sets no state.
+ */
+function useTicketSyncRead<T extends { projectId: string }>(
+  projectId: string,
+  boardRevision: unknown,
+  { resource, event, read, failed }: TicketSyncReadOptions<T>,
+): T | null {
+  // The node `useScopeBackend` reads, so the poll pauses with its connection.
+  const { scope } = useScopesWithCommandFallback();
+  const nodeBackend = useScopeBackend();
+  const [status, setStatus] = useState<T | null>(null);
+  const refreshRef = useRef<(() => void) | null>(null);
+  const boardGeneration = useRef(0);
+  useEffect(() => {
+    let disposed = false;
+    let shown: T | null = null;
+    let shownKey: string | null = null;
+    const show = (next: T) => {
+      const key = JSON.stringify(next);
+      if (key === shownKey) return;
+      shown = next;
+      shownKey = key;
+      setStatus(next);
+    };
+    let latestRead = 0;
+    const refresh = async () => {
+      const generation = boardGeneration.current;
+      const readId = ++latestRead;
+      const isCurrent = () =>
+        !disposed && generation === boardGeneration.current && readId === latestRead;
+      try {
+        const next = await read(nodeBackend, projectId);
+        if (isCurrent() && next) show(next);
+      } catch {
+        // Without `failed`, a failed read keeps what is shown.
+        if (isCurrent() && failed) show(failed(shown, projectId));
+      }
+    };
+    refreshRef.current = () => void refresh();
+    let unlisten: (() => void) | undefined;
+    if (event) {
+      void listenInScope(scope, event, () => void refresh())
+        .then((stop) => {
+          if (disposed) stop();
+          else unlisten = stop;
+        })
+        .catch(() => undefined);
+    }
+    // The resource feed routes confirmed reconnects to this poll.
+    const stopPoll = startCoordinatedPoll({
+      resource,
+      target: projectId,
+      intervalMs: TICKET_SYNC_POLL_INTERVAL_MS,
+      read: refresh,
+      scope,
+    });
+    void refresh();
+    return () => {
+      disposed = true;
+      refreshRef.current = null;
+      stopPoll();
+      unlisten?.();
+    };
+  }, [event, failed, nodeBackend, projectId, read, resource, scope]);
+  // The mount read above covers the first revision; later ones re-read once
+  // the burst settles.
+  const seenRevision = useRef(boardRevision);
+  useLayoutEffect(() => {
+    if (Object.is(seenRevision.current, boardRevision)) return;
+    seenRevision.current = boardRevision;
+    boardGeneration.current += 1;
+    const timer = setTimeout(() => refreshRef.current?.(), TICKET_SYNC_BOARD_CHANGE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [boardRevision]);
+  return status?.projectId === projectId ? status : null;
+}
+
+const LEAF_STATUS_READ: TicketSyncReadOptions<TicketSyncLeafStatus> = {
+  resource: "ticket-sync-leaf-status",
+  read: async (nodeBackend, projectId) => {
+    const next = await nodeBackend.getTicketSyncLeafStatus(projectId);
+    return next && Array.isArray(next.controllers) ? next : null;
+  },
+};
+
 /**
  * This board's view as a leaf: the command nodes its copies come from. `null`
  * on a board no command node syncs.
@@ -59,36 +168,8 @@ export function useTicketSyncLeafStatus(
   projectId: string,
   boardRevision: unknown,
 ): TicketSyncLeafStatus | null {
-  const nodeBackend = useScopeBackend();
-  const [status, setStatus] = useState<TicketSyncLeafStatus | null>(null);
-  useEffect(() => {
-    let disposed = false;
-    const refresh = () => {
-      void (async () => {
-        try {
-          const next = await nodeBackend.getTicketSyncLeafStatus(projectId);
-          if (!disposed && next && Array.isArray(next.controllers)) setStatus(next);
-        } catch {
-          // A passing failure: keep what is shown.
-        }
-      })();
-    };
-    const unlisteners: Array<() => void> = [];
-    void listen(NATIVE_EVENT_STREAM_CONNECTED_EVENT, () => refresh())
-      .then((unlisten) => {
-        if (disposed) unlisten();
-        else unlisteners.push(unlisten);
-      })
-      .catch(() => undefined);
-    const timer = setInterval(refresh, 30_000);
-    refresh();
-    return () => {
-      disposed = true;
-      clearInterval(timer);
-      for (const unlisten of unlisteners) unlisten();
-    };
-  }, [projectId, boardRevision, nodeBackend]);
-  if (status?.projectId !== projectId) return null;
+  const status = useTicketSyncRead(projectId, boardRevision, LEAF_STATUS_READ);
+  if (!status) return null;
   return status.controllers.length || status.syncedCopy ? status : null;
 }
 
@@ -132,49 +213,28 @@ export interface TicketSyncStripProps {
   onShareAll?: () => Promise<void>;
 }
 
-/** The project's sync status, re-read on its event, a reconnect, a board change and every 30 s. */
+const SYNC_STATUS_READ: TicketSyncReadOptions<BoardTicketSyncStatus> = {
+  resource: "ticket-sync-status",
+  event: TICKET_SYNC_STATUS_EVENT,
+  read: async (nodeBackend, projectId) => {
+    const next = await nodeBackend.getTicketSyncStatus(projectId);
+    return next && Array.isArray(next.nodes) ? next : null;
+  },
+  failed: (previous, projectId) => ({
+    ...(previous?.projectId === projectId ? previous : { projectId, nodes: [], conflicts: [] }),
+    error: "Ticket sync status is unavailable. Retrying…",
+  }),
+};
+
+/**
+ * The project's sync status, re-read on its event, a reconnect, a board
+ * change and every 30 s while the window is shown.
+ */
 export function useTicketSyncStatus(
   projectId: string,
   boardRevision: unknown,
 ): BoardTicketSyncStatus | null {
-  const nodeBackend = useScopeBackend();
-  const [status, setStatus] = useState<BoardTicketSyncStatus | null>(null);
-  useEffect(() => {
-    let disposed = false;
-    const refresh = () => {
-      void (async () => {
-        try {
-          const next = await nodeBackend.getTicketSyncStatus(projectId);
-          if (!disposed && next && Array.isArray(next.nodes)) setStatus(next);
-        } catch {
-          if (disposed) return;
-          setStatus((previous) => ({
-            ...(previous?.projectId === projectId
-              ? previous
-              : { projectId, nodes: [], conflicts: [] }),
-            error: "Ticket sync status is unavailable. Retrying…",
-          }));
-        }
-      })();
-    };
-    const unlisteners: Array<() => void> = [];
-    for (const event of [TICKET_SYNC_STATUS_EVENT, NATIVE_EVENT_STREAM_CONNECTED_EVENT]) {
-      void listen(event, () => refresh())
-        .then((unlisten) => {
-          if (disposed) unlisten();
-          else unlisteners.push(unlisten);
-        })
-        .catch(() => undefined);
-    }
-    const timer = setInterval(refresh, 30_000);
-    refresh();
-    return () => {
-      disposed = true;
-      clearInterval(timer);
-      for (const unlisten of unlisteners) unlisten();
-    };
-  }, [projectId, boardRevision, nodeBackend]);
-  return status?.projectId === projectId ? status : null;
+  return useTicketSyncRead(projectId, boardRevision, SYNC_STATUS_READ);
 }
 
 export function TicketSyncStrip({

@@ -8,6 +8,7 @@
     "./address-findings-pre-existing": "./src/address-findings-pre-existing.ts",
     "./backend-diagnostics": "./src/backend-diagnostics.ts",
     "./backend-exit": "./src/backend-exit.ts",
+    "./backend-startup": "./src/backend-startup.ts",
     "./capacity-retry": "./src/capacity-retry.ts",
     "./agent-accounts": "./src/agent-accounts.ts",
     "./agent-credentials": "./src/agent-credentials.ts",
@@ -434,7 +435,6 @@
     "effect": "4.1.5"
   },
   "scripts": {
-    "build": "bun check -p tsconfig.json",
     "test": "bun test --preload ../../tests/setup-node.ts src --parallel",
     "test:workspace": "bun --no-env-file ../../scripts/bun-test-tier.ts packages/protocol src -- --preload ../../tests/setup-node.ts --only-failures ${ORKESTRATOR_TEST_TIMINGS_DIR:+--timings=$ORKESTRATOR_TEST_TIMINGS_DIR/protocol.json --update-timings} --parallel=${ORKESTRATOR_TEST_WORKERS:-2}",
     "typecheck": "bun check -p tsconfig.json"

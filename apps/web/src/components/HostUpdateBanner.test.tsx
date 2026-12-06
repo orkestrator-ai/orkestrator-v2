@@ -166,9 +166,8 @@ test("a failed update toast opens this machine's update settings from Details", 
 
 /** The window's command node is "mini"; other machines may be in view. */
 function connectedTo(name: string, enabled: boolean) {
-  spyOn(federation, "useFederation").mockReturnValue({
+  spyOn(federation, "useFederationScope").mockReturnValue({
     portal: portalStore,
-    portalState: portalStore.getState(),
     bound: null,
     supported: true,
     enabled,

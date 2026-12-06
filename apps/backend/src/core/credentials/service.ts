@@ -24,11 +24,18 @@ import {
   type CredentialRunInput,
 } from "./operations.js";
 import { publicRecord } from "./records.js";
+import { nextCredentialSweepAt } from "./sweep-schedule.js";
 
 const log = createLogger("credentials");
 
-/** Default expiry sweep period. Every use checks expiry itself. */
+/**
+ * How often the sweep polls while it has work with no due time (cleanups,
+ * running operations) and checks for peer commits on the registry writer.
+ * Expiries arm it for their own time. Every use checks expiry itself.
+ */
 const SWEEP_INTERVAL_MS = 5_000;
+/** `setTimeout`'s largest delay; a later due time re-arms when this fires. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 /** Settled requests a tab snapshot still shows (declined, expired, …). */
 const RECENT_SETTLED_MS = 10 * 60_000;
 
@@ -46,10 +53,19 @@ export class CredentialService {
   readonly connections: CredentialConnections;
   readonly access: CredentialAccess;
   readonly operations: CredentialOperations;
-  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private sweepTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the armed timer fires, on the context's clock. */
+  private sweepDueAt: number | null = null;
+  private workDueAt: number | null = null;
+  private peerCheckAt: number | null = null;
+  private sweptRevision: string | null = null;
+  private retryAt: number | null = null;
   private readonly sweepIntervalMs: number;
+  private started = false;
   private stopped = false;
   private recoversDeadOwners = false;
+  private rescheduleQueued = false;
+  private unsubscribeCommits: (() => void) | null = null;
 
   constructor(options: CredentialServiceOptions) {
     this.context = new CredentialContext(options);
@@ -63,6 +79,7 @@ export class CredentialService {
       cancel(grantIds);
     };
     this.access.onGrantsEnded = cancel;
+    this.operations.onRunningStarted = () => this.queueReschedule();
     this.sweepIntervalMs = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
   }
 
@@ -70,13 +87,21 @@ export class CredentialService {
     return this.context.vaultStatus;
   }
 
-  /** Starts the periodic expiry sweep. */
+  /**
+   * Runs an initial sweep and schedules expiry and cleanup. The registry
+   * writer also checks for peer commits while idle.
+   */
   start(): void {
-    this.sweep();
-    if (this.sweepIntervalMs > 0 && !this.stopped && !this.sweepTimer) {
-      this.sweepTimer = setInterval(() => this.sweep(), this.sweepIntervalMs);
-      this.sweepTimer.unref?.();
+    if (!this.stopped && this.sweepIntervalMs > 0 && !this.started) {
+      this.started = true;
+      this.unsubscribeCommits = this.context.records.onCommit(() => this.queueReschedule());
     }
+    this.sweep();
+  }
+
+  /** When the sweep timer fires, on the context's clock, or null when none is armed. */
+  get nextSweepAt(): number | null {
+    return this.sweepTimer ? this.sweepDueAt : null;
   }
 
   /**
@@ -86,36 +111,138 @@ export class CredentialService {
    */
   async reconcileStartup(): Promise<void> {
     this.recoversDeadOwners = true;
-    this.access.invalidateEarlierTemporaryGrants();
-    await Promise.all([this.operations.reconcileStartup(), this.connections.cleanRetiredEntries()]);
+    try {
+      this.sweptRevision = this.context.records.revisionToken();
+      this.access.invalidateEarlierTemporaryGrants();
+      await Promise.all([
+        this.operations.reconcileStartup(),
+        this.connections.cleanRetiredEntries(),
+      ]);
+    } finally {
+      this.reschedule();
+    }
   }
 
   /** The explicit stop (invariant 15): timers, waiters and running work. */
   stop(): void {
     this.stopped = true;
-    if (this.sweepTimer) clearInterval(this.sweepTimer);
-    this.sweepTimer = null;
+    this.unsubscribeCommits?.();
+    this.unsubscribeCommits = null;
+    this.clearSweepTimer();
     this.context.wakeAll();
     this.operations.stop();
   }
 
   sweep(): void {
     if (this.stopped) return;
+    this.workDueAt = null;
     try {
+      if (this.recoversDeadOwners) this.sweptRevision = this.context.records.revisionToken();
       this.access.sweep();
       this.operations.reconcileRunning();
       if (this.recoversDeadOwners) this.access.invalidateEarlierTemporaryGrants();
+      this.retryAt = null;
       void Promise.all([
         this.connections.cleanRetiredEntries(),
         this.recoversDeadOwners
           ? this.operations.reconcileStartup()
           : this.operations.cleanMaterializations(),
-      ]).catch((error: unknown) => {
-        log.warn("sweep.failed", { error: formatLogError(error) });
+      ])
+        .catch((error: unknown) => {
+          log.warn("sweep.failed", { error: formatLogError(error) });
+        })
+        .finally(() => this.reschedule());
+    } catch (error) {
+      log.warn("sweep.failed", { error: formatLogError(error) });
+      this.retryAt = this.context.now() + this.sweepIntervalMs;
+    }
+    this.reschedule();
+  }
+
+  /** After a commit: reschedule once the writing code (and any enclosing transaction) is done. */
+  private queueReschedule(): void {
+    if (this.rescheduleQueued) return;
+    this.rescheduleQueued = true;
+    queueMicrotask(() => {
+      this.rescheduleQueued = false;
+      this.reschedule();
+    });
+  }
+
+  private reschedule(): void {
+    if (!this.started || this.stopped) return;
+    const now = this.context.now();
+    let due: number | null;
+    try {
+      due = nextCredentialSweepAt(this.context.records, {
+        now,
+        monotonic: this.context.monotonic(),
+        bootId: this.context.bootId,
+        intervalMs: this.sweepIntervalMs,
+        running: this.operations.hasRunning,
+        recoversDeadOwners: this.recoversDeadOwners,
       });
     } catch (error) {
       log.warn("sweep.failed", { error: formatLogError(error) });
+      due = now + this.sweepIntervalMs;
     }
+    // Preserve an earlier poll across commits so frequent writes cannot
+    // postpone cleanup. Clear it when the most recent scan finds no work.
+    this.workDueAt = due === null ? null : Math.min(due, this.workDueAt ?? due);
+    if (this.recoversDeadOwners) this.peerCheckAt ??= now + this.sweepIntervalMs;
+    this.armSweepTimer();
+  }
+
+  private armSweepTimer(): void {
+    if (!this.started || this.stopped) return;
+    const due = this.retryAt ?? Math.min(this.workDueAt ?? Infinity, this.peerCheckAt ?? Infinity);
+    if (due === Infinity) {
+      this.clearSweepTimer();
+      return;
+    }
+    if (this.sweepTimer && this.sweepDueAt === due) return;
+    this.clearSweepTimer();
+    this.sweepDueAt = due;
+    this.sweepTimer = setTimeout(
+      () => {
+        this.sweepTimer = null;
+        this.sweepDueAt = null;
+        this.onSweepTimer();
+      },
+      Math.min(MAX_TIMER_DELAY_MS, Math.max(0, due - this.context.now())),
+    );
+    this.sweepTimer.unref?.();
+  }
+
+  private onSweepTimer(): void {
+    const now = this.context.now();
+    if (this.retryAt !== null && now < this.retryAt) {
+      this.armSweepTimer();
+      return;
+    }
+    const peerCheckDue = this.peerCheckAt !== null && this.peerCheckAt <= now;
+    if (peerCheckDue) this.peerCheckAt = now + this.sweepIntervalMs;
+    if (this.retryAt !== null || (this.workDueAt !== null && this.workDueAt <= now)) {
+      this.sweep();
+      return;
+    }
+    if (peerCheckDue) {
+      try {
+        if (this.context.records.revisionToken() !== this.sweptRevision) {
+          this.sweep();
+          return;
+        }
+      } catch (error) {
+        log.warn("sweep.failed", { error: formatLogError(error) });
+      }
+    }
+    this.armSweepTimer();
+  }
+
+  private clearSweepTimer(): void {
+    if (this.sweepTimer) clearTimeout(this.sweepTimer);
+    this.sweepTimer = null;
+    this.sweepDueAt = null;
   }
 
   // --- Agent side ---------------------------------------------------------------

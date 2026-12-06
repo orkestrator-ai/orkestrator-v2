@@ -7,8 +7,6 @@
  * a bridge uses, like `native-agent/service-summary-transcripts.test.ts`. It
  * counts calls per provider method; no bridge, network or profile is touched.
  */
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { countStringifyCalls, jsonBytes } from "./counters.js";
 import {
@@ -29,6 +27,7 @@ import {
   type FixturePart,
 } from "./fixtures.js";
 import type { CaseDefinition, WorkloadContext, WorkloadDefinition } from "./harness.js";
+import { loadCheckpointPause, withTempDir } from "./workload-temp-dir.js";
 
 type Json = Record<string, unknown>;
 type Protocol = (messages: readonly unknown[], options: Json) => Json;
@@ -56,6 +55,7 @@ export interface Modules {
   storage: new (dataDir: string) => {
     init(): Promise<void>;
     addEnvironment(value: Json): Promise<unknown>;
+    close?(): void;
   };
   bridgeTranscriptUpdate: Protocol;
   summary?: {
@@ -64,6 +64,7 @@ export interface Modules {
     readBridgeTranscriptDetail: (messages: readonly unknown[], locator: string) => Json;
   };
   patchVersion?: 1;
+  pauseCheckpoints?: Awaited<ReturnType<typeof loadCheckpointPause>>;
 }
 
 /**
@@ -99,6 +100,7 @@ async function loadModules(context: WorkloadContext): Promise<Modules> {
   return {
     service: service.NativeAgentService,
     storage: storage.StorageService,
+    pauseCheckpoints: await loadCheckpointPause(context),
     bridgeTranscriptUpdate: progressive.bridgeTranscriptUpdate,
     ...(summary ? { summary } : {}),
     ...(patches ? { patchVersion: patches.NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } : {}),
@@ -151,40 +153,44 @@ async function withService<T>(
   provider: unknown,
   run: (service: Service) => Promise<T>,
 ): Promise<T> {
-  const dataDir = await mkdtemp(path.join(tmpdir(), "orkestrator-efficiency-service-"));
-  const storage = new modules.storage(dataDir);
-  await storage.init();
-  await storage.addEnvironment({
-    id: IDENTITY.environmentId,
-    projectId: "project-1",
-    name: "Environment",
-    branch: "main",
-    containerId: null,
-    status: "running",
-    prUrl: null,
-    prState: null,
-    hasMergeConflicts: null,
-    createdAt: new Date(0).toISOString(),
-    networkAccessMode: "restricted",
-    order: 0,
-    environmentType: "local",
-    worktreePath: path.join(dataDir, "worktree"),
-    setupScriptsComplete: true,
-  });
-  const service = new modules.service(
-    storage,
-    async (command: string) => {
-      throw new Error(`Unexpected backend command: ${command}`);
+  return withTempDir(
+    "orkestrator-efficiency-service-",
+    async (dataDir, opened) => {
+      const storage = opened(new modules.storage(dataDir));
+      await storage.init();
+      await storage.addEnvironment({
+        id: IDENTITY.environmentId,
+        projectId: "project-1",
+        name: "Environment",
+        branch: "main",
+        containerId: null,
+        status: "running",
+        prUrl: null,
+        prState: null,
+        hasMergeConflicts: null,
+        createdAt: new Date(0).toISOString(),
+        networkAccessMode: "restricted",
+        order: 0,
+        environmentType: "local",
+        worktreePath: path.join(dataDir, "worktree"),
+        setupScriptsComplete: true,
+      });
+      const service = new modules.service(
+        storage,
+        async (command: string) => {
+          throw new Error(`Unexpected backend command: ${command}`);
+        },
+        { provider: async () => provider },
+      );
+      try {
+        await service.ensureSession(IDENTITY);
+        return await run(service);
+      } finally {
+        await service.shutdown();
+      }
     },
-    { provider: async () => provider },
+    modules.pauseCheckpoints,
   );
-  try {
-    await service.ensureSession(IDENTITY);
-    return await run(service);
-  } finally {
-    await service.shutdown();
-    await rm(dataDir, { recursive: true, force: true });
-  }
 }
 
 /** Serves a mutable history the way a v1 bridge does (raw window). */

@@ -1,5 +1,5 @@
 import { CommandNodeSwitcher } from "@/components/federation/CommandNodeMenu";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { ServerConnectionSwitcher } from "@/components/sidebar/ServerConnectionSwitcher";
 import { cn } from "@/lib/utils";
 
@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
  * shows nothing, and the slot collapses with its separator (`empty:hidden`).
  */
 export function TitleBarConnectionSwitcher({ compact = false }: { compact?: boolean }) {
-  const { enabled } = useFederation();
+  const { enabled } = useFederationScope();
   return (
     <div
       data-testid="title-bar-connection"

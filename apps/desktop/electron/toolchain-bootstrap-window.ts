@@ -270,6 +270,7 @@ export async function createMacOsPermissionSplashWindow(options: {
   BrowserWindowCtor: BrowserWindowConstructor;
   dirname: string;
   platform?: NodeJS.Platform;
+  onCreated?: (window: BrowserWindowType) => void;
 }): Promise<BrowserWindowType> {
   return createBootstrapHtmlWindow({
     ...options,

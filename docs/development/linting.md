@@ -21,7 +21,11 @@ shows which config it picked up.
 Typechecking is [`bun check`](https://bun.com/docs/runtime/check), which reports
 the same errors as `tsc` from TypeScript 7 and uses every core. Each package's
 `typecheck` script runs `bun check -p <tsconfig>` per project, and `mise run
-typecheck` runs those through turbo plus the root `tests/` and `e2e/` projects.
+typecheck` runs those through turbo together with the root `tests/` and `e2e/`
+projects (the `//#typecheck:root` task, the root manifest's only script), so
+every check is cached. A package `build` that needs its types checked depends
+on that package's cached `typecheck` task rather than running `bun check`
+itself.
 `bun check` never emits, so the `typescript` dev dependency stays only so editors
 use the same TypeScript version (`bun -p process.versions.typescript`). A
 `package.json` `check` script would shadow the type checker (`bun check` runs
@@ -112,8 +116,13 @@ the walk is `listProductionSources`, which skips test files and test-support
 modules). They hold the node-scope boundaries of the unified federation work and
 are described in [Transports only through a scope](#transports-only-through-a-scope):
 `window-orkestrator-direct`, `direct-transport-import`,
-`lib-backend-command-default` and `workspace-command-bound-call`. One more
-holds an Electron main rule:
+`lib-backend-command-default` and `workspace-command-bound-call`. Other
+production guards cover renderer subscriptions and Electron listeners:
+
+- **`whole-portal-state`**: runtime imports of `useFederation` and imports
+  or re-exports of the entire `FederationProvider` module. Use
+  `useFederationScope` and read the needed portal slice through a selector.
+  The baseline holds the three consumers tracked by item 1004.
 
 - **`raw-webrequest-listener`**: a `webRequest.on*(...)` call in
   `apps/desktop/electron` whose listener is not wrapped in `answering` or

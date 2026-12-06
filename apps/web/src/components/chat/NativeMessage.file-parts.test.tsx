@@ -3,7 +3,7 @@ import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { invoke } from "@/lib/native/backend";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 
-import { canLoadImagePreview, FilePart } from "./NativeMessage.file-parts";
+import { canLoadImagePreview, exceedsLineCount, FilePart } from "./NativeMessage.file-parts";
 
 const CONTAINER = "container-1";
 
@@ -121,5 +121,22 @@ describe("FilePart attachment routing", () => {
     } finally {
       decode.mockRestore();
     }
+  });
+});
+
+describe("exceedsLineCount (U-4: the user-prompt fold no longer splits the whole text)", () => {
+  test("counts each kind of line break once and agrees with a split", () => {
+    for (const text of ["", "one", "a\nb", "a\r\nb\r\nc", "a\rb\rc\r", "a\n\n\nb", "x\r\n"]) {
+      const lines = text.split(/\r\n|\r|\n/).length;
+      for (let limit = 0; limit <= 5; limit += 1) {
+        expect(exceedsLineCount(text, limit)).toBe(lines > limit);
+      }
+    }
+  });
+
+  test("stops at the limit on a long text", () => {
+    const text = "line\n".repeat(100_000);
+    expect(exceedsLineCount(text, 12)).toBe(true);
+    expect(exceedsLineCount("short\nprompt", 12)).toBe(false);
   });
 });

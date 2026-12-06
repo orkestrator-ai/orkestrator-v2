@@ -1770,6 +1770,10 @@ export type DynamicCompressionBufferBudgetSnapshot = {
   activeBytes: number;
 };
 
+export type DynamicCompressionBufferReservation = (() => void) & {
+  resize(sourceBytes: number): boolean;
+};
+
 export class DynamicCompressionBufferBudget {
   private activeCount = 0;
   private activeBytes = 0;
@@ -1785,7 +1789,7 @@ export class DynamicCompressionBufferBudget {
    * `isDynamicCompressionSizeEligible` in here would make a budget constructed
    * with a small `maxBytes` silently admit nothing.
    */
-  tryReserve(sourceBytes: number): (() => void) | null {
+  tryReserve(sourceBytes: number): DynamicCompressionBufferReservation | null {
     if (
       !Number.isSafeInteger(sourceBytes) ||
       sourceBytes < 0 ||
@@ -1797,12 +1801,28 @@ export class DynamicCompressionBufferBudget {
     this.activeCount += 1;
     this.activeBytes += sourceBytes;
     let released = false;
-    return () => {
+    const release = () => {
       if (released) return;
       released = true;
       this.activeCount = Math.max(0, this.activeCount - 1);
       this.activeBytes = Math.max(0, this.activeBytes - sourceBytes);
     };
+    return Object.assign(release, {
+      resize: (nextBytes: number) => {
+        const delta = nextBytes - sourceBytes;
+        if (
+          released ||
+          !Number.isSafeInteger(nextBytes) ||
+          nextBytes < 0 ||
+          this.activeBytes + delta > this.maxBytes
+        ) {
+          return false;
+        }
+        this.activeBytes += delta;
+        sourceBytes = nextBytes;
+        return true;
+      },
+    });
   }
 
   snapshot(): DynamicCompressionBufferBudgetSnapshot {
@@ -2062,7 +2082,7 @@ export async function prepareCompressedBody(
   }
 }
 
-export function writePreparedBody(
+export function writePreparedBodyHead(
   response: ServerResponse,
   statusCode: number,
   headers: OutgoingHttpHeaders,
@@ -2082,6 +2102,15 @@ export function writePreparedBody(
     // callers remove origin validators before reaching this helper.
   }
   response.writeHead(statusCode);
+}
+
+export function writePreparedBody(
+  response: ServerResponse,
+  statusCode: number,
+  headers: OutgoingHttpHeaders,
+  prepared: PreparedBody,
+): void {
+  writePreparedBodyHead(response, statusCode, headers, prepared);
   response.end(prepared.body);
 }
 

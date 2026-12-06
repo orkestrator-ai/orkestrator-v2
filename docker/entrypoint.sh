@@ -1704,17 +1704,6 @@ else
     fi
 fi
 
-# Print environment info
-echo ""
-echo "=== Environment Info ==="
-echo "Node.js: $(node --version)"
-echo "npm: $(npm --version)"
-echo "Git: $(git --version)"
-echo "gh: $(gh --version 2>/dev/null | head -1)"
-echo "Claude Code: $(claude --version 2>/dev/null || echo 'installed')"
-echo "OpenCode: $(opencode --version 2>/dev/null || echo 'installed')"
-echo ""
-
 write_boot_status inputs-ready
 
 log_progress "=== Container Ready ==="
@@ -1726,6 +1715,19 @@ echo ""
 echo "$$" > "$BOOT_STATUS_DIR/keepalive.pid"
 write_boot_status ready
 trap - EXIT
+
+# Environment info for the container log, printed after `ready` so its four
+# version probes (`npm --version` alone loads npm) never delay the start
+# (efficiency report D-7). A missing CLI says so rather than "installed".
+echo ""
+echo "=== Environment Info ==="
+echo "Node.js: $(node --version 2>/dev/null || echo 'not found')"
+echo "npm: $(npm --version 2>/dev/null || echo 'not found')"
+echo "Git: $(git --version 2>/dev/null || echo 'not found')"
+echo "gh: $(gh --version 2>/dev/null | head -1)"
+echo "Claude Code: $(claude --version 2>/dev/null || echo 'not found')"
+echo "OpenCode: $(opencode --version 2>/dev/null || echo 'not found')"
+echo ""
 
 # Keep container alive - workspace setup happens when terminal connects via docker exec
 # This ensures the user sees the clone and setup output in their terminal

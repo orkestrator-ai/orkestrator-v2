@@ -92,7 +92,6 @@ installFatalRejectionGuard({ label: "[Backend]", onRejection: logUnhandledReject
 installUncaughtExceptionLog();
 // Login-shell profiles are child processes too; sanitize before discovering PATH.
 dropInheritedAgentToolConnection();
-fixPath();
 // Capture this before startup awaits. If Electron dies while the backend is
 // initializing, reading process.ppid later would see init and lose the only
 // identity that lets the orphan watchdog recognize the transition.
@@ -106,56 +105,35 @@ startupProgress("process");
 // Establish persistence before any fallible startup await (including toolchain
 // lease inspection). Supervised backends still relay to their desktop owner.
 const standaloneLogging = installStandaloneBackendLogging(options);
-if (desktopSupervised) await acquireDesktopBackendOwnership(options.dataDir);
-await mkdir(options.dataDir, { recursive: true });
-loadAgentTestHostCursorApiKey({
-  dataDir: options.dataDir,
-  runtimeFlavor: options.runtimeFlavor,
-  credentialSources: new Set(options.credentialSources),
-});
-startupProgress("toolchains");
-await leaseActivatedToolchainSet(options.dataDir, options.toolchainBinDir);
-// Before anything logs at a level the settings may turn off. The backend's log
-// policy service keeps this live from here on.
-applyLogDetail(readApplicationLogPolicy(options.dataDir).detail);
-log.info("starting", { version: APP_VERSION, hostRestartDetection: true });
-startupProgress("host-environment");
-await logGatewayPortPolicy(options, process.env, liveInstanceIn);
-const sshAgentSocket = await configureSshAgentSocketEnvironment({
-  dataDir: options.dataDir,
-  runtimeFlavor: options.runtimeFlavor,
-});
-if (sshAgentSocket) {
-  log.info("ssh-socket.resolved", { source: sshAgentSocket.source });
-} else if (options.runtimeFlavor !== "agent-test") {
-  log.warn("ssh-socket.missing");
-}
-
-// A launcher-supervised standalone backend updates itself; the launcher passes
-// its directory, which must be this data directory's.
-const standaloneLayoutForService =
-  options.standaloneUpdaterDir &&
-  path.resolve(options.standaloneUpdaterDir) === standaloneLayout(options.dataDir).root
-    ? standaloneLayout(options.dataDir)
-    : null;
-if (options.standaloneUpdaterDir && !standaloneLayoutForService) {
-  log.warn("standalone-updater.mismatch");
-}
-
 // Before any stage starts (AGENTS.md invariant 16): a signal, or the parent's
 // death, during `init()` or gateway start stops exactly what was started
 // instead of taking Bun's default action with no drain, and a failed startup
-// releases it too before exiting 1. The steps above start nothing that
-// outlives the process.
+// releases it too before exiting 1.
+const pathAbort = new AbortController();
+const abortPathDiscovery = () => pathAbort.abort();
 const lifetime = createBackendLifetime({
   exit: createBackendExitHandler({
     stopLogging: () => stopStandaloneBackendLogging(standaloneLogging),
     flushConsole: (timeoutMs) => boundedConsole.flush(timeoutMs),
-    exit: (code) => process.exit(code),
+    exit: (code) => {
+      abortPathDiscovery();
+      process.exit(code);
+    },
   }),
 });
-process.on("SIGINT", () => void lifetime.stop("SIGINT"));
-process.on("SIGTERM", () => void lifetime.stop("SIGTERM"));
+const stop = (signal: NodeJS.Signals) => {
+  abortPathDiscovery();
+  void lifetime.stop(signal);
+};
+process.on("SIGINT", () => stop("SIGINT"));
+process.on("SIGTERM", () => stop("SIGTERM"));
+// Also cover an explicit process exit on an early startup failure.
+process.once("exit", abortPathDiscovery);
+
+// PATH discovery overlaps ownership and toolchain lease setup.
+const pathReady = fixPath({ signal: pathAbort.signal }).finally(() => {
+  process.removeListener("exit", abortPathDiscovery);
+});
 
 // The Electron supervisor cannot deliver SIGTERM if it crashes or is
 // force-killed, and this process would otherwise keep every local bridge (and
@@ -166,43 +144,89 @@ startReparentWatchdog({
   initialParentPid,
   onReparented: () => {
     log.warn("parent.exited");
-    void lifetime.stop("SIGTERM");
+    stop("SIGTERM");
   },
 });
 
 let gateway!: OrkestratorGateway;
-const managedWebClient = options.desktopWebClient
-  ? createManagedWebClient(options.tailscaleExecutable, options.dataDir, options.tailscaleServePort)
-  : null;
-const backend = new OrkestratorBackend({
-  dataDir: options.dataDir,
-  applicationLogging: standaloneLogging,
-  toolchainBinDir: options.toolchainBinDir,
-  appRoot: options.appRoot,
-  resourceRoot: options.resourceRoot,
-  runtimeFlavor: options.runtimeFlavor,
-  worktreeDir: options.worktreeDir,
-  dockerImage: options.dockerImage,
-  strictDockerOwner: options.strictDockerOwner,
-  credentialSources: options.credentialSources,
-  agentToolsPort: options.agentToolsPort,
-  hostUpdater: options.desktopUpdater
-    ? "desktop"
-    : standaloneLayoutForService
-      ? "standalone"
-      : "none",
-  hostRollbackEvidence: () =>
-    standaloneLayoutForService ? readLauncherState(standaloneLayoutForService).rollback : null,
-  emit: (event, payload) => gateway?.emit(event, payload),
-  commandNode: options.commandNode,
-  onStartupPhase: startupProgress,
-});
 let instancePublication: ReturnType<typeof createInstanceDescriptorPublication> | null = null;
 
 // Each stage's release runs when the backend stops, in reverse order; see
 // `BackendLifetime` for why stages finish before a stop interrupts startup.
 await lifetime.start(
   Effect.gen(function* () {
+    yield* lifetime.stage(async () => {
+      if (desktopSupervised) await acquireDesktopBackendOwnership(options.dataDir);
+      await mkdir(options.dataDir, { recursive: true });
+      loadAgentTestHostCursorApiKey({
+        dataDir: options.dataDir,
+        runtimeFlavor: options.runtimeFlavor,
+        credentialSources: new Set(options.credentialSources),
+      });
+      startupProgress("toolchains");
+      await leaseActivatedToolchainSet(options.dataDir, options.toolchainBinDir);
+      // Before anything logs at a level the settings may turn off. The backend's log
+      // policy service keeps this live from here on.
+      applyLogDetail(readApplicationLogPolicy(options.dataDir).detail);
+      log.info("starting", { version: APP_VERSION, hostRestartDetection: true });
+      startupProgress("host-environment");
+      await logGatewayPortPolicy(options, process.env, liveInstanceIn);
+      // SSH agent discovery invokes PATH-dependent commands when no socket is inherited.
+      await pathReady;
+      if (pathAbort.signal.aborted) return;
+      const sshAgentSocket = await configureSshAgentSocketEnvironment({
+        dataDir: options.dataDir,
+        runtimeFlavor: options.runtimeFlavor,
+      });
+      if (sshAgentSocket) {
+        log.info("ssh-socket.resolved", { source: sshAgentSocket.source });
+      } else if (options.runtimeFlavor !== "agent-test") {
+        log.warn("ssh-socket.missing");
+      }
+    }, [{ step: "login-shell", run: abortPathDiscovery }]);
+    if (pathAbort.signal.aborted) return;
+
+    // A launcher-supervised standalone backend updates itself; the launcher passes
+    // its directory, which must be this data directory's.
+    const standaloneLayoutForService =
+      options.standaloneUpdaterDir &&
+      path.resolve(options.standaloneUpdaterDir) === standaloneLayout(options.dataDir).root
+        ? standaloneLayout(options.dataDir)
+        : null;
+    if (options.standaloneUpdaterDir && !standaloneLayoutForService) {
+      log.warn("standalone-updater.mismatch");
+    }
+    const managedWebClient = options.desktopWebClient
+      ? createManagedWebClient(
+          options.tailscaleExecutable,
+          options.dataDir,
+          options.tailscaleServePort,
+        )
+      : null;
+    const backend = new OrkestratorBackend({
+      dataDir: options.dataDir,
+      applicationLogging: standaloneLogging,
+      toolchainBinDir: options.toolchainBinDir,
+      appRoot: options.appRoot,
+      resourceRoot: options.resourceRoot,
+      runtimeFlavor: options.runtimeFlavor,
+      worktreeDir: options.worktreeDir,
+      dockerImage: options.dockerImage,
+      strictDockerOwner: options.strictDockerOwner,
+      credentialSources: options.credentialSources,
+      agentToolsPort: options.agentToolsPort,
+      hostUpdater: options.desktopUpdater
+        ? "desktop"
+        : standaloneLayoutForService
+          ? "standalone"
+          : "none",
+      hostRollbackEvidence: () =>
+        standaloneLayoutForService ? readLauncherState(standaloneLayoutForService).rollback : null,
+      emit: (event, payload) => gateway?.emit(event, payload),
+      commandNode: options.commandNode,
+      onStartupPhase: startupProgress,
+    });
+
     // Released even after a failed `init()`: `shutdown()` stops whatever it started.
     yield* lifetime.stage(
       () => backend.init(),

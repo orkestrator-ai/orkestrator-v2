@@ -19,11 +19,15 @@ const layouts: Record<string, StoreLayout> = {
   items: { kind: "array" },
 };
 
-async function database(directory?: string): Promise<StorageDatabase> {
+async function database(
+  directory?: string,
+  options: { observeFetch?: (length: number) => void } = {},
+): Promise<StorageDatabase> {
   const dataDir = directory ?? (await fs.mkdtemp(path.join(tmpdir(), "ork-update-rows-")));
   if (!directory) directories.push(dataDir);
   const db = new StorageDatabase(dataDir, {
     layoutFor: (store) => layouts[store] ?? { kind: "document" },
+    ...options,
   });
   open.push(db);
   return db;
@@ -107,7 +111,7 @@ describe("updateStoreRows", () => {
     });
   });
 
-  test("invalidates the whole-store cache after commit and leaves its old snapshot intact", async () => {
+  test("carries the whole-store cache forward after commit and leaves its old snapshot intact", async () => {
     const db = await database();
     seedMail(db);
     const before = db.readStoreSerialized("mail")!;
@@ -126,6 +130,76 @@ describe("updateStoreRows", () => {
       b: { n: 9 },
       c: { n: 3 },
     });
+  });
+
+  test("a snapshot read after the write issues no whole-store select (efficiency S-13)", async () => {
+    const fetched: number[] = [];
+    const db = await database(undefined, { observeFetch: (length) => fetched.push(length) });
+    db.writeStore("owned", {
+      a: { n: 1, owner: "x" },
+      b: { n: 2, owner: "x" },
+      c: { n: 3, owner: "y" },
+    });
+    db.readStore("owned");
+    fetched.length = 0;
+
+    expect(
+      db.updateStoreRows("owned", [
+        { key: "b", value: { n: 20, owner: "y" } },
+        { key: "d", value: { n: 4, owner: "x" } },
+        { key: "a", value: undefined },
+        // The same key twice: its last value wins.
+        { key: "d", value: { n: 40, owner: "x" } },
+      ]),
+    ).toBe(true);
+    fetched.length = 0;
+
+    const snapshot = db.readStore("owned");
+    expect(snapshot?.value).toEqual({
+      b: { n: 20, owner: "y" },
+      c: { n: 3, owner: "y" },
+      d: { n: 40, owner: "x" },
+    });
+    expect(fetched).toEqual([]);
+    // Owner columns were carried too: an owner read answers from the cache.
+    expect(db.readStoreRowsByOwner("owned", "x")).toEqual([{ n: 40, owner: "x" }]);
+    expect(fetched).toEqual([]);
+    // The carried revision and rows match what another connection reads fresh.
+    expect((await database(path.dirname(db.path))).readStore("owned")).toEqual(snapshot);
+  });
+
+  test("carries an envelope's document and collections forward", async () => {
+    const fetched: number[] = [];
+    const db = await database(undefined, { observeFetch: (length) => fetched.push(length) });
+    seedMail(db);
+    db.readStore("mail");
+    db.updateStoreRows("mail", [{ collection: "counterparts", key: "p", value: { n: 5 } }], {
+      document: (envelope) => {
+        envelope.revision = 5;
+      },
+    });
+    fetched.length = 0;
+    const snapshot = db.readStore("mail");
+    expect(snapshot?.value).toMatchObject({
+      revision: 5,
+      mailboxes: { a: { n: 1 }, b: { n: 2 }, c: { n: 3 } },
+      counterparts: { p: { n: 5 } },
+    });
+    expect(fetched).toEqual([]);
+    expect((await database(path.dirname(db.path))).readStore("mail")).toEqual(snapshot);
+  });
+
+  test("a rolled back write leaves the cached store as committed", async () => {
+    const db = await database();
+    seedMail(db);
+    const committed = db.readStore("mail");
+    expect(() =>
+      db.transaction(() => {
+        db.updateStoreRows("mail", [{ collection: "mailboxes", key: "a", value: { n: 7 } }]);
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    expect(db.readStore("mail")).toEqual(committed);
   });
 
   test("a write that changes nothing commits nothing", async () => {
@@ -165,6 +239,32 @@ describe("updateStoreRows", () => {
       }),
     ).toBe(true);
     expect(db.storeRevision("mail")).toBe(before! + 1);
+  });
+
+  test("normalizes SQLite-bound keys in warm snapshots, duplicate writes and deletes", async () => {
+    const db = await database();
+    seedMail(db);
+    db.readStoreSerialized("mail");
+    const malformed = "item-\uD800";
+    const storedKey = "item-\uFFFD";
+    const collection = "mailboxes";
+    db.updateStoreRows("mail", [
+      { collection, key: malformed, value: { n: 1 } },
+      { collection, key: storedKey, value: { n: 2 } },
+    ]);
+
+    const fresh = await database(path.dirname(db.path));
+    expect(db.readStore("mail")).toEqual(fresh.readStore("mail"));
+    const matchingRows = Array.from(db.readStoreSerialized("mail")!.rows).filter((row) =>
+      row.key.startsWith("item-"),
+    );
+    expect(matchingRows).toMatchObject([{ key: storedKey, value: JSON.stringify({ n: 2 }) }]);
+
+    db.updateStoreRows("mail", [{ collection, key: malformed, value: undefined }]);
+    expect(db.readStore("mail")).toEqual(fresh.readStore("mail"));
+    expect(
+      Array.from(db.readStoreSerialized("mail")!.rows).some((row) => row.key === storedKey),
+    ).toBe(false);
   });
 
   test("tracks UTF-8 bytes across commits, rollbacks and another connection's writes", async () => {

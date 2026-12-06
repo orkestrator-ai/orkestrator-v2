@@ -138,19 +138,21 @@ mock.module("@/hooks/useProjects", () => ({
   }),
 }));
 
+const environmentActions = () => ({
+  loadEnvironments: loadEnvironmentsMock,
+  createEnvironment: createEnvironmentMock,
+  forkEnvironment: forkEnvironmentMock,
+  deleteEnvironment: deleteEnvironmentMock,
+  startEnvironment: startEnvironmentMock,
+  stopEnvironment: stopEnvironmentMock,
+  restartEnvironment: restartEnvironmentMock,
+  reorderEnvironments: reorderEnvironmentsMock,
+  updateEnvironment: updateEnvironmentMock,
+});
 mock.module("@/hooks/useEnvironments", () => ({
-  useEnvironments: () => ({
-    allEnvironments: environmentsValue,
-    loadEnvironments: loadEnvironmentsMock,
-    createEnvironment: createEnvironmentMock,
-    forkEnvironment: forkEnvironmentMock,
-    deleteEnvironment: deleteEnvironmentMock,
-    startEnvironment: startEnvironmentMock,
-    stopEnvironment: stopEnvironmentMock,
-    restartEnvironment: restartEnvironmentMock,
-    reorderEnvironments: reorderEnvironmentsMock,
-    updateEnvironment: updateEnvironmentMock,
-  }),
+  useEnvironments: () => ({ ...environmentActions(), allEnvironments: environmentsValue }),
+  // The create flow acts through the actions-only hook (efficiency item 1004, R-5).
+  useEnvironmentActions: environmentActions,
 }));
 
 mock.module("@/hooks/useEnvironmentDiffStats", () => ({

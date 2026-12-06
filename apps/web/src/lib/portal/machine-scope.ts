@@ -104,6 +104,6 @@ export async function invokeOnMachine<T>(
   const scope = isWorkspaceGrantCommand(command) ? hydratedMachineScope(nodeId) : null;
   if (!scope) return portalStore.invokeOnNode<T>(nodeId, command, args);
   const result = await scopeInvoker(scope)<T>(command, args);
-  if (!isNodeReadCommand(command)) portalStore.scheduleRefresh();
+  if (!isNodeReadCommand(command)) portalStore.scheduleRefresh(nodeId);
   return result;
 }

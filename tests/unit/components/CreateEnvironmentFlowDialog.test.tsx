@@ -62,18 +62,18 @@ mock.module("@/lib/backend", () => ({
   getEnvironment: getEnvironmentMock,
 }));
 
-// The flow creates, updates and starts through its node's `useEnvironments`;
+// The flow creates, updates and starts through its node's `useEnvironmentActions`;
 // each case supplies those operations.
 import * as realHooks from "@/hooks";
 const realHooksSnapshot = { ...realHooks };
 type FlowOperations = Pick<
-  ReturnType<typeof realHooks.useEnvironments>,
+  ReturnType<typeof realHooks.useEnvironmentActions>,
   "createEnvironment" | "updateEnvironment" | "startEnvironment"
 >;
 const Operations = createContext<FlowOperations | null>(null);
 mock.module("@/hooks", () => ({
   ...realHooksSnapshot,
-  useEnvironments: () => useContext(Operations),
+  useEnvironmentActions: () => useContext(Operations),
 }));
 
 afterAll(() => {

@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
 import type { Duplex } from "node:stream";
 import { Readable } from "node:stream";
+import { isIP } from "node:net";
 
 import { isBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import {
@@ -73,10 +74,184 @@ const DROPPED_RESPONSE_HEADERS = new Set([
 ]);
 
 const MAX_RELAYED_INVOKE_BYTES = 48 * 1024 * 1024;
+/** Give an in-flight upload a bounded chance to finish before closing with 413. */
+const MAX_REJECTED_UPLOAD_DRAIN_BYTES = 2 * 1024 * 1024;
+const REJECTED_UPLOAD_DRAIN_MS = 250;
+const RELAY_REQUEST_TOO_LARGE = "The relayed request is too large.";
+/** The most a relayed response is held to be compressed whole (the gateway's own source bound). */
+const MAX_RELAY_BUFFERED_BYTES = 48 * 1024 * 1024;
+/** Too small to be worth holding back: `prepareCompressedBody` would leave it identity anyway. */
+const MIN_RELAY_BUFFERED_BYTES = 1024;
+/**
+ * What is first reserved for a body the leaf sent coded, whose decoded size
+ * is not known up front. The reservation grows to cover the decoded bytes, up to
+ * {@link MAX_RELAY_BUFFERED_BYTES}; a body the budget cannot hold is sent
+ * identity.
+ */
+const CODED_UPSTREAM_EXPANSION = 4;
+const CODED_UPSTREAM_MIN_RESERVATION = 64 * 1024;
+const MAX_RELAY_BUFFERED_CHUNKS = 4096;
+/** A held body the leaf stops sending for this long is abandoned (502). */
+const RELAY_BODY_IDLE_TIMEOUT_MS = 30_000;
+const RELAY_WRITE_IDLE_TIMEOUT_MS = 30_000;
+const RELAY_WRITE_CHUNK_BYTES = 64 * 1024;
 
 export interface RelayTarget {
   baseUrl: string;
   headers: Record<string, string>;
+  /**
+   * The route to the node is a LAN or tailnet address (not an SSH tunnel and
+   * not the open internet). The relay then asks the node for identity bytes:
+   * compressing them there would only be undone here, since `fetch` decodes.
+   */
+  localNetwork?: boolean;
+}
+
+/**
+ * One streaming response to a relay client: identity, or gzip with a sync
+ * flush per write so a frame is never held back waiting for the next one.
+ */
+export interface RelayEventSink {
+  /** False when the caller should wait for {@link drained} before writing more. */
+  write(chunk: Uint8Array | string): boolean;
+  /** Bytes accepted but not yet handed to the socket, compressed or not. */
+  readonly writableLength: number;
+  readonly needsDrain: boolean;
+  /** Resolves on the next drain, or when the response closes. */
+  drained(): Promise<void>;
+  end(): void;
+  /**
+   * Ends the response with what was written delivered, then lets it go: a
+   * compressed sink waits for its codec to flush, but never longer than a
+   * short grace, so a stalled client cannot hold the response.
+   */
+  close(): void;
+  destroy(): void;
+}
+
+/**
+ * How the relay answers its client (G-1 of the 2026-12-05 efficiency review):
+ * the gateway's own negotiation and bounded compressors, injected so this
+ * module stays free of gateway imports. Without one the relay sends identity,
+ * as it always did.
+ */
+export interface RelayClientEncoder {
+  prepareRequest(path: string, headers: Record<string, string>): void;
+  prepareResponse(status: number, headers: Record<string, string>): void;
+  /** Marks negotiable responses with Vary and returns whether the client wants coding. */
+  negotiateBody(contentType: string | null, headers: Record<string, string>): boolean;
+  /** Reserves room for a held body. The returned release is idempotent. */
+  reserveBody(bytes: number): { (): void; resize(bytes: number): boolean } | null;
+  /** Sends a whole body, settling once its buffered bytes have been written or abandoned. */
+  sendBody(
+    response: ServerResponse,
+    status: number,
+    headers: Record<string, string>,
+    body: Buffer,
+    contentType: string | null,
+  ): Promise<void>;
+  /**
+   * Writes the head of an event stream and returns its sink: gzip when the
+   * client asked for it and a streaming compressor slot is free, identity
+   * otherwise.
+   */
+  openEventStream(
+    response: ServerResponse,
+    status: number,
+    headers: Record<string, string>,
+  ): RelayEventSink;
+}
+
+/** An identity sink over `response`; the caller has written the head. */
+export function identityEventSink(response: ServerResponse): RelayEventSink {
+  let drained: Promise<void> | null = null;
+  return {
+    write: (chunk) => response.write(chunk),
+    get writableLength() {
+      return response.writableLength;
+    },
+    get needsDrain() {
+      return response.writableNeedDrain;
+    },
+    drained: () => {
+      if (response.destroyed || response.writableEnded || !response.writableNeedDrain) {
+        return Promise.resolve();
+      }
+      return (drained ??= new Promise<void>((resolve) => {
+        const done = () => {
+          response.off("drain", done);
+          response.off("close", done);
+          drained = null;
+          resolve();
+        };
+        response.on("drain", done);
+        response.on("close", done);
+      }));
+    },
+    end: () => {
+      if (!response.writableEnded) response.end();
+    },
+    close: () => {
+      if (!response.writableEnded) response.end();
+      response.destroy();
+    },
+    destroy: () => response.destroy(),
+  };
+}
+
+export function openIdentityEventStream(
+  response: ServerResponse,
+  status: number,
+  headers: Record<string, string>,
+): RelayEventSink {
+  response.writeHead(status, headers);
+  response.flushHeaders();
+  return identityEventSink(response);
+}
+
+const IPV4_LOCAL_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x7f000000, 8], // 127.0.0.0/8 loopback
+  [0x0a000000, 8], // 10.0.0.0/8
+  [0xac100000, 12], // 172.16.0.0/12
+  [0xc0a80000, 16], // 192.168.0.0/16
+  [0xa9fe0000, 16], // 169.254.0.0/16 link-local
+  [0x64400000, 10], // 100.64.0.0/10 (Tailscale's CGNAT range)
+];
+
+/**
+ * A host on this machine, the LAN or a tailnet: loopback, private and
+ * link-local addresses, Tailscale's CGNAT and ULA ranges, and the `.local`,
+ * `.lan`, `.home.arpa` and `.ts.net` names. Anything else is treated as a
+ * WAN hop, where the node's own compression is worth keeping.
+ */
+export function isLocalNetworkHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if ([".local", ".lan", ".home.arpa", ".ts.net"].some((suffix) => host.endsWith(suffix))) {
+    return true;
+  }
+  const family = isIP(host);
+  if (family === 4) {
+    const value = host.split(".").reduce((total, part) => ((total << 8) | Number(part)) >>> 0, 0);
+    return IPV4_LOCAL_RANGES.some(
+      ([base, bits]) => (value & (bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0)) >>> 0 === base,
+    );
+  }
+  if (family === 6) {
+    if (host === "::1") return true;
+    const dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host);
+    if (dotted) return isLocalNetworkHost(dotted[1]!);
+    const mapped = /^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/.exec(host);
+    if (mapped) {
+      const upper = Number.parseInt(mapped[1]!, 16);
+      const lower = Number.parseInt(mapped[2]!, 16);
+      return isLocalNetworkHost([upper >>> 8, upper & 255, lower >>> 8, lower & 255].join("."));
+    }
+    const first = Number.parseInt(host.split(":")[0] || "0", 16);
+    // fc00::/7 unique local (Tailscale's fd7a:115c:a1e0::/48 is inside it), fe80::/10 link-local.
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+  }
+  return false;
 }
 
 export type RelayResolver = (nodeId: BackendId) => RelayTarget | null;
@@ -111,19 +286,213 @@ function forwardedHeaders(request: IncomingMessage, target: RelayTarget): Record
     if (value === undefined || DROPPED_REQUEST_HEADERS.has(name)) continue;
     headers[name] = Array.isArray(value) ? value.join(", ") : value;
   }
+  // On a LAN or tailnet hop the leaf's compression is pure cost: `fetch`
+  // decodes it here and the client hop is compressed again by this node.
+  if (target.localNetwork) headers["accept-encoding"] = "identity";
   return { ...headers, ...target.headers };
 }
 
-async function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
+/** Validate the complete invoke object before applying the command allowlist. */
+export function relayedInvokeCommand(body: Buffer): string | undefined {
+  try {
+    const parsed = JSON.parse(body.toString("utf8")) as { command?: unknown } | null;
+    return parsed && typeof parsed === "object" && typeof parsed.command === "string"
+      ? parsed.command
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function mediaType(contentType: string | null): string {
+  return contentType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+}
+
+function parseLength(value: string | null): number | null {
+  if (value === null || !/^\d+$/.test(value)) return null;
+  // Callers compare against small byte caps, so even an enormous declaration
+  // that rounds or overflows Number is still recognized as oversized.
+  return Number(value);
+}
+
+/** Retire bytes in bounded writes so a slow but progressing client can keep its reservation. */
+export async function writeHeldRelayBytes(
+  response: ServerResponse,
+  bytes: Uint8Array,
+): Promise<boolean> {
+  for (let offset = 0; offset < bytes.byteLength; offset += RELAY_WRITE_CHUNK_BYTES) {
+    if (response.destroyed) return false;
+    const chunk = bytes.subarray(offset, offset + RELAY_WRITE_CHUNK_BYTES);
+    const sent = await new Promise<boolean>((resolve, reject) => {
+      const settle = (ok: boolean) => {
+        clearTimeout(idle);
+        response.off("close", closed);
+        resolve(ok);
+      };
+      const closed = () => settle(false);
+      const idle = setTimeout(() => {
+        response.destroy();
+        settle(false);
+      }, RELAY_WRITE_IDLE_TIMEOUT_MS);
+      idle.unref?.();
+      response.once("close", closed);
+      try {
+        response.write(chunk, (error) => {
+          if (error) response.destroy();
+          settle(!error && !response.destroyed);
+        });
+      } catch (error) {
+        clearTimeout(idle);
+        response.off("close", closed);
+        reject(error);
+      }
+    });
+    if (!sent) return false;
+  }
+  return !response.destroyed;
+}
+
+/** Writes `body` into `sink`, honouring backpressure; false when the client went away. */
+async function pump(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  sink: RelayEventSink,
+  signal: AbortSignal,
+): Promise<boolean> {
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return true;
+    if (signal.aborted) return false;
+    if (value.byteLength > 0 && !sink.write(value)) {
+      await sink.drained();
+      if (signal.aborted) return false;
+    }
+  }
+}
+
+type HeldBody =
+  | { kind: "complete"; body: Buffer }
+  | {
+      kind: "overflow";
+      chunks: Array<Uint8Array | undefined>;
+      nextChunk: Uint8Array | undefined;
+    }
+  | { kind: "failed" };
+
+/**
+ * Identity bodies fill the declared-size buffer. Coded bodies have no decoded
+ * length, so retain chunks and charge both copies before coalescing them.
+ */
+async function holdBody(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  initialLimit: number,
+  coded: boolean,
+  abort: AbortController,
+  resize: (bytes: number) => boolean,
+): Promise<HeldBody> {
+  let limit = initialLimit;
+  const destination = coded ? null : Buffer.allocUnsafe(initialLimit);
+  const chunks: Array<Uint8Array | undefined> = [];
+  let size = 0;
+  const overflow = (nextChunk?: Uint8Array): HeldBody => ({
+    kind: "overflow",
+    chunks: destination && size ? [destination.subarray(0, size)] : chunks,
+    nextChunk,
+  });
+  let idle: ReturnType<typeof setTimeout> | null = null;
+  const arm = () => {
+    if (idle) idle.refresh();
+    else {
+      idle = setTimeout(() => abort.abort(), RELAY_BODY_IDLE_TIMEOUT_MS);
+      idle.unref?.();
+    }
+  };
+  try {
+    for (;;) {
+      arm();
+      const { done, value } = await reader.read();
+      if (done) {
+        if (destination) return { kind: "complete", body: destination.subarray(0, size) };
+        if (chunks.length <= 1) {
+          const chunk = chunks[0];
+          const body = chunk
+            ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : Buffer.alloc(0);
+          return { kind: "complete", body };
+        }
+        if (!resize(size * 2)) return overflow();
+        const body = Buffer.allocUnsafe(size);
+        let offset = 0;
+        for (let index = 0; index < chunks.length; index += 1) {
+          const chunk = chunks[index]!;
+          body.set(chunk, offset);
+          offset += chunk.byteLength;
+          chunks[index] = undefined;
+        }
+        resize(size);
+        return { kind: "complete", body };
+      }
+      if (value.byteLength === 0) continue;
+      const needed = size + value.byteLength;
+      if (chunks.length === MAX_RELAY_BUFFERED_CHUNKS) return overflow(value);
+      if (needed > limit) {
+        if (!coded || needed > MAX_RELAY_BUFFERED_BYTES || !resize(needed)) {
+          return overflow(value);
+        }
+        limit = needed;
+      }
+      if (destination) destination.set(value, size);
+      else chunks.push(value);
+      size = needed;
+    }
+  } catch {
+    return { kind: "failed" };
+  } finally {
+    if (idle) clearTimeout(idle);
+  }
+}
+
+async function readBody(request: IncomingMessage, limit: number): Promise<Buffer | undefined> {
+  if ((parseLength(request.headers["content-length"] ?? null) ?? 0) > limit) {
+    return undefined;
+  }
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request) {
+  // Keep the socket open on an early exit so the 413 can reach the client.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     size += buffer.length;
-    if (size > limit) throw new Error("The relayed request is too large.");
+    if (size > limit) return undefined;
     chunks.push(buffer);
   }
   return Buffer.concat(chunks);
+}
+
+/** Discard, within a byte and time budget, what the client already started sending. */
+function drainRejectedUpload(request: IncomingMessage): Promise<void> {
+  if (request.readableEnded || request.destroyed) return Promise.resolve();
+  return new Promise((resolve) => {
+    let remaining = MAX_REJECTED_UPLOAD_DRAIN_BYTES;
+    const drain = (chunk: Buffer) => {
+      remaining -= chunk.byteLength;
+      if (remaining <= 0) finish();
+    };
+    const finish = () => {
+      clearTimeout(timer);
+      request.pause();
+      request.off("data", drain);
+      request.off("end", finish);
+      request.off("close", finish);
+      request.off("error", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, REJECTED_UPLOAD_DRAIN_MS);
+    timer.unref?.();
+    request.once("end", finish);
+    request.once("close", finish);
+    request.once("error", finish);
+    request.on("data", drain);
+    request.resume();
+  });
 }
 
 /** Relay one HTTP request. Returns false when the path is not a relay path. */
@@ -134,6 +503,7 @@ export async function relayHttp(
   resolve: RelayResolver,
   admits: (command: string) => boolean,
   fetchImpl: typeof fetch = fetch,
+  encoder?: RelayClientEncoder,
 ): Promise<boolean> {
   const parsed = parseRelayPath(url.pathname);
   if (!parsed || parsed.path === TERMINAL_WEBSOCKET_WORKSPACE_RELAY_PATH) return false;
@@ -147,45 +517,76 @@ export async function relayHttp(
     try {
       body = await readBody(request, MAX_RELAYED_INVOKE_BYTES);
     } catch (error) {
+      response.setHeader("connection", "close");
       json(response, 413, { error: error instanceof Error ? error.message : "Too large" });
       return true;
     }
+    if (body === undefined) {
+      await drainRejectedUpload(request);
+      if (!response.destroyed) {
+        response.setHeader("connection", "close");
+        json(response, 413, { error: RELAY_REQUEST_TOO_LARGE });
+      }
+      return true;
+    }
     if (parsed.path === "/__orkestrator/invoke") {
-      let command: unknown;
-      try {
-        ({ command } = JSON.parse(body.toString("utf8")) as { command?: unknown });
-      } catch {
+      const command = relayedInvokeCommand(body);
+      if (command === undefined) {
         json(response, 400, { error: "Expected a JSON command." });
         return true;
       }
-      if (typeof command !== "string" || !admits(command)) {
+      if (!admits(command)) {
         json(response, 403, { error: "That command cannot be relayed to another node." });
         return true;
       }
     }
   }
   const destination = new URL(parsed.path + url.search, target.baseUrl);
+  const requestHeaders = forwardedHeaders(request, target);
+  encoder?.prepareRequest(parsed.path, requestHeaders);
   const abort = new AbortController();
   response.on("close", () => abort.abort());
   let upstream: Response;
   try {
     upstream = await fetchImpl(destination, {
       method: request.method ?? "GET",
-      headers: forwardedHeaders(request, target),
-      ...(body ? { body: new Uint8Array(body) } : {}),
+      headers: requestHeaders,
+      // A view over the bytes as read, never a copy of up to 48 MiB.
+      ...(body
+        ? {
+            body: new Uint8Array(body.buffer as ArrayBuffer, body.byteOffset, body.byteLength),
+          }
+        : {}),
       redirect: "manual",
       signal: abort.signal,
     });
   } catch {
-    if (!response.headersSent) {
+    if (!response.headersSent && !response.destroyed) {
       json(response, 502, { error: "The node did not answer through the command node." });
     }
+    return true;
+  }
+  if (abort.signal.aborted || response.destroyed) {
+    await upstream.body?.cancel().catch(() => undefined);
     return true;
   }
   const headers: Record<string, string> = {};
   upstream.headers.forEach((value, name) => {
     if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
   });
+  encoder?.prepareResponse(upstream.status, headers);
+  if (encoder && upstream.body) {
+    const handled = await relayEncoded(
+      request,
+      response,
+      parsed.path,
+      upstream,
+      headers,
+      encoder,
+      abort,
+    );
+    if (handled) return true;
+  }
   response.writeHead(upstream.status, headers);
   if (!upstream.body) {
     response.end();
@@ -195,8 +596,133 @@ export async function relayHttp(
     upstream.body as unknown as import("node:stream/web").ReadableStream,
   );
   stream.on("error", () => response.destroy());
+  response.once("close", () => stream.destroy());
   stream.pipe(response);
   return true;
+}
+
+/**
+ * The client hop of a relayed response, compressed for the client the way the
+ * gateway compresses its own (G-1). `fetch` has already decoded whatever the
+ * leaf sent and `content-encoding` was dropped, so every byte handled here is
+ * identity and every encoding written is this node's own. Returns false when
+ * the response is left to the plain identity pipe.
+ */
+async function relayEncoded(
+  request: IncomingMessage,
+  response: ServerResponse,
+  path: string,
+  upstream: Response,
+  headers: Record<string, string>,
+  encoder: RelayClientEncoder,
+  abort: AbortController,
+): Promise<boolean> {
+  const status = upstream.status;
+  const contentType = upstream.headers.get("content-type");
+  const noTransform = (upstream.headers.get("cache-control") ?? "")
+    .toLowerCase()
+    .split(",")
+    .some((directive) => directive.trim() === "no-transform");
+  if (
+    request.method === "HEAD" ||
+    status === 204 ||
+    status === 206 ||
+    status === 304 ||
+    upstream.headers.has("content-range")
+  ) {
+    return false;
+  }
+  const body = upstream.body!;
+  if (mediaType(contentType) === "text/event-stream") {
+    // The native gateway chooses its own stream coding and sets no-transform
+    // for intermediaries. A loopback application's directive still applies.
+    const sink =
+      noTransform && path !== "/__orkestrator/events"
+        ? openIdentityEventStream(response, status, headers)
+        : encoder.openEventStream(response, status, headers);
+    const reader = body.getReader();
+    try {
+      if (await pump(reader, sink, abort.signal)) sink.end();
+    } catch {
+      sink.destroy();
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+    return true;
+  }
+  if (noTransform) return false;
+  const declared = parseLength(upstream.headers.get("content-length"));
+  // Some loopback origins send already-coded incremental bodies. An encoding
+  // alone gives no evidence that the response is finite.
+  if (declared === null || declared > MAX_RELAY_BUFFERED_BYTES) return false;
+  const leafEncoding = upstream.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
+  const coded = leafEncoding !== "" && leafEncoding !== "identity";
+  const reservation = coded
+    ? Math.min(
+        MAX_RELAY_BUFFERED_BYTES,
+        Math.max(CODED_UPSTREAM_MIN_RESERVATION, declared * CODED_UPSTREAM_EXPANSION),
+      )
+    : declared;
+  if (reservation < MIN_RELAY_BUFFERED_BYTES || !encoder.negotiateBody(contentType, headers)) {
+    return false;
+  }
+  const releaseHeld = encoder.reserveBody(reservation);
+  if (!releaseHeld) return false;
+  const reader = body.getReader();
+  try {
+    const held = await holdBody(reader, reservation, coded, abort, releaseHeld.resize);
+    if (held.kind === "complete") {
+      if (!response.destroyed) {
+        await encoder.sendBody(response, status, headers, held.body, contentType);
+      }
+      return true;
+    }
+    if (held.kind === "failed") {
+      // Nothing was written: the client gets an identity error, never a
+      // coded header over a body the leaf did not finish.
+      if (!response.headersSent && !response.destroyed) {
+        json(response, 502, { error: "The node did not answer through the command node." });
+      } else {
+        response.destroy();
+      }
+      return true;
+    }
+    // Flush the bounded prefix, then give back its reservation before reading
+    // more upstream data. Write callbacks also cover bytes queued below the
+    // socket's backpressure threshold.
+    if (abort.signal.aborted || response.destroyed) return true;
+    response.writeHead(status, headers);
+    const sink = identityEventSink(response);
+    for (let index = 0; index < held.chunks.length; index += 1) {
+      if (abort.signal.aborted || response.destroyed) return true;
+      const chunk = held.chunks[index]!;
+      held.chunks[index] = undefined;
+      if (!(await writeHeldRelayBytes(response, chunk))) return true;
+    }
+    releaseHeld();
+    if (abort.signal.aborted || response.destroyed) return true;
+    // The read that crossed the bound is the first ordinary streaming chunk.
+    if (held.nextChunk) {
+      const ready = sink.write(held.nextChunk);
+      held.nextChunk = undefined;
+      if (!ready) {
+        await sink.drained();
+        if (abort.signal.aborted || response.destroyed) return true;
+      }
+    }
+    if (await pump(reader, sink, abort.signal)) sink.end();
+    return true;
+  } catch {
+    if (!response.headersSent && !response.destroyed) {
+      json(response, 502, { error: "The node did not answer through the command node." });
+    } else {
+      response.destroy();
+    }
+    return true;
+  } finally {
+    releaseHeld();
+    await reader.cancel().catch(() => undefined);
+  }
 }
 
 /** Relay a WebSocket upgrade (terminal). Returns false when the path is not a relay path. */

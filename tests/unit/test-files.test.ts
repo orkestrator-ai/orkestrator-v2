@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -495,44 +495,95 @@ async function withFocusedFixture(run: (root: string) => Promise<void>): Promise
   }
 }
 
-test("the focused CLI suite builds its artifacts in a clean checkout", () =>
+test("the focused CLI suite restores and invalidates its preview-worker artifacts", () =>
   withFocusedFixture(async (root) => {
+    // The build goes through Turbo (CLI_BUILD_ARGS), so the fixture is a
+    // workspace with the repository's own Turbo installed.
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        name: "focused-runner-fixture",
+        private: true,
+        packageManager: "bun@1.4.4",
+        workspaces: ["packages/*"],
+      }),
+    );
+    await writeFile(path.join(root, "turbo.json"), JSON.stringify({ tasks: { build: {} } }));
+    await symlink(path.join(repositoryRoot, "node_modules"), path.join(root, "node_modules"));
     const cli = path.join(root, "packages/cli");
     await mkdir(path.join(cli, "tests"), { recursive: true });
+    await cp(path.join(repositoryRoot, "packages/cli/turbo.json"), path.join(cli, "turbo.json"));
+    const worker = "docker/artifact-preview-worker/seccomp_profile.json";
+    const staging = "apps/backend/scripts/artifact-runtime.ts";
+    for (const file of [worker, staging]) {
+      await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+      await writeFile(path.join(root, file), "initial");
+    }
     await writeFile(
       path.join(cli, "package.json"),
       JSON.stringify({
+        name: "orkestrator",
         scripts: {
           build: "bun build.ts",
           "test:workspace": "bun ../../scripts/bun-test-tier.ts packages/cli tests --",
         },
       }),
     );
-    await writeFile(path.join(cli, "build.ts"), 'await Bun.write("dist/main.js", "built");');
+    await writeFile(
+      path.join(cli, "build.ts"),
+      `
+      await Bun.write("dist/main.js", [
+        await Bun.file("../../${worker}").text(),
+        await Bun.file("../../${staging}").text(),
+      ].join("/"));
+      `,
+    );
     await writeFile(
       path.join(cli, "tests/build.test.ts"),
       `
       import { expect, test } from "bun:test";
-      test("the build is ready", async () => expect(await Bun.file("dist/main.js").text()).toBe("built"));
+      test("the build is ready", async () => expect(await Bun.file("dist/main.js").exists()).toBe(true));
     `,
     );
-    const runner = Bun.spawn(
-      [process.execPath, "scripts/test-files.ts", "packages/cli/tests/build.test.ts"],
-      {
-        cwd: root,
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const [status, stdout, stderr] = await Promise.all([
-      runner.exited,
-      new Response(runner.stdout).text(),
-      new Response(runner.stderr).text(),
-    ]);
-    expect({ status, report: stdout + stderr }).toMatchObject({
-      status: 0,
-      report: expect.stringContaining("1 test ran"),
-    });
+    const runFocused = async () => {
+      const runner = Bun.spawn(
+        [process.execPath, "scripts/test-files.ts", "packages/cli/tests/build.test.ts"],
+        {
+          cwd: root,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [status, stdout, stderr] = await Promise.all([
+        runner.exited,
+        new Response(runner.stdout).text(),
+        new Response(runner.stderr).text(),
+      ]);
+      const report = stdout + stderr;
+      expect({ status, report }).toMatchObject({
+        status: 0,
+        report: expect.stringContaining("1 test ran"),
+      });
+      return report;
+    };
+    await writeFile(path.join(root, ".gitignore"), "node_modules/\n.turbo/\ndist/\n");
+    expect(Bun.spawnSync(["git", "init", "-q"], { cwd: root }).exitCode).toBe(0);
+    const artifact = path.join(cli, "dist/main.js");
+    await runFocused();
+    expect(await readFile(artifact, "utf8")).toBe("initial/initial");
+
+    await rm(artifact);
+    expect(await runFocused()).toContain("cache hit");
+    expect(await readFile(artifact, "utf8")).toBe("initial/initial");
+
+    for (const [input, expected] of [
+      [worker, "changed/initial"],
+      [staging, "changed/changed"],
+    ] as const) {
+      await writeFile(path.join(root, input), "changed");
+      expect(await runFocused()).toContain("cache miss");
+      expect(await readFile(artifact, "utf8")).toBe(expected);
+    }
   }));
 
 test.skipIf(process.platform === "win32")(

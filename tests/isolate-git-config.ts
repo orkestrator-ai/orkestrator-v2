@@ -1,19 +1,12 @@
 import { afterAll } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createOwnedTempDir, sweepStaleTempDirs } from "./temp-sweep";
+import { createOwnedTempDir, tempDirsSweptByRunner } from "./temp-sweep";
+import { GIT_CONFIG_DIRECTORY_PREFIX, sweepStaleGitConfigDirectories } from "./test-temp-sweeps";
 
-const GIT_CONFIG_DIRECTORY_PREFIX = "orkestrator-test-git-config-";
-const STALE_AFTER_MS = 60 * 60 * 1_000;
-
-// Remove directories left by test processes that exited without cleaning up.
-// Names from before the PID was embedded are removed on age alone: that format
-// is no longer created, and no test process runs for an hour.
-sweepStaleTempDirs({
-  prefix: GIT_CONFIG_DIRECTORY_PREFIX,
-  maxAgeMs: STALE_AFTER_MS,
-  legacyMaxAgeMs: STALE_AFTER_MS,
-});
+// Remove directories left by test processes that exited without cleaning up,
+// unless the aggregate runner already did for this whole run.
+if (!tempDirsSweptByRunner()) sweepStaleGitConfigDirectories();
 
 // Tests must never read from or write to the developer's global Git config.
 // A test that needs `git config --global` must override this with a path inside

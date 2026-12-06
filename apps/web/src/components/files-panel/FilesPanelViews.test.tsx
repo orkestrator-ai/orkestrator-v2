@@ -1,5 +1,5 @@
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { useEffect } from "react";
@@ -8,6 +8,7 @@ import { filesPanelStore } from "@/stores";
 import type { FileNode, GitFileChange } from "@/lib/backend";
 import { restoreMatchMedia, setMobileViewport } from "../../../../../tests/mocks/match-media";
 import { AllFilesView } from "./AllFilesView";
+import * as fileSelection from "./file-selection";
 import { ChangedFileItem } from "./ChangedFileItem";
 import { ChangesView } from "./ChangesView";
 import { CreateFolderDialog } from "./CreateFolderDialog";
@@ -352,6 +353,39 @@ describe("files panel views", () => {
     expect(screen.queryByText("Some folder contents are not shown.") === null).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Retry loading build" }));
     expect(appCommandStore(filesPanelStore).getState().failedFolders).toEqual([]);
+  });
+
+  test("expanding one folder re-renders only the affected nodes", () => {
+    // Every node calls `pathsForFileAction` once per render, so its calls name
+    // the nodes that rendered.
+    const rendered = spyOn(fileSelection, "pathsForFileAction");
+    try {
+      appCommandStore(filesPanelStore).setState({
+        expandedFolders: [],
+        fileTree: [
+          {
+            name: "a",
+            path: "a",
+            isDirectory: true,
+            children: [{ name: "x.ts", path: "a/x.ts", isDirectory: false }],
+          },
+          { name: "b", path: "b", isDirectory: true, children: [] },
+          { name: "c.ts", path: "c.ts", isDirectory: false },
+        ],
+      });
+      renderWithTerminal(
+        <AllFilesView onDelete={() => undefined} onRename={async (path) => path} />,
+      );
+      expect(rendered.mock.calls.map(([path]) => path)).toEqual(["a", "b", "c.ts"]);
+      rendered.mockClear();
+
+      act(() => appCommandStore(filesPanelStore).getState().setFolderExpanded("a", true));
+
+      // The expanded folder and its newly shown child; not "b" or "c.ts".
+      expect(rendered.mock.calls.map(([path]) => path)).toEqual(["a", "a/x.ts"]);
+    } finally {
+      rendered.mockRestore();
+    }
   });
 
   test("AllFilesView renders loaded subtree children in the merged tree", async () => {

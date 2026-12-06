@@ -2,7 +2,7 @@ import { memo } from "react";
 import { toast } from "sonner";
 import { DesignEnvironmentDeletionNotice } from "@/components/design/DesignEnvironmentDeletionNotice";
 import { useHoverTooltip } from "@/components/ui/hover-tooltip";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
 import { useEnvironmentChangeProjection } from "@/hooks/useChangeProjection";
 import { useEnvironmentDisplayActivity } from "@/hooks/useEnvironmentDisplayActivity";
@@ -78,7 +78,7 @@ export const EnvironmentItem = memo(function EnvironmentItem({
   const scope = useScopesWithCommandFallback().scope;
   const nodeId = scope.nodeId;
   // The owning machine is named whenever this client can show several machines.
-  const { boundMachine: windowMachine, supported: multiMachineClient } = useFederation();
+  const { boundMachine: windowMachine, supported: multiMachineClient } = useFederationScope();
   const boundMachine = multiMachineClient ? windowMachine : null;
   const { displayedActivityState, isRunning } = useEnvironmentDisplayActivity(environment);
   const deleting = useEnvironmentStore((s) => s.isDeleting(environment.id));

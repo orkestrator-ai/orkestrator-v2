@@ -6,7 +6,7 @@ import {
   AGENT_PLATFORM_LABELS,
   type AgentPlatform,
 } from "@orkestrator/protocol/agent-platforms";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { usePortalNode } from "@/components/federation/FederationProvider";
 import { isWindowMachine, useAccountMachine } from "@/components/settings/account-machine";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -72,14 +72,15 @@ export function ProviderMcpSettings() {
   const [editor, setEditor] = useState<McpEditorMode | null>(null);
   const [entryAction, setEntryAction] = useState<McpEntryAction | null>(null);
   const { machine } = useAccountMachine();
-  const { portalState } = useFederation();
+  const ownMachine = isWindowMachine(machine);
+  // Only the edited machine's summary: another node's change does not re-render Settings.
+  const remoteNode = usePortalNode(ownMachine ? null : machine);
   const ownEnvironments = useEnvironmentStore((state) => state.environments);
   // Only the window's own backend uses the window store; other backends use
   // their portal summaries.
   const environments = useMemo(() => {
-    if (!isWindowMachine(machine)) {
-      const node = portalState.nodes.find((candidate) => candidate.nodeId === machine);
-      return (node?.environments ?? [])
+    if (!ownMachine) {
+      return (remoteNode?.environments ?? [])
         .filter((environment) => !environment.deleting)
         .map((environment) => ({
           id: environment.ref.environmentId,
@@ -94,7 +95,7 @@ export function ProviderMcpSettings() {
         name: environment.name,
         local: environment.environmentType === "local",
       }));
-  }, [machine, ownEnvironments, portalState.nodes]);
+  }, [ownMachine, ownEnvironments, remoteNode]);
   // Whether the open editor/dialog holds unsaved input. A draft belongs to
   // one exact target, so switching target must discard it — explicitly.
   const dirtyRef = useRef(false);

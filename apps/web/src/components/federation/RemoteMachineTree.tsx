@@ -30,7 +30,7 @@ import {
   ProjectHomeActivityButton,
   projectHomeStatus,
 } from "@/components/sidebar/ProjectHomeActivity";
-import { useFederation } from "./FederationProvider";
+import { useFederationScope } from "./FederationProvider";
 import { useFederatedEnvironmentActions } from "./useFederatedEnvironmentActions";
 
 const NO_ENVIRONMENTS: readonly FederatedEnvironment[] = [];
@@ -73,7 +73,7 @@ function reportWriteError(machine: MachineView, what: string, error: unknown): v
  * the owner has not reflected yet. A drag is written to the owner.
  */
 export function useRemoteEnvironments() {
-  const { portal } = useFederation();
+  const { portal } = useFederationScope();
   const orderWrites = useMemo(() => remoteOrdersFor(portal), [portal]);
   const orders = useStore(orderWrites.store);
 

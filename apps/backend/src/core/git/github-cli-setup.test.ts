@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -87,6 +95,18 @@ describe("GitHub CLI setup", () => {
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;
     rmSync(root, { recursive: true, force: true });
+  });
+
+  test("selection stops returning a withdrawn activation link while the backend is running", () => {
+    const executable = path.join(root, "binary");
+    const activation = path.join(root, "gh");
+    writeFileSync(executable, "#!/bin/sh", { mode: 0o500 });
+    symlinkSync(executable, activation);
+    gitHubCliSelection.pin(() => (existsSync(activation) ? activation : undefined));
+    expect(gitHubCli(gitHubCliSelection)).toBe(activation);
+    rmSync(activation);
+    expect(gitHubCli(gitHubCliSelection)).toBe("gh");
+    expect(existsSync(executable)).toBe(true);
   });
 
   function contextFor(runtimeFlavor: CommandContext["runtimeFlavor"] = "development") {

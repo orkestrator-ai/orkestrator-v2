@@ -1,4 +1,14 @@
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test, type Mock } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+  type Mock,
+} from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { exactCount, type ChangeMeasurement } from "@orkestrator/protocol/change-measurements";
@@ -14,6 +24,7 @@ import { invoke } from "@/lib/native/backend";
 import { resetChangeSubscriptionsForTests } from "@/lib/changes/subscriptions";
 import { changeProjectionStore } from "@/stores/changeProjectionStore";
 import type { ChangeDiffTarget } from "@/types/paneLayout";
+import * as utils from "@/lib/utils";
 import { DiffViewerTab } from "./DiffViewerTab";
 import { appCommandStore } from "@/test/app-command-store";
 
@@ -379,6 +390,94 @@ describe("DiffViewerTab historical targets", () => {
     expect(screen.queryByRole("button", { name: "Load more files" }) === null).toBe(true);
     expect(screen.getByTestId("diff-viewer-counts").textContent).toBe("2 files+12 -3");
   });
+
+  test("hunk navigation re-renders only the hunks it moves between, not every loaded line", async () => {
+    const identity = comparisonIdentity("diff-h");
+    handlers.changes_get_diff = () =>
+      diffBody(identity, [
+        fileBody("a.ts", [line("context", "a1"), line("add", "a2")]),
+        fileBody("b.ts", [line("context", "b1"), line("add", "b2")]),
+        fileBody("c.ts", [line("context", "c1"), line("add", "c2")]),
+      ]);
+    renderInAppCommandScope(<DiffViewerTab target={{ ...historical, title: "Turn 3" }} isActive />);
+    expect(await screen.findByText("+c2")).toBeTruthy();
+
+    // Each rendered line and hunk header names itself through its class list.
+    const rendered = spyOn(utils, "cn");
+    try {
+      const headers = screen.getAllByTestId("change-hunk-header");
+      expect(headers[0]?.getAttribute("aria-current")).toBe("location");
+      fireEvent.click(headers[1]!);
+      expect(screen.getAllByTestId("change-hunk-header")[1]?.getAttribute("aria-current")).toBe(
+        "location",
+      );
+
+      const firstClasses = rendered.mock.calls.map(([first]) => first);
+      // The two headers whose active state changed; no line and not file c.
+      expect(
+        firstClasses.filter(
+          (value) => value === "flex scroll-mt-1 items-center gap-2 bg-blue-500/10 py-0.5",
+        ),
+      ).toHaveLength(2);
+      expect(
+        firstClasses.filter(
+          (value) => value === "group/diff-line relative py-0.5 whitespace-pre-wrap break-all",
+        ),
+      ).toHaveLength(0);
+    } finally {
+      rendered.mockRestore();
+    }
+  });
+
+  test.each(["Inline", "Side by side"] as const)(
+    "%s commentable hunk navigation re-renders only the two headers and keeps line anchors",
+    async (mode) => {
+      const hunks = [1, 10, 20].map((newLine) => ({
+        header: `@@ -${newLine},0 +${newLine},1 @@`,
+        oldStart: newLine,
+        oldLines: 0,
+        newStart: newLine,
+        newLines: 1,
+        lines: [{ ...line("add", `added ${newLine}`), newLine }],
+      }));
+      handlers.changes_get_diff = () =>
+        diffBody(fileIdentity("diff-h"), [fileBody("src/app.ts", [], { hunks })]);
+      renderInAppCommandScope(<DiffViewerTab environmentId="env-1" target={historical} isActive />);
+      await screen.findByText("+added 20");
+      fireEvent.click(screen.getByRole("button", { name: mode }));
+
+      const rendered = spyOn(utils, "cn");
+      try {
+        const headers = screen.getAllByTestId("change-hunk-header");
+        expect(headers[0]?.getAttribute("aria-current")).toBe("location");
+        fireEvent.click(headers[1]!);
+        expect(headers[1]?.getAttribute("aria-current")).toBe("location");
+        expect(headers[0]?.getAttribute("aria-current")).toBeNull();
+
+        const classes = rendered.mock.calls.map(([first]) => first);
+        expect(
+          classes.filter(
+            (value) => typeof value === "string" && value.startsWith("flex scroll-mt-1"),
+          ),
+        ).toHaveLength(2);
+        expect(
+          classes.filter(
+            (value) => typeof value === "string" && value.startsWith("group/diff-line"),
+          ),
+        ).toHaveLength(0);
+      } finally {
+        rendered.mockRestore();
+      }
+
+      const gutter = screen.getByRole("button", { name: "Comment on src/app.ts line 20" });
+      fireEvent.click(gutter);
+      expect(screen.getByRole("textbox", { name: "Comment on src/app.ts:20" })).toBeTruthy();
+      expect(screen.getAllByTestId("change-hunk-header")[1]?.getAttribute("aria-current")).toBe(
+        "location",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    },
+  );
 
   test("a comparison past the row cap says it does not list every file", async () => {
     const identity = comparisonIdentity("diff-capped");

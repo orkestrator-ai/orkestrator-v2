@@ -580,6 +580,71 @@ test("a leaf's agent-mail change re-reads every project for the rows' mail badge
   }
 });
 
+test("a leaf's agent-mail change naming one project re-reads that project alone (G-3)", async () => {
+  const { TestNodeNetwork, settle } = await import("./node-network-test-support.js");
+  const network = new TestNodeNetwork();
+  const command = await network.add("command", { forceRegistration: true });
+  const leaf = await network.add("leaf");
+  let unread = 0;
+  const reads: string[] = [];
+  leaf.commands.set("get_projects", () => [
+    { id: "p1", name: "One" },
+    { id: "p2", name: "Two" },
+  ]);
+  leaf.commands.set("get_environment_snapshots", (args) => {
+    reads.push(String(args.projectId));
+    return [
+      {
+        id: `${args.projectId}-env`,
+        projectId: args.projectId,
+        name: "feature",
+        status: "running",
+        ...(unread > 0 && args.projectId === "p2" ? { agentMailUnread: unread } : {}),
+      },
+    ];
+  });
+  await command.service.addNode({
+    routes: [{ id: "primary" as never, kind: "https", enabled: true, origin: leaf.origin }],
+    token: leaf.token,
+  });
+  const model = new NodeReadModel({
+    nodes: command.service,
+    emit: () => undefined,
+    fetchImpl: network.fetch,
+    reconcileMs: 60_000,
+    refreshDebounceMs: 0,
+  });
+  try {
+    await model.start();
+    await settle(40);
+    unread = 2;
+    reads.length = 0;
+    leaf.emit("resource-changed", {
+      resource: "agent-mail-summary",
+      id: "all",
+      projectId: "p2",
+      revision: 1,
+    });
+    await settle(40);
+    expect(reads).toEqual(["p2"]);
+    const rows = (await model.summaries()).nodes[0]!.environments;
+    expect(rows.find((row) => row.projectId === "p2")?.agentMailUnread).toBe(2);
+
+    // A project the command node does not know yet falls back to every project.
+    reads.length = 0;
+    leaf.emit("resource-changed", {
+      resource: "agent-mail-summary",
+      id: "all",
+      projectId: "p9",
+      revision: 2,
+    });
+    await settle(40);
+    expect(reads.sort()).toEqual(["p1", "p2"]);
+  } finally {
+    model.stop();
+  }
+});
+
 type ChangeModel = {
   noteChanged(nodeId: BackendId): void;
   stateFor(nodeId: BackendId): unknown;
@@ -711,5 +776,71 @@ test("environment refresh announces changed summaries and skips unchanged re-rea
     h.model.stop();
     throttle.restore();
     batch.restore();
+  }
+});
+
+test("one project's re-read serialises that project's rows, never an unchanged one's (G-3)", async () => {
+  let name = "before";
+  const model = new NodeReadModel({
+    now: () => 0,
+    nodes: {
+      selfIdentity: async () => "bk_command" as BackendId,
+      selfProfile: async () => ({ displayName: "Command" }),
+      listNodes: async () => ({ nodes: [] }) as never,
+      link: () =>
+        ({
+          connected: true,
+          invoke: async (command: string, args?: Record<string, unknown>) =>
+            command === "get_projects"
+              ? [
+                  { id: "p1", name: "One" },
+                  { id: "p2", name: "Two" },
+                ]
+              : [
+                  {
+                    id: `${args?.projectId}-env`,
+                    projectId: args?.projectId,
+                    name: args?.projectId === "p2" ? name : "steady",
+                    status: "running",
+                  },
+                ],
+        }) as never,
+      subscribe: () => () => undefined,
+      recordProfile: async () => undefined,
+    },
+    emit: () => undefined,
+    changeMinIntervalMs: 0,
+  });
+  const internals = model as unknown as Omit<ChangeModel, "stateFor"> & {
+    stateFor(id: BackendId): { environmentsByProject: Map<string, unknown[]> };
+  };
+  const nodeId = "bk_leaf" as BackendId;
+  const stringify = JSON.stringify;
+  const serialised: unknown[] = [];
+  try {
+    const state = internals.stateFor(nodeId);
+    await internals.requestHydrate(nodeId);
+    const steady = state.environmentsByProject.get("p1");
+    expect(steady).toHaveLength(1);
+    JSON.stringify = ((value: unknown, ...rest: never[]) => {
+      serialised.push(value);
+      return stringify(value, ...rest);
+    }) as typeof JSON.stringify;
+    name = "after";
+    await internals.refreshProjects(nodeId, ["p2"]);
+    // Again, unchanged: the held p2 rows' text is reused, not rebuilt.
+    await internals.refreshProjects(nodeId, ["p2"]);
+    JSON.stringify = stringify;
+    // Anywhere inside what was serialised, as the whole-node fingerprint did.
+    const reaches = (value: unknown, depth = 0): boolean =>
+      value === steady ||
+      (depth < 4 && Array.isArray(value) && value.some((item) => reaches(item, depth + 1)));
+    expect(serialised.some((value) => reaches(value))).toBe(false);
+    expect(
+      serialised.filter((value) => value === state.environmentsByProject.get("p2")),
+    ).toHaveLength(1);
+  } finally {
+    JSON.stringify = stringify;
+    model.stop();
   }
 });

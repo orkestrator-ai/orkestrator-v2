@@ -41,6 +41,7 @@ import {
   removeAgentTestHostKeychainLink,
   seedAgentTestDockerConfig,
 } from "../electron/backend-process";
+import { createLaunchTimeline, type LaunchTimeline } from "../electron/launch-timeline.js";
 import type { BackendExitDiagnosis } from "../electron/backend-exit-diagnosis";
 import { installControlledTimeout } from "../../../tests/helpers/controlled-timeout";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../tests/default-test-timeout";
@@ -2230,7 +2231,7 @@ describe("BackendProcess startup failure boundaries", () => {
    * `exec`) in `pidFile`, then runs `body`; `$AUTH` names the auth file it
    * should advertise.
    */
-  async function fakeBackend(body: string, authFile?: string) {
+  async function fakeBackend(body: string, authFile?: string, launchTimeline?: LaunchTimeline) {
     const root = await mkdtemp(path.join(os.tmpdir(), "orkestrator-startup-boundary-"));
     directories.push(root);
     const auth = authFile ?? path.join(root, "auth.json");
@@ -2258,6 +2259,7 @@ ${body}
       gatewayPort: 0,
       onEvent: () => undefined,
       onUnexpectedExit,
+      launchTimeline,
     });
     // Observed only through its rejection; the tests assert on it.
     started.catch(() => undefined);
@@ -2269,6 +2271,65 @@ ${body}
   }
 
   const READY_LINE = `printf '{"type":"orkestrator-backend-ready","url":"http://127.0.0.1:1/","authFile":"%s","bindAddress":"127.0.0.1","port":1}\\n' "$AUTH"`;
+
+  test.each([true, false])(
+    "marks the first successful stream response only (accepted=%s)",
+    async (accepted) => {
+      const requested = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const opened = Promise.withResolvers<void>();
+      const rejected = Promise.withResolvers<void>();
+      const timeline = createLaunchTimeline({
+        sink: {
+          mark: ({ stage }) => {
+            if (stage === "backend-connected") opened.resolve();
+          },
+          complete: () => {},
+        },
+      });
+      stubFetch(async () => {
+        requested.resolve();
+        return response.promise;
+      });
+      const warn = console.warn;
+      console.warn = (message) => {
+        if (String(message).includes("event-stream.disconnected")) rejected.resolve();
+      };
+      try {
+        const fake = await fakeBackend(
+          `
+printf '%s' '{"token":"${TOKEN}"}' > "$AUTH"
+${READY_LINE}
+exec sleep 30`,
+          undefined,
+          timeline,
+        );
+        await fake.started;
+        await requested.promise;
+        expect(timeline.snapshot()["backend-ready-line"]).toBeNumber();
+        expect(timeline.snapshot()["backend-connected"]).toBeUndefined();
+        if (accepted) {
+          response.resolve(
+            new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode(": open\n\n"));
+                },
+              }),
+            ),
+          );
+          await opened.promise;
+          expect(timeline.snapshot()["backend-connected"]).toBeNumber();
+        } else {
+          response.resolve(new Response(null, { status: 401 }));
+          await rejected.promise;
+          expect(timeline.snapshot()["backend-connected"]).toBeUndefined();
+        }
+      } finally {
+        console.warn = warn;
+      }
+    },
+  );
 
   test("stop delivers final stdout and stderr before resolving, including after exit", async () => {
     const logs: string[] = [];

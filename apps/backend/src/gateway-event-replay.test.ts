@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
+import { withSerializedJson } from "@orkestrator/protocol/gateway-event-stream";
 import {
   DEFAULT_GATEWAY_REPLAY_FRAME_CAPACITY,
   DEFAULT_GATEWAY_REPLAY_IDLE_RETENTION_MS,
@@ -485,4 +486,26 @@ test("failed serialization does not consume revisions or omit later replay frame
     }
     replay.releaseRetained();
   }
+});
+
+describe("relayed frames with remembered payload text (G-11)", () => {
+  test("write the same bytes JSON.stringify would, without serialising the payload", () => {
+    const frame = {
+      nodeId: "bk_leaf",
+      kind: "event",
+      event: "x",
+      payload: { big: "y".repeat(64) },
+    };
+    const plain = new GatewayEventReplay(GENERATION).append("relayed-node-event:bk_leaf", frame);
+    const spliced = new GatewayEventReplay(GENERATION).append(
+      "relayed-node-event:bk_leaf",
+      withSerializedJson({ ...frame }, JSON.stringify(frame)),
+    );
+    expect(spliced.message.equals(plain.message)).toBe(true);
+
+    // The remembered text is what is written: nothing re-reads the object.
+    const marked = withSerializedJson({ ...frame }, '{"spliced":true}');
+    const written = new GatewayEventReplay(GENERATION).append("e", marked).message.toString();
+    expect(written).toContain('data: {"event":"e","payload":{"spliced":true}}');
+  });
 });

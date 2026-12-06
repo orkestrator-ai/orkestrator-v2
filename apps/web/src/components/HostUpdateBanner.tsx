@@ -4,7 +4,7 @@ import {
   CANCELLABLE_HOST_UPDATE_JOB_STATES,
   isActiveHostUpdateJob,
 } from "@orkestrator/protocol/host-maintenance";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { describeHostUpdateJob } from "@/components/settings/HostUpdatesPanel";
 import { useHostMaintenance } from "@/components/settings/useHostMaintenance";
 import { BUNDLED_APP_VERSION } from "@/lib/app-version";
@@ -60,7 +60,7 @@ export function hostUpdateMachineLabel(federation: {
  */
 export function HostUpdateBanner() {
   const { snapshot } = useHostMaintenance();
-  const federation = useFederation();
+  const federation = useFederationScope();
   const { name: machineName, title: machineTitle } = hostUpdateMachineLabel(federation);
   const shownFor = useRef<string | null>(null);
 

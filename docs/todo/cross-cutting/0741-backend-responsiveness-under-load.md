@@ -629,6 +629,20 @@ task 6) on 2026-11-10. When its evidence arrives:
     - Cons: a second writer on the ledger file during startup, for a one-time
       cost.
 
+**Note (2026-12-06, efficiency plan item
+[1001](../../../plans/efficiency/1001-backend-event-loop-stalls.md)).** A
+cause this task's part A did not measure is fixed there: a warm host
+change-tracking capture walked every candidate path as one unbroken chain of
+synchronous system calls (efficiency report finding S-1, 0.9 to 1.0 s on a
+13,822-file checkout). The capture now yields to the event loop every 4 ms;
+on a 13,822-file fixture the longest stall during the walk fell from
+127–142 ms to 4.5–10.5 ms. The same item adds a
+`change_tool_windows (worktree_id, closed_seq)` index, built at service start
+by `LedgerRetirement.ensureIndexes` as the indexes above are, and takes the
+tmux orphan sweep and the terminal-history prune off the awaited startup path.
+This does not change task 6's status: part B still reads the live run's
+evidence.
+
 ### 8. Reuse revision-validated mail rows in writes
 
 **Problem.** Task 5 left each mail mutation parsing every row through `load`,

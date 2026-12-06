@@ -17,7 +17,7 @@ import {
 } from "@/lib/portal/portal-store";
 import { commandScopeListenAuthoritative } from "@/lib/portal/command-scope";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
-import { useFederation } from "./FederationProvider";
+import { useFederationScope, usePortalSelfId } from "./FederationProvider";
 import { RootChangesApprovalDialog } from "./RootChangesApprovalDialog";
 import { AgentsMdApprovalDialog } from "./AgentsMdApprovalDialog";
 import { WorkerQuestionApprovalDialog } from "./WorkerQuestionApprovalDialog";
@@ -70,7 +70,8 @@ const TITLES: Record<NodeActionRequestView["kind"], string> = {
  * and environment involved.
  */
 export function NodeActionRequestsDialog() {
-  const { kind, portalState } = useFederation();
+  const { kind } = useFederationScope();
+  const selfId = usePortalSelfId();
   const copyRequest = useProjectCopyStore((state) => state.request);
   const openCopy = useProjectCopyStore((state) => state.open);
   const [pending, setPending] = useState<NodeActionRequestView[]>([]);
@@ -132,10 +133,10 @@ export function NodeActionRequestsDialog() {
     );
   const label = targetLabel(request);
   const reviewCopy =
-    request.kind === "create-project" && request.requestedBy && portalState.selfId
+    request.kind === "create-project" && request.requestedBy && selfId
       ? () =>
           openCopy({
-            source: { nodeId: portalState.selfId!, projectId: request.requestedBy!.projectId },
+            source: { nodeId: selfId!, projectId: request.requestedBy!.projectId },
             targetNodeId: request.targets[0]?.nodeId,
             ...(request.targets[0]?.location ? { location: request.targets[0].location } : {}),
             paths: request.targets[0]?.files ?? [],

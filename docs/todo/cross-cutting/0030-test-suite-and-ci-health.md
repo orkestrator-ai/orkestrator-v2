@@ -19,7 +19,7 @@ Current state).
 4. **Failures that are not flakes**: give `workspace-realm-electron.spec.ts:409`, the annotation Notes focus check, the `AgentLaunchDialog` branch suggestion and the 0723 exit-before-stderr race their own bug or todo. Status: done (2026-10-31): todos 1170, 1171 and 1172. The `workspace-realm-electron.spec.ts:409` part is obsolete since 6003 deleted the spec with realms (2026-11-07).
 5. **Live hung-`close()` Electron check**: run a real Electron spec whose `close()` hangs and confirm `closeElectronWithin` cleans up. Status: done (2026-10-31): `"killed"` after 20,066 ms, nothing left running.
 6. **Watch the workspace group margin and the runner shutdowns** (Needs verification). Status: blocked (waits on 7568: 0030 task 1, which the user declined for now on 2026-11-26; the shutdown item closes after the ruleset has been active for two weeks, a clock that has not started; the margin is currently comfortable).
-7. **Deferred measurement work**: ACP transcript matrix, longest-first bridge scheduling, splitting backend `test:workspace`, and any resumed speed work. Status: deferred (until measured).
+7. **Deferred measurement work**: ACP transcript matrix, longest-first bridge scheduling, splitting backend `test:workspace`, and any resumed speed work. Status: deferred (until measured). The root allowance was measured on 2026-12-06 (efficiency item 1005, D22): root stays at one worker on large hosts.
 
 Item 1's evidence, items 2 to 6 and 8 to 10, and the flake triage are done; 0145 owns the stock-Ubuntu sandbox qualification.
 
@@ -137,6 +137,8 @@ Item 1's evidence, items 2 to 6 and 8 to 10, and the flake triage are done; 0145
 **Context.** ACP's `acp-transcript.test.ts` spawns a bridge in 77 places; ACP alone is about as long as the other four bridges; backend's build-dependent tests could be split; the constraints forbid concurrency changes without measurements.
 
 **Investigation.** Bridges took 116 s in the latest green run, so longest-first scheduling would save little. Nothing has changed in `scripts/test-all.ts` planning since the file was written.
+
+Root allowance, measured 2026-12-06 on a 16-core Linux host (beelink) by efficiency item [1005](../../../plans/efficiency/1005-validation-plan-and-tooling.md) (V-1). The 8-worker aggregate ceiling was kept. Baseline plan (root 1, bridges 2, workspace 2 × 2, backend 4): `mise run test` 280.6 s; workspace group 274 s, root 137 s, bridges 46 s. Turbo's run summary shows the workspace critical path is backend `test:workspace` (199 s) starting 75 s into the group, behind builds and small package tests in the second Turbo slot, not root. The item's recommended experiment (on hosts of 12 cores or more one workspace concurrency slot moves to root, so root gets 3 workers) gave root 44 s but serialised web (216 s) and backend (180 s): workspace group 460 s. The plan was reverted, root keeps one worker on hosts of 8 cores or more, and the comment in `planWorkers` now says so (D22). Run with the plan unchanged after the item's other changes: see the item's Notes.
 
 **Decisions.**
 
@@ -761,6 +763,19 @@ Decision made on 2026-11-26 by the user.
   no new work. Task 6's shutdown watch cannot close on its two-week rule
   until a ruleset is active; the checklist item (7568, 0030 task 1) stays
   open as declined for now.
+- **D22. Task 7: no extra root workers on large hosts (2026-12-06, efficiency
+  item 1005).** Options were moving one of the two workspace concurrency
+  slots to root on hosts of 12 cores or more (root 1 → 3 inside the 8-worker
+  ceiling; the item's recommended first experiment), handing slots back to
+  root as the bridges and protocol check finish (needs a second root
+  invocation), or keeping the plan and fixing the comment. Measured on a
+  16-core host, the first made the run slower (workspace group 274 s →
+  460 s, because web and backend ran one after the other), so the plan was
+  kept and the `planWorkers` comment corrected; a test pins root at one
+  worker for 8, 12 and 18 cores. The 8-worker ceiling is unchanged (raising
+  it is efficiency item 3004's question). The measured lead for later speed
+  work: backend `test:workspace` starts 75 s late behind builds in Turbo's
+  second slot.
 
 ## Related
 

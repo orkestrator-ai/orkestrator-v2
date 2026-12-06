@@ -9,6 +9,8 @@
         "$TURBO_ROOT$/apps/backend/package.json",
         "$TURBO_ROOT$/apps/backend/tsconfig.json",
         "$TURBO_ROOT$/apps/backend/src/**",
+        "$TURBO_ROOT$/apps/backend/scripts/artifact-runtime.ts",
+        "$TURBO_ROOT$/docker/artifact-preview-worker/**",
         "$TURBO_ROOT$/bridges/claude-bridge/package.json",
         "$TURBO_ROOT$/bridges/claude-bridge/tsconfig.json",
         "$TURBO_ROOT$/bridges/claude-bridge/src/**",

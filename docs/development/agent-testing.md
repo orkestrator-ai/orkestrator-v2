@@ -2056,7 +2056,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 \
 
 The gateway case of `local-gateway-transport-electron.spec.ts` relaunches
 Electron from the production bundles, so build them first
-(`bun run --cwd apps/backend build` and `bun run --cwd apps/web build`);
+(`bun run --cwd apps/backend build` and `bun x turbo run build --filter=@orkestrator/web`);
 without them the relaunched window closes at start because `backend/main.js`
 is missing.
 

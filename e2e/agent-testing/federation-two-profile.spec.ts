@@ -1485,6 +1485,8 @@ test("past sessions refuse a disconnected owner and resume durably after reconne
       "get_native_agent_projection",
       { ...identity, logicalSessionKey },
     );
+  const hasPrompt = async (logicalSessionKey: string) =>
+    (await projection(logicalSessionKey))?.messages?.some((message) => message.content === prompt);
   await expect
     .poll(async () => (await projection(past.logicalSessionKey))?.turn?.phase, {
       timeout: VIEW_TIMEOUT_MS,
@@ -1497,6 +1499,10 @@ test("past sessions refuse a disconnected owner and resume durably after reconne
       identity,
     );
   await expect.poll(async () => (await list()).some((entry) => entry.detail === prompt)).toBe(true);
+  // Verify the fixture through the transcript API before tearing down its tab.
+  await expect
+    .poll(() => hasPrompt(past.logicalSessionKey), { timeout: VIEW_TIMEOUT_MS })
+    .toBe(true);
   const sessionId = (await list()).find((entry) => entry.detail === prompt)!.sessionId;
   // A past conversation is one whose tab was closed: while its logical
   // session is still open, a resume elsewhere is refused as "already open in
@@ -1555,8 +1561,10 @@ test("past sessions refuse a disconnected owner and resume durably after reconne
     .poll(async () => Boolean(await resumedTab()), { timeout: VIEW_TIMEOUT_MS })
     .toBe(true);
   const { id: tabId } = (await resumedTab())!;
-  const resumed = await projection(`env-${leafEnvironment.id}:${tabId}`);
-  expect(resumed?.messages?.some((message) => message.content === prompt)).toBe(true);
+  // The new pane is saved before its native tab finishes restoring the history.
+  await expect
+    .poll(() => hasPrompt(`env-${leafEnvironment.id}:${tabId}`), { timeout: VIEW_TIMEOUT_MS })
+    .toBe(true);
 
   await commandPage.reload();
   await revealRow(commandPage, leafEnvironment.name);

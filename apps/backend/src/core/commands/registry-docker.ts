@@ -264,13 +264,12 @@ export function registerDockerCommands(
     const { storage } = context;
     const id = asString(containerId, "containerId");
     const assigned = findEnvironmentByContainerId(await storage.loadEnvironments(), id);
-    if (assigned) {
-      // An environment's runtime starts through the lifecycle authority.
-      await startAssignedContainerRuntimeTask(assigned.id, context);
-    } else {
-      await startContainerWithAgentAccounts(context, null, id);
-      await ensureContainerProjectFilesAccess(id);
-    }
+    // An assigned runtime starts through the lifecycle authority. A replay
+    // has no fresh labels, so account sync will read the inputs revision.
+    const labels = assigned
+      ? (await startAssignedContainerRuntimeTask(assigned.id, context))?.labels
+      : await startContainerWithAgentAccounts(context, null, id);
+    if (!assigned && labels?.projectFiles !== "none") await ensureContainerProjectFilesAccess(id);
     const config = await storage.loadConfig();
     if (context.runtimeFlavor !== "agent-test") {
       await syncRuntimeGitHubCredential(
@@ -280,7 +279,14 @@ export function registerDockerCommands(
         context,
       );
     }
-    await syncContainerAgentAccountsOnStart(context, assigned ?? null, id, config.global);
+    await syncContainerAgentAccountsOnStart(
+      context,
+      assigned ?? null,
+      id,
+      config.global,
+      undefined,
+      labels,
+    );
   });
   register(dockerStopContainerCommand, async ({ containerId }, context) => {
     const id = asString(containerId, "containerId");

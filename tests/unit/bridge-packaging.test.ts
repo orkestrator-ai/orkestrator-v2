@@ -112,11 +112,17 @@ describe("bridge packaging", () => {
 
   test("every buildable bridge is built by `setup` and by the container image", () => {
     const dockerfile = read("docker/Dockerfile");
+    expect(taskCommands("setup")).toContain("mise run build:bridges");
+    expect(taskCommands("build:bridges").split("\n")).toHaveLength(1);
+    expect(taskCommands("build:bridges")).toStartWith("bunx turbo --cwd . run build ");
 
     for (const bridge of buildableBridges) {
       // A bridge nobody builds is a bridge nobody can start, whichever lookup
       // finds its directory.
-      expect(taskCommands("setup"), `setup does not build ${bridge}`).toContain(`build:${bridge}`);
+      // In one Turbo call, so the five builds are scheduled together.
+      expect(taskCommands("build:bridges"), `setup does not build ${bridge}`).toContain(
+        `--filter=${bridge}`,
+      );
       expect(taskCommands(`build:${bridge}`)).toContain(`--filter=${bridge}`);
       expect(dockerfile, `the image does not install ${bridge}`).toContain(`--filter ${bridge}`);
       expect(dockerfile, `the image does not stage /opt/${bridge}`).toContain(`/opt/${bridge}`);

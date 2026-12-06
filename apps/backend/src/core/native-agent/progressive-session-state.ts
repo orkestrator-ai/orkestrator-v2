@@ -99,7 +99,8 @@ export class NativeAgentProgressiveSessionState {
 
   private async readProgressiveSessionState(
     input: NativeAgentProgressiveInput,
-    timer?: ProgressiveReadPhaseTimer,
+    timer: ProgressiveReadPhaseTimer,
+    awaitModelCatalog: boolean,
   ): Promise<NativeAgentSessionStateView | null> {
     const resolved = await this.host.resolveProjectionSession(input);
     if (!resolved) return null;
@@ -171,7 +172,7 @@ export class NativeAgentProgressiveSessionState {
       resolved.session,
       stateSnapshot.composer,
       stateSnapshot.controls,
-      true,
+      !awaitModelCatalog,
       {
         lastAssistantModelId: stateSnapshot.lastAssistantModelId ?? lastAssistant.modelId,
         lastAssistantReasoningId:
@@ -424,20 +425,24 @@ export class NativeAgentProgressiveSessionState {
 
   getSessionStateUpdate(
     input: NativeAgentProgressiveInput,
+    awaitModelCatalog = false,
   ): Promise<NativeAgentSessionStateUpdate> {
     return this.context.reads.trackProgressiveRequest(input, () =>
-      this.getSessionStateUpdateOnce(input),
+      this.getSessionStateUpdateOnce(input, awaitModelCatalog),
     );
   }
 
   private async getSessionStateUpdateOnce(
     input: NativeAgentProgressiveInput,
+    awaitModelCatalog: boolean,
   ): Promise<NativeAgentSessionStateUpdate> {
     this.host.assertProjectionInput(input);
     if (input.viewVersion !== NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION) {
       throw new Error("Native agent progressive view version is unsupported");
     }
-    const key = this.context.reads.progressiveKey(input, "state");
+    const viewKey = this.context.reads.progressiveKey(input, "state");
+    // Validation cannot join a source read that may return before discovery.
+    const key = awaitModelCatalog ? `${viewKey}\0catalogue` : viewKey;
     const sessionKey = nativeAgentSessionStorageKey(
       input.environmentId,
       input.agent,
@@ -456,7 +461,7 @@ export class NativeAgentProgressiveSessionState {
               sessionKey,
               epoch,
               input.forceSnapshot === true,
-              phases.own(() => this.readProgressiveSessionState(input, phases)),
+              phases.own(() => this.readProgressiveSessionState(input, phases, awaitModelCatalog)),
               input.freshSource,
               input.pushObservation,
             ),

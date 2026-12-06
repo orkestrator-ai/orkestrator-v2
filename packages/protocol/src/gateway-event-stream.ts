@@ -88,7 +88,18 @@ export interface GatewayConnectedInfo {
 }
 
 export type GatewayStreamMessage =
-  | { kind: "event"; event: string; payload: unknown }
+  | {
+      kind: "event";
+      event: string;
+      payload: unknown;
+      /**
+       * The payload's own JSON text, sliced from the frame, when the frame is
+       * exactly `{"event":<event>,"payload":<payload>}` (what a gateway
+       * writes). A relay that forwards the payload unchanged splices it
+       * instead of serialising the parsed value again (G-11).
+       */
+      payloadJson?: string;
+    }
   /** Consumers must refetch authoritative state. */
   | { kind: "resync"; connected?: GatewayConnectedInfo }
   /** A transport frame that must not reach ordinary listeners. */
@@ -136,6 +147,11 @@ export function parseSseBlock(block: string): SseFrame {
 
 /** Parses a frame's `data` as a gateway `{ event, payload }` envelope. */
 export function parseGatewayEventData(data: string): { event: string; payload: unknown } | null {
+  const parsed = parseGatewayEventObject(data);
+  return parsed ? { event: parsed.event as string, payload: parsed.payload } : null;
+}
+
+function parseGatewayEventObject(data: string): { event?: unknown; payload?: unknown } | null {
   let parsed: { event?: unknown; payload?: unknown };
   try {
     parsed = JSON.parse(data) as { event?: unknown; payload?: unknown };
@@ -143,7 +159,63 @@ export function parseGatewayEventData(data: string): { event: string; payload: u
     return null;
   }
   if (!parsed || typeof parsed !== "object" || typeof parsed.event !== "string") return null;
-  return { event: parsed.event, payload: parsed.payload };
+  return parsed;
+}
+
+/**
+ * The payload's JSON text inside `data`, without serialising anything: only
+ * for a frame of exactly two keys written as `{"event":<event>,"payload":…}`
+ * with nothing after the payload but the closing brace. `parsed` is `data`
+ * already parsed. Its key count rules out distinct extra keys. The raw slice
+ * must also contain a single value, since parsing collapses repeated keys.
+ */
+export function gatewayPayloadJson(
+  data: string,
+  parsed: { event?: unknown; payload?: unknown },
+): string | undefined {
+  if (typeof parsed.event !== "string" || parsed.payload === undefined) return undefined;
+  if (Object.keys(parsed).length !== 2) return undefined;
+  const prefix = `{"event":${JSON.stringify(parsed.event)},"payload":`;
+  if (!data.startsWith(prefix) || !data.endsWith("}")) return undefined;
+  const payload = data.slice(prefix.length, -1);
+  // The replay writer puts this text on a single SSE data line. The input
+  // has already passed JSON.parse, so a top-level comma starts another member.
+  if (/[\r\n]/.test(payload)) return undefined;
+  let depth = 0;
+  let inString = false;
+  for (let index = 0; index < payload.length; index++) {
+    const char = payload[index];
+    if (inString) {
+      if (char === "\\") index++;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    } else if (char === "{" || char === "[") {
+      depth++;
+    } else if (char === "}" || char === "]") {
+      depth--;
+    } else if (char === "," && depth === 0) {
+      return undefined;
+    }
+  }
+  return payload;
+}
+
+const serializedJson = new WeakMap<object, string>();
+
+/**
+ * Remembers `json` as the JSON text of `value`, which the caller built so
+ * that `JSON.stringify(value)` gives the same document. A writer that
+ * serialises `value` (the gateway's replay ring) uses the text instead.
+ */
+export function withSerializedJson<T extends object>(value: T, json: string): T {
+  serializedJson.set(value, json);
+  return value;
+}
+
+/** `value`'s remembered JSON text ({@link withSerializedJson}), if any. */
+export function serializedJsonOf(value: unknown): string | undefined {
+  return value !== null && typeof value === "object" ? serializedJson.get(value) : undefined;
 }
 
 /** The longest boundary, `\r\n\r\n`, can leave this much of itself in one chunk. */
@@ -290,6 +362,12 @@ export class GatewayEventStreamState {
   private cursorValue: string | null = null;
   private announced = false;
 
+  /**
+   * `payloadJson`: also hand back each event's payload text
+   * ({@link gatewayPayloadJson}), for a relay that forwards it unchanged.
+   */
+  constructor(private readonly options: { payloadJson?: boolean } = {}) {}
+
   /** The newest cursor to resume from, or null before the first frame. */
   get cursor(): string | null {
     return this.cursorValue;
@@ -297,7 +375,7 @@ export class GatewayEventStreamState {
 
   /** Classifies one frame of the authoritative stream and advances the cursor. */
   accept(data: string, id: string | null): GatewayStreamMessage {
-    const parsed = parseGatewayEventData(data);
+    const parsed = parseGatewayEventObject(data) as { event: string; payload?: unknown } | null;
     if (!parsed) return { kind: "malformed" };
     // An empty id is "no id", not a reset: echoing it would make the gateway
     // treat this client as fresh and skip the replay it is owed.
@@ -328,6 +406,12 @@ export class GatewayEventStreamState {
       parsed.event === PUSH_STREAM_STATE_EVENT
     )
       return { kind: "control" };
-    return { kind: "event", event: parsed.event, payload: parsed.payload };
+    const payloadJson = this.options.payloadJson ? gatewayPayloadJson(data, parsed) : undefined;
+    return {
+      kind: "event",
+      event: parsed.event,
+      payload: parsed.payload,
+      ...(payloadJson !== undefined ? { payloadJson } : {}),
+    };
   }
 }

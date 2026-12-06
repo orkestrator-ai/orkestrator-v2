@@ -24,12 +24,15 @@ import * as Schema from "effect/Schema";
 import { AGENT_PLATFORMS } from "../../../agent-platforms.js";
 import {
   WEB_ANNOTATION_COMMANDS,
+  WEB_ANNOTATION_COMPONENT_LIMITS,
   WEB_ANNOTATION_LIMITS,
   WEB_ANNOTATION_ROLLOUT_MODES,
   type WebAnnotation,
   type WebAnnotationAsset,
   type WebAnnotationCapture,
   type WebAnnotationCommandResults,
+  type WebAnnotationComponentGroup,
+  type WebAnnotationComponentGroupSelection,
   type WebAnnotationDestination,
   type WebAnnotationDestinationOption,
   type WebAnnotationDraft,
@@ -121,6 +124,12 @@ export const WEB_ANNOTATION_MAX_ASSET_BASE64_CHARS =
   Math.ceil(WEB_ANNOTATION_LIMITS.imageBytes / 3) * 4;
 
 const optional = Schema.optionalKey;
+
+/** `WebAnnotationSharedComponent`: framing of a request as one shared component. */
+const SharedComponent = Schema.Union([
+  Schema.Struct({ source: Schema.Literal("source-hint"), key: Id }),
+  Schema.Struct({ source: Schema.Literal("user") }),
+]);
 
 // ---------------------------------------------------------------------------
 // Result records.
@@ -311,6 +320,8 @@ export const webAnnotationsListCommand = defineCommand({
         includeHidden: optional(Schema.Boolean),
         importedOnly: optional(Schema.Boolean),
         includeArchived: optional(Schema.Boolean),
+        // `operations.componentGroups`: only notes with this component key.
+        componentKey: optional(Id),
       }),
     ),
     cursor: optional(text(2_000)),
@@ -692,6 +703,7 @@ export const webAnnotationRequestPrepareCommand = defineCommand({
     textOnly: optional(Schema.Boolean),
     followUpOf: optional(Id),
     retargetOf: optional(Id),
+    sharedComponent: optional(SharedComponent),
     provenance: NoProvenance,
   }),
   result: envelope<"web_annotation_request_prepare">()({
@@ -711,8 +723,9 @@ export const webAnnotationRequestPrepareCommand = defineCommand({
   // textOnly: the user chose to send no screenshots; a receiver ignoring it
   // would attach the images they left out. retargetOf: the old request is
   // cancelled in the same commit; ignoring it would dispatch the same notes to
-  // two destinations.
-  critical: ["textOnly", "retargetOf"],
+  // two destinations. sharedComponent: the user asked for one change to a
+  // shared component; ignoring it would brief each note on its own.
+  critical: ["textOnly", "retargetOf", "sharedComponent"],
 });
 
 export const webAnnotationRequestSendCommand = defineCommand({
@@ -1013,6 +1026,68 @@ export const webAnnotationsMetricsCommand = defineCommand({
   critical: [],
 });
 
+const ComponentGroupRecord = modelRecord<WebAnnotationComponentGroup>()({
+  key: Str,
+  path: Str,
+  name: Str,
+  notes: Num,
+  pages: Num,
+  open: Num,
+  lastActivityAt: Str,
+});
+
+/**
+ * Shared-component groups (to-do 8339, retired, `operations.componentGroups`): a page
+ * of groups under the list's cross-page filters, or a keyed lookup with the
+ * optional request preselection. A read: it stays available in read-only mode.
+ */
+export const webAnnotationComponentGroupsCommand = defineCommand({
+  domain,
+  name: c.componentGroups,
+  since: 1,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({
+    environmentId: Id,
+    filter: optional(
+      Schema.Struct({
+        state: optional(Schema.Literals(["open", "resolved", "all"])),
+        destinationTabId: optional(Id),
+        includeHidden: optional(Schema.Boolean),
+        importedOnly: optional(Schema.Boolean),
+        includeArchived: optional(Schema.Boolean),
+      }),
+    ),
+    key: optional(Id),
+    select: optional(Schema.Boolean),
+    cursor: optional(text(2_000)),
+    limit: optional(
+      Schema.Int.check(
+        Schema.isGreaterThanOrEqualTo(1),
+        Schema.isLessThanOrEqualTo(WEB_ANNOTATION_COMPONENT_LIMITS.groupPageItems),
+      ),
+    ),
+  }),
+  result: envelope<"web_annotation_component_groups">()({
+    generation: Str,
+    revision: Num,
+    groups: Schema.Array(ComponentGroupRecord),
+    nextCursor: NullableString,
+    total: Num,
+    group: optional(Schema.NullOr(ComponentGroupRecord)),
+    selection: optional(
+      Schema.NullOr(
+        modelRecord<WebAnnotationComponentGroupSelection>()({
+          items: Schema.Array(SummaryRecord),
+          eligibleNotes: Num,
+          eligiblePages: Num,
+        }),
+      ),
+    ),
+  }),
+  critical: [],
+});
+
 /** Every `web-annotations` command, in `WEB_ANNOTATION_COMMANDS` order. */
 export const WEB_ANNOTATIONS_COMMANDS = [
   webAnnotationsCapabilitiesCommand,
@@ -1053,6 +1128,7 @@ export const WEB_ANNOTATIONS_COMMANDS = [
   webAnnotationsRolloutCommand,
   webAnnotationsRolloutSetCommand,
   webAnnotationsMetricsCommand,
+  webAnnotationComponentGroupsCommand,
 ] as const;
 
 /** The definitions by command name. */

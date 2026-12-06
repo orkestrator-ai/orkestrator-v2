@@ -74,11 +74,11 @@ import type { AgentAccountLogin } from "./runtime.js";
 import { shareAndMergeUsage } from "./usage-sharing.js";
 import { readAgentAccountPlanUsage, type PlanUsageRead } from "../plan-usage/index.js";
 import { promoteClaudeLogin, removeTemporaryClaudeLogin } from "./promotion.js";
-import { refreshHostModelCatalog } from "../host-model-catalog-refresh.js";
 import {
+  refreshHostModelCatalog,
   resetHostModelCatalogSeedCooldown,
   seedHostModelCatalogIfMissing,
-} from "../host-model-catalog-seed.js";
+} from "../host-model-catalog/index.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("agent-accounts");

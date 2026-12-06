@@ -1,5 +1,5 @@
-import { useId, useState } from "react";
-import { Check, KeyRound, Loader2, LogIn, UserRound } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Check, KeyRound, Loader2, LogIn, RefreshCw, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AgentAccountLoginPanel } from "@/components/settings/AgentAccountLoginPanel";
 import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
@@ -26,6 +26,14 @@ interface ClaudeAuthRecoveryCardProps {
    * the user to resend it.
    */
   resendsAfterSignIn?: boolean;
+  /** Retry a pipeline step after the sign-in started here succeeds. */
+  afterSignIn?: {
+    label: string;
+    run: () => void;
+    disabled?: boolean;
+    pending?: boolean;
+    error?: string | null;
+  };
 }
 
 /**
@@ -44,6 +52,7 @@ export function ClaudeAuthRecoveryCard({
   containerId,
   placement = "transcript",
   resendsAfterSignIn = false,
+  afterSignIn,
 }: ClaudeAuthRecoveryCardProps) {
   const headingId = useId();
   const createTab = useOptionalTerminalContext()?.createTab;
@@ -57,8 +66,22 @@ export function ClaudeAuthRecoveryCard({
   // A terminal sign-in runs outside the backend's own, which is what triggers
   // the resend, so that path still asks the user to send it again.
   const automaticResend = !isolatedContainer && !terminalSignIn && resendsAfterSignIn;
-  const signedIn = !isolatedContainer && reauth.progress.state === "succeeded";
+  const signedIn = !isolatedContainer && !terminalSignIn && reauth.progress.state === "succeeded";
   const signingIn = reauth.progress.state === "pending";
+  const followUp = isolatedContainer || terminalSignIn ? undefined : afterSignIn;
+  const signInOperation = reauth.progress.operationId;
+  // A newly selected step may see an account login started by the previous one.
+  const [startedOperation, setStartedOperation] = useState<string | undefined>(undefined);
+  const followsUpAutomatically = Boolean(
+    followUp && signedIn && signInOperation && startedOperation === signInOperation,
+  );
+  const followedOperation = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!followsUpAutomatically || !followUp || !signInOperation) return;
+    if (followedOperation.current === signInOperation) return;
+    followedOperation.current = signInOperation;
+    followUp.run();
+  }, [followUp, followsUpAutomatically, signInOperation]);
   // The login being renewed is this machine's; with several machines, say which.
   const machineName = useSessionMachineName();
   // The sign-in renews the machine's active account, so the card names it. A
@@ -76,7 +99,7 @@ export function ClaudeAuthRecoveryCard({
     });
   };
 
-  const actions =
+  const signInAction =
     signedIn || signingIn ? null : isolatedContainer ? (
       canOpenTerminal ? (
         <Button type="button" size="sm" className="gap-2" onClick={openSignInTerminal}>
@@ -98,7 +121,10 @@ export function ClaudeAuthRecoveryCard({
           disabled={reauth.starting}
           onClick={() => {
             setTerminalSignIn(false);
-            void reauth.start();
+            setStartedOperation(undefined);
+            void reauth.start().then((operationId) => {
+              if (operationId) setStartedOperation(operationId);
+            });
           }}
         >
           {reauth.starting ? (
@@ -149,17 +175,23 @@ export function ClaudeAuthRecoveryCard({
           {machineName
             ? `Each machine keeps its own Claude login, and ${machineName}'s needs signing in again.`
             : "Claude needs you to sign in again."}{" "}
-          {automaticResend
-            ? "Once you sign in, Claude continues automatically."
-            : "After signing in, return here and resend your message."}
+          {afterSignIn
+            ? followUp
+              ? "Once you sign in here, this step is retried automatically."
+              : "After signing in, retry this step."
+            : automaticResend
+              ? "Once you sign in, Claude continues automatically."
+              : "After signing in, return here and resend your message."}
         </p>
 
         {signedIn ? (
           <p role="status" className="mt-3 flex items-center gap-2 text-xs text-success">
             <Check aria-hidden="true" className="size-3.5" />
-            {automaticResend
-              ? "Signed in. Continuing automatically…"
-              : "Signed in. Resend your message to continue."}
+            {afterSignIn
+              ? "Signed in."
+              : automaticResend
+                ? "Signed in. Continuing automatically…"
+                : "Signed in. Resend your message to continue."}
           </p>
         ) : signingIn ? (
           <div className="mt-3">
@@ -191,6 +223,12 @@ export function ClaudeAuthRecoveryCard({
           </p>
         ) : null}
 
+        {afterSignIn?.error ? (
+          <p role="alert" className="mt-2 text-xs text-failure">
+            {afterSignIn.error}
+          </p>
+        ) : null}
+
         <details className="mt-3 text-[11px] text-muted-foreground/70">
           <summary className="w-fit cursor-pointer select-none hover:text-muted-foreground">
             Claude&apos;s error
@@ -199,9 +237,22 @@ export function ClaudeAuthRecoveryCard({
         </details>
       </div>
 
-      {actions ? (
+      {signInAction || afterSignIn ? (
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 bg-white/[0.02] px-3 py-2.5">
-          {actions}
+          {afterSignIn ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="gap-2"
+              disabled={afterSignIn.disabled}
+              onClick={afterSignIn.run}
+            >
+              <RefreshCw aria-hidden="true" className="size-4" />
+              {afterSignIn.pending ? "Retrying…" : afterSignIn.label}
+            </Button>
+          ) : null}
+          {signInAction}
         </div>
       ) : null}
     </div>

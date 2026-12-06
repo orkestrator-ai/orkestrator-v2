@@ -22,7 +22,7 @@ import {
   targetMatchLabel,
 } from "./result-labels";
 
-const OUTCOME_LABELS: Record<WebAnnotationOutcome, string> = {
+export const OUTCOME_LABELS: Record<WebAnnotationOutcome, string> = {
   addressed: "Agent reports: addressed",
   "partly-addressed": "Agent reports: partly addressed",
   "not-addressed": "Agent reports: not addressed",

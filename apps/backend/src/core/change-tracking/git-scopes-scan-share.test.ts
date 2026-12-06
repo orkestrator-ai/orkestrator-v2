@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getLocalGitStatusDetailed } from "../commands/files.js";
 import { createGitFetchScheduler } from "../diff-stats-tracking.js";
@@ -20,6 +21,46 @@ const harnesses: Harness[] = [];
 afterEach(() => {
   setSystemTime();
   for (const harness of harnesses.splice(0)) harness.cleanup();
+});
+
+/**
+ * These tests count the Git processes a scan spawns, so host Git configuration
+ * must not reach them. A filter driver in the system or global config (Git LFS
+ * on GitHub's runners) makes every scope neutralize it with `-c filter.*`
+ * arguments and run `check-attr`: correct behaviour, but different counts.
+ * The scopes spawn Git with this process's environment, so the file ignores the
+ * system config and uses an empty global config of its own.
+ */
+const HERMETIC_GIT_ENV = [
+  "GIT_CONFIG",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+];
+const GIT_CONFIG_INJECTION = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/;
+let savedGitEnv: Record<string, string | undefined> = {};
+let gitConfigDir = "";
+beforeAll(() => {
+  savedGitEnv = Object.fromEntries(
+    Object.keys(process.env)
+      .filter((name) => HERMETIC_GIT_ENV.includes(name) || GIT_CONFIG_INJECTION.test(name))
+      .concat(HERMETIC_GIT_ENV)
+      .map((name) => [name, process.env[name]]),
+  );
+  for (const name of Object.keys(savedGitEnv)) delete process.env[name];
+  gitConfigDir = mkdtempSync(join(tmpdir(), "git-scopes-scan-share-config-"));
+  const globalConfig = join(gitConfigDir, "config");
+  // As the suite preload does: no fsmonitor daemon outlives a fixture repository.
+  writeFileSync(globalConfig, "[core]\n\tfsmonitor = false\n");
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_CONFIG_GLOBAL = globalConfig;
+});
+afterAll(() => {
+  for (const [name, value] of Object.entries(savedGitEnv)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  rmSync(gitConfigDir, { recursive: true, force: true });
 });
 
 async function scanned(h: Harness, base: string) {
@@ -79,9 +120,12 @@ async function refreshSpawns(h: Harness, base: string): Promise<string[]> {
   const scan = await scanContext(h, base);
   const commands: string[] = [];
   const stop = observeCommandInvocations("git", (args) => {
-    const index = args.indexOf("-C");
-    const rest = index === -1 ? args : args.slice(index + 2);
-    commands.push(rest.find((arg) => !arg.startsWith("-")) ?? "?");
+    // Git's global options before the subcommand; `-C` and `-c` take a value.
+    let index = 0;
+    while (index < args.length && args[index]!.startsWith("-")) {
+      index += args[index] === "-C" || args[index] === "-c" ? 2 : 1;
+    }
+    commands.push(args[index] ?? "?");
   });
   try {
     h.service.gitScopes.invalidate("env-1", scan);

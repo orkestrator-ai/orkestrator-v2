@@ -201,8 +201,8 @@ describe("docker/entrypoint.sh .claude.json import", () => {
       path.join(import.meta.dir, "../../../../docker/entrypoint.sh"),
       "utf8",
     );
-    const start = entrypoint.indexOf("CLAUDE_JSON_ALLOWED_KEYS=");
-    const end = entrypoint.indexOf('log_progress "Claude Code configuration ready"', start);
+    const start = entrypoint.indexOf("\nCLAUDE_JSON_ALLOWED_KEYS=");
+    const end = entrypoint.indexOf("\n# END CLAUDE JSON IMPORT");
     if (start === -1 || end <= start) throw new Error("Missing .claude.json entrypoint block");
     return entrypoint.slice(start, end);
   }

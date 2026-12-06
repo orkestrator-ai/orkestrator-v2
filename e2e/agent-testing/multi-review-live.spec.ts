@@ -987,7 +987,7 @@ test.describe("live Multi Review inactive-environment cycle", () => {
           const label =
             process.env[scaleModelVariable(platform)] ?? DEFAULT_SCALE_MODEL_LABELS[platform];
           // A credential-free profile lists no Pi catalogue
-          // (`pi-model-catalog-seeding.ts`), so the fake is named by its ref,
+          // (`host-model-catalog/pi-seeding.ts`), so the fake is named by its ref,
           // as the Auto-pipeline spec does.
           const model = SCALE_FAKE_MODEL
             ? { id: SCALE_FAKE_PI_MODEL_REF, platform, label: "loopback fake" }

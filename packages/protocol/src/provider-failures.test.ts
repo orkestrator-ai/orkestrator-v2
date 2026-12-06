@@ -23,13 +23,20 @@ const CROSS_PROVIDER_WORDING: Record<ProviderFailureReason, readonly string[]> =
     // Claude
     'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}',
     "Not logged in · Please run /login",
+    "OAuth session expired and could not be refreshed",
     // Codex
     "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+    "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+    "Codex's ChatGPT login was refused. Sign in to Codex again to keep working.",
     // OpenCode
     "Model request failed (HTTP 401): Invalid API key",
     "ProviderAuthError: credentials not found",
-    // Cursor / Pi
+    // Cursor
     "Invalid API key provided",
+    // Terminal sign-in providers
+    "Grok Build isn't signed in. Run grok login in a terminal to keep working.",
+    "Pi has no signed-in model provider. Sign in with /login in a Pi terminal tab.",
+    "Antigravity isn't signed in on this machine. Sign in with agy acp --login in a terminal, then try again.",
   ],
   "usage-limit": [
     "You've hit your limit · resets 3pm (Europe/London)",
@@ -89,6 +96,21 @@ describe("classifyProviderFailure", () => {
       reason: "usage-limit",
       signal: "provider",
     });
+  });
+
+  test("an ambiguous status can require a structured reason", () => {
+    const text = "HTTP 401 Unauthorized";
+    expect(classifyProviderFailure({ text }).reason).toBe("authentication");
+    expect(classifyProviderFailure({ text, allowAmbiguousAuthentication: false }).reason).toBe(
+      "turn-failed",
+    );
+    expect(
+      classifyProviderFailure({
+        text,
+        allowAmbiguousAuthentication: false,
+        reason: "authentication",
+      }).reason,
+    ).toBe("authentication");
   });
 
   test("an unknown structured value falls back to the text", () => {

@@ -27,6 +27,8 @@ import {
   type WebAnnotationCaptureProducer,
   type WebAnnotationCaptureState,
   type WebAnnotationCommandArgs,
+  type WebAnnotationComponentGroupsInput,
+  type WebAnnotationComponentGroupsResult,
   type WebAnnotationCreateInput,
   type WebAnnotationEntriesResult,
   type WebAnnotationEntry,
@@ -53,6 +55,12 @@ import {
   validateWebAnnotationTitle,
 } from "@orkestrator/protocol/web-annotations-validation";
 import { liveAnnotationCount } from "./assets.js";
+import {
+  applyWebAnnotationComponent,
+  normalizeCrossPageFilter,
+  readWebAnnotationComponentGroups,
+  webAnnotationListMatcher,
+} from "./component-groups.js";
 import {
   WebAnnotationServiceError,
   archivedError,
@@ -653,11 +661,8 @@ export class WebAnnotationThreads {
     const manifest = store.manifest;
     const filter = {
       pageKey: input.filter?.pageKey ?? null,
-      state: input.filter?.state ?? "open",
-      destinationTabId: input.filter?.destinationTabId ?? null,
-      includeHidden: input.filter?.includeHidden ?? false,
-      importedOnly: input.filter?.importedOnly ?? false,
-      ...(input.filter?.includeArchived ? { includeArchived: true } : {}),
+      ...normalizeCrossPageFilter(input.filter),
+      ...(input.filter?.componentKey ? { componentKey: input.filter.componentKey } : {}),
     };
     const filterKey = stableStringify(filter);
     const limit = Math.max(
@@ -667,27 +672,7 @@ export class WebAnnotationThreads {
         WEB_ANNOTATION_LIMITS.listPageItems,
       ),
     );
-    const matches = (annotation: WebAnnotation) => {
-      if (annotation.state === "deleted") return false;
-      if (annotation.archivedAt && !filter.includeArchived) return false;
-      if (filter.state !== "all" && annotation.state !== filter.state) return false;
-      if (!filter.includeHidden && annotation.hidden) return false;
-      if (filter.importedOnly && !annotation.imported) return false;
-      if (filter.pageKey !== null && webAnnotationPageKey(annotation.page) !== filter.pageKey)
-        return false;
-      if (filter.destinationTabId !== null) {
-        const active = annotation.activeRequestId
-          ? manifest.requests[annotation.activeRequestId]
-          : undefined;
-        if (
-          annotation.defaultDestination?.tabId !== filter.destinationTabId &&
-          active?.destination.tabId !== filter.destinationTabId
-        ) {
-          return false;
-        }
-      }
-      return true;
-    };
+    const matches = webAnnotationListMatcher(manifest, filter);
     const all = Object.values(manifest.annotations).filter(matches).sort(compareListOrder);
     let start = 0;
     if (input.cursor) {
@@ -748,6 +733,25 @@ export class WebAnnotationThreads {
       total: all.length,
       ...(openOnPage !== undefined ? { openOnPage } : {}),
     };
+  }
+
+  /** `web_annotation_component_groups`: a page of groups or a keyed lookup. */
+  async componentGroups(
+    input: WebAnnotationComponentGroupsInput,
+  ): Promise<WebAnnotationComponentGroupsResult> {
+    const store = await this.ctx.env(input.environmentId);
+    const manifest = store.manifest;
+    return readWebAnnotationComponentGroups(
+      {
+        environmentId: input.environmentId,
+        generation: this.ctx.generation,
+        manifest,
+        maxRequestAnnotations: WEB_ANNOTATION_LIMITS.briefAnnotations,
+        unavailable: (annotationId) => store.unavailableReason(annotationId) !== undefined,
+        summary: (annotation) => this.summary(store, manifest, annotation),
+      },
+      input,
+    );
   }
 
   async readResult(
@@ -916,6 +920,7 @@ export class WebAnnotationThreads {
           thumbnailAssetId: capture.assetIds[0] ?? null,
           imported: false,
         };
+        applyWebAnnotationComponent(annotation, checked);
         tx.manifest.annotations[annotationId] = annotation;
         const entry = this.appendEntry(tx, annotation, {
           provenance: "host-user",
@@ -1090,6 +1095,9 @@ export class WebAnnotationThreads {
         annotation.targetKind = capture.target.kind;
         annotation.targetLabel = capture.target.label;
         annotation.thumbnailAssetId = capture.assetIds[0] ?? null;
+        // Joins, moves between or leaves component groups with the capture,
+        // in this same quota-checked commit.
+        applyWebAnnotationComponent(annotation, capture);
         this.bumpContent(tx, annotation);
         this.appendEntry(tx, annotation, {
           provenance: "system",
@@ -1348,6 +1356,8 @@ export class WebAnnotationThreads {
         thumbnailAssetId: archived.thumbnailAssetId,
         imported: archived.imported,
         continuedFromId: archived.id,
+        // The continuation carries the same capture, so the same component.
+        ...(archived.component ? { component: { ...archived.component } } : {}),
       };
       tx.manifest.annotations[continuationId] = continuation;
       this.appendEntry(tx, continuation, {

@@ -778,7 +778,7 @@ omarchy-hp from mbp3 were slow, warm opens fast):
   and updates the model stores when it answers.
 - **A failing seed is not retried every boot.** A failed or empty host
   catalogue download cools down for 15 minutes
-  (`HOST_CATALOG_SEED_FAILURE_COOLDOWN_MS`, `host-catalog-seeds.ts`; it was
+  (`HOST_CATALOG_SEED_FAILURE_COOLDOWN_MS`, `host-model-catalog/seeds.ts`; it was
   30 s). An empty catalogue counts as a failure. A completed sign-in clears it
   (`resetCooldown`), and Settings' Refresh downloads without consulting it.
 - **The hydration fan-out is bounded and batched.** At most six hydration

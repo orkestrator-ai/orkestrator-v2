@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import type { CommandContext } from "./commands/context.js";
-import { HOST_CATALOG_SEED_FAILURE_COOLDOWN_MS, HostCatalogSeeds } from "./host-catalog-seeds.js";
+import type { CommandContext } from "../commands/context.js";
+import { HOST_CATALOG_SEED_FAILURE_COOLDOWN_MS, HostCatalogSeeds } from "./seeds.js";
 import {
   resetHostModelCatalogSeedCooldown,
   seedEnabledHostModelCatalogs,
   seedHostModelCatalogIfMissing,
-} from "./host-model-catalog-seed.js";
+} from "./seed.js";
 
 function fakeContext(
   initial: { claude?: unknown[]; codex?: unknown[] } = {},

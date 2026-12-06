@@ -10,6 +10,7 @@
  */
 import {
   WEB_ANNOTATION_LIMITS,
+  WEB_ANNOTATION_MAX_RESULT_REVISION,
   isWebAnnotationRequestActive,
   type WebAnnotation,
   type WebAnnotationCapture,
@@ -50,7 +51,6 @@ import type {
   WebAnnotationTransaction,
 } from "./storage.js";
 
-const MAX_OBSERVATIONS = WEB_ANNOTATION_LIMITS.resultRevisions;
 const MAX_EVIDENCE_IDS = 50;
 
 function targetIdentity(target: WebAnnotationTarget): string | null {
@@ -181,7 +181,7 @@ export class WebAnnotationResults {
     const store = await this.ctx.env(environmentId);
     const request = this.requireRequest(store.manifest, requestId);
     const results: WebAnnotationResult[] = [];
-    for (const id of request.resultIds.slice(-WEB_ANNOTATION_LIMITS.resultRevisions)) {
+    for (const id of request.resultIds.slice(-WEB_ANNOTATION_MAX_RESULT_REVISION)) {
       const result = await this.threads.readResult(store, id);
       if (result) results.push(this.projectResult(result, request));
     }
@@ -239,14 +239,30 @@ export class WebAnnotationResults {
     tx.touch({ requestIds: [request.id] });
   }
 
-  assertResultCapacity(manifest: WebAnnotationManifest, requestId: string): number {
-    const existing = this.resultsFor(manifest, requestId);
-    if (existing.length >= WEB_ANNOTATION_LIMITS.resultRevisions) {
+  private nextResultRevision(
+    request: WebAnnotationRequest,
+    base: { index: ManifestResult | null; record: WebAnnotationResult | null },
+    capturedAnnotationId?: string,
+  ): number {
+    const previous = base.index?.revision ?? 0;
+    // Each selected note in a shared request can append its first capture even
+    // after reports and repeated captures have used the ordinary budget.
+    const reservedUsed = new Set(
+      request.sharedComponent
+        ? base.record?.observations?.map((observation) => observation.annotationId)
+        : [],
+    );
+    const usesReservation =
+      request.sharedComponent &&
+      capturedAnnotationId !== undefined &&
+      !reservedUsed.has(capturedAnnotationId);
+    const ordinary = request.resultIds.length - reservedUsed.size;
+    if (!usesReservation && ordinary >= WEB_ANNOTATION_LIMITS.resultRevisions) {
       throw capacityError(
-        `request has ${existing.length} of ${WEB_ANNOTATION_LIMITS.resultRevisions} results`,
+        `request has ${ordinary} of ${WEB_ANNOTATION_LIMITS.resultRevisions} results outside the per-note capture allowance`,
       );
     }
-    return (existing.at(-1)?.revision ?? 0) + 1;
+    return previous + 1;
   }
 
   /**
@@ -343,8 +359,8 @@ export class WebAnnotationResults {
       const request = this.requireRequest(tx.manifest, input.requestId);
       const annotation = tx.manifest.annotations[annotationId];
       if (!annotation || annotation.state === "deleted") throw notFound("Annotation");
-      const revision = this.assertResultCapacity(tx.manifest, request.id);
       const base = this.resultBase(tx, request.id);
+      const revision = this.nextResultRevision(request, base, annotationId);
       const resultId = newId("result");
       const comparison = webAnnotationComparison(
         annotation,
@@ -400,7 +416,9 @@ export class WebAnnotationResults {
         createdAt: tx.now,
         evidenceIds: previous?.evidenceIds ?? [],
         reportedRevision: this.reportedRevisionOf(previous),
-        observations: [...(previous?.observations ?? []), observation].slice(-MAX_OBSERVATIONS),
+        observations: [...(previous?.observations ?? []), observation].slice(
+          -WEB_ANNOTATION_MAX_RESULT_REVISION,
+        ),
         ...(previous?.fileChecks ? { fileChecks: previous.fileChecks } : {}),
       });
       this.ctx.pushReceipt(tx, {
@@ -640,8 +658,8 @@ export class WebAnnotationResults {
           "evidenceIds may reference only this request's captures and attachments",
         );
       }
-      const revision = this.assertResultCapacity(tx.manifest, request.id);
       const base = this.resultBase(tx, request.id);
+      const revision = this.nextResultRevision(request, base);
       const outcomes = request.selections.map((selection) => {
         const reported = input.outcomes.find(
           (outcome) => outcome.annotationId === selection.annotationId,

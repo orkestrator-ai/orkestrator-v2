@@ -11,49 +11,49 @@ import {
   applyActiveAgentAccountEnvironment,
   resolveActiveAgentAccount,
   type ResolvedAgentAccount,
-} from "./agent-accounts/index.js";
+} from "../agent-accounts/index.js";
 import {
   bearerBridgeHeaders,
   type BridgeName,
   claudeBridgeAuthHeaders,
   type CommandContext,
-} from "./commands/index.js";
+} from "../commands/index.js";
 import {
   resolveBunBinary,
   resolveClaudeBinary,
   resolveCodexBinary,
   resolveManagedAcpBinary,
-} from "./commands/agent-support.js";
+} from "../commands/agent-support.js";
 import {
   allocateLocalPort,
   fetchAcpNormalizedModelsAt,
   HOST_ACP_MODEL_FETCH_TIMEOUT_MS,
   prepareBridgePath,
   waitForLocalServerStartup,
-} from "./commands/servers.js";
-import { fetchClaudeBridgeModelCatalog } from "./commands/containers.js";
+} from "../commands/servers.js";
+import { fetchClaudeBridgeModelCatalog } from "../commands/containers.js";
 import type {
   AcpLocalServerKind,
   LocalServerKind,
   LocalServerRuntime,
-} from "./local-server-runtime.js";
-import { acpBridgeProviderArgument, acpProviderLaunchEnv } from "./acp-provider-launch.js";
-import { cursorSdkCredentialPath } from "./cursor-sdk-bridge.js";
-import { discoverHostPiModelCatalog } from "./pi-model-catalog-seeding.js";
-import { readOpenCode2ModelCatalogue } from "./opencode2/index.js";
+} from "../local-server-runtime.js";
+import { acpBridgeProviderArgument, acpProviderLaunchEnv } from "../acp-provider-launch.js";
+import { cursorSdkCredentialPath } from "../cursor-sdk-bridge.js";
+import { discoverHostPiModelCatalog } from "./pi-seeding.js";
+import { readOpenCode2ModelCatalogue } from "../opencode2/index.js";
 import {
   probeWorkingDirectory,
   withOpenCode2HostDatabaseServer,
-} from "./opencode2/host-database-server.js";
+} from "../opencode2/host-database-server.js";
 import {
   applyClaudeHostCredentialEnvironment,
   resolveCursorHostCredentialMaterial,
-} from "./host-agent-credentials.js";
+} from "../host-agent-credentials.js";
 import {
   APP_VERSION,
   CODEX_MAX_CONCURRENT_THREADS_ENV,
   resolveCodexMaxConcurrentThreads,
-} from "./constants.js";
+} from "../constants.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("models");

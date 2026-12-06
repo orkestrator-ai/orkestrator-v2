@@ -241,13 +241,8 @@ describe("tmux poll loop with a hook doorbell", () => {
     expect(h.waits.at(-1)?.intervalMs).toBe(1_000);
     for (let tick = 0; tick < 6; tick += 1) await h.elapse();
     expect(h.loopExecs()).toHaveLength(0);
-    // Liveness at least every second idle tick, folded into that tick's
-    // snapshot; a tick that captures the pane carries it too (L-5).
-    const recent = h.snapshots.slice(-6);
-    expect(recent.filter((s) => s.tmux?.liveness).length).toBeGreaterThanOrEqual(3);
-    for (const snapshot of recent) {
-      if (snapshot.tmux?.pane) expect(snapshot.tmux.liveness).toBe(true);
-    }
+    // Liveness every second idle tick, folded into that tick's snapshot.
+    expect(h.snapshots.slice(-6).filter((s) => s.tmux?.liveness)).toHaveLength(3);
   });
 
   test("a stopped container makes every tab in it check liveness now and retire", async () => {
@@ -281,13 +276,14 @@ describe("tmux poll loop with the session-closed ring (efficiency plan 3003, L-2
   test("a bound idle tab sleeps to the 30 s safety read once the ring is armed", async () => {
     const h = (active = harness());
     await h.start();
-    // Armed once, at the start of the loop.
-    expect(h.exec.mock.calls.filter(([args]) => args.includes("set-hook"))).toEqual([
-      [tmuxLifecycleRingArgs("tmux"), undefined, 10_000],
-    ]);
+    const ringArms = () => h.exec.mock.calls.filter(([args]) => args.includes("set-hook"));
+    // Nothing is armed until the tab is idle with a confirmed doorbell.
+    expect(ringArms()).toHaveLength(0);
     await h.bindTranscript();
     await h.reachIdle();
     expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS);
+    // Armed once, on the first signalled tick.
+    expect(ringArms()).toEqual([[tmuxLifecycleRingArgs("tmux"), undefined, 10_000]]);
     await h.elapse();
     expect(h.snapshots.at(-1)?.tmux).toMatchObject({ liveness: true, pane: true });
     expect(h.loopExecs()).toHaveLength(0);
@@ -321,12 +317,13 @@ describe("tmux poll loop with the session-closed ring (efficiency plan 3003, L-2
     expect(h.emitted.some((payload) => payload.kind === "stopped")).toBe(true);
   });
 
-  test("an unconfirmed doorbell keeps the 1 s poll even with the ring armed", async () => {
+  test("an unconfirmed doorbell keeps the 1 s poll and never arms the ring", async () => {
     const h = (active = harness({ confirmed: false }));
     await h.start();
     await h.bindTranscript();
     await h.reachIdle();
     expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_IDLE_POLL_INTERVAL_MS);
+    expect(h.exec.mock.calls.some(([args]) => args.includes("set-hook"))).toBe(false);
   });
 
   test("mail presence takes the hooked idle answer at any age, and never after a wake", async () => {

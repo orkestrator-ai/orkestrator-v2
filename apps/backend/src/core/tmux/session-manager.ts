@@ -709,18 +709,13 @@ export class TmuxSession {
     /**
      * The container's tmux server rings the doorbell when a session closes
      * (`tmuxLifecycleRingArgs`). Until that is in place, or when it cannot be
-     * (an old tmux), a signalled idle tab keeps the 2.5 s read that also
-     * checks liveness. Armed once per loop; it is idempotent on the server.
+     * (an old tmux, a failed exec), a signalled idle tab keeps the 2.5 s read
+     * that also checks liveness. Armed once per loop, on the first signalled
+     * tick (so inside a `tmux-tab-loop` attempt, and never for a doorbell
+     * that is not confirmed); it is idempotent on the server.
      */
-    let lifecycleHooked = false;
-    if (doorbell) {
-      void this.backend.exec(hooks.tmuxLifecycleRingArgs(this.tmuxCommand), undefined, 10_000).then(
-        (out) => {
-          lifecycleHooked = out.status === 0;
-        },
-        () => undefined,
-      );
-    }
+    // Widened: runTick sets it, which narrowing at the loop cannot see.
+    let lifecycleRing = "unarmed" as "unarmed" | "armed" | "refused";
     let knownHookFiles = new Set<string>();
     /** Rings counted when a safety read found a hook file no ring had announced. */
     let unannouncedAtRings: number | undefined;
@@ -748,12 +743,10 @@ export class TmuxSession {
       const livenessEvery = idle
         ? TMUX_IDLE_LIVENESS_CHECK_EVERY_TICKS
         : LIVENESS_CHECK_EVERY_TICKS;
+      const livenessDue = signalled || this.livenessDueNow || tick % livenessEvery === 0;
+      this.livenessDueNow = false;
       const observationDue =
         !this.observationInFlight && (signalled || Date.now() >= this.nextObservationAt);
-      // A pane capture answers liveness too (L-5), so it always carries it.
-      const livenessDue =
-        signalled || observationDue || this.livenessDueNow || tick % livenessEvery === 0;
-      this.livenessDueNow = false;
       const forceEmit = observationDue && this.forceNextObservation;
       if (observationDue) {
         this.nextObservationAt =
@@ -781,6 +774,20 @@ export class TmuxSession {
         log.recovered("poll.snapshot-failed", this.pollLogScope);
       } catch (error) {
         this.warnPollFailed("poll.snapshot-failed", error);
+      }
+
+      if (signalled && lifecycleRing === "unarmed") {
+        lifecycleRing = "refused";
+        try {
+          const out = await this.backend.exec(
+            hooks.tmuxLifecycleRingArgs(this.tmuxCommand),
+            undefined,
+            10_000,
+          );
+          if (out.status === 0) lifecycleRing = "armed";
+        } catch {
+          // Refused: this loop keeps the 2.5 s read.
+        }
       }
 
       if (snapshot && !this.transcript.tailFilePath && typeof snapshot.candidateSize === "number") {
@@ -932,7 +939,7 @@ export class TmuxSession {
           // Past the first prompt (the transcript is bound) a closing session
           // and every hook ring, so the read is only the safety read (L-2).
           // Before it, a startup prompt can appear with no hook to announce it.
-          const hooked = signalled && lifecycleHooked && !!this.transcript.tailFilePath;
+          const hooked = signalled && lifecycleRing === "armed" && !!this.transcript.tailFilePath;
           // Mail presence takes the last answer in this state; any ring or wake
           // during the wait clears it again (`wakePollLoop`).
           this.livenessWatched = hooked && this.lastLiveness?.alive === true;

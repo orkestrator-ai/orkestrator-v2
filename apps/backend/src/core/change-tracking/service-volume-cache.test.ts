@@ -33,7 +33,7 @@ function random(seed: number): () => number {
   };
 }
 
-function thread(h: Harness) {
+function thread() {
   const spool = new ChangeEvidenceSpool();
   const recorder = new ChangeEvidenceRecorder({
     spool,
@@ -96,7 +96,7 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
     test(`random turn sequences publish the full recomputation (seed ${seed})`, async () => {
       const h = createHarness();
       harnesses.push(h);
-      const { recorder, source } = thread(h);
+      const { recorder, source } = thread();
       const next = random(seed);
       const pick = <T>(values: readonly T[]) => values[Math.floor(next() * values.length)]!;
       const lines = new Map<string, number>();
@@ -209,7 +209,7 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
   test("a pull late in a thread reads only the turn that moved", async () => {
     const h = createHarness();
     harnesses.push(h);
-    const { recorder, source } = thread(h);
+    const { recorder, source } = thread();
     const missesPerPull: number[] = [];
     for (let turn = 1; turn <= 30; turn++) {
       const requestId = `r${turn}`;

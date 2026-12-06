@@ -17,6 +17,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   WEB_ANNOTATION_CONFLICT,
   WEB_ANNOTATION_LIMITS,
+  WEB_ANNOTATION_MAX_RESULT_REVISION,
   WEB_ANNOTATION_TOOL_NAMES,
   isWebAnnotationRequestActive,
   type WebAnnotationRequest,
@@ -189,6 +190,9 @@ function requestSummary(request: WebAnnotationRequest, latestResult: WebAnnotati
     instruction: request.instruction,
     readOnly: request.readOnly,
     textOnly: request.textOnly,
+    // The user's framing as one shared component (to-do 8339, retired); its path and
+    // name are in the brief's evidence block, never here.
+    sharedComponent: request.sharedComponent ?? null,
     selections: request.selections.map((selection) => ({
       reference: selection.reference,
       annotationId: selection.annotationId,
@@ -451,7 +455,7 @@ export function registerWebAnnotationTools(
         strictObject({
           requestId: idSchema,
           expectedResultRevision: withDefault(
-            Schema.NullOr(int({ min: 0, max: WEB_ANNOTATION_LIMITS.resultRevisions })),
+            Schema.NullOr(int({ min: 0, max: WEB_ANNOTATION_MAX_RESULT_REVISION })),
             null,
           ),
           summary: str({ min: 1, max: WEB_ANNOTATION_LIMITS.resultSummaryChars }),

@@ -150,6 +150,16 @@ export function isWebAnnotationConflict(error: unknown): boolean {
   return classifyWebAnnotationError(error) === "conflict";
 }
 
+/** List and group reads reject invalid cursors or cursors from an old snapshot. */
+export function isWebAnnotationCursorError(error: unknown): boolean {
+  return (
+    isWebAnnotationConflict(error) ||
+    /cursor (?:is (?:invalid|stale)|belongs to another filter)/i.test(
+      webAnnotationErrorDetail(error).message,
+    )
+  );
+}
+
 const TRANSIENT =
   /disconnect|network|failed to fetch|fetch failed|timed? ?out|econn|socket|offline|not connected|unreachable|temporarily|\b50[234]\b/i;
 
@@ -381,6 +391,12 @@ export interface WebAnnotationFeatureFlags {
    * only, so every client that can read a result can ask for one.
    */
   resultDiffs: boolean;
+  /**
+   * Shared-component groups (`operations.componentGroups`): the Components
+   * scope, the chip on grouped notes and the shared-component flag on
+   * requests. Read only, so every client that can read notes gets it.
+   */
+  componentGroups: boolean;
   maxRequestAnnotations: number;
 }
 
@@ -397,6 +413,7 @@ export const NO_WEB_ANNOTATION_FEATURES: WebAnnotationFeatureFlags = Object.free
   recover: false,
   archive: false,
   resultDiffs: false,
+  componentGroups: false,
   maxRequestAnnotations: 1,
 });
 
@@ -428,6 +445,7 @@ export function webAnnotationFeatures(
     recover: operations.read && (operations.recover ?? dispatch),
     archive: author && operations.archive === true,
     resultDiffs: operations.read && operations.resultDiffs === true,
+    componentGroups: operations.read && operations.componentGroups === true,
     maxRequestAnnotations: Math.max(
       1,
       Math.min(

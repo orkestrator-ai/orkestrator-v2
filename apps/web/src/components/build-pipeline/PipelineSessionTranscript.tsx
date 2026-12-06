@@ -23,6 +23,9 @@ import { COMPOSE_COLUMN_CLASS_NAME } from "@/components/chat/NativeComposeBar";
 import { COMPOSE_DOCK_GROUND_CLASS_NAME } from "@/components/chat/NativeComposeDock";
 import { cn } from "@/lib/utils";
 import { NativeMessage } from "@/components/chat/NativeMessage";
+import { TranscriptSignInOwnerContext } from "@/components/chat/transcript-sign-in-owner";
+import { PipelineSignInCard, type PipelineSignInCardProps } from "./PipelineSignInCard";
+import { stepSignInNeed } from "./pipeline-sign-in";
 import { AgentThinkingIndicator } from "@/components/chat/AgentThinkingIndicator";
 import { VirtualizedMessageList } from "@/components/chat/VirtualizedMessageList";
 import { getNativeMessageSearchText } from "@/components/chat/native-message-search";
@@ -135,6 +138,13 @@ interface PipelineSessionTranscriptProps {
   containerId: string | undefined;
   /** This session is the one the pipeline is running, and takes messages. */
   composer: boolean;
+  /**
+   * The control that retries this stage, when the pipeline offers one. A
+   * stage Claude refused for want of a login then shows its sign-in card,
+   * and a sign-in made there retries the stage.
+   */
+  retryAfterSignIn?: PipelineSignInCardProps["retry"];
+  reviewerFailure?: { error?: string; completedAt?: string };
 }
 
 /**
@@ -156,6 +166,8 @@ export function PipelineSessionTranscript({
   environmentId,
   containerId,
   composer,
+  retryAfterSignIn,
+  reviewerFailure,
 }: PipelineSessionTranscriptProps) {
   // Keeping the last session while another view is shown keeps the list, and
   // the reader's place in it, rather than emptying and remounting it.
@@ -359,6 +371,64 @@ export function PipelineSessionTranscript({
     agentLabel,
   });
 
+  const failureSessionId = pipeline.failureContext?.sessionId;
+  const ownsPipelineError =
+    pipeline.phase === "failed" &&
+    (failureSessionId
+      ? session?.sdkSessionId === failureSessionId
+      : session === currentStageSession(pipeline) && !reviewerFailure);
+  const ownedError = reviewerFailure?.error ?? session?.error;
+  const failureAt = reviewerFailure?.completedAt ?? session?.completedAt;
+  const canRetrySignIn = retryAfterSignIn !== undefined;
+  const signInNeed = useMemo(
+    () =>
+      visible &&
+      canRetrySignIn &&
+      session &&
+      session.status !== "running" &&
+      !isSupersededPipelineSession(session)
+        ? stepSignInNeed(
+            session.messages ?? [],
+            displayedAgent,
+            ownedError ?? (ownsPipelineError ? pipeline.error : undefined),
+            failureAt,
+            ownedError !== undefined,
+          )
+        : undefined,
+    [
+      visible,
+      canRetrySignIn,
+      session,
+      displayedAgent,
+      ownedError,
+      ownsPipelineError,
+      pipeline.error,
+      failureAt,
+    ],
+  );
+  const signInCard =
+    signInNeed && session && retryAfterSignIn ? (
+      <PipelineSignInCard
+        key={JSON.stringify([
+          nodeScope.nodeId,
+          pipeline.id,
+          session.sessionKey,
+          session.sdkSessionId,
+          session.turnStartedAt,
+          signInNeed.rowId,
+          signInNeed.failureAt,
+          failureAt,
+          signInNeed.rowId ? undefined : signInNeed.text,
+        ])}
+        platform={displayedAgent}
+        environmentId={pipeline.environmentId}
+        sessionKey={session.sessionKey}
+        containerId={containerId}
+        need={signInNeed}
+        retry={retryAfterSignIn}
+      />
+    ) : null;
+
   // A wide inspector shows the report beside the transcript rather than under
   // its last message, so both can be read at once.
   const [measureRef, wide] = useWidthAtLeast<HTMLDivElement>(INSPECTOR_SPLIT_MIN_WIDTH_PX);
@@ -392,79 +462,86 @@ export function PipelineSessionTranscript({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col">
           <RichTranscriptScopeContext.Provider value={scope}>
-            <VirtualizedMessageList
-              messages={messages}
-              computeItemKey={(_index, message) => message.id}
-              resolvePreviousMessage={findPreviousNativeMessage}
-              renderMessage={(_index, message, previous) => (
-                <NativeMessage
-                  message={message}
-                  previousMessage={previous}
-                  assistantLabel={agentLabel}
-                  containerId={containerId}
-                  agentExpansionScope={environmentId}
-                  platform={isAgentPlatform(displayedAgent) ? displayedAgent : undefined}
-                />
-              )}
-              emptyState={
-                <div className="py-12 text-center text-sm text-muted-foreground">
-                  {!session
-                    ? "Waiting for the backend to start a build stage."
-                    : transcriptUnavailable
-                      ? "The stored transcript for this stage could not be read."
-                      : transcriptStale && session.messages === undefined
-                        ? "Loading this stage's transcript…"
-                        : session.status === "running"
-                          ? "This stage is running. Its authoritative transcript will appear here as it is synchronized."
-                          : "No text transcript was produced for this stage."}
-                </div>
-              }
-              header={
-                (session?.transcript && !session.transcript.complete) ||
-                session?.transcriptCheckpointError ? (
-                  <div className="px-3 py-2 text-center text-[11px] text-muted-foreground @sm:px-6">
-                    {session.transcript && !session.transcript.complete ? (
-                      <p>
-                        {session.transcript.omittedMessages ?? "Some"}{" "}
-                        {session.transcript.omittedMessages === 1 ? "message was" : "messages were"}{" "}
-                        not kept in the stored transcript because of its size limit.
-                      </p>
-                    ) : null}
-                    {session.transcriptCheckpointError ? (
-                      <p>The newest messages of this stage could not be stored yet.</p>
-                    ) : null}
+            <TranscriptSignInOwnerContext.Provider
+              value={signInCard ? signInNeed?.rowId : undefined}
+            >
+              <VirtualizedMessageList
+                messages={messages}
+                computeItemKey={(_index, message) => message.id}
+                resolvePreviousMessage={findPreviousNativeMessage}
+                renderMessage={(_index, message, previous) => (
+                  <NativeMessage
+                    message={message}
+                    previousMessage={previous}
+                    assistantLabel={agentLabel}
+                    containerId={containerId}
+                    agentExpansionScope={environmentId}
+                    platform={isAgentPlatform(displayedAgent) ? displayedAgent : undefined}
+                  />
+                )}
+                emptyState={
+                  <div className="py-12 text-center text-sm text-muted-foreground">
+                    {!session
+                      ? "Waiting for the backend to start a build stage."
+                      : transcriptUnavailable
+                        ? "The stored transcript for this stage could not be read."
+                        : transcriptStale && session.messages === undefined
+                          ? "Loading this stage's transcript…"
+                          : session.status === "running"
+                            ? "This stage is running. Its authoritative transcript will appear here as it is synchronized."
+                            : "No text transcript was produced for this stage."}
                   </div>
-                ) : undefined
-              }
-              footer={
-                showReviewReport || showThinking ? (
-                  <>
-                    {showReviewReport ? (
-                      <div className="px-3 py-3 @sm:px-6">{reviewReportView}</div>
-                    ) : null}
-                    {showThinking ? (
-                      <div className="px-2 @sm:px-4">
-                        <div className="chat-status-row mx-auto max-w-3xl min-w-0">
-                          {session?.awaitingBackgroundWork ? (
-                            <span role="status" className="agent-thinking-shimmer text-xs">
-                              {agentLabel} is waiting on background work…
-                            </span>
-                          ) : (
-                            <AgentThinkingIndicator agentName={agentLabel} />
-                          )}
+                }
+                header={
+                  (session?.transcript && !session.transcript.complete) ||
+                  session?.transcriptCheckpointError ? (
+                    <div className="px-3 py-2 text-center text-[11px] text-muted-foreground @sm:px-6">
+                      {session.transcript && !session.transcript.complete ? (
+                        <p>
+                          {session.transcript.omittedMessages ?? "Some"}{" "}
+                          {session.transcript.omittedMessages === 1
+                            ? "message was"
+                            : "messages were"}{" "}
+                          not kept in the stored transcript because of its size limit.
+                        </p>
+                      ) : null}
+                      {session.transcriptCheckpointError ? (
+                        <p>The newest messages of this stage could not be stored yet.</p>
+                      ) : null}
+                    </div>
+                  ) : undefined
+                }
+                footer={
+                  showReviewReport || showThinking || signInCard ? (
+                    <>
+                      {signInCard}
+                      {showReviewReport ? (
+                        <div className="px-3 py-3 @sm:px-6">{reviewReportView}</div>
+                      ) : null}
+                      {showThinking ? (
+                        <div className="px-2 @sm:px-4">
+                          <div className="chat-status-row mx-auto max-w-3xl min-w-0">
+                            {session?.awaitingBackgroundWork ? (
+                              <span role="status" className="agent-thinking-shimmer text-xs">
+                                {agentLabel} is waiting on background work…
+                              </span>
+                            ) : (
+                              <AgentThinkingIndicator agentName={agentLabel} />
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ) : null}
-                  </>
-                ) : undefined
-              }
-              scrollProps={scrollProps}
-              virtuosoRef={virtuosoRef}
-              find={{
-                isActive: ownsGlobalShortcuts && visible,
-                getSearchText: getNativeMessageSearchText,
-              }}
-            />
+                      ) : null}
+                    </>
+                  ) : undefined
+                }
+                scrollProps={scrollProps}
+                virtuosoRef={virtuosoRef}
+                find={{
+                  isActive: ownsGlobalShortcuts && visible,
+                  getSearchText: getNativeMessageSearchText,
+                }}
+              />
+            </TranscriptSignInOwnerContext.Provider>
           </RichTranscriptScopeContext.Provider>
         </div>
         {visible && (composer || !isAtBottom) && (
@@ -494,6 +571,12 @@ export function PipelineSessionTranscript({
       {reportBeside ? <ReportBeside>{reviewReportView}</ReportBeside> : null}
     </div>
   );
+}
+
+/** The session the pipeline is on, unless it has been superseded. */
+function currentStageSession(pipeline: BuildPipeline): PipelineSession | undefined {
+  const session = pipeline.sessions[pipeline.currentSessionIndex];
+  return session && !isSupersededPipelineSession(session) ? session : undefined;
 }
 
 /**

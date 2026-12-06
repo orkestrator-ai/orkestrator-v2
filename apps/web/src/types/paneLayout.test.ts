@@ -13,6 +13,7 @@ import {
   isPaneSplit,
   parseDraggableTabId,
   parseEdgeDroppableId,
+  sanitizeBrowserAnnotationPanelState,
 } from "./paneLayout";
 import {
   LEGACY_PANE_LAYOUT_VERSION as SHARED_LEGACY_PANE_LAYOUT_VERSION,
@@ -111,5 +112,33 @@ describe("pane layout runtime helpers", () => {
     expect(createPaneTabElementId("a:b", "c", "d")).not.toBe(
       createPaneTabElementId("a", "b:c", "d"),
     );
+  });
+});
+
+describe("annotation panel preferences", () => {
+  test("keep the Components scope and a bounded group key (to-do 8339, retired)", () => {
+    expect(
+      sanitizeBrowserAnnotationPanelState({
+        open: true,
+        filter: { scope: "component", state: "all", componentKey: "component-0123abcd" },
+      })?.filter,
+    ).toEqual({ scope: "component", state: "all", componentKey: "component-0123abcd" });
+    // A key outside the Components scope, or a malformed one, is dropped.
+    expect(
+      sanitizeBrowserAnnotationPanelState({
+        open: true,
+        filter: { scope: "all", componentKey: "component-0123abcd" },
+      })?.filter,
+    ).toEqual({ scope: "all", state: "open" });
+    expect(
+      sanitizeBrowserAnnotationPanelState({
+        open: true,
+        filter: { scope: "component", componentKey: "../x y" },
+      })?.filter,
+    ).toEqual({ scope: "component", state: "open" });
+    expect(
+      sanitizeBrowserAnnotationPanelState({ open: true, filter: { scope: "groups" } })?.filter
+        ?.scope,
+    ).toBe("page");
   });
 });

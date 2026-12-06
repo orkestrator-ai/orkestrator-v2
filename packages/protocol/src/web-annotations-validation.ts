@@ -9,6 +9,7 @@
 import {
   WEB_ANNOTATION_FRAME_DOCUMENT_PATH_CHARS,
   WEB_ANNOTATION_LIMITS,
+  WEB_ANNOTATION_MAX_RESULT_REVISION,
   WEB_ANNOTATION_MAX_FRAME_DEPTH,
   WEB_ANNOTATION_MAX_SHADOW_DEPTH,
   webAnnotationUtf8Bytes,
@@ -335,7 +336,10 @@ export function isWebAnnotationSourceHint(value: unknown): value is WebAnnotatio
     isBoundedString(value.path, 1_000) &&
     (value.line === undefined || isNonNegativeInteger(value.line, 10_000_000)) &&
     (value.component === undefined || isBoundedString(value.component, 200)) &&
-    typeof value.verified === "boolean"
+    typeof value.verified === "boolean" &&
+    (value.placement === undefined ||
+      value.placement === "target" ||
+      value.placement === "ancestor")
   );
 }
 
@@ -629,7 +633,7 @@ export function validateWebAnnotationResultReport(
   const limits = WEB_ANNOTATION_LIMITS;
   if (!isWebAnnotationId(value.requestId)) return fail("requestId is invalid");
   const expected = value.expectedResultRevision ?? null;
-  if (expected !== null && !isNonNegativeInteger(expected, limits.resultRevisions)) {
+  if (expected !== null && !isNonNegativeInteger(expected, WEB_ANNOTATION_MAX_RESULT_REVISION)) {
     return fail("expectedResultRevision is invalid");
   }
   if (!isBoundedString(value.summary, limits.resultSummaryChars) || !value.summary.trim()) {

@@ -97,6 +97,9 @@ export class WebAnnotationStoreOperations {
         // Advisory region diffs read stored captures only, so they follow
         // readability, not authoring (`result-diff.ts`).
         resultDiffs: readable && resultDiffsAllowed(this.ctx),
+        // Component keys are stored on annotation rows and grouped on read,
+        // so grouping follows readability (to-do 8339, retired).
+        componentGroups: readable,
       },
       targets: authoring ? [...WEB_ANNOTATION_SUBMITTABLE_TARGET_KINDS] : [],
       maxRequestAnnotations: dispatch ? WEB_ANNOTATION_LIMITS.briefAnnotations : 0,

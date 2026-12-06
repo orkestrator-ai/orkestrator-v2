@@ -161,6 +161,13 @@ export class WebAnnotationService {
     return this.threads.list(...args);
   }
 
+  /** Shared-component groups (`web_annotation_component_groups`). */
+  componentGroups(
+    ...args: Parameters<WebAnnotationThreads["componentGroups"]>
+  ): ReturnType<WebAnnotationThreads["componentGroups"]> {
+    return this.threads.componentGroups(...args);
+  }
+
   entries(
     ...args: Parameters<WebAnnotationThreads["entries"]>
   ): ReturnType<WebAnnotationThreads["entries"]> {

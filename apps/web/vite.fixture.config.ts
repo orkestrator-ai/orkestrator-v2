@@ -9,6 +9,7 @@ import {
   FIXTURE_PREVIEW_IDENTITY_ENV,
   fixtureDevIdentity,
 } from "../../e2e/fixture-server-identity";
+import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
 function fixtureServerIdentity(): Plugin {
   function identify(middlewares: Connect.Server, identity: string) {
@@ -50,16 +51,22 @@ function fixtureServerIdentity(): Plugin {
  * `base` is absolute, unlike the packaged app's `./`, because fixture routes
  * are nested paths that the preview server answers with `index.html`.
  */
-export default defineConfig({
+export default defineConfig(async () => ({
   base: "/",
-  plugins: [fixtureServerIdentity(), react(), tailwindcss({ optimize: false })],
+  plugins: [
+    fixtureServerIdentity(),
+    // Efficiency item 3002: empty unless ORKESTRATOR_REACT_COMPILER is set.
+    ...(await reactCompilerExperimentPlugins()),
+    react(),
+    tailwindcss({ optimize: false }),
+  ],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
     },
   },
   clearScreen: false,
-  logLevel: "warn",
+  logLevel: "warn" as const,
   build: {
     outDir: process.env[FIXTURE_OUT_DIR_ENV],
     minify: false,
@@ -68,4 +75,4 @@ export default defineConfig({
     // The fixture is one page importing every fixture; size is not a concern.
     chunkSizeWarningLimit: 100_000,
   },
-});
+}));

@@ -118,13 +118,12 @@ async function startVite(
       cwd: web,
       detached: true,
       stdio: [firstCollision ? "pipe" : "ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
+      env: electronSpecEnvironment(process.env, {
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(port),
         VITE_ORKESTRATOR_PROFILE: profileId,
         ORKESTRATOR_RENDERER_INSTANCE: instance,
-      },
+      }),
     };
     const vite = firstCollision
       ? spawn("sh", ["-c", "read -r start && exec bun run dev"], viteOptions)

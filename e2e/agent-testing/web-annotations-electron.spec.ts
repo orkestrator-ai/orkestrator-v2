@@ -57,6 +57,9 @@ import {
   WEB_ANNOTATION_COMMANDS as C,
   webAnnotationPageKey,
   type WebAnnotationCaptureInput,
+  type WebAnnotationComponentGroupsResult,
+  type WebAnnotationDestinationOption,
+  type WebAnnotationPreparation,
   type WebAnnotationRect,
   type WebAnnotationRequest,
   type WebAnnotationGetResult,
@@ -187,6 +190,8 @@ async function launchElectron(
       PATH: `${path.join(current.profile.dataDir, "probe-bin")}${path.delimiter}${process.env.PATH ?? ""}`,
       ORKESTRATOR_ANNOTATION_CODEX_PROBE: path.join(current.profile.dataDir, "codex-launches"),
       ELECTRON_DEV: "1",
+      // Pass the opt-in through the environment scrub for capture-only tests on macOS.
+      ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS: process.env.ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS,
       VITE_DEV_SERVER_URL: current.rendererUrl,
       ORKESTRATOR_RUNTIME_PROFILE_FILE: current.profilePath,
       // Service previews load through the desktop tunnel.
@@ -2024,6 +2029,7 @@ async function captureAndReviewSourceHints(containerId: string | null = null): P
         line: 2,
         component: "SettingsSave",
         verified: false,
+        placement: "target",
       },
       {
         producer: "annotation-fixture",
@@ -2031,6 +2037,7 @@ async function captureAndReviewSourceHints(containerId: string | null = null): P
         line: 4,
         component: "Settings",
         verified: false,
+        placement: "ancestor",
       },
     ];
     const pending = await readPending(descriptor.captureId);
@@ -2159,7 +2166,9 @@ async function startViteApp(
  * current environment: the page's stamps become candidates, and the backend
  * marks each path it finds in that environment's workspace.
  */
-async function captureViteSourceHints(): Promise<void> {
+async function captureViteSourceHints(
+  verifyTwoRoutes?: (tabId: string, service: PreviewService, first: Receipt) => Promise<void>,
+): Promise<void> {
   const vite = await startViteApp(s().worktreePath);
   const tabId = "annotation-vite-tab";
   await preview("destroy", TAB_ID);
@@ -2189,6 +2198,7 @@ async function captureViteSourceHints(): Promise<void> {
     const { annotation } = await getAnnotation(receipt.annotationId);
     const stored = (await captureRecord(annotation.currentCaptureId)).evidence?.sourceHints;
     expect(stored).toEqual(candidates.map((candidate) => ({ ...candidate, verified: true })));
+    await verifyTwoRoutes?.(tabId, service, receipt);
     test
       .info()
       .annotations.push({ type: "vite-source-hints", description: JSON.stringify(stored) });
@@ -2206,8 +2216,91 @@ async function captureViteSourceHints(): Promise<void> {
   }
 }
 
-test("a page from a real Vite 8 dev server with the documented emitter yields verified source candidates", async () => {
-  await captureViteSourceHints();
+test("two native Vite captures form one shared-component request through the gateway after reload", async () => {
+  await captureViteSourceHints(async (tabId, service, first) => {
+    await attachService(VITE_APP.profileRoute, { tabId, service });
+    await expect
+      .poll(() =>
+        inPreview<boolean>(
+          'Boolean(document.querySelector("[data-testid=vite-profile] [data-testid=vite-save]"))',
+        ).catch(() => false),
+      )
+      .toBe(true);
+    const { descriptor } = await captureElement(VITE_APP.selector, 0, 1, tabId);
+    const second = await saveCapture(
+      descriptor.captureId,
+      "Vite source hint: align Save on profile.",
+    );
+    const noteIds = [first.annotationId, second.annotationId];
+    expect(noteIds[0]).not.toBe(noteIds[1]);
+
+    await s().window.reload();
+    await waitForApi(s().window);
+    const gatewayOrigin = await s().window.evaluate(
+      () =>
+        (globalThis as { orkestratorDesktopHost?: { baseUrl?: string } }).orkestratorDesktopHost
+          ?.baseUrl,
+    );
+    expect(gatewayOrigin, "desktop window uses the direct gateway client").toBeTruthy();
+
+    const throughGateway: Invoke = async <T>(command: string, args?: Record<string, unknown>) => {
+      const [request, result] = await Promise.all([
+        s().window.waitForRequest((candidate) => {
+          const url = new URL(candidate.url());
+          return (
+            url.origin === new URL(gatewayOrigin!).origin &&
+            url.pathname === "/__orkestrator/invoke" &&
+            candidate.method() === "POST" &&
+            candidate.postDataJSON()?.command === command
+          );
+        }),
+        invoke<T>(command, args),
+      ]);
+      expect((await request.response())?.ok()).toBe(true);
+      return result;
+    };
+    const environmentId = s().environmentId;
+    const overview = await throughGateway<WebAnnotationComponentGroupsResult>(C.componentGroups, {
+      environmentId,
+    });
+    const group = overview.groups.find(({ name }) => name === "ViteSave");
+    expect(group).toMatchObject({ notes: 2, pages: 2 });
+    const detail = await throughGateway<WebAnnotationComponentGroupsResult>(C.componentGroups, {
+      environmentId,
+      key: group!.key,
+      select: true,
+    });
+    const picks = detail.selection!.items;
+    expect(picks.map((item) => item.id).sort()).toEqual(noteIds.sort());
+    expect(picks.map((item) => item.page.route).sort()).toEqual(["/", VITE_APP.profileRoute]);
+    const option = await offerCodexDestination("annotation-group-codex");
+    const framing = { source: "source-hint", key: group!.key };
+    const prepared = await throughGateway<WebAnnotationPreparation>(C.requestPrepare, {
+      environmentId,
+      operation: "implement",
+      destination: option.destination,
+      annotations: picks.map((item) => ({
+        annotationId: item.id,
+        expectedContentRevision: item.contentRevision,
+        expectedCaptureId: item.currentCaptureId,
+      })),
+      sharedComponent: framing,
+      instruction: "Align Save on both pages",
+    });
+    expect(prepared).toMatchObject({ sendable: true, sharedComponent: framing });
+    expect(prepared.briefPreview).toContain(VITE_APP.profileRoute);
+    for (const id of noteIds) {
+      const { requests } = await throughGateway<{ requests: WebAnnotationRequest[] }>(
+        C.requestList,
+        {
+          environmentId,
+          annotationId: id,
+        },
+      );
+      expect(requests).toEqual([]);
+    }
+    await expectNoCodexLaunch();
+  });
 });
 
 test("the same Vite dev-server capture in a container environment is checked inside the container", async () => {
@@ -2961,9 +3054,7 @@ test("pins and Show on page stay on the target or become explicit offscreen, in 
   }
 });
 
-/** Hold a codex destination with a compose draft and send one held request. */
-async function heldRequest(annotationId: string) {
-  const agentTabId = "annotation-result-codex";
+async function offerCodexDestination(agentTabId: string): Promise<WebAnnotationDestinationOption> {
   const current = await invoke<{ revision?: number } | null>("get_pane_layout", {
     environmentId: s().environmentId,
   });
@@ -2988,12 +3079,18 @@ async function heldRequest(annotationId: string) {
       },
     },
   });
-  const { options } = await invoke<{
-    options: Array<{ destination: { tabId: string; logicalSessionKey: string } }>;
-  }>(C.destinations, { environmentId: s().environmentId });
+  const { options } = await invoke<{ options: WebAnnotationDestinationOption[] }>(C.destinations, {
+    environmentId: s().environmentId,
+  });
   const option = options.find((candidate) => candidate.destination.tabId === agentTabId);
   expect(option, "codex tab offered as a destination").toBeTruthy();
-  const draftKey = `codex:${s().environmentId}:${encodeURIComponent(option!.destination.logicalSessionKey)}`;
+  return option!;
+}
+
+/** Hold a codex destination with a compose draft and send one held request. */
+async function heldRequest(annotationId: string) {
+  const option = await offerCodexDestination("annotation-result-codex");
+  const draftKey = `codex:${s().environmentId}:${encodeURIComponent(option.destination.logicalSessionKey)}`;
   await invoke("save_compose_draft", {
     draftKey,
     ownerType: "environment",
@@ -3004,7 +3101,7 @@ async function heldRequest(annotationId: string) {
   const preparation = await invoke<{ preparationId: string; bodyHash: string }>(C.requestPrepare, {
     environmentId: s().environmentId,
     operation: "implement",
-    destination: option!.destination,
+    destination: option.destination,
     annotations: [
       {
         annotationId,

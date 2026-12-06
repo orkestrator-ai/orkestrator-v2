@@ -7,6 +7,7 @@ import {
   type WebAnnotation,
   type WebAnnotationCapture,
   type WebAnnotationRequestOperation,
+  type WebAnnotationSharedComponent,
 } from "@orkestrator/protocol/web-annotations";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +20,7 @@ import {
 import { refreshWebAnnotations } from "@/lib/web-annotations/sync";
 import { AnnotationEntries } from "./AnnotationEntries";
 import { AnnotationImage } from "./AnnotationImage";
+import { ComponentChip } from "./ComponentGroups";
 import { ReplyEditor } from "./AnnotationReply";
 import {
   anchorStateLabel,
@@ -34,7 +36,7 @@ import {
 } from "./format";
 import { useAnnotationPanel, type ShowOnPageResult } from "./panel-context";
 import { RequestCard } from "./RequestCard";
-import { RequestComposer, type ComposerItem } from "./RequestComposer";
+import { RequestComposer, type ComposerItem, type SharedComponentOffer } from "./RequestComposer";
 import { SavedImageControls } from "./SavedImageControls";
 import { useThreadHistory } from "./useThreadHistory";
 
@@ -111,6 +113,19 @@ function SourceCandidates({ capture }: { capture: WebAnnotationCapture }) {
       </ul>
     </div>
   );
+}
+
+/** The old request's framing, kept ticked for the retarget. */
+export function retargetSharedOffer(
+  requestId: string,
+  framing: WebAnnotationSharedComponent,
+): SharedComponentOffer {
+  return {
+    automatic: framing.source === "source-hint" ? framing : null,
+    name: null,
+    resetKey: `retarget:${requestId}`,
+    startChecked: true,
+  };
 }
 
 export function showOnPageMessage(result: ShowOnPageResult): string | null {
@@ -198,6 +213,8 @@ export function AnnotationThread({
     /** Follow-up items (other threads' notes included); default is this note. */
     items?: ComposerItem[];
     reference?: { retargetOf?: string; followUpOf?: string; previousTabId?: string };
+    /** A retarget keeps the old request's shared-component framing. */
+    sharedComponent?: SharedComponentOffer;
   } | null>(null);
   const [editingTitle, setEditingTitle] = useState<string | null>(null);
   const [locate, setLocate] = useState<ShowOnPageResult | null>(null);
@@ -456,6 +473,8 @@ export function AnnotationThread({
         )}
       </div>
 
+      {annotation.component && <ComponentChip summary={annotation} />}
+
       <section aria-label="Captured target" className="space-y-1">
         {captureRecord ? (
           <>
@@ -587,6 +606,9 @@ export function AnnotationThread({
                     retargetOf: target.id,
                     previousTabId: target.destination.tabId,
                   },
+                  ...(target.sharedComponent
+                    ? { sharedComponent: retargetSharedOffer(target.id, target.sharedComponent) }
+                    : {}),
                 })
               }
               onFollowUp={(items, followUpOf) =>
@@ -644,6 +666,7 @@ export function AnnotationThread({
           key={composer.reference?.retargetOf ?? composer.reference?.followUpOf ?? "note"}
           items={composer.items ?? [{ annotation }]}
           reference={composer.reference ?? null}
+          sharedComponent={composer.sharedComponent ?? null}
           initialOperation={composer.operation}
           onClose={() => setComposer(null)}
           onSent={() => setComposer(null)}

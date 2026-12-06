@@ -51,6 +51,7 @@ import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { nativeComposeStore } from "@/stores/nativeComposeStore";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { appCommandStore } from "@/test/app-command-store";
+import { reportRenderCapture, resetRenderProbe } from "@/test/react-render-probe";
 import {
   resetTranscriptPassCounters,
   transcriptPassCounters,
@@ -482,6 +483,7 @@ test("a streaming turn keeps every settled derived row's object", async () => {
   const liveRendersBefore = rowRenders.get(liveKey) ?? 0;
   commits = 0;
   resetTranscriptPassCounters();
+  resetRenderProbe();
 
   expect(renderMailTile.mock.calls.length).toBeGreaterThan(0);
   expect(renderArtifactPart.mock.calls.length).toBeGreaterThan(0);
@@ -519,6 +521,17 @@ test("a streaming turn keeps every settled derived row's object", async () => {
       })}\n`,
     );
   }
+
+  // Efficiency 3002, capture 1 (plans/efficiency/3002-react-compiler-decision.md).
+  reportRenderCapture("streaming-turn", {
+    batches,
+    commits,
+    settledRowRenders: settledKeys.reduce(
+      (sum, key) => sum + (rowRenders.get(key) ?? 0) - rendersBefore.get(key)!,
+      0,
+    ),
+    liveRowRenders: liveRenders,
+  });
 
   // The live row renders on every batch.
   expect(liveRenders).toBe(batches);

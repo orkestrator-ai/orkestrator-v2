@@ -84,6 +84,15 @@ export class WebAnnotationMetrics {
     this.increment(`captures|kind=${kind}|outcome=${segment(outcome)}`);
   }
 
+  /**
+   * Shared-component requests sent (to-do 8339, retired), by framing source and note
+   * count bucket. Never a path or component name.
+   */
+  recordSharedComponentRequest(source: "source-hint" | "user", notes: number): void {
+    const bucket = notes <= 2 ? "2" : notes <= 5 ? "3-5" : notes <= 10 ? "6-10" : "11-20";
+    this.increment(`shared_component_requests|source=${source}|notes=${bucket}`);
+  }
+
   recordChanges(resetRequired: boolean): void {
     this.increment(`changes|result=${resetRequired ? "reset" : "delta"}`);
   }

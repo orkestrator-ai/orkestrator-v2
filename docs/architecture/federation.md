@@ -465,9 +465,9 @@ so both are listened to. The command node's own resources need no relay:
 ### Push subscriptions to other nodes
 
 A view in another node's scope subscribes to push through the window's
-command node, never on the leaf (design D10 of to-do
-[8102](../todo/transcripts-and-observation/8102-push-event-layer.md); the
-wire is in [push-events.md](push-events.md#relayed-nodes)). The leaf scope's
+command node, never on the leaf
+([design D10](push-events.md#d10-the-command-node-owns-a-leafs-subscriptions);
+the wire is in [push-events.md](push-events.md#relayed-nodes)). The leaf scope's
 push client sends its set with `nodeId` on the command scope's own stream
 (`pushRouteFor`, `lib/push/push-subscriptions.ts`), and acts on that stream's
 changes that name its node. On the command node,

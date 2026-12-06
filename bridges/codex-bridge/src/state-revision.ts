@@ -2,7 +2,7 @@ import { BridgeStateRevisions } from "@orkestrator/protocol/node/bridge-state-re
 import type { AppServerRuntime } from "./app-server-runtime.js";
 
 /**
- * Per-session state revisions (to-do 8102 task 2, design D7; the contract is
+ * Per-session state revisions (push-events.md, design D7; the contract is
  * `@orkestrator/protocol/bridge-state-revision`).
  *
  * One revision covers everything the backend's state read gets for a Codex

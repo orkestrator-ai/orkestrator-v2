@@ -94,8 +94,9 @@ calls them (`apps/backend/src/core/http-bridge/provider*.ts`,
 
 ## State revisions
 
-The change signal between a bridge and the backend (to-do 8102 task 2, design
-D7; the contract is `@orkestrator/protocol/bridge-state-revision`). The
+The change signal between a bridge and the backend
+([design D7](../docs/architecture/push-events.md#d7-bridge-revisions-are-the-change-signal);
+the contract is `@orkestrator/protocol/bridge-state-revision`). The
 backend's push observer reads a subscribed session only when its bridge says
 it moved, so a quiet session costs no bridge read beyond a 30 s backstop.
 

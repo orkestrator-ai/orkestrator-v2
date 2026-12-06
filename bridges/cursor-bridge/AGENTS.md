@@ -114,7 +114,7 @@ is Grok-only. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
 ## Change signal: state and transcript revisions
 
 `src/state-revision.ts` holds the process's `BridgeStateRevisions` and the
-`GET /event/subscribe?observe=1` hub (to-do 8102 task 2, D7).
+`GET /event/subscribe?observe=1` hub ([design D7](../../docs/architecture/push-events.md#d7-bridge-revisions-are-the-change-signal)).
 
 - **State revision.** One per session, covering everything the backend's state
   read gets: the `/status` body (composer, policy, readiness, context usage,

@@ -966,7 +966,7 @@ export class HttpBridgeInteractionAdapter implements AgentInteractionProviderCap
     });
   }
 
-  /** Side routes kept while the bridge's state revision stands (to-do 8102 task 2). */
+  /** Side routes kept while the bridge's state revision stands (push-events.md, design D7). */
   sideRouteCache?: Pick<HttpBridgeStateReads, "sideRoutes">;
 
   async listPendingInteractions(sessionId: string): Promise<AgentInteractionSnapshot> {

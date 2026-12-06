@@ -1,5 +1,5 @@
 /**
- * `GET /session/:id/status` with its revisions (to-do 8102 task 2, D7).
+ * `GET /session/:id/status` with its revisions (push-events.md, design D7).
  *
  * The state revision is settled against everything the backend's state read
  * gets for a Pi session, built from the same functions the side routes serve:

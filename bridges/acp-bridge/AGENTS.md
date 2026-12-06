@@ -37,7 +37,7 @@ starts a card of its own in the current turn.
 
 ## Change signal: state and transcript revisions
 
-The backend learns a session moved without reading it (8102 task 2, D7;
+The backend learns a session moved without reading it ([design D7](../../docs/architecture/push-events.md#d7-bridge-revisions-are-the-change-signal);
 `src/acp-state-revision.ts`).
 
 - **One state revision covers the whole state read**: the `/status` body

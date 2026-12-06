@@ -16,7 +16,7 @@ import {
 /**
  * The backend's subscription to an HTTP bridge's own event stream: the idle
  * wakeup for the activity observer (0049 code item 1) and the change signal
- * of the push layer's `native-session` observer (to-do 8102 task 2, D7).
+ * of the push layer's `native-session` observer (push-events.md, design D7).
  *
  * Every managed bridge (Claude, Codex, Cursor, Pi, ACP/Grok) publishes its
  * session changes on `GET /event/subscribe?observe=1`, with a cursor, so this

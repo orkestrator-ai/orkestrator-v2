@@ -2024,6 +2024,7 @@ async function captureAndReviewSourceHints(containerId: string | null = null): P
         line: 2,
         component: "SettingsSave",
         verified: false,
+        placement: "target",
       },
       {
         producer: "annotation-fixture",
@@ -2031,6 +2032,7 @@ async function captureAndReviewSourceHints(containerId: string | null = null): P
         line: 4,
         component: "Settings",
         verified: false,
+        placement: "ancestor",
       },
     ];
     const pending = await readPending(descriptor.captureId);

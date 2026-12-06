@@ -22,21 +22,43 @@ export const VITE_APP = {
   /** Where Vite's CLI lives; started with `--config vite.config.js` in `directory`. */
   cli: path.resolve(import.meta.dirname, "../node_modules/vite/bin/vite.js"),
   selector: '[data-testid="vite-save"]',
-  /** The element's own JSX location, then its stamped ancestor's (another file). */
+  /**
+   * The element's own JSX location (stamped on it: `target`), then its
+   * stamped ancestor's in another file (`ancestor`).
+   */
   candidates: [
     {
       producer: "data-orkestrator-source",
       path: "annotation-vite/web/src/ViteSave.tsx",
       line: 2,
       component: "ViteSave",
+      placement: "target",
     },
     {
       producer: "data-orkestrator-source",
       path: "annotation-vite/web/src/ViteLayout.tsx",
       line: 5,
       component: "ViteLayout",
+      placement: "ancestor",
     },
   ],
+  /**
+   * A second page rendering the same `ViteSave`, for component grouping
+   * (to-do 8339): its stamped ancestor is `ViteProfile` instead.
+   */
+  profileRoute: "/profile",
+  profileAncestor: {
+    producer: "data-orkestrator-source",
+    path: "annotation-vite/web/src/ViteProfile.tsx",
+    line: 6,
+    component: "ViteProfile",
+    placement: "ancestor",
+  },
+  /**
+   * Markup injected as HTML on both pages, so the compiler never stamps it:
+   * its nearest hint is its host's, an ancestor, so it never forms a group.
+   */
+  rawSelector: '[data-testid="vite-raw"]',
 } as const;
 
 const FILES: Record<string, string> = {
@@ -59,14 +81,32 @@ export function ViteLayout() {
     <section data-testid="vite-layout" style={{ padding: 48 }}>
       <h1>Settings served by Vite</h1>
       <ViteSave />
+      <div dangerouslySetInnerHTML={{ __html: RAW_WIDGET }} />
+    </section>
+  );
+}
+
+export const RAW_WIDGET = '<span data-testid="vite-raw">Raw widget</span>';
+`,
+  "annotation-vite/web/src/ViteProfile.tsx": `import { RAW_WIDGET } from "./ViteLayout";
+import { ViteSave } from "./ViteSave";
+
+export function ViteProfile() {
+  return (
+    <section data-testid="vite-profile" style={{ padding: 48 }}>
+      <h1>Profile served by Vite</h1>
+      <ViteSave />
+      <div dangerouslySetInnerHTML={{ __html: RAW_WIDGET }} />
     </section>
   );
 }
 `,
   "annotation-vite/web/src/main.tsx": `import { createRoot } from "react-dom/client";
 import { ViteLayout } from "./ViteLayout";
+import { ViteProfile } from "./ViteProfile";
 
-createRoot(document.getElementById("root")!).render(<ViteLayout />);
+const Page = location.pathname === "/profile" ? ViteProfile : ViteLayout;
+createRoot(document.getElementById("root")!).render(<Page />);
 `,
 };
 

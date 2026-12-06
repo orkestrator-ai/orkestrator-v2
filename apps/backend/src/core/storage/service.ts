@@ -505,8 +505,11 @@ export class StorageService {
     return this.repos.projects.readEnvironmentRow(environmentId);
   }
 
-  getEnvironment(environmentId: string): Promise<Environment | null> {
-    return this.repos.projects.getEnvironment(environmentId);
+  getEnvironment(
+    environmentId: string,
+    options?: { unreadable?: "throw" },
+  ): Promise<Environment | null> {
+    return this.repos.projects.getEnvironment(environmentId, options);
   }
 
   fenceEmptyProjectForRemoval(projectId: string): Promise<void> {

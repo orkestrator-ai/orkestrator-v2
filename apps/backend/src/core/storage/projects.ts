@@ -902,13 +902,28 @@ export class ProjectsRepository {
     return this.loadProjectEnvironments(projectId);
   }
 
-  async getEnvironment(environmentId: string): Promise<Environment | null> {
-    return this.readEnvironmentRow(environmentId);
+  async getEnvironment(
+    environmentId: string,
+    options?: { unreadable?: "throw" },
+  ): Promise<Environment | null> {
+    return this.readEnvironmentRow(environmentId, options);
   }
 
-  readEnvironmentRow(environmentId: string): Environment | null {
-    const stored = this.context.loadStoreRow(this.files.environmentsFile(), environmentId);
-    if (!isRecord(stored) || stored.id !== environmentId) return null;
+  readEnvironmentRow(
+    environmentId: string,
+    options?: { unreadable?: "throw" },
+  ): Environment | null {
+    const file = this.files.environmentsFile();
+    const stored = this.context.loadStoreRow(file, environmentId, options);
+    if (!isRecord(stored) || stored.id !== environmentId) {
+      if (
+        options?.unreadable === "throw" &&
+        (stored !== undefined || this.context.storeHeldAsDocument(file))
+      ) {
+        throw new Error("Environment record is unreadable");
+      }
+      return null;
+    }
     const environment = stored as unknown as Environment;
     normalizeStoredEnvironment(environment);
     return environment;

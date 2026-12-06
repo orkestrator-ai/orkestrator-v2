@@ -11,6 +11,7 @@ import {
   createProjectHomeCheckoutReads,
   PROJECT_HOME_READ_CONCURRENCY,
 } from "../project-home-environment.js";
+import { deferred } from "../recurring/test-support.js";
 import { recurringDiagnosticsRegistry } from "../recurring/diagnostics.js";
 import { createEnvironment, type StorageService } from "../storage/service.js";
 
@@ -586,3 +587,76 @@ test("a sync over many project homes bounds its git reads and reads each checkou
     runtime.shutdown();
   }
 });
+
+for (const failedRead of ["root", "branch"] as const) {
+  test(`PR monitor shares a failed ${failedRead} read and continues with other projects`, async () => {
+    const home = (projectId: string, name: string) => ({
+      ...createEnvironment(projectId, { name }),
+      environmentType: "local" as const,
+      projectHome: true,
+      branch: "feature",
+      worktreePath: `/checkout/${projectId}`,
+      prUrl: "https://github.com/o/r/pull/1",
+      prState: "open" as const,
+    });
+    const homes = [home("broken", "first"), home("broken", "second"), home("healthy", "third")];
+    const failure = deferred<string>();
+    const started = deferred<void>();
+    const attempts: string[] = [];
+    const read = (kind: typeof failedRead, projectId: string) => {
+      attempts.push(`${kind}:${projectId}`);
+      if (kind === failedRead && projectId === "broken") {
+        started.resolve();
+        return failure.promise;
+      }
+      return Promise.resolve(kind === "root" ? `/checkout/${projectId}` : "feature");
+    };
+    const runtime = new BackendRuntime({
+      emit: () => undefined,
+      prMonitor: {
+        checkoutReads: () =>
+          createProjectHomeCheckoutReads({
+            limit: 1,
+            resolveRoot: (_storage, projectId) => read("root", projectId),
+            readBranch: (root) => read("branch", root.slice("/checkout/".length)),
+          }),
+      },
+    });
+    const context: CommandContext = {
+      runtime,
+      storage: {
+        loadEnvironments: async () => homes,
+        getRepositoryConfig: async () => ({ defaultBranch: "main" }),
+      } as unknown as StorageService,
+      emit: () => undefined,
+      appRoot: "",
+      resourceRoot: "",
+      environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
+    };
+    const published = spyOn(runtime.prMonitor.service, "sync").mockImplementation(() => undefined);
+    try {
+      const syncing = runtime.prMonitor.sync(context);
+      await started.promise;
+      // The rejected read releases the only slot so the healthy home settles.
+      failure.reject(new Error("checkout unavailable"));
+      await syncing;
+      expect(attempts.filter((attempt) => attempt === `${failedRead}:broken`)).toHaveLength(1);
+      expect(attempts).toContain("branch:healthy");
+      expect(published).toHaveBeenCalledTimes(1);
+      expect(published.mock.calls[0]![0]).toEqual([
+        ...homes.slice(0, 2).map((entry) =>
+          expect.objectContaining({
+            environmentId: entry.id,
+            ready: false,
+            prUrl: null,
+            prState: null,
+          }),
+        ),
+        expect.objectContaining({ environmentId: homes[2]!.id, ready: true }),
+      ]);
+    } finally {
+      published.mockRestore();
+      runtime.shutdown();
+    }
+  });
+}

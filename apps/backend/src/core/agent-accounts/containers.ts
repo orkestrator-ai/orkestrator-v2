@@ -759,6 +759,7 @@ export async function syncContainerLoginUnlocked(
   provider: PushedLoginProvider,
   containerId: string,
   runners: ContainerRunners = defaultRunners,
+  beforeRead?: () => Promise<void>,
 ): Promise<ContainerLoginSyncOutcome> {
   const login = PUSHED_LOGINS[provider];
   try {
@@ -771,6 +772,7 @@ export async function syncContainerLoginUnlocked(
     if (!providerCredentialsAllowed(context, global.enabledAgentPlatforms, environment, provider)) {
       return "skipped";
     }
+    if (beforeRead) await beforeRead();
     const source = login.hostFile(context);
     const host = source ? await readHostLoginFile(source) : { kind: "absent" as const };
     const payload = host.kind === "present" ? login.payload(host.text) : undefined;

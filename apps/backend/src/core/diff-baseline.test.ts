@@ -158,10 +158,13 @@ test("a rebase excludes imported history and retains the rebased worker commits"
 test("an unchanged HEAD and target ref reuse the baseline answer; a moved one asks Git again", async () => {
   const { project, worktree, created, advanceOrigin, run } = await workerFixture();
   const calls: string[][] = [];
-  const counted = (args: string[]) => {
-    calls.push(args);
-    return run(args);
-  };
+  const counted = Object.assign(
+    (args: string[]) => {
+      calls.push(args);
+      return run(args);
+    },
+    { hasAncestryOverrides: run.hasAncestryOverrides },
+  );
   const mergeBases = () => calls.filter((args) => args[0] === "merge-base").length;
   const memo = {};
   await commit(worktree, "own-work.txt");
@@ -199,11 +202,42 @@ test("an unavailable answer is not remembered", async () => {
   const { created, run } = await workerFixture();
   const memo: IntegratedBaselineMemo = {};
   let failMergeBase = true;
-  const flaky = (args: string[]) =>
-    failMergeBase && args[0] === "merge-base" ? Promise.resolve(null) : run(args);
+  const flaky = Object.assign(
+    (args: string[]) =>
+      failMergeBase && args[0] === "merge-base" ? Promise.resolve(null) : run(args),
+    { hasAncestryOverrides: run.hasAncestryOverrides },
+  );
   expect(await findIntegratedBaseline(flaky, created, "main", memo)).toBeUndefined();
   expect(memo.last).toBeUndefined();
   failMergeBase = false;
   expect(await findIntegratedBaseline(flaky, created, "main", memo)).toBeNull();
   expect(memo.last).toEqual({ inputs: expect.any(String), result: null });
+});
+
+test("a packed replacement ref changes the baseline under unchanged HEAD and target OIDs", async () => {
+  const { worktree, created, advanceOrigin, run } = await workerFixture();
+  const tip = await advanceOrigin();
+  await git(worktree, ["merge", "--ff-only", "origin/main"]);
+  const head = await commit(worktree, "worker.txt");
+  const memo: IntegratedBaselineMemo = {};
+  const advanced = { createdFromCommit: created, commit: tip };
+
+  expect(await findIntegratedBaseline(run, created, "main", memo)).toEqual(advanced);
+  await git(worktree, ["replace", "--graft", head, created]);
+  await git(worktree, ["pack-refs", "--all"]);
+  expect(await git(worktree, ["rev-parse", "HEAD"])).toBe(head);
+  expect(await git(worktree, ["rev-parse", "origin/main"])).toBe(tip);
+  expect(await findIntegratedBaseline(run, created, "main", memo)).toBeNull();
+
+  await git(worktree, ["replace", "-d", head]);
+  expect(await findIntegratedBaseline(run, created, "main", memo)).toEqual(advanced);
+
+  const shallow = path.resolve(
+    worktree,
+    await git(worktree, ["rev-parse", "--git-path", "shallow"]),
+  );
+  await fs.writeFile(shallow, head + "\n");
+  expect(await findIntegratedBaseline(run, created, "main", memo)).toBeUndefined();
+  await fs.unlink(shallow);
+  expect(await findIntegratedBaseline(run, created, "main", memo)).toEqual(advanced);
 });

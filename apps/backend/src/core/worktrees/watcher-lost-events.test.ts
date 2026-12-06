@@ -67,6 +67,7 @@ function linkedWorktree(
   const hints: WorktreeChangeHint[] = [];
   const watcher = startWorktreeWatcher({
     worktreePath: "/wt",
+    isRegularFile: (file) => /\.(ts|js)$/.test(file),
     settleMs: 20,
     startWatch: fake.start,
     plan,

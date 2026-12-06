@@ -204,9 +204,9 @@ export class DiffStatsTracking {
   private readonly baselineChecks = new Map<string, { rerun: boolean }>();
   /**
    * The last baseline answer per worktree, keyed on the commits it came from
-   * (`findIntegratedBaseline`), so a scan whose HEAD and target ref did not
-   * move costs one `git show-ref` instead of three processes. Pruned to live
-   * worktrees by every sync.
+   * (`findIntegratedBaseline`). With the same commits and no local ancestry
+   * overrides, a check needs only one Git process. Pruned to live worktrees
+   * by every sync.
    */
   private readonly baselineMemos = new Map<string, IntegratedBaselineMemo>();
   // A full root listing has no expandable parent. Give recent creates space

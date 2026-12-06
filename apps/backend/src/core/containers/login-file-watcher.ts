@@ -1,3 +1,4 @@
+import { renewOpenCodeContainerHandoff } from "../opencode2/index.js";
 import { promises as fs } from "node:fs";
 
 import type { CommandContext } from "../commands/index.js";
@@ -8,11 +9,6 @@ import {
   syncContainerLogin,
 } from "../agent-accounts/index.js";
 import { providerCredentialsAllowed } from "../portable-input-status.js";
-import {
-  exportOpenCode2Refreshes,
-  openCode2RefreshLineageFile,
-  runningOpenCode2HostClient,
-} from "../opencode2/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("docker");
@@ -78,21 +74,6 @@ const systemTimers = {
     clearTimeout(handle as ReturnType<typeof setTimeout>);
   },
 };
-
-/** Bounds the renewal's read of a running host server's credential list. */
-const OPENCODE_RENEWAL_TIMEOUT_MS = 10_000;
-
-/** OAuth logins a running host 2.x server refreshed, into the file containers are handed. */
-async function renewOpenCodeLoginsFromStore(context: CommandContext): Promise<void> {
-  const file = pushedLoginHostFile(context, "opencode");
-  const localServers = context.runtime?.localServers;
-  const client = file && localServers ? runningOpenCode2HostClient(localServers) : undefined;
-  if (!file || !client) return;
-  await exportOpenCode2Refreshes(client, file, {
-    signal: AbortSignal.timeout(OPENCODE_RENEWAL_TIMEOUT_MS),
-    lineageFile: openCode2RefreshLineageFile(context.storage.getDataDir()),
-  });
-}
 
 async function fileFingerprint(file: string): Promise<string> {
   try {
@@ -173,9 +154,8 @@ export class ContainerLoginFileWatcher {
     );
     if (environments.length === 0) {
       // Nothing consumes the files: no config read, no OpenCode renewal (a
-      // request to a running host server), no fingerprints. A container that
-      // starts gets the host's file from its own start, and the first pass
-      // that sees it running renews and reconciles as usual.
+      // request to a running host server), no fingerprints. OpenCode refreshes
+      // its handoff on demand before its container server starts.
       this.delivered.clear();
       return changed;
     }
@@ -193,7 +173,7 @@ export class ContainerLoginFileWatcher {
       ((provider: PushedLoginProvider, containerId: string) =>
         syncContainerLogin(this.context, provider, containerId));
     await (
-      this.options.renewOpenCodeLogins ?? (() => renewOpenCodeLoginsFromStore(this.context))
+      this.options.renewOpenCodeLogins ?? (() => renewOpenCodeContainerHandoff(this.context))
     )().catch((error: unknown) => {
       log.warn("login-watcher.opencode-renewal-failed", {
         error: formatLogError(error, { message: false }),

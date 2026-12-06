@@ -6,6 +6,11 @@ import {
   cleanupRetiredLoopedReviews,
   RetiredReviewBackoff,
 } from "./retired-looped-review-cleanup.js";
+import { buildEnvironmentCleanupEntry } from "../environments/cleanup.js";
+import {
+  closeEnvironmentCleanupStorage,
+  environmentCleanupLedger,
+} from "../environments/cleanup-ledger.js";
 import { StorageDatabase } from "../storage/database.js";
 import {
   LOOPED_REVIEW_CLEANUP_STORE,
@@ -13,12 +18,14 @@ import {
 } from "../storage/retired-features.js";
 import { STORAGE_MIGRATIONS, storeLayout } from "../storage/stores.js";
 import { createEnvironment, StorageService } from "../storage/service.js";
-import { storageDatabase } from "../storage/test-support.js";
+import { seedUnreadableStore, storageDatabase } from "../storage/test-support.js";
 
 const directories: string[] = [];
 afterEach(async () => {
-  for (const directory of directories.splice(0))
+  for (const directory of directories.splice(0)) {
+    closeEnvironmentCleanupStorage(directory);
     await fs.rm(directory, { recursive: true, force: true });
+  }
 });
 
 for (const phase of ["preparing", "fixing", "creating-pr"]) {
@@ -190,6 +197,79 @@ test("an entry whose environment is gone is removed without starting a bridge", 
     // Only the live environment's bridge was asked for.
     expect(commands).toEqual(["start_codex_server"]);
     expect(backoff.size).toBe(1);
+  } finally {
+    storage.close();
+  }
+});
+
+test("a corrupt environment row keeps its queued abort without starting a bridge", async () => {
+  const environment = { ...createEnvironment("project"), id: "env-corrupt" };
+  const target = { environmentId: environment.id, agent: "codex", providerSessionId: "busy" };
+  const storage = await queuedStorage([target], [environment]);
+  const database = storageDatabase(storage);
+  // Reopen after the corruption to leave no cached copy of the intact row.
+  database.db
+    .query("UPDATE store_rows SET value = '{ torn' WHERE store = 'environments' AND key = ?")
+    .run(environment.id);
+  const directory = storage.getDataDir();
+  storage.close();
+  const reopened = new StorageService(directory);
+  let bridgeStarts = 0;
+  try {
+    await cleanupRetiredLoopedReviews(reopened, async () => {
+      bridgeStarts += 1;
+      throw new Error("Unexpected bridge start");
+    });
+    expect(bridgeStarts).toBe(0);
+    expect(storageDatabase(reopened).readStore(LOOPED_REVIEW_CLEANUP_STORE)?.value).toEqual([
+      target,
+    ]);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("an absent environment keeps its review queued until container teardown completes", async () => {
+  const environment = { ...createEnvironment("project"), id: "env-pending", containerId: "owned" };
+  const target = { environmentId: environment.id, agent: "codex", providerSessionId: "busy" };
+  const storage = await queuedStorage([target], [environment]);
+  const ledger = environmentCleanupLedger(storage.getDataDir());
+  let bridgeStarts = 0;
+  const invoke = async <T>(): Promise<T> => {
+    bridgeStarts += 1;
+    throw new Error("Unexpected bridge start");
+  };
+  const queue = () => storageDatabase(storage).readStore(LOOPED_REVIEW_CLEANUP_STORE)?.value;
+  try {
+    await ledger.record(buildEnvironmentCleanupEntry(environment, null, storage.getDataDir()));
+    await ledger.fail(environment.id, "container", "exit 1");
+    await storage.removeEnvironment(environment.id);
+    expect(await storage.getEnvironment(environment.id)).toBeNull();
+    await cleanupRetiredLoopedReviews(storage, invoke);
+    expect(queue()).toEqual([target]);
+    await ledger.complete(environment.id, "container");
+    await cleanupRetiredLoopedReviews(storage, invoke);
+    expect(queue()).toBeUndefined();
+    expect(bridgeStarts).toBe(0);
+  } finally {
+    storage.close();
+  }
+});
+
+test("an unreadable cleanup ledger cannot confirm removal of an absent environment", async () => {
+  const target = { environmentId: "env-absent", agent: "codex", providerSessionId: "busy" };
+  const storage = await queuedStorage([target], []);
+  let bridgeStarts = 0;
+  try {
+    seedUnreadableStore(storage.getDataDir(), "environment-cleanup-ledger.json");
+    await cleanupRetiredLoopedReviews(storage, async () => {
+      bridgeStarts += 1;
+      throw new Error("Unexpected bridge start");
+    });
+    expect(bridgeStarts).toBe(0);
+    expect(storageDatabase(storage).readStore(LOOPED_REVIEW_CLEANUP_STORE)?.value).toEqual([
+      target,
+    ]);
   } finally {
     storage.close();
   }

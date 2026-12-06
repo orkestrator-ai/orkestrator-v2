@@ -186,10 +186,8 @@ export interface RetirementProvider {
 }
 
 /**
- * What `providerFor` answers for a target whose environment no longer exists.
- * Deleting an environment stops its bridges and removes its container before
- * the record goes (`environments/delete.ts`), so no turn is left to abort and
- * the identity is dropped.
+ * What `providerFor` answers once the environment is confirmed absent and
+ * the cleanup ledger shows no outstanding container removal.
  */
 export const RETIRED_REVIEW_ENVIRONMENT_GONE = "environment-gone";
 

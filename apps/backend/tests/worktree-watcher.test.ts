@@ -125,6 +125,7 @@ describe("startWorktreeWatcher", () => {
     const nextHint = () => new Promise<void>((resolve) => (delivered = resolve));
     const watcher = startWorktreeWatcher({
       worktreePath: "/wt",
+      isRegularFile: (file) => file.endsWith("/a.ts"),
       settleMs: 20,
       startWatch: start,
       onChange: (hint) => {
@@ -136,6 +137,7 @@ describe("startWorktreeWatcher", () => {
 
     for (const [eventType, filename] of [
       ["change", "src/a.ts"],
+      ["change", "src/missing"],
       ["rename", "src/b.ts"],
       ["change", null],
     ] as const) {
@@ -146,6 +148,7 @@ describe("startWorktreeWatcher", () => {
 
     expect(hints).toEqual([
       { fileList: true, tree: false },
+      { fileList: true, tree: true },
       { fileList: true, tree: true },
       { fileList: true, tree: true },
     ]);
@@ -380,22 +383,6 @@ describe("classifyWorktreeChange", () => {
     ]) {
       expect(classifyWorktreeChange(noise, refs)).toBeNull();
     }
-  });
-
-  test("a content edit leaves the tree alone; a name appearing or going dirties it", () => {
-    expect(classifyWorktreeChange("src/a.ts", refs, "change")).toEqual({
-      fileList: true,
-      tree: false,
-    });
-    expect(classifyWorktreeChange("src/a.ts", refs, "rename")).toEqual({
-      fileList: true,
-      tree: true,
-    });
-    expect(classifyWorktreeChange(null, refs, "change")).toEqual({ fileList: true, tree: true });
-    expect(classifyWorktreeChange("pkg/node_modules/x.js", refs, "rename")).toEqual({
-      fileList: true,
-      tree: false,
-    });
   });
 
   test("an unknown filename dirties everything", () => {

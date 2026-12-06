@@ -1,3 +1,4 @@
+import { environmentCleanupLedger } from "../environments/index.js";
 import { createBuildPipelineProvider } from "../build-pipeline/provider.js";
 import type { PlanUsageState } from "../plan-usage/index.js";
 import {
@@ -56,17 +57,24 @@ export class RetiredReviewBackoff implements RetirementSchedule {
 
 /** Reconnect to the surviving runtime, without creating or dispatching a turn. */
 export async function cleanupRetiredLoopedReviews(
-  storage: Pick<StorageService, "getEnvironment" | "reconcileRetiredLoopedReviews">,
+  storage: Pick<StorageService, "getDataDir" | "getEnvironment" | "reconcileRetiredLoopedReviews">,
   invoke: <T>(command: string, args: Record<string, unknown>) => Promise<T>,
   planUsage?: PlanUsageState,
   schedule?: RetirementSchedule,
 ): Promise<void> {
   await storage.reconcileRetiredLoopedReviews(async (target) => {
-    const environment = await storage.getEnvironment(target.environmentId);
-    // Deletion stops an environment's bridges and removes its container before
-    // its record goes, so a record that is gone leaves no turn to abort. A
-    // storage failure rejects instead and keeps the identity.
-    if (!environment) return RETIRED_REVIEW_ENVIRONMENT_GONE;
+    const environment = await storage.getEnvironment(target.environmentId, { unreadable: "throw" });
+    if (!environment) {
+      const cleanup = await environmentCleanupLedger(storage.getDataDir()).get(
+        target.environmentId,
+        {
+          unreadable: "throw",
+        },
+      );
+      if (cleanup?.pending.includes("container"))
+        throw new Error("Review container removal is pending");
+      return RETIRED_REVIEW_ENVIRONMENT_GONE;
+    }
     const local = environment.environmentType === "local";
     // A stopped container is not proof its turn ended: retain the identity.
     if (!local && !environment.containerId) throw new Error("Review container is unavailable");

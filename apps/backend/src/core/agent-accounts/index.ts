@@ -77,6 +77,7 @@ export {
   type ClaudeLoginPassSnapshot,
   type ContainerBridgeControl,
   type PushedLoginProvider,
+  type ContainerRunners,
 } from "./containers.js";
 export {
   beginAgentAccountLogin,

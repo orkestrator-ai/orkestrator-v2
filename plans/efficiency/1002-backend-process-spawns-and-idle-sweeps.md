@@ -43,7 +43,7 @@ re-checked after the reviewer, so each starts with a re-read.
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] **S-6.** Memoise the baseline check on `(HEAD oid, target-ref oid, createdFromCommit)`, one entry per worktree.
-- [x] **S-9.** Set the watcher's `tree` flag only for a rename or a null filename, so a content-only edit does not invalidate the tree snapshot.
+- [x] **S-9.** Keep the tree snapshot for confirmed regular-file edits. Invalidate it for structural changes, directory attribute changes and uncertain paths.
 - [x] **S-14.** Bound the per-environment git spawns of a sync and reuse a result within one sync pass.
 - [x] **S-15.** Compare resolved path strings first; canonicalise with an asynchronous `realpath` only on a miss.
 - [x] **L-6.** Give each stuck entry a backoff, throttle its log line, and drop an entry whose environment no longer exists.
@@ -103,9 +103,10 @@ Previews are touched only in the ownership helper; add
 - **S-6.** The memo still needs the commits it is keyed on, so a check now
   costs one `git show-ref --head` (HEAD and both candidate target refs in one
   process) instead of `for-each-ref` plus one or two `merge-base`s; the
-  merge bases run only when HEAD, the target ref or the creation commit moved.
-  `merge-base` now takes the oids `show-ref` read, so the answer always
-  matches the key it is stored under. An undefined (unavailable) answer is
+  merge bases run when HEAD, the target ref or the creation commit moves, or
+  when Git reports replacement refs or the checkout has shallow history,
+  grafts or unknown ancestry configuration. `merge-base` uses the OIDs
+  observed by `show-ref`. An undefined (unavailable) answer is
   never remembered, and the stored-baseline comparison still runs every time.
   The memo is one fixed-size entry per live worktree, pruned by every sync
   (`baselineMemos` cache gauge).
@@ -115,9 +116,9 @@ Previews are touched only in the ownership helper; add
   `rename`). macOS FSEvents through libuv/Bun reports `rename` whenever a
   created, removed or renamed flag is set, so a coalesced create-and-write
   still dirties the tree; the existing exclusion-proof code already relied on
-  `rename` meaning a structural change on both platforms. The tree lists
-  names and kinds only, so a content edit cannot change it. Not checked live
-  on a Mac in this run.
+  `rename` meaning a structural change on both platforms. At debounce, named changes are checked once per path. Confirmed regular-file
+  edits keep the tree, and a change to a directory or an unknown path
+  invalidates it. FSEvents delivery was not checked live on a Mac in this run.
 - **S-14.** One sync now shares a per-pass `createProjectHomeCheckoutReads`:
   each project's root and each root's branch is read once, at most
   `PROJECT_HOME_READ_CONCURRENCY` (4) `git` processes at a time. A new
@@ -132,18 +133,14 @@ Previews are touched only in the ownership helper; add
   of the finding); that read is shared by every command and outside this box.
 - **L-6.** Each queued identity gets its own backoff (`RetiredReviewBackoff`:
   1 min, doubling to 1 h) and its pending log line is written on the 1st, 2nd,
-  4th, 8th… failure. An identity whose environment record is gone is dropped:
-  deletion stops the environment's bridges and removes its container before
-  `removeEnvironment` (`environments/delete.ts`), so nothing is left to abort.
-  A storage failure still rejects and keeps the identity. The schedule is
+  4th, 8th… failure. Dropping an identity requires a confirmed absent
+  environment and a readable cleanup ledger with no pending container removal. The schedule is
   process memory, so a backend start still tries every entry once.
 - **L-9.** The pass reads the shared, read-only environments snapshot first
   (no decode while the store is unchanged) and stops when no running
   container is found: no config load, no OpenCode renewal request, no
-  fingerprints. Accepted trade-off: while nothing runs, OpenCode's hand-off
-  file is no longer renewed from a running host 2.x server, so a container
-  that starts after a long idle spell gets the file as it stands from its own
-  start and the renewed copy at the watcher's next pass (within a minute).
+  fingerprints. Starting an OpenCode container server requests an on-demand
+  handoff renewal from an existing host server before it delivers the file.
 - **G-5.** Decision 2 took the recommended option: absence is remembered for
   the life of the process. The listener-ownership walk still runs for every
   new upstream connection; only the known-missing `lsof` spawn is skipped. An

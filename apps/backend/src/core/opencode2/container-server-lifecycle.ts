@@ -37,7 +37,7 @@ import { createHash } from "node:crypto";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { mintBridgeToken } from "@orkestrator/protocol/node/bridge-credential";
 import { ProviderUnavailableError } from "../agent-provider-contract.js";
-import { syncContainerLoginUnlocked } from "../agent-accounts/index.js";
+import { syncContainerLoginUnlocked, type ContainerRunners } from "../agent-accounts/index.js";
 import {
   type CommandContext,
   dockerExec,
@@ -91,6 +91,7 @@ import {
   startOpenCode2WithLauncher,
   stopOpenCode2Listeners,
 } from "./container-launch.js";
+import { renewOpenCodeContainerHandoff } from "./host-launch.js";
 import { ensureOpenCode2HostServer, peekOpenCode2HostServer } from "./host-server.js";
 import { runCommand } from "../shell.js";
 
@@ -406,6 +407,23 @@ async function containerEnvironment(
   return { ...environment, containerId };
 }
 
+/** Deliver the current handoff before a container server can import it. */
+export function syncOpenCodeContainerLoginBeforeStart(
+  context: CommandContext,
+  containerId: string,
+  runners?: ContainerRunners,
+) {
+  return syncContainerLoginUnlocked(context, "opencode", containerId, runners, async () => {
+    try {
+      await renewOpenCodeContainerHandoff(context);
+    } catch (error) {
+      createLogger("docker").warn("login-watcher.opencode-renewal-failed", {
+        error: formatLogError(error, { message: false }),
+      });
+    }
+  });
+}
+
 /** The container environment's 2.x server, started when none is running. */
 export async function ensureOpenCode2ContainerServer(
   context: CommandContext,
@@ -434,7 +452,7 @@ export async function ensureOpenCode2ContainerServer(
     const current = await containerEnvironment(context, environmentId);
     if (current.revokedInputProviders?.includes("opencode"))
       throw new ProviderUnavailableError("OpenCode credentials are revoked for this environment");
-    if ((await syncContainerLoginUnlocked(context, "opencode", containerId)) === "failed")
+    if ((await syncOpenCodeContainerLoginBeforeStart(context, containerId)) === "failed")
       throw new ProviderUnavailableError("OpenCode credential synchronization failed");
     const started = await startContainerOpenCode2Server(context, containerId);
     if ((await syncContainerLoginUnlocked(context, "opencode", containerId)) === "failed")
@@ -482,7 +500,7 @@ export async function startOpenCodeContainerServer(
   const operationId = await containerBridgeOperationId(context, containerId);
   return enqueueContainerBridgeOperation(context, "opencode", operationId, async () => {
     // 2.x imports the login once, on its first start, so it is synced first.
-    if ((await syncContainerLoginUnlocked(context, "opencode", containerId)) === "failed")
+    if ((await syncOpenCodeContainerLoginBeforeStart(context, containerId)) === "failed")
       throw new ProviderUnavailableError("OpenCode credential synchronization failed");
     const started = await startContainerOpenCode2Server(context, containerId);
     if ((await syncContainerLoginUnlocked(context, "opencode", containerId)) === "failed")

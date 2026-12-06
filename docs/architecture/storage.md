@@ -1075,9 +1075,10 @@ confirms idle or missing. Unreachable and still-running turns remain queued and
 survive backend restarts; each is retried on its own backoff (one minute, then
 doubling to an hour, `RetiredReviewBackoff` in
 `review/retired-looped-review-cleanup.ts`), and its pending log line is written
-only on the 1st, 2nd, 4th, 8th… failure. An identity whose environment record
-no longer exists is removed: deletion stops the environment's bridges and
-removes its container before the record goes, so no turn is left to abort.
+only on the 1st, 2nd, 4th, 8th… failure. When the environment record is absent,
+cleanup checks the deletion ledger for outstanding container removal before
+removing the identity. An unreadable environment or ledger keeps the identity
+queued.
 
 Version 6 (`backfill-build-pipeline-review-reports`,
 `storage/record-upgrades.ts`) fills `testResults.notRun` on the structured

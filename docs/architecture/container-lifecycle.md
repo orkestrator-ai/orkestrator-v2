@@ -931,8 +931,10 @@ on revocation described above.
   before every bridge start, including a reused bridge, and whenever the
   host's file changes: `ContainerLoginFileWatcher` polls each file's inode,
   size and mtime every minute (a pass with no running container stops after
-  the shared environments snapshot, with no config read or OpenCode renewal)
-  and pushes a changed one to every running container that may receive it, through the same bridge-operation queue and
+  the shared environments snapshot, with no config read or OpenCode renewal).
+  Before syncing logins for a container server start, OpenCode also exports
+  any OAuth renewals from an already-running host server into the handoff file.
+  The watcher pushes a changed one to every running container that may receive it, through the same bridge-operation queue and
   revocation fences (the writer-lease holder only). Pi re-reads the file per
   request, and OpenCode's pushed logins are also written into the container
   server's database through its `/api/credential` route

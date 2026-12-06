@@ -1,3 +1,7 @@
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { buildFileTree } from "../commands/files.js";
 import { eventSink } from "../backend-emit.js";
 import { describe, expect, test } from "bun:test";
 import { DIFF_STATS_CHANGED_EVENT } from "@orkestrator/protocol/diff-stats";
@@ -1395,3 +1399,81 @@ test("asynchronous readiness rescans an uncovered edit and invalidates the cache
     owner.service.shutdown();
   }
 });
+
+test.skipIf(process.getuid?.() === 0)(
+  "a directory permission change refreshes the qualified tree in both directions",
+  async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "ork-tree-permissions-"));
+    const directory = path.join(root, "source");
+    let change!: (eventType: string, filename: string | null) => void;
+    let delivered = deferred<void>();
+    const qualified = deferred<void>();
+    const owner = createOwner({
+      overrides: {
+        walkTree: () => buildFileTree(root),
+        startWatcher: (options) =>
+          startWorktreeWatcher({
+            ...options,
+            settleMs: 0,
+            perDirectoryWatches: false,
+            plan: null,
+            resolveGitPaths: async () => ({
+              gitDir: path.join(root, ".git"),
+              commonDir: path.join(root, ".git"),
+              linked: false,
+            }),
+            startWatch: (_target, listener) => {
+              change = listener;
+              const handle = { on: () => handle, close: () => undefined };
+              return handle;
+            },
+            onCoverageChange: () => {
+              options.onCoverageChange?.();
+              qualified.resolve();
+            },
+            onChange: (hint) => {
+              options.onChange(hint);
+              delivered.resolve();
+            },
+          }),
+      },
+    });
+    const read = () => owner.service.readTree({ lookup: { worktreePath: root } });
+    owner.autoScan(() => result([]));
+    try {
+      await mkdir(directory);
+      await writeFile(path.join(directory, "visible.txt"), "");
+      track(owner, local({ worktreePath: root }));
+      await qualified.promise;
+      expect((await read()).tree).toEqual([
+        expect.objectContaining({
+          children: [expect.objectContaining({ name: "visible.txt" })],
+        }),
+      ]);
+
+      await chmod(directory, 0o100);
+      change("change", "source");
+      await delivered.promise;
+      expect((await read()).tree).toEqual([
+        expect.objectContaining({
+          name: "source",
+          children: [],
+        }),
+      ]);
+
+      delivered = deferred<void>();
+      await chmod(directory, 0o700);
+      change("change", "source");
+      await delivered.promise;
+      expect((await read()).tree).toEqual([
+        expect.objectContaining({
+          children: [expect.objectContaining({ name: "visible.txt" })],
+        }),
+      ]);
+    } finally {
+      owner.service.shutdown();
+      await chmod(directory, 0o700).catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

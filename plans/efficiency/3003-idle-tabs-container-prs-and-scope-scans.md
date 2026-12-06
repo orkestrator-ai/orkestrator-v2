@@ -155,16 +155,12 @@ contributions on each sampled pull after the first.
 The original 103-statement version still visited the whole segment.
 
 **Git scopes** (same script, three demanded scopes: `uncommitted-net`,
-`staged`, `committed-net`, then three scans with nothing changed; re-measured
-2026-12-06 after the rework): 10 Git processes per unchanged scan before; 6,
-5, 5 after. The first scan after a read measures `committed-net` once more
-(a read never seeds reuse); from then on the tree-mode scope runs no Git, and
-what is left (one `cat-file` for HEAD, one `config` read for the diff inputs,
-the two working-tree diffs and the untracked listing) is exactly what the two
-working-tree scopes need on their own. `git-scopes-scan-share.test.ts` pins
-the same lists, and `["cat-file", "config"]` for `committed-net` or
-`pull-request` alone: the two scan-level reads that establish the oids did
-not move.
+`staged`, `committed-net`): the rework ran 6, 5 and 5 Git processes across
+three unchanged scans, down from 10 per scan before sharing. The
+address-findings round added the attribute inventory. A real Docker fixture
+counted three Git children per warm scan with only `committed-net`
+demanded, and six with all three scopes demanded. The scope refresh also
+picked up an ignored attributes change and degraded promptly on a FIFO.
 
 **Idle tmux tabs, re-measured at the rework (2026-12-06, after the review
 fixes in `dad02f780`):** `recurring-baseline.ts` gave the same figures as the
@@ -202,24 +198,24 @@ full hash every 10 minutes is the safety read the S-8 decision chose.
   cached contribution is never served for a measurement that is no longer
   selected. Segment publication retains a bounded accumulator for the ordered
   prefix, and folds only the mutable suffix on a normal pull. Prefix edits
-  and retirement invalidate it. The parity test uses the original ordered
-  fold and includes late edits and a segment larger than the turn cache.
+  and retirement invalidate it. Touched paths spill to temporary SQLite
+  storage after 2 MiB, and prefix rebuilds page through all retained turns.
+  The parity tests cover late edits, the turn cache and touched-path limits,
+  and the newest contribution beyond 10,000 turns.
 - **S-7.** A tree-mode scope (`committed-net`, `pull-request`) is reused by
   a scan when its two commits and a fingerprint of everything else the
   comparison reads are unchanged (`git-scope-inputs.ts`): the configuration
-  (`git config --list`, which replaces the filter-driver read, so the scan
-  makes no extra read), `info/attributes`, the global and system attributes
-  files, `shallow`, `info/grafts` and `refs/replace/`, plus the Git version
-  and worktree incarnation. Locally that is one `git config` and file reads
-  in the backend; in a container one `docker exec`. The work tree's own
-  `.gitattributes` comes from the scan itself: reuse needs a scan that shows
-  no `.gitattributes` changed against its base (not truncated, base
-  resolved), and the base is part of the key. A merge base is kept by its
-  tips and the same fingerprint. A reused comparison runs Git again at least
-  every 10 minutes (`TREE_COMPARISON_MAX_REUSE_MS`), which bounds what the
-  fingerprint cannot see (a gitignored `.gitattributes`, a system attributes
-  file under another prefix). A read, a staging change and a failed or
-  unreadable fingerprint never reuse.
+  (`git config --list`, which also supplies filter drivers), Git metadata,
+  and an attribute-only listing of the worktree and index. The listing
+  includes ignored files and the index fallback. The scan also checks
+  attributes above the scope's measured paths to cover omitted directories.
+  The container helper
+  reads Git metadata directly and uses two Git children within one exec.
+  Reuse still requires a complete scan that resolved its base and reported
+  no attribute changes. Unavailable fingerprints force a measurement.
+  Tree comparisons and merge bases are checked again at least every ten
+  minutes. With three demanded scopes, a warm scan uses six Git children
+  including the attribute inventory.
 - **S-8.** The stamp skip applies on every image, with a full hash every
   10 minutes (`CONTAINER_FULL_HASH_INTERVAL_MS`) and coarse timestamps never
   trusted (a read settles only if its mtime has a sub-second part).

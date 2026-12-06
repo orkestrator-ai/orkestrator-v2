@@ -1191,6 +1191,7 @@ export class TmuxSession {
   }
 
   async tmuxAlive(): Promise<boolean> {
+    let alive = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       const epoch = this.livenessEpoch;
       const out = await this.backend.exec([
@@ -1199,12 +1200,14 @@ export class TmuxSession {
         "-t",
         this.tmuxSession,
       ]);
+      alive = out.status === 0;
       if (epoch !== this.livenessEpoch) continue;
-      const alive = out.status === 0;
       this.lastLiveness = { alive, at: this.now() };
       return alive;
     }
-    throw new Error("tmux liveness changed while probing");
+    // A ring can belong to any tab. Return the direct observation, but leave
+    // presence uncached and let the poll loop reconcile the overlapping wake.
+    return alive;
   }
 
   /**

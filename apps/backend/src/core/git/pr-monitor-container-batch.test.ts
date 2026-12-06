@@ -175,6 +175,93 @@ test("a container's open PRs cost one in-container read per poll, rollups includ
   expect(h.hostQueries).toHaveLength(0);
 });
 
+test("staggered container entries make one background batch per normal scheduler round", async () => {
+  let now = 1_000;
+  let timerId = 0;
+  const timers = new Map<number, { due: number; callback: () => void }>();
+  const runtime = new BackendRuntime({
+    emit: () => undefined,
+    prMonitor: {
+      timing: {
+        monotonicNow: () => now,
+        random: () => 0.5,
+        schedule: (callback, delay) => {
+          timers.set(++timerId, { due: now + delay, callback });
+          return timerId;
+        },
+        cancel: (id) => timers.delete(id as number),
+      },
+    },
+  });
+  const advance = async (end: number) => {
+    for (;;) {
+      const next = [...timers].sort(([, a], [, b]) => a.due - b.due)[0];
+      if (!next || next[1].due > end) break;
+      const [id, { callback, due }] = next;
+      now = due;
+      timers.delete(id);
+      callback();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    now = end;
+  };
+  const rounds: number[][] = [];
+  let hostQueries = 0;
+  spyOn(shell, "runCommand").mockImplementation(async (name, args) => {
+    if (name !== "docker") {
+      hostQueries++;
+      throw Object.assign(new Error("rate limited"), { retryAfterMs: 120_000 });
+    }
+    const words = containerGhArgs(args!.at(-1)!);
+    if (words.includes(".permissions")) return { stdout: '{"push":true}', stderr: "", exitCode: 0 };
+    expect(words[2]).toBe("graphql");
+    rounds.push(
+      words
+        .filter((word) => /^n\d+=/.test(word))
+        .map((word) => Number(word.split("=")[1]))
+        .sort(),
+    );
+    return { stdout: graphqlAnswer(words, () => true), stderr: "", exitCode: 0 };
+  });
+  try {
+    await runtime.prMonitor.sync({
+      runtime,
+      storage: {
+        loadEnvironments: async () => [],
+        loadConfig: async () => ({}),
+        updateEnvironment: async () => undefined,
+        getEnvironment: async () => null,
+      } as unknown as StorageService,
+      emit: () => undefined,
+      appRoot: "",
+      resourceRoot: "",
+      environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
+    } as CommandContext);
+    const service = runtime.prMonitor.service;
+    for (const [index, number] of PRS.entries()) {
+      await advance(1_000 + index * 7_000);
+      service.sync(PRS.slice(0, number).map(target));
+    }
+    // Give the group one observation cycle to discover all three members.
+    await advance(40_000);
+    rounds.length = 0;
+    await advance(100_000);
+    expect(rounds).toEqual(Array.from({ length: 3 }, () => [1, 2, 3]));
+    const after = service.snapshot();
+    expect(after).toHaveLength(3);
+    expect(
+      after.every((state) => state.consecutiveErrors === 0 && state.lastSuccessfulCheckAt),
+    ).toBe(true);
+    // A direct user wake before the next slot bypasses the cached reading.
+    service.requestCheck("env-2");
+    await advance(now);
+    expect(rounds).toHaveLength(4);
+    expect(hostQueries).toBe(1);
+  } finally {
+    runtime.shutdown();
+  }
+});
+
 test("a host credential entitled to the repository reads a container's PRs with no docker exec", async () => {
   const h = harness({ hostEntitled: true });
   for (const number of PRS) {

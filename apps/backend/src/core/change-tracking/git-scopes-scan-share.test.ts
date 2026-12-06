@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getLocalGitStatusDetailed } from "../commands/files.js";
 import { createGitFetchScheduler } from "../diff-stats-tracking.js";
-import { observeCommandInvocations } from "../shell.js";
+import { observeCommandInvocations, runCommandBuffer } from "../shell.js";
 import { type GitScanContext, scanAttributesClean } from "./git-scope-inputs.js";
 import { gitScopeResourceKey, TREE_COMPARISON_MAX_REUSE_MS } from "./git-scopes.js";
 import { createHarness, git, type Harness } from "./service-test-support.js";
@@ -11,7 +11,7 @@ import { createHarness, git, type Harness } from "./service-test-support.js";
 /**
  * Efficiency plan 3003, S-7: the scopes one environment scan refreshes share
  * one revision read and one diff-input read, and a tree-mode scope whose
- * commits and diff inputs did not move runs no Git at all.
+ * commits and diff inputs did not move runs no tree diff.
  */
 
 const harnesses: Harness[] = [];
@@ -69,7 +69,7 @@ async function refreshSpawns(h: Harness, base: string): Promise<string[]> {
 }
 
 describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", () => {
-  test("unchanged commits: tree-mode scopes spawn no Git; moved inputs measure again", async () => {
+  test("unchanged commits: tree-mode scopes skip the diff; moved inputs measure again", async () => {
     const h = createHarness();
     harnesses.push(h);
     const base = git(h.repo, "rev-parse", "HEAD").trim();
@@ -91,16 +91,18 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
       "diff", // committed-net
       "diff", // staged
       "diff", // uncommitted-net
+      "ls-files", // attributes and index fallback
       "ls-files", // uncommitted-net's untracked files
     ]);
     const skipped = h.service.gitScopes.skippedTreeScans;
-    // The next scan with the same commits: committed-net runs no Git. What is
-    // left is exactly what the two working-tree scopes need on their own.
+    // The next scan with the same commits still reads attributes, but skips
+    // the committed-net diff.
     expect(await refreshSpawns(h, base)).toEqual([
       "cat-file",
       "config",
       "diff", // staged
       "diff", // uncommitted-net
+      "ls-files",
       "ls-files",
     ]);
     expect(h.service.gitScopes.skippedTreeScans).toBe(skipped + 1);
@@ -143,6 +145,78 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     expect(committed.measurementId).not.toBe(before[2]!.measurementId);
   });
 
+  test("a non-regular input degrades the scope and releases the scan slot", async () => {
+    const h = createHarness();
+    harnesses.push(h);
+    const base = git(h.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(h.repo, "a.txt"), "one\ncommitted\n");
+    git(h.repo, "commit", "-qam", "worker commit");
+    await scanned(h, base);
+    const key = gitScopeResourceKey("committed-net", "env-1");
+    const scan = await scanContext(h, base);
+    await h.service.ensureResource(key);
+    await runCommandBuffer("mkfifo", [join(h.repo, "attributes-fifo")]);
+    git(h.repo, "config", "core.attributesFile", "attributes-fifo");
+    h.service.gitScopes.invalidate("env-1", scan);
+    await h.service.gitScopes.idle();
+    expect(h.service.projections.getFreshness(key)?.observationState).toBe("degraded");
+    git(h.repo, "config", "--unset", "core.attributesFile");
+    h.service.gitScopes.invalidate("env-1", scan);
+    await h.service.gitScopes.idle();
+    expect(h.service.projections.getFreshness(key)?.observationState).toBe("fresh");
+  });
+
+  test("an ignored attributes file refreshes a warm tree comparison", async () => {
+    const h = createHarness();
+    harnesses.push(h);
+    const base = git(h.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(h.repo, "a.txt"), "one\ncommitted\n");
+    git(h.repo, "commit", "-qam", "worker commit");
+    writeFileSync(join(h.repo, ".git/info/exclude"), ".gitattributes\n");
+    await scanned(h, base);
+    const key = gitScopeResourceKey("committed-net", "env-1");
+    await h.service.ensureResource(key);
+    const before = h.service.projections.selectedMeasurement(key)!.totals;
+    await refreshSpawns(h, base);
+    expect(await refreshSpawns(h, base)).not.toContain("diff");
+    writeFileSync(join(h.repo, ".gitattributes"), "a.txt -diff\n");
+    expect(await scanContext(h, base)).not.toBeNull();
+    expect(await refreshSpawns(h, base)).toContain("diff");
+    const refreshed = h.service.projections.selectedMeasurement(key)!.totals;
+    expect(refreshed).not.toEqual(before);
+    await h.service.ensureResource(key);
+    expect(h.service.projections.selectedMeasurement(key)?.totals).toEqual(refreshed);
+  });
+
+  test("attributes in an embedded repository still affect historical diff paths", async () => {
+    const h = createHarness();
+    harnesses.push(h);
+    const sub = join(h.repo, "sub");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "nested.txt"), "one\n");
+    git(h.repo, "add", "sub/nested.txt");
+    git(h.repo, "commit", "-qm", "nested file");
+    const base = git(h.repo, "rev-parse", "HEAD").trim();
+    writeFileSync(join(sub, "nested.txt"), "one\ncommitted\n");
+    git(h.repo, "commit", "-qam", "nested edit");
+    git(h.repo, "rm", "--cached", "sub/nested.txt");
+    git(sub, "init", "-q");
+    git(sub, "add", "nested.txt");
+    git(sub, "commit", "-qm", "embedded repository");
+    await scanned(h, base);
+    const key = gitScopeResourceKey("committed-net", "env-1");
+    await h.service.ensureResource(key);
+    const before = h.service.projections.selectedMeasurement(key)!.totals;
+    await refreshSpawns(h, base);
+    expect(await refreshSpawns(h, base)).not.toContain("diff");
+    writeFileSync(join(sub, ".gitattributes"), "*.txt -diff\n");
+    expect(await refreshSpawns(h, base)).toContain("diff");
+    const refreshed = h.service.projections.selectedMeasurement(key)!.totals;
+    expect(refreshed).not.toEqual(before);
+    await h.service.ensureResource(key);
+    expect(h.service.projections.selectedMeasurement(key)?.totals).toEqual(refreshed);
+  });
+
   test("a reused comparison still runs Git once its reuse interval has passed", async () => {
     const h = createHarness({ policy: { gitScopeDemandTtlMs: 24 * 60 * 60_000 } });
     harnesses.push(h);
@@ -152,14 +226,17 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     await scanned(h, base);
     const key = gitScopeResourceKey("committed-net", "env-1");
     await h.service.ensureResource(key);
-    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config", "diff"]);
-    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config"]);
+    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config", "diff", "ls-files"]);
+    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config", "ls-files"]);
     setSystemTime(new Date(Date.now() + TREE_COMPARISON_MAX_REUSE_MS + 1_000));
-    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config", "diff"]);
+    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config", "diff", "ls-files"]);
   });
 
   test("a pull-request scope reads its base with HEAD and reuses its merge base", async () => {
-    const h = createHarness({ prBaseBranch: async () => "main" });
+    const h = createHarness({
+      prBaseBranch: async () => "main",
+      policy: { gitScopeDemandTtlMs: 24 * 60 * 60_000 },
+    });
     harnesses.push(h);
     const base = git(h.repo, "rev-parse", "HEAD").trim();
     git(h.repo, "checkout", "-qb", "feature");
@@ -174,10 +251,14 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
 
     // HEAD, origin/main (missing) and main resolve in one batch. The merge
     // base the read found is kept by tips and diff inputs; the diff is not.
-    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config", "diff"]);
+    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config", "diff", "ls-files"]);
     // Unchanged tips and inputs: neither the merge base nor the diff runs.
-    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config"]);
+    expect(await refreshSpawns(h, base)).toEqual(["cat-file", "config", "ls-files"]);
     expect(h.service.projections.selectedMeasurement(key)?.measurementId).toBe(first.measurementId);
+    setSystemTime(new Date(Date.now() + TREE_COMPARISON_MAX_REUSE_MS + 1_000));
+    expect(await refreshSpawns(h, base)).toContain("merge-base");
+    expect(await refreshSpawns(h, base)).not.toContain("merge-base");
+    setSystemTime();
 
     // The base branch moves: a new merge base is read and the scope measured again.
     git(h.repo, "checkout", "-q", "main");
@@ -193,7 +274,10 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
   });
 
   test("expanding shallow history changes a PR merge base without moving either tip", async () => {
-    const h = createHarness({ prBaseBranch: async () => "main" });
+    const h = createHarness({
+      prBaseBranch: async () => "main",
+      policy: { gitScopeDemandTtlMs: 24 * 60 * 60_000 },
+    });
     harnesses.push(h);
     const root = git(h.repo, "rev-parse", "HEAD").trim();
     const rootTree = git(h.repo, "rev-parse", "HEAD^{tree}").trim();
@@ -229,7 +313,7 @@ describe("Git scopes share one environment scan (efficiency plan 3003, S-7)", ()
     expect(h.service.projections.selectedMeasurement(key)?.baselineVersion).toBe(`pr:main@${root}`);
     // A scan seeds reuse; the next one with the same boundary runs no Git for it.
     await refreshSpawns(h, root);
-    expect(await refreshSpawns(h, root)).toEqual(["cat-file", "config"]);
+    expect(await refreshSpawns(h, root)).toEqual(["cat-file", "config", "ls-files"]);
     unlinkSync(shallow);
     const spawns = await refreshSpawns(h, root);
     expect(spawns).toContain("merge-base");

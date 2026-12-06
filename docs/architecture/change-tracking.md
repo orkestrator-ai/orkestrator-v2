@@ -46,22 +46,20 @@ are read once (`git-scope-inputs.ts`). That read is the configuration
 of what else a tree comparison depends on besides its two commits:
 `info/attributes`, the global and system attributes files, `shallow`,
 `info/grafts` and `refs/replace/`, with the Git version and worktree
-incarnation. Locally it is one `git config` and file reads in the backend; in
-a container one `docker exec`.
+incarnation. A shared, attribute-only `git ls-files` read includes ignored
+worktree files and the staged entries Git uses as fallback. Each scope also
+checks the attribute files above its measured paths, including directories
+Git omits from the inventory. On the host,
+the backend reads the files directly with a size limit and deadline. In a
+container, one inline helper runs both Git commands and fingerprints the files.
 
-A tree-mode scope (`committed-net`, `pull-request`) is not measured again by a
-scan that finds the same commits and the same fingerprint, so it spawns no Git
-process; its freshness still advances. The work tree's own `.gitattributes`
-comes from the environment scan: reuse needs a scan that resolved its base,
-was not truncated and reports no `.gitattributes` changed against that base
-(`scanAttributesClean`), and the base is part of the key. A merge base is kept
-by its tips and the same fingerprint. A reused comparison is measured again at
-least every 10 minutes (`TREE_COMPARISON_MAX_REUSE_MS`), which bounds inputs
-the fingerprint cannot see (a gitignored `.gitattributes`, a system attributes
-file under another prefix). A read, a staging change and an unreadable
-fingerprint always measure. Three demanded scopes (`uncommitted-net`,
-`staged`, `committed-net`) use five Git processes per unchanged scan, down
-from ten: the five the two working-tree scopes need on their own.
+A tree-mode scope (`committed-net`, `pull-request`) skips its diff when a
+scan finds the same commits, fingerprint and scan base. The scan must also
+report no changed attributes and must be complete. A merge base is kept by
+its tips and fingerprint. Tree comparisons and merge bases are checked again
+at least every ten minutes. An unreadable fingerprint forces a measurement.
+Three demanded scopes (`uncommitted-net`, `staged`, `committed-net`) use six
+Git processes per unchanged scan, down from ten before sharing.
 
 A view reads a resource once and then follows its events, so reads say nothing
 about whether it is still open. The first scan past the window therefore does
@@ -1341,8 +1339,10 @@ Recorded so no capability is advertised beyond what is implemented:
   list, an operation row, a selection, any retirement), bounded at 4,096
   turns and 16 MiB. Segment publication extends an ordered prefix accumulator
   with the newest turn. A late edit to that prefix or retirement forces a rebuild.
-  Up to eight prefixes retain up to 2 MiB of touched paths each. A historical walk
-  can reuse cached turns without evicting live ones (efficiency plan 3003, S-5).
+  Up to eight prefixes keep exact touched-path membership. Each spills from
+  memory to a private temporary SQLite database after 2 MiB. Prefix rebuilds
+  page through the retained turns, and a historical walk can reuse cached turns
+  without evicting live ones (efficiency plan 3003, S-5).
   The volume is summed from
   the operations still retained, so a thread older than the archive window reports
   only its recent activity once it next publishes one. Its net result is

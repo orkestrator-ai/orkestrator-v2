@@ -16,6 +16,7 @@
  * its stable prefix and extends it with the mutable suffix at publication.
  */
 
+import { Database } from "bun:sqlite";
 import {
   addLineCounts,
   exactCount,
@@ -57,17 +58,74 @@ export interface VolumeFold {
 /** References a published volume carries (the measurement keeps the first 200). */
 export const VOLUME_EVIDENCE_REF_LIMIT = 200;
 
+const PREFIX_PATH_MEMORY_BYTES = 2 * 1024 * 1024;
+
+/** Exact path membership. SQLite owns and deletes the spill file on close. */
+class VolumePaths {
+  private readonly memory = new Set<string>();
+  private bytes = 0;
+  private spill: Database | undefined;
+  size = 0;
+
+  constructor(private readonly spillToDisk: boolean) {}
+
+  has(path: string): boolean {
+    return this.spill
+      ? this.spill.query("SELECT 1 FROM paths WHERE path = ?").get(path) !== null
+      : this.memory.has(path);
+  }
+
+  add(path: string): void {
+    if (this.spill) {
+      this.size += this.spill.query("INSERT OR IGNORE INTO paths VALUES (?)").run(path).changes;
+      return;
+    }
+    if (this.memory.has(path)) return;
+    this.memory.add(path);
+    this.size++;
+    this.bytes += 32 + path.length * 2;
+    if (this.spillToDisk && this.bytes > PREFIX_PATH_MEMORY_BYTES) {
+      // An empty filename makes a private, automatically deleted SQLite database.
+      const db = new Database("");
+      try {
+        db.exec("PRAGMA temp_store=FILE; PRAGMA cache_size=-1024; PRAGMA journal_mode=OFF");
+        db.exec("CREATE TABLE paths (path TEXT PRIMARY KEY) WITHOUT ROWID");
+        const insert = db.query("INSERT INTO paths VALUES (?)");
+        db.transaction(() => {
+          for (const name of this.memory) insert.run(name);
+        })();
+        this.spill = db;
+        this.memory.clear();
+      } catch (error) {
+        db.close();
+        throw error;
+      }
+    }
+  }
+
+  clear(): void {
+    this.memory.clear();
+    this.bytes = 0;
+    this.size = 0;
+    this.spill?.close();
+    this.spill = undefined;
+  }
+}
+
 export class VolumeAccumulator {
   private additions: LineCount;
   private deletions: LineCount;
-  private readonly touched = new Set<string>();
-  private pathBytes = 0;
+  private readonly touched: VolumePaths;
   private readonly evidenceRefs: VolumeFold["evidenceRefs"];
   private readonly origins: VolumeFold["origins"];
   private readonly reasons: VolumeFold["reasons"];
   private unknownTouched: boolean;
 
-  constructor(private readonly prefix?: VolumeAccumulator) {
+  constructor(
+    private readonly prefix?: VolumeAccumulator,
+    { spillPaths = false } = {},
+  ) {
+    this.touched = new VolumePaths(spillPaths);
     this.additions = prefix?.additions ?? exactCount(0);
     this.deletions = prefix?.deletions ?? exactCount(0);
     this.evidenceRefs = prefix?.evidenceRefs.slice() ?? [];
@@ -98,20 +156,18 @@ export class VolumeAccumulator {
       if (item.capped || item.paths === null) {
         this.unknownTouched = true;
         this.touched.clear();
-        this.pathBytes = 0;
         continue;
       }
       if (this.unknownTouched) continue;
       for (const path of item.paths) {
-        if (this.prefix?.touched.has(path) || this.touched.has(path)) continue;
+        if (this.prefix?.touched.has(path)) continue;
         this.touched.add(path);
-        this.pathBytes += 32 + path.length * 2;
       }
     }
   }
 
-  get retainedPathBytes(): number {
-    return this.pathBytes;
+  dispose(): void {
+    this.touched.clear();
   }
 
   result(): VolumeFold {

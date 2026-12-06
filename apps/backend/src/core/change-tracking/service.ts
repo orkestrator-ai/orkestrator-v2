@@ -157,7 +157,6 @@ export class ChangeTrackingService {
     {
       threadId: string;
       ordinal: number;
-      turnCount: number;
       volume: VolumeAccumulator;
     }
   >();
@@ -470,6 +469,7 @@ export class ChangeTrackingService {
     this.endRecovery.stop();
     this.retention.stop();
     this.gitScopes.stop();
+    this.clearVolumePrefixes();
     if (this.firstRetentionTimer) clearTimeout(this.firstRetentionTimer);
     this.firstRetentionTimer = null;
     if (this.purgeRetentionTimer) clearTimeout(this.purgeRetentionTimer);
@@ -1042,17 +1042,27 @@ export class ChangeTrackingService {
     this.publisher.drainOutbox();
   }
 
+  private forgetVolumePrefix(segmentId: string): void {
+    this.segmentVolumePrefixes.get(segmentId)?.volume.dispose();
+    this.segmentVolumePrefixes.delete(segmentId);
+  }
+
+  private clearVolumePrefixes(): void {
+    for (const prefix of this.segmentVolumePrefixes.values()) prefix.volume.dispose();
+    this.segmentVolumePrefixes.clear();
+  }
+
   private noteVolumeWrite(write: VolumeInputWrite): void {
     this.volumeItems.noteWrite(write);
     if (this.segmentVolumePrefixes.size === 0) return;
     if (write.kind === "retired" || write.kind === "turn-membership-changed") {
-      this.segmentVolumePrefixes.clear();
+      this.clearVolumePrefixes();
       return;
     }
     if (write.kind === "turn-inserted") {
       for (const [id, prefix] of Array.from(this.segmentVolumePrefixes)) {
         if (prefix.threadId === write.threadId && prefix.ordinal >= write.ordinal) {
-          this.segmentVolumePrefixes.delete(id);
+          this.forgetVolumePrefix(id);
         }
       }
       return;
@@ -1071,8 +1081,7 @@ export class ChangeTrackingService {
     const turn = turnId ? this.ledger.turn(turnId) : null;
     if (!turn) return;
     const prefix = this.segmentVolumePrefixes.get(turn.segment_id);
-    if (prefix && turn.ordinal <= prefix.ordinal)
-      this.segmentVolumePrefixes.delete(turn.segment_id);
+    if (prefix && turn.ordinal <= prefix.ordinal) this.forgetVolumePrefix(turn.segment_id);
   }
 
   /** Recorded edit activity per turn and per segment, in ledger order. */
@@ -1122,43 +1131,50 @@ export class ChangeTrackingService {
       const prefix = this.segmentVolumePrefixes.get(segmentId) ?? {
         threadId: segment.thread_id,
         ordinal: -1,
-        turnCount: 0,
-        volume: new VolumeAccumulator(),
+        volume: new VolumeAccumulator(undefined, { spillPaths: true }),
       };
-      const turns = this.ledger.turnSegmentsForThread(
-        segment.thread_id,
-        prefix.ordinal,
-        10_000 - prefix.turnCount,
-      );
-      this.segmentVolumeTurnsVisited += turns.length;
-      // Keep the last turn mutable. Advance the prefix in place, without
-      // cloning its touched paths or combining separately finalized totals.
+      this.segmentVolumePrefixes.delete(segmentId);
       const append = (volume: VolumeAccumulator, turnId: string) => {
         const items = itemsOf(turnId, true);
         this.segmentVolumeItemsVisited += items.length;
         volume.append(items);
       };
-      for (const turn of turns.slice(0, -1)) {
-        if (turn.segment_id === segmentId) append(prefix.volume, turn.turn_id);
-        prefix.ordinal = turn.ordinal;
-        prefix.turnCount++;
-      }
-      this.segmentVolumePrefixes.delete(segmentId);
-      if (prefix.volume.retainedPathBytes <= 2 * 1024 * 1024) {
+      try {
+        // A page includes one lookahead row. Only the actual thread tail
+        // remains mutable, even when reaching it takes several pages.
+        const pageSize = 256;
+        let volume: VolumeAccumulator;
+        for (;;) {
+          const turns = this.ledger.turnSegmentsForThread(
+            segment.thread_id,
+            prefix.ordinal,
+            pageSize + 1,
+          );
+          this.segmentVolumeTurnsVisited += turns.length;
+          for (const turn of turns.slice(0, -1)) {
+            if (turn.segment_id === segmentId) append(prefix.volume, turn.turn_id);
+            prefix.ordinal = turn.ordinal;
+          }
+          if (turns.length > pageSize) continue;
+          volume = new VolumeAccumulator(prefix.volume);
+          const last = turns.at(-1);
+          if (last?.segment_id === segmentId) append(volume, last.turn_id);
+          break;
+        }
+        this.measurements.publishVolumeFold(
+          { kind: "segment", id: segmentId },
+          volume.result(),
+          worktree,
+          environmentId,
+        );
         this.segmentVolumePrefixes.set(segmentId, prefix);
         if (this.segmentVolumePrefixes.size > 8) {
-          this.segmentVolumePrefixes.delete(this.segmentVolumePrefixes.keys().next().value!);
+          this.forgetVolumePrefix(this.segmentVolumePrefixes.keys().next().value!);
         }
+      } catch (error) {
+        prefix.volume.dispose();
+        throw error;
       }
-      const volume = new VolumeAccumulator(prefix.volume);
-      const last = turns.at(-1);
-      if (last?.segment_id === segmentId) append(volume, last.turn_id);
-      this.measurements.publishVolumeFold(
-        { kind: "segment", id: segmentId },
-        volume.result(),
-        worktree,
-        environmentId,
-      );
     }
   }
 

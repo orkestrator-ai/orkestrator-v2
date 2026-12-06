@@ -230,12 +230,13 @@ describe("tmux hook doorbell", () => {
     await flush();
     expect(tab.confirmed()).toBe(true);
     h.manager.forgetMatching("c1");
+    expect(wakes).toBe(2);
     expect(tab.confirmed()).toBe(false);
     await flush();
     expect(tab.confirmed()).toBe(true);
     expect(tab.rings()).toBe(2);
     h.ring();
-    expect(wakes).toBe(3);
+    expect(wakes).toBe(4);
     tab.release();
     expect(h.manager.status().containers).toBe(0);
   });

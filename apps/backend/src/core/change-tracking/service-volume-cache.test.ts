@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -330,6 +330,81 @@ describe("cached operation volume (efficiency plan 3003, S-5)", () => {
     expect(volume.totals.additions).toEqual(exactCount(30));
     expect(volume.totals.touchedFiles).toBe(30);
   });
+});
+
+test("large segment prefixes keep exact touched paths and reach beyond ten thousand turns", async () => {
+  const h = createHarness();
+  harnesses.push(h);
+  await h.service.prepareTurnStart({
+    environmentId: "env-1",
+    logicalSessionKey: LOGICAL,
+    requestId: "first",
+    provider: "claude",
+    providerSessionId: "s1",
+  });
+  h.service.markTurnDispatched("env-1", LOGICAL, "first", "accepted");
+  const { segmentId } = h.service.threadResource("env-1", LOGICAL)!;
+  const { ledger } = h.service;
+  const segment = ledger.segment(segmentId)!;
+  const first = ledger.turnsForThread(segment.thread_id, -1, 1)[0]!;
+  const insert = (ordinal: number) =>
+    ledger.insertTurn({ ...first, turn_id: `fixture-${ordinal}`, ordinal });
+  ledger.transaction(() => {
+    for (let ordinal = first.ordinal + 1; ordinal <= 10_000; ordinal++) insert(ordinal);
+  });
+  const manyPaths = Array.from(
+    { length: 2_000 },
+    (_, index) => `${index}/${"nested/".repeat(160)}a.txt`,
+  );
+  const item = (paths: string[]): VolumeItem => ({
+    kind: "contribution",
+    measurementId: "fixture",
+    additions: exactCount(1),
+    deletions: exactCount(0),
+    origin: "provider-counts",
+    evidenceRefs: [],
+    capped: false,
+    paths,
+  });
+  const initial = item(manyPaths);
+  const tail = item([manyPaths[0]!, "another.txt"]);
+  const contributions = new Map<string, VolumeItem>([
+    [first.turn_id, initial],
+    ["fixture-10000", tail],
+  ]);
+  const items = spyOn(h.service.volumeItems, "items").mockImplementation((id) => {
+    const contribution = contributions.get(id);
+    return contribution ? [contribution] : [];
+  });
+  try {
+    const publisher = h.service as unknown as {
+      publishVolumes(turnIds: Iterable<string>, environmentId: string, fallback: null): void;
+    };
+    const key = operationVolumeResourceKey(segmentId, "segment");
+    const publish = (ordinal: number) => {
+      publisher.publishVolumes([`fixture-${ordinal}`], "env-1", null);
+      const expected = referenceFold(contributions.values());
+      expect(h.service.projections.selectedMeasurement(key)?.totals).toEqual({
+        additions: expected.additions,
+        deletions: expected.deletions,
+        changedFiles: null,
+        touchedFiles: expected.touchedFiles,
+      });
+    };
+    publish(10_000);
+    for (let ordinal = 10_001; ordinal <= 10_003; ordinal++) {
+      insert(ordinal);
+      contributions.set(
+        `fixture-${ordinal}`,
+        item([manyPaths[ordinal - 10_000]!, `new-${ordinal}`]),
+      );
+      const before = h.service.segmentVolumeTurnsVisited;
+      publish(ordinal);
+      expect(h.service.segmentVolumeTurnsVisited - before).toBe(2);
+    }
+  } finally {
+    items.mockRestore();
+  }
 });
 
 describe("OperationVolumeCache", () => {

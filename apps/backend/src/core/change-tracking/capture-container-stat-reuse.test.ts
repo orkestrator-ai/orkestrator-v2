@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -233,6 +233,46 @@ describe("container stat-stamp reuse (efficiency plan 3003, S-8)", () => {
       expect(await capture()).toBe("metadata-reuse");
       now += CONTAINER_FULL_HASH_INTERVAL_MS;
       expect(await capture()).toBe("full");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("an owner deadline after a completed full hash keeps the prior cache expired", async () => {
+    installDockerShim();
+    const root = repo();
+    const h = createHarness({ repo: false });
+    let now = Date.now();
+    const registry = new WorktreeRegistry({
+      ledger: h.service.ledger,
+      store: h.service.objects,
+      now: () => now,
+      statSettleWindowMs: 0,
+      inspectContainer: async () => ({ id: "fake", created: "fixture" }),
+    });
+    try {
+      const identity = await registry.resolve({ kind: "container", containerId: "fake", root });
+      const owner = registry.owner(identity!);
+      const capture = () => owner.capture({ purpose: "refresh", deadlineMs: 10_000 });
+      expect((await capture()).kind).toBe("published");
+      now += CONTAINER_FULL_HASH_INTERVAL_MS;
+      const manifests = h.service.objects.manifests;
+      const remember = manifests.remember.bind(manifests);
+      const clock = spyOn(manifests, "remember").mockImplementationOnce((...args) => {
+        const result = remember(...args);
+        now += 10_001;
+        return result;
+      });
+      try {
+        expect(await capture()).toMatchObject({ kind: "unavailable", reason: "capture-timeout" });
+      } finally {
+        clock.mockRestore();
+      }
+      const retried = await capture();
+      expect(retried.kind).toBe("published");
+      if (retried.kind !== "published") return;
+      const snapshot = h.service.ledger.snapshot(retried.snapshotId)!;
+      expect(JSON.parse(snapshot.coverage_json).verification).toBe("full");
     } finally {
       h.cleanup();
     }

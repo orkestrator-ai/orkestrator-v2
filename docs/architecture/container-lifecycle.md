@@ -2416,8 +2416,9 @@ ring) once per container, and a ring wakes every tab loop of that container.
 A ring only ends a wait early, and a woken loop still keeps 250 ms after its
 previous read, so a container can never cause more reads than the per-tick
 poll. A safety read that finds a hook file no ring announced, with still no
-ring by the next read, revokes the credential (`missed-change`); the container
-is armed again after 5 min. Diagnostics report it as the `tmux-hook-signal`
+ring by the next read revokes the credential (`missed-change`) and wakes all
+attached tabs. The tabs discard their cached liveness and return to short
+polls. The container is armed again after 5 min. Diagnostics report it as the `tmux-hook-signal`
 signal source. Host tabs have no doorbell (their listings are syscalls).
 
 A tab whose doorbell is confirmed also arms tmux's own end-of-session ring,

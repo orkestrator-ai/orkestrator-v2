@@ -357,7 +357,9 @@ PRs into one query per credential and polls quiet PRs every two minutes to
 spend less (`commands/pr-monitor-batch.ts`). A container's PRs join the
 host's batch when the host's credential can read them, and otherwise one batch
 per container that runs in that container with its own credential, so a
-container with several open PRs costs one batch `docker exec` per poll round.
+container with several open PRs shares a normal poll phase, allowing one batch
+`docker exec` per poll round once its membership is warm. Interactive refreshes
+request fresh readings.
 Cold permission and required-check lookups can add their own reads. Container
 credential rotation clears readings and exclusions for that container. When GitHub still refuses:
 

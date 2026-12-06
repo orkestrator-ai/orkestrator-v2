@@ -1,7 +1,8 @@
 import { prMonitorChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { BackendEmit } from "../backend-emit.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
+  PR_MONITOR_INTERVALS_MS,
   PR_MONITOR_MODE_TIMEOUTS_MS,
   type PrMonitorEnvironmentState,
   type PrMonitorEvent,
@@ -272,6 +273,8 @@ export interface PrMonitorServiceOptions {
   admission?: WorkAdmissionPool;
   /** Uniform sample in [0, 1) for jitter; injectable for deterministic tests. */
   random?: () => number;
+  /** Share the normal background phase for targets that use one batch credential. */
+  batchScheduleGroup?: (target: PrMonitorTarget) => string | null;
   /** Internal policy overrides (trial values; not a user setting). */
   policy?: Partial<PrMonitorPolicyConfig>;
   /**
@@ -418,6 +421,7 @@ export class PrMonitorService {
   private readonly admission: WorkAdmissionPool;
   private readonly random: () => number;
   private readonly policy: PrMonitorPolicyConfig;
+  private readonly batchScheduleGroup: PrMonitorServiceOptions["batchScheduleGroup"];
   private readonly cooldownScope: (target: PrMonitorTarget) => string | null;
   private readonly cooldowns: PrCooldownScopes;
   /** Network holds per {@link networkScopeOf} scope; see `networkHoldMs`. */
@@ -428,6 +432,7 @@ export class PrMonitorService {
     this.metrics = options.metrics ?? recurringWorkMetrics;
     this.policy = resolvePrMonitorPolicy(options.policy);
     this.random = options.random ?? Math.random;
+    this.batchScheduleGroup = options.batchScheduleGroup;
     this.cooldownScope = options.cooldownScope ?? (() => null);
     this.cooldowns = new PrCooldownScopes(this.policy.maxCooldownScopes);
     this.networkHolds = new PrCooldownScopes(this.policy.maxCooldownScopes);
@@ -889,6 +894,17 @@ export class PrMonitorService {
       },
       this.policy,
     );
+    if (policy === "open" && !this.isQuiet(entry) && entry.consecutiveErrors === 0) {
+      const group = this.batchScheduleGroup?.(entry.target);
+      if (group) {
+        // All healthy normal polls in this credential group use the same
+        // phase. Different containers still spread their load across the period.
+        const interval = PR_MONITOR_INTERVALS_MS.normal;
+        const phase = createHash("sha256").update(group).digest().readUInt32BE() % interval;
+        const relative = this.options.monotonicNow() - phase;
+        delay = (Math.floor(relative / interval) + 1) * interval - relative;
+      }
+    }
     if (policy === "open" || policy === "provisional" || policy === "terminal-discovery") {
       // A background detection never runs inside a rate-limit cooldown or a
       // network hold, and the entries one held do not all resume in the same

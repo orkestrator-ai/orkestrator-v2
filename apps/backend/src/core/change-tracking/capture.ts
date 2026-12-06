@@ -220,7 +220,7 @@ export interface CaptureExecutor {
   /** Hold one reuse policy across all describe batches of a capture. */
   beginDescribe?(statCache?: ReadonlyMap<string, StatCacheEntry>): {
     statCache: ReadonlyMap<string, StatCacheEntry> | undefined;
-    verified(): void;
+    verified(cache: ReadonlyMap<string, StatCacheEntry>): void;
   };
   /** Stat, hash (and for the host, read) the given paths. */
   describe(
@@ -617,7 +617,8 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
    */
   readonly reads = { contentRead: 0, stampReused: 0 };
   /** When a describe last hashed every file (trusted no stamp). */
-  private lastFullHashAt = Number.NEGATIVE_INFINITY;
+  // A rejected capture never changes the verification age of the previous cache.
+  private readonly verifiedAt = new WeakMap<ReadonlyMap<string, StatCacheEntry>, number>();
 
   constructor(
     private readonly containerId: string,
@@ -760,16 +761,16 @@ export class ContainerCaptureExecutor implements CaptureExecutor {
 
   beginDescribe(statCache?: ReadonlyMap<string, StatCacheEntry>) {
     const now = (this.options.now ?? Date.now)();
+    const verifiedAt = (statCache && this.verifiedAt.get(statCache)) ?? Number.NEGATIVE_INFINITY;
     const trusted =
       statCache &&
-      now - this.lastFullHashAt <
-        (this.options.fullHashIntervalMs ?? CONTAINER_FULL_HASH_INTERVAL_MS)
+      now - verifiedAt < (this.options.fullHashIntervalMs ?? CONTAINER_FULL_HASH_INTERVAL_MS)
         ? statCache
         : undefined;
     return {
       statCache: trusted,
-      verified: () => {
-        if (!trusted) this.lastFullHashAt = Math.max(now, this.lastFullHashAt);
+      verified: (cache: ReadonlyMap<string, StatCacheEntry>) => {
+        this.verifiedAt.set(cache, trusted ? verifiedAt : now);
       },
     };
   }
@@ -1180,7 +1181,7 @@ export async function captureWorktree(request: CaptureRequest): Promise<CaptureR
       manifest.unstable.length === 0 &&
       !omitted.some(({ reason }) => reason === "unreadable")
     ) {
-      pass?.verified();
+      pass?.verified(statCache);
     }
     const partial = inventory.truncated || omitted.length > 0;
     return {

@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { registrarFrom } from "../commands/registry-contracts.js";
+import { registerTmuxBackendCommands } from "./commands.js";
 import type { CommandContext } from "../commands/context.js";
 import { TmuxBackend } from "./backend.js";
-import type { TmuxHookDoorbell } from "./hook-signal.js";
+import { TmuxHookSignalManager, type TmuxHookDoorbell } from "./hook-signal.js";
 import {
   TMUX_HOOK_DOORBELL_COMMAND,
   TMUX_LIFECYCLE_HOOK_INDEX,
@@ -288,6 +290,83 @@ describe("tmux poll loop with the session-closed ring (efficiency plan 3003, L-2
     await h.elapse();
     expect(h.snapshots.at(-1)?.tmux).toMatchObject({ liveness: true, pane: true });
     expect(h.loopExecs()).toHaveLength(0);
+  });
+
+  test("a second tab demoting the shared manager withdraws the sleeping tab's lease", async () => {
+    const h = (active = harness());
+    let ring = () => {};
+    const manager = new TmuxHookSignalManager({
+      nowMs: h.now,
+      installer: {
+        support: async () => "supported",
+        install: async () => ring(),
+      },
+    });
+    Object.assign(h.context.runtime.tmux, { hookSignals: manager });
+    Object.assign(h.context, {
+      agentTools: {
+        issueTmuxHookSignal: (listener: () => void) => {
+          ring = listener;
+          return { url: "http://localhost/signal", token: "test", revoke: () => {} };
+        },
+      },
+    });
+    const peer = manager.attach("c".repeat(64), h.context, () => {});
+    try {
+      await h.start();
+      await h.bindTranscript();
+      await h.reachIdle();
+      expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS);
+      h.advance(5_000);
+      expect(h.session.recentLiveness(3_000)).toBe(true);
+      peer.missed();
+      expect(h.session.recentLiveness(3_000)).toBeUndefined();
+      await settle();
+      expect(h.snapshots.at(-1)?.tmux?.liveness).toBe(true);
+      expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_IDLE_POLL_INTERVAL_MS);
+    } finally {
+      peer.release();
+      manager.shutdownAll();
+    }
+  });
+
+  test("repeated rings leave direct status, startup and interactive attachment usable", async () => {
+    const h = (active = harness());
+    h.exec.mockImplementation(async (args) => {
+      if (args.includes("has-session")) h.session.wakePollLoop({ liveness: true });
+      return { status: 0, stdout: "> \n", stderr: "" };
+    });
+    const handlers = new Map<
+      string,
+      (args: Record<string, unknown>, context: unknown) => unknown
+    >();
+    registerTmuxBackendCommands(
+      registrarFrom((name, handler) => {
+        handlers.set(name, handler as (args: Record<string, unknown>, context: unknown) => unknown);
+      }),
+    );
+    const ids = { tabId: "tab", environmentId: "env" };
+    const context = {
+      runtime: {
+        environments: { fence: { assertNotMoving: () => {}, beginAgentWork: () => () => {} } },
+        tmux: { sessions: h.sessions, interactiveTerminals: { create: () => "attached" } },
+      },
+      storage: { getEnvironment: async () => ({ environmentType: "local" }) },
+    };
+    expect(await handlers.get("claude_tmux_status")!(ids, context)).toMatchObject({
+      running: true,
+    });
+    expect(h.loopExecs()).toHaveLength(2);
+    expect(h.session.recentLiveness(3_000)).toBeUndefined();
+    await (
+      h.session as unknown as { waitForTuiInputReady(): Promise<void> }
+    ).waitForTuiInputReady();
+    expect(
+      await handlers.get("claude_tmux_create_interactive_terminal")!(
+        { ...ids, cols: 80, rows: 25 },
+        context,
+      ),
+    ).toBe("attached");
   });
 
   test("a close during hook installation is observed by the first hooked snapshot", async () => {

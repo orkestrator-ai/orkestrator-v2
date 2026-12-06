@@ -4,6 +4,7 @@
  * any revision of the row measures them afresh.
  */
 import { describe, expect, test } from "bun:test";
+import { MAX_TRANSCRIPT_BYTES } from "./config.js";
 import { newSessionState } from "./agent-session.js";
 import type { BridgeMessage, BridgeMessagePart, SessionState } from "./state.js";
 import {
@@ -95,6 +96,29 @@ describe("sub-agent child byte totals", () => {
     expect(measuredDuring(() => boundNestedParts(state, row, undefined, true))).toBe(5);
     startTranscriptEpoch(state);
     expect(childTotalRowsForTesting(state)).toBe(0);
+  });
+
+  test("whole-row byte trims release the discarded rows' child totals", () => {
+    const state = running();
+    const largeText = "x".repeat(Math.floor(MAX_TRANSCRIPT_BYTES / 4));
+    for (let i = 0; i < 12; i += 1) {
+      const id = `row-${i}`;
+      const row: BridgeMessage = {
+        id,
+        role: "assistant",
+        content: "",
+        parts: [
+          { type: "text", content: largeText },
+          { type: "text", content: "child step", parentTaskUseId: "parent" },
+        ],
+        createdAt: new Date(0).toISOString(),
+      };
+      state.messages.push(row);
+      boundNestedParts(state, row, undefined, true);
+      boundTranscript(state);
+      expect(childTotalRowsForTesting(state)).toBe(state.messages.length);
+    }
+    expect(state.droppedMessages).toBeGreaterThan(1);
   });
 
   test("remembers at most MAX_CHILD_TOTAL_ROWS rows", () => {

@@ -1075,7 +1075,7 @@ export async function foldTranscript<State, Result>(
 export async function readTranscriptHead(
   path: string,
   maxBytes: number = TRANSCRIPT_HEAD_BYTES,
-): Promise<{ records: TranscriptRecord[]; truncated: boolean }> {
+): Promise<{ records: TranscriptRecord[]; truncated: boolean } | undefined> {
   let handle: FileHandle | undefined;
   try {
     handle = await open(path, "r");
@@ -1083,7 +1083,7 @@ export async function readTranscriptHead(
     const records: TranscriptRecord[] = [];
     // A trailing partial line is left unconsumed: parsing half a JSON record
     // would throw.
-    await scanRolloutLines(
+    const scan = await scanRolloutLines(
       handle,
       { offset: 0 },
       Math.min(maxBytes, size),
@@ -1097,9 +1097,10 @@ export async function readTranscriptHead(
         }
       },
     );
+    if (scan.shortRead) return undefined;
     return { records, truncated: size > maxBytes };
   } catch {
-    return { records: [], truncated: false };
+    return undefined;
   } finally {
     await handle?.close().catch(() => undefined);
   }

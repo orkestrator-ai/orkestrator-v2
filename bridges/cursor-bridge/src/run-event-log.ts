@@ -27,16 +27,15 @@
  * never drop a line appended between its read and its rename, and they forget
  * the remembered runs, which are re-seeded from the file on their next append.
  *
- * The SDK's reader tolerates an unparsable last line, but an append after one
- * would bury it mid-file, where the reader refuses the whole file. The first
- * append of the process, and the first after any failed append, therefore
- * checks the file's tail and repairs a torn last line first.
+ * The SDK's reader skips an invalid final nonblank record. Appending would
+ * bury it mid-file, where the reader refuses the whole file. The first append
+ * of the process and the first after a failed append check and repair the tail.
  *
  * Re-check on every `@cursor/sdk` bump (`docs/development/upgrade-agents.md`):
  * the record shape, the sequence rule, the idempotency rule and the set of
  * methods that rewrite `run_events.ndjson` are the SDK's, read from its bundle.
  */
-import { mkdir, open, readFile, stat, truncate } from "node:fs/promises";
+import { mkdir, open, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   JSONL_LOCAL_AGENT_STORE_FILES,
@@ -82,8 +81,51 @@ interface StoredRunEvent {
 /** File operations, replaceable so a test or measurement can count them. */
 export interface RunEventLogIo {
   appendLine(path: string, line: string): Promise<void>;
-  /** Repair a torn last line; returns true when the file changed. */
+  /** Repair an invalid or unterminated tail; returns true when the file changed. */
   repairTail(path: string): Promise<boolean>;
+}
+
+/** Append all UTF-8 bytes before syncing, including after a short write. */
+export async function writeRunEventLine(
+  handle: Pick<FileHandle, "write" | "datasync">,
+  line: string,
+): Promise<void> {
+  const bytes = Buffer.from(line, "utf8");
+  let offset = 0;
+  while (offset < bytes.length) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset);
+    if (bytesWritten === 0) throw new Error("Run event append made no write progress");
+    offset += bytesWritten;
+  }
+  await handle.datasync();
+}
+
+/** Find the last line the SDK will consider, reading backwards in chunks. */
+async function lastNonblankLine(handle: FileHandle, size: number) {
+  let suffix: Buffer[] = [];
+  for (let end = size; end > 0;) {
+    const start = Math.max(0, end - 16 * 1024);
+    const chunk = Buffer.alloc(end - start);
+    let offset = 0;
+    while (offset < chunk.length) {
+      const { bytesRead } = await handle.read(chunk, offset, chunk.length - offset, start + offset);
+      if (bytesRead === 0) throw new Error("Run event log changed while checking its tail");
+      offset += bytesRead;
+    }
+    let lineEnd = chunk.length;
+    for (let i = chunk.length - 1; i >= 0; i -= 1) {
+      if (chunk[i] !== 0x0a) continue;
+      suffix.push(chunk.subarray(i + 1, lineEnd));
+      const text = Buffer.concat(suffix.reverse()).toString("utf8");
+      if (text.trim()) return { start: start + i + 1, text };
+      suffix = [];
+      lineEnd = i;
+    }
+    if (lineEnd) suffix.push(chunk.subarray(0, lineEnd));
+    end = start;
+  }
+  const text = Buffer.concat(suffix.reverse()).toString("utf8");
+  return text.trim() ? { start: 0, text } : undefined;
 }
 
 export const defaultRunEventLogIo: RunEventLogIo = {
@@ -91,50 +133,42 @@ export const defaultRunEventLogIo: RunEventLogIo = {
     await mkdir(dirname(path), { recursive: true });
     const handle = await open(path, "a", 0o600);
     try {
-      await handle.write(line);
-      await handle.datasync();
+      await writeRunEventLine(handle, line);
     } finally {
       await handle.close();
     }
   },
   async repairTail(path) {
-    let size: number;
+    let handle: FileHandle;
     try {
-      size = (await stat(path)).size;
+      handle = await open(path, "r+");
     } catch (error) {
       if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return false;
       throw error;
     }
-    if (size === 0) return false;
-    const handle = await open(path, "r");
-    let last: number;
     try {
+      const { size } = await handle.stat();
+      if (size === 0) return false;
+      const tail = await lastNonblankLine(handle, size);
+      if (tail && !completeRecord(tail.text)) {
+        await handle.truncate(tail.start);
+        await handle.datasync();
+        return true;
+      }
       const byte = Buffer.alloc(1);
-      await handle.read(byte, 0, 1, size - 1);
-      last = byte[0]!;
+      if ((await handle.read(byte, 0, 1, size - 1)).bytesRead !== 1) {
+        throw new Error("Run event log changed while checking its tail");
+      }
+      if (byte[0] === 0x0a) return false;
+      // The last physical line is either valid or blank. Finish before appending.
+      if ((await handle.write("\n", size, "utf8")).bytesWritten !== 1) {
+        throw new Error("Run event newline repair made no write progress");
+      }
+      await handle.datasync();
+      return true;
     } finally {
       await handle.close();
     }
-    if (last === 0x0a) return false;
-    // Rare: only a crash mid-append leaves this. Read once and decide.
-    const content = await readFile(path);
-    const cut = content.lastIndexOf(0x0a) + 1;
-    const tail = content.subarray(cut).toString("utf8");
-    if (completeRecord(tail)) {
-      // Whole record, only its newline missing: the SDK's reader finds it,
-      // so keep it and finish the line.
-      const handle = await open(path, "a");
-      try {
-        await handle.write("\n");
-        await handle.datasync();
-      } finally {
-        await handle.close();
-      }
-      return true;
-    }
-    // A torn record the SDK's reader already skips: drop it.
-    await truncate(path, cut);
-    return true;
   },
 };
 
@@ -144,8 +178,14 @@ function completeRecord(text: string): boolean {
     return (
       typeof parsed === "object" &&
       parsed !== null &&
+      !Array.isArray(parsed) &&
       typeof parsed.runId === "string" &&
-      typeof parsed.seq === "number"
+      typeof parsed.seq === "number" &&
+      typeof parsed.offset === "string" &&
+      typeof parsed.eventType === "string" &&
+      typeof parsed.createdAt === "string" &&
+      (parsed.payloadRef === null || typeof parsed.payloadRef === "string") &&
+      (parsed.idempotencyKey === null || typeof parsed.idempotencyKey === "string")
     );
   } catch {
     return false;
@@ -253,11 +293,12 @@ export class RunEventAppendLog {
 
   /** One read of the file, through the SDK's own parser, for one run. */
   private async seed(runId: string): Promise<RunCursor> {
-    const events = await this.readRun(runId);
     const cursor: RunCursor = { lastSeq: 0, keys: new Map(), keyChars: 0, keysComplete: true };
-    for (const event of events) {
-      cursor.lastSeq = Math.max(cursor.lastSeq, event.seq);
-      if (event.idempotencyKey) this.rememberKey(cursor, event.idempotencyKey, event.seq);
+    for await (const events of this.readRun(runId)) {
+      for (const event of events) {
+        cursor.lastSeq = Math.max(cursor.lastSeq, event.seq);
+        if (event.idempotencyKey) this.rememberKey(cursor, event.idempotencyKey, event.seq);
+      }
     }
     this.runs.delete(runId);
     this.runs.set(runId, cursor);
@@ -269,8 +310,7 @@ export class RunEventAppendLog {
     return cursor;
   }
 
-  private async readRun(runId: string): Promise<readonly LocalAgentRunEventDocument[]> {
-    const items: LocalAgentRunEventDocument[] = [];
+  private async *readRun(runId: string): AsyncGenerator<readonly LocalAgentRunEventDocument[]> {
     let afterOffset: string | undefined;
     do {
       const page = await this.sdk.list({
@@ -278,10 +318,9 @@ export class RunEventAppendLog {
         limit: SEED_PAGE_LIMIT,
         ...(afterOffset ? { afterOffset } : {}),
       });
-      items.push(...page.items);
+      yield page.items;
       afterOffset = page.nextOffset;
     } while (afterOffset);
-    return items;
   }
 
   private rememberKey(cursor: RunCursor, key: string, seq: number): void {
@@ -314,7 +353,11 @@ export class RunEventAppendLog {
     }
     if (cursor.keysComplete) return undefined;
     // Past the bound: the file is the only complete record of this run's keys.
-    return (await this.readRun(runId)).find((event) => event.idempotencyKey === key);
+    for await (const events of this.readRun(runId)) {
+      const match = events.find((event) => event.idempotencyKey === key);
+      if (match) return match;
+    }
+    return undefined;
   }
 }
 

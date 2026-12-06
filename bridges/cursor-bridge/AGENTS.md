@@ -65,11 +65,14 @@ is Grok-only. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
 - The SDK's JSONL store rewrote all of `run_events.ndjson` on every stream
   update, so `src/run-event-log.ts` replaces its `runEvents.append` with an
   append-only writer (one line and one `fdatasync` per event, per-run sequence
-  and idempotency keys seeded from one read). Every other store write still
-  goes through the SDK. The file's whole-file rewrites (`runEvents.delete`,
+  and idempotency keys seeded by the SDK on a cursor miss). Other writes go
+  through the SDK. The file's whole-file rewrites (`runEvents.delete`,
   `runs.delete`) run on the writer's queue; never write that file another
   way. On an SDK bump, re-check it as `docs/development/upgrade-agents.md`
-  (Cursor) describes.
+  (Cursor) describes. Check the final nonblank record against the SDK's
+  validation rules before extending the log. The offline recovery test
+  re-adopts a seeded SDK run, drains saved and newly appended events, and
+  reads the terminal run record when the detached handle cannot wait.
 - `persistBarrier()` is a mandatory publication: it rejects when nothing
   reached disk, and prompt/steer dispatch, create, resume and identity-changing
   attach all wait for it. `schedulePersist()` is best-effort. Both share one

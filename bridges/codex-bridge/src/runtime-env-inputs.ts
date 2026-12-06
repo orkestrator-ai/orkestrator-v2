@@ -26,7 +26,8 @@
  * input this list misses.
  */
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 export const DEFAULT_RUNTIME_ENV_FILE = "/tmp/orkestrator-ai/runtime-env.sh";
@@ -145,25 +146,52 @@ export function commonRuntimeDirectories(lookup: (name: string) => string | unde
   return dirs;
 }
 
+/** Missing snapshots are normal; unreadable or unbounded ones bypass the memo. */
+async function readSnapshot(path: string): Promise<string | undefined> {
+  try {
+    if (!(await stat(path)).isFile()) return undefined;
+    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const before = await handle.stat();
+      if (!before.isFile() || before.size > MAX_SNAPSHOT_BYTES) return undefined;
+      const bytes = Buffer.alloc(before.size);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (bytesRead === 0) return undefined;
+        offset += bytesRead;
+      }
+      // Some pseudo-files report a size of zero while still returning data.
+      if (
+        before.size < MAX_SNAPSHOT_BYTES &&
+        (await handle.read(Buffer.alloc(1), 0, 1, before.size)).bytesRead !== 0
+      )
+        return undefined;
+      const after = await handle.stat();
+      if (after.size !== before.size || after.ctimeMs !== before.ctimeMs) return undefined;
+      return bytes.toString("utf8");
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" ? "" : undefined;
+  }
+}
+
 /**
- * Fingerprint the script's inputs for a script started with `env`. Never
- * throws: an unreadable input is fingerprinted as such.
+ * Fingerprint the script's inputs for a script started with `env`.
+ * Skip memoisation when the snapshot cannot be read safely in full.
  */
 export async function runtimeEnvironmentInputs(
   scriptPath: string,
   env: NodeJS.ProcessEnv,
-): Promise<RuntimeEnvironmentInputs> {
+): Promise<RuntimeEnvironmentInputs | undefined> {
   const snapshotPath = env.ORKESTRATOR_RUNTIME_ENV_FILE || DEFAULT_RUNTIME_ENV_FILE;
   const bashEnvPath = env.ORKESTRATOR_BASH_ENV_FILE || DEFAULT_BASH_ENV_FILE;
   const credentialPath = env.ORKESTRATOR_GITHUB_CREDENTIAL_FILE || DEFAULT_GITHUB_CREDENTIAL_FILE;
 
-  let snapshotText = "";
-  try {
-    const bytes = await readFile(snapshotPath);
-    snapshotText = bytes.subarray(0, MAX_SNAPSHOT_BYTES).toString("utf8");
-  } catch {
-    // Absent or unreadable; its stat below records which.
-  }
+  const snapshotText = await readSnapshot(snapshotPath);
+  if (snapshotText === undefined) return undefined;
   const snapshot = parseRuntimeEnvSnapshot(snapshotText);
   // The snapshot's soft exports apply only where the environment has none.
   const lookup = (name: string) => env[name] || snapshot.exports.get(name) || undefined;

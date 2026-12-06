@@ -41,7 +41,7 @@ part.
 
 - [x] Re-open each cited site on the current tree, and re-read the pinned `@cursor/sdk` bundle for B-1 (the pin may have moved). Record drift in Notes.
 - [x] **B-1, measure.** With a fake Cursor run (no provider call), count bytes read and written and fsyncs per stream update at a `run_events.ndjson` of 1 MB and 10 MB. Record the figures.
-- [x] **B-1, fix.** In the existing store proxy, replace `runEvents.append` with an append-only writer: per-run sequence and idempotency keys held in memory (seeded from one read of the file at start), one appended line per event, the same record shape the SDK reads back. See Decisions.
+- [x] **B-1, fix.** In the existing store proxy, replace `runEvents.append` with an append-only writer: per-run sequence and idempotency keys held in memory (seeded through the SDK on each cursor miss; see the open tradeoff below), one appended line per event, the same record shape the SDK reads back. See Decisions.
 - [x] **B-1, upstream.** Draft a report for Cursor under `docs/upstream-issues/` (one file, with the "Before filing" checklist). Only the user files it.
 - [ ] **B-2.** Keep shell command details in memory and persist only when a background task correlates with the command, or coalesce queued updates per session. Do not await the durable write in PreToolUse. Reclaim staging files once at start-up, or only on `EEXIST`. See Decisions.
 - [x] **B-6.** Memoise the small derived `PersistedSessionMeta` per rollout path, keyed on size and mtime, with a count bound; read heads with bounded concurrency.
@@ -99,7 +99,7 @@ streams only.
 ## Needs live evidence or user approval
 
 - The upstream report is filed by the user only.
-- A real Cursor run to confirm recovery end to end is a paid provider call; ask before running one.
+- Live-provider confirmation of Cursor recovery still needs an authorized paid run. The offline test drives the bridge recovery and the real SDK store and stream with a seeded local run.
 - The durability changes in Decisions 2 need the maintainer's sign-off before they merge.
 
 ## Notes
@@ -159,9 +159,16 @@ small assistant text delta each, into a file of earlier runs' events:
 | SDK (before) | 10.0 MB | 10,000,830 B / 10,000,631 B / 1 | 10,011,814 B / 10,011,625 B / 1 |
 | append-only (after) | 10.0 MB | 10,000,545 B / 515 B / 1 | 116 B / 480 B / 1 |
 
-The first update of a run reads the file once to seed that run's sequence and
-keys; every later one writes one line. One sync per event is kept on purpose,
-so an event the SDK would have found after a crash is still found.
+**B-1, open tradeoff.** A cold or evicted run still seeds through the SDK's
+`list`, which reparses the entire file. Retaining this path keeps the SDK's
+replay ordering and corruption checks in charge and bounds the bridge's
+cursor memory. A shared startup scan would need its own reader and a way to
+distinguish a new run from an evicted one. The mixed-workload benchmark
+interleaved 10 new runs with 50 updates to a tracked run. For a 1 MB history,
+the mean read was 1,014,151 B on the first update of each new run and 110 B
+on later tracked updates. For a 10 MB history, those means were 10,014,357 B
+and 113 B. The reads include the measurement counter overhead. Later tracked
+updates wrote 480 B and synced once at either size.
 
 **B-1, what changed.** `bridges/cursor-bridge/src/run-event-log.ts` wraps the
 store (`withAppendOnlyRunEvents`, inside the orphan observer in
@@ -170,14 +177,18 @@ and idempotency keys in memory (at most 64 runs, at most 1,024 keys and
 64 Ki characters of keys per run; past a bound it falls back to the file),
 seeded through the SDK's own `list`; one line per event in the SDK's record
 shape, `fdatasync`ed. `runEvents.delete` and `runs.delete` run on the same
-queue and forget the remembered runs. The first append of a process, and the
-first after a failed append, repairs a torn last line (truncated) or a whole
-record missing its newline (kept). The SDK-bump re-check is in
+queue and forget the remembered runs. The first append and the first after
+a failed append check the final nonblank record against the SDK's schema.
+An invalid final record is dropped, and a valid record missing its newline
+is kept and terminated. Short writes finish the UTF-8 buffer before the
+event is acknowledged. The SDK-bump re-check is in
 `docs/development/upgrade-agents.md` (Cursor, step 2) and
-`bridges/cursor-bridge/AGENTS.md`. The replay test compares the two writers
-through `runEvents.list` (the call the stream drain and `recoverActiveRun`
-read through) and `decodeLocalRunStreamEvent`; no SDK run was driven, because
-a real run needs a provider (see Needs live evidence).
+`bridges/cursor-bridge/AGENTS.md`. The store tests compare SDK list and
+decode results for both writers. An offline recovery test uses the real
+SDK to write events, then drives the bridge's `resumeSession` through
+replay, tailing a new event and terminal settlement against a reopened
+store. Recovery re-reads the terminal run record when the detached SDK
+handle cannot wait.
 
 **B-1, upstream.** Draft at
 [`docs/upstream-issues/cursor-sdk-jsonl-run-events-append-rewrites-file.md`](../../docs/upstream-issues/cursor-sdk-jsonl-run-events-append-rewrites-file.md),
@@ -199,12 +210,15 @@ no time-based expiry, at most 8,192 entries and 8 MiB estimated. Per-caller
 fallbacks (index title, `updatedAt`) are applied on every read, not memoised.
 The catalogue reads heads 8 at a time and folds them in walk order. The
 catalogue's own 2 s TTL and invalidations are unchanged; a rebuild now costs
-a `stat` per unchanged rollout.
+a `stat` per unchanged resident rollout. At capacity the memo bypasses new
+entries to retain hits on repeated catalogue walks. Failed reads are retried
+on the next walk.
 
 **B-7.** `bridges/cursor-bridge/src/transcript.ts` keeps each row's
 per-sub-agent child byte totals; `noteRowRevised` (which `rowChanged` and
 every in-place row change call) drops them, as does a replaced or
-shortened part array or a new transcript epoch. At most 256 rows per session.
+shortened part array, whole-row eviction or a new transcript epoch. At most
+256 rows per session.
 A child group whose remembered total is inside its budget is not serialised.
 
 **B-11.** `bridges/codex-bridge/src/runtime-env-inputs.ts` fingerprints what
@@ -214,7 +228,10 @@ tool directory the script probes, and the environment it starts with.
 `refreshRuntimeEnvironment` skips the shell when the fingerprint matches the
 last successful read and that read is under 5 minutes old (a backstop for an
 input this list misses). A read during which an input moved is not
-remembered. A test checks the list against `docker/runtime-env.sh`.
+remembered. Snapshot reads require a regular file of at most 256 KiB. A
+managed credential read failure, or an older installed helper that cannot
+confirm the read, also bypasses the memo. An empty credential file still
+revokes the token. A test checks the list against `docker/runtime-env.sh`.
 
 **Not changed: branch name.** The pipeline created the branch
 `bridge-write-paths-cfeda51153be-r1`, without the ID. It was left as it is so

@@ -20,7 +20,7 @@ Measured on 2026-12-06 with `@cursor/sdk` 1.5.3, Bun 1.4.4, Linux x86-64:
 | 1.0 MB | 1,011,375 | 1,011,711 | 1 |
 | 10.0 MB | 10,011,814 | 10,011,625 | 1 |
 
-The same workload through an append-only writer (one appended line per event, per-run sequence and idempotency keys kept in memory after one read of the run's events) reads nothing and writes about 480 bytes per append, with one `fdatasync`.
+The same workload through an append-only writer (one appended line per event, per-run sequence and idempotency keys kept in memory after one read of the run's events) reads no event data on tracked updates and writes about 480 bytes per append, with one `fdatasync`. On a cursor miss it still uses the SDK's list, which reads the shared log.
 
 **Expected.** An append whose cost does not grow with the file: open in append mode, write one line, sync it; keep each run's last sequence and idempotency keys in memory (seeded from one read), and serialise appends with the store's whole-file rewrites (`runEvents.delete`, and `runs.delete`, which deletes its runs' events).
 

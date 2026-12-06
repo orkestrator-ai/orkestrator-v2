@@ -10,9 +10,9 @@
  * and inode are the ones they were read at; a rebuild then costs one `stat`
  * per unchanged rollout instead of an open and a 64 KiB read.
  *
- * There is no time-based expiry: an unchanged file is never re-read. Bounded
- * by count and by an estimate of retained bytes, oldest-used first. A file
- * that cannot be stat'ed is not memoised.
+ * Resident entries are reused without a time-based expiry. When the count or
+ * byte budget fills, bypass new admissions so repeated catalogue walks cannot
+ * churn the whole resident set. Failed stats and reads are not memoised.
  */
 import { stat } from "node:fs/promises";
 
@@ -78,11 +78,12 @@ function forget(path: string): void {
 
 /**
  * The head facts of `path`, from the memo when the file is unchanged since
- * they were read, otherwise from `readHead` (which must read only the head).
+ * they were read, otherwise from `readHead`. A successful headerless read
+ * returns null; an I/O failure returns undefined and is eligible for retry.
  */
 export async function readSessionHeadFacts(
   path: string,
-  readHead: (path: string) => Promise<SessionHeadFacts | null>,
+  readHead: (path: string) => Promise<SessionHeadFacts | null | undefined>,
 ): Promise<SessionHeadFacts | null> {
   let identity: FileIdentity;
   try {
@@ -93,29 +94,19 @@ export async function readSessionHeadFacts(
     // the same absence it always did.
     forget(path);
     headReads += 1;
-    return readHead(path);
+    return (await readHead(path)) ?? null;
   }
   const cached = memo.get(path);
-  if (cached && sameFile(cached, identity)) {
-    // Most recently used last, so the bounds evict the coldest first.
-    memo.delete(path);
-    memo.set(path, cached);
-    return cached.facts;
-  }
+  if (cached && sameFile(cached, identity)) return cached.facts;
   forget(path);
   headReads += 1;
   const facts = await readHead(path);
-  // A concurrent read of the same path may have stored its result meanwhile.
-  forget(path);
+  if (facts === undefined) return null;
   const bytes = estimateBytes(path, facts);
-  if (bytes > maxBytes) return facts;
+  // A concurrent read may already have admitted this path.
+  if (memo.has(path) || memo.size >= maxEntries || memoBytes + bytes > maxBytes) return facts;
   memo.set(path, { ...identity, facts, bytes });
   memoBytes += bytes;
-  while (memo.size > maxEntries || memoBytes > maxBytes) {
-    const oldest = memo.keys().next().value;
-    if (oldest === undefined) break;
-    forget(oldest);
-  }
   return facts;
 }
 

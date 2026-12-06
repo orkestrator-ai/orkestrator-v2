@@ -4,7 +4,7 @@
  * one appended line per event, and the SDK's readers find what it wrote.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -22,6 +22,7 @@ import {
   RunEventAppendLog,
   defaultRunEventLogIo,
   withAppendOnlyRunEvents,
+  writeRunEventLine,
   type RunEventLogIo,
 } from "./run-event-log.js";
 
@@ -330,6 +331,74 @@ describe("append-only run events", () => {
     expect((await replay(new JsonlLocalAgentStore(root), "run-1", 100)).map((d) => d.seq)).toEqual([
       1, 2, 3, 4,
     ]);
+  });
+
+  test.each(['{"runId":"run-1","seq":2}', "not json\n\r\n  \n", '{"runId":"run-1","seq":2}\n'])(
+    "repairs the SDK-invalid final record %j",
+    async (tail) => {
+      const root = await tempRoot();
+      const sdk = new JsonlLocalAgentStore(root);
+      await sdk.runEvents.append(event("run-1", 0));
+      await sdk.runEvents.append(event("other-run", 0));
+      const path = join(root, RUN_EVENTS_FILE);
+      const intact = await readFile(path, "utf8");
+      await writeFile(path, intact + tail);
+      expect(await replay(sdk, "run-1")).toHaveLength(1);
+      const store = withAppendOnlyRunEvents(new JsonlLocalAgentStore(root), root);
+      expect((await store.runEvents.append(event("run-1", 1))).seq).toBe(2);
+      expect((await replay(sdk, "run-1")).map((d) => d.seq)).toEqual([1, 2]);
+      expect(await replay(sdk, "other-run")).toHaveLength(1);
+    },
+  );
+
+  test("continues a short UTF-8 write and repairs the tail after zero progress", async () => {
+    const root = await tempRoot();
+    let stopAfterFirstWrite = false;
+    const io: RunEventLogIo = {
+      ...defaultRunEventLogIo,
+      async appendLine(path, line) {
+        const handle = await open(path, "a");
+        try {
+          await writeRunEventLine(
+            {
+              write: (async (buffer: Buffer, offset: number, length: number) => {
+                if (offset > 0 && stopAfterFirstWrite) return { bytesWritten: 0, buffer };
+                // Split the two-byte é across writes.
+                const count = offset === 0 ? buffer.indexOf(Buffer.from("é")) + 1 : length;
+                return handle.write(buffer, offset, count);
+              }) as typeof handle.write,
+              datasync: () => handle.datasync(),
+            },
+            line,
+          );
+        } finally {
+          await handle.close();
+        }
+      },
+    };
+    const sdk = new JsonlLocalAgentStore(root);
+    const store = withAppendOnlyRunEvents(sdk, root, io);
+    const first = await store.runEvents.append(event("run-1", 0));
+    stopAfterFirstWrite = true;
+    await expect(store.runEvents.append(event("run-1", 4))).rejects.toThrow("no write progress");
+    stopAfterFirstWrite = false;
+    const next = await store.runEvents.append(event("run-1", 8));
+    expect(next.seq).toBe(2);
+    expect(await replay(sdk, "run-1")).toEqual([first, next]);
+  });
+
+  test("seeds from a large single SDK page without spreading arguments", async () => {
+    const root = await tempRoot();
+    const sdk = new JsonlLocalAgentStore(root);
+    const stored = await sdk.runEvents.append(event("long-run", 0));
+    const largePage = Array<LocalAgentRunEventDocument>(1_000_000).fill(stored);
+    largePage[largePage.length - 1] = { ...stored, seq: largePage.length };
+    const log = new RunEventAppendLog(root, {
+      append: async () => stored,
+      delete: async () => undefined,
+      list: async () => ({ items: largePage }),
+    });
+    expect((await log.append(event("long-run", 4))).seq).toBe(1_000_001);
   });
 
   test("a failed append re-checks the tail and re-seeds the run", async () => {

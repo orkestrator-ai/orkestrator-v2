@@ -85,6 +85,7 @@ interface Result {
   firstRead: number;
   firstWritten: number;
   firstFsyncs: number;
+  newRunRead: number;
   steadyRead: number;
   steadyWritten: number;
   steadyFsyncs: number;
@@ -107,22 +108,27 @@ async function measure(writer: "sdk" | "append-only", targetBytes: number): Prom
             },
             repairTail: (target: string) => defaultRunEventLogIo.repairTail(target),
           });
-    const sample = async (index: number) => {
+    const sample = async (runId: string, index: number) => {
       const before = await io();
       const syncsBefore = fsyncs + datasyncs;
-      await store.runEvents.append(delta("run-live", index));
+      await store.runEvents.append(delta(runId, index));
       const after = await io();
-      // Minus the two small /proc reads themselves.
+      // Includes the counter read overhead.
       return {
         read: after.read - before.read,
         written: after.written - before.written,
         syncs: fsyncs + datasyncs - syncsBefore,
       };
     };
-    const first = await sample(0);
+    const first = await sample("run-live", 0);
+    const newRuns = 10;
+    let newRunRead = 0;
     const steady = { read: 0, written: 0, syncs: 0 };
     for (let index = 1; index <= UPDATES; index += 1) {
-      const one = await sample(index);
+      if (index % (UPDATES / newRuns) === 0) {
+        newRunRead += (await sample(`new-run-${index}`, 0)).read;
+      }
+      const one = await sample("run-live", index);
       steady.read += one.read;
       steady.written += one.written;
       steady.syncs += one.syncs;
@@ -134,6 +140,7 @@ async function measure(writer: "sdk" | "append-only", targetBytes: number): Prom
       firstRead: first.read,
       firstWritten: first.written,
       firstFsyncs: first.syncs,
+      newRunRead: Math.round(newRunRead / newRuns),
       steadyRead: Math.round(steady.read / UPDATES),
       steadyWritten: Math.round(steady.written / UPDATES),
       steadyFsyncs: steady.syncs / UPDATES,
@@ -150,13 +157,13 @@ for (const target of [1_000_000, 10_000_000]) {
   }
 }
 console.log(
-  "| Writer | File | First update: read / written / fsyncs | Each later update (mean of 50): read / written / fsyncs |",
+  "| Writer | File | First update: read / written / fsyncs | New run after startup (mean of 10): read | Each later update (mean of 50): read / written / fsyncs |",
 );
-console.log("| --- | --- | --- | --- |");
+console.log("| --- | --- | --- | --- | --- |");
 for (const result of results) {
   console.log(
     `| ${result.writer} | ${(result.fileBytes / 1_000_000).toFixed(1)} MB | ` +
-      `${result.firstRead} B / ${result.firstWritten} B / ${result.firstFsyncs} | ` +
+      `${result.firstRead} B / ${result.firstWritten} B / ${result.firstFsyncs} | ${result.newRunRead} B | ` +
       `${result.steadyRead} B / ${result.steadyWritten} B / ${result.steadyFsyncs} |`,
   );
 }

@@ -317,9 +317,10 @@ export async function getSessionMetaFromTranscriptPath(
 /** Reads only the head; memoised per file by `readSessionHeadFacts`. */
 async function readSessionHeadFactsUncached(
   transcriptPath: string,
-): Promise<SessionHeadFacts | null> {
-  const { records } = await readTranscriptHead(transcriptPath);
-  const sessionMetaRecord = records.find((record) => record.type === "session_meta");
+): Promise<SessionHeadFacts | null | undefined> {
+  const head = await readTranscriptHead(transcriptPath);
+  if (!head) return undefined;
+  const sessionMetaRecord = head.records.find((record) => record.type === "session_meta");
 
   if (!sessionMetaRecord?.payload) {
     return null;
@@ -333,7 +334,7 @@ async function readSessionHeadFactsUncached(
   }
 
   let firstUserText: string | null = null;
-  for (const record of records) {
+  for (const record of head.records) {
     if (
       record.type !== "response_item" ||
       record.payload?.type !== "message" ||

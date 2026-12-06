@@ -2874,11 +2874,12 @@ trusting a green result.
    the record shape and key order, `offset` as the decimal sequence, the
    sequence rule (largest of the run's sequences plus one), the idempotency
    rule (an existing record with the same run and a truthy key is returned,
-   not appended), the reader's tolerance of an unparsable last line, and the
-   set of methods that rewrite `run_events.ndjson` (`runEvents.delete`, and
+   not appended), the validation rules for the reader's final nonblank line,
+   and the methods that rewrite `run_events.ndjson` (`runEvents.delete` and
    `runs.delete` through its own reference to the event store).
-   `src/run-event-log.test.ts` compares the two writers on the pinned SDK. If
-   the new SDK's append no longer rewrites the file, drop the wrapper; then
+   `src/run-event-log.test.ts` compares the two writers on the pinned SDK, and
+   `src/run-event-recovery.test.ts` drives bridge recovery and SDK stream drain
+   against a seeded run. If the new SDK appends in place, drop the wrapper,
    re-run `bun bridges/cursor-bridge/scripts/measure-run-events.ts` and update
    [`docs/upstream-issues/cursor-sdk-jsonl-run-events-append-rewrites-file.md`](../upstream-issues/cursor-sdk-jsonl-run-events-append-rewrites-file.md).
 

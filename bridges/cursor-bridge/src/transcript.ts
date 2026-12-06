@@ -108,6 +108,15 @@ export function boundTranscript(state: SessionState): boolean {
   }
   // Notes the retained rows that shed parts from their front.
   const trimmed = bounds.boundTranscript(state);
+  if (trimmed) {
+    const totals = childByteTotals.get(state);
+    if (totals?.size) {
+      const retained = new Set(state.messages.map((row) => row.id));
+      for (const id of Array.from(totals.keys())) {
+        if (!retained.has(id)) totals.delete(id);
+      }
+    }
+  }
   if (trimmed || childTrimmed) forgetEvictedOpenText(state);
   return trimmed || childTrimmed;
 }
@@ -520,12 +529,6 @@ function parentsByRow(
 export const chargeTranscript = bounds.chargeTranscript;
 
 /**
- * The notice left where a sub-agent's oldest steps were dropped.
- *
- * Worded like the ACP bridge's trim notice, and keyed by `sourcePartId` so a
- * repeated trim moves one notice rather than stacking several.
- */
-/**
  * Encoded bytes of each sub-agent's nested parts, per row (efficiency item
  * 2006, B-7).
  *
@@ -582,6 +585,12 @@ function childTotalsFor(state: SessionState, message: BridgeMessage): Map<string
   return entry.bytes;
 }
 
+/**
+ * The notice left where a sub-agent's oldest steps were dropped.
+ *
+ * Worded like the ACP bridge's trim notice, and keyed by `sourcePartId` so a
+ * repeated trim moves one notice rather than stacking several.
+ */
 export const CHILD_TRIM_NOTICE =
   "[Earlier steps of this sub-agent were dropped: it reached the transcript display limit.]";
 

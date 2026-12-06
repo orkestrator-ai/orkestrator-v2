@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { buildTranscriptCatalog, getSessionMetaFromTranscriptPath } from "./rollout.js";
 import {
   getSessionHeadMemoStatsForTesting,
+  readSessionHeadFacts,
   resetSessionHeadMemoForTesting,
 } from "./session-head-memo.js";
 
@@ -110,15 +111,29 @@ describe("the rollout head memo", () => {
 
   test("a rollout with no session header is remembered as such until it changes", async () => {
     const root = await codexHome();
-    const path = join(root, "sessions", "headless.jsonl");
+    const path = join(root, "sessions", "2026", "12", "06", "headless.jsonl");
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, `${JSON.stringify({ type: "event_msg", payload: {} })}\n`);
     expect(await getSessionMetaFromTranscriptPath(path)).toBeNull();
     expect(await getSessionMetaFromTranscriptPath(path)).toBeNull();
     expect(getSessionHeadMemoStatsForTesting().headReads).toBe(1);
     await writeRollout(root, "headless");
-    const rewritten = join(root, "sessions", "2026", "12", "06", "headless.jsonl");
-    expect((await getSessionMetaFromTranscriptPath(rewritten))?.id).toBe("headless");
+    expect((await getSessionMetaFromTranscriptPath(path))?.id).toBe("headless");
+  });
+
+  test("retries a failed head read with the same stat identity", async () => {
+    const root = await codexHome();
+    const path = await writeRollout(root, "thread-retry");
+    let reads = 0;
+    const readHead = async () => {
+      reads += 1;
+      return reads === 1 ? undefined : { id: "thread-retry" };
+    };
+    expect(await readSessionHeadFacts(path, readHead)).toBeNull();
+    expect(getSessionHeadMemoStatsForTesting().entries).toBe(0);
+    expect(await readSessionHeadFacts(path, readHead)).toEqual({ id: "thread-retry" });
+    expect(await readSessionHeadFacts(path, readHead)).toEqual({ id: "thread-retry" });
+    expect(reads).toBe(2);
   });
 
   test("never exceeds its count bound, or its byte bound", async () => {
@@ -127,9 +142,9 @@ describe("the rollout head memo", () => {
     for (let index = 0; index < 9; index += 1) await writeRollout(root, `thread-${index}`);
     await buildTranscriptCatalog();
     expect(getSessionHeadMemoStatsForTesting().entries).toBe(5);
-    // The evicted ones are read again; the bound holds after that too.
+    // The same walk order preserves five hits instead of cycling the memo.
     await buildTranscriptCatalog();
-    expect(getSessionHeadMemoStatsForTesting().entries).toBeLessThanOrEqual(5);
+    expect(getSessionHeadMemoStatsForTesting()).toMatchObject({ entries: 5, headReads: 13 });
 
     resetSessionHeadMemoForTesting({ bytes: 2_000 });
     await buildTranscriptCatalog();

@@ -23,6 +23,8 @@ const execFile = promisify(execFileCallback);
 
 export const RUNTIME_ENV_SCRIPT_ENV = "ORKESTRATOR_RUNTIME_ENV_SCRIPT";
 export const DEFAULT_RUNTIME_ENV_SCRIPT = "/usr/local/bin/orkestrator-runtime-env.sh";
+// Shell-local status, emitted before env and never applied to process.env.
+const RUNTIME_ENV_READ_OK = "orkestrator-runtime-env-read-ok";
 
 /**
  * Credential variables whose absence is authoritative. Unlike optional PATH
@@ -152,7 +154,14 @@ export async function refreshRuntimeEnvironment(
       "/bin/sh",
       [
         "-c",
-        `if [ -f "$${RUNTIME_ENV_SCRIPT_ENV}" ]; then . "$${RUNTIME_ENV_SCRIPT_ENV}" 2>/dev/null || true; orkestrator_source_runtime_env 2>/dev/null || true; fi; env`,
+        `if [ ! -f "$${RUNTIME_ENV_SCRIPT_ENV}" ]; then
+           printf '%s\\n' '${RUNTIME_ENV_READ_OK}'
+         elif . "$${RUNTIME_ENV_SCRIPT_ENV}" 2>/dev/null &&
+              orkestrator_source_runtime_env 2>/dev/null &&
+              [ "\${orkestrator_github_credential_read:-}" = ok ]; then
+           printf '%s\\n' '${RUNTIME_ENV_READ_OK}'
+         fi
+         env`,
       ],
       {
         env: scriptEnv(),
@@ -171,8 +180,9 @@ export async function refreshRuntimeEnvironment(
     // PATH changes which directories are probed), nothing is remembered and
     // the next dispatch reads again, rather than trusting a read that may
     // predate the change.
+    if (!before || !stdout.startsWith(`${RUNTIME_ENV_READ_OK}\n`)) return;
     const after = await runtimeEnvironmentInputs(runtimeEnvScript, scriptEnv());
-    if (before && after.files === before.files) {
+    if (after?.files === before.files) {
       lastReads.set(run, { files: after.files, env: after.env, at: now() });
     }
   } catch (error) {

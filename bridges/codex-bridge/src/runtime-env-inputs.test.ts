@@ -17,6 +17,7 @@ import {
   RUNTIME_ENV_REREAD_BACKSTOP_MS,
   commonRuntimeDirectories,
   parseRuntimeEnvSnapshot,
+  runtimeEnvironmentInputs,
   unquoteShellWord,
 } from "./runtime-env-inputs.js";
 
@@ -81,7 +82,7 @@ function echoingShell() {
       const env = Object.entries(process.env)
         .map(([name, value]) => `${name}=${value ?? ""}`)
         .join("\n");
-      return { stdout: env, stderr: "" };
+      return { stdout: `orkestrator-runtime-env-read-ok\n${env}`, stderr: "" };
     }) as unknown as typeof execFile,
   };
   return shell;
@@ -178,12 +179,67 @@ describe("the runtime environment re-read", () => {
     const racing = (async () => {
       spawns += 1;
       if (spawns === 1) writeFileSync(process.env.ORKESTRATOR_GITHUB_CREDENTIAL_FILE!, "mid-read");
-      return { stdout: "", stderr: "" };
+      return { stdout: "orkestrator-runtime-env-read-ok\n", stderr: "" };
     }) as unknown as typeof execFile;
     await refreshRuntimeEnvironment(racing);
     await refreshRuntimeEnvironment(racing);
     await refreshRuntimeEnvironment(racing);
     expect(spawns).toBe(2);
+  });
+
+  test("refresh bypasses the memo for a FIFO or an oversized snapshot", async () => {
+    const snapshot = process.env.ORKESTRATOR_RUNTIME_ENV_FILE!;
+    mkdirSync(join(dir, "state"), { recursive: true });
+    await execFile("mkfifo", [snapshot]);
+    const shell = echoingShell();
+    await refreshRuntimeEnvironment(shell.run);
+    expect(await runtimeEnvironmentInputs(REPOSITORY_SCRIPT, process.env)).toBeUndefined();
+    rmSync(snapshot);
+    writeFileSync(snapshot, Buffer.alloc(256 * 1024 + 1));
+    await refreshRuntimeEnvironment(shell.run);
+    await refreshRuntimeEnvironment(shell.run);
+    expect(await runtimeEnvironmentInputs(REPOSITORY_SCRIPT, process.env)).toBeUndefined();
+    expect(shell.spawns).toBe(3);
+  });
+
+  test("retries a transient GitHub credential read failure inside a successful shell", async () => {
+    const credential = process.env.ORKESTRATOR_GITHUB_CREDENTIAL_FILE!;
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(credential, "test-rotated-token");
+    // Run the real helper with a cat that fails once. Neither the credential
+    // file nor the helper changes between refreshes.
+    writeFileSync(
+      process.env.ORKESTRATOR_RUNTIME_ENV_SCRIPT!,
+      [
+        "cat() {",
+        '  if [ "$1" = "$ORKESTRATOR_GITHUB_CREDENTIAL_FILE" ] &&',
+        '     [ "$FAIL_CREDENTIAL_READ" = yes ]; then return 1; fi',
+        '  command cat "$@"',
+        "}",
+        `. '${REPOSITORY_SCRIPT}'`,
+      ].join("\n"),
+    );
+    let spawns = 0;
+    const counting = (async (file: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      spawns += 1;
+      return execFile(file, args, {
+        ...options,
+        env: { ...options.env, FAIL_CREDENTIAL_READ: spawns === 1 ? "yes" : "no" },
+      });
+    }) as typeof execFile;
+    // Precreate the file the helper otherwise writes on the first refresh.
+    writeFileSync(process.env.ORKESTRATOR_BASH_ENV_FILE!, "");
+    process.env.GITHUB_TOKEN = "test-stale-token";
+    await refreshRuntimeEnvironment(counting);
+    expect(process.env.GITHUB_TOKEN).toBeUndefined();
+    await refreshRuntimeEnvironment(counting);
+    expect(process.env.GITHUB_TOKEN).toBe("test-rotated-token");
+    expect(spawns).toBe(2);
+    writeFileSync(credential, "");
+    await refreshRuntimeEnvironment(counting);
+    expect(process.env.GITHUB_TOKEN).toBeUndefined();
+    await refreshRuntimeEnvironment(counting);
+    expect(spawns).toBe(3);
   });
 
   test("the real script: unchanged inputs spawn once, a new tool directory is picked up", async () => {

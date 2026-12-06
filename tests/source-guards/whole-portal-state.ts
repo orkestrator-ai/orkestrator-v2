@@ -20,7 +20,7 @@ function bringsWholeState(reference: ModuleReference): boolean {
   );
 }
 
-/** Item 1004's remaining consumers sit in the shrink-only baseline. */
+/** Item 1004's three remaining consumers sit in the shrink-only baseline; item 2010 moves them. */
 export const wholePortalState: SourceGuard = {
   id: "whole-portal-state",
   advice: "Use useFederationScope and a portal selector instead of importing useFederation.",

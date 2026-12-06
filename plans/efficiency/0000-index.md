@@ -13,10 +13,12 @@ the work.
   the cited line). The code behind a finding marked *measured* or *re-checked*
   was also opened a second time. Findings marked *traced* were read by one
   reviewer only, so each item's first box is to re-open its sites.
-- **Item count:** 18 items in 3 phases. All 107 findings of the report are
+- **Item count:** 19 items in 3 phases. All 107 findings of the report are
   assigned to exactly one item, except V-1, which is split between
   [1005](1005-validation-plan-and-tooling.md) and
-  [3004](3004-test-concurrency.md).
+  [3004](3004-test-concurrency.md), and R-4, which is split between
+  [2009](2009-multi-machine-relay-and-projections.md) and
+  [2010](2010-shell-federation-selectors.md) (added 2026-12-06).
 
 ## How to use this board
 
@@ -61,7 +63,7 @@ the work.
 | Phase | What it holds | Items |
 | --- | --- | --- |
 | 1, small and local | Fixes whose mechanism is plain and whose change is confined to a few files each. No baseline needed. | 1001–1005 |
-| 2, medium projects | Changes across several files or with a new small mechanism. Most need a counter or a test seam first. | 2001–2009 |
+| 2, medium projects | Changes across several files or with a new small mechanism. Most need a counter or a test seam first. | 2001–2010 |
 | 3, structural | Changes to ordering, cadence or build shape. Measure before changing. | 3001–3004 |
 
 ## What can run in parallel
@@ -110,6 +112,8 @@ second.
 | [1002](1002-backend-process-spawns-and-idle-sweeps.md) | [2001](2001-row-level-store-writes.md) | `apps/backend/src/core/commands/pr-monitor.ts` |
 | [1004](1004-shell-rerenders-and-polls.md) | [2003](2003-startup-bundle-and-cli-load.md) | `AppDialogHost.tsx`, `AgentInfoButton.tsx`, the action bar |
 | [1004](1004-shell-rerenders-and-polls.md) | [2004](2004-transcript-row-identity.md) | `VirtualizedMessageList.tsx`, `NativeMessage.*` |
+| [1004](1004-shell-rerenders-and-polls.md) | [2010](2010-shell-federation-selectors.md) | `HierarchicalSidebar.tsx`, `AgentInfoButton.tsx`, `AppDialogHost.tsx` |
+| [2010](2010-shell-federation-selectors.md) | [2003](2003-startup-bundle-and-cli-load.md) | `AppDialogHost.tsx`, `AgentInfoButton.tsx` |
 | [2002](2002-container-read-and-start-path.md) | [2005](2005-pipeline-and-observer-reads.md) | `push/native-session-push-topic.ts`, `native-agent/session-operations.ts` |
 | [1005](1005-validation-plan-and-tooling.md) | [2007](2007-ci-caches-and-job-gating.md), [3004](3004-test-concurrency.md) | `scripts/test-all.ts`, `turbo.json`, `mise.toml` |
 
@@ -135,7 +139,8 @@ second.
 | 2006 | [2006-bridge-write-paths.md](2006-bridge-write-paths.md) | not-started | — | B-1, B-2, B-6, B-7, B-11 | Append-only run events for Cursor, no per-Bash-call preference rewrites for Claude, cached rollout metadata and environment reads for Codex. |
 | 2007 | [2007-ci-caches-and-job-gating.md](2007-ci-caches-and-job-gating.md) | not-started | 1005 | V-3, V-4, V-5, V-6 | Restore Turbo and install caches in CI, path-gate the narrow jobs, make bridge vendoring its own cached task, narrow build cache keys. |
 | 2008 | [2008-gateway-and-terminal-per-frame-work.md](2008-gateway-and-terminal-per-frame-work.md) | not-started | 1001 | G-2, G-4, G-7, G-8, G-9, G-10, U-11 | Update the terminal stream filter in place; serialise a terminal checkpoint once; remove repeated serialising and measuring per frame and per PTY chunk. |
-| 2009 | [2009-multi-machine-relay-and-projections.md](2009-multi-machine-relay-and-projections.md) | done | — | G-1, G-3, G-6, G-11, R-4, R-7 | Compress relayed responses, stop whole-node re-reads on one mail change, read only the node an event names, compute machine views once. |
+| 2009 | [2009-multi-machine-relay-and-projections.md](2009-multi-machine-relay-and-projections.md) | done | — | G-1, G-3, G-6, G-11, R-4 (except 2010's part), R-7 | Compress relayed responses, stop whole-node re-reads on one mail change, read only the node an event names, compute machine views once. |
+| 2010 | [2010-shell-federation-selectors.md](2010-shell-federation-selectors.md) | not-started | 2009 | R-4 (remainder) | Move the sidebar, agent info button and dialog host off the whole-state `useFederation()` onto selector hooks; empty the guard's baseline. Run after 1004. |
 
 ## Phase 3: structural, measure first
 
@@ -165,7 +170,8 @@ second.
 | | L-2, L-5, L-7 | 3003 |
 | R, renderer state | R-1, R-2, R-5, R-6, R-8, R-9, R-10, R-11, R-12 | 1004 |
 | | R-3 | 2004 |
-| | R-4, R-7 | 2009 |
+| | R-4 (except the three shell consumers), R-7 | 2009 |
+| | R-4 (the three shell consumers in 1004's files) | 2010 |
 | U, rendering and bundle | U-4, U-6, U-9, U-10 | 1004 |
 | | U-2 | 2003 |
 | | U-1, U-5, U-7, U-8 | 2004 |

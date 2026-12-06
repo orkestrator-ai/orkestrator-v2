@@ -16,7 +16,7 @@ updated: 2026-12-06
 
 - **Report:** [G. Gateway and transport](../../docs/reports/2026-12-05-efficiency.md#g-gateway-and-transport) (G-1, G-3, G-6, G-11), [R. Renderer state and shell re-renders](../../docs/reports/2026-12-05-efficiency.md#r-renderer-state-and-shell-re-renders) (R-4, R-7)
 - **Depends on:** none
-- **Blocks:** nothing
+- **Blocks:** [2010](2010-shell-federation-selectors.md) (it uses this item's selector hooks)
 - **Parallel with:** everything
 - **Size:** M
 - **Area:** backend `core/nodes`, `apps/web` federation and portal. Read [`docs/architecture/federation.md`](../../docs/architecture/federation.md) and [`docs/architecture/command-nodes.md`](../../docs/architecture/command-nodes.md) first.
@@ -52,7 +52,8 @@ than one machine.
 - [x] **G-6, as revised.** Validate the full invoke before applying the command allowlist, then forward its bytes without a copy.
 - [x] **G-11.** Splice the raw payload text into the wrapper for the ring where the event is forwarded unchanged.
 - [x] **G-3.** Carry the project (or environment) in the mail announcement, or do one batched read; keep a per-project fingerprint so an unchanged project is not re-serialised.
-- [x] **R-4.** Read only the node the event names (`nodeIds`), keep the previous object for a node whose content is equal, and split the federation context so a consumer of one slice does not re-render for another.
+- [ ] ~~**R-4.** Read only the node the event names (`nodeIds`), keep the previous object for a node whose content is equal, and split the federation context so a consumer of one slice does not re-render for another.~~ Struck 2026-12-06; split into the box below and item [2010](2010-shell-federation-selectors.md). See Notes, "Checklist wording changes".
+- [x] **R-4, as revised.** Read only the node the event names (`nodeIds`), keep the previous object for a node whose content is equal, and split the federation context into a scope and selector hooks, moving every consumer outside item 1004's files onto them so a consumer of one slice does not re-render for another. The three consumers in item 1004's files move in [2010](2010-shell-federation-selectors.md).
 - [x] **R-7.** Compute machine views once, in the provider or a derived store, and let the five callers select from it.
 
 ## Tests
@@ -109,7 +110,8 @@ Every cited site was where the report put it, except
 `FederationProvider.tsx`: the whole-state `useStore` was at `:58` (cited
 `:59`) and the context value at `:87-108` (cited `:88-109`). The relayed
 invoke parse (G-6) was at `node-relay.ts:156`, inside the cited `:153-175`.
-No finding was wrong or already fixed; no box is struck.
+No finding was wrong or already fixed, so no box is struck for drift
+(the G-6 and R-4 strikes are under "Checklist wording changes").
 
 ### Measurements (two `dev:test` profiles on one host)
 
@@ -204,6 +206,17 @@ needs two machines). It stays under "Needs live evidence or user approval".
   restored original. In both, the before figures come from builds of the
   pinned commit `cd59fada5`, which predates every change in this item, not
   from a run taken before the code was edited.
+- **R-4, original box struck and split.** The box asked to split the
+  federation context so that no consumer of one slice re-renders for
+  another. This item moved every consumer it was allowed to edit, but three
+  always-mounted consumers in item 1004's files (`HierarchicalSidebar.tsx`,
+  `AgentInfoButton.tsx`, `AppDialogHost.tsx`) still call the whole-state
+  `useFederation()`: the ticket for this item forbade editing 1004's files
+  while 1004 ran. Ticking the original box would claim partial work, so it
+  is struck. The revised box records what this item built; the three
+  consumers are a new item, [2010](2010-shell-federation-selectors.md),
+  under the board rule that work outside an item's scope gets the next free
+  ID in its phase.
 
 ### What changed, by finding
 
@@ -266,10 +279,10 @@ needs two machines). It stays under "Needs live evidence or user approval".
   open Settings section alone. 1004's
   `AgentInfoButton`, `AppDialogHost` and `HierarchicalSidebar` still call
   the compatible `useFederation()`: the ticket for this item forbids
-  editing item 1004's files while 1004 runs. Moving them is a follow-up,
+  editing item 1004's files while 1004 runs. Moving them is item
+  [2010](2010-shell-federation-selectors.md), to run after 1004 merges; the
   Kanban ticket "Efficiency follow-up: move item 1004's three federation
-  consumers to the portal selector hooks" (2026-12-06), to run after 1004
-  merges. The source guard permits only those three existing production
+  consumers to the portal selector hooks" (2026-12-06) tracks it. The source guard permits only those three existing production
   imports. The test fixture `test/RepositoryEnvironmentListFixture.tsx` reads
   `usePortalSelfId()`.
 - **R-7.** The machine views are shared projections keyed by their inputs'
@@ -284,7 +297,8 @@ needs two machines). It stays under "Needs live evidence or user approval".
    the client hop (the recommended option).
 2. **R-4 context split:** selector hooks over the existing portal store,
    with the provider supplying only the scope (the recommended option).
-   Every consumer outside item 1004's files uses them. The
+   Every consumer outside item 1004's files uses them; 1004's three move
+   in [2010](2010-shell-federation-selectors.md). The
    R-7 projections are module-level shared memos rather than computed in
    the provider. The provider is mounted from `App.tsx`, an item 1004 file,
    and tests render it without a node scope, so a projection there would
@@ -364,3 +378,6 @@ needs two machines). It stays under "Needs live evidence or user approval".
   1004's three call sites.
   Restored the original G-6 box as struck with its reason, and the original
   Baseline box over its two measurement runs.
+- 2026-12-06: struck the original R-4 box, which was ticked while 1004's
+  three consumers still read the whole state, and split it into "R-4, as
+  revised" and the new item [2010](2010-shell-federation-selectors.md).

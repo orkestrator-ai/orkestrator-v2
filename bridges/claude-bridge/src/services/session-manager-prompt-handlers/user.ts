@@ -10,6 +10,7 @@ import {
   recordBackgroundTaskLaunch,
   settleBackgroundTask,
   takeBackgroundTaskCandidate,
+  takeShellTaskFields,
 } from "../session-manager-background-tasks.js";
 import {
   appendInterruptedNotice,
@@ -29,7 +30,7 @@ import { createLogger } from "@orkestrator/protocol/logger";
 const log = createLogger("bridge.claude");
 
 /** `user`: tool results and task reports settling the calls they answer. */
-export function handleUserMessage(turn: TurnState, message: SDKMessage): void {
+export async function handleUserMessage(turn: TurnState, message: SDKMessage): Promise<void> {
   const { session, sessionId, stream } = turn;
   const { toolTracker, taskRegistry, activeTaskIds } = stream;
   // SDKUserMessage.timestamp is optional (older emitters omit it). Capture
@@ -82,7 +83,8 @@ export function handleUserMessage(turn: TurnState, message: SDKMessage): void {
   let settledProvisionalTask = false;
   for (const outcome of bashToolResultOutcomes(sdkUserMessage, toolTracker)) {
     if (outcome.launch) {
-      recordBackgroundTaskLaunch(session, outcome.launch, turn.runtime);
+      const shellFields = await takeShellTaskFields(session, outcome.launch.toolUseId);
+      recordBackgroundTaskLaunch(session, outcome.launch, turn.runtime, { shellFields });
       continue;
     }
     if (outcome.retainCandidate) continue;

@@ -1,5 +1,10 @@
+import {
+  capabilityTreeDigest,
+  readSessionPluginTree,
+} from "@orkestrator/protocol/node/capability-session-plugin";
 /**
- * Agent Capabilities session-private skills for Pi, against the fake engine
+ * Agent Capabilities session-private skills and prompt templates for Pi,
+ * against the fake engine
  * (docs/architecture/agent-capabilities-management.md, "Session-private
  * delivery"; 8314 task 2).
  *
@@ -12,7 +17,11 @@
  * that set for that session through the SDK's per-session skill paths, that
  * the model is told about it, that nothing is written into the shared Pi home,
  * that another session does not see it, and that the no-touch evidence route
- * reports the loaded `SKILL.md` paths the backend grades.
+ * reports the loaded `SKILL.md` paths the backend grades. The same holds for
+ * prompt templates, which the plugin keeps in `commands/` and the bridge
+ * passes as the session's own template paths: `/<name>` expands to the
+ * staged template in the owning session only, and the route reports the
+ * template file it loaded.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
@@ -81,12 +90,18 @@ const PRIVATE_SKILL = "ork-private-skill";
  */
 const calls: Array<{ prompt: string; skills: string }> = [];
 let origin: string;
+let heldPrompt: Promise<void> | undefined;
+const approvedPlugins = new Map<string, { directory: string; treeDigest: string }>();
+
+function approvedPlugin(directory: string) {
+  return { capabilityPluginBindings: [approvedPlugins.get(directory)!] };
+}
 const created: SessionState[] = [];
 
 beforeAll(async () => {
   setAgentSessionTestHooks(undefined);
   const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1", name: "Faux 1" }] });
-  const respond: FauxResponseFactory = (context) => {
+  const respond: FauxResponseFactory = async (context) => {
     faux.appendResponses([respond]);
     const prompt = userPrompts(context.messages).at(-1) ?? "";
     let skills = "";
@@ -98,6 +113,7 @@ beforeAll(async () => {
       if ("skills" in message.sections) skills = String(message.sections.skills ?? "");
     }
     calls.push({ prompt, skills });
+    if (prompt === "hold private template turn") await heldPrompt;
     return fauxAssistantMessage(`Answer to: ${prompt}`);
   };
   faux.setResponses([respond]);
@@ -149,8 +165,16 @@ async function waitFor(condition: () => boolean, timeoutMs = 15_000): Promise<vo
   }
 }
 
-/** A session plugin the backend would stage: `<root>/<digest>/skills/<name>/SKILL.md`. */
-async function stagePlugin(root: string, digest: string, skill: string): Promise<string> {
+/**
+ * A session plugin the backend would stage: `<root>/<digest>/skills/<name>/SKILL.md`,
+ * and `<root>/<digest>/commands/<name>.md` for each prompt template.
+ */
+async function stagePlugin(
+  root: string,
+  digest: string,
+  skill: string,
+  prompts: Record<string, string> = {},
+): Promise<string> {
   const directory = join(root, digest);
   await mkdir(join(directory, ".claude-plugin"), { recursive: true });
   await writeFile(
@@ -162,11 +186,33 @@ async function stagePlugin(root: string, digest: string, skill: string): Promise
     join(directory, "skills", skill, "SKILL.md"),
     `---\nname: ${skill}\ndescription: Orkestrator session-private conformance skill ${skill}\n---\nReply with ${skill}.\n`,
   );
+  for (const [name, body] of Object.entries(prompts)) {
+    await mkdir(join(directory, "commands"), { recursive: true });
+    await writeFile(join(directory, "commands", `${name}.md`), body);
+  }
+  approvedPlugins.set(directory, {
+    directory,
+    treeDigest: capabilityTreeDigest((await readSessionPluginTree(directory, root)).files),
+  });
   return directory;
 }
 
-async function createSession(key: string): Promise<SessionState> {
-  const response = await post("/session/create", { clientSessionKey: key, modelId: MODEL_ID });
+async function commandNames(id: string): Promise<string[]> {
+  const body = (await (await call(`/session/${id}/commands`)).json()) as {
+    commands?: Array<{ name: string }>;
+  };
+  return body.commands?.map((command) => command.name) ?? [];
+}
+
+async function createSession(
+  key: string,
+  extra: Record<string, unknown> = {},
+): Promise<SessionState> {
+  const response = await post("/session/create", {
+    clientSessionKey: key,
+    modelId: MODEL_ID,
+    ...extra,
+  });
   expect(response.status).toBe(201);
   const state = sessions.get(((await response.json()) as { sessionId: string }).sessionId)!;
   created.push(state);
@@ -336,3 +382,228 @@ describe("Pi session-private skills (fake engine, SDK pin)", () => {
     expect((await evidence(state.id)).loadedSkills).toEqual([]);
   });
 });
+
+describe("Pi session-private prompt templates (fake engine, SDK pin)", () => {
+  const TEMPLATE = "ork-private-prompt";
+  const templateBody = (marker: string) =>
+    `---\ndescription: Orkestrator session-private conformance template\n---\n${marker} for $1\n`;
+
+  test("the named session expands its staged template; another session and the shared home do not see it", async () => {
+    const plugin = await stagePlugin(pluginsRoot, "1".repeat(40), "ork-template-skill", {
+      [TEMPLATE]: templateBody("STAGED-TEMPLATE"),
+    });
+    const templateFile = join(plugin, "commands", `${TEMPLATE}.md`);
+    const owner = await createSession("capability-template-owner");
+    const other = await createSession("capability-template-other");
+
+    // The first turn builds the session with the set and expands the template.
+    await promptExpandingTo(owner, `/${TEMPLATE} alpha`, "STAGED-TEMPLATE for alpha", {
+      ...approvedPlugin(plugin),
+    });
+
+    const otherCall = await prompt(other, "no template here");
+    expect(otherCall.prompt).toBe("no template here");
+
+    // The SDK's own resolution, as the evidence route reports it.
+    const ownerEvidence = await evidence(owner.id);
+    expect(ownerEvidence.loadedPrompts).toEqual([
+      { name: TEMPLATE, path: templateFile, treeDigest: approvedPlugins.get(plugin)!.treeDigest },
+    ]);
+    expect((await evidence(other.id)).loadedPrompts).toEqual([]);
+
+    // The template is a command of the owning session only.
+    expect(await commandNames(owner.id)).toContain(`/${TEMPLATE}`);
+    expect(await commandNames(other.id)).not.toContain(`/${TEMPLATE}`);
+
+    // Nothing was written into the shared Pi home.
+    expect(existsSync(join(agentDir, "prompts"))).toBe(false);
+    expect((await readdir(plugin)).sort()).toEqual([".claude-plugin", "commands", "skills"]);
+
+    // A turn naming no set rebuilds the session without it.
+    await prompt(owner, "template dropped");
+    expect((await evidence(owner.id)).loadedPrompts).toEqual([]);
+    expect(await commandNames(owner.id)).not.toContain(`/${TEMPLATE}`);
+  });
+
+  test("a staged template wins over a shared namesake; another session expands the shared one", async () => {
+    const name = "ork-template-collision";
+    const plugin = await stagePlugin(pluginsRoot, "2".repeat(40), "ork-collision-skill", {
+      [name]: templateBody("STAGED-COPY"),
+    });
+    const stagedFile = join(plugin, "commands", `${name}.md`);
+    await mkdir(join(agentDir, "prompts"), { recursive: true });
+    await writeFile(join(agentDir, "prompts", `${name}.md`), templateBody("SHARED-COPY"));
+    try {
+      const owner = await createSession("capability-template-collision", approvedPlugin(plugin));
+      const catalogue = (await (await call(`/session/${owner.id}/commands`)).json()) as {
+        commands: Array<{
+          name: string;
+          id: string;
+          executionKind: string;
+          bindingRevision: string;
+        }>;
+      };
+      const command = catalogue.commands.find((row) => row.name === `/${name}`)!;
+      expect(command).toBeDefined();
+      expect(owner.session).toBeNull();
+      await promptExpandingTo(owner, `/${name} beta`, "STAGED-COPY for beta", {
+        ...approvedPlugin(plugin),
+        command: {
+          id: command.id,
+          name: command.name,
+          executionKind: command.executionKind,
+          bindingRevision: command.bindingRevision,
+          arguments: "beta",
+        },
+      });
+      const ownerEvidence = await evidence(owner.id);
+      expect(ownerEvidence.loadedPrompts?.[0]).toEqual({
+        name,
+        path: stagedFile,
+        treeDigest: approvedPlugins.get(plugin)!.treeDigest,
+      });
+      expect(ownerEvidence.loadedPrompts?.filter((row) => row.name === name)).toHaveLength(1);
+
+      // A resource reload keeps the staged copy first.
+      const refreshed = await post(`/session/${owner.id}/commands/refresh`, {});
+      expect(refreshed.status).toBe(200);
+      expect((await evidence(owner.id)).loadedPrompts?.[0]).toEqual({
+        name,
+        path: stagedFile,
+        treeDigest: approvedPlugins.get(plugin)!.treeDigest,
+      });
+      await promptExpandingTo(owner, `/${name} gamma`, "STAGED-COPY for gamma", {
+        ...approvedPlugin(plugin),
+      });
+
+      const unrelated = await createSession("capability-template-collision-unrelated");
+      await promptExpandingTo(unrelated, `/${name} delta`, "SHARED-COPY for delta");
+    } finally {
+      await rm(join(agentDir, "prompts"), { recursive: true, force: true });
+    }
+  });
+
+  test("refresh cannot read a linked or edited staged template and repaired bytes still expand", async () => {
+    const name = "ork-repair-template";
+    const approved = templateBody("APPROVED");
+    const plugin = await stagePlugin(pluginsRoot, "4".repeat(40), "ork-repair-skill", {
+      [name]: approved,
+    });
+    const state = await createSession("capability-template-repair", approvedPlugin(plugin));
+    await promptExpandingTo(state, `/${name} first`, "APPROVED for first", approvedPlugin(plugin));
+
+    const commands = join(plugin, "commands");
+    const file = join(commands, `${name}.md`);
+    const outside = join(base, "external.md");
+    await writeFile(outside, templateBody("UNAPPROVED"));
+    await symlink(outside, join(commands, "linked.md"));
+    await writeFile(file, templateBody("EDITED"));
+    expect((await post(`/session/${state.id}/commands/refresh`, {})).status).toBe(200);
+    expect(await commandNames(state.id)).not.toContain("/linked");
+    expect((await evidence(state.id)).loadedPrompts).toEqual([
+      { name, path: file, treeDigest: approvedPlugins.get(plugin)!.treeDigest },
+    ]);
+    expect(
+      (
+        await post(`/session/${state.id}/prompt`, {
+          prompt: `/${name} tampered`,
+          ...approvedPlugin(plugin),
+        })
+      ).status,
+    ).toBe(409);
+
+    await rm(join(commands, "linked.md"));
+    await writeFile(file, approved);
+    await promptExpandingTo(
+      state,
+      `/${name} repaired`,
+      "APPROVED for repaired",
+      approvedPlugin(plugin),
+    );
+    expect(
+      calls.some(({ prompt }) => prompt.includes("EDITED") || prompt.includes("UNAPPROVED")),
+    ).toBe(false);
+  });
+
+  test("a running turn refuses follow-ups that drop its templates or request read-only", async () => {
+    const name = "ork-queue-template";
+    const plugin = await stagePlugin(pluginsRoot, "5".repeat(40), "ork-queue-skill", {
+      [name]: templateBody("PRIVATE"),
+    });
+    const state = await createSession("capability-template-queue", approvedPlugin(plugin));
+    const gate = Promise.withResolvers<void>();
+    heldPrompt = gate.promise;
+    try {
+      expect(
+        (
+          await post(`/session/${state.id}/prompt`, {
+            prompt: "hold private template turn",
+            ...approvedPlugin(plugin),
+          })
+        ).status,
+      ).toBe(202);
+      await waitFor(
+        () =>
+          state.status === "running" &&
+          calls.some(({ prompt }) => prompt === "hold private template turn"),
+      );
+      for (const extra of [{}, { ...approvedPlugin(plugin), readOnly: true }]) {
+        expect(
+          (
+            await post(`/session/${state.id}/prompt`, {
+              prompt: `/${name} rejected`,
+              ...extra,
+            })
+          ).status,
+        ).toBe(409);
+      }
+      expect(
+        (
+          await post(`/session/${state.id}/prompt`, {
+            prompt: `/${name} accepted`,
+            ...approvedPlugin(plugin),
+          })
+        ).status,
+      ).toBe(202);
+    } finally {
+      gate.resolve();
+      heldPrompt = undefined;
+    }
+    await waitFor(
+      () =>
+        state.status === "idle" && calls.some(({ prompt }) => prompt === "PRIVATE for accepted"),
+    );
+    expect(calls.some(({ prompt }) => prompt === "PRIVATE for rejected")).toBe(false);
+  });
+
+  test("a read-only turn loads none of the session's private templates", async () => {
+    const plugin = await stagePlugin(pluginsRoot, "3".repeat(40), "ork-readonly-template-skill", {
+      "ork-readonly-template": templateBody("READ-ONLY"),
+    });
+    const state = await createSession("capability-template-read-only");
+    await prompt(state, "read-only template turn", {
+      ...approvedPlugin(plugin),
+      readOnly: true,
+    });
+    expect((await evidence(state.id)).loadedPrompts).toEqual([]);
+    expect(await commandNames(state.id)).not.toContain("/ork-readonly-template");
+  });
+});
+
+/** One prompt whose text Pi expands; waits for the model to receive `expanded`. */
+async function promptExpandingTo(
+  state: SessionState,
+  text: string,
+  expanded: string,
+  extra: Record<string, unknown> = {},
+): Promise<void> {
+  const response = await post(`/session/${state.id}/prompt`, { prompt: text, ...extra });
+  expect(response.status).toBe(202);
+  await waitFor(
+    () =>
+      state.status === "idle" &&
+      state.promptClaim === undefined &&
+      !state.dispatching &&
+      calls.some((entry) => entry.prompt === expanded),
+  );
+}

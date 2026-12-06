@@ -3,7 +3,7 @@ id: 1001
 title: "Backend event-loop stalls and awaited start-up scans"
 phase: 1
 plan: "S-1, S-11, S-12, S-13, L-3, L-10, D-5"
-status: in-progress
+status: done
 depends_on: []
 blocked_by: ""
 owner: "build pipeline (efficiency 1001)"
@@ -44,7 +44,7 @@ no work to advance.
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] **S-1.** In the host describe loop, yield to the event loop (`setImmediate`) every N files or every few milliseconds of elapsed time. Keep byte-budget accounting sequential and the inventory recheck as the consistency decision. Do not change the container executor.
 - [x] **S-1.** Add a lateness probe test: a short timer keeps firing during a warm capture of a fixture worktree of a few thousand files.
-- [ ] **S-11.** Skip the ledger write when this process has already recorded the same key and nothing changed. See Decisions. *Open: needs maintainer sign-off (Decision 2); not changed. See Notes.*
+- [x] **S-11.** Skip the ledger write when this process has already recorded the same key and nothing changed. See Decisions. *Approved by the maintainer on 2026-12-06 (Decision 2, first option); see Notes.*
 - [x] **S-12.** Add the `(worktree_id, closed_seq)` index through the ledger's startup index installer and split the overlap query into indexed seeks for open and recently closed windows. Extend `ledger-scan-plans.test.ts` to assert the plan uses the new index.
 - [x] **S-13.** Make `updateStoreRows` publish a copied row map with the written rows replaced, as `updateStoreRow` does.
 - [x] **L-3.** Start the startup tmux orphan sweep without awaiting it (or leave it to the first 60 s pass), and do the same for the presence refresh and the two drains that 2 s jobs repeat. Record why the order is safe: the sweep has a one-hour grace before it reaps anything.
@@ -74,7 +74,7 @@ no work to advance.
    - Every N files: simple and deterministic in tests. Con: N files cost different time on different disks.
    - Every few milliseconds of elapsed time (recommended): bounds the stall directly. Con: needs a clock read per file, which is cheap next to the system calls.
 2. **S-11, whether the unchanged pull still writes.** This is a durable ledger row.
-   - Skip when this process already recorded the key (recommended, needs maintainer sign-off): removes a write every 2 s per environment. Con: a reader that relies on the row's timestamp as a liveness signal would lose it; check for one before changing.
+   - Skip when this process already recorded the key (recommended; **chosen, maintainer, 2026-12-06**): removes a write every 2 s per environment. Con: a reader that relies on the row's timestamp as a liveness signal would lose it; check for one before changing.
    - Leave as is: no risk, keeps the write.
 3. **L-3, where the startup sweep runs.**
    - Not awaited, started from the same place (recommended): keeps today's timing for the sweep itself.
@@ -98,12 +98,30 @@ runs `mise run test`. No scenario suite applies.
 
 ## Notes
 
-### Open decision: S-11 needs maintainer sign-off (2026-12-06)
+### S-11: approved by the maintainer, 2026-12-06
 
-The S-11 box stays open and the code is unchanged: the recommended option
-(skip the write when this process already recorded the key) is marked as
-needing maintainer sign-off, and durability stays the maintainer's call. What a
-decision can rest on, from re-reading the code on 2026-12-06:
+Decision 2, first option (skip the write when this process already recorded
+the key), approved by the maintainer on 2026-12-06 and built by the
+efficiency sign-offs pipeline. `ChangeTrackingService.pullEvidence` now calls
+`recordEvidenceSourceOnce`, which skips the ownership upsert when this process
+already committed the same `environmentId\0sourceKey` row. The row's value is
+its source key, so "same key and value" is the same pair; a different source
+key is a different row and is written. Details:
+
+- The key is remembered only after the write's transaction commits, so a
+  failed write is retried by the next pull.
+- The memo is a `Set` bounded at 1,024 entries, like `sources`; the oldest is
+  dropped, and an evicted key is simply written again on its next pull.
+- Environment deletion and the end of its purge forget that environment's
+  keys, because the purge deletes its `evidence-source:` rows.
+- The ingestion path (`evidence-ingestion.ts:178`) still writes the row inside
+  its own transaction; it runs only when a pull has entries.
+- Test: `service-evidence.test.ts`, "S-11: a repeated pull does not rewrite a
+  source row this process already recorded" (six pulls, one write; a new
+  source key is written; a failed write is retried). It fails on the old code.
+
+What the decision rested on, from re-reading the code on 2026-12-06 before
+sign-off:
 
 - `pullEvidence` (`change-tracking/service.ts:770-773`) runs
   `recordEvidenceSource` in its own ledger transaction on every pull; the other
@@ -213,3 +231,6 @@ No finding was wrong or already fixed, so no box is struck. Drift:
   `rich-interactions/sweep-timer.test.ts`, `credentials/sweep-schedule.test.ts`.
   Each new test was run against the old code once and failed there. To-do 0741
   task 6 got a note; its status is unchanged.
+- 2026-12-06: S-11 built after the maintainer's sign-off (efficiency
+  sign-offs pipeline, branch `efficiency-signoffs-4e59ade519b4-r1`). Every box is
+  done; status `done`.

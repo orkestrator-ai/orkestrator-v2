@@ -228,7 +228,7 @@ describe("NativeAgentPromptDispatch", () => {
   });
 
   test("Pi receives its staged capabilities on each turn", async () => {
-    const plugins = ["/staged/selected"];
+    const plugins = [{ directory: "/staged/selected", treeDigest: "sha256:test" }];
     const lookups: unknown[][] = [];
     const sent: unknown[] = [];
     const { dispatch } = harness({
@@ -242,7 +242,11 @@ describe("NativeAgentPromptDispatch", () => {
         },
       },
       provider: {
-        send: async (_id: string, _prompt: string, options: { capabilityPlugins?: string[] }) => {
+        send: async (
+          _id: string,
+          _prompt: string,
+          options: { capabilityPlugins?: typeof plugins },
+        ) => {
           sent.push(options.capabilityPlugins);
         },
       },

@@ -257,9 +257,12 @@ describe("Electron packaging configuration", () => {
     const permissionGateSettled = desktopMain.indexOf("await permissionGate?.settled");
     expect(permissionGateStart).toBeGreaterThan(-1);
     expect(permissionGateSettled).toBeGreaterThan(permissionGateStart);
-    expect(desktopMain.indexOf("backend = await startLocal()")).toBeGreaterThan(
-      permissionGateSettled,
-    );
+    const localStart = desktopMain.indexOf("const localStart = startLocal()");
+    const startupWindow = desktopMain.indexOf("const startupWindow = trackStartupWindow(");
+    const localReady = desktopMain.indexOf("const client = await localStart");
+    expect(localStart).toBeGreaterThan(permissionGateSettled);
+    expect(startupWindow).toBeGreaterThan(localStart);
+    expect(localReady).toBeGreaterThan(startupWindow);
   });
 
   test("opts signing and notarization back in only for release packages", async () => {

@@ -29,6 +29,7 @@ import {
   TMUX_IDLE_LIVENESS_CHECK_EVERY_TICKS,
   TMUX_IDLE_POLL_INTERVAL_MS,
   TMUX_SIGNALLED_IDLE_INTERVAL_MS,
+  TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS,
   PERMISSION_MODE_POLL_MS,
   PERMISSION_MODE_SWITCH_TIMEOUT_MS,
   POLL_INTERVAL_MS,
@@ -212,6 +213,13 @@ export class TmuxSession {
   private readonly rejectedTranscripts = new Map<string, number>();
   /** The latest `has-session` answer and when it arrived; see {@link recentLiveness}. */
   private lastLiveness: { alive: boolean; at: number } | undefined;
+  /**
+   * The poll loop is in the hooked idle state: the container's doorbell is
+   * confirmed and its tmux server rings it when a session closes, so a change
+   * of liveness is read when it rings rather than on a timer. Cleared by every
+   * ring and wake until the next read, and whenever the loop leaves the state.
+   */
+  private livenessWatched = false;
   private readonly now: () => number;
   private readonly sleep: (delayMs: number) => Promise<void>;
   private readonly metrics: RecurringWorkMetrics;
@@ -639,6 +647,9 @@ export class TmuxSession {
    */
   wakePollLoop(options: { liveness?: boolean } = {}): void {
     if (options.liveness) this.livenessDueNow = true;
+    // Whatever woke the loop may have changed liveness (a session-closed
+    // ring, a stopped container): stop vouching for the last answer.
+    this.livenessWatched = false;
     const wake = this.wakeLoop;
     if (wake) wake();
     else this.wakeRequested = true;
@@ -695,6 +706,21 @@ export class TmuxSession {
     const doorbell = containerId
       ? context.runtime?.tmux?.hookSignals?.attach(containerId, context, () => this.wakePollLoop())
       : undefined;
+    /**
+     * The container's tmux server rings the doorbell when a session closes
+     * (`tmuxLifecycleRingArgs`). Until that is in place, or when it cannot be
+     * (an old tmux), a signalled idle tab keeps the 2.5 s read that also
+     * checks liveness. Armed once per loop; it is idempotent on the server.
+     */
+    let lifecycleHooked = false;
+    if (doorbell) {
+      void this.backend.exec(hooks.tmuxLifecycleRingArgs(this.tmuxCommand), undefined, 10_000).then(
+        (out) => {
+          lifecycleHooked = out.status === 0;
+        },
+        () => undefined,
+      );
+    }
     let knownHookFiles = new Set<string>();
     /** Rings counted when a safety read found a hook file no ring had announced. */
     let unannouncedAtRings: number | undefined;
@@ -722,10 +748,12 @@ export class TmuxSession {
       const livenessEvery = idle
         ? TMUX_IDLE_LIVENESS_CHECK_EVERY_TICKS
         : LIVENESS_CHECK_EVERY_TICKS;
-      const livenessDue = signalled || this.livenessDueNow || tick % livenessEvery === 0;
-      this.livenessDueNow = false;
       const observationDue =
         !this.observationInFlight && (signalled || Date.now() >= this.nextObservationAt);
+      // A pane capture answers liveness too (L-5), so it always carries it.
+      const livenessDue =
+        signalled || observationDue || this.livenessDueNow || tick % livenessEvery === 0;
+      this.livenessDueNow = false;
       const forceEmit = observationDue && this.forceNextObservation;
       if (observationDue) {
         this.nextObservationAt =
@@ -901,15 +929,25 @@ export class TmuxSession {
           // With a working doorbell an idle tab reads only when a hook rings,
           // and otherwise on the slow safety read below.
           const signalled = idle && doorbell?.confirmed() === true;
+          // Past the first prompt (the transcript is bound) a closing session
+          // and every hook ring, so the read is only the safety read (L-2).
+          // Before it, a startup prompt can appear with no hook to announce it.
+          const hooked = signalled && lifecycleHooked && !!this.transcript.tailFilePath;
+          // Mail presence takes the last answer in this state; any ring or wake
+          // during the wait clears it again (`wakePollLoop`).
+          this.livenessWatched = hooked && this.lastLiveness?.alive === true;
           const ringsBeforeWait = doorbell?.rings() ?? 0;
           const woke = await this.nextPollTick(
-            signalled
-              ? TMUX_SIGNALLED_IDLE_INTERVAL_MS
-              : idle
-                ? TMUX_IDLE_POLL_INTERVAL_MS
-                : POLL_INTERVAL_MS,
+            hooked
+              ? TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS
+              : signalled
+                ? TMUX_SIGNALLED_IDLE_INTERVAL_MS
+                : idle
+                  ? TMUX_IDLE_POLL_INTERVAL_MS
+                  : POLL_INTERVAL_MS,
             idle ? TMUX_IDLE_POLL_INTERVAL_MS : POLL_INTERVAL_MS,
           );
+          this.livenessWatched = false;
           if (this.stopRequested) break;
           // One tick of this tab's loop is one `tmux-tab-loop` attempt: the
           // snapshot's `docker exec` or tmux spawn, the transcript search, the
@@ -927,6 +965,7 @@ export class TmuxSession {
       } finally {
         this.pollLoopRunning = false;
         this.wakeLoop = undefined;
+        this.livenessWatched = false;
         doorbell?.release();
       }
     })();
@@ -1140,10 +1179,17 @@ export class TmuxSession {
    * The latest liveness answer, usually the poll loop's own check, when it is
    * no older than `maxAgeMs`; otherwise `undefined` and the caller probes. A
    * failed probe records nothing, so it never stands in for an answer.
+   *
+   * While the loop sleeps in the hooked idle state its last `alive` answer
+   * stands at any age: a session that closes rings the doorbell, which wakes
+   * the loop and withdraws it ({@link wakePollLoop}), and a stopped container
+   * wakes it the same way (`containerEnded`).
    */
   recentLiveness(maxAgeMs: number): boolean | undefined {
     const last = this.lastLiveness;
-    return last && this.now() - last.at <= maxAgeMs ? last.alive : undefined;
+    if (!last) return undefined;
+    if (this.now() - last.at <= maxAgeMs) return last.alive;
+    return this.livenessWatched && last.alive ? true : undefined;
   }
 
   private async sendTextUnlocked(text: string): Promise<void> {

@@ -70,6 +70,15 @@ export const TMUX_DISCOVERY_MIN_INTERVAL_MS = 2_000;
  * observation cadence and the 3 s liveness age mail presence accepts.
  */
 export const TMUX_SIGNALLED_IDLE_INTERVAL_MS = 2_500;
+/**
+ * The safety read of a signalled idle tab once the container's tmux server
+ * also rings the doorbell when a session closes (`tmuxLifecycleRingArgs`),
+ * and the tab is past its first prompt. Hooks and a session's end are then
+ * both read when they ring, so this read only catches a lost ring: the same
+ * 30 s as the Claude state poll's safety read. Mail presence accepts the
+ * loop's last liveness answer in this state (`TmuxSession.recentLiveness`).
+ */
+export const TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS = 30_000;
 export const TMUX_DISCOVERY_MAX_INTERVAL_MS = 10_000;
 // The hook process owns the shared five-minute timeout. Renderers receive the
 // resulting absolute timestamps and only display them.

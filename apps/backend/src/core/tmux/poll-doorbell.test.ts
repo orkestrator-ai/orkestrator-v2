@@ -2,9 +2,16 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { CommandContext } from "../commands/context.js";
 import { TmuxBackend } from "./backend.js";
 import type { TmuxHookDoorbell } from "./hook-signal.js";
-import { TMUX_HOOK_DOORBELL_COMMAND, hookScript, workspaceHookPaths } from "./hooks.js";
+import {
+  TMUX_HOOK_DOORBELL_COMMAND,
+  TMUX_LIFECYCLE_HOOK_INDEX,
+  hookScript,
+  tmuxLifecycleRingArgs,
+  workspaceHookPaths,
+} from "./hooks.js";
 import { TmuxSession, TmuxSessionManager } from "./session-manager.js";
 import {
+  TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS,
   TMUX_IDLE_POLL_INTERVAL_MS,
   TMUX_IDLE_AFTER_QUIET_TICKS,
   TMUX_SIGNALLED_IDLE_INTERVAL_MS,
@@ -21,7 +28,7 @@ const settle = async () => {
  * stubbed snapshot, so every wait the loop asks for and every exec it issues
  * outside the snapshot is visible.
  */
-function harness(options: { confirmed?: boolean } = {}) {
+function harness(options: { confirmed?: boolean; lifecycleHook?: boolean } = {}) {
   let now = 1_000_000;
   const clock = spyOn(Date, "now").mockImplementation(() => now);
   const waits: Array<{ intervalMs: number; resolve: () => void }> = [];
@@ -71,11 +78,13 @@ function harness(options: { confirmed?: boolean } = {}) {
       return answer;
     },
   );
-  const exec = spyOn(backend, "exec").mockImplementation(async () => ({
-    status: alive ? 0 : 1,
+  const exec = spyOn(backend, "exec").mockImplementation(async (args: string[]) => ({
+    status: args.includes("set-hook") ? (options.lifecycleHook === false ? 1 : 0) : alive ? 0 : 1,
     stdout: "",
     stderr: "",
   }));
+  /** Execs other than the one-off session-closed ring the loop arms at start. */
+  const loopExecs = () => exec.mock.calls.filter(([args]) => !args.includes("set-hook"));
   spyOn(backend, "removeDir").mockResolvedValue(undefined);
   spyOn(backend, "removeFile").mockResolvedValue(undefined);
   spyOn(session, "discoverTranscriptPath").mockResolvedValue(undefined);
@@ -116,6 +125,7 @@ function harness(options: { confirmed?: boolean } = {}) {
     snapshots,
     emitted,
     exec,
+    loopExecs,
     missed,
     released,
     waits,
@@ -145,6 +155,12 @@ function harness(options: { confirmed?: boolean } = {}) {
     reachIdle: async () => {
       for (let tick = 0; tick < TMUX_IDLE_AFTER_QUIET_TICKS; tick += 1) await elapse();
     },
+    /** The next snapshot finds the transcript named after the session, which binds it. */
+    bindTranscript: async () => {
+      next = { candidateSize: 0 };
+      await elapse();
+    },
+    now: () => now,
     restore: () => {
       (session as unknown as { stopRequested: boolean }).stopRequested = true;
       for (const wait of waits.splice(0)) wait.resolve();
@@ -173,7 +189,7 @@ describe("tmux poll loop with a hook doorbell", () => {
     expect(h.snapshots).toHaveLength(before + 1);
     expect(h.snapshots.at(-1)?.tmux).toMatchObject({ liveness: true, pane: true });
     // Nothing else is exec'd: liveness and the pane rode in the snapshot.
-    expect(h.exec).not.toHaveBeenCalled();
+    expect(h.loopExecs()).toHaveLength(0);
     expect(h.session.recentLiveness(1_000)).toBe(true);
   });
 
@@ -224,9 +240,14 @@ describe("tmux poll loop with a hook doorbell", () => {
     await h.reachIdle();
     expect(h.waits.at(-1)?.intervalMs).toBe(1_000);
     for (let tick = 0; tick < 6; tick += 1) await h.elapse();
-    expect(h.exec).not.toHaveBeenCalled();
-    // Liveness every second idle tick, folded into that tick's snapshot.
-    expect(h.snapshots.slice(-6).filter((s) => s.tmux?.liveness)).toHaveLength(3);
+    expect(h.loopExecs()).toHaveLength(0);
+    // Liveness at least every second idle tick, folded into that tick's
+    // snapshot; a tick that captures the pane carries it too (L-5).
+    const recent = h.snapshots.slice(-6);
+    expect(recent.filter((s) => s.tmux?.liveness).length).toBeGreaterThanOrEqual(3);
+    for (const snapshot of recent) {
+      if (snapshot.tmux?.pane) expect(snapshot.tmux.liveness).toBe(true);
+    }
   });
 
   test("a stopped container makes every tab in it check liveness now and retire", async () => {
@@ -253,6 +274,111 @@ describe("tmux poll loop with a hook doorbell", () => {
     await h.elapse();
     expect(h.snapshots.at(-1)?.candidatePath).toBeUndefined();
     expect(h.session.status(true).transcript_path).toBe(h.session.expectedTranscriptPath());
+  });
+});
+
+describe("tmux poll loop with the session-closed ring (efficiency plan 3003, L-2)", () => {
+  test("a bound idle tab sleeps to the 30 s safety read once the ring is armed", async () => {
+    const h = (active = harness());
+    await h.start();
+    // Armed once, at the start of the loop.
+    expect(h.exec.mock.calls.filter(([args]) => args.includes("set-hook"))).toEqual([
+      [tmuxLifecycleRingArgs("tmux"), undefined, 10_000],
+    ]);
+    await h.bindTranscript();
+    await h.reachIdle();
+    expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS);
+    await h.elapse();
+    expect(h.snapshots.at(-1)?.tmux).toMatchObject({ liveness: true, pane: true });
+    expect(h.loopExecs()).toHaveLength(0);
+  });
+
+  test("a session that ends while its tab sleeps is found through the ring within 2.5 s", async () => {
+    const h = (active = harness());
+    await h.start();
+    await h.bindTranscript();
+    await h.reachIdle();
+    await h.elapse(); // a safety read just ran; the next one is 30 s away
+    expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS);
+    const endedAt = h.now();
+    h.setAlive(false);
+    await h.ring(); // the server's session-closed hook
+    if (!h.emitted.some((payload) => payload.kind === "stopped")) await h.elapse();
+    expect(h.emitted.some((payload) => payload.kind === "stopped")).toBe(true);
+    expect(h.now() - endedAt).toBeLessThanOrEqual(TMUX_SIGNALLED_IDLE_INTERVAL_MS);
+    expect(h.sessions.get("env", "tab")).toBeUndefined();
+  });
+
+  test("a server that refuses the ring keeps the 2.5 s read that checks liveness", async () => {
+    const h = (active = harness({ lifecycleHook: false }));
+    await h.start();
+    await h.bindTranscript();
+    await h.reachIdle();
+    expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_SIGNALLED_IDLE_INTERVAL_MS);
+    // A session that ends with no ring at all is still found by that read.
+    h.setAlive(false);
+    await h.elapse();
+    expect(h.emitted.some((payload) => payload.kind === "stopped")).toBe(true);
+  });
+
+  test("an unconfirmed doorbell keeps the 1 s poll even with the ring armed", async () => {
+    const h = (active = harness({ confirmed: false }));
+    await h.start();
+    await h.bindTranscript();
+    await h.reachIdle();
+    expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_IDLE_POLL_INTERVAL_MS);
+  });
+
+  test("mail presence takes the hooked idle answer at any age, and never after a wake", async () => {
+    const h = (active = harness());
+    await h.start();
+    await h.bindTranscript();
+    await h.reachIdle();
+    await h.elapse();
+    // Asleep in the hooked state: the last answer stands past the 3 s age.
+    h.advance(25_000);
+    expect(h.session.recentLiveness(3_000)).toBe(true);
+    // A ring (any hook, or a session closing) withdraws it at once, before
+    // the read it starts has answered...
+    const reads = h.snapshots.length;
+    h.session.wakePollLoop();
+    expect(h.session.recentLiveness(3_000)).toBeUndefined();
+    await settle();
+    // ...and that read answers afresh and re-enters the hooked sleep.
+    expect(h.snapshots).toHaveLength(reads + 1);
+    expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_HOOKED_IDLE_SAFETY_INTERVAL_MS);
+    h.advance(25_000);
+    expect(h.session.recentLiveness(3_000)).toBe(true);
+    // The container died (`docker events`): presence probes, and finds it gone.
+    h.setAlive(false);
+    h.sessions.containerEnded("c".repeat(12));
+    expect(h.session.recentLiveness(3_000)).toBeUndefined();
+    expect(await h.session.tmuxAlive()).toBe(false);
+  });
+
+  test("a tab before its first prompt keeps the 2.5 s read: a startup prompt rings no hook", async () => {
+    const h = (active = harness());
+    await h.start();
+    await h.reachIdle();
+    expect(h.waits.at(-1)?.intervalMs).toBe(TMUX_SIGNALLED_IDLE_INTERVAL_MS);
+    h.advance(25_000);
+    expect(h.session.recentLiveness(3_000)).toBeUndefined();
+  });
+});
+
+describe("tmux session-closed ring", () => {
+  test("arms one global session-closed slot and keeps an emptied server alive", () => {
+    const args = tmuxLifecycleRingArgs("tmux");
+    expect(args.slice(0, 6)).toEqual(["tmux", "set-option", "-s", "exit-empty", "off", ";"]);
+    expect(args.slice(6, 9)).toEqual([
+      "set-hook",
+      "-g",
+      `session-closed[${TMUX_LIFECYCLE_HOOK_INDEX}]`,
+    ]);
+    // tmux expands `#{...}` formats in run-shell: the command must carry none.
+    expect(args[9]).not.toContain("#");
+    expect(args[9]).toContain(`${TMUX_HOOK_DOORBELL_COMMAND} hook </dev/null`);
+    expect(args[9]).toStartWith("run-shell -b '");
   });
 });
 

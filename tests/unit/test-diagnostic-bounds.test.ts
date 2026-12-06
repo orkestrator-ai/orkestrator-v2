@@ -356,11 +356,24 @@ describe("bounded test diagnostics", () => {
       expect(source).toContain('import "./isolate-git-config"');
       expect(source).toContain('import "./isolate-worktree-dir"');
     }
-    for (const config of ["bunfig.toml", "apps/web/bunfig.toml", "apps/web-public/bunfig.toml"]) {
+    for (const config of ["apps/web/bunfig.toml", "apps/web-public/bunfig.toml"]) {
       const source = await readFile(path.join(root, config), "utf8");
       expect(source).toContain("register-dom.ts");
       expect(source).toContain("setup.ts");
     }
+    // The root group's preload picks the stack per set (plan item 3004, V-7):
+    // the DOM set gets the browser stack, the node set the Node-only one.
+    const rootConfig = Bun.TOML.parse(await readFile(path.join(root, "bunfig.toml"), "utf8")) as {
+      test?: { preload?: string[] };
+    };
+    expect(rootConfig.test?.preload).toEqual(["./tests/root-preload.ts"]);
+    const rootPreload = await readFile(path.join(root, "tests/root-preload.ts"), "utf8");
+    for (const stack of [
+      'require("./register-dom")',
+      'require("./setup")',
+      'require("./setup-node")',
+    ])
+      expect(rootPreload).toContain(stack);
     const backendConfig = Bun.TOML.parse(
       await readFile(path.join(root, "apps/backend/bunfig.toml"), "utf8"),
     ) as { test?: { preload?: string[] } };

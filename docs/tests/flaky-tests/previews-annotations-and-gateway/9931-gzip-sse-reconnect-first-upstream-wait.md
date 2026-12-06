@@ -1,7 +1,7 @@
 # Gateway gzip SSE reconnect: first request did not reach upstream in 2 s
 
 - **ID:** 9931
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-10
 
 Test: `gzip proxied event stream directly > a reconnect sends its cursor upstream and starts a fresh gzip stream`
@@ -86,3 +86,35 @@ either test's own assertions. Cause still unconfirmed.
 - **Fix:** the default is now `WAIT_UNTIL_HANG_WATCHDOG_MS` (30 s), named and commented as a hang watchdog below the 60 s test budget (`tests/default-test-timeout.ts` (a 60 s per-test and hook hang watchdog in both shared preloads, replacing Bun's 5 s default)). The signal each wait observes is unchanged.
 - **Reproduced:** no — the unchanged code passed under the same contention; the evidence is the removed deadline, not a reproduced failure, which is weaker.
 - **Stress:** `mise run test:logged -- --name gw-cont3 -- bun scripts/test-under-contention.ts --core 4 --burners 6 -- bash -c 'cd apps/backend && bun test tests/gateway-events.test.ts tests/gateway-proxy.test.ts tests/gateway-sse-gzip-routes.test.ts --preload ../../tests/setup-node.ts --parallel=1'` passed (65.9 s); each file also passed alone with `--rerun-each=2` (208, 66 and 190 tests).
+
+## Recurrence 2026-12-06 (reopened)
+
+Counted with `mise run flaky:recurrence -- 9931 --base 5124c9a58 --registry-ref origin/main`
+(verdict: resolved, and the base contains its fix `6302f96c69`; a real
+recurrence). The case is reopened.
+
+- **Branch:** `concurrency-overlap-test-4ee8277950fb-r1` (efficiency item
+  3004), base `5124c9a58` (`main`), tested commit `04809f4ec`. The branch
+  changes only the root test group's preloads and the aggregate runner; it
+  does not touch `apps/backend`.
+- **Original command:** the item's V-1 experiment, repeat 3 of 3, on
+  beelink2 (16 cores, 62 GiB): two complete default-tier aggregates started
+  5 s apart from two worktrees of the same commit, each
+  `ORKESTRATOR_TEST_SKIP_GUARDS=1 ORKESTRATOR_TEST_ALLOW_CONCURRENT=1 bun scripts/run-logged.ts --show-output -- bun scripts/test-all.ts`,
+  with the host aggregate lock lifted for the experiment only. The failure was
+  in the first worktree's workspace group (backend `test:workspace`, four
+  workers), which ran 360.8 s.
+- **Host:** load average peaked at 24.9 (mean 22.1), CPU pressure
+  `some avg10` peaked at 33.9 %; no memory pressure, no core dumps.
+- **Test and message:** not retained. They were in the part of the group log
+  the runner keeps only in its failure artifact directory, which this work was
+  not permitted to read. Whether it was the same first-upstream wait is
+  therefore unknown.
+- **Isolated rerun:** the aggregate's own rerun of the file alone passed
+  (3.5 s). A contention run afterwards also passed, 475 pass, 0 fail, 36.2 s:
+  `mise run test:logged -- --name sse-gzip-contention --show-output -- bun scripts/test-under-contention.ts --burners 6 -- bash -c 'cd apps/backend && bun test tests/gateway-sse-gzip-routes.test.ts --preload ../../tests/setup-node.ts --parallel=1 --rerun-each=5'`.
+
+The 2026-11-15 fix raised the harness's wait to a 30 s watchdog, so if this
+was the same wait the gateway took longer than 30 s, or the failure is a
+different one. It did not fail in the three serial baseline runs on the same
+host and commit.

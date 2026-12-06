@@ -92,7 +92,7 @@ cited is unchanged; S-4 is that residue.
 ## Done when
 
 - [x] The harness shows one row parsed and one serialised per ticket write and per pane-layout write.
-- [x] No reader on a 2 s timer decodes a whole store when the store's revision has not moved.
+- [ ] ~~No reader on a 2 s timer decodes a whole store when the store's revision has not moved.~~ Struck 2026-12-06: the coordinator and mailbox readers meet it, but the `tmux-queues` job still runs every 2 s while a tmux queue holds work, and each of those passes decodes the whole prompt-queue store through `listAllPromptQueues` without a revision check. Removing that decode is to-do 6020 task 1, which waits on real store sizes (see Notes, "Struck boxes").
 
 ## Validation
 
@@ -186,6 +186,18 @@ tabs, reload, and check the inactive-environment path.
   `TMUX_QUEUE_SAFETY_MS` (30 s) when it is zero. An idle drain now reads the
   prompt-queue store every 30 s, not every 2 s; a pass while work is pending
   still decodes every queue (to-do 6020).
+- **Struck boxes (2026-12-06).** Done-when "No reader on a 2 s timer decodes
+  a whole store when the store's revision has not moved" is struck, not
+  ticked. The activity sweep (S-10) and mail presence (L-8) now skip the
+  whole-store decode on an unchanged revision, and an idle tmux drain reads
+  the prompt-queue store every 30 s (L-4). While any tmux queue holds work,
+  though, the job still runs every 2 s and `PromptQueueDrainer.runSweep`
+  calls `listAllPromptQueues` (`storage/prompts.ts`), which decodes every
+  queue whatever the store's revision. A revision-keyed read model for the
+  queue scans is the decision recorded in to-do 6020 task 1, which is
+  blocked on measuring real store sizes (7568: 5101 task 1); this item's L-4
+  scope was the drain cadence only, so the gap is left to 6020 rather than
+  closed here.
 - **L-8.** Message counts are memoised per frozen mailbox object
   (`WeakMap`), so an unchanged mailbox is counted once across snapshot
   rebuilds, and the whole-directory listing is selected and sorted once per

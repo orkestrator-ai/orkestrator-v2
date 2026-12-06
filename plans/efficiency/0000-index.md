@@ -133,7 +133,7 @@ second.
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
-| 2001 | [2001-row-level-store-writes.md](2001-row-level-store-writes.md) | done | 1001, 1002 | S-2, S-3, S-4, S-10, L-4, L-8 | Kanban and pane-layout writes touch one row; the PR monitor stops parsing the board; coordinator, prompt-queue and mailbox reads stop decoding whole stores on a 2 s timer. |
+| 2001 | [2001-row-level-store-writes.md](2001-row-level-store-writes.md) | done | 1001, 1002 | S-2, S-3, S-4, S-10, L-4, L-8 | Kanban and pane-layout writes touch one row; the PR monitor stops parsing the board; coordinator and mailbox reads stop decoding whole stores on a 2 s timer; an idle prompt-queue drain scans every 30 s (a pass while work is pending still decodes every queue, to-do 6020). |
 | 2002 | [2002-container-read-and-start-path.md](2002-container-read-and-start-path.md) | in-progress | — | T-1, T-3, T-4, D-1, D-6, D-7, D-8, D-11 | Reuse the checked bridge connection for container reads; shorten container start and the egress gateway boot; ship only `dist` in the bridge layers. |
 | 2003 | [2003-startup-bundle-and-cli-load.md](2003-startup-bundle-and-cli-load.md) | not-started | 1004 | U-2, D-12, D-13 | Bring the renderer startup closure back down, give its guard a size budget, keep Effect Schema out of the CLI's start. |
 | 2004 | [2004-transcript-row-identity.md](2004-transcript-row-identity.md) | not-started | 1004 | U-1, U-5, U-7, U-8, R-3 | Keep derived transcript row identity, stop re-measuring every coordinator row, reconcile only the tool rows a change event names. |

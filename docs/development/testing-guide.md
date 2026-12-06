@@ -534,7 +534,8 @@ process, in about four seconds: the source-guard ratchet against
 `tests/source-guards/baseline.json` and the checks that each production-source
 guard still reaches its files, the DOM absence scan, project-class inheritance
 chains, test suite ownership, the raw-console directive scan, the retired to-do
-citation scan, and the flaky-test, to-do and number-claim register tests (one `bun test` child alongside). They
+citation scan, and the flaky-test, to-do and number-claim register tests
+(run alongside the scans in Bun children grouped by preload). The scans
 share one `git ls-files -co --exclude-standard` listing, one read per file and,
 for the source guards, one parse per file. On failure each guard prints its
 problems and what to do, and the command exits non-zero. `--only <id>`

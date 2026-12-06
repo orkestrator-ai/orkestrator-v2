@@ -975,8 +975,8 @@ export const MAX_SLOW_BACKEND_TEST_WORKERS = 2;
 /**
  * Bun workers per package when a run selects only the non-backend workspace
  * packages (the CI `workspace` shard, alone on its runner). They then run one
- * package at a time, so this is also the group's whole reservation: half the
- * aggregate ceiling, and as many workers as the backend package gets.
+ * package at a time, so this is also the group's whole reservation and
+ * matches the backend package's default maximum.
  */
 export const MAX_WORKSPACE_ALONE_TEST_WORKERS = 4;
 export const ALLOW_MISSING_PROTOCOL_BINARY_ENV = "CODEX_PROTOCOL_CHECK_ALLOW_MISSING_BINARY";
@@ -1048,8 +1048,8 @@ export const TURBO_GROUP_OUTPUT_FLAGS = [
 ];
 
 export function planWorkers(cores: number, tier: TestTier = "default"): WorkerPlan {
-  // Never plan more Bun workers than logical cores across root + bridges +
-  // active workspace package tasks, and never fewer than one per group.
+  // Size the base plan from logical cores, with a minimum of one per group.
+  // This budget excludes the backend override computed below.
   const budget = Math.min(
     MAX_AGGREGATE_TEST_WORKERS,
     Math.max(
@@ -1069,9 +1069,8 @@ export function planWorkers(cores: number, tier: TestTier = "default"): WorkerPl
   // root made the run slower, not faster: on a 16-core host root fell from
   // 137 s to 44 s but web and backend then ran one after the other and the
   // workspace group grew from 274 s to 460 s (2026-12-06, plans/efficiency/
-  // 1005-validation-plan-and-tooling.md). The aggregate stays capped at eight:
-  // higher caps repeatedly starved subprocess fixtures and produced
-  // SIGTERM/SIGSEGV UI-worker crashes.
+  // 1005-validation-plan-and-tooling.md). Higher base budgets repeatedly
+  // starved subprocess fixtures and produced SIGTERM/SIGSEGV UI-worker crashes.
   const root = Math.max(1, budget - 1 - bridges - workspace * workspaceConcurrency);
   const backend = Math.max(
     workspace,

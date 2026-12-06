@@ -5,6 +5,9 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useImperativeHandle,
+  type Ref,
+  type RefObject,
   useMemo,
   useRef,
   useState,
@@ -74,7 +77,7 @@ import { SignInExpiry } from "@/components/native-agent/SignInExpiry";
 import { SessionBranchPicker } from "@/components/native-agent/SessionBranchPicker";
 import { directSteerNotice } from "@/components/native-agent/auto-steer";
 import { AgentInfoAccountSection } from "./AgentInfoAccountSection";
-import { AGENT_INFO_POPOVER_ID, AgentInfoFrame, AgentInfoTrigger } from "./AgentInfoTrigger";
+import { AGENT_INFO_POPOVER_ID } from "./AgentInfoTrigger";
 import { SystemUsagePanel } from "./SystemUsagePanel";
 
 export interface AgentInfoButtonProps {
@@ -263,23 +266,19 @@ function useConnectionPath(scope: NodeScope): WorkspaceConnectionPath | null {
   };
 }
 
-/**
- * The agent-information popover and its trigger, loaded when the trigger is
- * first used (`AgentInfoButton`, efficiency item 2011). It mounts open, and
- * stays mounted from then on, so a later close keeps its transition, its
- * retained projection and its focus return.
- */
+/** Loaded on demand and kept mounted so closing preserves its last projection. */
 export function AgentInfoPopover({
   activeTab,
-  mobile = false,
-  initiallyOpen = false,
-  focusTriggerOnMount = false,
-}: AgentInfoButtonProps & {
-  initiallyOpen?: boolean;
-  /** The light trigger it replaces had focus, so this one takes it. */
-  focusTriggerOnMount?: boolean;
+  onOpenChange,
+  triggerRef,
+  ref,
+}: Pick<AgentInfoButtonProps, "activeTab"> & {
+  onOpenChange(open: boolean): void;
+  triggerRef: RefObject<HTMLButtonElement | null>;
+  ref: Ref<{ toggle(): void }>;
 }) {
-  const [open, setOpen] = useState(initiallyOpen);
+  const [open, setOpen] = useState(true);
+  useLayoutEffect(() => onOpenChange(open), [onOpenChange, open]);
   const federation = useFederation();
   // The node whose sessions this popover shows: its projections and handoffs.
   const { scope: nodeScope } = useScopesWithCommandFallback();
@@ -306,7 +305,6 @@ export function AgentInfoPopover({
     value: false,
   });
   const [controlUpdateState, setControlUpdateState] = useState<ControlUpdateState | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const restoreFocusRef = useRef(false);
   const actionIdRef = useRef(0);
@@ -448,6 +446,9 @@ export function AgentInfoPopover({
     setRetainedProjection(liveProjection);
     setOpen(false);
   };
+  useImperativeHandle(ref, () => ({
+    toggle: () => (open ? closePanel() : setOpen(true)),
+  }));
   // A session that lists its MCP servers needs no separate count tile.
   const reportsMcpList = neutralProjection?.runtime?.mcp !== undefined;
   const neutralControlUpdatePending =
@@ -963,7 +964,7 @@ export function AgentInfoPopover({
       restoreFocusRef.current = false;
       triggerRef.current?.focus();
     }
-  }, [open]);
+  }, [open, triggerRef]);
 
   /*
    * Escape must be *claimed*, not merely observed. All three chat tabs bind a
@@ -975,7 +976,7 @@ export function AgentInfoPopover({
    */
   // Closing retains the projection the panel last showed, so it reads this render's.
   const closeOnEscape = useEffectEvent(() => close());
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -989,19 +990,8 @@ export function AgentInfoPopover({
     return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, [open, runtimeNoticeDialogId]);
 
-  useLayoutEffect(() => {
-    if (focusTriggerOnMount) triggerRef.current?.focus();
-  }, [focusTriggerOnMount]);
-
   return (
-    <AgentInfoFrame mobile={mobile}>
-      <AgentInfoTrigger
-        ref={triggerRef}
-        open={open}
-        mobile={mobile}
-        onClick={() => (open ? closePanel() : setOpen(true))}
-      />
-
+    <>
       {open ? (
         <button
           type="button"
@@ -1947,6 +1937,6 @@ export function AgentInfoPopover({
           )}
         </div>
       </section>
-    </AgentInfoFrame>
+    </>
   );
 }

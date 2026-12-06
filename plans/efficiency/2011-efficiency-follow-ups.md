@@ -42,9 +42,9 @@ reopened to change its filter. Record the flaky sidebar test the ticket names.
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] **Baseline, closure.** Build with a manifest at the branch's base and record the closure with `apps/web/scripts/startup-closure.ts`.
 - [x] **Logger: per-area registry.** The logger reads areas from a registry (`log-areas.ts`). `logger-core.ts` is the logger without the vocabulary; `logger.ts` registers every area and re-exports it, so the backend, Electron, bridges, CLI and tests are unchanged.
-- [x] **Renderer vocabulary.** `apps/web/src/lib/logger.ts` loads only the renderer's areas (`log-vocabulary/renderer.ts`) with a dynamic import and holds entries for areas not yet registered, bounded. Renderer code imports `@/lib/logger`.
-- [x] **Remove the other static paths to the vocabulary** from first paint: `log-policy.ts` (move `logDetailAreas` to `log-detail-areas.ts`), `log-essential-labels.ts` (read the registry), `backend-profile.ts` (register its own `contract` area).
-- [x] **AgentInfoButton.** Show only the trigger at first paint; load the popover and its panels on hover, focus or the first click, with a busy trigger that a second click cancels.
+- [x] **Renderer vocabulary.** `apps/web/src/lib/logger.ts` loads only the renderer's areas (`log-vocabulary/renderer.ts`) with a dynamic import and holds entries for areas not yet registered, bounded by count and encoded bytes. The request starts after the first committed application frame. Renderer code imports `@/lib/logger`.
+- [x] **Remove the other static paths to the vocabulary** from first paint: `log-policy.ts` (move `logDetailAreas` to `log-detail-areas.ts`), essential event eligibility (use the renderer registry, while projection and labels use the shipped vocabulary), `backend-profile.ts` (register its own `contract` area).
+- [x] **AgentInfoButton.** Show only the trigger at first paint; load the popover and its panels on hover, focus or the first click, with a stable busy trigger that a second click or Escape cancels, and a dismissible failure next to the trigger.
 - [x] **Closure guard.** List the vocabulary, `logger.ts`, the popover and the panels as on-demand modules, and lower `STARTUP_BUDGET` to the new graph size.
 - [x] **Baseline, reviewer polls.** Add reviewer cases to workload `p` that go through the new path where it exists and the earlier order at an older root; record both.
 - [x] **Reviewer polls.** One helper, `observeUnattendedSession` (`build-pipeline/pass-observation.ts`), starts the status read beside the interaction snapshot and reads again, fresh, after answering anything. `AgentBranchRunner.observe` (every branch host), the Multi Review step poll and the consolidation pass use it; `resolveUnattendedInteractions` resolves to the number answered.
@@ -56,12 +56,14 @@ reopened to change its filter. Record the flaky sidebar test the ticket names.
 - [x] `logger-deferred.test.ts`: held entries are written in order once the vocabulary arrives; registered areas are never held; the hold is bounded and the drop reported; a failed load passes entries through; a filtered level holds nothing; throttled entries are counted; an unknown area after completion is reported as such.
 - [x] `log-vocabulary.test.ts`: the renderer set has the same definitions as the full vocabulary and contains every `web.*` area plus the shared ones the renderer uses.
 - [x] `startup-closure.test.ts`: first paint reaches none of the vocabulary, `logger.ts`, the popover or the panels, and stays within the lowered budget.
-- [x] `AgentInfoButton.lazy.test.tsx`: a click shows a busy trigger, a second click cancels, a later open lands focus on the popover's trigger; once loaded, a first open renders at once. `AgentInfoButton.test.tsx` covers the lifecycle (nothing mounted before first use, kept after closing).
+- [x] `AgentInfoButton.lazy.test.tsx`: covers cancelling a cold open by click or Escape during a turn, retaining focus across the load, a dismissible load failure, and instant open after preload. `AgentInfoButton.test.tsx` covers the lifecycle (nothing mounted before first use, kept after closing).
 - [x] `pass-observation.test.ts`: the reviewer helper's order, the fresh read after answers, the full read for a provider that cannot join, and a dropped read without an unhandled rejection.
 - [x] `state-revision.test.ts`: a reviewer poll over an unchanged session on a bridge with revisions makes one conditional request and no side-route read (Claude and Codex); a bridge without revisions keeps the full read; an approval raised between polls is denied within the 2 s window and the status is read after the answer; interaction-only reads still never hit the tab-facing state route.
 - [x] `harness.test.ts`: workload `p`'s reviewer cases pinned.
-- [x] `terminal-output-router.test.ts`: widen and narrow in place; one change in flight; stale, refused and failed changes reopen; an unanswered change is abandoned at its deadline; an older leaf (no id) reopens after the id window; a change soon after the open waits for the id; no `updateStream`, no in-place change.
-- [x] `terminal-output-routing-gateway.test.ts`: against a real gateway behind a proxy that refuses the terminal WebSocket, a second terminal joins the open fallback stream in place: one stream, one `set_terminal_stream_events`, no reconcile for the terminal already on it.
+- [x] `terminal-output-router.test.ts`: widen and narrow in place; one change in flight; stale, refused and failed changes reopen; an unanswered change is abandoned at its deadline; an older leaf (no id) reopens after the id window; a change soon after the open waits for the id; no `updateStream`, no in-place change; a terminal that returns to SSE during an update reconciles even if its filter already carried it.
+- [x] `terminal-output-routing-gateway.test.ts`: against direct and relayed leaf gateways behind a proxy that refuses the terminal WebSocket, a second terminal joins the open fallback stream in place: one stream, one `set_terminal_stream_events`, no reconcile for the terminal already on it.
+- [x] `relayed-events-electron.spec.ts`: a headed desktop scope reaches two real leaf PTYs through one fallback stream when the proxy refuses the WebSocket.
+- [x] `lazy-startup-dialogs.spec.ts`: checks browser timing for the vocabulary request and exercises the cold Agent Info trigger and its local error.
 - [x] The sidebar suite under 30 `--randomize` seeds.
 
 ## Invariants to keep
@@ -81,7 +83,7 @@ reopened to change its filter. Record the flaky sidebar test the ticket names.
    - Drop event validation in the renderer: the smallest change. Con: a mistyped event reaches the log as written, and the vocabulary stops being the review point for renderer lines.
    - Pass each area's spec to `createLogger` at the call site: no global registry. Con: touches every one of the 132 renderer callers and every other caller too.
 2. **Entries logged while the vocabulary loads.**
-   - Hold them, with their time, and write them in order once registered; bound the hold at 256 and report what was dropped (recommended, implemented): nothing is lost silently and memory is bounded.
+   - Hold them, with their time, and write them in order once registered; bound the hold at 256 entries and 256 KiB and report what was dropped (recommended, implemented): nothing is lost silently and memory is bounded.
    - Write them at once without validation: no queue. Con: the one window in which a bad event could slip past the check is the startup window, where most new renderer lines are.
    - Drop them: simplest. Con: loses startup diagnostics.
 3. **Which areas the renderer loads.**

@@ -7,7 +7,7 @@ import {
   type SafeLogError,
 } from "./log-error.js";
 import { logAreasGeneration, registeredLogArea, registerLogAreas } from "./log-areas.js";
-import { hasEssentialEvents, isEssentialEntry } from "./log-essential.js";
+import { admitsEssentialEntry, areaHasEssentialEvents } from "./log-essential-events.js";
 import type { LogAreaSpec, ThrottleLogEvent } from "./log-vocabulary/define.js";
 // Types only: the vocabulary's sentences are registered at runtime (`log-areas.ts`).
 import type { LOG_VOCABULARY } from "./log-vocabulary/index.js";
@@ -244,6 +244,7 @@ export function resetLogger(): void {
   nextThrottleFlushAt = 0;
   vocabularyState = "complete";
   heldEntries.length = 0;
+  heldBytes = 0;
   heldDropped = 0;
 }
 
@@ -267,18 +268,11 @@ function areaSpec(area: string): LogAreaSpec | undefined {
  */
 let vocabularyState: "complete" | "pending" | "unavailable" = "complete";
 
-/** An entry for an area whose definition has not arrived yet, with its own time. */
-interface HeldEntry {
-  level: LogLevel;
-  area: string;
-  event: string;
-  fields: Readonly<Record<string, unknown>> | undefined;
-  ts: string;
-}
-
-/** Entries held while the vocabulary loads (AGENTS.md invariant 11). */
+/** Entries and encoded bytes held while the vocabulary loads (AGENTS.md invariant 11). */
 export const LOG_HELD_ENTRIES_MAX = 256;
-const heldEntries: HeldEntry[] = [];
+export const LOG_HELD_BYTES_MAX = 256 * 1024;
+const heldEntries: string[] = [];
+let heldBytes = 0;
 let heldDropped = 0;
 
 /**
@@ -287,7 +281,7 @@ let heldDropped = 0;
  * every area's sentences (efficiency item 2011).
  *
  * Until `load` settles, an entry for an area not yet registered is held, in
- * order and with its own time, up to `LOG_HELD_ENTRIES_MAX`; later ones are
+ * order and with its own time, within the count and byte limits; later ones are
  * counted. Once the areas arrive, held entries are written through the same
  * checks as any other, and a count of the dropped ones follows. If `load`
  * fails, held and later entries of unregistered areas are written unvalidated:
@@ -314,21 +308,46 @@ export function deferLogVocabulary(
   return loading.then(settle, () => settle(null));
 }
 
-function holdEntry(entry: HeldEntry): boolean {
-  if (heldEntries.length >= LOG_HELD_ENTRIES_MAX) {
+function holdEntry(
+  level: LogLevel,
+  area: string,
+  event: string,
+  fields: Readonly<Record<string, unknown>> | undefined,
+  ts?: string,
+): boolean {
+  if (
+    heldEntries.length >= LOG_HELD_ENTRIES_MAX ||
+    (area.length + event.length) * 3 > LOG_HELD_BYTES_MAX - heldBytes
+  ) {
     heldDropped += 1;
     return false;
   }
-  heldEntries.push(entry);
+  // Snapshot only sanitized values. Serialized entries retain no caller-owned
+  // objects or backing storage from an oversized input string.
+  const encoded = JSON.stringify(buildRecord(level, area, event, fields, ts));
+  const bytes = encoded.length * 3; // Upper bound for UTF-8 and UTF-16 storage.
+  if (bytes > LOG_HELD_BYTES_MAX - heldBytes) {
+    heldDropped += 1;
+    return false;
+  }
+  heldBytes += bytes;
+  heldEntries.push(encoded);
   return true;
 }
 
 function flushHeldEntries(): void {
   const entries = heldEntries.splice(0);
   const dropped = heldDropped;
+  heldBytes = 0;
   heldDropped = 0;
   for (const entry of entries) {
-    deliverEvent(entry.level, entry.area, entry.event, entry.fields, entry.ts);
+    const record = JSON.parse(entry) as LogRecord;
+    const spec = areaSpec(record.area);
+    if (spec ? Object.hasOwn(spec.events, record.event) : vocabularyState === "unavailable") {
+      deliver(record);
+    } else {
+      deliverEvent(record.level, record.area, record.event, undefined, record.ts);
+    }
   }
   if (dropped > 0) {
     deliverEvent("warn", "logging", "entries.dropped", {
@@ -365,7 +384,7 @@ function sanitizeValue(name: string, value: unknown, maxChars: number): LogWireV
     case "undefined":
       return undefined;
     case "bigint":
-      return value.toString();
+      return boundedString(value.toString(), maxChars);
     case "object":
       if (value === null) return null;
       if (isSafeLogError(value)) return value;
@@ -444,7 +463,11 @@ function renderJson(record: LogRecord): string {
 }
 
 function offerEssential(record: LogRecord): void {
-  if (!config.essentialSink || !isEssentialEntry(record.area, record.event, record.level)) return;
+  if (
+    !config.essentialSink ||
+    !admitsEssentialEntry(record.area, areaSpec(record.area), record.event, record.level)
+  )
+    return;
   try {
     config.essentialSink(record);
   } catch {
@@ -708,7 +731,7 @@ function deliverEvent(
   const spec = areaSpec(area);
   if (!spec) {
     if (vocabularyState === "pending") {
-      return holdEntry({ level, area, event, fields, ts: ts ?? new Date().toISOString() });
+      return holdEntry(level, area, event, fields, ts);
     }
     if (vocabularyState === "unavailable") {
       return deliver(buildRecord(level, area, event, fields, ts));
@@ -737,7 +760,7 @@ export function tryWriteLog<Area extends LogArea>(
   fields?: LogFieldsInput,
 ): boolean {
   if (LEVEL_RANK[level] > thresholdRank(area)) {
-    if (!essentialLogAbsent() && isEssentialEntry(area, event, level)) {
+    if (!essentialLogAbsent() && admitsEssentialEntry(area, areaSpec(area), event, level)) {
       deliverEssentialOnly(buildRecord(level, area, event, resolveFields(fields)));
     }
     return false;
@@ -752,7 +775,7 @@ export function createLogger<Area extends LogArea>(area: Area): Logger<LogEventO
   const holdsEssential = (): boolean => {
     if (areasSeen !== logAreasGeneration()) {
       areasSeen = logAreasGeneration();
-      mayHoldEssential = hasEssentialEvents(area);
+      mayHoldEssential = areaHasEssentialEvents(areaSpec(area));
     }
     return mayHoldEssential;
   };
@@ -775,7 +798,12 @@ export function createLogger<Area extends LogArea>(area: Area): Logger<LogEventO
   // A level cannot switch an essential event off. An area with none pays one
   // more boolean on a filtered call, so a hot `debug` site still builds nothing.
   const writeFiltered = (level: LogLevel, event: string, fields?: LogFieldsInput): void => {
-    if (essentialLogAbsent() || !holdsEssential() || !isEssentialEntry(area, event, level)) return;
+    if (
+      essentialLogAbsent() ||
+      !holdsEssential() ||
+      !admitsEssentialEntry(area, areaSpec(area), event, level)
+    )
+      return;
     deliverEssentialOnly(buildRecord(level, area, event, resolveFields(fields)));
   };
   const write = (level: LogLevel, event: string, fields?: LogFieldsInput): void => {
@@ -884,7 +912,7 @@ export function parseLogRecordLine(line: string): LogRecord | null {
     ...(clean ? { fields: clean } : {}),
     // Honoured only for what the essential log takes, so an imitation can hide
     // nothing else from the normal log.
-    ...(parsed.essentialOnly === true && isEssentialEntry(area, event, level)
+    ...(parsed.essentialOnly === true && admitsEssentialEntry(area, areaSpec(area), event, level)
       ? { essentialOnly: true as const }
       : {}),
   };

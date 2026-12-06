@@ -19,9 +19,18 @@ import type { RendererLogArea } from "@orkestrator/protocol/log-vocabulary/rende
  */
 export * from "@orkestrator/protocol/logger-core";
 
+const vocabularyStart = Promise.withResolvers<void>();
+
+/** The renderer calls this after its first committed frame, or when startup fails. */
+export function startRendererLogVocabulary(): void {
+  vocabularyStart.resolve();
+}
+
 void deferLogVocabulary(() =>
-  import("@orkestrator/protocol/log-vocabulary/renderer").then(
-    (module) => module.RENDERER_LOG_VOCABULARY,
+  vocabularyStart.promise.then(() =>
+    import("@orkestrator/protocol/log-vocabulary/renderer").then(
+      (module) => module.RENDERER_LOG_VOCABULARY,
+    ),
   ),
 );
 

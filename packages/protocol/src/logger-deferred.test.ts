@@ -5,6 +5,7 @@ import {
   createLogger,
   deferLogVocabulary,
   LOG_HELD_ENTRIES_MAX,
+  LOG_HELD_BYTES_MAX,
   resetLogger,
   type LogArea,
   type LogOutput,
@@ -102,6 +103,40 @@ describe("a vocabulary that arrives later", () => {
     await settled;
     expect(outputs).toHaveLength(LOG_HELD_ENTRIES_MAX + 1);
     expect(lines().at(-1)).toBe("[logging] entries.dropped entries=5 reason=vocabulary-pending");
+  });
+
+  test("snapshots sanitized fields and reports byte overflow below the entry cap", async () => {
+    const { area, spec } = freshArea();
+    const load = deferred<Record<string, LogAreaSpec>>();
+    const settled = deferLogVocabulary(() => load.promise);
+    const write = createLogger(area) as unknown as { info(event: string, fields: object): void };
+    const fields = { text: "é".repeat(1_000_000), extra: { raw: "private" }, index: 0 };
+    const entries = 100;
+    expect(entries).toBeLessThan(LOG_HELD_ENTRIES_MAX);
+    for (let index = 0; index < entries; index += 1) {
+      fields.index = index;
+      write.info("thing.happened", fields);
+    }
+    fields.index = -1;
+    fields.text = "mutated";
+    expect(outputs).toEqual([]);
+
+    load.resolve(spec);
+    await settled;
+    const held = outputs.slice(0, -1).map(({ record }) => record!);
+    expect(held.length).toBeGreaterThan(1);
+    expect(held.length).toBeLessThan(entries);
+    expect(
+      held.reduce((bytes, record) => bytes + JSON.stringify(record).length * 3, 0),
+    ).toBeLessThanOrEqual(LOG_HELD_BYTES_MAX);
+    expect(held.map(({ fields }) => fields?.index)).toEqual(held.map((_, index) => index));
+    expect(held[0]?.fields).toMatchObject({ extra: "[rejected:object]" });
+    expect(String(held[0]?.fields?.text).length).toBeLessThanOrEqual(2048);
+    expect(String(held[0]?.fields?.text)).toContain("[truncated");
+    expect(outputs.at(-1)?.record?.fields).toEqual({
+      entries: entries - held.length,
+      reason: "vocabulary-pending",
+    });
   });
 
   test("a vocabulary that fails to load writes held and later entries unvalidated", async () => {

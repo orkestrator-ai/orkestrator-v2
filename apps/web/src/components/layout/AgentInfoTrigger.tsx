@@ -13,7 +13,6 @@ export function AgentInfoTrigger({
   remote = false,
   panelMounted = true,
   busy = false,
-  autoFocus = false,
   onClick,
   onPreload,
   ref,
@@ -25,8 +24,6 @@ export function AgentInfoTrigger({
   panelMounted?: boolean;
   /** The popover's code is loading after a click. */
   busy?: boolean;
-  /** Takes focus when mounted, for a trigger that replaces a focused one. */
-  autoFocus?: boolean;
   onClick: () => void;
   /** Starts fetching the popover's code when the pointer or focus arrives. */
   onPreload?: () => void;
@@ -38,7 +35,6 @@ export function AgentInfoTrigger({
       variant={open ? "secondary" : "ghost"}
       size="icon"
       className={mobile ? "h-9 w-9" : "h-8 w-8 text-muted-foreground hover:text-foreground"}
-      autoFocus={autoFocus}
       onClick={onClick}
       onPointerEnter={onPreload}
       onFocus={onPreload}

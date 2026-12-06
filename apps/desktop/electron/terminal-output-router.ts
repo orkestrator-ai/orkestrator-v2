@@ -99,6 +99,8 @@ type Route = {
   path: "pending" | "socket" | "stream";
   /** Readiness resolved: any later path change asks the renderer to reconcile. */
   announced: boolean;
+  /** Entered SSE since the last snapshot reconciliation on this route. */
+  streamNeedsReconcile: boolean;
   ready: Promise<void>;
   resolveReady: () => void;
   fallbackTimer: ReturnType<typeof setTimeout> | null;
@@ -280,6 +282,7 @@ export class TerminalOutputRouter {
     const route: Route = {
       path: "pending",
       announced: false,
+      streamNeedsReconcile: false,
       ready,
       resolveReady,
       fallbackTimer: null,
@@ -320,6 +323,7 @@ export class TerminalOutputRouter {
     this.clearFallback(route);
     if (route.path === "stream") return;
     route.path = "stream";
+    route.streamNeedsReconcile = true;
     this.refreshStream();
   }
 
@@ -332,6 +336,7 @@ export class TerminalOutputRouter {
       route.announced = true;
       route.resolveReady();
     } else if (continuous) return;
+    route.streamNeedsReconcile = false;
     this.reconciles += 1;
     this.options.deliver(
       `${TERMINAL_OUTPUT_EVENT_PREFIX}${sessionId}`,
@@ -361,9 +366,8 @@ export class TerminalOutputRouter {
       sessions.length === this.streamSessions.length &&
       sessions.every((sessionId, index) => sessionId === this.streamSessions[index]);
     if (unchanged && (this.stream || this.streamReconnectTimer)) {
-      // A terminal hidden and shown again in one burst has a new route on a
-      // stream that already carries it, and no `onOpen` is coming for it.
-      if (this.streamOpen) this.announceUnannounced(sessions);
+      // A returning route can already be in the filter. No `onOpen` is coming for it.
+      if (this.streamOpen) this.reconcileStreamRoutes(sessions);
       return;
     }
     if (sessions.length > 0 && this.awaitStreamIdentity()) return;
@@ -438,10 +442,11 @@ export class TerminalOutputRouter {
     stream?.close();
   }
 
-  private announceUnannounced(sessions: readonly string[]): void {
+  private reconcileStreamRoutes(sessions: readonly string[]): void {
     for (const sessionId of sessions) {
       const route = this.routes.get(sessionId);
-      if (route?.path === "stream" && !route.announced) this.announce(sessionId, route, false);
+      if (route?.path === "stream" && route.streamNeedsReconcile)
+        this.announce(sessionId, route, false);
     }
   }
 
@@ -510,13 +515,8 @@ export class TerminalOutputRouter {
       this.filterUpdate = null;
       if (result?.status === "applied") {
         this.filterUpdates += 1;
-        const previous = new Set(this.streamSessions);
         this.streamSessions = sessions;
-        for (const sessionId of sessions) {
-          const route = this.routes.get(sessionId);
-          if (route?.path !== "stream") continue;
-          if (!previous.has(sessionId) || !route.announced) this.announce(sessionId, route, false);
-        }
+        this.reconcileStreamRoutes(sessions);
       } else {
         this.backoff.disconnected();
         this.closeStream();

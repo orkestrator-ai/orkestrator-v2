@@ -1,16 +1,20 @@
 import { isEssentialLabel } from "./log-essential-labels.js";
 import type { LogErrorDetails } from "./log-error.js";
-import { registeredLogArea } from "./log-areas.js";
-import type { EssentialFieldKind, EssentialLogEvent } from "./log-vocabulary/define.js";
+import {
+  areaHasEssentialEvents,
+  admitsEssentialEntry,
+  declaredEssential,
+} from "./log-essential-events.js";
+import { shippedLogArea } from "./log-vocabulary/index.js";
+import type { EssentialFieldKind } from "./log-vocabulary/define.js";
 import type { LogLevel, LogRecord, LogWireValue } from "./logger-core.js";
 
 export { CODEX_ROUTE_TEMPLATES, isEssentialLabel } from "./log-essential-labels.js";
 
 /**
  * Decides what the always-on essential log may hold; `node/essential-log.ts`
- * writes it. Browser-safe and dependency-free. It reads the areas the process
- * registered (`log-areas.ts`); the essential log's writer runs where `logger.ts`
- * has registered all of them.
+ * writes it. Projection uses the shipped definitions so standalone consumers
+ * and persistent log writers agree regardless of module load order.
  *
  * Nobody chose to save this, so nothing reaches it because a call site passed it:
  * an essential event keeps only the fields its definition declares, and any other
@@ -56,31 +60,14 @@ const ERROR_IDENTITY_KINDS: Readonly<Partial<Record<keyof LogErrorDetails, Essen
   errorCount: "number",
 };
 
-function eventSpec(area: string, event: string): EssentialLogEvent | null {
-  const spec = registeredLogArea(area);
-  if (!spec || !Object.hasOwn(spec.events, event)) return null;
-  const definition = spec.events[event]!;
-  return typeof definition === "object" && definition.essential ? definition : null;
-}
-
-function declaredEssential(area: string, event: string, level: LogLevel): EssentialLogEvent | null {
-  const spec = eventSpec(area, event);
-  return spec && (spec.minLevel !== "error" || level === "error") ? spec : null;
-}
-
-/** Whether an area lists any essential event, so a logger can skip the lookup for good. */
+/** Whether an area in the shipped vocabulary declares any essential event. */
 export function hasEssentialEvents(area: string): boolean {
-  const spec = registeredLogArea(area);
-  return (
-    spec !== undefined &&
-    Object.values(spec.events).some((event) => typeof event === "object" && event.essential)
-  );
+  return areaHasEssentialEvents(shippedLogArea(area));
 }
 
-/** Whether this entry belongs in the essential log: every `error` and each flagged event. */
+/** Whether the shipped vocabulary admits an entry to the essential log. */
 export function isEssentialEntry(area: string, event: string, level: LogLevel): boolean {
-  if (area === "logging" && event === "essential.write-failed") return false;
-  return level === "error" || declaredEssential(area, event, level) !== null;
+  return admitsEssentialEntry(area, shippedLogArea(area), event, level);
 }
 
 function fits(
@@ -111,7 +98,7 @@ function fits(
  */
 export function projectEssentialRecord(record: LogRecord, fallbackTs: string): LogRecord | null {
   if (!isEssentialEntry(record.area, record.event, record.level)) return null;
-  const declared = declaredEssential(record.area, record.event, record.level);
+  const declared = declaredEssential(shippedLogArea(record.area), record.event, record.level);
   const kept: Record<string, LogWireValue> = {};
   let unfit = 0;
 

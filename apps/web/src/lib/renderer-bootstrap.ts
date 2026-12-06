@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@/lib/logger";
+import { createLogger, formatLogError, startRendererLogVocabulary } from "@/lib/logger";
 import { reportRendererDebugLogging, reportWebInspectable } from "./debug-log";
 import { startDesktopRenderer } from "./desktop-startup";
 import { emitDesktopStartupMarker } from "./desktop-startup-marker";
@@ -77,6 +77,7 @@ export async function bootstrapRenderer({
           await startRenderer({ reportStartupError });
         } catch (error) {
           recordRendererFailure(error, "window");
+          startRendererLogVocabulary();
           throw error;
         }
       },

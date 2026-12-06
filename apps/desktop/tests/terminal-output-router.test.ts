@@ -258,6 +258,32 @@ describe("TerminalOutputRouter: changing the stream's filter in place (efficienc
     expect(h.reconciles("a")).toBe(1);
   });
 
+  test("a terminal returning from a lost socket reconciles when its existing filter is acknowledged", async () => {
+    const h = updatingHarness();
+    const stream = await h.openNamed("a");
+    h.router.setSessions(["a", "b"]);
+    h.router.socketRoute("b", "unavailable");
+    await tick();
+    expect(h.updates).toHaveLength(1);
+
+    h.router.socketRoute("a", "ready", { continuous: true });
+    h.router.socketRoute("a", "lost");
+    const beforeFallback = h.reconciles("a");
+    stream.handlers.onEvent("terminal-output-a", frame(1));
+    expect(
+      h.delivered.some(({ payload }) => (payload as { revision?: number }).revision === 1),
+    ).toBe(false);
+    h.router.socketRoute("a", "unavailable");
+    expect(h.reconciles("a")).toBe(beforeFallback);
+
+    h.updates[0]!.answer({ status: "applied" });
+    await tick();
+    expect(h.reconciles("a")).toBe(beforeFallback + 1);
+    expect(h.reconciles("b")).toBe(1);
+    expect(h.openStreams()).toEqual([stream]);
+    expect(h.updates).toHaveLength(1);
+  });
+
   test("a change made while one is in flight is sent after its answer, at the next revision", async () => {
     const h = updatingHarness();
     await h.openNamed("a");

@@ -1,10 +1,11 @@
-import React from "react";
+import React, { useLayoutEffect } from "react";
 import ReactDOM from "react-dom/client";
 import "./lib/native/web-gateway";
 import App from "./App";
 import { renderReactRoot } from "./lib/app-renderer";
 import { startApp } from "./lib/app-startup";
 import { primeCommandScopeSnapshot } from "./lib/node-snapshots";
+import { startRendererLogVocabulary } from "./lib/logger";
 import { createReactRootErrorOptions } from "./lib/react-root-errors";
 const runtimeProfile = import.meta.env.VITE_ORKESTRATOR_PROFILE?.trim();
 if (runtimeProfile) {
@@ -19,6 +20,18 @@ if (import.meta.env.DEV && import.meta.env.VITE_ORKESTRATOR_PROFILE_FLAVOR === "
   );
 }
 
+function RendererApp() {
+  useLayoutEffect(() => {
+    // The first callback runs before the committed frame paints. The second
+    // starts the request after that frame has had a chance to reach the screen.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(startRendererLogVocabulary);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return <App />;
+}
+
 function renderApp(reportStartupError?: () => void): void {
   renderReactRoot({
     document,
@@ -26,7 +39,7 @@ function renderApp(reportStartupError?: () => void): void {
     rootOptions: createReactRootErrorOptions({ reportStartupError }),
     children: (
       <React.StrictMode>
-        <App />
+        <RendererApp />
       </React.StrictMode>
     ),
   });

@@ -204,6 +204,9 @@ vocabulary are separate modules:
 - `logger.ts` registers the whole vocabulary and re-exports the core. The
   backend, Electron, the bridges and the CLI import it, so every area is known
   before the first entry. Tests load it from `tests/setup.ts` for the same reason.
+- Essential projection and label checks use the shipped vocabulary directly, so
+  relays and standalone projector consumers do not depend on logger registration.
+  The renderer core uses its registry for live event eligibility.
 - `backend-profile.ts` registers the `contract` area itself, so the gateway client
   logs without pulling in the vocabulary.
 - `log-detail-areas.ts` holds `logDetailAreas()`, the list the log-detail settings
@@ -215,7 +218,9 @@ The full vocabulary is 177 KB minified, and the renderer's first paint needs non
 of it (plan item 2011). `apps/web/src/lib/logger.ts` re-exports `logger-core`,
 narrows `createLogger` to the renderer's areas (`RendererLogArea`), and loads
 `log-vocabulary/renderer.ts` (every `web.*` area plus `contract`, `environment`,
-`logging`, `terminal` and `terminal.setup`) with a dynamic import. Renderer code
+`logging`, `terminal` and `terminal.setup`) with a dynamic import after the first committed application frame has had a
+chance to paint. If loading the application fails, bootstrap releases the load
+so startup errors can still flush. Renderer code
 imports `createLogger` from `@/lib/logger`; `startup-closure.test.ts` fails when
 first paint reaches `logger.ts` or a vocabulary file.
 
@@ -224,8 +229,9 @@ Until that chunk arrives (`deferLogVocabulary` in `logger-core.ts`):
 - An entry for an area not yet registered is held, with its time, and written in
   order once the areas are registered. An unlisted event is then still written as
   `invalid-event`. Entries for registered areas are never held.
-- At most `LOG_HELD_ENTRIES_MAX` (256) entries are held. Later ones are dropped,
-  so the earliest survive, and the flush reports `logging` `entries.dropped` with
+- The queue stores sanitized snapshots, up to 256 entries or 256 KiB of
+  conservatively counted encoded bytes. Later ones are dropped, so the earliest
+  survive, and the flush reports `logging` `entries.dropped` with
   `reason=vocabulary-pending`.
 - A level that is off holds nothing, and a throttled entry is counted as usual.
 - If the chunk fails to load, held entries and later ones are written without

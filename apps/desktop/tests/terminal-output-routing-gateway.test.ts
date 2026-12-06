@@ -425,43 +425,51 @@ describe("shown terminals' output from a leaf workspace", () => {
     expect(output(received, HIDDEN)).toEqual([]);
   });
 
-  test("a second terminal joins the open fallback stream in place, without reopening it", async () => {
-    const leaf = leafBackend();
-    const { gateway, url, token } = await startGateway(leaf.backend);
-    const proxy = await refusingProxy(url);
-    const { client, received } = listeningClient(proxy.origin, token);
+  test.each(["direct", "relayed"] as const)(
+    "a second terminal joins the %s leaf's fallback stream in place",
+    async (path) => {
+      const direct = path === "direct" ? await startGateway(leafBackend().backend) : undefined;
+      const relay = direct ? undefined : await startRelayedLeaf();
+      const { gateway, url, token } = direct ?? relay!.leafGateway;
+      const proxy = await refusingProxy(relay?.command.url ?? url);
+      const { client, received } = relay
+        ? listeningClient(`${proxy.origin}/__orkestrator/nodes/${LEAF_NODE}`, relay.command.token, {
+            relayGrant: relay.grant.token,
+          })
+        : listeningClient(proxy.origin, token);
 
-    client.setTerminalOutputSessions([SHOWN]);
-    await waitForTerminalPath(client, SHOWN);
-    await waitUntil(
-      () => proxy.terminalStreams()[0]?.body.includes("gateway.terminal-stream") === true,
-      "The leaf did not name its terminal stream",
-    );
-    const reconcilesOf = (sessionId: string) =>
-      received.filter(
-        ({ event, payload }) =>
-          event === `terminal-output-${sessionId}` &&
-          (payload as { desynced?: boolean }).desynced === true,
-      ).length;
-    const shownReconciles = reconcilesOf(SHOWN);
+      client.setTerminalOutputSessions([SHOWN]);
+      await waitForTerminalPath(client, SHOWN);
+      await waitUntil(
+        () => proxy.terminalStreams()[0]?.body.includes("gateway.terminal-stream") === true,
+        "The leaf did not name its terminal stream",
+      );
+      const reconcilesOf = (sessionId: string) =>
+        received.filter(
+          ({ event, payload }) =>
+            event === `terminal-output-${sessionId}` &&
+            (payload as { desynced?: boolean }).desynced === true,
+        ).length;
+      const shownReconciles = reconcilesOf(SHOWN);
 
-    client.setTerminalOutputSessions([SHOWN, HIDDEN]);
-    await waitForTerminalPath(client, HIDDEN);
-    expect(proxy.invokes()).toEqual(["set_terminal_stream_events"]);
-    expect(proxy.terminalStreams()).toHaveLength(1);
-    expect(client.terminalOutputStats()).toMatchObject({
-      onStream: 2,
-      streamOpens: 1,
-      filterUpdates: 1,
-    });
-    // The terminal the stream already carried lost nothing and reads no snapshot.
-    expect(reconcilesOf(SHOWN)).toBe(shownReconciles);
-    expect(reconcilesOf(HIDDEN)).toBe(1);
+      client.setTerminalOutputSessions([SHOWN, HIDDEN]);
+      await waitForTerminalPath(client, HIDDEN);
+      expect(proxy.invokes()).toEqual(["set_terminal_stream_events"]);
+      expect(proxy.terminalStreams()).toHaveLength(1);
+      expect(client.terminalOutputStats()).toMatchObject({
+        onStream: 2,
+        streamOpens: 1,
+        filterUpdates: 1,
+      });
+      // The terminal the stream already carried lost nothing and reads no snapshot.
+      expect(reconcilesOf(SHOWN)).toBe(shownReconciles);
+      expect(reconcilesOf(HIDDEN)).toBe(1);
 
-    gateway.emit(`terminal-output-${HIDDEN}`, { text: "joined", generation: 1, revision: 1 });
-    await waitUntil(() => output(received, HIDDEN).length === 1, "The joined terminal's output");
-    expect(output(received, HIDDEN)).toEqual([{ text: "joined", generation: 1, revision: 1 }]);
-  });
+      gateway.emit(`terminal-output-${HIDDEN}`, { text: "joined", generation: 1, revision: 1 });
+      await waitUntil(() => output(received, HIDDEN).length === 1, "The joined terminal's output");
+      expect(output(received, HIDDEN)).toEqual([{ text: "joined", generation: 1, revision: 1 }]);
+    },
+  );
 
   test("through a refusing relay the raw fallback stream is exact and terminal-only", async () => {
     const { leafGateway, command, grant } = await startRelayedLeaf();

@@ -1,6 +1,6 @@
 import { AUTO_SWITCH_REASONS } from "./agent-account-auto-switch.js";
 import { isBackendExitCause } from "./backend-exit.js";
-import { registeredLogArea } from "./log-areas.js";
+import { shippedLogArea } from "./log-vocabulary/index.js";
 import {
   isRendererErrorBoundary,
   isRendererErrorClass,
@@ -315,8 +315,8 @@ export function isEssentialLabel(
   if (leaf === "code") return ERROR_CODES.has(value);
   if (leaf === "syscall") return SYSCALLS.has(value);
   if (leaf === "signal") return SIGNALS.has(value);
-  // A throttled site is an event of its own area, as the process registered it.
-  if (field === "site") return Object.hasOwn(registeredLogArea(area)?.events ?? {}, value);
+  // A throttled site is an event of its own area, as declared in the shipped vocabulary.
+  if (field === "site") return Object.hasOwn(shippedLogArea(area)?.events ?? {}, value);
   if (field === "source" || (area === "local-server" && field === "key")) return SOURCE.test(value);
   if (area === "backend" && event === "starting" && field === "version") return VERSION.test(value);
   if (area === "backend" && event === "previous-run" && field === "outcome")

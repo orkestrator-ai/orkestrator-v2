@@ -3,7 +3,7 @@
  * endpoint and the real coordinator store: list, read launch options, launch
  * (admitted as a durable `graph-run` association before the launch service
  * runs), read and cancel. The launch service and run store are scripted; the
- * service's own behaviour is `graph-run-launch.test.ts`'s. There is no
+ * service's own behaviour is `graph/run-launch.test.ts`'s. There is no
  * authoring tool, and a scheduled coordinator graph launch runs through the
  * coordinator's own `launch_graph`.
  */
@@ -26,8 +26,8 @@ import { CoordinatorService } from "../coordinator/service.js";
 import { rpc } from "./test-support.js";
 import { ControlMcpServer, type ControlMcpInvoker } from "./server.js";
 import { coordinatorRoleCapabilities } from "./tools.js";
-import { GraphLaunchError, graphLaunchRunId } from "../graph-run-launch.js";
-import { graphRunFixture } from "../graph-run-test-support.js";
+import { GraphLaunchError, graphLaunchRunId } from "../graph/run-launch.js";
+import { graphRunFixture } from "../graph/run-test-support.js";
 import { ScheduledJobExecutor } from "../scheduled-jobs/executor.js";
 import { ScheduledJobService } from "../scheduled-jobs/service.js";
 import { registerScheduledJobCommands } from "../commands/registry-scheduled-jobs.js";

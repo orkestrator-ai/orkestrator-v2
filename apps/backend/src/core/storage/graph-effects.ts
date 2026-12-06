@@ -4,7 +4,7 @@ import {
   GRAPH_SYSTEM_ACTIONS,
   type GraphSystemAction,
 } from "@orkestrator/protocol/graphs/template";
-import { GraphStorageError } from "../graph-run-errors.js";
+import { GraphStorageError } from "../graph/index.js";
 import type { StorageContext } from "./context.js";
 import type { StorageRepositories } from "./repositories.js";
 import { isRecord, nowIso } from "./shared.js";
@@ -39,7 +39,7 @@ export interface GraphEffectRecord {
   state: GraphEffectState;
   /** Intents recorded: 1, plus one per retry or recovery that found it unfinished. */
   attempts: number;
-  /** The backend process that recorded the current intent (`graph-node-system.ts`). */
+  /** The backend process that recorded the current intent (`graph/node-system.ts`). */
   owner: string;
   intendedAt: string;
   settledAt?: string;

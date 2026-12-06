@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { taskSnapshotCriteria } from "@orkestrator/protocol/build-pipeline";
 import { AgentToolsServer } from "../agent-tools.js";
-import { graphWorkspaceAllows } from "../graph-run-scheduling.js";
+import { graphWorkspaceAllows } from "../graph/run-scheduling.js";
 import { WorkspaceWriters } from "../workspace-writers.js";
 import { advanceUntil, startInput, withPipeline } from "./review-fanout-test-support.js";
 

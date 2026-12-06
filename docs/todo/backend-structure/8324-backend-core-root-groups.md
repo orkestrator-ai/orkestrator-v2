@@ -4,13 +4,19 @@
 
 Analysed 2026-11-26 against `main` at `8950e12e2`, with the `commands` move
 applied. From to-do 0012 (retired 2026-11-26), whose last step left this.
+Task 1 updated 2026-12-06 against `main` at `5124c9a58`, with the `graph-*`
+move applied.
 
 ### Tasks
 
-1. **Decide which remaining `core/` root groups become domain folders**, and move them one domain per pull request. Status: open.
+1. **Decide which remaining `core/` root groups become domain folders**, and move them one domain per pull request. Status: open (decided 2026-12-06; `graph-*` moved to `graph/`; `linear-*` and the host model catalogue next).
 2. **Add the lint patterns five existing folders lack**: `capabilities/`, `credentials/`, `linear-files/`, `push/` and `rich-interactions/`. Status: done (2026-12-03).
 
 ### 1. Decide which remaining `core/` root groups become domain folders
+
+Decided 2026-12-06 (the recommended option below) and in progress:
+`graph-*` is done (see "Assumptions and decisions"); `linear-*` is next, then
+the host model catalogue, each in its own pull request.
 
 **Problem.** To-do 0012 moved every prefix group it planned into a
 lint-enforced domain folder, but its goal was a `core/` root that holds only
@@ -23,8 +29,9 @@ still import their internals.
 exceptions are chosen are in
 [`backend-domain-folders.md`](../../development/backend-domain-folders.md);
 the boundary rules are in [`linting.md`](../../development/linting.md)
-("Module boundaries"). Thirty-six domain folders exist, each with an
-`index.ts`; all 36 have both lint patterns since task 2 (2026-12-03). 0012 settled two placements before it was
+("Module boundaries"). Thirty-seven domain folders exist, each with an
+`index.ts`; all 37 have both lint patterns (the first 36 since task 2,
+2026-12-03, and `graph/` since it was created on 2026-12-06). 0012 settled two placements before it was
 retired: `keyed-record-format.ts` and `pi-model-catalog-seeding.ts` stay at
 the root (the second beside `pi-catalog-probes.ts` and the
 `host-model-catalog-*.ts` files), and `auto-pipeline*.ts` stays at the root.
@@ -85,6 +92,52 @@ counted.
     - Cons: five full validation runs for what is mostly specifier rewrites.
 
 ## Assumptions and decisions
+
+### Task 1: the user's decision, and the `graph-*` move
+
+On 2026-12-06 the user took the recommended option: move the cohesive root
+groups into domain folders one per pull request, largest first: `graph-*`,
+then `linear-*`, then the host model catalogue. The first slice, against
+`main` at `5124c9a58`, did `graph-*`:
+
+- **What moved.** All 125 `core/graph-*.ts` files (67 sources, test support
+  included, and 58 tests) moved to `core/graph/` with the prefix dropped
+  (`graph-run-service.ts` is `graph/run-service.ts`), by
+  `scripts/move-backend-modules.ts --prefix graph- --into graph`. Sub-prefixes
+  stay flat in the file names (`graph/run-*.ts`, `graph/system-*.ts`), as
+  earlier slices kept theirs. No `graph-*` file is left at the `core/` root;
+  the graph stores stay in `storage/` and the graph commands in
+  `commands/registry-graph*.ts`, which own them.
+- **Surface.** `graph/index.ts` re-exports by name what production code
+  outside the folder uses. Twenty production files import it, the
+  composition root and the graph command registries included.
+- **Exceptions.** Eight importers would close a runtime import cycle through
+  `graph/index.ts`, because the graph runtime reaches them again: confirmed
+  one at a time with oxlint, routing each alone through `index.ts` gave 6 to
+  401 `import(no-cycle)` errors (`storage/graph-runs.ts` 401,
+  `storage/graph-vocabulary-upgrade.ts` 234, `coordinator/status-wakes.ts`
+  128, `coordinator/graph-actions.ts` 126, `capabilities/registry.ts` 24,
+  `capabilities/manifest-signing.ts` 19, `capabilities/index.ts` 14,
+  `review/graph-projection.ts` 6). They keep deep imports, so the six modules
+  they use are named exceptions: `agent-builtins.ts`, `agent-state.ts`,
+  `run-coordinator-status.ts`, `run-errors.ts`, `run-launch.ts` and
+  `template-signing.ts`. The importer was kept deep rather than the module
+  left out of `index.ts`, because the iterative module rule would have
+  excluded nearly every module (the storage layer is reached by the whole
+  graph runtime) and left `index.ts` without a surface; this is the
+  `linear-files/` precedent. `run-errors.ts` and `run-launch.ts` stay
+  re-exported for their other importers. No `tests/unit` file imports the
+  domain, so that pattern has no exception.
+- **Test support renamed.** `review/graph-interleaving-support.ts` became
+  `review/graph-interleaving-test-support.ts`. It is test-only and imports
+  four `graph/*test-support*` modules, which `index.ts` must not re-export;
+  with the new name the `*test-support*` lint exemption covers it, so no
+  test support had to become a named exception.
+- **References.** The codemod rewrote paths in code, tests and docs; bare
+  file names in comments and living docs were rewritten by hand (siblings
+  inside `graph/`, `graph/<name>.ts` elsewhere in the backend and docs, the
+  full backend path in protocol comments). Flake records, plans and dated
+  reports keep the old names, as earlier slices left them.
 
 ### Task 2: one change for the five folders, four exceptions
 

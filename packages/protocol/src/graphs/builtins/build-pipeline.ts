@@ -9,7 +9,7 @@
  * graph model cannot say what the engine does, the template says the nearest
  * thing and the difference is recorded beside it and in
  * docs/architecture/graphs.md (built-in templates). The backend's
- * `graph-builtin-templates.test.ts` pins this file to the engine.
+ * `apps/backend/src/core/graph/builtin-templates.test.ts` pins this file to the engine.
  * Browser-safe.
  */
 // The cap `build-pipeline.ts` names `MAX_BUILD_PIPELINE_REVIEWERS`, read from

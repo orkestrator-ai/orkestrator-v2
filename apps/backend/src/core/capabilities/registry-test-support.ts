@@ -10,7 +10,7 @@ import {
   capabilityRegistrySigningPayload,
 } from "@orkestrator/protocol/capability-registry";
 
-import { generateGraphSharingKeyPair, signGraphBundlePayload } from "../graph-template-signing.js";
+import { generateGraphSharingKeyPair, signGraphBundlePayload } from "../graph/template-signing.js";
 import type { RegistryFetch } from "./registry.js";
 
 export interface TarEntry {

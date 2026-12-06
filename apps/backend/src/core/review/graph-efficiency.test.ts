@@ -7,7 +7,7 @@
  * whole-store read, and artifacts read only for what the record lacks.
  *
  * The run's own budgets (package verifications per generation, saves per
- * running pass, no run listings) are in `graph-run-efficiency.bench.test.ts`.
+ * running pass, no run listings) are in `graph/run-efficiency.bench.test.ts`.
  * Deterministic: the real store, compiler, launch path and graph passes with
  * pass-through agents and a manual graph clock; no waits, no timing.
  */

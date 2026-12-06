@@ -15,7 +15,7 @@ import {
 } from "./build-pipeline.js";
 
 // The engine-side pins (stage table, routing, turns, role defaults) are in
-// the backend's graph-builtin-templates.test.ts.
+// apps/backend/src/core/graph/builtin-templates.test.ts.
 describe("Build Pipeline built-in ↔ the protocol's pipeline contract", () => {
   const template = buildPipelineBuiltInTemplate();
   const plan = compile(template).plan!;

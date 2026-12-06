@@ -5,7 +5,7 @@
 - **Date observed:** 2026-11-19
 - **Test:** `graph run result settle cadence (#2131) > without a result, a turn
   that ends silently waits for the observation cadence`
-- **File:** `apps/backend/src/core/graph-run-result-settle.test.ts:131`
+- **File:** `apps/backend/src/core/graph/run-result-settle.test.ts:131`
 - **Original command:** GitHub Actions CI, job "Tests (backend)" (`mise run
   test:full`, backend group, `ubuntu-latest`) on PR #2479
   (`environment-list-redesign-e425836cac68-r1`), run 44587253786, job
@@ -14,7 +14,7 @@
   Received `"complete"`, after 206.76 ms. The backend group finished in
   874.8 s with this as its only failure.
 - **Isolated rerun:** the runner's own rerun of the unchanged file passed
-  alone (1.3 s). Locally, `bun test src/core/graph-run-result-settle.test.ts
+  alone (1.3 s). Locally, `bun test src/core/graph/run-result-settle.test.ts
   --rerun-each=40` (from `apps/backend`) passed 120 of 120.
 
 ## Resolution (2026-11-19)
@@ -33,6 +33,6 @@
   the unchanged test with the same `Expected "running", Received "complete"`;
   spreads of 1, 49, 50, 51, 249, 250, 251 and 500 passed. After the fix the
   file passed 3 of 3 with the spread forced to 0, 1 and 999.
-- **Stress:** `bun test src/core/graph-run-result-settle.test.ts
+- **Stress:** `bun test src/core/graph/run-result-settle.test.ts
   --rerun-each=40` (from `apps/backend`) passed 120 of 120 before the fix;
   the forced-spread runs above are the stronger evidence.

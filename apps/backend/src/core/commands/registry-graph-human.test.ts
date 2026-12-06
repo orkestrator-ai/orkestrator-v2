@@ -13,14 +13,14 @@ import type {
 import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import type { CommandContext } from "./context.js";
 import { createCommandRegistry } from "./registry.js";
-import { createGraphHumanExecutor, GraphHumanAnswers } from "../graph-node-human.js";
+import { createGraphHumanExecutor, GraphHumanAnswers } from "../graph/node-human.js";
 import {
   bindAllRoles,
   compiledPlan,
   graphRunWorld,
   type GraphRunWorld,
-} from "../graph-run-executor-test-support.js";
-import type { GraphRunService } from "../graph-run-service.js";
+} from "../graph/run-executor-test-support.js";
+import type { GraphRunService } from "../graph/run-service.js";
 import { ManualTime } from "../recurring/test-support.js";
 
 const commands = createCommandRegistry();

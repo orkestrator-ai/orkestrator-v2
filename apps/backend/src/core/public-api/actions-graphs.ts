@@ -35,10 +35,14 @@ import type {
   PublicGraphValidation,
 } from "@orkestrator/protocol/public-api-resources";
 import { conciseError } from "../commands/index.js";
-import { GraphLaunchError, type GraphRunLaunchService } from "../graph-run-launch.js";
-import { GraphRunServiceError, type GraphRunService } from "../graph-run-service.js";
-import { GraphTemplateError } from "../graph-template-errors.js";
-import type { GraphTemplateService } from "../graph-template-service.js";
+import {
+  GraphLaunchError,
+  type GraphRunLaunchService,
+  GraphRunServiceError,
+  type GraphRunService,
+  GraphTemplateError,
+  type GraphTemplateService,
+} from "../graph/index.js";
 import { paginate, requireEnvironment, requireProject } from "./actions-discovery.js";
 import { requireTicket } from "./actions-tickets.js";
 import { PublicActionError } from "./errors.js";

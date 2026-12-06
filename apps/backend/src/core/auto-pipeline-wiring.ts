@@ -14,7 +14,7 @@ import {
   GraphAgentProviders,
   graphAgentBridgeConnection,
   type GraphAgentCommandInvoker,
-} from "./graph-agent-providers.js";
+} from "./graph/index.js";
 
 export function createAutoPipelineService(
   context: CommandContext,

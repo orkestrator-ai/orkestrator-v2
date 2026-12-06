@@ -9,8 +9,7 @@ import {
 } from "@orkestrator/protocol/contract/domains/graphs";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar } from "./registry-types.js";
-import { GraphTemplateError } from "../graph-template-errors.js";
-import type { GraphTemplateSharing } from "../graph-template-sharing.js";
+import { GraphTemplateError, type GraphTemplateSharing } from "../graph/index.js";
 
 /**
  * Template sharing and the project template review (item 405): export and

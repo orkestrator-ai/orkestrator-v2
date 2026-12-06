@@ -11,14 +11,14 @@ import {
 } from "@orkestrator/protocol/graphs/run";
 import { compile } from "@orkestrator/protocol/graphs/compile";
 import { graphTemplateExample } from "@orkestrator/protocol/graphs/examples";
-import { GraphStorageError } from "../graph-run-errors.js";
+import { GraphStorageError } from "../graph/run-errors.js";
 import {
   GRAPH_FIXTURE_AT,
   graphActivationFixture,
   graphArtifactFixture,
   graphEnvironmentFixture,
   graphRunFixture,
-} from "../graph-run-test-support.js";
+} from "../graph/run-test-support.js";
 import { StorageService } from "./service.js";
 import { storageDatabase } from "./test-support.js";
 

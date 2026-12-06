@@ -12,7 +12,7 @@ import path from "node:path";
 
 import { graphBranchWorktreePath } from "@orkestrator/protocol/graphs/run";
 import { EnvironmentMutationFence } from "../environments/replacement-fence.js";
-import { GraphBranchWorktrees } from "../graph-branch-worktrees.js";
+import { GraphBranchWorktrees } from "../graph/branch-worktrees.js";
 import type { Environment } from "../models.js";
 import type { NodeRoute } from "@orkestrator/protocol/command-nodes";
 import type { RouteId } from "@orkestrator/protocol/federation";

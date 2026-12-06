@@ -5,7 +5,7 @@
  * The compiler checks every system node against its action's spec
  * (`compile-system.ts`), so the designer reports a bad parameter or a port
  * the action cannot read before a run starts; the backend executor
- * (`graph-node-system.ts`) reads the same table.
+ * (`apps/backend/src/core/graph/node-system.ts`) reads the same table.
  *
  * - **Ports bind by type, not by name.** An action reads at most one input
  *   per type it lists and produces each output type it lists on whichever

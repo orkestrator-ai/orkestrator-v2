@@ -10,7 +10,7 @@ import {
   GraphDescribeError,
   parseGraphDescribeStartInput,
   type GraphDescribeService,
-} from "../graph-describe-service.js";
+} from "../graph/index.js";
 
 /**
  * "Describe a graph" (item 215): the designer's own commands. They are not

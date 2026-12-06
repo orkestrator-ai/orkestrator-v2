@@ -959,7 +959,7 @@ mixed revisions or a signature; an older installation refuses format 2 with
 
 **Signed manifests.** Export can sign the lockfile (Setups → "Sign exports
 with this installation's key") with the installation's graph-sharing Ed25519
-key, the one graph bundles use (`graph-template-signing.ts`), creating it on
+key, the one graph bundles use (`graph/template-signing.ts`), creating it on
 first use. The signature block holds the algorithm, key id, public key, the
 SHA-256 of the validated intent and the signature over the lockfile without
 the signature value (canonical JSON), so an edit to either file invalidates

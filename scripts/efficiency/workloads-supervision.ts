@@ -8,47 +8,14 @@
  * a bridge uses; storage runs in a temporary directory that is removed
  * afterwards. Nothing touches a profile, a provider or the network.
  */
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { jsonBytes } from "./counters.js";
 import { textMessages, type FixtureMessage } from "./fixtures.js";
 import type { CaseDefinition, WorkloadContext, WorkloadDefinition } from "./harness.js";
+import { loadCheckpointPause, withTempDir } from "./workload-temp-dir.js";
 import { v2Methods, type Modules as ProjectionModules } from "./workloads-projection.js";
 
 type Json = Record<string, unknown>;
 type Summary = NonNullable<ProjectionModules["summary"]>;
-
-/** Something a case opens inside its temporary directory, such as a `StorageService`. */
-interface Closable {
-  /** Optional: a `StorageService` at an older revision may have none. */
-  close?(): void;
-}
-
-/**
- * Runs a case in a new temporary directory, then closes what it opened there
- * (`opened`) before removing the directory. A `StorageService` left open keeps
- * its background WAL checkpointer pointed at a file the removal deletes; the
- * checkpointer then fails with `disk I/O error` on the orphaned connection,
- * which made `efficiency:baseline` exit 1 after writing its report (M-1 of
- * docs/reports/2026-12-05-efficiency.md).
- */
-async function withTempDir<T>(
-  prefix: string,
-  run: (directory: string, opened: <R extends Closable>(resource: R) => R) => Promise<T>,
-): Promise<T> {
-  const directory = await mkdtemp(path.join(tmpdir(), prefix));
-  const resources: Closable[] = [];
-  try {
-    return await run(directory, (resource) => {
-      resources.push(resource);
-      return resource;
-    });
-  } finally {
-    for (const resource of resources.reverse()) resource.close?.();
-    await rm(directory, { recursive: true, force: true });
-  }
-}
 
 const assistantHistory = (count: number, bytes: number, prefix = "") =>
   textMessages(count, bytes, { prefix }).map((message) => ({
@@ -583,6 +550,7 @@ interface Checkpoints {
 export async function pipelineCheckpointWorkload(
   context: WorkloadContext,
 ): Promise<WorkloadDefinition> {
+  const pauseCheckpoints = await loadCheckpointPause(context);
   const storageModule = await context.load<{
     StorageService: new (dataDir: string) => PipelineStorage;
   }>("apps/backend/src/core/storage/service.ts");
@@ -614,127 +582,131 @@ export async function pipelineCheckpointWorkload(
         : {
             repetitions: 3,
             run: () =>
-              withTempDir("orkestrator-efficiency-checkpoints-", async (dataDir, opened) => {
-                const storage = opened(new storageModule.StorageService(dataDir));
-                await storage.init();
-                const checkpoints = new checkpointsModule.BuildPipelineTranscriptCheckpoints(
-                  storage,
-                );
-                const history = {
-                  messages: assistantHistory(historyMessages, messageBytes),
-                  revision: 1,
-                };
-                const { provider, calls, returned } = countingProvider(
-                  options.snapshotSurface ? summary : undefined,
-                  history,
-                );
-                const session: Json = {
-                  phase: "build",
-                  iteration: 0,
-                  sessionKey: "build-0",
-                  sdkSessionId: "provider-session",
-                  status: "running",
-                  startedAt: "2026-01-01T00:00:00.000Z",
-                  label: "build session",
-                  messageRevision: 0,
-                };
-                const pipeline: Json = {
-                  id: "pipeline-1",
-                  phase: "building",
-                  sessions: [session],
-                  currentSessionIndex: 0,
-                };
-                const kinds: Record<string, number> = {};
-                let wholeReads = 0;
-                let changedPasses = 0;
-                let saves = 0;
-                let revision: number | undefined;
-                const before = storage.buildPipelineTranscriptStats();
-                const started = performance.now();
-                for (let pass = 0; pass < passes; pass += 1) {
-                  if (options.moves && pass > 0) {
-                    history.messages.push({
-                      ...assistantHistory(1, messageBytes, `moved-${pass}-`)[0]!,
-                      id: `moved-${pass}`,
-                    });
-                    history.revision += 1;
-                  }
-                  // `refreshMovedTranscript` in build-pipeline/service-supervisor.ts,
-                  // reproduced call for call: probe first, whole read only when the
-                  // probe moved since the committed copy.
-                  let whole: Promise<readonly unknown[]> | undefined;
-                  const readWhole = () => {
-                    if (!whole) {
-                      wholeReads += 1;
-                      whole = (provider.messages as (id: string) => Promise<readonly unknown[]>)(
-                        "provider-session",
-                      );
-                    }
-                    return whole;
-                  };
-                  let changed: boolean;
-                  if (!progress.hasProgressSnapshot!(provider)) {
-                    changed = checkpoints.observe(session, Array.from(await readWhole()));
-                  } else {
-                    let probe: unknown;
-                    try {
-                      probe = await progress.readTranscriptProgressSample({
-                        provider,
-                        sessionId: "provider-session",
-                        known: checkpoints.knownProbe(session),
-                        fallbackRead: async () => Array.from(await readWhole()),
-                        onRead: (kind: string) => {
-                          kinds[kind] = (kinds[kind] ?? 0) + 1;
-                        },
-                      });
-                    } catch {
-                      probe = undefined;
-                    }
-                    changed =
-                      probe && checkpoints.matchesProbe(session, probe)
-                        ? false
-                        : checkpoints.observe(session, Array.from(await readWhole()), probe);
-                  }
-                  if (!changed) continue;
-                  // Every pass sits on a persist boundary here: the save the
-                  // supervisor would make at its 5 s interval.
-                  changedPasses += 1;
-                  const checkpoint = await checkpoints.prepare(pipeline);
-                  const saved = await storage.saveBuildPipeline(
-                    "pipeline-1",
-                    "project-1",
-                    "",
-                    2,
-                    pipeline,
-                    revision,
+              withTempDir(
+                "orkestrator-efficiency-checkpoints-",
+                async (dataDir, opened) => {
+                  const storage = opened(new storageModule.StorageService(dataDir));
+                  await storage.init();
+                  const checkpoints = new checkpointsModule.BuildPipelineTranscriptCheckpoints(
+                    storage,
                   );
-                  checkpoint.settle();
-                  revision = saved.revision;
-                  saves += 1;
-                }
-                const measuredMs = performance.now() - started;
-                const after = storage.buildPipelineTranscriptStats();
-                const stats: Record<string, number> = {};
-                for (const name of statNames) {
-                  stats[`store.${name}`] = (after[name] ?? 0) - (before[name] ?? 0);
-                }
-                return {
-                  counters: {
-                    passes,
-                    "probes.unchanged": kinds.unchanged ?? 0,
-                    "probes.snapshot": kinds.snapshot ?? 0,
-                    "probes.fallback": kinds.fallback ?? 0,
-                    wholeReads,
-                    changedPasses,
-                    saves,
-                    ...stats,
-                    ...callCounters(calls),
-                    providerMessagesReturned: returned.messages,
-                    providerBytesReturned: returned.bytes,
-                  },
-                  measuredMs,
-                };
-              }),
+                  const history = {
+                    messages: assistantHistory(historyMessages, messageBytes),
+                    revision: 1,
+                  };
+                  const { provider, calls, returned } = countingProvider(
+                    options.snapshotSurface ? summary : undefined,
+                    history,
+                  );
+                  const session: Json = {
+                    phase: "build",
+                    iteration: 0,
+                    sessionKey: "build-0",
+                    sdkSessionId: "provider-session",
+                    status: "running",
+                    startedAt: "2026-01-01T00:00:00.000Z",
+                    label: "build session",
+                    messageRevision: 0,
+                  };
+                  const pipeline: Json = {
+                    id: "pipeline-1",
+                    phase: "building",
+                    sessions: [session],
+                    currentSessionIndex: 0,
+                  };
+                  const kinds: Record<string, number> = {};
+                  let wholeReads = 0;
+                  let changedPasses = 0;
+                  let saves = 0;
+                  let revision: number | undefined;
+                  const before = storage.buildPipelineTranscriptStats();
+                  const started = performance.now();
+                  for (let pass = 0; pass < passes; pass += 1) {
+                    if (options.moves && pass > 0) {
+                      history.messages.push({
+                        ...assistantHistory(1, messageBytes, `moved-${pass}-`)[0]!,
+                        id: `moved-${pass}`,
+                      });
+                      history.revision += 1;
+                    }
+                    // `refreshMovedTranscript` in build-pipeline/service-supervisor.ts,
+                    // reproduced call for call: probe first, whole read only when the
+                    // probe moved since the committed copy.
+                    let whole: Promise<readonly unknown[]> | undefined;
+                    const readWhole = () => {
+                      if (!whole) {
+                        wholeReads += 1;
+                        whole = (provider.messages as (id: string) => Promise<readonly unknown[]>)(
+                          "provider-session",
+                        );
+                      }
+                      return whole;
+                    };
+                    let changed: boolean;
+                    if (!progress.hasProgressSnapshot!(provider)) {
+                      changed = checkpoints.observe(session, Array.from(await readWhole()));
+                    } else {
+                      let probe: unknown;
+                      try {
+                        probe = await progress.readTranscriptProgressSample({
+                          provider,
+                          sessionId: "provider-session",
+                          known: checkpoints.knownProbe(session),
+                          fallbackRead: async () => Array.from(await readWhole()),
+                          onRead: (kind: string) => {
+                            kinds[kind] = (kinds[kind] ?? 0) + 1;
+                          },
+                        });
+                      } catch {
+                        probe = undefined;
+                      }
+                      changed =
+                        probe && checkpoints.matchesProbe(session, probe)
+                          ? false
+                          : checkpoints.observe(session, Array.from(await readWhole()), probe);
+                    }
+                    if (!changed) continue;
+                    // Every pass sits on a persist boundary here: the save the
+                    // supervisor would make at its 5 s interval.
+                    changedPasses += 1;
+                    const checkpoint = await checkpoints.prepare(pipeline);
+                    const saved = await storage.saveBuildPipeline(
+                      "pipeline-1",
+                      "project-1",
+                      "",
+                      2,
+                      pipeline,
+                      revision,
+                    );
+                    checkpoint.settle();
+                    revision = saved.revision;
+                    saves += 1;
+                  }
+                  const measuredMs = performance.now() - started;
+                  const after = storage.buildPipelineTranscriptStats();
+                  const stats: Record<string, number> = {};
+                  for (const name of statNames) {
+                    stats[`store.${name}`] = (after[name] ?? 0) - (before[name] ?? 0);
+                  }
+                  return {
+                    counters: {
+                      passes,
+                      "probes.unchanged": kinds.unchanged ?? 0,
+                      "probes.snapshot": kinds.snapshot ?? 0,
+                      "probes.fallback": kinds.fallback ?? 0,
+                      wholeReads,
+                      changedPasses,
+                      saves,
+                      ...stats,
+                      ...callCounters(calls),
+                      providerMessagesReturned: returned.messages,
+                      providerBytesReturned: returned.bytes,
+                    },
+                    measuredMs,
+                  };
+                },
+                pauseCheckpoints,
+              ),
           }),
   });
 

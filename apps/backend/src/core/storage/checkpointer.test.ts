@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { Database } from "bun:sqlite";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
@@ -200,6 +201,8 @@ describe("SharedCheckpointer failure handling", () => {
     cleanups.push(...releases);
     expect(workers).toHaveLength(1);
     expect(autocheckpoint(healthy)).toBe(BACKGROUND_CHECKPOINT_FALLBACK_PAGES);
+    const logs = captureLogs();
+    cleanups.push(logs.restore);
     const exec = spyOn(orphaned, "exec").mockImplementation(() => {
       throw Object.assign(new Error("disk I/O error"), { code: "SQLITE_IOERR" });
     });
@@ -213,6 +216,14 @@ describe("SharedCheckpointer failure handling", () => {
     await workers[0]!.exited;
     expect(exec).toHaveBeenCalled();
     expect(uncaught).toEqual([]);
+    expect(logs.records()).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        area: "storage",
+        event: "checkpoint.threshold-failed",
+        fields: { database: "main", pages: DEFAULT_AUTOCHECKPOINT_PAGES, code: "SQLITE_IOERR" },
+      }),
+    );
     // The orphaned connection is skipped; the others still degrade to inline checkpoints.
     expect(autocheckpoint(healthy)).toBe(DEFAULT_AUTOCHECKPOINT_PAGES);
   });

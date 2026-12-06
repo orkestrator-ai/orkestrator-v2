@@ -50,6 +50,15 @@ describe("public client deployment configuration", () => {
     expect(readSharedWeb("src/index.css")).toContain('@source "./"');
   });
 
+  test("typechecks before the configured deployment build", () => {
+    const config = JSON.parse(read("vercel.json")) as { buildCommand: string };
+    expect(config.buildCommand.split(" && ")).toEqual([
+      "cd ../..",
+      "scripts/vercel-bun.sh run --cwd apps/web-public typecheck",
+      "scripts/vercel-bun.sh run --cwd apps/web-public build",
+    ]);
+  });
+
   test("serves the SPA without proxying backend traffic and applies browser hardening headers", () => {
     const config = readVercelConfig();
     expect(config.outputDirectory).toBe("dist");

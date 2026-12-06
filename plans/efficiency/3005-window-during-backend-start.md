@@ -56,7 +56,7 @@ backend is ready.
 
 - [x] A window created before the backend is ready shows the connecting state and mounts the workspace once the connection initialises.
 - [x] A backend that fails to start still shows the existing failure path in that window.
-- [ ] `mise run test:agent:electron` passes. The 2026-12-06 macOS run at `b60b7a1cd` failed. See the validation notes below.
+- [x] `mise run test:agent:electron` passes on the repaired code, commit `75d18abb7`. The earlier macOS failure at `b60b7a1cd` remains recorded below.
 
 ## Invariants to keep
 
@@ -118,8 +118,9 @@ the debug setting to main. These operations need no backend.
 | Preload sync connection list and gateway snapshot | Both return `null`. The IPC-only API is available without backend identity, gateway or token. | Reads the bound connection's identity and the available gateway. Unavailable Local has no usable gateway, so desktop IPC stays available for recovery. |
 | `connections.list` | `startupState: "starting"` resets the ten-second deadline. `"failed"` shows the failure screen immediately. A silent main process still times out. | Reads the current binding and availability from main. Ordinary IPC failures retry serially within the existing deadline. |
 | `get_config` in `waitForDesktopConnection` | Skipped. | Required only when Local is selected and advertised available. A failed read retries serially, starting again with the connection list. A hung request times out. If the new list reports Local unavailable, the renderer can mount in degraded mode. |
-| Command-scope snapshot in `startRenderer` | Skipped. | Starts a best-effort local snapshot read for the proven or remembered node. It needs no live backend. A missing snapshot, timeout or unavailable store leaves the normal workspace hydration path. |
-| Agent-model catalogue cache in `startApp` | Skipped. | Waits up to two seconds before rendering. A missing, failed or slow cache leaves the bundled fallbacks, and catalogue seeding runs after render. |
+| Startup diagnostics | Collects renderer errors locally. | Starts best-effort error and adapter-usage uploads once the connection check succeeds. These uploads run in the background and never gate the first commit. |
+| Command-scope snapshot in `startRenderer` | Skipped. | Starts a local snapshot read for the proven or remembered node. It needs no live backend and resolves to no snapshot on a failed read or a one-second timeout. The normal workspace hydration path can still run. |
+| `get_agent_model_catalog_cache` in `startApp` | Skipped. | Asks the command node for its saved catalogue and waits up to two seconds before rendering. A missing, failed or slow cache leaves the bundled fallbacks available. Catalogue seeding runs after render. |
 
 ### Auth file and event stream ordering
 
@@ -233,6 +234,12 @@ with the base runs under `output/launch-timings/base/`.
   workspace handoff. The seeded service-preview restart returned generation 4
   when the spec expected a newer generation. The package left that failure
   undetermined.
+- The 2026-12-06 macOS rerun for `75d18abb7` passed with 83 passed,
+  11 skipped and 0 failed, including both specs that failed at `b60b7a1cd`.
+  The relayed-events spec and the two startup-handoff cases also passed three
+  times each in a targeted run. Playwright reports for the reruns are under
+  `output/agent-testing/eff3005-review-full-final/electron/` and
+  `output/agent-testing/eff3005-review-repro/electron/`.
 - `mise run test:agent:electron`, at c3eb0a5ef, passed on beelink (Linux,
   2026-12-06): 86 passed, 6 skipped, 0 failed, 0 flaky, in 1416 s. It ran
   under `xvfb-run` with a private openbox and `dbus-run-session`, because on
@@ -245,10 +252,10 @@ with the base runs under `output/launch-timings/base/`.
 ### Branch name
 
 The pipeline owns `backend-startup-window-8a2f734e34bd-r1`, which lacks the
-item ID required by the efficiency board. The intended delivery branch is
-`efficiency-3005-backend-startup-window`. Set the source branch through
-the pipeline's environment before it opens the PR, and keep 3005 in the
-PR title.
+item ID required by the efficiency board. The delivery branch is
+`efficiency-3005-backend-startup-window`. The pipeline still records its
+original branch for this run. The item stays in progress until the PR's
+source branch and title have been verified.
 
 ### Open for the user
 

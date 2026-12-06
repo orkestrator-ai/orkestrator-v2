@@ -193,14 +193,82 @@ export async function refreshProjectHomeBranch(
   return updates ? storage.updateEnvironment(environment.id, updates) : environment;
 }
 
+/**
+ * The two Git reads behind {@link reconcileProjectHomeEnvironment}: the
+ * project's checkout root and that checkout's current branch. Each is one
+ * `git` process.
+ */
+export type ProjectHomeCheckoutReads = {
+  root(storage: StorageService, projectId: string): Promise<string>;
+  branch(root: string): Promise<string>;
+};
+
+/** Reads every time, with no bound: one reconcile on its own. */
+const directCheckoutReads: ProjectHomeCheckoutReads = {
+  root: resolveProjectGitRoot,
+  branch: readCheckoutBranch,
+};
+
+/** Git processes one pass over many project homes may have running at once. */
+export const PROJECT_HOME_READ_CONCURRENCY = 4;
+
+/**
+ * Checkout reads for one pass over many project homes (a PR-monitor sync):
+ * each project's root and each root's branch is read once per pass, and at
+ * most `limit` of those `git` processes run at a time. Without it a sync ran
+ * two processes per home, all at once. Make a new one per pass, so the next
+ * pass still sees a branch switched in between.
+ */
+export function createProjectHomeCheckoutReads(
+  options: {
+    limit?: number;
+    resolveRoot?: ProjectHomeCheckoutReads["root"];
+    readBranch?: ProjectHomeCheckoutReads["branch"];
+  } = {},
+): ProjectHomeCheckoutReads {
+  const limit = Math.max(1, options.limit ?? PROJECT_HOME_READ_CONCURRENCY);
+  const resolveRoot = options.resolveRoot ?? directCheckoutReads.root;
+  const readBranch = options.readBranch ?? directCheckoutReads.branch;
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  const bounded = async <T>(read: () => Promise<T>): Promise<T> => {
+    if (running >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    else running += 1;
+    try {
+      return await read();
+    } finally {
+      // Hand the slot straight to the next waiter, so `running` never dips
+      // and lets a newcomer jump the queue.
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+  const roots = new Map<string, Promise<string>>();
+  const branches = new Map<string, Promise<string>>();
+  const once = <T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>) => {
+    let pending = cache.get(key);
+    if (!pending) {
+      pending = bounded(read);
+      cache.set(key, pending);
+    }
+    return pending;
+  };
+  return {
+    root: (storage, projectId) => once(roots, projectId, () => resolveRoot(storage, projectId)),
+    branch: (root) => once(branches, root, () => readBranch(root)),
+  };
+}
+
 /** Reconcile against the configured checkout before exposing home actions. */
 export async function reconcileProjectHomeEnvironment(
   environment: Environment,
   storage: StorageService,
+  reads: ProjectHomeCheckoutReads = directCheckoutReads,
 ): Promise<Environment> {
   if (!isProjectHomeEnvironment(environment)) return environment;
-  const root = await resolveProjectGitRoot(storage, environment.projectId);
-  const branch = await readCheckoutBranch(root);
+  const root = await reads.root(storage, environment.projectId);
+  const branch = await reads.branch(root);
   const updates = {
     ...(environment.worktreePath !== root
       ? {

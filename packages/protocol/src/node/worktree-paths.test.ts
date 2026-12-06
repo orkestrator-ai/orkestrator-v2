@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   assertWorktreePathUnlinked,
   canonicalWorktreePath,
+  canonicalWorktreePathAsync,
   captureWorktreePathIdentity,
 } from "./worktree-paths";
 
@@ -24,6 +25,21 @@ test("canonicalizes missing descendants, rejects aliases and detects replacement
     await rename(parent, `${parent}-old`);
     await mkdir(parent);
     expect(() => check()).toThrow("ancestor changed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the asynchronous canonical path matches the synchronous one", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ork-paths-async-"));
+  try {
+    const parent = path.join(root, "parent");
+    const alias = path.join(root, "alias");
+    await mkdir(parent);
+    await symlink(parent, alias);
+    for (const value of [parent, alias, path.join(alias, "missing", "child"), `${parent}/`]) {
+      expect(await canonicalWorktreePathAsync(value)).toBe(canonicalWorktreePath(value));
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

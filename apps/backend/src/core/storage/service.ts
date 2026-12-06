@@ -34,7 +34,9 @@ import type { RichInteractionStore } from "../rich-interactions/index.js";
 import type { CredentialRecordStore } from "../credentials/index.js";
 import {
   reconcileRetiredLoopedReviewSessions,
+  type RETIRED_REVIEW_ENVIRONMENT_GONE,
   type RetirementProvider,
+  type RetirementSchedule,
   type RetiredLoopedReviewSession,
 } from "./retired-features.js";
 import { StorageContext } from "./context.js";
@@ -244,9 +246,12 @@ export class StorageService {
   }
 
   reconcileRetiredLoopedReviews(
-    providerFor: (target: RetiredLoopedReviewSession) => Promise<RetirementProvider>,
+    providerFor: (
+      target: RetiredLoopedReviewSession,
+    ) => Promise<RetirementProvider | typeof RETIRED_REVIEW_ENVIRONMENT_GONE>,
+    schedule?: RetirementSchedule,
   ): Promise<void> {
-    return reconcileRetiredLoopedReviewSessions(this.context.database, providerFor);
+    return reconcileRetiredLoopedReviewSessions(this.context.database, providerFor, schedule);
   }
 
   /** Closes the database connection. Later calls reopen it. */
@@ -500,8 +505,11 @@ export class StorageService {
     return this.repos.projects.readEnvironmentRow(environmentId);
   }
 
-  getEnvironment(environmentId: string): Promise<Environment | null> {
-    return this.repos.projects.getEnvironment(environmentId);
+  getEnvironment(
+    environmentId: string,
+    options?: { unreadable?: "throw" },
+  ): Promise<Environment | null> {
+    return this.repos.projects.getEnvironment(environmentId, options);
   }
 
   fenceEmptyProjectForRemoval(projectId: string): Promise<void> {

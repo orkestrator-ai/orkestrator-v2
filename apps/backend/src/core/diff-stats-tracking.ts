@@ -44,6 +44,7 @@ import {
   findIntegratedBaseline,
   isSameDiffBaseline,
   localBaselineGit,
+  type IntegratedBaselineMemo,
 } from "./diff-baseline.js";
 import { isProjectHomeEnvironment } from "./project-home-environment.js";
 import type { Environment } from "./models.js";
@@ -201,6 +202,13 @@ export class DiffStatsTracking {
   private readonly baselineCandidates = new Map<string, BaselineCandidate>();
   /** In-flight checks, and whether another scan asked for one meanwhile. */
   private readonly baselineChecks = new Map<string, { rerun: boolean }>();
+  /**
+   * The last baseline answer per worktree, keyed on the commits it came from
+   * (`findIntegratedBaseline`). With the same commits and no local ancestry
+   * overrides, a check needs only one Git process. Pruned to live worktrees
+   * by every sync.
+   */
+  private readonly baselineMemos = new Map<string, IntegratedBaselineMemo>();
   // A full root listing has no expandable parent. Give recent creates space
   // within the normal budget, while still admitting only files the walk sees.
   private readonly recentRootFiles = new Map<string, Set<string>>();
@@ -458,6 +466,9 @@ export class DiffStatsTracking {
           if (!liveWorktreePaths.has(worktreePath)) dropLocalGitScanCaches(worktreePath);
         }
         this.scanCacheWorktreePaths = liveWorktreePaths;
+        for (const worktreePath of Array.from(this.baselineMemos.keys())) {
+          if (!liveWorktreePaths.has(worktreePath)) this.baselineMemos.delete(worktreePath);
+        }
         const live = new Set<string>();
         for (const environment of environments) {
           live.add(environment.id);
@@ -551,11 +562,14 @@ export class DiffStatsTracking {
     if (!candidate || !storage || this.stopped) return;
     const check = { rerun: false };
     this.baselineChecks.set(environmentId, check);
+    let memo = this.baselineMemos.get(candidate.worktreePath);
+    if (!memo) this.baselineMemos.set(candidate.worktreePath, (memo = {}));
     void (async () => {
       const next = await findIntegratedBaseline(
         localBaselineGit(candidate.worktreePath),
         candidate.createdFromCommit,
         candidate.targetBranch,
+        memo,
       );
       if (this.stopped || next === undefined || isSameDiffBaseline(next, candidate.current)) return;
       await storage.storage.updateEnvironment(
@@ -629,6 +643,7 @@ export class DiffStatsTracking {
       endedContainers: this.endedContainers.size,
       baselineCandidates: this.baselineCandidates.size,
       baselineChecks: this.baselineChecks.size,
+      baselineMemos: this.baselineMemos.size,
     };
   }
 }

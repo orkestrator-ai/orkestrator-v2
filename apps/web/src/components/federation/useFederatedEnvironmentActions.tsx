@@ -21,7 +21,7 @@ import { OutcomeUnknownError, type PortalStore } from "@/lib/portal/portal-store
 import { incompatibilityNotice, updatableMachine } from "@/lib/federation/fleet-currency";
 import { useUIStore } from "@/stores";
 import { noteDrawerNavigation } from "@/lib/mobile-shell";
-import { useFederation } from "./FederationProvider";
+import { useFederationScope } from "./FederationProvider";
 
 export interface FederatedEnvironmentActions {
   busy: boolean;
@@ -110,7 +110,7 @@ export function useFederatedEnvironmentActions(
   machine: MachineView,
   environment: FederatedEnvironment,
 ): FederatedEnvironmentActions {
-  const { portal } = useFederation();
+  const { portal } = useFederationScope();
   const selectProjectAndEnvironment = useUIStore((state) => state.selectProjectAndEnvironment);
   const busy = useSidebarActionStore((state) => state.pending.has(environment.key));
 

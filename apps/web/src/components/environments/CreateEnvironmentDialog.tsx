@@ -2,7 +2,7 @@ import { defineScopedSlot } from "@/lib/node-scope-slots";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { resolveAgentModeSettings } from "@/lib/build-pipeline-agent";
 import { agentSettingsTiers, resolvedActionDefault } from "@/lib/agent-settings";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope } from "@/components/federation/FederationProvider";
 import { useRemoteMachineView } from "@/components/federation/useMachineViews";
 import {
   resolveAgentPlatformSettings,
@@ -391,7 +391,7 @@ export function CreateEnvironmentDialog({
   const nodeBackend = useScopeBackend();
   // Browses the host of the node this component renders in.
   const pickHostPath = usePickHostPath();
-  const federation = useFederation();
+  const federation = useFederationScope();
   // The machine the environment is created on: this node scope's. Picking
   // another machine changes the scope around the open form. A caller outside
   // every node's provider gets the command scope, as for `useScopeBackend`.

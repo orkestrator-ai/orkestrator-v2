@@ -9,7 +9,7 @@
  */
 import { createContext, useContext, useMemo } from "react";
 import { create } from "zustand";
-import { useFederation } from "@/components/federation/FederationProvider";
+import { useFederationScope, usePortalSelfId } from "@/components/federation/FederationProvider";
 import { useMachineViews } from "@/components/federation/useMachineViews";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
@@ -68,13 +68,14 @@ export function useResolvedAccountMachine(): {
   /** Every machine, the command node first; empty while there is only one. */
   options: AccountMachineOption[];
 } {
-  const { enabled, portalState } = useFederation();
+  const { enabled } = useFederationScope();
+  const commandNodeId = usePortalSelfId();
   const machines = useMachineViews();
   const chosen = useAccountMachineStore((state) => state.chosen);
   const explicitTarget = useAccountMachineStore((state) => state.explicitTarget);
   const onScreen = useRemoteWorkspaceStore((state) => state.active?.nodeId ?? null);
   return useMemo(() => {
-    const selfId = portalState.selfId;
+    const selfId = commandNodeId;
     const options: AccountMachineOption[] = machines.map((machine) => ({
       nodeId: machine.backendId === selfId ? null : machine.backendId,
       name: machine.name,
@@ -93,5 +94,5 @@ export function useResolvedAccountMachine(): {
       name: selected?.name ?? null,
       options,
     };
-  }, [chosen, enabled, explicitTarget, machines, onScreen, portalState.selfId]);
+  }, [chosen, commandNodeId, enabled, explicitTarget, machines, onScreen]);
 }

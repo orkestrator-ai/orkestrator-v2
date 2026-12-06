@@ -64,6 +64,33 @@ export interface PortalState {
 
 const REFRESH_DEBOUNCE_MS = 100;
 
+/** Structural equality of two JSON-shaped values; the portal's state is plain data. */
+function sameData(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * `next` with every node whose content equals the held one replaced by the
+ * held object, and the held array itself when nothing changed, so a
+ * consumer of one node does not re-render for another (R-4 of the
+ * 2026-12-05 efficiency review).
+ */
+function keepEqualNodes(held: NodeSummary[], next: NodeSummary[]): NodeSummary[] {
+  const byId = new Map(held.map((node) => [node.nodeId, node]));
+  let changed = held.length !== next.length;
+  const merged = next.map((node, index) => {
+    const previous = byId.get(node.nodeId);
+    if (previous && sameData(previous, node)) {
+      if (held[index] !== previous) changed = true;
+      return previous;
+    }
+    changed = true;
+    return node;
+  });
+  return changed ? merged : held;
+}
+
 function normalizeNodeEnvironments(node: NodeSummary): NodeSummary {
   // Supported command nodes can still omit these fields. Publish the same
   // nullable shape as current producers before the sidebar consumes it.
@@ -106,7 +133,10 @@ export class PortalStore {
   }));
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshing: Promise<void> | null = null;
-  private dirty = false;
+  /** A whole read is owed: the registry, the status or the stream changed. */
+  private fullPending = false;
+  /** Nodes whose summary changed since the last read, read on their own. */
+  private readonly pendingNodes = new Set<BackendId>();
   private unlisteners: Array<() => void> = [];
   private started = 0;
 
@@ -115,16 +145,32 @@ export class PortalStore {
     this.started += 1;
     if (this.started === 1) {
       void this.refresh();
+      const listenFor = (event: string, handler: (payload: unknown) => void) => {
+        void commandScopeListen<unknown>(event, ({ payload }) => handler(payload)).then((stop) => {
+          if (this.started === 0) stop();
+          else this.unlisteners.push(stop);
+        });
+      };
+      // A summary change names its node: only that node is read again. The
+      // command node's own summary (announced on every local change once a
+      // reader asked for it) is not held here, so it reads nothing.
+      listenFor(NODE_SUMMARY_CHANGED_EVENT, (payload) => {
+        const nodeId = (payload as { nodeId?: unknown } | null)?.nodeId;
+        if (typeof nodeId !== "string") return this.scheduleRefresh();
+        const { selfId, nodes } = this.store.getState();
+        if (nodeId !== selfId || nodes.some((node) => node.nodeId === nodeId)) {
+          this.scheduleRefresh(nodeId as BackendId);
+        }
+      });
+      // The registry, the status, or a stream that may have missed events:
+      // everything is read again, which is also how a missed per-node event
+      // is reconciled.
       for (const event of [
-        NODE_SUMMARY_CHANGED_EVENT,
         NODES_CHANGED_EVENT,
         NODE_STATUS_CHANGED_EVENT,
         NATIVE_EVENT_STREAM_CONNECTED_EVENT,
       ]) {
-        void commandScopeListen(event, () => this.scheduleRefresh()).then((stop) => {
-          if (this.started === 0) stop();
-          else this.unlisteners.push(stop);
-        });
+        listenFor(event, () => this.scheduleRefresh());
       }
     }
     let released = false;
@@ -148,28 +194,70 @@ export class PortalStore {
     return this.store.getState().nodes.find((node) => node.nodeId === nodeId) ?? null;
   }
 
-  scheduleRefresh(): void {
+  /** Read again soon: only `nodeId` when one is named, else everything. */
+  scheduleRefresh(nodeId?: BackendId): void {
+    if (nodeId === undefined) this.fullPending = true;
+    else this.pendingNodes.add(nodeId);
     if (this.refreshTimer) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
-      void this.refresh();
+      void this.flush();
     }, REFRESH_DEBOUNCE_MS);
   }
 
+  /** Read everything now. */
   refresh(): Promise<void> {
-    if (this.refreshing) {
-      this.dirty = true;
-      return this.refreshing;
-    }
-    const run = this.read().finally(() => {
+    this.fullPending = true;
+    return this.flush();
+  }
+
+  /** Runs what is owed, one read at a time; anything owed meanwhile runs next. */
+  private flush(): Promise<void> {
+    if (this.refreshing) return this.refreshing;
+    const full = this.fullPending || !this.store.getState().loaded;
+    const nodeIds = full ? [] : Array.from(this.pendingNodes);
+    this.fullPending = false;
+    this.pendingNodes.clear();
+    if (!full && nodeIds.length === 0) return Promise.resolve();
+    const run = (full ? this.read() : this.readNodes(nodeIds)).finally(() => {
       this.refreshing = null;
-      if (this.dirty) {
-        this.dirty = false;
-        void this.refresh();
-      }
+      if (this.fullPending || this.pendingNodes.size > 0) void this.flush();
     });
     this.refreshing = run;
     return run;
+  }
+
+  /**
+   * Re-read the named nodes alone and merge them in. A node the window does
+   * not hold yet, or one the command node no longer lists, changes the
+   * registry's shape, so that is read whole instead.
+   */
+  private async readNodes(nodeIds: BackendId[]): Promise<void> {
+    let value: Awaited<ReturnType<ReturnType<typeof portalNodesApi>["get_node_summaries"]>>;
+    try {
+      value = await portalNodesApi().get_node_summaries({ nodeIds });
+    } catch {
+      // The same passing failure a whole read keeps the last state for.
+      return;
+    }
+    if (!value || !Array.isArray(value.nodes)) return;
+    // Only the nodes asked for, even from a command node that answered more.
+    const wanted = new Set<string>(nodeIds);
+    const read = new Map(
+      value.nodes.filter((node) => wanted.has(node.nodeId)).map((node) => [node.nodeId, node]),
+    );
+    const held = this.store.getState().nodes;
+    const known = new Set(held.map((node) => node.nodeId));
+    if (nodeIds.some((nodeId) => !read.has(nodeId) || !known.has(nodeId))) {
+      this.fullPending = true;
+      return;
+    }
+    const next = held.map((node) => {
+      const fresh = read.get(node.nodeId);
+      return fresh ? normalizeNodeEnvironments(fresh) : node;
+    });
+    const nodes = keepEqualNodes(held, next);
+    if (nodes !== held) this.store.setState({ nodes });
   }
 
   private async read(): Promise<void> {
@@ -186,19 +274,35 @@ export class PortalStore {
         : null;
     const failure = status.status === "rejected" ? status.reason : null;
     const message = failure instanceof Error ? failure.message : failure ? String(failure) : "";
-    this.store.setState((state) => ({
-      selfId: summariesValue?.selfId ?? statusValue?.nodeId ?? state.selfId,
-      status: statusValue ?? state.status,
-      nodes: summariesValue?.nodes.map(normalizeNodeEnvironments) ?? state.nodes,
-      commandRelease: summariesValue
+    this.store.setState((state) => {
+      const status = statusValue ?? state.status;
+      const commandRelease = summariesValue
         ? summariesValue.selfVersion
           ? { version: summariesValue.selfVersion, domains: summariesValue.selfDomains ?? null }
           : null
-        : state.commandRelease,
-      loaded: true,
-      // A backend without the portal; any other failure is a passing one.
-      unsupported: /not available in this backend/i.test(message),
-    }));
+        : state.commandRelease;
+      const next: PortalState = {
+        ...state,
+        selfId: summariesValue?.selfId ?? statusValue?.nodeId ?? state.selfId,
+        // Equal values keep their held objects, so selectors see no change.
+        status: sameData(status, state.status) ? state.status : status,
+        nodes: summariesValue
+          ? keepEqualNodes(state.nodes, summariesValue.nodes.map(normalizeNodeEnvironments))
+          : state.nodes,
+        commandRelease: sameData(commandRelease, state.commandRelease)
+          ? state.commandRelease
+          : commandRelease,
+        loaded: true,
+        // A backend without the portal; any other failure is a passing one.
+        unsupported: /not available in this backend/i.test(message),
+      };
+      // An unchanged read publishes nothing at all.
+      return (Object.keys(next) as Array<keyof PortalState>).every(
+        (key) => next[key] === state[key],
+      )
+        ? state
+        : next;
+    });
   }
 
   /**
@@ -222,7 +326,8 @@ export class PortalStore {
       this.store.setState((state) => ({ outcomesRevision: state.outcomesRevision + 1 }));
       throw new OutcomeUnknownError(nodeId, command, routed.requestKey);
     }
-    if (!isNodeReadCommand(command)) this.scheduleRefresh();
+    // The write changed that node: its summary is read again, alone.
+    if (!isNodeReadCommand(command)) this.scheduleRefresh(nodeId);
     return routed.result as T;
   }
 }

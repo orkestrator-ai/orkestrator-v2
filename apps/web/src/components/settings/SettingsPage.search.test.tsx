@@ -423,6 +423,11 @@ function installRemote() {
     };
   });
   const mockFederation = spyOn(federation, "useFederation");
+  // The machine list reads the portal through its selector hooks.
+  const mockScope = spyOn(federation, "useFederationScope");
+  const mockSelfId = spyOn(federation, "usePortalSelfId");
+  const mockNodes = spyOn(federation, "usePortalNodes");
+  const mockNode = spyOn(federation, "usePortalNode");
   const connection = (state: "connected" | "unavailable") => {
     const nodes = [
       {
@@ -435,7 +440,7 @@ function installRemote() {
     ] as unknown as typeof initialPortal.nodes;
     const portal = { ...initialPortal, selfId: "bk_desk" as BackendId, nodes };
     portalStore.store.setState(portal);
-    mockFederation.mockReturnValue({
+    const scope = {
       enabled: true,
       bound: {
         name: "Desk",
@@ -443,8 +448,12 @@ function installRemote() {
         connectionId: portal.selfId,
         colorToken: "teal",
       },
-      portalState: portal,
-    } as never);
+    };
+    mockFederation.mockReturnValue({ ...scope, portalState: portal } as never);
+    mockScope.mockReturnValue(scope as never);
+    mockSelfId.mockReturnValue(portal.selfId);
+    mockNodes.mockReturnValue(nodes);
+    mockNode.mockImplementation((id) => nodes.find((node) => node.nodeId === id) ?? null);
   };
   connection("connected");
   useAccountMachineStore.getState().choose(nodeId);

@@ -18,9 +18,11 @@ import {
 } from "@/lib/host-path-picker";
 import { useScopesWithCommandFallback, useSignal } from "@/lib/node-scope/providers";
 import {
-  useFederation,
-  type FederationContextValue,
+  type FederationScopeValue,
+  useFederationScope,
+  usePortalNode,
 } from "@/components/federation/FederationProvider";
+import type { PortalState } from "@/lib/portal/portal-store";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { Z_FULLSCREEN_DIALOG } from "@/constants/z-index";
 import { cn } from "@/lib/utils";
@@ -30,7 +32,9 @@ import { cn } from "@/lib/utils";
  * machine: the window's own machine, or another node from the portal.
  */
 export function pickerMachineName(
-  federation: Pick<FederationContextValue, "enabled" | "bound" | "portalState">,
+  federation: Pick<FederationScopeValue, "enabled" | "bound"> & {
+    portalState: Pick<PortalState, "nodes">;
+  },
   nodeId: BackendId | undefined,
 ): string | null {
   if (!federation.enabled || !nodeId) return null;
@@ -53,7 +57,12 @@ export function HostPathPickerDialog() {
   useSignal(windowScope.nodeScopes);
   const client = request ? (windowScope.get(request.nodeId)?.client ?? null) : null;
   const isFileMode = request?.mode === "file";
-  const machineName = pickerMachineName(useFederation(), request?.nodeId);
+  const federation = useFederationScope();
+  const requestedNode = usePortalNode(request?.nodeId);
+  const machineName = pickerMachineName(
+    { ...federation, portalState: { nodes: requestedNode ? [requestedNode] : [] } },
+    request?.nodeId,
+  );
 
   const [listing, setListing] = useState<HostDirectoryListing | null>(null);
   const [addressInput, setAddressInput] = useState("");

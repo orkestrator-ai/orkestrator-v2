@@ -576,15 +576,17 @@ never by reading its source. A new file runs in the DOM set until the
 classifier moves it, so it cannot land in the wrong set by default; rerun the
 classifier with `--write` now and then to move new node-only files over.
 
-A node-set file that touches `window`, `document`, `HTMLElement`, `Element`
-or `Node` fails with a `NodeOnlyDomAccessError` that names the fix: remove it
-from the list or run `bun scripts/classify-root-test-files.ts --write <test-file>`. A dependency that only probes for a DOM (`typeof document` inside
-`node_modules`) reads `undefined` instead, as it would under plain Bun. The
-aggregate, its documentation register guard stage, `mise run test:files` and the rerun of a failing file all run a
-node-set file the same way. A plain `bun test <file>` from the repository root
-uses the DOM set's preload; add `ORKESTRATOR_TEST_NODE_ONLY=1` to run a
-node-set file as the aggregate does. When root has one worker, the aggregate
-holds one admission ticket across both invocations.
+Reading a guarded global such as `document`, `Node`, `localStorage`,
+`KeyboardEvent` or `FileReader` in a node-set file raises
+`NodeOnlyDomAccessError`. Remove the file from the list or run
+`bun scripts/classify-root-test-files.ts --write <test-file>`. Dependency
+probes such as `typeof document` inside `node_modules` still read
+`undefined`. The aggregate, its documentation register guard stage,
+`mise run test:files` and the rerun of a failing file use the same
+classification. A plain `bun test <file>` from the repository root loads
+the DOM preload. Set `ORKESTRATOR_TEST_NODE_ONLY=1` to select the node
+preload. When root has one worker, the aggregate holds one admission
+ticket across both invocations.
 
 Happy DOM replaces `fetch`, `Response`, `AbortController` and the timer and
 microtask queues, and it reports errors thrown from its queues instead of

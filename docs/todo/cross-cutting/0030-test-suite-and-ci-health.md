@@ -791,8 +791,6 @@ Decision made on 2026-11-26 by the user.
   decided on 2026-12-06 that this stays the maintainer's decision; the
   experiment left the pressure gate off and kept the existing worker allocations, including the backend override.
 
-## Assumptions and decisions
-
 ### Task 7 overlap evidence
 
 Pair wall time uses the recorded five-second launch offset. The gateway SSE

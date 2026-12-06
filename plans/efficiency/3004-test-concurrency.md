@@ -68,7 +68,7 @@ host-wide lock, so this bounds how many changes a host can validate per hour.
 
 1. **Whether two complete runs may overlap on one host.** The maintainer decides, with the experiment's figures.
    - Admit a second run under a measured pressure gate (recommended if the experiment shows no crash class and less than proportional slowdown): doubles throughput on large hosts.
-     - Cons: the failure mode that set the cap was intermittent, so three clean repeats are weak evidence; keep a switch to turn the gate off.
+     - Cons: the failure mode that set the cap was intermittent, so three repeats without a crash are weak evidence; keep a switch to turn the gate off.
    - Keep one run per host: no new failure mode.
      - Cons: an 18-core host validates one change at a time.
    - Raise the 8-worker ceiling for a single run: uses the cores without overlap.
@@ -205,9 +205,9 @@ artifacts, which this work was not permitted to read.
   memory pressure, no swap growth). CPU was contended: load averaged about 22
   on 16 cores and the CPU `some` pressure averaged 19–24 %, peaking at 34 %.
 - **Failures.** No crash class in nine runs. Two load-only test failures in
-  six overlapped runs (none in three alone): both left the original validation red. A passing isolated rerun classifies
-  the failure. A new passing validation or an applicable merge decision is
-  still needed.
+  six overlapped runs (none in three alone) left their original validations
+  red. A passing isolated rerun classifies the failure. A new passing
+  validation or an applicable merge decision is still needed.
 
 ### Recommendation for Decision 1 (for the maintainer)
 
@@ -216,9 +216,9 @@ Admit a second run under the measured pressure gate, opt-in per host first
 with a CPU pressure ceiling near the 20–25 % the overlapped runs averaged so
 a third run cannot join; keep the mutex as the default and the fallback.
 The figures meet the plan's condition (no crash class, slowdown less than
-proportional), but three clean repeats are weak evidence for an intermittent
-crash, and case 10123 and the unidentified gateway SSE failure warrant follow-up
-before it becomes a default. Keeping one run per host remains safe; raising
+proportional), but three repeats without a crash are weak evidence for an intermittent
+crash. Case 10123 and the unidentified gateway SSE failure warrant
+follow-up before a default rollout. Keeping one run per host remains safe; raising
 the 8-worker ceiling for a single run was not measured here.
 
 ### V-7: measurement and the split

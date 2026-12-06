@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { resolveNodeActionRequest, type NodeActionRequestView } from "@/lib/portal/portal-store";
-import { useFederation } from "./FederationProvider";
+import { usePortalSelfId } from "./FederationProvider";
 
 type Draft = Record<string, { optionIds: string[]; freeText: string }>;
 
@@ -70,7 +70,7 @@ export function WorkerQuestionApprovalDialog({
   request: NodeActionRequestView;
   onSettled: () => void;
 }) {
-  const { portalState } = useFederation();
+  const selfId = usePortalSelfId();
   const target = request.targets[0];
   const relay = request.workerQuestion;
   const questions = useMemo(() => relay?.questions ?? [], [relay]);
@@ -145,8 +145,7 @@ export function WorkerQuestionApprovalDialog({
   const worker = target?.environmentName ?? target?.environmentId ?? "a worker";
   const tab = relay?.tabName ?? relay?.tabId ?? "an agent tab";
   // The coordinator's own node names itself "this machine"; another node is named.
-  const local =
-    !target || target.nodeId === portalState.selfId || target.nodeName === "this machine";
+  const local = !target || target.nodeId === selfId || target.nodeName === "this machine";
   const remote = local ? "" : ` on ${target.nodeName}`;
 
   return (

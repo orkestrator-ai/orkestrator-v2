@@ -1,5 +1,5 @@
 import type { BackendId } from "@orkestrator/protocol/federation";
-import { useFederation } from "./FederationProvider";
+import { useFederationScope } from "./FederationProvider";
 
 export interface CommandNodeIdentity {
   nodeId: BackendId | null;
@@ -14,7 +14,7 @@ export interface CommandNodeIdentity {
  * machine's workspace in the window, never changes its command node.
  */
 export function useCommandNode(): CommandNodeIdentity | null {
-  const { bound } = useFederation();
+  const { bound } = useFederationScope();
   if (!bound) return null;
   return { nodeId: bound.backendId, name: bound.name, colorToken: bound.colorToken };
 }

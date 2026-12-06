@@ -1071,7 +1071,7 @@ export class AgentMailRepository {
         threadDepth: nextThreadDepth,
       }));
       this.context.changes.announce("agent-mail", destinationId, recipient.projectId);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary([recipient.projectId]);
       return message;
     });
     await this.repos.agentMailBudgets.noticeCoordinatorBudgetHold(placed);
@@ -1215,7 +1215,7 @@ export class AgentMailRepository {
         changed = current;
       }
       this.context.changes.announce("agent-mail", mailboxId, mailbox.projectId);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary([mailbox.projectId]);
       return changed;
     });
   }
@@ -1410,7 +1410,7 @@ export class AgentMailRepository {
       await this.store.save(store);
       for (const mailbox of changed)
         this.context.changes.announce("agent-mail", mailbox.mailboxId, mailbox.projectId);
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary(changed.map((entry) => entry.projectId));
       return marked;
     });
   }
@@ -1502,7 +1502,7 @@ export class AgentMailRepository {
       for (const [mailboxId, affectedProjectId] of changedMailboxes) {
         this.context.changes.announce("agent-mail", mailboxId, affectedProjectId);
       }
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary(changedMailboxes.values());
     });
   }
 
@@ -1544,7 +1544,7 @@ export class AgentMailRepository {
       for (const [mailboxId, projectId] of changedMailboxes) {
         this.context.changes.announce("agent-mail", mailboxId, projectId);
       }
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary(changedMailboxes.values());
     });
   }
 
@@ -1600,7 +1600,7 @@ export class AgentMailRepository {
       for (const [mailboxId, projectId] of changedMailboxes) {
         this.context.changes.announce("agent-mail", mailboxId, projectId);
       }
-      this.context.changes.announce("agent-mail-summary", "all");
+      this.context.changes.announceAgentMailSummary(changedMailboxes.values());
     });
   }
 }

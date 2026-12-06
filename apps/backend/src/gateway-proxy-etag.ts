@@ -18,10 +18,14 @@ import { headerValueToString } from "./gateway-internals.js";
  * upstream's 304 it answers with the tag the client holds. A derived tag that
  * also names a rewrite key described rewritten bytes, which this gateway no
  * longer produces, so it never revalidates.
+ *
+ * The command relay uses `ork-relay` for its own coding and unwraps only
+ * that suffix. A leaf can then handle an inner `ork` tag from its proxy.
  */
 
 const ETAG = /^(W\/)?"([\x21\x23-\x7e\x80-\xff]*)"$/;
 const DERIVED = /^W\/"([\x21\x23-\x7e\x80-\xff]*)\|ork:([ws]):([a-z0-9-]+)(?::([0-9a-f]{16}))?"$/;
+const DERIVED_RELAY = /^W\/"([\x21\x23-\x7e\x80-\xff]*)\|ork-relay:([ws]):([a-z0-9-]+)"$/;
 /** Longer upstream tags are left out rather than carried into a derived tag. */
 const MAX_UPSTREAM_ETAG_LENGTH = 256;
 /** `If-None-Match` lists longer than this are forwarded without mapping. */
@@ -31,18 +35,20 @@ const MAX_IF_NONE_MATCH_TAGS = 32;
 export function derivedProxyEtag(
   upstream: string | string[] | number | undefined,
   contentCoding: string,
+  hop: "proxy" | "relay" = "proxy",
 ): string | null {
   const value = headerValueToString(upstream);
   if (!value || value.length > MAX_UPSTREAM_ETAG_LENGTH) return null;
   const match = ETAG.exec(value);
   if (!match) return null;
   const weak = match[1] ? "w" : "s";
-  return `W/"${match[2]}|ork:${weak}:${contentCoding}"`;
+  const marker = hop === "relay" ? "ork-relay" : "ork";
+  return `W/"${match[2]}|${marker}:${weak}:${contentCoding}"`;
 }
 
 /** The upstream tag a derived tag was minted from. */
-function upstreamTagFor(tag: string): string | null | undefined {
-  const match = DERIVED.exec(tag);
+function upstreamTagFor(tag: string, hop: "proxy" | "relay"): string | null | undefined {
+  const match = (hop === "relay" ? DERIVED_RELAY : DERIVED).exec(tag);
   if (!match) return undefined; // Not ours: an upstream tag passed through unchanged.
   // A rewrite key described rewritten bytes; nothing here serves those.
   if (match[4] !== undefined) return null;
@@ -59,7 +65,10 @@ export interface MappedPreconditions {
  * tags they came from, tags for rewritten bytes are dropped, and everything
  * else passes unchanged. Returns the mapping for the 304.
  */
-export function mapIfNoneMatchForUpstream(headers: IncomingHttpHeaders): MappedPreconditions {
+export function mapIfNoneMatchForUpstream(
+  headers: IncomingHttpHeaders,
+  hop: "proxy" | "relay" = "proxy",
+): MappedPreconditions {
   const derived = new Map<string, string>();
   const value = headerValueToString(headers["if-none-match"]);
   if (!value) return { derived };
@@ -78,7 +87,7 @@ export function mapIfNoneMatchForUpstream(headers: IncomingHttpHeaders): MappedP
   }
   const forwarded: string[] = [];
   for (const tag of tags) {
-    const upstream = upstreamTagFor(tag);
+    const upstream = upstreamTagFor(tag, hop);
     if (upstream === undefined) forwarded.push(tag);
     else if (upstream !== null) {
       forwarded.push(upstream);

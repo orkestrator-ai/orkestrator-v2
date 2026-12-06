@@ -20,7 +20,7 @@ import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import { MachineColorDot, MachineRoleIcon } from "./MachineDot";
 import { useCommandNode, type CommandNodeIdentity } from "./useCommandNode";
-import { useFederation } from "./FederationProvider";
+import { usePortalNodes } from "./FederationProvider";
 
 type ConnectionsApi = NonNullable<NonNullable<Window["orkestrator"]>["connections"]>;
 
@@ -232,12 +232,12 @@ export function CommandNodeSwitcher({ compact = false }: { compact?: boolean }) 
 function CommandNodeTargets({ commandNode }: { commandNode: CommandNodeIdentity }) {
   const api = connectionsApi();
   const targets = useSwitchTargets(commandNode, api);
-  const { portalState } = useFederation();
+  const nodes = usePortalNodes();
   const colorOf = (target: SwitchTarget) => {
     if (target.current) return commandNode.colorToken;
     if (target.colorToken) return target.colorToken;
     const origin = target.nodeId ? undefined : httpsOrigin(target.address);
-    return portalState.nodes.find(({ nodeId, view }) =>
+    return nodes.find(({ nodeId, view }) =>
       target.nodeId
         ? nodeId === target.nodeId
         : origin !== undefined &&

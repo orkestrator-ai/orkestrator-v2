@@ -156,15 +156,15 @@ import {
   withResumeCleanupNotices,
 } from "@/lib/chat/native-message-adapters";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
-import { isPeerMailCarrierContent } from "@orkestrator/protocol/agent-mail";
 import { hideMachineOutputText } from "@orkestrator/protocol/structured-review-transcript";
 import {
-  presentPeerMailCarrierRow,
+  presentPeerMailRows,
   createOptimisticNativeMessage,
   isClientOnlyNativeMessage,
   TURN_STOPPED_BY_USER,
 } from "@/lib/chat/client-only-messages";
 import { pinNativeAgentParts } from "@/lib/chat/native-agent-pinning";
+import { TranscriptRowIdentity } from "@/lib/chat/row-identity";
 import { withAccountSwitchRows } from "@/lib/chat/account-switch-rows";
 import { usePendingAccountSwitchRows } from "./usePendingAccountSwitchRows";
 import { resolveCatalogModelLabel } from "@/lib/chat/model-label";
@@ -319,6 +319,11 @@ const log = createLogger("web.native-agent");
 /** Stable identity so the transcript decoration memo cannot churn. */
 const EMPTY_BACKGROUND_TASKS: Record<string, never> = {};
 const EMPTY_PROJECTION_MESSAGES: NativeMessage[] = [];
+
+/** A goal turn's tile, or the row with a `/subork` carrier read back to the person's words. */
+function presentCarrierRow(message: NativeMessage): NativeMessage {
+  return createGoalTurnNativeMessage(message) ?? withSuborkRequestText(message);
+}
 const EMPTY_DISMISSED_NOTICE_IDS: string[] = [];
 /** How long a send made before the first session-state read may wait for it. */
 const HELD_SUBMIT_TIMEOUT_MS = 15_000;
@@ -860,17 +865,12 @@ export function SharedNativeAgentController({
     projection?.messages,
     projection?.terminalMessages,
   ]);
+  // One injected prompt can carry several batched messages; each one becomes
+  // its own mail tile. A goal turn is the loop's text, never something the
+  // user typed. Each presentation is cached on its source row, so a settled
+  // row keeps its object while the live row streams (plan item 2004).
   const normalizedMessages = useMemo(
-    () =>
-      normalizeNativeMessages(decoratedMessages).flatMap((message) => {
-        // One injected prompt can carry several batched messages; each one
-        // becomes its own mail tile.
-        if (message.role === "user" && isPeerMailCarrierContent(message.content)) {
-          return presentPeerMailCarrierRow(message) ?? [message];
-        }
-        // A goal turn is the loop's text, never something the user typed.
-        return [createGoalTurnNativeMessage(message) ?? withSuborkRequestText(message)];
-      }),
+    () => presentPeerMailRows(normalizeNativeMessages(decoratedMessages), presentCarrierRow),
     [decoratedMessages],
   );
   // Tabs persisted before the presentation flag existed still carry this
@@ -1186,17 +1186,25 @@ export function SharedNativeAgentController({
     [richTranscriptScope],
   );
   const canLoadEarlierHistory = projection?.messageWindow?.canLoadEarlier === true;
+  // Rows built from session state decoded afresh on every poll (sub-agent
+  // batches, goal status, rowless tasks, the ledger notice) have no stable
+  // source object; this keeps each one's object while its content is equal.
+  // Rows are matched by id and reused only when equal, so it needs no reset.
+  const [rowIdentity] = useState(() => new TranscriptRowIdentity<NativeMessage>());
   const messages = useMemo(() => {
     const pinned = pinNativeAgentParts(transcriptMessages, displayMessages);
     const withEvidence = addressFindingsReport
       ? attachAddressFindingsPromptEvidence(pinned, addressFindingsReport)
       : pinned;
-    return artifactPlacements.stabilize(
-      mergeArtifactPublications(withEvidence, artifactPublications, {
-        canLoadEarlier: canLoadEarlierHistory,
-      }),
+    return rowIdentity.stabilize(
+      artifactPlacements.stabilize(
+        mergeArtifactPublications(withEvidence, artifactPublications, {
+          canLoadEarlier: canLoadEarlierHistory,
+        }),
+      ),
     );
   }, [
+    rowIdentity,
     artifactPlacements,
     artifactPublications,
     canLoadEarlierHistory,

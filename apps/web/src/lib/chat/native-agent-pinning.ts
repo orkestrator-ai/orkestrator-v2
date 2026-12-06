@@ -11,6 +11,7 @@ import {
   isNativeAgentActive,
   type NativeAgentStatus,
 } from "./native-agent-status";
+import { DerivedRowCache } from "./row-identity";
 
 export interface NativeAgentActivitySnapshot {
   id: string;
@@ -336,6 +337,13 @@ function extractPinnedAgentParts(
   return { retainedParts, activeParts, settledParts };
 }
 
+/**
+ * Rows this module builds, per source row and row id: the extracted parts are
+ * copied on every pass, so without this each pinned card and each row a card
+ * was lifted out of would be a new object on every projection update.
+ */
+const pinningRowCache = new DerivedRowCache<NativeMessage>();
+
 function createPinnedAgentMessage(
   source: NativeMessage,
   id: string,
@@ -353,24 +361,28 @@ function createPinnedAgentMessage(
 ): NativeMessage {
   const isGroup = parts.length > 1;
 
-  return {
-    ...source,
-    // Keep the virtualized row mounted as the active membership changes. Agent
-    // expansion state lives inside NativeMessage, so a singleton-specific id
-    // would collapse an expanded row as soon as a second agent starts.
+  return pinningRowCache.keep(
+    source,
+    {
+      ...source,
+      // Keep the virtualized row mounted as the active membership changes. Agent
+      // expansion state lives inside NativeMessage, so a singleton-specific id
+      // would collapse an expanded row as soon as a second agent starts.
+      id,
+      ...(createdAt ? { createdAt } : {}),
+      content: "",
+      parts: isGroup
+        ? [
+            {
+              type: "agent-group",
+              content: "",
+              parts,
+            },
+          ]
+        : [parts[0]!],
+    },
     id,
-    ...(createdAt ? { createdAt } : {}),
-    content: "",
-    parts: isGroup
-      ? [
-          {
-            type: "agent-group",
-            content: "",
-            parts,
-          },
-        ]
-      : [parts[0]!],
-  };
+  );
 }
 
 /**
@@ -450,7 +462,7 @@ export function pinNativeAgentParts(
       continue;
     }
 
-    const retainedMessage = { ...message, parts: retainedParts };
+    const retainedMessage = pinningRowCache.keep(message, { ...message, parts: retainedParts });
     if (hasRenderableContent(retainedMessage)) {
       renderedMessages.push(retainedMessage);
       renderedSlots.push({

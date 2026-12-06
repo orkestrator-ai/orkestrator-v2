@@ -26,6 +26,7 @@ import { parsePromptTranscriptReferences } from "./transcript-annotations";
 import { parseRichInteractionPrompt } from "@orkestrator/protocol/rich-interactions";
 import { agentMailToolCall } from "./agent-mail-tool-call";
 import { dedupeArtifactPublications } from "./artifact-publication-dedupe";
+import { DerivedRowCache } from "./row-identity";
 
 interface AttachmentTag {
   type: string;
@@ -1279,6 +1280,12 @@ export interface ClaudeBackgroundTaskStateOptions {
   turnStartedAt?: number;
 }
 
+/**
+ * A decorated row per source row, so a row whose task state did not change
+ * keeps the object it had while the snapshot is decoded afresh each poll.
+ */
+const backgroundTaskDecoratedRows = new DerivedRowCache<NativeMessage>();
+
 export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
   messages: TMessage[],
   backgroundTasks: Record<string, ClaudeBackgroundTaskState>,
@@ -1509,7 +1516,7 @@ export function applyClaudeBackgroundTaskStates<TMessage extends NativeMessage>(
 
     if (!partsChanged) return message;
     messagesChanged = true;
-    return { ...message, parts } as TMessage;
+    return backgroundTaskDecoratedRows.keep(message, { ...message, parts }) as TMessage;
   });
 
   return messagesChanged ? nextMessages : messages;

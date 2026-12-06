@@ -47,6 +47,14 @@ import type {
   NativeMessage,
   NativeMessagePart,
 } from "@/lib/chat/native-message-types";
+import { DerivedRowCache } from "./row-identity";
+
+/**
+ * Rows this module rebuilds, per source row (or publication) and row id: a
+ * decorated row keeps its object while its decoration is unchanged, so the
+ * artifact card under it does not render again on every update.
+ */
+const artifactRows = new DerivedRowCache<NativeMessage>();
 
 /** Notice row id prefix for an omitted-publications notice. */
 export const ARTIFACT_LEDGER_NOTICE_PREFIX = "orkestrator-artifact-notice:";
@@ -205,7 +213,7 @@ export function mergeArtifactPublications<T extends NativeMessage>(
           const extra = additions.get(index);
           if (!extra) return message;
           extra.sort((a, b) => a.conversationSequence - b.conversationSequence);
-          return { ...message, parts: [...message.parts, ...extra] };
+          return artifactRows.keep(message, { ...message, parts: [...message.parts, ...extra] });
         });
 
   const firstTime = messages.length > 0 ? timeOf(messages[0]!.createdAt) : Number.NaN;
@@ -271,13 +279,13 @@ function ledgerNoticeRow(
 
 function publicationRow(publication: ArtifactPublicationView): NativeMessage {
   const part = artifactPartFromPublication(publication);
-  return {
+  return artifactRows.keep(publication, {
     id: `${ARTIFACT_PUBLICATION_MESSAGE_PREFIX}${publication.ref.publicationId}`,
     role: "assistant",
     content: part.content,
     parts: [part],
     createdAt: publication.publishedAt,
-  };
+  });
 }
 
 /** Publish calls in loaded rows whose publication is not yet known. */
@@ -353,16 +361,18 @@ export class ArtifactPublicationPlacements {
       collectArtifactParts(message.parts, (part) => {
         if (held.has(part.artifact.publicationId)) changed = true;
       });
-      return [changed ? { ...message, parts: strip(message.parts) } : message];
+      return [
+        changed ? artifactRows.keep(message, { ...message, parts: strip(message.parts) }) : message,
+      ];
     });
     for (const [id, part] of held) {
-      const row = {
+      const row = artifactRows.keep(part, {
         id: `${ARTIFACT_PUBLICATION_MESSAGE_PREFIX}${id}`,
         role: "assistant",
         content: part.content,
         parts: [part],
         createdAt: part.publishedAt,
-      } as T;
+      }) as T;
       const index = result.findIndex(
         (message) => timeOf(message.createdAt) > timeOf(row.createdAt),
       );

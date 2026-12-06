@@ -257,7 +257,7 @@ describe("Electron packaging configuration", () => {
     const permissionGateSettled = desktopMain.indexOf("await permissionGate?.settled");
     expect(permissionGateStart).toBeGreaterThan(-1);
     expect(permissionGateSettled).toBeGreaterThan(permissionGateStart);
-    expect(desktopMain.indexOf("backend = await startLocal()")).toBeGreaterThan(
+    expect(desktopMain.indexOf("const localStart = startLocal();")).toBeGreaterThan(
       permissionGateSettled,
     );
   });

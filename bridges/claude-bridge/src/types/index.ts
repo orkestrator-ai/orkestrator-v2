@@ -950,10 +950,19 @@ export interface SessionState {
    * No task message names a shell task's command, and a background
    * subagent's tool calls never reach this stream, so this is what lets a
    * task the CLI registers for one of those calls say what it runs. Bounded.
+   * Held in memory only until a task correlates; `durable` marks fields
+   * already queued for the session preference file.
    */
   shellCommands?: Map<
     string,
-    { command?: string; outputTail?: string; error?: string; completed?: boolean }
+    {
+      command?: string;
+      outputTail?: string;
+      error?: string;
+      completed?: boolean;
+      durable?: boolean;
+      writing?: Promise<void>;
+    }
   >;
   /** Dispatches whose released query is awaiting a background-task continuation. */
   retainedContinuationRequestIds?: Set<string>;

@@ -86,9 +86,7 @@ export async function handleTurnMessage(turn: TurnState, message: SDKMessage): P
   // settle the pending snapshot before handling a non-delta message.
   if (message.type !== "stream_event") stream.flushStreamedAssistantMessage();
 
-  // Only the handlers that must finish a control round trip before the
-  // next frame return a promise; the rest complete synchronously, exactly
-  // as the branches they replaced did.
+  // Await handlers that must complete work before processing the next frame.
   const handled = promptMessageHandler(message.type)(turn, message);
   if (handled) await handled;
 }

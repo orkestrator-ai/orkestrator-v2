@@ -7,7 +7,7 @@ import {
   postLinearIssueComment,
   sanitizeLinearError,
   verifyLinearConnection,
-} from "../src/core/linear";
+} from "../src/core/linear/client";
 
 const originalFetch = globalThis.fetch;
 

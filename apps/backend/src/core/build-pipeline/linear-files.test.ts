@@ -1,4 +1,4 @@
-/** A Linear-sourced build's ticket files in its prompts (`linear-files/service.ts`). */
+/** A Linear-sourced build's ticket files in its prompts (`linear/files-service.ts`). */
 import { describe, expect, test } from "bun:test";
 import type { BuildPipeline, TaskSnapshot } from "@orkestrator/protocol/build-pipeline";
 import type { Environment } from "../models.js";

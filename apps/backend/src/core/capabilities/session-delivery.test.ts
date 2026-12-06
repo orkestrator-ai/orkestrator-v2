@@ -134,13 +134,14 @@ describe("which components a session can receive alone", () => {
     }
   });
 
-  test("Pi on a host, for skills only (its bridge loads the plugin's skills folder)", () => {
+  test("Pi on a host, for skills and prompt templates (its bridge loads the plugin's skills and commands folders)", () => {
     const host = { provider: "pi" as const };
     expect(sessionPrivateDeliverable(state, host, component({}))).toBe(true);
+    expect(sessionPrivateDeliverable(state, host, component({ kind: "prompt" }))).toBe(true);
     expect(
       sessionPrivateDeliverable(state, host, component({ providerHints: ["pi", "claude"] })),
     ).toBe(true);
-    for (const kind of ["command", "prompt", "subagent", "hook", "mcp-server"] as const) {
+    for (const kind of ["command", "subagent", "hook", "mcp-server"] as const) {
       expect(sessionPrivateDeliverable(state, host, component({ kind }))).toBe(false);
     }
     expect(
@@ -389,12 +390,17 @@ test("session plugin digests sort keys independent of locale", () => {
   expect(sessionPluginDigest(items)).toBe(expected);
 });
 
-async function sessionToolkit(command: FleetNode, required: boolean) {
+async function sessionToolkit(
+  command: FleetNode,
+  required: boolean,
+  kind: "skill" | "prompt" = "skill",
+) {
   const toolkit = await command.service.setSetup({ setup: { name: "Session tools" } });
+  const name = kind === "skill" ? "private-skill" : "private-prompt";
   const inspection = await command.service.authorPackage({
-    kind: "skill",
-    name: "private-skill",
-    description: "private-skill skill",
+    kind,
+    name,
+    description: `${name} ${kind}`,
     content: "Only for this session.",
   });
   const preview = await command.service.previewChange({
@@ -564,6 +570,23 @@ describe("session launch on a host", () => {
     expect(entry?.liveSemantics).toBe("new-session-required");
   });
 
+  test("a Grok host launch records an approved session-only skill binding", async () => {
+    const { command } = await fleet();
+    await sessionToolkit(command, true);
+    const effective = await command.service.preflightSession({
+      environmentId: "env-1",
+      provider: "grok",
+      sessionKey: "s1",
+    });
+    expect(effective?.launchBlockers).toEqual([]);
+    const [binding] = await command.service.sessionPluginBindings("s1", "env-1", "grok");
+    expect(binding?.treeDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(
+      await fs.readFile(path.join(binding!.directory, "skills/private-skill/SKILL.md"), "utf8"),
+    ).toContain("Only for this session.");
+    expect(await command.service.sessionPluginBindings("s2", "env-1", "grok")).toEqual([]);
+  });
+
   test("a required session-only skill reaches that Pi session alone, as its own skill folder", async () => {
     const { command } = await fleet();
     const { inspection } = await sessionToolkit(command, true);
@@ -596,6 +619,40 @@ describe("session launch on a host", () => {
     expect(entry?.status).toBe("installed-next-session");
     expect(entry?.reason).toContain("this session only");
     expect(entry?.liveSemantics).toBe("new-session-required");
+  });
+
+  test("a required session-only prompt template reaches that Pi session alone, in its own commands folder", async () => {
+    const { command } = await fleet();
+    const { inspection } = await sessionToolkit(command, true, "prompt");
+    const effective = await command.service.preflightSession({
+      environmentId: "env-1",
+      provider: "pi",
+      sessionKey: "s1",
+    });
+    expect(effective?.launchBlockers).toEqual([]);
+    expect(effective?.resolvedPackages.map((entry) => entry.id)).toEqual([inspection.packageId]);
+    // Nothing reached the shared Pi prompt directory.
+    expect(
+      await Bun.file(
+        path.join(command.home, ".pi", "agent", "prompts", "private-prompt.md"),
+      ).exists(),
+    ).toBe(false);
+
+    const [directory] = await command.service.sessionPlugins("s1", "env-1", "pi");
+    // The Pi bridge loads `<directory>/commands` as that session's template path.
+    expect(
+      await fs.readFile(path.join(directory!, "commands", "private-prompt.md"), "utf8"),
+    ).toContain("Only for this session.");
+    expect(await fs.readdir(directory!)).not.toContain("skills");
+    expect(await command.service.sessionPlugins("s2", "env-1", "pi")).toEqual([]);
+
+    const view = await command.service.getSessionView({
+      sessionKey: "s1",
+      target: { provider: "pi" },
+    });
+    const entry = view.components.find((item) => item.componentId === inspection.components[0]?.id);
+    expect(entry?.status).toBe("installed-next-session");
+    expect(entry?.reason).toContain("this session only");
   });
 
   test("a Pi selection that is not session-only is unchanged: no private delivery", async () => {

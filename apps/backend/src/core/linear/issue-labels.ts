@@ -10,14 +10,14 @@
  * other labels are kept, and an issue that already has the label is left
  * alone.
  */
-import type { LinearMergedLabelOutcome } from "./storage/index.js";
+import type { LinearMergedLabelOutcome } from "../storage/index.js";
 import {
   asString,
   isRecord,
   linearGraphql,
   nextPageCursor,
   completeLinearIssueLabels,
-} from "./linear.js";
+} from "./client.js";
 
 export type LinearIssueLabelResult = {
   outcome: LinearMergedLabelOutcome;

@@ -1,3 +1,4 @@
+import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import { beginCapabilityTurn } from "../capabilities/index.js";
 import { bugReportInitialApprovalMode, validBugReportApprovalMode } from "../bug-report-runtime.js";
 import {
@@ -1318,14 +1319,8 @@ export class NativeAgentPromptDispatch {
       } catch {
         // Best-effort; the prompt request resolves it authoritatively below.
       }
-      await provider
-        .prepareDispatch?.(session.providerSessionId, { agentMcp: dispatchAgentMcp })
-        .catch((error: unknown) => {
-          log.warn("dispatch.attach-failed", { agent: input.agent, error: formatLogError(error) });
-        });
-      await this.prepareEnvironmentFirstPrompt(input, session, provider);
       // What the session's launch delivered to it alone, before the at-most-once window.
-      let capabilityPlugins: string[] = [];
+      let capabilityPlugins: CapabilitySessionPlugin[] = [];
       if (
         takesCapabilitySessionPlugins(session.agent) &&
         this.host.options.capabilitySessionPlugins
@@ -1346,6 +1341,15 @@ export class NativeAgentPromptDispatch {
           );
         }
       }
+      await provider
+        .prepareDispatch?.(session.providerSessionId, {
+          agentMcp: dispatchAgentMcp,
+          ...(session.agent === "pi" && capabilityPlugins.length ? { capabilityPlugins } : {}),
+        })
+        .catch((error: unknown) => {
+          log.warn("dispatch.attach-failed", { agent: input.agent, error: formatLogError(error) });
+        });
+      await this.prepareEnvironmentFirstPrompt(input, session, provider);
       const commandContextBlock = userCommands?.block || leadingUserCommandContext(input.prompt);
       if (commandContextBlock) {
         input = { ...input, prompt: insertUserCommandContext(input.prompt, commandContextBlock) };

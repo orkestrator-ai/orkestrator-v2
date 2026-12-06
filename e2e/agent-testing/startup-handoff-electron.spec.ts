@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
@@ -113,23 +113,21 @@ async function startVite(
     const instance = randomUUID();
     const url = `http://127.0.0.1:${port}`;
     // In the regression case, let the blocker receive the probe before Vite
-    // attempts to bind. The pipe gates the real command without a sleep. The
-    // executable stays a literal so the Electron launch guard
-    // (tests/unit/electron-spec-environment.test.ts) can tell this Vite child
-    // from an Electron launch.
-    const script = firstCollision ? "read -r start && exec bun run dev" : "exec bun run dev";
-    const vite = spawn("sh", ["-c", script], {
+    // attempts to bind. The pipe gates the real command without a sleep.
+    const viteOptions: SpawnOptions = {
       cwd: web,
       detached: true,
       stdio: [firstCollision ? "pipe" : "ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
+      env: electronSpecEnvironment(process.env, {
         VITE_DEV_HOST: "127.0.0.1",
         VITE_DEV_PORT: String(port),
         VITE_ORKESTRATOR_PROFILE: profileId,
         ORKESTRATOR_RENDERER_INSTANCE: instance,
-      },
-    });
+      }),
+    };
+    const vite = firstCollision
+      ? spawn("sh", ["-c", "read -r start && exec bun run dev"], viteOptions)
+      : spawn("bun", ["run", "dev"], viteOptions);
     ownProcessGroup(vite);
     if (firstCollision && vite.stdin) {
       const stdin = vite.stdin;

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { ChangeEvidenceRecorder } from "@orkestrator/protocol/node/change-tracking/evidence-builders";
 import { ChangeEvidenceSpool } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
 import type { ChangeProjection } from "@orkestrator/protocol/change-resources";
@@ -357,6 +357,80 @@ describe("evidence ingestion to projections", () => {
     const settled = { ...calls };
     await h.service.pullEvidence(source);
     expect(calls).toEqual({ read: settled.read + 1, ack: settled.ack });
+  });
+
+  test("S-11: a repeated pull does not rewrite a source row this process already recorded", async () => {
+    const { h, spool } = setup();
+    const ledger = h.service.ledger;
+    const original = ledger.recordEvidenceSource.bind(ledger);
+    const writes: string[] = [];
+    let failNext = false;
+    ledger.recordEvidenceSource = (environmentId: string, sourceKey: string) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error("disk full");
+      }
+      writes.push(sourceKey);
+      original(environmentId, sourceKey);
+    };
+    const source = spoolSource(spool);
+    await h.service.pullEvidence(source);
+    expect(writes).toEqual([source.sourceKey]);
+    expect(ledger.evidenceSources("env-1")).toEqual([source.sourceKey]);
+    for (let pass = 0; pass < 5; pass++) await h.service.pullEvidence(source);
+    expect(writes).toEqual([source.sourceKey]);
+
+    // A different source for the same environment is a new row and is written.
+    const other = { ...source, sourceKey: `${source.sourceKey}-restarted` };
+    await h.service.pullEvidence(other);
+    expect(writes).toEqual([source.sourceKey, other.sourceKey]);
+    expect(ledger.evidenceSources("env-1").sort()).toEqual(
+      [source.sourceKey, other.sourceKey].sort(),
+    );
+
+    // A write that failed is not remembered: the next pull writes it again.
+    const third = { ...source, sourceKey: `${source.sourceKey}-third` };
+    failNext = true;
+    // The ownership write runs before the pull starts, so it throws synchronously.
+    expect(() => h.service.pullEvidence(third)).toThrow("disk full");
+    await h.service.pullEvidence(third);
+    expect(writes).toEqual([source.sourceKey, other.sourceKey, third.sourceKey]);
+  });
+
+  test("S-11: a source is written again after its entry is evicted", async () => {
+    const { h, source } = setup();
+    const writes = spyOn(h.service.ledger, "recordEvidenceSource");
+    const sourceAt = (index: number) => ({ ...source, sourceKey: `${source.sourceKey}-${index}` });
+    try {
+      for (let index = 0; index <= 1_024; index += 1) {
+        await h.service.pullEvidence(sourceAt(index));
+      }
+      expect(writes).toHaveBeenCalledTimes(1_025);
+      await h.service.pullEvidence(sourceAt(1));
+      expect(writes).toHaveBeenCalledTimes(1_025);
+      await h.service.pullEvidence(sourceAt(0));
+      expect(writes).toHaveBeenCalledTimes(1_026);
+      expect(writes).toHaveBeenLastCalledWith(source.environmentId, sourceAt(0).sourceKey);
+    } finally {
+      writes.mockRestore();
+    }
+  });
+
+  test("S-11: a pull restores source ownership after a purge in the same process", async () => {
+    const { h, source } = setup();
+    const { environmentId, sourceKey } = source;
+    const { ledger } = h.service;
+    await h.service.pullEvidence(source);
+    expect(ledger.evidenceSources(environmentId)).toEqual([sourceKey]);
+
+    h.service.environmentDeleted(environmentId);
+    expect(
+      (await h.service.retention.run(Date.now() + 2 * 60 * 60 * 1_000)).purgedEnvironments,
+    ).toBe(1);
+    expect(ledger.evidenceSources(environmentId)).toEqual([]);
+
+    await h.service.pullEvidence(source);
+    expect(ledger.evidenceSources(environmentId)).toEqual([sourceKey]);
   });
 
   test("a pull the activity sweep starts is charged to change-evidence-pull (#2131)", async () => {

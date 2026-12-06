@@ -3,7 +3,7 @@ id: 2006
 title: "Bridge write paths and per-read file scans"
 phase: 2
 plan: "B-1, B-2, B-6, B-7, B-11"
-status: in-progress
+status: done
 depends_on: []
 blocked_by: ""
 owner: "build pipeline (bridge-write-paths)"
@@ -43,7 +43,7 @@ part.
 - [x] **B-1, measure.** With a fake Cursor run (no provider call), count bytes read and written and fsyncs per stream update at a `run_events.ndjson` of 1 MB and 10 MB. Record the figures.
 - [x] **B-1, fix.** In the existing store proxy, replace `runEvents.append` with an append-only writer: per-run sequence and idempotency keys held in memory (seeded through the SDK on each cursor miss; see the open tradeoff below), one appended line per event, the same record shape the SDK reads back. See Decisions.
 - [x] **B-1, upstream.** Draft a report for Cursor under `docs/upstream-issues/` (one file, with the "Before filing" checklist). Only the user files it.
-- [ ] **B-2.** Keep shell command details in memory and persist only when a background task correlates with the command, or coalesce queued updates per session. Do not await the durable write in PreToolUse. Reclaim staging files once at start-up, or only on `EEXIST`. See Decisions.
+- [x] **B-2.** Keep shell command details in memory and persist only when a background task correlates with the command, or coalesce queued updates per session. Do not await the durable write in PreToolUse. Reclaim staging files once at start-up, or only on `EEXIST`. See Decisions. *Option A (in memory, persisted when a task correlates) approved by the maintainer on 2026-12-06 (Decision 2); see Notes.*
 - [x] **B-6.** Memoise the small derived `PersistedSessionMeta` per rollout path, keyed on size and mtime, with a count bound; read heads with bounded concurrency.
 - [x] **B-7.** Keep per-(row, parent) byte totals for sub-agent children, invalidated when the row's revision moves.
 - [x] **B-11.** Skip the shell spawn when the managed environment script's stat is unchanged since the last read.
@@ -53,7 +53,7 @@ part.
 - [x] Cursor: N stream updates append N lines and never rewrite the file; an idempotency key seen before is not appended twice, including after a restart seeded from the file.
 - [x] Cursor: `recoverActiveRun` and the `run.stream()` drain replay the same events from a file written by the new writer as from one written by the SDK (`agent-session.ts:1252-1346`).
 - [x] Cursor: a rewind still removes the events it removed before.
-- [ ] Claude: a Bash call with no background task writes no preference file; one that starts a background task still records its shell details durably before they are needed.
+- [x] Claude: a Bash call with no background task writes no preference file; one that starts a background task still records its shell details durably before they are needed.
 - [x] Claude: dispatch-journal writes are unchanged (same lock, same durability).
 - [x] Codex: two catalogue reads with unchanged files read no rollout head the second time; a rollout whose size or mtime moved is re-read; the memo never exceeds its count bound.
 - [x] Codex: a dispatch with an unchanged environment script spawns no shell; a changed script is picked up by the next dispatch.
@@ -75,7 +75,7 @@ part.
    - `persistRunEvents: false`: no bridge code. Con: only valid if `recoverActiveRun` and the stream drain work without persisted events; validate first, and expect recovery after a bridge restart to lose the run's events.
    - Wait for an upstream fix: no risk. Con: unknown timescale; the cost grows with every run.
 2. **B-2, the awaited write before a Bash call.** This weakens when shell details reach disk and needs maintainer sign-off.
-   - In memory, persisted when a background task correlates (recommended): no write for the common case. Con: a crash between the command and the correlation loses the details for that one command.
+   - In memory, persisted when a background task correlates (recommended; **chosen, maintainer, 2026-12-06**): no write for the common case. Con: a crash between the command and the correlation loses the details for that one command.
    - Coalesce and write behind, never awaited in PreToolUse: keeps a durable record of every command. Con: still one write per burst.
    - Leave as is.
 3. **B-6, cache lifetime.**
@@ -86,7 +86,7 @@ part.
 
 - [x] B-1's before and after byte and fsync counts per stream update are in Notes.
 - [x] The upstream report draft exists.
-- [ ] Each remaining box is ticked or struck with a dated reason.
+- [x] Each remaining box is ticked or struck with a dated reason.
 
 ## Validation
 
@@ -100,26 +100,37 @@ streams only.
 
 - The upstream report is filed by the user only.
 - Live-provider confirmation of Cursor recovery still needs an authorized paid run. The offline test drives the bridge recovery and the real SDK store and stream with a seeded local run.
-- The durability changes in Decisions 2 need the maintainer's sign-off before they merge.
+- ~~The durability changes in Decisions 2 need the maintainer's sign-off before they merge.~~ Signed off by the maintainer on 2026-12-06 (option A).
 
 ## Notes
 
-**Status (2026-12-06).** In progress. Every box is done except the **B-2** box
-and its test "a Bash call with no background task writes no preference file",
-which wait on the maintainer's sign-off for Decision 2 (below). The
-durability-neutral part of B-2 is done. "Each remaining box is ticked or
-struck" stays open for the same reason.
+**Status (2026-12-06).** Done. The **B-2** box and its Claude test waited on
+the maintainer's sign-off for Decision 2; the maintainer approved option A on
+2026-12-06 and it was built then.
 
-**Open decision: B-2, the awaited preference write before a Bash call
-(Decision 2).** Not changed. `shellTaskHooks` still awaits
-`recordShellCommand` in PreToolUse and `recordShellResult` in PostToolUse,
-each a locked rewrite of the session preference file. The options are as
-listed under Decisions (in memory and persisted only when a background task
-correlates, recommended; coalesce and write behind; leave as is). The
-coordinator asks the user. When one is chosen, the remaining B-2 work is
-`recordShellCommand`/`recordShellResult` in
-`bridges/claude-bridge/src/services/session-manager-background-tasks.ts` and
-the open Claude test.
+**B-2, Decision 2: option A, approved by the maintainer, 2026-12-06.** Shell
+command details stay in memory and are persisted only when a background task
+correlates with the call. What was built, in
+`bridges/claude-bridge/src/services/session-manager-background-tasks.ts`:
+
+- `recordShellCommand` (PreToolUse) and `recordShellResult` (PostToolUse and
+  PostToolUseFailure) cache the details in `session.shellCommands` and write
+  nothing when no task names the call, which is the common case. Before,
+  each awaited a locked rewrite of the session preference file.
+- A confirmed Bash launch, task edge or hook that finds a confirmed task
+  awaits the preference write before publishing the correlated details.
+  Correlations share an in-flight write. Once it succeeds, later frames reuse
+  the durable fields. A failed write leaves the fields eligible for retry on
+  the next correlation. New fields clear the mark and are written on the
+  next correlation. Provisional cards receive hook details in memory.
+- Durability: a crash between a command and its task's correlation loses that
+  one command's details (the con the decision names). The preference-file
+  lock, its temp-file-and-rename write and the dispatch journal are unchanged.
+- Tests (`session-manager-persistence.test.ts`, both fail on the old code):
+  "a Bash call with no background task writes no preference file" and "a call
+  a background task correlates on its edge still persists its details once".
+  The existing "keeps successful/failed shell details through eviction and
+  restart" cases cover a call whose task was already registered.
 
 **Re-check of the cited sites (2026-12-06, `main` at `cd59fada5`).**
 
@@ -201,7 +212,8 @@ process's first lock of a path and once per contended acquisition
 (`reclaimOwnerStagingFilesOnce` in `session-preferences.ts`). Lock
 acquisition, stale-lock recovery, the temp-file-and-rename write and the
 dispatch journal are unchanged. This removes one of the two directory
-listings per Bash call; the two locked rewrites remain until Decision 2.
+listings per Bash call; the two locked rewrites went with Decision 2's option
+A (above).
 
 **B-6.** `bridges/codex-bridge/src/history/session-head-memo.ts` keeps the
 facts derived from each rollout head (id, first-prompt title, timestamp,
@@ -243,3 +255,6 @@ title carries the ID.
 - 2026-12-06: B-1 (measure, fix, upstream draft), B-6, B-7, B-11 and the
   durability-neutral part of B-2 built in one change. B-2's awaited write
   waits on Decision 2.
+- 2026-12-06: B-2 option A and its Claude test built after the maintainer's
+  sign-off (efficiency sign-offs pipeline, branch
+  `efficiency-signoffs-4e59ade519b4-r1`). Every box is done; status `done`.

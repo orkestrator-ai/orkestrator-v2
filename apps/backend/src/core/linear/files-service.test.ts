@@ -9,9 +9,9 @@ import { CONTAINER_PINNED_ATTACHMENT_WRITE } from "../commands/files.js";
 import { runCommand } from "../command-capture.js";
 import { callToolInProcess, listToolsInProcess } from "../mcp-in-process.js";
 import { linearFileName, safeFileName } from "./issue-files.js";
-import { LinearFileService, type LinearFileServiceDependencies } from "./service.js";
+import { LinearFileService, type LinearFileServiceDependencies } from "./files-service.js";
 import { WorkflowResultService } from "../workflows/index.js";
-import { registerLinearFileTool } from "./tool.js";
+import { registerLinearFileTool } from "./files-tool.js";
 
 const KEY = "lin_api_secret";
 const ZIP = "https://uploads.linear.app/ws/aaaa/bbbb";

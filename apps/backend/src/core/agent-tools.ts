@@ -75,8 +75,8 @@ import { registerKeyInformationTools } from "./build-pipeline/key-information-to
 import {
   LINEAR_FILE_WORKFLOW_MCP_PATH,
   LINEAR_FILE_WRITE_RESULT_KINDS,
-} from "./linear-files/authorization.js";
-import { registerLinearFileTool, type LinearFileToolHost } from "./linear-files/tool.js";
+} from "./linear/files-authorization.js";
+import { registerLinearFileTool, type LinearFileToolHost } from "./linear/files-tool.js";
 import {
   registerAutoPipelineTool,
   type AutoPipelineToolHost,

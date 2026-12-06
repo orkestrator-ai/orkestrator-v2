@@ -1,6 +1,6 @@
 /**
- * What the queues of owed Linear writes share (`linear-merged-label.ts`,
- * `linear-completion-comments.ts`): one drain at a time, re-run when asked
+ * What the queues of owed Linear writes share (`merged-label.ts`,
+ * `completion-comments.ts`): one drain at a time, re-run when asked
  * during one, re-armed for the next due record, and attempts with an overall
  * deadline. Nothing here reads Linear or storage.
  */

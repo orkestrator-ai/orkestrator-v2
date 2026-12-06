@@ -421,10 +421,21 @@ export function providerArgv(
     /** The session's policy turns project resources on. */
     trustProject?: boolean;
     readOnlyProfilePath?: string;
+    capabilityPlugins?: readonly unknown[];
   },
 ): string[] {
   if (options.readOnlyProfilePath && !config.argv.includes("agent")) {
     throw new Error("Grok read-only profile requires a local agent launcher");
+  }
+  const privatePlugins = (options.capabilityPlugins?.length ?? 0) > 0;
+  if (
+    privatePlugins &&
+    (config.id !== "grok" ||
+      !config.argv.includes("agent") ||
+      !config.argv.includes("stdio") ||
+      config.argv.includes("--leader"))
+  ) {
+    throw new Error("Session plugins require the native Grok stdio launcher");
   }
   const network =
     options.denyNetwork && Object.hasOwn(NETWORK_DENIED_ARGUMENTS, config.id)
@@ -446,7 +457,9 @@ export function providerArgv(
     const after = [
       ...(network && argument === network.subcommand ? network.afterSubcommand : []),
       ...(trust && argument === trust.subcommand ? trust.afterSubcommand : []),
-      ...(argument === "agent" && options.readOnlyProfilePath ? ["--no-leader"] : []),
+      ...(argument === "agent" && (options.readOnlyProfilePath || privatePlugins)
+        ? ["--no-leader"]
+        : []),
     ];
     return [
       argument,

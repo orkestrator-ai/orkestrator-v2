@@ -7,11 +7,11 @@
  * pipelines and store one pending record per Linear-sourced build's issue and
  * pull request (`linear-merged-labels`). Nothing there waits on Linear, so a
  * Linear outage never delays merge handling or environment deletion. The
- * drain then adds the label (`linear-issue-labels.ts`) and retries a failure
+ * drain then adds the label (`issue-labels.ts`) and retries a failure
  * with backoff, capped at an hour, until it lands; pending records survive a
  * restart and the environment's deletion. On a machine with no Linear key they
  * stay due, and the attached command node lands them with its own key
- * (`linear-write-relay.ts`).
+ * (`write-relay.ts`).
  *
  * Writers: the PR monitor's terminal follow-up (`git/pr-monitor-runtime.ts`), the
  * build finding its pull request already merged (`persistPullRequest`),
@@ -28,8 +28,8 @@ import {
 } from "@orkestrator/protocol/build-pipeline";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
-import { addLinearIssueLabelByName, type LinearIssueLabelResult } from "./linear-issue-labels.js";
-import { sanitizeLinearError } from "./linear.js";
+import { addLinearIssueLabelByName, type LinearIssueLabelResult } from "./issue-labels.js";
+import { sanitizeLinearError } from "./client.js";
 import {
   LINEAR_NOT_CONNECTED_HERE,
   LINEAR_WRITE_MAX_RETRY_MS,
@@ -37,14 +37,14 @@ import {
   LinearDrainLoop,
   linearWriteRetryDelay,
   type LinearDrainClock,
-} from "./linear-write-drain.js";
+} from "./write-drain.js";
 import {
   ownsLinearWrite,
   type Environment,
   type PersistedBuildPipeline,
   type LinearMergedLabelInput,
   type LinearStorage,
-} from "./storage/index.js";
+} from "../storage/index.js";
 
 const log = createLogger("linear");
 
@@ -302,7 +302,7 @@ export class LinearMergedLabels {
       const apiKey = (await storage.kanban.getLinearAuth())?.apiKey;
       if (!apiKey) {
         // Left due, not deferred: the attached command node may claim it
-        // (`linear-write-relay.ts`), and connecting here drains at once.
+        // (`write-relay.ts`), and connecting here drains at once.
         if (storage.linear.noteLinearMergedLabelWaiting(record.key, LINEAR_NOT_CONNECTED_HERE)) {
           log.info("merged-label.waiting", {
             pipelineId: record.pipelineId,

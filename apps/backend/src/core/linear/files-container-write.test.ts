@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { runCommand } from "../command-capture.js";
-import { writeContainerLinearFile } from "./container-write.js";
+import { writeContainerLinearFile } from "./files-container-write.js";
 
 const bytes = Buffer.from("synthetic attachment");
 const staged = "LINEAR_FILE_STAGED\n";

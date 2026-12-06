@@ -302,6 +302,16 @@ describe("Electron packaging configuration", () => {
     expect(desktopMain).toContain("peekPersistedActiveConnectionId");
     expect(desktopMain).toContain("runtimeFlavor");
     expectLocalBackendAfterPermissionGate(desktopMain);
+    // Ordering of the Local start relative to the startup window and its readiness
+    // wait, for the current startup shape (`const localStart = startLocal()`).
+    const permissionGateSettled = desktopMain.indexOf("await permissionGate?.settled");
+    expect(permissionGateSettled).toBeGreaterThan(-1);
+    const localStart = desktopMain.indexOf("const localStart = startLocal()");
+    const startupWindow = desktopMain.indexOf("const startupWindow = trackStartupWindow(");
+    const localReady = desktopMain.indexOf("const client = await localStart");
+    expect(localStart).toBeGreaterThan(permissionGateSettled);
+    expect(startupWindow).toBeGreaterThan(localStart);
+    expect(localReady).toBeGreaterThan(startupWindow);
   });
 
   test("ignores a comment about starting Local before the permission gate settles", () => {

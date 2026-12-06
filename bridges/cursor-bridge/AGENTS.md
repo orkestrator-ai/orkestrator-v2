@@ -76,7 +76,10 @@ is Grok-only. The rules in [`bridges/AGENTS.md`](../AGENTS.md) and the root
 - `persistBarrier()` is a mandatory publication: it rejects when nothing
   reached disk, and prompt/steer dispatch, create, resume and identity-changing
   attach all wait for it. `schedulePersist()` is best-effort. Both share one
-  serialized queue, so never write the state file directly. When the
+  serialized queue, so never write the state file directly. Only the
+  measured-command trigger waits 250 ms after the last change
+  (`scheduleDelayedPersist()`). Other triggers write at once, and a failed
+  covering write leaves one delayed attempt available. When the
   aggregate state outgrows `MAX_STATE_FILE_BYTES`, the oldest-touched persisted
   transcript copies are shed (`src/persistence-budget.ts`). If the recovery
   metadata alone does not fit, the publication fails with a typed error rather

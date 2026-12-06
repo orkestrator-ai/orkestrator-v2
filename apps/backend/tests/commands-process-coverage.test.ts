@@ -27,6 +27,7 @@ import { BackendRuntime } from "../src/core/backend-runtime";
 import { isolateXdgEnvironment, XDG_KEYS } from "./xdg-fixture.js";
 import { AUTH_SECRET_CANARIES } from "../../../tests/helpers/auth-secret-canaries.js";
 import { OPENCODE2_CONTAINER_PLUGINS_FINGERPRINT } from "../src/core/opencode2/container-server.js";
+import { observeCommandInvocations } from "../src/core/shell";
 
 const { __testing } = await import("../src/core/commands/testing");
 const { createCommandRegistry } = await import("../src/core/commands/registry");
@@ -1129,6 +1130,63 @@ describe("process and platform command behavior", () => {
     } finally {
       await healthy.close();
     }
+  });
+
+  test("counts the Docker spawns and HTTP probes of one healthy container bridge start (efficiency 2002)", async () => {
+    // Each native read of a container session used to resolve its bridge
+    // through this start command (T-1). The figures are the read-path
+    // baseline in plans/efficiency/2002-container-read-and-start-path.md; a
+    // change that adds a spawn to the healthy path moves them.
+    let probes = 0;
+    const server = http.createServer((_request, response) => {
+      probes += 1;
+      response.writeHead(200);
+      response.end("ok");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    process.env.FAKE_DOCKER_PORT = String(port);
+    process.env.FAKE_DOCKER_HOST_RESOLVES = "1";
+    process.env.FAKE_CLAUDE_BRIDGE_TOKEN = "c".repeat(43);
+    process.env.FAKE_CODEX_BRIDGE_TOKEN = "d".repeat(43);
+    const connection = { url: "http://host.docker.internal:45678/mcp", token: "count-token" };
+    const fingerprint = __testing.agentToolConnectionFingerprint(connection);
+    process.env.FAKE_CLAUDE_AGENT_TOOLS_FINGERPRINT = fingerprint;
+    process.env.FAKE_CODEX_AGENT_TOOLS_FINGERPRINT = fingerprint;
+    const context = {
+      ...fixture.context,
+      agentTools: { connection: () => connection, revokeEnvironment: () => undefined },
+    } as CommandContext;
+    const counts: Record<string, { docker: number; dockerExec: number; probes: number }> = {};
+    try {
+      for (const agent of ["claude", "codex"]) {
+        // Warm once so the figure is the steady healthy-reuse path.
+        await invoke(`start_${agent}_server`, { containerId: "container-existing" }, context);
+        let docker = 0;
+        let dockerExec = 0;
+        const stop = observeCommandInvocations("docker", (args) => {
+          docker += 1;
+          if (args[0] === "exec") dockerExec += 1;
+        });
+        probes = 0;
+        try {
+          await expect(
+            invoke(`start_${agent}_server`, { containerId: "container-existing" }, context),
+          ).resolves.toMatchObject({ hostPort: port, wasRunning: true });
+        } finally {
+          stop();
+        }
+        counts[agent] = { docker, dockerExec, probes };
+      }
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    // Recorded 2026-12-06 (plans/efficiency/2002, Notes). A change to the
+    // healthy path that moves these updates them there too.
+    expect(counts).toEqual({
+      claude: { docker: 9, dockerExec: 7, probes: 2 },
+      codex: { docker: 8, dockerExec: 6, probes: 1 },
+    });
   });
 
   test("fires a background reachability probe when resolving the container agent-tools connection", async () => {

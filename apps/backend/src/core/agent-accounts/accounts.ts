@@ -427,6 +427,9 @@ async function switchActiveAccount(
     // Readers take this same lock before selecting an account and before
     // publishing a result. No reader can observe a half-completed switch.
     bumpUsageGeneration(context, platform);
+    // A container bridge's next read goes through the start, which
+    // reconciles the account, rather than reusing the last check.
+    if (previous !== undefined) context.runtime.localServers.containerConnections.forgetAgent(platform);
     accounts.readPlanUsage.invalidate(platform);
     accounts.planUsage.setActiveAccount(platform, accountId);
     accounts.forgetUsage(usageKey(context, platform, accountId));

@@ -41,12 +41,17 @@ export interface ProviderRegistryDependencies {
   /** Read per call, so the injected factory and grace stay live settings. */
   options: Pick<NativeAgentServiceOptions, "provider" | "providerRetirementGraceMs">;
   observations: Pick<NativeAgentObservationBroker, "replaceGroupGeneration" | "wakeGroup">;
-  /** Bridge coordinates, starting the bridge when it is not running. */
+  /**
+   * Bridge coordinates, starting the bridge when it is not running. A `read`
+   * may reuse a container bridge connection a start checked moments ago
+   * instead of running the start again (`containers/bridge-connection-memo.ts`).
+   */
   bridgeConnection(
     agent: BuildPipelineAgent,
     environment: Environment,
     model?: string,
     effort?: string,
+    purpose?: ProviderResolution,
   ): Promise<BridgeConnection>;
   /** Bridge coordinates of an already-running bridge, never starting one. */
   observeBridgeConnection(
@@ -62,6 +67,13 @@ export interface ProviderRegistryDependencies {
   /** Drop service state keyed by a provider group whose environment is gone. */
   forgetGroup(cacheKey: string): void;
 }
+
+/**
+ * Why a provider is resolved. `read` (transcript, state and detail reads)
+ * may reuse a recently checked container bridge connection; `full`, the
+ * default for dispatch and every other mutation, always runs the start.
+ */
+export type ProviderResolution = "read" | "full";
 
 export function providerCacheKey(environmentId: string, agent: BuildPipelineAgent): string {
   return `${environmentId}\0${agent}`;
@@ -112,7 +124,10 @@ export class ProviderRegistry {
   }
 
   /** Resolve a provider, starting its bridge if needed. */
-  async resolve(input: EnsureNativeAgentSessionInput): Promise<NativeAgentRuntimeProvider> {
+  async resolve(
+    input: EnsureNativeAgentSessionInput,
+    purpose: ProviderResolution = "full",
+  ): Promise<NativeAgentRuntimeProvider> {
     this.deps.assertAcceptingWork();
     const cacheKey = providerCacheKey(input.environmentId, input.agent);
     const environment = await this.deps.assertEnvironmentLive(input.environmentId);
@@ -136,6 +151,7 @@ export class ProviderRegistry {
       environment,
       input.model,
       input.reasoningEffort,
+      purpose,
     );
     const connectionIdentity = bridgeConnectionIdentity(connection);
     if (cached && this.connections.get(cacheKey) === connectionIdentity) return cached;

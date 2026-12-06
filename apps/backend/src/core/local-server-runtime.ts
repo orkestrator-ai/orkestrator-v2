@@ -11,6 +11,7 @@ import { PiCatalogProbes, type PiCatalogProbesOptions } from "./pi-catalog-probe
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { bridgeRestarts, type BridgeRestartCounter } from "./bridge-restarts.js";
 import { createLogger } from "@orkestrator/protocol/logger";
+import { ContainerBridgeConnectionMemo } from "./containers/bridge-connection-memo.js";
 
 const log = createLogger("local-server");
 const BACKEND_SHUTTING_DOWN = "backend shutting down";
@@ -186,6 +187,11 @@ export class LocalServerRuntime {
   private readonly staleLoginContainerEnvironments = new Set<string>();
   private readonly environmentOperations = new Map<string, Promise<void>>();
   private readonly containerBridgeOperations = new Map<string, Promise<void>>();
+  /**
+   * Container bridge connections a start just checked, which native reads
+   * reuse for a short window (`containers/bridge-connection-memo.ts`).
+   */
+  readonly containerConnections = new ContainerBridgeConnectionMemo();
   private shutdownRequested = false;
   /** Aborted when admission closes, so a wait before a retried start wakes then. */
   private readonly shutdownAbort = new AbortController();
@@ -468,6 +474,9 @@ export class LocalServerRuntime {
     for (const key of this.processes.keys()) {
       if (key.startsWith(`${platform}:`)) this.staleLoginBridges.add(key);
     }
+    // A container bridge's next read goes through the start, which applies
+    // the renewed login, rather than reusing the last check.
+    this.containerConnections.forgetAgent(platform);
   }
 
   /** Whether any live local bridge was launched on this account. */
@@ -499,13 +508,25 @@ export class LocalServerRuntime {
     return enqueue(this.environmentOperations, environmentId, operation);
   }
 
-  /** Serializes bridge work in one container; keyed by the persisted container ID. */
+  /**
+   * Serializes bridge work in one container; keyed by the persisted container ID.
+   *
+   * Every operation may replace or reconfigure the bridge, so it clears the
+   * remembered connection as it begins; one that answers with a connection
+   * (a start) records it as it finishes, before the next operation on the
+   * queue can begin.
+   */
   enqueueContainerBridgeOperation<T>(
     agent: LocalServerKind,
     containerId: string,
     operation: () => Promise<T>,
   ): Promise<T> {
-    return enqueue(this.containerBridgeOperations, `${agent}:${containerId}`, operation);
+    return enqueue(this.containerBridgeOperations, `${agent}:${containerId}`, async () => {
+      this.containerConnections.forget(agent, containerId);
+      const answer = await operation();
+      this.containerConnections.rememberStart(agent, containerId, answer);
+      return answer;
+    });
   }
 
   hasEnvironmentOperations(): boolean {

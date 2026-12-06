@@ -558,6 +558,17 @@ export interface NativeAgentServiceOptions {
   changeTracking?: () => NativeAgentChangeTrackingHooks | null | undefined;
   /** Account a live local Claude or Codex bridge (`<agent>:<environmentId>`) was launched on. */
   localBridgeAccountId?: (key: string) => string | undefined;
+  /**
+   * The container bridge connection a start checked within the reuse window,
+   * if any (`runtime.localServers.containerConnections`). Reads resolve
+   * through it instead of re-running the start command; dispatch never does.
+   */
+  checkedContainerBridgeConnection?: (
+    agent: string,
+    containerId: string,
+  ) => { hostPort: number; authToken: string } | undefined;
+  /** Drops the remembered connection after a failed or unauthorised bridge request. */
+  forgetContainerBridgeConnection?: (agent: string, containerId: string) => void;
   /** This backend's plan usage (`runtime.accounts.planUsage`); sessions report into it. */
   planUsage?: PlanUsageState;
   /** Automatic account switching, which a weekly-limit stop in a native tab consults. */

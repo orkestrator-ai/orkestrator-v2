@@ -1818,7 +1818,9 @@ export async function markContainersForClaudeLoginRefresh(
   const { global } = await context.storage.loadConfig();
   if (global.useHostClaudeCredentials === false) return;
   for (const environment of await context.storage.loadEnvironments()) {
-    if (environment.containerId)
-      context.runtime.localServers.markContainerLoginStale(environment.id);
+    if (!environment.containerId) continue;
+    context.runtime.localServers.markContainerLoginStale(environment.id);
+    // The next read goes through the start, which hands over the new login.
+    context.runtime.localServers.containerConnections.forget("claude", environment.containerId);
   }
 }

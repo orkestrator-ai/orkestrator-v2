@@ -2106,7 +2106,7 @@ describe("resumeSession", () => {
           id: "run-recovered-tools",
           status: "running",
           createdAt: Date.now(),
-          supports: () => false,
+          supports: (operation: string) => operation !== "conversation",
           async *stream() {
             await hold;
             yield {};
@@ -2156,7 +2156,7 @@ describe("resumeSession", () => {
         status: "running",
         error: undefined as { message: string } | undefined,
         createdAt: Date.now(),
-        supports: () => false,
+        supports: (operation: string) => operation !== "conversation",
         async *stream() {},
         wait: async () => {
           if (ending === "throw") throw new Error("SENTINEL-RUN-TEXT");
@@ -2212,7 +2212,7 @@ describe("resumeSession", () => {
         status: "running",
         error: undefined as { message: string } | undefined,
         createdAt: Date.now(),
-        supports: () => false,
+        supports: (operation: string) => operation !== "conversation",
         async *stream() {
           await hold;
           yield* [];

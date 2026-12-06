@@ -1285,14 +1285,23 @@ async function recoverActiveRun(state: SessionState): Promise<void> {
       for await (const event of active.stream()) {
         applyRecoveredStreamEvent(state, event, evidence);
       }
-      const result: { status?: string } | undefined = await active.wait();
+      // SDK list handles snapshot their status. A detached handle created
+      // while running can drain its stream but cannot wait on that run.
+      const settled = active.supports("wait")
+        ? active
+        : (await listAllRuns(active.agentId)).find((run) => run.id === active.id);
+      if (!settled?.supports("wait")) {
+        throw new Error("Cursor run recovery ended without a terminal run record");
+      }
+      const result = await settled.wait();
+      const status = result?.status ?? settled.status;
       evidence.end({
         phase:
-          result?.status === "cancelled"
+          status === "cancelled"
             ? "cancelled"
-            : result?.status === "finished"
+            : status === "finished"
               ? "succeeded"
-              : result?.status === "error"
+              : status === "error"
                 ? "failed"
                 : "unknown",
         terminal: true,
@@ -1307,7 +1316,7 @@ async function recoverActiveRun(state: SessionState): Promise<void> {
       await hydrateHistory(state);
       // The SDK's history has no row for a stop, so the rebuilt transcript
       // gets the same interruption row a live turn writes.
-      if (result?.status === "cancelled") {
+      if (status === "cancelled") {
         appendInterruptionNotice(state, {
           source: state.closed
             ? "session"
@@ -1316,9 +1325,9 @@ async function recoverActiveRun(state: SessionState): Promise<void> {
               : "provider",
         });
       }
-      state.status = active.status === "error" ? "error" : "idle";
-      state.error = active.error?.message;
-      if (active.status === "error" && state.turnCancelRequested !== true) {
+      state.status = status === "error" ? "error" : "idle";
+      state.error = result?.error?.message ?? settled.error?.message;
+      if (status === "error" && state.turnCancelRequested !== true) {
         log.warn("turn.recovery-failed", { sessionId: state.id });
       }
     } catch (error) {

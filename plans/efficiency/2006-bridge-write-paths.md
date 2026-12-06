@@ -3,13 +3,13 @@ id: 2006
 title: "Bridge write paths and per-read file scans"
 phase: 2
 plan: "B-1, B-2, B-6, B-7, B-11"
-status: not-started
+status: in-progress
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline (bridge-write-paths)"
+branch: "bridge-write-paths-cfeda51153be-r1"
 pr: ""
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # 2006 · Bridge write paths and per-read file scans
@@ -39,24 +39,24 @@ part.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree, and re-read the pinned `@cursor/sdk` bundle for B-1 (the pin may have moved). Record drift in Notes.
-- [ ] **B-1, measure.** With a fake Cursor run (no provider call), count bytes read and written and fsyncs per stream update at a `run_events.ndjson` of 1 MB and 10 MB. Record the figures.
-- [ ] **B-1, fix.** In the existing store proxy, replace `runEvents.append` with an append-only writer: per-run sequence and idempotency keys held in memory (seeded from one read of the file at start), one appended line per event, the same record shape the SDK reads back. See Decisions.
-- [ ] **B-1, upstream.** Draft a report for Cursor under `docs/upstream-issues/` (one file, with the "Before filing" checklist). Only the user files it.
+- [x] Re-open each cited site on the current tree, and re-read the pinned `@cursor/sdk` bundle for B-1 (the pin may have moved). Record drift in Notes.
+- [x] **B-1, measure.** With a fake Cursor run (no provider call), count bytes read and written and fsyncs per stream update at a `run_events.ndjson` of 1 MB and 10 MB. Record the figures.
+- [x] **B-1, fix.** In the existing store proxy, replace `runEvents.append` with an append-only writer: per-run sequence and idempotency keys held in memory (seeded through the SDK on each cursor miss; see the open tradeoff below), one appended line per event, the same record shape the SDK reads back. See Decisions.
+- [x] **B-1, upstream.** Draft a report for Cursor under `docs/upstream-issues/` (one file, with the "Before filing" checklist). Only the user files it.
 - [ ] **B-2.** Keep shell command details in memory and persist only when a background task correlates with the command, or coalesce queued updates per session. Do not await the durable write in PreToolUse. Reclaim staging files once at start-up, or only on `EEXIST`. See Decisions.
-- [ ] **B-6.** Memoise the small derived `PersistedSessionMeta` per rollout path, keyed on size and mtime, with a count bound; read heads with bounded concurrency.
-- [ ] **B-7.** Keep per-(row, parent) byte totals for sub-agent children, invalidated when the row's revision moves.
-- [ ] **B-11.** Skip the shell spawn when the managed environment script's stat is unchanged since the last read.
+- [x] **B-6.** Memoise the small derived `PersistedSessionMeta` per rollout path, keyed on size and mtime, with a count bound; read heads with bounded concurrency.
+- [x] **B-7.** Keep per-(row, parent) byte totals for sub-agent children, invalidated when the row's revision moves.
+- [x] **B-11.** Skip the shell spawn when the managed environment script's stat is unchanged since the last read.
 
 ## Tests
 
-- [ ] Cursor: N stream updates append N lines and never rewrite the file; an idempotency key seen before is not appended twice, including after a restart seeded from the file.
-- [ ] Cursor: `recoverActiveRun` and the `run.stream()` drain replay the same events from a file written by the new writer as from one written by the SDK (`agent-session.ts:1252-1346`).
-- [ ] Cursor: a rewind still removes the events it removed before.
+- [x] Cursor: N stream updates append N lines and never rewrite the file; an idempotency key seen before is not appended twice, including after a restart seeded from the file.
+- [x] Cursor: `recoverActiveRun` and the `run.stream()` drain replay the same events from a file written by the new writer as from one written by the SDK (`agent-session.ts:1252-1346`).
+- [x] Cursor: a rewind still removes the events it removed before.
 - [ ] Claude: a Bash call with no background task writes no preference file; one that starts a background task still records its shell details durably before they are needed.
-- [ ] Claude: dispatch-journal writes are unchanged (same lock, same durability).
-- [ ] Codex: two catalogue reads with unchanged files read no rollout head the second time; a rollout whose size or mtime moved is re-read; the memo never exceeds its count bound.
-- [ ] Codex: a dispatch with an unchanged environment script spawns no shell; a changed script is picked up by the next dispatch.
+- [x] Claude: dispatch-journal writes are unchanged (same lock, same durability).
+- [x] Codex: two catalogue reads with unchanged files read no rollout head the second time; a rollout whose size or mtime moved is re-read; the memo never exceeds its count bound.
+- [x] Codex: a dispatch with an unchanged environment script spawns no shell; a changed script is picked up by the next dispatch.
 
 ## Invariants to keep
 
@@ -84,8 +84,8 @@ part.
 
 ## Done when
 
-- [ ] B-1's before and after byte and fsync counts per stream update are in Notes.
-- [ ] The upstream report draft exists.
+- [x] B-1's before and after byte and fsync counts per stream update are in Notes.
+- [x] The upstream report draft exists.
 - [ ] Each remaining box is ticked or struck with a dated reason.
 
 ## Validation
@@ -99,9 +99,147 @@ streams only.
 ## Needs live evidence or user approval
 
 - The upstream report is filed by the user only.
-- A real Cursor run to confirm recovery end to end is a paid provider call; ask before running one.
+- Live-provider confirmation of Cursor recovery still needs an authorized paid run. The offline test drives the bridge recovery and the real SDK store and stream with a seeded local run.
 - The durability changes in Decisions 2 need the maintainer's sign-off before they merge.
 
 ## Notes
 
+**Status (2026-12-06).** In progress. Every box is done except the **B-2** box
+and its test "a Bash call with no background task writes no preference file",
+which wait on the maintainer's sign-off for Decision 2 (below). The
+durability-neutral part of B-2 is done. "Each remaining box is ticked or
+struck" stays open for the same reason.
+
+**Open decision: B-2, the awaited preference write before a Bash call
+(Decision 2).** Not changed. `shellTaskHooks` still awaits
+`recordShellCommand` in PreToolUse and `recordShellResult` in PostToolUse,
+each a locked rewrite of the session preference file. The options are as
+listed under Decisions (in memory and persisted only when a background task
+correlates, recommended; coalesce and write behind; leave as is). The
+coordinator asks the user. When one is chosen, the remaining B-2 work is
+`recordShellCommand`/`recordShellResult` in
+`bridges/claude-bridge/src/services/session-manager-background-tasks.ts` and
+the open Claude test.
+
+**Re-check of the cited sites (2026-12-06, `main` at `cd59fada5`).**
+
+- B-1: `@cursor/sdk` is still pinned at 1.5.3. Re-read in the shipped bundle
+  (`dist/esm/index.js`, the JSONL store's run-event class): `append` reads
+  the whole file, `find`s the idempotency key, computes the sequence with
+  `filter`/`reduce`, pushes and rewrites the whole file through a temporary
+  file with an fsync and rename, all inside one process-wide promise queue.
+  `runs.delete` deletes its runs' events through its own reference to the
+  run-event store, outside any wrapper of `runEvents`. The SDK's event store
+  adapter reads with `runEvents.list` (`listRunEvents`), which is what the
+  stream drain and recovery go through. `persistRunEvents` is still unset.
+  The cited lines moved by a few after this change (`sdk-runtime.ts` now
+  builds the store at `:42-47`). No other drift.
+- B-2: as cited. The lock also serves the dispatch journal.
+- B-6: as cited; seven `invalidateTranscriptCatalogCache` call sites.
+- B-7: as cited.
+- B-11: as cited, with one correction to the fix. The script's output does
+  not depend on the script alone: it sources the setup-time snapshot
+  (`ORKESTRATOR_RUNTIME_ENV_FILE`) and the PATH entries it lists, reads the
+  GitHub credential file, creates `bash-env.sh`, and adds each well-known
+  tool directory only when it exists. A stat of the script alone would miss a
+  rotated credential and a tool installed after start-up. The fix therefore
+  fingerprints all of those inputs (below).
+
+**B-1, measurement (2026-12-06).** `bun bridges/cursor-bridge/scripts/measure-run-events.ts`:
+`@cursor/sdk` 1.5.3, Bun 1.4.4, Linux x86-64, no provider. Bytes are the
+process's `rchar`/`wchar` from `/proc/self/io` around each append (the
+counter's own `/proc` read is the ~115 B left in "read"); fsyncs count
+`fs.fsync` (the SDK) and the writer's `fdatasync`. 50 stream updates of one
+small assistant text delta each, into a file of earlier runs' events:
+
+| Writer | File | First update: read / written / fsyncs | Each later update (mean of 50): read / written / fsyncs |
+| --- | --- | --- | --- |
+| SDK (before) | 1.0 MB | 1,000,394 B / 1,000,717 B / 1 | 1,011,375 B / 1,011,711 B / 1 |
+| append-only (after) | 1.0 MB | 1,000,398 B / 515 B / 1 | 113 B / 480 B / 1 |
+| SDK (before) | 10.0 MB | 10,000,830 B / 10,000,631 B / 1 | 10,011,814 B / 10,011,625 B / 1 |
+| append-only (after) | 10.0 MB | 10,000,545 B / 515 B / 1 | 116 B / 480 B / 1 |
+
+**B-1, open tradeoff.** A cold or evicted run still seeds through the SDK's
+`list`, which reparses the entire file. Retaining this path keeps the SDK's
+replay ordering and corruption checks in charge and bounds the bridge's
+cursor memory. A shared startup scan would need its own reader and a way to
+distinguish a new run from an evicted one. The mixed-workload benchmark
+interleaved 10 new runs with 50 updates to a tracked run. For a 1 MB history,
+the mean read was 1,014,151 B on the first update of each new run and 110 B
+on later tracked updates. For a 10 MB history, those means were 10,014,357 B
+and 113 B. The reads include the measurement counter overhead. Later tracked
+updates wrote 480 B and synced once at either size.
+
+**B-1, what changed.** `bridges/cursor-bridge/src/run-event-log.ts` wraps the
+store (`withAppendOnlyRunEvents`, inside the orphan observer in
+`sdk-runtime.ts`). It replaces only `runEvents.append`: per-run last sequence
+and idempotency keys in memory (at most 64 runs, at most 1,024 keys and
+64 Ki characters of keys per run; past a bound it falls back to the file),
+seeded through the SDK's own `list`; one line per event in the SDK's record
+shape, `fdatasync`ed. `runEvents.delete` and `runs.delete` run on the same
+queue and forget the remembered runs. The first append and the first after
+a failed append check the final nonblank record against the SDK's schema.
+An invalid final record is dropped, and a valid record missing its newline
+is kept and terminated. Short writes finish the UTF-8 buffer before the
+event is acknowledged. The SDK-bump re-check is in
+`docs/development/upgrade-agents.md` (Cursor, step 2) and
+`bridges/cursor-bridge/AGENTS.md`. The store tests compare SDK list and
+decode results for both writers. An offline recovery test uses the real
+SDK to write events, then drives the bridge's `resumeSession` through
+replay, tailing a new event and terminal settlement against a reopened
+store. Recovery re-reads the terminal run record when the detached SDK
+handle cannot wait.
+
+**B-1, upstream.** Draft at
+[`docs/upstream-issues/cursor-sdk-jsonl-run-events-append-rewrites-file.md`](../../docs/upstream-issues/cursor-sdk-jsonl-run-events-append-rewrites-file.md),
+status `draft` (tracker and duplicate search not done). Not filed; only the
+user files it.
+
+**B-2, done part.** Staging-file reclaim (a `readdir` of the shared
+preferences directory) ran on every preference write. It now runs on this
+process's first lock of a path and once per contended acquisition
+(`reclaimOwnerStagingFilesOnce` in `session-preferences.ts`). Lock
+acquisition, stale-lock recovery, the temp-file-and-rename write and the
+dispatch journal are unchanged. This removes one of the two directory
+listings per Bash call; the two locked rewrites remain until Decision 2.
+
+**B-6.** `bridges/codex-bridge/src/history/session-head-memo.ts` keeps the
+facts derived from each rollout head (id, first-prompt title, timestamp,
+cwd, parent thread, agent path) keyed on size, mtime, ctime and inode, with
+no time-based expiry, at most 8,192 entries and 8 MiB estimated. Per-caller
+fallbacks (index title, `updatedAt`) are applied on every read, not memoised.
+The catalogue reads heads 8 at a time and folds them in walk order. The
+catalogue's own 2 s TTL and invalidations are unchanged; a rebuild now costs
+a `stat` per unchanged resident rollout. At capacity the memo bypasses new
+entries to retain hits on repeated catalogue walks. Failed reads are retried
+on the next walk.
+
+**B-7.** `bridges/cursor-bridge/src/transcript.ts` keeps each row's
+per-sub-agent child byte totals; `noteRowRevised` (which `rowChanged` and
+every in-place row change call) drops them, as does a replaced or
+shortened part array, whole-row eviction or a new transcript epoch. At most
+256 rows per session.
+A child group whose remembered total is inside its budget is not serialised.
+
+**B-11.** `bridges/codex-bridge/src/runtime-env-inputs.ts` fingerprints what
+the script reads: the script, the snapshot file (content and the PATH
+entries and soft exports it lists), `bash-env.sh`, the credential file, every
+tool directory the script probes, and the environment it starts with.
+`refreshRuntimeEnvironment` skips the shell when the fingerprint matches the
+last successful read and that read is under 5 minutes old (a backstop for an
+input this list misses). A read during which an input moved is not
+remembered. Snapshot reads require a regular file of at most 256 KiB. A
+managed credential read failure, or an older installed helper that cannot
+confirm the read, also bypasses the memo. An empty credential file still
+revokes the token. A test checks the list against `docker/runtime-env.sh`.
+
+**Not changed: branch name.** The pipeline created the branch
+`bridge-write-paths-cfeda51153be-r1`, without the ID. It was left as it is so
+the pipeline's own push and pull request steps keep working; the pull request
+title carries the ID.
+
 ## Work log
+
+- 2026-12-06: B-1 (measure, fix, upstream draft), B-6, B-7, B-11 and the
+  durability-neutral part of B-2 built in one change. B-2's awaited write
+  waits on Decision 2.

@@ -265,6 +265,7 @@ export class OpenCode2JobTracker {
   private readonly unmatchedEnds = new Map<string, Tracked>();
   /** Bumped by every event, so a reconcile keeps what arrived while it read. */
   private epoch = 0;
+  private reconciliationVersion = 0;
   /** Bumped by every invalidation, so a reconcile that straddles one does not count. */
   private generation = 0;
   private synced = false;
@@ -317,6 +318,14 @@ export class OpenCode2JobTracker {
   invalidate(): void {
     this.generation += 1;
     this.synced = false;
+  }
+
+  /**
+   * Moves with job events, invalidations and REST reconciliation, so a view keyed on it
+   * (the provider's state views) is not reused across a job change.
+   */
+  get version(): string {
+    return `${this.generation}:${this.epoch}:${this.reconciliationVersion}`;
   }
 
   /** Whether reads are served from events alone. */
@@ -411,6 +420,7 @@ export class OpenCode2JobTracker {
     this.jobs.clear();
     for (const [id, entry] of next) this.jobs.set(id, entry);
     this.prune();
+    this.reconciliationVersion += 1;
     // Live events since the connection opened keep it current from here.
     if (generation === this.generation && this.deps.live()) this.synced = true;
   }

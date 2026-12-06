@@ -97,6 +97,8 @@ import {
 import { CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA } from "../review/consolidation-scope.js";
 import { structuredReportRepairPrompt } from "./prompts.js";
 import type { BuildStepSelection } from "./service-helpers.js";
+import { startSessionObservation } from "./pass-observation.js";
+import { answerUnattendedReviewerInteractions } from "../agent-branch-runner.js";
 import {
   clearReviewerAdmission,
   compactReviewerAdmissionQueue,
@@ -1424,11 +1426,21 @@ export class BuildPipelineReviewFanout {
       await this.save(pipeline);
     }
 
-    await resolveUnattendedReviewerInteractions(
+    // The status read starts beside the interaction snapshot, so a bridge
+    // that reports state revisions answers both with one conditional request
+    // (efficiency item 2005, L-1). A pass that answered an interaction reads
+    // the status again, after the answer, as before.
+    const statusRead = startSessionObservation(provider, consolidation.providerSessionId);
+    const answered = await answerUnattendedReviewerInteractions(
       provider,
       consolidation.providerSessionId,
       async () => {},
     );
+    // An answer supersedes the earlier observation even if it is still pending.
+    const currentStatus =
+      answered > 0 && statusRead
+        ? provider.observeSession?.(consolidation.providerSessionId, { fresh: true })
+        : statusRead;
     const {
       status,
       error: statusDetail,
@@ -1442,6 +1454,7 @@ export class BuildPipelineReviewFanout {
       provider,
       consolidation.providerSessionId,
       consolidation.requestId,
+      currentStatus,
     );
     if ((status === "idle" || status === "error") && turnSettled === false)
       return { kind: "working" };

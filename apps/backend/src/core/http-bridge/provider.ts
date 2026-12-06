@@ -74,17 +74,11 @@ import { assertPromptOutcomeKnown, bridgeAgentMcp, bridgePromptBody } from "./pr
 import { cancelPromptDispatchHold, promptDispatchHold } from "../agent-test-dispatch-hold.js";
 import { withoutRetiredParameterValues } from "../native-agent/index.js";
 import { contextUsageWithPlanUsage, type PlanUsageState } from "../plan-usage/cache.js";
-import {
-  claudeBackgroundObservation,
-  claudeReadOnlySandboxObservation,
-  claudeTurnActivityFromPayload,
-  normalizeClaudeBackgroundTasks,
-} from "./claude-runtime.js";
+import { claudeTurnActivityFromPayload, normalizeClaudeBackgroundTasks } from "./claude-runtime.js";
 import { readHttpBridgeAuthoritativeSessionState } from "./progressive.js";
 import {
   assertOk,
   assertOkWithErrorDetail,
-  throwExplainedTurnFailure,
   boundedJson,
   promptDispatchUnavailableError,
   bridgeFetch,
@@ -109,6 +103,7 @@ import { bridgeChangeEvidenceSource } from "./change-evidence.js";
 import { readAcpTurnTerminalError } from "./turn-outcome.js";
 import { HttpBridgeObservationWakeup } from "./observation-stream.js";
 import { HttpBridgeStateReads } from "./state-revision.js";
+import { sessionObservationFromSnapshot } from "./session-observation.js";
 import { readBridgeResumableSessions } from "./resumable-sessions.js";
 import { readBridgeSessionBranches, switchBridgeSessionBranch } from "./session-branches.js";
 import { readBridgeHumanPrompts } from "./human-prompts.js";
@@ -155,6 +150,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     stageImages?: HttpBridgeProviderDependencies["stageImages"],
     observationHint?: ProviderCommonDependencies["onObservationHint"],
     private readonly planUsage?: PlanUsageState,
+    revisionGateTimers?: ConstructorParameters<typeof HttpBridgeStateReads>[3],
   ) {
     this.agent = connection.agent as HttpBridgeAgent;
     this.steerQualification = new HttpBridgeSteerQualification(this.agent, connection, fetchImpl);
@@ -166,7 +162,12 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     this.transcripts = new HttpBridgeTranscriptReader(this.agent, connection, fetchImpl);
     this.stageImages = stageImages;
     this.interactionAdapter = new HttpBridgeInteractionAdapter(this.agent, connection, fetchImpl);
-    this.stateReads = new HttpBridgeStateReads(this.agent, connection, fetchImpl);
+    this.stateReads = new HttpBridgeStateReads(
+      this.agent,
+      connection,
+      fetchImpl,
+      revisionGateTimers,
+    );
     this.interactionAdapter.sideRouteCache = this.stateReads;
     this.catalogAdapter = new HttpBridgeCatalogAdapter(this.agent, connection, fetchImpl);
     this.activityBatchReader = new HttpBridgeActivityBatchReader(connection, fetchImpl);
@@ -498,37 +499,26 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
     return this.contextUsage(body?.contextUsage);
   }
 
-  async observeSession(sessionId: string): Promise<ProviderSessionObservation> {
-    const response = await fetchSessionSnapshot(this.connection, sessionId, this.fetchImpl);
-    if (response.status === 404) return { status: "missing" };
-    assertOk(response, `${this.agent} status read`);
-    const body =
-      asRecord(
-        await boundedJson(response, `${this.agent} status read`, {
-          remaining: 16 * 1024 * 1024,
-        }),
-      ) ?? {};
-    const failure = throwExplainedTurnFailure(this.agent, body);
-    const status =
-      body.status === "running" || body.status === "idle" || body.status === "error"
-        ? body.status
-        : "error";
-    const contextUsage = this.contextUsage(body.contextUsage);
-    return {
-      status,
-      ...failure,
-      // sessionTokens has explicit cumulative semantics. Do not expose an
-      // occupancy-only bridge snapshot as review consumption.
-      ...(contextUsage?.sessionTokens !== undefined ? { contextUsage } : {}),
-      ...(this.agent === "cursor" &&
-      status === "idle" &&
-      contextUsage !== undefined &&
-      contextUsage.sessionTokens === undefined
-        ? { usagePending: true }
-        : {}),
-      ...claudeBackgroundObservation(body, status),
-      ...claudeReadOnlySandboxObservation(body),
-    };
+  /**
+   * From the conditional state read (efficiency item 2005, L-1): an unchanged
+   * session costs one small request, shared with an interaction read beside
+   * it. A bridge without revisions gets the read it always got.
+   */
+  canJoinInteractionObservation(): boolean {
+    return this.stateReads.canJoinInteractionObservation();
+  }
+
+  async observeSession(
+    sessionId: string,
+    options?: { fresh?: boolean },
+  ): Promise<ProviderSessionObservation> {
+    const read = await this.stateReads.readBody(sessionId, options?.fresh);
+    if (read === "missing") return { status: "missing" };
+    return sessionObservationFromSnapshot(
+      this.agent,
+      read.payload,
+      this.contextUsage(read.payload.contextUsage),
+    );
   }
 
   /** The no-touch `/activity` read; see {@link readProviderActivityObservation}. */

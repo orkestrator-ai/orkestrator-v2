@@ -48,6 +48,8 @@ import {
   pipelineCheckpointWorkload,
   probeWorkload,
 } from "../../../scripts/efficiency/workloads-supervision";
+import { pipelinePassWorkload } from "../../../scripts/efficiency/workloads-pipeline-pass";
+import { openCodeObserverRoundWorkload } from "../../../scripts/efficiency/workloads-opencode";
 
 /**
  * The efficiency harness (scripts/efficiency), documented in
@@ -391,11 +393,51 @@ describe("supervision workloads", () => {
       saves: 1,
       "store.commits": 1,
       "probes.unchanged": 19,
+      committedEqualsProvider: 1,
     });
+    // Plan item 2005, T-9: a moving session refreshes from the bounded window
+    // after its first whole read, and the committed copy equals the provider's.
     expect(await counters(pipelineCheckpointWorkload, "moving-session")).toMatchObject({
-      wholeReads: 20,
+      wholeReads: 1,
+      splicedReads: 19,
       saves: 20,
+      committedEqualsProvider: 1,
     });
+    expect(await counters(pipelineCheckpointWorkload, "no-snapshot-surface")).toMatchObject({
+      wholeReads: 20,
+      committedEqualsProvider: 1,
+    });
+  });
+
+  // Plan item 2005, L-1: an unchanged session on a bridge with state
+  // revisions is one conditional request per pass; without revisions, or
+  // while the state moves, a pass reads what it always read.
+  test("a pipeline pass over an unchanged session is one conditional request", async () => {
+    const pass = (caseId: string) =>
+      counters(pipelinePassWorkload as typeof activitySweepWorkload, caseId);
+    for (const caseId of ["claude-revisions-unchanged", "codex-revisions-unchanged"]) {
+      expect(await pass(caseId)).toMatchObject({
+        requests: 20,
+        "state.conditional": 20,
+        "state.unconditional": 0,
+        "side.total": 0,
+      });
+    }
+    expect(await pass("claude-no-revisions")).toMatchObject({
+      requests: 80,
+      "state.unconditional": 20,
+      "side.total": 60,
+    });
+    expect(await pass("codex-revisions-moving")).toMatchObject({ requests: 60, "side.total": 40 });
+  });
+
+  // Plan item 2005, T-2: an idle OpenCode round with the event stream live
+  // shares one session read with the transcript.
+  test("an idle OpenCode observer round reads the session once", async () => {
+    const round = (caseId: string) =>
+      counters(openCodeObserverRoundWorkload as typeof activitySweepWorkload, caseId);
+    expect(await round("idle-stream-live")).toMatchObject({ requests: 3, getSession: 1 });
+    expect(await round("idle-stream-down")).toMatchObject({ requests: 8, getSession: 1 });
   });
 
   test.each(["legacy", "current"] as const)(

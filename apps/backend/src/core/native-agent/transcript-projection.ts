@@ -340,6 +340,7 @@ export class NativeAgentTranscriptProjection {
       recoverableDispatchStatus: (createdAt: string, kind?: "prompt" | "steer") =>
         this.parts.recoverableDispatchStatus(createdAt, kind),
       projectionEpochs: this.projectionEpochs,
+      stateTokenHashCount: () => this.sessionState.stateTokenHashCount(),
       invalidateProjection: (key: string) => this.invalidateProjection(key),
       pruneProjectionEpoch: (key: string) => this.pruneProjectionEpoch(key),
     };

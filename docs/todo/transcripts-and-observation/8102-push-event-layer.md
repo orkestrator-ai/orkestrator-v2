@@ -1212,6 +1212,20 @@ the review:
    own gateway client (the default today, and recommended).
 5. **OpenCode**: whether its `/api/event` stream is enough as a change
    signal for every part, or OpenCode sessions keep a faster recovery poll.
+   The request count per observer round is now known (efficiency item 2005,
+   finding T-2, 2026-12-06; harness workload `q-opencode-observer-round`,
+   `scripts/efficiency/workloads-opencode.ts`, against the in-process fake
+   server). One idle round (transcript window with its previous token, state
+   snapshot, pending interactions) made 8 requests with the event stream
+   live, 4 of them `GET /api/session/:id` (2 one-row message reads, the
+   permission and form lists), and 11 with the stream down (4 session reads,
+   3 message reads, `/api/session/active`, `/api/experimental/job`,
+   permission, form). After 2005 a combined round shares one session read
+   with the stream live or down. The live round makes three requests (session,
+   permission, form) and reconciles the revert marker before a matching
+   transcript token is accepted. The stream-down round makes eight requests.
+   The cadence stays at 500 ms running and 1.5 s idle. The change-signal
+   question remains open.
 
 ## Needs verification
 

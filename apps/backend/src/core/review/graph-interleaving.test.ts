@@ -1,7 +1,7 @@
 /**
  * Interleaving and dispatch-recovery parity for Multi Review on the graph
  * engine (item 301), in the spirit of `review/fanout-interleaving.test.ts`
- * and `graph-node-agent-interleaving.test.ts`.
+ * and `graph/node-agent-interleaving.test.ts`.
  *
  * The reviewer fan-out runs on the real graph agent executor (the shared
  * AgentBranchRunner) against a fake provider; the backend dies at a seeded
@@ -61,7 +61,7 @@ import {
   turnSlots,
   type FakeAgentScript,
   type FakeAgentTurn,
-} from "../graph-agent-test-support.js";
+} from "../graph/agent-test-support.js";
 import { multiReviewGraphRunId } from "./graph-engine.js";
 import {
   INTERLEAVING_REPORT,
@@ -69,7 +69,7 @@ import {
   multiReviewInterleavingWorld,
   type MultiReviewInterleavingWorld,
   type MultiReviewTestProcess,
-} from "./graph-interleaving-support.js";
+} from "./graph-interleaving-test-support.js";
 import { SeededRandom, interleavingSeeds } from "./fanout-interleaving-support.js";
 
 type ReviewerScript = "complete" | "silentOnce" | "restartOnce" | "fail";

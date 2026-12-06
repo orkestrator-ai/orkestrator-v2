@@ -9,7 +9,7 @@ import {
 } from "@orkestrator/protocol/graphs/sharing";
 import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import { GRAPH_LAUNCH_BOUNDS, type GraphLaunchDefaults } from "@orkestrator/protocol/graphs/launch";
-import { GraphTemplateError } from "../graph-template-errors.js";
+import { GraphTemplateError } from "../graph/index.js";
 import type { StorageContext } from "./context.js";
 import { isRecord, nowIso } from "./shared.js";
 

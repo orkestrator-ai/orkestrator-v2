@@ -4,7 +4,7 @@
  * this from the pull request; a push has nothing else to show for it.
  */
 import type { BranchPushState } from "./context.js";
-import type { GraphEnvironmentShell } from "../graph-system-environment.js";
+import type { GraphEnvironmentShell } from "../graph/index.js";
 import type { Environment } from "../models.js";
 
 export async function readEnvironmentBranchPushState(

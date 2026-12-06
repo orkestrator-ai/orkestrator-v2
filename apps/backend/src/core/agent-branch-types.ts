@@ -46,7 +46,7 @@ export type AgentBranchDispatchState = "prepared" | "dispatching" | "sent";
 /**
  * The durable fields of one branch the runner reads and writes. A Multi
  * Review `ReviewerRecord` is one (it adds the review's own fields); a graph
- * activation keeps them in its session (`graph-agent-state.ts`).
+ * activation keeps them in its session (`graph/agent-state.ts`).
  */
 export interface AgentBranchRecord {
   /** Stable within the owner; scopes poll gates. */

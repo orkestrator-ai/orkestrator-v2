@@ -479,7 +479,7 @@ export const GraphLaunchResultSchema = modelRecord<GraphLaunchResult>()({
 
 // --------------------------------------------------------------- mock runs
 
-/** The mock run as `graph_run_mock` returns it (`graph-mock-launch.ts`). */
+/** The mock run as `graph_run_mock` returns it (`apps/backend/src/core/graph/mock-launch.ts`). */
 export interface GraphMockLaunchRun {
   id: string;
   projectId: string;

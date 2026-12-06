@@ -33,7 +33,7 @@ import {
   capabilityManagementChangedEvent,
 } from "@orkestrator/protocol/contract/domains/capabilities";
 
-import { generateGraphSharingKeyPair } from "../graph-template-signing.js";
+import { generateGraphSharingKeyPair } from "../graph/template-signing.js";
 import { commandExists, runCommand } from "../shell.js";
 import {
   createHostExtensionCommandRunner,

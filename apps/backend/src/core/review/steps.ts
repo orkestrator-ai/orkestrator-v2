@@ -5,7 +5,7 @@
  * The service and the interactive Fix dispatch take their turn options and
  * result kinds from here. The built-in Multi Review template
  * (`@orkestrator/protocol/graphs/builtins`) describes the same steps, and
- * `graph-builtin-templates.test.ts` pins the two together: a change here
+ * `graph/builtin-templates.test.ts` pins the two together: a change here
  * fails that test until the template says the same.
  */
 import {

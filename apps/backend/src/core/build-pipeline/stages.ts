@@ -4,7 +4,7 @@
  * The supervisor takes session labels, phases, result kinds and each stage's
  * workspace boundary from here. The built-in Build Pipeline template
  * (`@orkestrator/protocol/graphs/builtins`) describes the same stages, and
- * `graph-builtin-templates.test.ts` pins the two together: a change to a
+ * `graph/builtin-templates.test.ts` pins the two together: a change to a
  * stage here fails that test until the template says the same.
  */
 import {

@@ -14,7 +14,7 @@ import {
 import { withCoordinatorReceipt } from "./coordinator/action-scope.js";
 import { EnvironmentLifecycleTaskTracker } from "./environments/lifecycle-tasks.js";
 import { gitHubCli } from "./git/index.js";
-import { GraphSystemActionMemory } from "./graph-system-action.js";
+import { GraphSystemActionMemory } from "./graph/system-action.js";
 import { applyGhChannel } from "./host-maintenance-tasks.js";
 import type { HostCatalog } from "./host-model-catalog-refresh.js";
 import {

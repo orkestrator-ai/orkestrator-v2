@@ -2,7 +2,7 @@
  * The Build Pipeline's Kanban ticket lifecycle: which column a ticket moves
  * to and which comment it gets at each point of a build. The pipeline
  * (`service-supervisor.ts`, `-recovery.ts`) and the graph
- * `update-ticket` system node (`graph-system-ticket.ts`, its `lifecycle`
+ * `update-ticket` system node (`graph/system-ticket.ts`, its `lifecycle`
  * parameter) both read this one table, so a graph run updates a ticket
  * exactly as today's pipeline does.
  */

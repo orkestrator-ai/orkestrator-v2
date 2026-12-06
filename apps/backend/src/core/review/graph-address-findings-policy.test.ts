@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import type { GraphRun } from "@orkestrator/protocol/graphs/run";
-import { turnSlots } from "../graph-agent-test-support.js";
+import { turnSlots } from "../graph/agent-test-support.js";
 import { multiReviewGraphRunId } from "./graph-engine.js";
 import {
   INTERLEAVING_REPORT,
   REAL_AGENT_NODE,
   multiReviewInterleavingWorld,
-} from "./graph-interleaving-support.js";
+} from "./graph-interleaving-test-support.js";
 import { graphReviewIssue } from "./graph-test-support.js";
 
 test("the graph Address executor journals the effective setting and reuses it after a prepared restart", async () => {

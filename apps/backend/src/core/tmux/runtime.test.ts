@@ -104,7 +104,7 @@ describe("tmux completion attention across tabs and restart", () => {
     const { promises: fs } = await import("node:fs");
     const os = await import("node:os");
     const { StorageService } = await import("../storage/service.js");
-    const { graphEnvironmentFixture } = await import("../graph-run-test-support.js");
+    const { graphEnvironmentFixture } = await import("../graph/run-test-support.js");
     const root = await fs.mkdtemp(`${os.tmpdir()}/tmux-attention-`);
     const storage = new StorageService(root);
     await storage.init();

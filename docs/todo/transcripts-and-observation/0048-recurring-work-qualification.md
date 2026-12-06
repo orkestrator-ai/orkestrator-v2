@@ -118,7 +118,7 @@ phase in `recurring-live-ab.ts`). No real provider or login is needed.
 client, approval or workflow phase, and the keyed domains are switched at
 `build-pipeline/context.ts:241`, `features/planning.ts:265`,
 `review/service.ts:751`, `native-agent/service.ts:1438`, `index.ts:525`
-and, since graph runs, `graph-run-service.ts:241` (looped review is retired).
+and, since graph runs, `graph/run-service.ts:241` (looped review is retired).
 The recommendation was taken, with every turn on a fake model: a busy phase
 (`--busy-rounds`, `scripts/recurring-live-ab-busy.ts` with its Playwright
 clients in `recurring-live-ab-busy-clients.ts`, decision B1) brings up 10

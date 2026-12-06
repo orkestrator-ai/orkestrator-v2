@@ -7,9 +7,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { GraphRun, NodeActivation } from "@orkestrator/protocol/graphs/run";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
-import { loadGraphAgentInputs } from "../graph-agent-prompt.js";
-import { graphBuiltInPromptText } from "../graph-agent-builtins.js";
-import { GraphArtifactStore } from "../graph-artifacts.js";
+import { loadGraphAgentInputs } from "../graph/agent-prompt.js";
+import { graphBuiltInPromptText } from "../graph/agent-builtins.js";
+import { GraphArtifactStore } from "../graph/artifacts.js";
 import { multiReviewAddressFindingsIdentity } from "./address-findings-identity.js";
 import {
   graphReviewGap,

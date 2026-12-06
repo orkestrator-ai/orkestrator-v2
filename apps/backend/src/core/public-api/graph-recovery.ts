@@ -1,5 +1,5 @@
 import { isGraphRunTerminal, type GraphRun } from "@orkestrator/protocol/graphs/run";
-import { graphLaunchRunId } from "../graph-run-launch.js";
+import { graphLaunchRunId } from "../graph/index.js";
 import { registerReconciler, type ReconcileFunction } from "./reconciler.js";
 
 /**

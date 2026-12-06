@@ -140,11 +140,17 @@ describe("main hidden-window wiring", () => {
     );
   });
 
-  test("the main window disables DevTools when hidden", () => {
-    const mainOptions = source.match(/await createMainWindow\(\{([\s\S]*?)beforeLoad:/)?.[1];
-    expect(mainOptions).toBeDefined();
-    expect(mainOptions).toMatch(/BrowserWindowCtor: WindowCtor/);
-    expect(mainOptions).toMatch(/openDevTools: !hiddenWindows/);
+  test("every main window, the startup one included, disables DevTools when hidden", () => {
+    const mainOptions = Array.from(
+      source.matchAll(/createMainWindow\(\{([\s\S]*?)beforeLoad/g),
+      (match) => match[1]!,
+    );
+    // The usual window and the startup window opened while the backend starts.
+    expect(mainOptions).toHaveLength(2);
+    for (const options of mainOptions) {
+      expect(options).toMatch(/BrowserWindowCtor: WindowCtor/);
+      expect(options).toMatch(/openDevTools: !hiddenWindows/);
+    }
   });
 
   test("native dialogs receive the same hidden-mode gate", () => {

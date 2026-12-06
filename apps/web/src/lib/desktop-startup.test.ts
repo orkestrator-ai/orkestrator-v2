@@ -173,6 +173,46 @@ describe("desktop startup connection", () => {
   });
 });
 
+describe("desktop startup while the backend starts", () => {
+  const startupReply = (startupState: "starting" | "failed") => ({
+    activeConnectionId: "local",
+    connections: [],
+    startupState,
+  });
+
+  test("keeps waiting past the deadline while main answers starting", async () => {
+    const time = clock();
+    const bridge = api();
+    bridge.connections!.list = mock(async () => startupReply("starting")) as never;
+    const ready = waitForDesktopConnection({ getApi: () => bridge, timer: time.timer });
+    let result: string | undefined;
+    void ready.then((value) => {
+      result = value;
+    });
+    await time.fire(0);
+    // Forty answers of "starting" span the original ten-second deadline.
+    for (let attempt = 0; attempt < 40; attempt += 1) await time.fire(250);
+    expect(result).toBeUndefined();
+    expect(time.pending.has(10_000)).toBe(true);
+    // A main process that stops answering still times out.
+    bridge.connections!.list = mock(() => new Promise(() => undefined)) as never;
+    await time.fire(250);
+    await time.fire(10_000);
+    expect(result).toBe("bridge-unavailable");
+  });
+
+  test("ends the wait at once when main reports the connection failed", async () => {
+    const time = clock();
+    const bridge = api();
+    bridge.connections!.list = mock(async () => startupReply("failed")) as never;
+    const ready = waitForDesktopConnection({ getApi: () => bridge, timer: time.timer });
+    await time.fire(0);
+    expect(await ready).toBe("backend-unavailable");
+    expect(time.pending.size).toBe(0);
+    expect(bridge.invoke).not.toHaveBeenCalled();
+  });
+});
+
 function target(protocol = "file:", userAgent = "Electron/42") {
   const document = window.document.implementation.createHTMLDocument();
   document.body.innerHTML = '<div id="root"></div>';
@@ -226,6 +266,38 @@ describe("desktop startup screen", () => {
     expect(view.document.querySelector('[role="status"]')).toBeFalsy();
     expect(view.document.querySelector('[data-testid="application"]')).not.toBeNull();
     expect(view.document.getElementById("root")?.children).toHaveLength(1);
+  });
+
+  test("reports the workspace mounted once its first render replaces the startup screen", async () => {
+    const view = target();
+    const info = spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      let mount!: () => void;
+      const start = mock(async () => {
+        // React commits after `render()` returns, in a later task.
+        mount = () =>
+          view.document
+            .getElementById("root")!
+            .replaceChildren(view.document.createElement("section"));
+      });
+      await startDesktopRenderer({ target: view as never, start, connect: async () => "ready" });
+      await Promise.resolve();
+      expect(info.mock.calls.flat()).toEqual([
+        "[DesktopStartup] checking",
+        "[DesktopStartup] ready",
+      ]);
+      mount();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      view.document.getElementById("root")!.append(view.document.createElement("div"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(info.mock.calls.flat()).toEqual([
+        "[DesktopStartup] checking",
+        "[DesktopStartup] ready",
+        "[DesktopStartup] mounted",
+      ]);
+    } finally {
+      info.mockRestore();
+    }
   });
 
   test("ordinary browser gateways bypass the desktop check", async () => {

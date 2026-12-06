@@ -611,7 +611,14 @@ export function registerMainIpc({
     return probeConnection(connectionId, event);
   });
   on("orkestrator:connections:list-sync", (event) => {
-    event.returnValue = listConnections(event);
+    // A sync request must always be answered: a window still connecting
+    // (efficiency plan item 3005) or no longer registered gets null.
+    try {
+      const list = listConnections(event);
+      event.returnValue = list.startupState ? null : list;
+    } catch {
+      event.returnValue = null;
+    }
   });
   handle("orkestrator:connections:connect", (event, input: unknown) => {
     if (!input || typeof input !== "object" || Array.isArray(input)) {

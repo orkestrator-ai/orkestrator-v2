@@ -8,6 +8,7 @@ import { desktopTitleBarStyle } from "./title-bar-inset.js";
 import { installRendererDiagnostics } from "./renderer-diagnostics.js";
 import { installRendererPermissionPolicy } from "./renderer-permissions.js";
 import { installRendererRecovery } from "./renderer-recovery.js";
+import { loadStartupDocument } from "./startup-window.js";
 import { isTrustedRendererUrl } from "./trusted-renderer-url.js";
 
 export { isTrustedRendererUrl };
@@ -33,7 +34,60 @@ export type CreateMainWindowOptions = {
    * its own, and it opens on the desktop.
    */
   openDevTools?: boolean;
+  /**
+   * Query parameters for this first load only. The startup window loads
+   * before its connection is ready with a tag main recognises
+   * (`startup-connection-gate.ts`), then {@link loadMainWindowRenderer}
+   * loads the renderer again without it.
+   */
+  query?: Record<string, string>;
 };
+
+/** Where a main window's renderer is loaded from. */
+export type MainWindowRendererSource = Pick<
+  CreateMainWindowOptions,
+  "isDev" | "appPath" | "rendererRoot" | "devServerUrl"
+>;
+
+function rendererSource(options: MainWindowRendererSource): {
+  rendererIndexPath: string;
+  trustedRendererUrl: string;
+} {
+  const rendererIndexPath = options.rendererRoot
+    ? path.join(options.rendererRoot, "index.html")
+    : resolveRendererIndexPath(options.appPath);
+  const trustedRendererUrl = options.isDev
+    ? (options.devServerUrl ?? "http://127.0.0.1:1420")
+    : pathToFileURL(rendererIndexPath).href;
+  return { rendererIndexPath, trustedRendererUrl };
+}
+
+/**
+ * Load the renderer into a main window: its first load, or a fresh document
+ * once the startup window's connection is ready. Settles when the document
+ * has loaded.
+ */
+export async function loadMainWindowRenderer(
+  window: Pick<BrowserWindow, "loadURL" | "loadFile">,
+  options: MainWindowRendererSource,
+  query?: Record<string, string>,
+): Promise<void> {
+  const { rendererIndexPath, trustedRendererUrl } = rendererSource(options);
+  const entries = Object.entries(query ?? {});
+  if (options.isDev) {
+    if (entries.length === 0) {
+      await window.loadURL(trustedRendererUrl);
+      return;
+    }
+    const url = new URL(trustedRendererUrl);
+    for (const [name, value] of entries) url.searchParams.set(name, value);
+    await window.loadURL(url.href);
+  } else if (entries.length === 0) {
+    await window.loadFile(rendererIndexPath);
+  } else {
+    await window.loadFile(rendererIndexPath, { query: Object.fromEntries(entries) });
+  }
+}
 
 type GuardedWebContents = {
   on(
@@ -83,12 +137,7 @@ export function installRendererNavigationGuards(
 }
 
 export async function createMainWindow(options: CreateMainWindowOptions): Promise<BrowserWindow> {
-  const rendererIndexPath = options.rendererRoot
-    ? path.join(options.rendererRoot, "index.html")
-    : resolveRendererIndexPath(options.appPath);
-  const trustedRendererUrl = options.isDev
-    ? (options.devServerUrl ?? "http://127.0.0.1:1420")
-    : pathToFileURL(rendererIndexPath).href;
+  const { trustedRendererUrl } = rendererSource(options);
   const mainWindow = new options.BrowserWindowCtor({
     title: options.title ?? PRODUCT_NAME,
     width: 1400,
@@ -116,11 +165,15 @@ export async function createMainWindow(options: CreateMainWindowOptions): Promis
 
   await options.beforeLoad?.(mainWindow);
 
-  if (options.isDev) {
-    await mainWindow.loadURL(trustedRendererUrl);
-    if (options.openDevTools !== false) mainWindow.webContents.openDevTools({ mode: "detach" });
+  if (options.query) {
+    await loadStartupDocument(mainWindow, (window) =>
+      loadMainWindowRenderer(window, options, options.query),
+    );
   } else {
-    await mainWindow.loadFile(rendererIndexPath);
+    await loadMainWindowRenderer(mainWindow, options);
+  }
+  if (!mainWindow.isDestroyed() && options.isDev && options.openDevTools !== false) {
+    mainWindow.webContents.openDevTools({ mode: "detach" });
   }
 
   return mainWindow;

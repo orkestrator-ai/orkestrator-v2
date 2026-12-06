@@ -39,7 +39,7 @@ describe("launch timeline", () => {
     ]);
   });
 
-  test("completes once the first window has both loaded and painted, in either order", () => {
+  test("completes once the first window has loaded, painted and mounted, in any order", () => {
     let now = 10;
     const { sink, completes } = recordingSink();
     const timeline = createLaunchTimeline({ now: () => now, sink });
@@ -49,8 +49,17 @@ describe("launch timeline", () => {
     expect(completes).toEqual([]);
     now = 45;
     timeline.mark("first-window-loaded");
+    expect(completes).toEqual([]);
+    now = 70;
+    timeline.mark("workspace-mounted");
     expect(completes).toEqual([
-      { "app-ready": 10, "first-window-shown": 40, "first-window-loaded": 45, totalMs: 45 },
+      {
+        "app-ready": 10,
+        "first-window-shown": 40,
+        "first-window-loaded": 45,
+        "workspace-mounted": 70,
+        totalMs: 70,
+      },
     ]);
     // A second window's marks are not part of the launch.
     now = 90;
@@ -92,7 +101,8 @@ describe("launch timeline", () => {
       expect(completes).toHaveLength(0);
       expect(check).not.toHaveBeenCalled();
       first.emit("ready-to-show");
-      expect(completes).toHaveLength(1);
+      // Maintenance waits for load and paint only, not for the workspace.
+      expect(completes).toHaveLength(0);
       expect(check).toHaveBeenCalledTimes(1);
       app.emit("will-quit");
       await audited;
@@ -101,6 +111,30 @@ describe("launch timeline", () => {
     } finally {
       audit.dispose();
     }
+  });
+
+  test("marks the workspace mounted from the startup window's exact main-frame marker", () => {
+    const { sink, marks, completes } = recordingSink();
+    const timeline = createLaunchTimeline({ sink });
+    const mainFrame = {};
+    const contents = Object.assign(new EventEmitter(), { mainFrame });
+    const window = Object.assign(new EventEmitter(), { webContents: contents });
+    const startup = trackStartupWindow(timeline);
+    startup.created(window);
+    contents.emit("console-message", { frame: {}, message: "[DesktopStartup] mounted" });
+    contents.emit("console-message", { frame: mainFrame, message: "mounted" });
+    contents.emit("console-message", { frame: mainFrame, message: "[DesktopStartup] ready" });
+    expect(marks.map(({ stage }) => stage)).toEqual(["first-window-created"]);
+    window.emit("ready-to-show");
+    startup.loaded();
+    contents.emit("console-message", { frame: mainFrame, message: "[DesktopStartup] mounted" });
+    expect(marks.map(({ stage }) => stage)).toEqual([
+      "first-window-created",
+      "first-window-shown",
+      "first-window-loaded",
+      "workspace-mounted",
+    ]);
+    expect(completes).toHaveLength(1);
   });
 
   test("lists every backend phase between the spawn and the ready line", () => {

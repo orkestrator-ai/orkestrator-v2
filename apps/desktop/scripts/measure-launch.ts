@@ -1,7 +1,8 @@
 /**
- * Measures desktop launch to first window on a throwaway `dev:test` profile
- * (efficiency plan item 3001). Each run starts the profile, waits for its
- * `desktop.launch` `complete` line in `electron.log`, and stops it again.
+ * Measures desktop launch to first window and to a mounted workspace on a
+ * throwaway `dev:test` profile (efficiency plan items 3001 and 3005). Each run
+ * starts the profile, waits for its `desktop.launch` `complete` line in
+ * `electron.log`, and stops it again.
  *
  *   bun apps/desktop/scripts/measure-launch.ts --profile <name> --runs 5 \
  *     --mode warm --label after -- --headless --no-agent-credentials \
@@ -224,7 +225,9 @@ async function main(): Promise<void> {
   for (let run = 1; run <= runs; run += 1) {
     const timing = await measureOnce(run, outputDir);
     timings.push(timing);
-    console.log(`run ${run}/${runs} (${mode}): first window at ${timing.totalMs} ms`);
+    console.log(
+      `run ${run}/${runs} (${mode}): first window shown at ${timing.stages["first-window-shown"]} ms, workspace mounted at ${timing.stages["workspace-mounted"]} ms`,
+    );
   }
   const summary = { label, mode, ...summariseLaunchTimings(timings), launches: timings };
   const file = path.join(outputDir, `${label}-${mode}.json`);

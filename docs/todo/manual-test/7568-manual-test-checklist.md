@@ -201,9 +201,14 @@ added two Cross-cutting checks that only your real install can answer:
 launch timings with your own shell profile and toolchain directory, and the
 macOS privacy prompt path with the permission splash's new delay.
 
+Updated 2026-12-06: efficiency plan item
+[3005](../../../plans/efficiency/3005-window-during-backend-start.md) (first
+window while the backend starts) added one Cross-cutting check: the first
+window and the mounted workspace timed on your real install.
+
 ### Tasks
 
-1. **Manual tests and live checks** (373 items): run each check under
+1. **Manual tests and live checks** (374 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -385,12 +390,12 @@ agent can apply it.
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
 | Coordinator and Multi Review | 87 | 3 |
-| Cross-cutting | 109 | 5 |
+| Cross-cutting | 110 | 5 |
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 18 | 1 |
 | Transcripts, observation and bandwidth | 30 | 0 |
-| **Total** | 373 | 12 |
+| **Total** | 374 | 12 |
 
 
 
@@ -973,6 +978,7 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **[8314](../cross-cutting/8314-agent-capabilities-follow-ups.md) task 10: capability handover on your real fleet.** (Background: [Agent Capabilities, Not yet qualified](../../architecture/agent-capabilities-management.md#not-yet-qualified); agents ran delivery, offline catch-up and handover between this Mac and omarchy-hp on 2026-11-22 with isolated backends and an SSH forward (`bun scripts/qa-capabilities-two-machine.ts --host omarchy-hp`), which cannot move a machine's real route or enrol a third node.) Needs your own installs on a build that contains 8314 task 10, because it changes which node is in command: on your command node, add a throwaway skill to My setup (Settings → Capabilities, **Add a capability** → **Create new** → Skill), check it arrives on two enrolled leaves (one macOS, one Linux), take one leaf offline (quit Orkestrator there), change the skill, bring the leaf back and check its copies converge to the newest revision. Then hand command to the other leaf (Machines settings or the command-node menu, **Switch command node** → **Make <leaf> the command node**), check the Capabilities page there lists the skill, that the old command node now says "manage capabilities from the command node", and that the third machine follows the new command node. Hand command back and remove the skill. Record: the build, the three machines, each step's outcome and anything the Capabilities Activity showed as unknown or failed, in 8314's task 10 section.
 - [ ] **[8315](../cross-cutting/8315-desktop-killed-during-system-shutdown.md) task 2: confirm the 2026-11-15 omarchy-hp incident and record a separate check on the next stop.** After the next reboot or logout with Orkestrator running, approve a one-off read-only look at the real essential log or run the [task 2 instructions](../cross-cutting/8315-desktop-killed-during-system-shutdown.md#2-confirm-whether-the-2026-11-15-omarchy-hp-occurrence-was-a-system-stop) yourself. For the historical incident, search the user and system journals around 2026-11-15T21:13:03Z or by its exact boot ID. Record it as inconclusive if the records are unavailable. For the new stop, use its own timestamp or exact boot ID, including for a same-boot logout. In the desktop run active when the new stop began, look for `quit.signal-received` followed by `essential.stopped` before the next desktop `essential.started`. Record both outcomes in 8315 or as a reply to the coordinator. Nothing is changed or copied off the machine.
 - [ ] **[3001](../../../plans/efficiency/3001-launch-path.md) (efficiency plan): desktop launch timings on your real install.** (Background: [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings) and the item's Notes, which hold the throwaway-profile baseline and after numbers.) Agents measured launch only on `dev:test` profiles, whose login shell, toolchain directory and permission state are not yours. On your everyday Mac, compare the last release before 3001 and the first one containing it. On each release, quit the app, then screen-record three Dock launches at the same frame rate. Count from the Dock click to the first visible main window, and divide by the recording's frames per second. Use the same display and similar system load for both releases. For the release containing 3001, also record the corresponding `[desktop.launch] complete` and `path.discovered loginShellMs` entries. On a launch when the weekly audit is due, verify that `toolchain.full-check-ready` follows `first-window-shown` and `first-window-loaded`. Record both versions, the three external timings per release, and the available launch log timings in 3001's Notes or as a reply to the coordinator. A slower launch on the newer release is agent work in a new efficiency item.
+- [ ] **[3005](../../../plans/efficiency/3005-window-during-backend-start.md) (efficiency plan): the first window while the backend starts, on your real install.** (Background: [Desktop launch timings](../../architecture/logging.md#desktop-launch-timings) and the item's Notes, which hold the throwaway-profile baseline and after numbers.) Agents measured only `dev:test` profiles on mini. On your everyday Mac, compare the last release before 3005 and the first one containing it. On each release, quit the app, then screen-record three Dock launches at the same frame rate. Count from the Dock click to the first visible window, and to the moment the workspace (sidebar and projects) appears, and divide by the recording's frames per second. On the release containing 3005, the first window should show "Starting Orkestrator… Connecting to your workspace…" before the workspace appears, never "Orkestrator couldn't connect"; also record its `[desktop.launch] complete` entry (`first-window-shown` and `workspace-mounted`). Use the same display and similar system load for both releases. Record both versions and the timings in 3005's Notes or as a reply to the coordinator. A later first window or workspace on the newer release is agent work in a new efficiency item.
 - [ ] **[3001](../../../plans/efficiency/3001-launch-path.md) (efficiency plan): the macOS privacy prompt path at launch.** (Background: 3001's D-3 box; the splash is now created only if the permission probe has not settled within 300 ms or reports a missing permission.) Needs a person to answer macOS's Files and Folders prompts, so agents cannot run it. On a spare macOS account (not your working one) with a release containing 3001 installed: reset its folder permissions (`tccutil reset SystemPolicyDocumentsFolder <bundle id>`, likewise `SystemPolicyDesktopFolder` and `SystemPolicyDownloadsFolder`), start Orkestrator and check that the "macOS file access" splash appears while the first prompt is open, that the prompts come one at a time, and that the main window opens only after you answer them. Then deny one folder, quit, start again, and check the splash shows briefly and the app still opens. Finally, with every folder granted, start again and check no splash appears. Record: the macOS version, the release, and pass or fail per check (screenshots without personal file names), in 3001's Notes or as a reply to the coordinator. A failure is agent work on the launch path.
 
 #### Design canvas

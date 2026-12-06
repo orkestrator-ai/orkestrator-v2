@@ -121,6 +121,8 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
       "page-load-failed": "Chromium failed to load the main document.",
       "preload-failed": "Electron rejected the preload script.",
       ready: "The renderer reached the desktop connection and may mount the workspace.",
+      mounted:
+        "The renderer's workspace committed its first render into the window (it replaced the startup screen).",
       "renderer-error": "An uncaught error occurred while the renderer was starting.",
       "renderer-gone": "A renderer process exited.",
       "renderer-load-failed": "Importing or mounting the application failed.",
@@ -133,7 +135,7 @@ export const DESKTOP_LOG_AREAS = defineLogAreas({
     events: {
       mark: "The launch reached a stage; atMs is since the main process started, stepMs since the previous mark.",
       complete:
-        "The first window was shown; one line with every stage's atMs, for reading a launch at a glance.",
+        "The first window was shown and its workspace mounted; one line with every stage's atMs, for reading a launch at a glance.",
       "toolchain.full-check-ready":
         "The periodic full toolchain check ran after the first window; durationMs is how long it took.",
       "toolchain.full-check-aborted": "The periodic full toolchain check was cancelled on quit.",

@@ -96,6 +96,8 @@ export interface ConnectionList {
   credentialStorage?: "secure" | "session-only";
   /** Whether the desktop-owned Local backend can currently accept work. */
   localAvailable?: boolean;
+  /** Present only on the asynchronous IPC reply to the tagged startup document. */
+  startupState?: "starting" | "failed";
   /** Client feature flags (federation, SSH routes, route fallback). */
   features?: { federation: boolean; sshRoutes: boolean; routeFallback: boolean };
   /** Route kinds this client can open itself. */

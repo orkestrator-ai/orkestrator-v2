@@ -19,9 +19,8 @@
  * (`get_native_agent_transcript_update`, default live window, snapshot):
  * directly from the leaf with `identity`, and through the command node's relay
  * with `gzip, br` and with `identity`. It reports each read's wire bytes and
- * coding, and SHA-256 digests of the decoded `messages`, so a before and an
- * after run over the same profiles show both the bytes and that the decoded
- * transcripts match. No prompt, row content, token or path is printed.
+ * coding and SHA-256 digests. The three reads must yield the same stable
+ * snapshot. No prompt, row content, token or path is printed.
  *
  *   bun scripts/efficiency/relay-transcript-bytes.ts seed --leaf r2009t-leaf
  *   bun scripts/efficiency/relay-transcript-bytes.ts measure \
@@ -32,6 +31,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import { canonicalJson } from "@orkestrator/protocol/canonical-json";
 import { DEFAULT_NATIVE_AGENT_LIVE_WINDOW } from "@orkestrator/protocol/native-agent";
 import {
   argument,
@@ -72,7 +72,7 @@ export function scriptedReply(source: string, turn: number, chars: number): stri
   return text;
 }
 
-/** The highest `RTX<n>` marker in the user messages of a chat-completions body. */
+/** The last `RTX<n>` marker in the user messages of a chat-completions body. */
 export function lastTurnMarker(messages: unknown): number | undefined {
   if (!Array.isArray(messages)) return undefined;
   let last: number | undefined;
@@ -84,7 +84,12 @@ export function lastTurnMarker(messages: unknown): number | undefined {
       typeof content === "string"
         ? content
         : Array.isArray(content)
-          ? content.map((part) => (part as { text?: unknown })?.text ?? "").join("\n")
+          ? content
+              .map((part) => {
+                const text = (part as { text?: unknown } | null)?.text;
+                return typeof text === "string" ? text : "";
+              })
+              .join("\n")
           : "";
     for (const match of text.matchAll(MARKER)) last = Number(match[1]);
   }
@@ -116,6 +121,9 @@ export type ScriptedModel = {
 
 /** A loopback chat-completions model that streams `scriptedReply` for each turn. */
 export async function startScriptedModel(source: string, chars: number): Promise<ScriptedModel> {
+  if (!source || !Number.isSafeInteger(chars) || chars < 1) {
+    throw new Error("The scripted model requires a source and a positive reply length");
+  }
   const answered = new Set<number>();
   const json = (response: ServerResponse, status: number, value: unknown) => {
     response.writeHead(status, { "content-type": "application/json" });
@@ -139,14 +147,23 @@ export async function startScriptedModel(source: string, chars: number): Promise
       else chunks.push(chunk);
     });
     incoming.on("end", () => {
-      let body: { stream?: unknown; messages?: unknown };
+      let parsed: unknown;
       try {
-        body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as typeof body;
+        parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         json(response, 400, { error: "bad request" });
         return;
       }
+      const body = parsed as { stream?: unknown; messages?: unknown } | null;
+      if (!body || typeof body !== "object" || !Array.isArray(body.messages)) {
+        json(response, 400, { error: "bad request" });
+        return;
+      }
       const turn = lastTurnMarker(body.messages);
+      if (turn !== undefined && (!Number.isSafeInteger(turn) || turn < 1)) {
+        json(response, 400, { error: "bad turn marker" });
+        return;
+      }
       const reply = turn === undefined ? "Acknowledged." : scriptedReply(source, turn, chars);
       if (turn !== undefined) answered.add(turn);
       const id = `chat-relay-transcript-${turn ?? 0}`;
@@ -239,7 +256,7 @@ async function seed(): Promise<void> {
     throw new Error("--chars 1..200000");
   if (!leafStatus.dataDir || !leafStatus.testProject)
     throw new Error("The leaf profile needs a data directory and a fixture project");
-  const leafBase = leafStatus.browserUrl!;
+  const leafBase = leafStatus.browserUrl;
   const leafToken = token(leafStatus);
   const call = <T>(command: string, args: Record<string, unknown> = {}) =>
     invoke<T>(leafBase, leafToken, command, args);
@@ -298,22 +315,48 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-type TranscriptUpdate = { status?: string; value?: { messages?: unknown[] } };
+type TranscriptUpdate = {
+  status?: string;
+  token?: string;
+  resetReason?: string;
+  value?: { messages?: unknown[] };
+};
 
 function summarise(raw: Raw) {
   if (raw.status !== 200) throw new Error(`The transcript read answered ${raw.status}`);
   const body = decoded(raw).toString("utf8");
-  const update = (JSON.parse(body) as { result: TranscriptUpdate }).result;
-  const messages = update.value?.messages;
-  if (update.status !== "snapshot" || !Array.isArray(messages))
-    throw new Error(`The transcript read returned ${update.status ?? "no status"}`);
+  // The envelope token and reset reason describe synchronization with this
+  // process. Every field of the snapshot itself participates in comparison.
+  const {
+    token: _token,
+    resetReason: _resetReason,
+    ...snapshot
+  } = (JSON.parse(body) as { result?: TranscriptUpdate }).result ?? {};
+  const messages = snapshot.value?.messages;
+  if (snapshot.status !== "snapshot" || !Array.isArray(messages))
+    throw new Error(`The transcript read returned ${snapshot.status ?? "no status"}`);
   return {
     encoding: String(raw.headers["content-encoding"] ?? "identity"),
     wireBytes: raw.wire.byteLength,
     decodedBytes: Buffer.byteLength(body),
     messages: messages.length,
     messagesSha256: sha256(JSON.stringify(messages)),
+    snapshotSha256: sha256(canonicalJson(snapshot)),
   };
+}
+
+export function compareTranscriptReads(direct: Raw, relayedCoded: Raw, relayedIdentity: Raw) {
+  const summaries = {
+    direct: summarise(direct),
+    relayedCoded: summarise(relayedCoded),
+    relayedIdentity: summarise(relayedIdentity),
+  };
+  for (const route of ["relayedCoded", "relayedIdentity"] as const) {
+    if (summaries[route].snapshotSha256 !== summaries.direct.snapshotSha256) {
+      throw new Error(`The ${route} transcript snapshot differs from the direct read`);
+    }
+  }
+  return summaries;
 }
 
 async function measure(): Promise<void> {
@@ -321,8 +364,8 @@ async function measure(): Promise<void> {
   const leafStatus = profileStatus(argument("leaf"));
   const label = argument("label");
   const session = JSON.parse(readFileSync(sessionFile, "utf8")) as Session;
-  const commandBase = commandStatus.browserUrl!;
-  const leafBase = leafStatus.browserUrl!;
+  const commandBase = commandStatus.browserUrl;
+  const leafBase = leafStatus.browserUrl;
   const commandToken = token(commandStatus);
   const leafToken = token(leafStatus);
   const nodeId = await attachBenchmarkLeaf(commandBase, commandToken, leafBase, leafToken);
@@ -344,21 +387,19 @@ async function measure(): Promise<void> {
     request(base, bearer, "POST", pathname, body, undefined, acceptEncoding);
   // The first read may attach the leaf's Pi bridge to the persisted session.
   await read(leafBase, leafToken, "/__orkestrator/invoke", "identity");
-  const direct = summarise(await read(leafBase, leafToken, "/__orkestrator/invoke", "identity"));
-  const relayedCoded = summarise(await read(commandBase, commandToken, relayed, "gzip, br"));
-  const relayedIdentity = summarise(await read(commandBase, commandToken, relayed, "identity"));
+  const summaries = compareTranscriptReads(
+    await read(leafBase, leafToken, "/__orkestrator/invoke", "identity"),
+    await read(commandBase, commandToken, relayed, "gzip, br"),
+    await read(commandBase, commandToken, relayed, "identity"),
+  );
   console.log(
     JSON.stringify(
       {
         label,
         measuredAt: new Date().toISOString(),
         turns: session.turns,
-        direct,
-        relayedCoded,
-        relayedIdentity,
-        decodedMatch:
-          relayedCoded.messagesSha256 === direct.messagesSha256 &&
-          relayedIdentity.messagesSha256 === direct.messagesSha256,
+        ...summaries,
+        decodedMatch: true,
       },
       null,
       2,

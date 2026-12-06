@@ -1,12 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import http from "node:http";
+import { gzipSync } from "node:zlib";
 
 import {
+  compareTranscriptReads,
   lastTurnMarker,
   scriptedReply,
   startScriptedModel,
   type ScriptedModel,
 } from "../../scripts/efficiency/relay-transcript-bytes.js";
+import { request } from "../../scripts/efficiency/relay-bytes.js";
 
 const models: ScriptedModel[] = [];
 
@@ -36,6 +39,49 @@ test("the turn is the last marker in the user messages only", () => {
   ).toBe(2);
   expect(lastTurnMarker([{ role: "user", content: "no marker" }])).toBeUndefined();
   expect(lastTurnMarker(undefined)).toBeUndefined();
+});
+
+test("malformed chat requests return 400 and the model still serves the next turn", async () => {
+  const model = await startScriptedModel("abcdef", 3);
+  models.push(model);
+  const ask = (body: unknown) =>
+    request(model.origin, "fixture", "POST", "/v1/chat/completions", body);
+
+  expect((await ask(null)).status).toBe(400);
+  for (const marker of ["RTX0", "RTX9007199254740992"]) {
+    expect((await ask({ messages: [{ role: "user", content: marker }] })).status).toBe(400);
+  }
+  expect((await ask({ messages: [{ role: "user", content: "RTX2" }] })).status).toBe(200);
+  expect([...model.answered()]).toEqual([2]);
+});
+
+test("the measurement aborts on equal-size differences in messages or snapshot metadata", () => {
+  const raw = (messages: string[], title: string, gzip = false) => {
+    const wire = Buffer.from(
+      JSON.stringify({
+        result: {
+          status: "snapshot",
+          viewVersion: 1,
+          token: gzip ? "other" : "local",
+          value: { messages, title },
+        },
+      }),
+    );
+    return gzip
+      ? { status: 200, headers: { "content-encoding": "gzip" }, wire: gzipSync(wire) }
+      : { status: 200, headers: {}, wire };
+  };
+  const direct = raw(["message 1"], "Session A");
+  const coded = raw(["message 1"], "Session A", true);
+  expect(compareTranscriptReads(direct, coded, direct).relayedCoded.snapshotSha256).toBe(
+    compareTranscriptReads(direct, coded, direct).direct.snapshotSha256,
+  );
+  expect(() =>
+    compareTranscriptReads(direct, raw(["message 2"], "Session A", true), direct),
+  ).toThrow("relayedCoded transcript snapshot differs");
+  expect(() => compareTranscriptReads(direct, coded, raw(["message 1"], "Session B"))).toThrow(
+    "relayedIdentity transcript snapshot differs",
+  );
 });
 
 test("the loopback model streams the turn's reply and records the turn", async () => {

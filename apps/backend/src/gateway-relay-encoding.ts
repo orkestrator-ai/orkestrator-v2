@@ -7,6 +7,13 @@ import {
   type RelayClientEncoder,
   type RelayEventSink,
 } from "./core/nodes/index.js";
+import { headerValueToString } from "./gateway-internals.js";
+import {
+  derivedProxyEtag,
+  mapIfNoneMatchForUpstream,
+  restoreDerivedEtag,
+  type MappedPreconditions,
+} from "./gateway-proxy-etag.js";
 import {
   DYNAMIC_GZIP_LEVEL,
   SSE_COMPRESSION_CHUNK_BYTES,
@@ -42,13 +49,47 @@ export function createRelayClientEncoder(
   response: ServerResponse,
 ): RelayClientEncoder {
   const context = () => responseCompressionContexts.get(response);
+  let previewPreconditions: MappedPreconditions | undefined;
+  const mergeVary = (headers: Record<string, string>, byEncoding = false) => {
+    const existing = headerValueToString(response.getHeader("vary"));
+    const vary = appendVary(existing ?? null, headers.vary ?? "");
+    if (vary.split(",").some((field) => field.trim() === "*")) headers.vary = "*";
+    else if (byEncoding) headers.vary = appendVary(vary, "Accept-Encoding");
+    else if (vary) headers.vary = vary;
+  };
   return {
+    prepareRequest(path, headers) {
+      if (path.startsWith("/__orkestrator/proxy/loopback/")) {
+        previewPreconditions = mapIfNoneMatchForUpstream(headers, "relay");
+      }
+    },
+    prepareResponse(status, headers) {
+      if (status === 304 && previewPreconditions) {
+        const previousTag = headers.etag;
+        restoreDerivedEtag(headers, previewPreconditions);
+        const negotiated = context();
+        mergeVary(
+          headers,
+          headers.etag !== previousTag || Boolean(negotiated && negotiated.mode !== "off"),
+        );
+      } else {
+        mergeVary(headers);
+      }
+    },
     negotiateBody(contentType, headers) {
       const negotiated = context();
       if (!negotiated || negotiated.mode === "off" || !isCompressibleContentType(contentType)) {
         return false;
       }
-      addEncodingVary(headers);
+      // An unrepresentable preview validator is still usable on the identity path.
+      if (
+        previewPreconditions &&
+        headers.etag &&
+        !derivedProxyEtag(headers.etag, "gzip", "relay")
+      ) {
+        return false;
+      }
+      mergeVary(headers, true);
       return negotiateEncoding(negotiated.acceptEncoding) !== "identity";
     },
     reserveBody: (bytes) => dynamicProxyCompressionBufferBudget.tryReserve(bytes),
@@ -61,7 +102,13 @@ export function createRelayClientEncoder(
       const out: OutgoingHttpHeaders = { ...headers };
       // Validators and digests computed over the leaf's identity bytes cannot
       // describe a body coded here.
-      if (prepared.encoding !== "identity") stripTransformedRepresentationHeaders(out);
+      if (prepared.encoding !== "identity") {
+        const etag = previewPreconditions
+          ? derivedProxyEtag(out.etag, prepared.encoding, "relay")
+          : null;
+        stripTransformedRepresentationHeaders(out);
+        if (etag) out.etag = etag;
+      }
       releaseReservationOnResponseSettled(target, releaseOnSettled);
       // negotiateBody already set Vary, including preserving a wildcard.
       writePreparedBody(target, status, out, { ...prepared, variesByEncoding: false });
@@ -71,7 +118,7 @@ export function createRelayClientEncoder(
       const out: Record<string, string> = { ...headers };
       delete out["content-length"];
       delete out["content-encoding"];
-      if (negotiated?.mode === "on") addEncodingVary(out);
+      mergeVary(out, negotiated?.mode === "on");
       const release =
         negotiated?.mode === "on" &&
         negotiateEncoding(negotiated.acceptEncoding, ["gzip", "identity"]) === "gzip"
@@ -92,12 +139,6 @@ export function createRelayClientEncoder(
       }
     },
   };
-}
-
-function addEncodingVary(headers: Record<string, string>): void {
-  if (!headers.vary?.split(",").some((field) => field.trim() === "*")) {
-    headers.vary = appendVary(headers.vary ?? null, "Accept-Encoding");
-  }
 }
 
 /** How long a closing compressed relay stream may take to flush what it was given. */

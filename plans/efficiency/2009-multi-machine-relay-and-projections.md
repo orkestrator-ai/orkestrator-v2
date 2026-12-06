@@ -111,31 +111,29 @@ No finding was wrong or already fixed; no box is struck.
 
 ### Measurements (two `dev:test` profiles on one host)
 
-`scripts/efficiency/relay-bytes.ts --command r2009-cmd --leaf r2009-leaf`.
-Both profiles ran headless with `--fixture --no-agent-credentials
+`scripts/efficiency/relay-bytes.ts --command <command-profile> --leaf <leaf-profile> --events 40`.
+Each profile ran headless with `--fixture --no-agent-credentials
 --no-host-seed --agent-platforms pi` and
 `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The leaf was attached over a
 loopback `https` route, so the leaf hop asked for `identity` after the
 change. The client sent `accept-encoding: gzip, br`; bytes are what arrived
 on the client socket.
 
-| Path | Before (2026-12-06T00:07Z) | After (2026-12-06T00:37Z) |
+Both builds used the same harness on 2026-12-06 at 02:25 UTC. The before
+profiles (`eff2009-old-cmd-4e4cb803`, `eff2009-old-leaf-4e4cb803`) ran
+the pinned commit `cd59fada5`. The after profiles
+(`eff2009-fix-cmd-4e4cb803`, `eff2009-fix-leaf-4e4cb803`) ran the
+review fixes over `deecdf529`.
+
+| Path | Before | After |
 | --- | --- | --- |
 | Relayed `read_local_file` of a 102,172-byte Markdown file (surrogate) | 102,172 identity | 37,914 `br` (−63%) |
-| Relayed `/__orkestrator/events`, 40 requested project updates | 8,531 identity | 716 gzip (−92%) |
-| Multiplexed `/__orkestrator/nodes/events`, 40 requested project updates | 8,280 identity | 721 gzip (−91%) |
+| Relayed `/__orkestrator/events`, 40 distinct delivered project updates | 7,043 identity | 932 gzip (−87%) |
+| Multiplexed `/__orkestrator/nodes/events`, 40 distinct delivered project updates | 8,785 identity | 1,053 gzip (−88%) |
 
-These historical event byte counts used a fixed collection window. Delivery
-of all 40 updates was not checked. The revised harness decodes SSE, counts
-distinct delivered project updates, and rejects incomplete samples. The real
-transcript baseline is recorded below.
-
-With the revised harness, a follow-up run on 2026-12-06 delivered 40 project
-events on each stream. The direct relay delivered 1,249 gzip bytes and
-decoded to 7,717 bytes. The multiplexed relay delivered 1,056 gzip bytes and
-decoded to 8,703 bytes. These totals include stream setup frames. The
-surrogate file read delivered 37,914 Brotli bytes and decoded to 102,172
-bytes.
+The totals include stream setup frames. The gzip streams decoded to 7,020
+and 8,785 bytes respectively. The harness counts distinct delivered project
+updates and rejects incomplete samples.
 
 ### Transcript baseline (two `dev:test` profiles, 2026-12-06)
 
@@ -169,8 +167,11 @@ bytes.
 | Leaf read directly, `identity` | 396,097 identity | 396,097 identity |
 
 Every read decoded to 396,097 bytes with the same SHA-256 of its `messages`
-(`4b398c05…`), before and after, relayed and direct, so the decoded
-responses match.
+(`4b398c05…`), before and after, relayed and direct. The review-fix harness
+also checks the full stable snapshot, excluding only the response envelope's
+sync token and reset reason. A fresh after-build 16-row sample sent 39,950
+Brotli bytes for 396,097 decoded bytes. The three snapshot digests matched
+(`2f702465…`).
 
 The first "after" run showed the relayed `/events` stream still identity:
 the leaf gateway marks its event streams `Cache-Control: no-store,
@@ -187,10 +188,14 @@ needs two machines). It stays under "Needs live evidence or user approval".
   client asked to have coded is held, within the dynamic proxy budget and
   the 48 MiB bound, then sent through `prepareCompressedBody` and
   `writePreparedBody`. A body the leaf coded is reserved at four times its
-  declared coded length, grown when it outgrows that, and compressed afresh.
+  declared coded length, grown in place, and compressed afresh. Declared
+  identity bodies fill a reserved buffer directly. Joining decoded chunks
+  requires enough budget for both copies, with identity streaming as fallback.
   A body without a declared length streams immediately. The reservation stays
   with the bytes until the response settles or a buffered fallback drains.
-  Eligible representations carry `Vary: Accept-Encoding`.
+  Eligible representations add `Accept-Encoding` to the gateway and leaf
+  variation. Compressed loopback previews retain conditional revalidation
+  through a validator specific to the relay hop.
 - **G-1, streams.** A relayed event stream and the multiplexed stream write
   through a `RelayEventSink`: gzip with `Z_SYNC_FLUSH` per write inside the
   eight streaming slots, or identity when no slot is free or the client did
@@ -216,8 +221,9 @@ needs two machines). It stays under "Needs live evidence or user approval".
   from an older node. Rows are fingerprinted per project, keyed by the list
   object, so an unchanged project is never serialised again.
 - **R-4.** `PortalStore` reads only the node a `node-summary-changed` names
-  (`get_node_summaries({ nodeIds })`). A reconnect, a registry or status
-  change, a rejected scoped read, a node it does not hold, or a node the
+  (`get_node_summaries({ nodeIds })`). Writes on warm and live leaf scopes
+  request that same scoped read. A reconnect, a registry or status change, a
+  rejected or malformed scoped read, a node it does not hold, or a node the
   answer omits reads everything. A change naming the command node itself reads nothing, since
   the portal holds no self summary. Equal nodes keep their objects, and an
   unchanged read publishes nothing. The provider now supplies a stable
@@ -306,3 +312,7 @@ needs two machines). It stays under "Needs live evidence or user approval".
 - 2026-12-06: took the real relayed transcript baseline on `cd59fada5` and
   `fce09b5c4` with `relay-transcript-bytes.ts` over two fresh profiles, then
   stopped and reset them.
+- 2026-12-06: reran the before and after SSE measurements with 40 confirmed
+  deliveries per route and build. Added regression coverage for cache
+  variation, preview 304s, buffer accounting and idle release, HTTP 413,
+  scoped portal reconciliation, and benchmark input and snapshot validation.

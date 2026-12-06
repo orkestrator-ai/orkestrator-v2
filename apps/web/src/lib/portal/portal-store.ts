@@ -242,7 +242,17 @@ export class PortalStore {
       this.fullPending = true;
       return;
     }
-    if (!value || !Array.isArray(value.nodes)) {
+    if (
+      !value ||
+      !Array.isArray(value.nodes) ||
+      value.nodes.some(
+        (node) =>
+          !node ||
+          typeof node.nodeId !== "string" ||
+          !Array.isArray(node.projects) ||
+          !Array.isArray(node.environments),
+      )
+    ) {
       this.fullPending = true;
       return;
     }

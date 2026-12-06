@@ -21,7 +21,7 @@
  *
  *   bun scripts/efficiency/relay-bytes.ts --command r2009-cmd --leaf r2009-leaf
  */
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { copyFileSync, readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -37,9 +37,8 @@ import { multiplexedFrameNode } from "@orkestrator/protocol/multiplexed-relay-ev
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 
 export type Status = {
-  status?: string;
-  browserUrl?: string;
-  authFile?: string;
+  browserUrl: string;
+  authFile: string;
   testProject?: string;
   dataDir?: string;
 };
@@ -53,18 +52,50 @@ export function argument(name: string, fallback?: string): string {
   return value;
 }
 
-export function profileStatus(profile: string): Status {
-  const command = spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], {
+function queryProfile(profile: string): SpawnSyncReturns<string> {
+  return spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], {
     cwd: repositoryRoot,
     encoding: "utf8",
   });
-  const status = JSON.parse(command.stdout) as Status;
-  if (status.status !== "ready") throw new Error(`profile ${profile} is not ready`);
+}
+
+export function profileStatus(
+  profile: string,
+  query: (profile: string) => Pick<SpawnSyncReturns<string>, "status" | "stdout"> = queryProfile,
+): Status {
+  const command = query(profile);
+  const notReady = () => new Error(`profile ${profile} is not a live agent-test profile`);
+  if (command.status !== 0) throw notReady();
+  const status = JSON.parse(command.stdout) as
+    | (Status & {
+        status?: string;
+        flavor?: string;
+        profile?: string;
+        live?: Record<string, boolean>;
+      })
+    | null;
+  const browserUrl = typeof status?.browserUrl === "string" && URL.parse(status.browserUrl);
+  if (
+    status?.status !== "ready" ||
+    status.flavor !== "agent-test" ||
+    status.profile !== profile ||
+    !["launcher", "vite", "electron", "backend"].every((name) => status.live?.[name] === true) ||
+    typeof status.authFile !== "string" ||
+    !path.isAbsolute(status.authFile) ||
+    !browserUrl ||
+    browserUrl.protocol !== "http:" ||
+    browserUrl.hostname !== "127.0.0.1" ||
+    !browserUrl.port ||
+    browserUrl.username ||
+    browserUrl.password
+  ) {
+    throw notReady();
+  }
   return status;
 }
 
 export function token(status: Status): string {
-  const value = (JSON.parse(readFileSync(status.authFile!, "utf8")) as { token?: unknown }).token;
+  const value = (JSON.parse(readFileSync(status.authFile, "utf8")) as { token?: unknown }).token;
   if (typeof value !== "string") throw new Error("the auth file has no token");
   return value;
 }
@@ -342,11 +373,11 @@ async function main(): Promise<void> {
   if (!Number.isSafeInteger(events) || events < 1 || events > 1000) {
     throw new Error("--events must be an integer between 1 and 1000");
   }
-  const commandBase = commandStatus.browserUrl!;
-  const leafBase = leafStatus.browserUrl!;
+  const commandBase = commandStatus.browserUrl;
+  const leafBase = leafStatus.browserUrl;
+  if (!leafStatus.testProject) throw new Error("The leaf profile requires a fixture project");
   const commandToken = token(commandStatus);
   const leafToken = token(leafStatus);
-  if (!leafStatus.testProject) throw new Error("The leaf profile requires a fixture project");
 
   const nodeId = await attachBenchmarkLeaf(commandBase, commandToken, leafBase, leafToken);
   await waitForConnectedLeaf(commandBase, commandToken, nodeId);

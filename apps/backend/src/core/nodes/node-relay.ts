@@ -130,10 +130,12 @@ export interface RelayEventSink {
  * as it always did.
  */
 export interface RelayClientEncoder {
+  prepareRequest(path: string, headers: Record<string, string>): void;
+  prepareResponse(status: number, headers: Record<string, string>): void;
   /** Marks negotiable responses with Vary and returns whether the client wants coding. */
   negotiateBody(contentType: string | null, headers: Record<string, string>): boolean;
   /** Reserves room for a held body in the gateway's shared buffer budget; null when full. */
-  reserveBody(bytes: number): (() => void) | null;
+  reserveBody(bytes: number): { (): void; resize(bytes: number): boolean } | null;
   /** Sends a whole body and takes ownership of its reservation through finish or close. */
   sendBody(
     response: ServerResponse,
@@ -326,23 +328,33 @@ async function pump(
 
 type HeldBody =
   | { kind: "complete"; body: Buffer }
-  | { kind: "overflow"; chunks: Array<Uint8Array | undefined>; nextChunk: Uint8Array | undefined }
+  | {
+      kind: "overflow";
+      chunks: Array<Uint8Array | undefined>;
+      nextChunk: Uint8Array | undefined;
+    }
   | { kind: "failed" };
 
 /**
- * Reads the whole body while it fits `limit`, which `grow` may raise (it
- * returns the new limit, or null when no more room is available); past it,
- * returns what it has so the rest can stream.
+ * Identity bodies fill the declared-size buffer. Coded bodies have no decoded
+ * length, so retain chunks and charge both copies before coalescing them.
  */
 async function holdBody(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   initialLimit: number,
+  coded: boolean,
   abort: AbortController,
-  grow: (needed: number) => number | null,
+  resize: (bytes: number) => boolean,
 ): Promise<HeldBody> {
   let limit = initialLimit;
-  const chunks: Uint8Array[] = [];
+  const destination = coded ? null : Buffer.allocUnsafe(initialLimit);
+  const chunks: Array<Uint8Array | undefined> = [];
   let size = 0;
+  const overflow = (nextChunk?: Uint8Array): HeldBody => ({
+    kind: "overflow",
+    chunks: destination && size ? [destination.subarray(0, size)] : chunks,
+    nextChunk,
+  });
   let idle: ReturnType<typeof setTimeout> | null = null;
   const arm = () => {
     if (idle) idle.refresh();
@@ -356,19 +368,37 @@ async function holdBody(
       arm();
       const { done, value } = await reader.read();
       if (done) {
-        return { kind: "complete", body: Buffer.concat(chunks, size) };
+        if (destination) return { kind: "complete", body: destination.subarray(0, size) };
+        if (chunks.length <= 1) {
+          const chunk = chunks[0];
+          const body = chunk
+            ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : Buffer.alloc(0);
+          return { kind: "complete", body };
+        }
+        if (!resize(size * 2)) return overflow();
+        const body = Buffer.allocUnsafe(size);
+        let offset = 0;
+        for (let index = 0; index < chunks.length; index += 1) {
+          const chunk = chunks[index]!;
+          body.set(chunk, offset);
+          offset += chunk.byteLength;
+          chunks[index] = undefined;
+        }
+        resize(size);
+        return { kind: "complete", body };
       }
       if (value.byteLength === 0) continue;
       const needed = size + value.byteLength;
-      if (chunks.length === MAX_RELAY_BUFFERED_CHUNKS) {
-        return { kind: "overflow", chunks, nextChunk: value };
-      }
+      if (chunks.length === MAX_RELAY_BUFFERED_CHUNKS) return overflow(value);
       if (needed > limit) {
-        const raised = grow(needed);
-        if (raised === null) return { kind: "overflow", chunks, nextChunk: value };
-        limit = raised;
+        if (!coded || needed > MAX_RELAY_BUFFERED_BYTES || !resize(needed)) {
+          return overflow(value);
+        }
+        limit = needed;
       }
-      chunks.push(value);
+      if (destination) destination.set(value, size);
+      else chunks.push(value);
       size = needed;
     }
   } catch {
@@ -379,9 +409,13 @@ async function holdBody(
 }
 
 async function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
+  if ((parseLength(request.headers["content-length"] ?? null) ?? 0) > limit) {
+    throw new Error("The relayed request is too large.");
+  }
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request) {
+  // Keep the socket open on an early exit so the 413 can reach the client.
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
     size += buffer.length;
     if (size > limit) throw new Error("The relayed request is too large.");
@@ -412,6 +446,7 @@ export async function relayHttp(
     try {
       body = await readBody(request, MAX_RELAYED_INVOKE_BYTES);
     } catch (error) {
+      response.setHeader("connection", "close");
       json(response, 413, { error: error instanceof Error ? error.message : "Too large" });
       return true;
     }
@@ -428,13 +463,15 @@ export async function relayHttp(
     }
   }
   const destination = new URL(parsed.path + url.search, target.baseUrl);
+  const requestHeaders = forwardedHeaders(request, target);
+  encoder?.prepareRequest(parsed.path, requestHeaders);
   const abort = new AbortController();
   response.on("close", () => abort.abort());
   let upstream: Response;
   try {
     upstream = await fetchImpl(destination, {
       method: request.method ?? "GET",
-      headers: forwardedHeaders(request, target),
+      headers: requestHeaders,
       // A view over the bytes as read, never a copy of up to 48 MiB.
       ...(body
         ? {
@@ -458,6 +495,7 @@ export async function relayHttp(
   upstream.headers.forEach((value, name) => {
     if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
   });
+  encoder?.prepareResponse(upstream.status, headers);
   if (encoder && upstream.body) {
     const handled = await relayEncoded(
       request,
@@ -556,25 +594,12 @@ async function relayEncoded(
   let releaseHeld = encoder.reserveBody(reservation);
   if (!releaseHeld) return false;
   const release = () => releaseHeld?.();
-  // Only a coded body may grow: an identity one said its size, and a body
-  // longer than that is streamed as it comes.
-  const grow = (needed: number): number | null => {
-    if (!coded || needed > MAX_RELAY_BUFFERED_BYTES) return null;
-    const next = Math.min(MAX_RELAY_BUFFERED_BYTES, needed * 2);
-    // The larger reservation is taken before the smaller one is let go, so the
-    // held bytes are never unaccounted for.
-    const raised = encoder.reserveBody(next);
-    if (!raised) return null;
-    releaseHeld?.();
-    releaseHeld = raised;
-    return next;
-  };
   const reader = body.getReader();
   try {
-    const held = await holdBody(reader, reservation, abort, grow);
+    const held = await holdBody(reader, reservation, coded, abort, releaseHeld.resize);
     if (held.kind === "complete") {
       if (!response.destroyed) {
-        await encoder.sendBody(response, status, headers, held.body, contentType, releaseHeld!);
+        await encoder.sendBody(response, status, headers, held.body, contentType, releaseHeld);
         releaseHeld = null; // The encoder now owns the reservation through finish or close.
       }
       return true;
@@ -616,11 +641,13 @@ async function relayEncoded(
     releaseHeld = null;
     if (abort.signal.aborted || response.destroyed) return true;
     // The read that crossed the bound is the first ordinary streaming chunk.
-    const ready = sink.write(held.nextChunk!);
-    held.nextChunk = undefined;
-    if (!ready) {
-      await sink.drained();
-      if (abort.signal.aborted || response.destroyed) return true;
+    if (held.nextChunk) {
+      const ready = sink.write(held.nextChunk);
+      held.nextChunk = undefined;
+      if (!ready) {
+        await sink.drained();
+        if (abort.signal.aborted || response.destroyed) return true;
+      }
     }
     if (await pump(reader, sink, abort.signal)) sink.end();
     return true;

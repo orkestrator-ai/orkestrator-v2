@@ -206,8 +206,11 @@ A command node's relay to a leaf (`/__orkestrator/nodes/<id>/…` in
 `apps/backend/src/core/nodes/node-relay.ts`, and the multiplexed
 `/__orkestrator/nodes/events`) compresses the client hop the same way, through
 `apps/backend/src/gateway-relay-encoding.ts`. A compressible body is held up
-to the dynamic proxy budget when the leaf declares a length. The reservation
-covers the response until it settles or a buffered fallback drains. A leaf's
+to the dynamic proxy budget when the leaf declares a length. Declared identity
+bodies fill one reserved buffer. Coded bodies grow their reservation in place
+and charge both copies before joining decoded chunks. If the budget cannot
+cover the join, the chunks stream as identity. The reservation covers the
+response until it settles or a buffered fallback drains. A leaf's
 coded answer is decoded by `fetch`, so any `content-encoding` sent is the
 command node's own. A response without a declared length streams immediately. An event stream is gzip,
 sync-flushed per write, inside the streaming slots. A leaf marks its event
@@ -218,6 +221,12 @@ responses. When the leaf route is
 on a LAN, loopback or tailnet address (`isLocalNetworkHost`), the relay asks
 the leaf for `identity`, so the leaf does not compress bytes the command node
 would decode at once.
+
+The relay combines the command gateway's CORS variation, the leaf's `Vary`
+and `Accept-Encoding` when coding varies. A wildcard takes precedence. A
+compressed relayed loopback preview uses the `ork-relay` suffix on its weak
+validator. On revalidation the relay removes its own suffix, leaving any
+validator from the leaf's proxy intact, and restores its validator on a 304.
 
 A proxied body the gateway compresses, or that the legacy browser preview
 route rewrites, no longer matches the upstream `ETag`, so the gateway sends a

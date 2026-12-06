@@ -9,6 +9,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { NODE_SUMMARY_CHANGED_EVENT, type NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
 import { portalStore } from "@/lib/portal/portal-store";
+import { invokeOnMachine } from "@/lib/portal/machine-scope";
 import { getWindowScope, resetWindowScopeForTests } from "@/lib/node-scope/app-window-scope";
 import { noteAuthoritativeRead } from "@/lib/node-scope/snapshot-sync";
 import type { MachineView } from "@/lib/federation/aggregate";
@@ -230,7 +231,7 @@ test("a reconnect queued behind a scoped read replaces stale membership", async 
   expect(portalStore.node(B)).toBe(heldB);
 });
 
-test.each(["rejected", "omitted"])(
+test.each(["rejected", "malformed envelope", "malformed row", "omitted"])(
   "a %s scoped read reconciles through a full read",
   async (failure) => {
     let membership: NodeSummary[] | undefined;
@@ -238,6 +239,8 @@ test.each(["rejected", "omitted"])(
       if (command !== "get_node_summaries" || !membership) return;
       if (!args.nodeIds) return { nodes: membership };
       if (failure === "rejected") throw new Error("temporary summary failure");
+      if (failure === "malformed envelope") return { nodes: null };
+      if (failure === "malformed row") return { nodes: [null] };
       return { nodes: [] };
     });
     renderInAppCommandScope(
@@ -260,6 +263,35 @@ test.each(["rejected", "omitted"])(
     expect(portalStore.node(A)?.environments[0]?.name).toBe("updated");
   },
 );
+
+test("a write through a warm leaf reads only that leaf's summary", async () => {
+  const { fake } = install();
+  renderInAppCommandScope(
+    <FederationProvider>
+      <span />
+    </FederationProvider>,
+  );
+  await loaded(fake);
+  const windowScope = getWindowScope();
+  const before = summaryReads(fake).length;
+  try {
+    await act(async () => {
+      windowScope.open({
+        role: "leaf",
+        client: new FakeNodeClient({ nodeId: A, invoke: { set_active_agent_account: {} } }),
+        tier: "warm",
+      });
+      await invokeOnMachine(A, "set_active_agent_account", {
+        platform: "claude",
+        accountId: "work",
+      });
+    });
+    await readsSettle(fake, before, [{ nodeIds: [A] }]);
+    expect(portalStore.getState().nodes).toHaveLength(2);
+  } finally {
+    await act(async () => windowScope.get(A)?.dispose());
+  }
+});
 
 test("changing one warm scope rebuilds only its overlay and renders only its reader", async () => {
   const { fake, datasets } = install();

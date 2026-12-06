@@ -2,12 +2,41 @@ import { afterEach, expect, test } from "bun:test";
 import { createServer, type RequestListener, type Server, type ServerResponse } from "node:http";
 import { constants, createGzip } from "node:zlib";
 
-import { attachBenchmarkLeaf, measureEventStream } from "../../scripts/efficiency/relay-bytes.js";
+import {
+  attachBenchmarkLeaf,
+  measureEventStream,
+  profileStatus,
+  token,
+} from "../../scripts/efficiency/relay-bytes.js";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { encodeMultiplexedNodeFrame } from "@orkestrator/protocol/multiplexed-relay-events";
 
 const LEAF = "bk_measurement" as BackendId;
 const servers: Server[] = [];
+
+test("a stale ready manifest is rejected before the benchmark reads credentials", () => {
+  const profile = {
+    profile: "fixture",
+    flavor: "agent-test",
+    status: "ready",
+    browserUrl: "http://127.0.0.1:1/",
+    authFile: "/nonexistent-relay-benchmark-auth-file",
+    live: { launcher: false, vite: true, electron: true, backend: true },
+  };
+  const stdout = JSON.stringify(profile);
+  for (const status of [1, 0]) {
+    expect(() => token(profileStatus("fixture", () => ({ status, stdout })))).toThrow(
+      "profile fixture is not a live agent-test profile",
+    );
+  }
+  const live = { ...profile, live: { ...profile.live, launcher: true } };
+  expect(profileStatus("fixture", () => ({ status: 0, stdout: JSON.stringify(live) }))).toEqual(
+    live,
+  );
+  expect(() =>
+    profileStatus("fixture", () => ({ status: 1, stdout: JSON.stringify(live) })),
+  ).toThrow("profile fixture is not a live agent-test profile");
+});
 
 async function serve(handler: RequestListener): Promise<string> {
   const server = createServer(handler);

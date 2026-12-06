@@ -96,6 +96,77 @@ function decoded(response: { headers: IncomingHttpHeaders; rawBody: Buffer }): s
 const LARGE = JSON.stringify({ result: { text: "relayed transcript line\n".repeat(4096) } });
 
 describe("relayed buffered responses (G-1)", () => {
+  test("keeps gateway Origin variation alongside leaf and compression variation", async () => {
+    let leafVary: string | undefined;
+    const leaf = await fakeLeaf((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "text/plain",
+        "content-length": Buffer.byteLength(LARGE),
+        "cache-control": "public, max-age=60",
+        ...(leafVary ? { vary: leafVary } : {}),
+      });
+      response.end(LARGE);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const url = new URL(
+      `/__orkestrator/nodes/${LEAF}/__orkestrator/proxy/loopback/1234/a`,
+      info.url,
+    );
+    const origin = url.origin;
+    const read = (encoding: string) =>
+      requestUrl(url.href, {
+        headers: { authorization: `Bearer ${info.token}`, origin, "accept-encoding": encoding },
+      });
+
+    for (const encoding of ["identity", "gzip"]) {
+      const reply = await read(encoding);
+      expect(reply.status).toBe(200);
+      expect(reply.headers["access-control-allow-origin"]).toBe(origin);
+      expect(reply.headers.vary).toBe("Origin, Accept-Encoding");
+      expect(reply.headers["content-encoding"] ?? "identity").toBe(encoding);
+    }
+    leafVary = "accept-language, origin";
+    expect((await read("gzip")).headers.vary).toBe("Origin, accept-language, Accept-Encoding");
+    leafVary = "*";
+    expect((await read("gzip")).headers.vary).toBe("*");
+  });
+
+  test("revalidates a compressed preview with its relay validator", async () => {
+    const leafTag = 'W/"asset,revision|ork:s:gzip"';
+    const leaf = await fakeLeaf((request, response) => {
+      const headers = { etag: leafTag, "cache-control": "public, max-age=0" };
+      if (request.headers["if-none-match"] === leafTag) {
+        response.writeHead(304, headers).end();
+        return;
+      }
+      response.writeHead(200, {
+        ...headers,
+        "content-type": "application/javascript",
+        "content-length": Buffer.byteLength(LARGE),
+      });
+      response.end(LARGE);
+    });
+    const { info } = await commandFor(leaf.baseUrl);
+    const url = new URL(
+      `/__orkestrator/nodes/${LEAF}/__orkestrator/proxy/loopback/1234/a.js`,
+      info.url,
+    );
+    const headers = { authorization: `Bearer ${info.token}`, "accept-encoding": "gzip" };
+    const first = await requestUrl(url.href, { headers });
+    expect(first.status).toBe(200);
+    expect(first.headers["content-encoding"]).toBe("gzip");
+    expect(decoded(first)).toBe(LARGE);
+    expect(first.headers.etag).toBe('W/"asset,revision|ork:s:gzip|ork-relay:w:gzip"');
+    const revalidated = await requestUrl(url.href, {
+      headers: { ...headers, "if-none-match": first.headers.etag! },
+    });
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.headers.etag).toBe(first.headers.etag);
+    expect(revalidated.headers.vary).toBe("Accept-Encoding");
+    expect(revalidated.rawBody.byteLength).toBe(0);
+    expect(leaf.seen.at(-1)?.headers["if-none-match"]).toBe(leafTag);
+  });
+
   test("a JSON answer over the threshold is compressed for a client that asked, and decodes to the leaf's body", async () => {
     const leaf = await fakeLeaf((_request, response) => {
       response.writeHead(200, {
@@ -510,8 +581,16 @@ describe("relayed invoke bodies (G-6)", () => {
       info.token,
       null,
       JSON.stringify({ command: "get_projects", args: { text: "x".repeat(49 * 1024 * 1024) } }),
-    ).catch(() => ({ status: 413 }));
+    );
     expect(oversized.status).toBe(413);
+    const declared = await requestUrl(invokeUrl(info.url), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${info.token}`,
+        "content-length": String(49 * 1024 * 1024),
+      },
+    });
+    expect(declared.status).toBe(413);
     expect(leaf.seen).toHaveLength(0);
   });
 });

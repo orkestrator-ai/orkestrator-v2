@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter, once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Writable } from "node:stream";
@@ -174,6 +174,7 @@ function relayBody(
   response: PausedResponse,
   budget: DynamicCompressionBufferBudget,
   fetchBody: (signal: AbortSignal) => ReadableStream<Uint8Array>,
+  headers: Record<string, string> = CODED_HEADERS,
 ) {
   const target = response as unknown as ServerResponse;
   responseCompressionContexts.set(target, { mode: "on", acceptEncoding: "gzip" });
@@ -185,18 +186,17 @@ function relayBody(
     () => ({ baseUrl: "https://leaf.test", headers: {} }),
     () => false,
     (async (_url: unknown, init: RequestInit) =>
-      new Response(fetchBody(init.signal!), { headers: CODED_HEADERS })) as typeof fetch,
+      new Response(fetchBody(init.signal!), { headers })) as typeof fetch,
     { ...encoder, reserveBody: (bytes) => budget.tryReserve(bytes) },
   );
 }
 
 function source(sizes: number[], close: boolean, cancel = () => {}) {
-  const chunks = sizes.map((size) => new Uint8Array(size).fill(97));
   return new ReadableStream<Uint8Array>(
     {
       pull(controller) {
-        const chunk = chunks.shift();
-        if (chunk) controller.enqueue(chunk);
+        const size = sizes.shift();
+        if (size !== undefined) controller.enqueue(new Uint8Array(size).fill(97));
         else if (close) controller.close();
       },
       cancel,
@@ -258,6 +258,79 @@ describe("relay buffer ownership", () => {
     expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
   });
 
+  test("a large identity body fills one reserved destination", async () => {
+    const budget = new DynamicCompressionBufferBudget();
+    const response = new PausedResponse(false);
+    const size = 47 * MiB;
+    const allocate = Buffer.allocUnsafe;
+    const allocations: number[] = [];
+    const spy = spyOn(Buffer, "allocUnsafe").mockImplementation((bytes) => {
+      if (bytes === size) allocations.push(budget.snapshot().activeBytes);
+      return allocate(bytes);
+    });
+    const concat = spyOn(Buffer, "concat");
+    try {
+      const finished = once(response, "finish");
+      await relayBody(response, budget, () => source([24 * MiB, 23 * MiB], true), {
+        "content-type": "text/plain",
+        "content-length": String(size),
+      });
+      expect(allocations).toEqual([size]);
+      expect(concat.mock.calls.some(([, bytes]) => bytes === size)).toBe(false);
+      expect(response.headers["content-encoding"]).toBe("gzip");
+      await finished;
+      expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+    } finally {
+      spy.mockRestore();
+      concat.mockRestore();
+    }
+  });
+
+  test.each(["default budget", "last count slot"])(
+    "a coded 6 MiB body grows to 32 MiB and coalesces within the %s",
+    async (scenario) => {
+      const budget =
+        scenario === "default budget"
+          ? new DynamicCompressionBufferBudget()
+          : new DynamicCompressionBufferBudget(2, 64 * MiB + KiB);
+      const unrelated = scenario === "last count slot" ? budget.tryReserve(KiB)! : null;
+      const response = new PausedResponse(true);
+      const allocate = Buffer.allocUnsafe;
+      const peaks: Array<ReturnType<typeof budget.snapshot>> = [];
+      const spy = spyOn(Buffer, "allocUnsafe").mockImplementation((bytes) => {
+        if (bytes === 32 * MiB) peaks.push(budget.snapshot());
+        return allocate(bytes);
+      });
+      try {
+        await relayBody(response, budget, () => source([20 * MiB, 12 * MiB], true), {
+          ...CODED_HEADERS,
+          "content-length": String(6 * MiB),
+        });
+        const otherBytes = unrelated ? KiB : 0;
+        const activeCount = unrelated ? 2 : 1;
+        expect(peaks).toEqual([{ activeCount, activeBytes: 64 * MiB + otherBytes }]);
+        expect(response.headers["content-encoding"]).toBe("gzip");
+        expect(budget.snapshot()).toEqual({ activeCount, activeBytes: 32 * MiB + otherBytes });
+      } finally {
+        spy.mockRestore();
+        const closed = once(response, "close");
+        response.destroy();
+        await closed;
+        unrelated?.();
+      }
+      expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+    },
+  );
+
+  test("streams the held chunks when a second copy would exceed the budget", async () => {
+    const budget = new DynamicCompressionBufferBudget(1, 80 * KiB);
+    const response = new PausedResponse(false);
+    await relayBody(response, budget, () => source([32 * KiB, 32 * KiB], true));
+    expect(response.headers["content-encoding"]).toBeUndefined();
+    expect(response.written).toBe(64 * KiB);
+    expect(budget.snapshot()).toEqual({ activeCount: 0, activeBytes: 0 });
+  });
+
   test("a body over the 48 MiB cap falls back to identity even with budget available", async () => {
     const budget = new DynamicCompressionBufferBudget(4, 128 * MiB);
     const response = new PausedResponse(false);
@@ -273,6 +346,7 @@ describe("relay buffer ownership", () => {
     const budget = new DynamicCompressionBufferBudget();
     const response = new PausedResponse(false);
     const reading = Promise.withResolvers<void>();
+    let first = true;
     try {
       const relayed = relayBody(
         response,
@@ -285,14 +359,20 @@ describe("relay buffer ownership", () => {
                   once: true,
                 });
               },
-              pull() {
-                reading.resolve();
+              pull(controller) {
+                if (first) {
+                  first = false;
+                  controller.enqueue(new Uint8Array(8 * KiB));
+                } else {
+                  reading.resolve();
+                }
               },
             },
             { highWaterMark: 0 },
           ),
       );
       await reading.promise;
+      expect(budget.snapshot()).toEqual({ activeCount: 1, activeBytes: 64 * KiB });
       expect(clock.advance()).toBe(1);
       await relayed;
       expect(response.status).toBe(502);

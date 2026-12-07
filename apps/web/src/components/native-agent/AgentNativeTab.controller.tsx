@@ -65,7 +65,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
 import { AgentModelPicker } from "@/components/chat/AgentModelPicker";
-import { AgentThinkingIndicator } from "@/components/chat/AgentThinkingIndicator";
+import { agentTurnActivityStatus } from "@/components/chat/AgentTurnStatusRow";
 import {
   approvalModeIconOption,
   ComposerIconPicker,
@@ -148,13 +148,11 @@ import { STARTUP_AGENT_TAB_ID } from "@/lib/startup-agent-handoff";
 import { ADDRESS_ALL_REVIEW_PROMPT } from "@orkestrator/protocol/git-workflow-prompts";
 import { attachAddressFindingsPromptEvidence } from "@/lib/chat/address-findings-prompt-evidence";
 import { findMultiReviewAddressFindingsReport } from "@/lib/multi-review-address-findings-tab";
+import { normalizeNativeMessages } from "@/lib/chat/native-message-adapters";
 import {
-  childBackgroundTasksByParent,
-  normalizeNativeMessages,
-  rowlessBackgroundTaskMessages,
-  withResumeCleanupNotices,
-} from "@/lib/chat/native-message-adapters";
-import { createClaudeBackgroundTaskDecorator } from "@/lib/chat/claude-background-task-states";
+  useBackgroundTaskRows,
+  useClaudeBackgroundTaskDecorator,
+} from "@/hooks/useAgentBackgroundTasks";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import { hideMachineOutputText } from "@orkestrator/protocol/structured-review-transcript";
 import {
@@ -317,7 +315,6 @@ import {
 const log = createLogger("web.native-agent");
 
 /** Stable identity so the transcript decoration memo cannot churn. */
-const EMPTY_BACKGROUND_TASKS: Record<string, never> = {};
 const EMPTY_PROJECTION_MESSAGES: NativeMessage[] = [];
 
 /** A goal turn's tile, or the row with a `/subork` carrier read back to the person's words. */
@@ -832,41 +829,34 @@ export function SharedNativeAgentController({
    * separate authoritative task snapshot. Joining them here is what lets both
    * render as the shared agent card, rather than as a provider-specific list
    * beside the transcript. Every other provider already states the lifecycle on
-   * the part itself, so this pass is a no-op for them.
+   * the part itself, so this pass is a no-op for them. A build pipeline stage
+   * runs the same hooks (`PipelineSessionTranscript`).
    */
-  const claudeBackgroundTasksById = useMemo(() => {
-    const tasks = platform === "claude" ? (projection?.backgroundTasks ?? []) : [];
-    if (tasks.length === 0) return EMPTY_BACKGROUND_TASKS;
-    return Object.fromEntries(tasks.map((task) => [task.id, task]));
-  }, [platform, projection?.backgroundTasks]);
-  // Whether the snapshot says no turn is running. A Claude subagent launch
-  // with no result and no live task is then not running either
-  // (agent-engines.md, "Sub-agent card states").
-  const claudeTurnSettled = projection?.turn.phase === "idle" || projection?.turn.phase === "error";
-  const claudeTurnStartedAt = projection?.turn.startedAt;
-  const [decorateClaudeTasks] = useState(createClaudeBackgroundTaskDecorator);
-  const decoratedMessages = useMemo(() => {
-    // How the last turn ended (a provider error, a stop) arrives with session
-    // state on the progressive path, beside the transcript rather than in it.
-    const source = withNativeTerminalMessages(
-      projection?.messages ?? EMPTY_PROJECTION_MESSAGES,
-      projection?.terminalMessages,
-    );
-    return platform === "claude"
-      ? decorateClaudeTasks(source, claudeBackgroundTasksById, {
-          turnSettled: claudeTurnSettled,
-          turnStartedAt: claudeTurnStartedAt,
-        })
-      : source;
-  }, [
-    claudeBackgroundTasksById,
-    claudeTurnSettled,
-    claudeTurnStartedAt,
-    decorateClaudeTasks,
+  // How the last turn ended (a provider error, a stop) arrives with session
+  // state on the progressive path, beside the transcript rather than in it.
+  const sourceMessages = useMemo(
+    () =>
+      withNativeTerminalMessages(
+        projection?.messages ?? EMPTY_PROJECTION_MESSAGES,
+        projection?.terminalMessages,
+      ),
+    [projection?.messages, projection?.terminalMessages],
+  );
+  const decorateClaudeTasks = useClaudeBackgroundTaskDecorator(
     platform,
-    projection?.messages,
-    projection?.terminalMessages,
-  ]);
+    projection?.backgroundTasks,
+    {
+      // Whether the snapshot says no turn is running. A Claude subagent launch
+      // with no result and no live task is then not running either
+      // (agent-engines.md, "Sub-agent card states").
+      turnSettled: projection?.turn.phase === "idle" || projection?.turn.phase === "error",
+      turnStartedAt: projection?.turn.startedAt,
+    },
+  );
+  const decoratedMessages = useMemo(
+    () => decorateClaudeTasks(sourceMessages),
+    [decorateClaudeTasks, sourceMessages],
+  );
   // One injected prompt can carry several batched messages; each one becomes
   // its own mail tile. A goal turn is the loop's text, never something the
   // user typed. Each presentation is cached on its source row, so a settled
@@ -1082,16 +1072,13 @@ export function SharedNativeAgentController({
    * never mentioned them. Deliberately not "whatever this tab happened to watch
    * go live": that answer would differ between tabs and reset on reload.
    */
-  const backgroundTaskRows = useMemo(
-    () => rowlessBackgroundTaskMessages(projection?.backgroundTasks ?? [], displayMessages),
-    [displayMessages, projection?.backgroundTasks],
-  );
   // The tasks an agent launched render inside that agent's card, wherever the
-  // transcript puts it; the rows above leave them out.
-  const childBackgroundTasks = useMemo(
-    () => childBackgroundTasksByParent(projection?.backgroundTasks ?? [], displayMessages),
-    [displayMessages, projection?.backgroundTasks],
+  // transcript puts it; the rowless rows leave them out.
+  const backgroundTaskTranscript = useBackgroundTaskRows(
+    displayMessages,
+    projection?.backgroundTasks,
   );
+  const childBackgroundTasks = backgroundTaskTranscript.childBackgroundTasks;
   /*
    * The transcript the reader sees, rowless tasks included. The announcement
    * reads it too: a live task is worth announcing whether or not the loaded
@@ -1134,13 +1121,8 @@ export function SharedNativeAgentController({
   // as the settled row it is and skip it (plan item 2004, U-7).
   const [sessionRowIdentity] = useState(() => new TranscriptRowIdentity<NativeMessage>());
   const transcriptMessages = useMemo(() => {
-    // Tasks Claude cleaned up on resume get one line in place of their rows.
-    const withNotices = withResumeCleanupNotices(
-      displayMessages,
-      projection?.backgroundTasks ?? [],
-    );
-    const base =
-      backgroundTaskRows.length === 0 ? withNotices : [...withNotices, ...backgroundTaskRows];
+    // Cleanup notices and a card for each rowless task (`useBackgroundTaskRows`).
+    const base = backgroundTaskTranscript.messages;
     const withCommands = userCommands.length === 0 ? base : withUserCommandRows(base, userCommands);
     const withRules =
       ruleSession.applications.length === 0
@@ -1155,9 +1137,7 @@ export function SharedNativeAgentController({
     );
   }, [
     sessionRowIdentity,
-    backgroundTaskRows,
-    displayMessages,
-    projection?.backgroundTasks,
+    backgroundTaskTranscript.messages,
     projection?.messageWindow?.canLoadEarlier,
     projection?.suborks,
     sessionGoal,
@@ -1676,13 +1656,9 @@ export function SharedNativeAgentController({
         <span role="status" className="text-xs">
           Reconnecting to {label}…
         </span>
-      ) : compacting ? (
-        <span role="status" className="agent-thinking-shimmer text-xs">
-          Compacting conversation…
-        </span>
-      ) : thinkingTokens ? (
-        <AgentThinkingIndicator agentName={label} thinkingTokens={thinkingTokens} />
-      ) : undefined,
+      ) : (
+        agentTurnActivityStatus(label, { compacting, thinkingTokens })
+      ),
     [
       compacting,
       data.environmentId,

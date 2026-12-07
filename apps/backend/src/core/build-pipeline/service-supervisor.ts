@@ -7,6 +7,7 @@ import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failu
  */
 import { randomUUID } from "node:crypto";
 import { dispatchWorkerMailTurn } from "./worker-mail.js";
+import { recordPipelineSessionActivity } from "./session-activity.js";
 import {
   dispatchUserMessageDuringBackgroundWork,
   userMessageDueDuringBackgroundWork,
@@ -728,6 +729,7 @@ export class BuildPipelineSupervisor {
       interruption,
       contextUsage,
       usagePending,
+      activity,
     } = observed.status;
     // Only the harness that was recorded as unreachable can clear its own
     // reconnect attempt. A stage transition resolves the *next* step's provider
@@ -894,6 +896,10 @@ export class BuildPipelineSupervisor {
       } else {
         clearBackgroundWait(session);
       }
+      // What the stage view draws beside the transcript: task cards and the
+      // turn's status line. A task starting or settling shows at once; output
+      // and token movement waits for the persist boundary below.
+      const activityChange = recordPipelineSessionActivity(session, activity, status === "running");
       // Viewers read the committed copy, which only a save changes, so the
       // transcript is looked at only when this pass may save it: a status
       // change, the persist boundary, or a shown stall warning that movement
@@ -940,7 +946,8 @@ export class BuildPipelineSupervisor {
         statusChanged ||
         waitChanged ||
         warningChanged ||
-        ((transcriptChanged || usageChanged) && persistDue)
+        activityChange.transition ||
+        ((transcriptChanged || usageChanged || activityChange.changed) && persistDue)
       ) {
         session.messagesPersistedAt = new Date().toISOString();
         await this.ctx.save(pipeline, record.revision);
@@ -951,6 +958,8 @@ export class BuildPipelineSupervisor {
     const wasRunning = session.status === "running";
     session.status = "idle";
     clearBackgroundWait(session);
+    // The last task states stay, so the finished stage shows how each ended.
+    const activityChanged = recordPipelineSessionActivity(session, activity, false).changed;
     const completionChanged = session.completedAt === undefined;
     session.completedAt ??= new Date().toISOString();
     delete pipeline.stallWarning;
@@ -990,6 +999,7 @@ export class BuildPipelineSupervisor {
       completionChanged ||
       transcriptChanged ||
       usageChanged ||
+      activityChanged ||
       previousUsagePolls !== session.usageFinalizationPolls
     ) {
       // The turn is over, so this is the final transcript. Persist it now

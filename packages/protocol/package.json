@@ -163,6 +163,7 @@
     "./build-pipeline-long-checks": "./src/build-pipeline-long-checks.ts",
     "./build-pipeline-notes": "./src/build-pipeline-notes.ts",
     "./build-pipeline-stage-instructions": "./src/build-pipeline-stage-instructions.ts",
+    "./build-pipeline-session-activity": "./src/build-pipeline-session-activity.ts",
     "./connections": "./src/connections.ts",
     "./device-catalogue": "./src/device-catalogue.ts",
     "./container-host-reachability": "./src/container-host-reachability.ts",

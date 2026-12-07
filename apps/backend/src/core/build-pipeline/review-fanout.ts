@@ -88,6 +88,7 @@ import {
   deferPipelineSessionUsage,
   sharedTranscriptRead,
 } from "./session-usage.js";
+import { recordPipelineSessionActivity } from "./session-activity.js";
 import {
   AmbiguousPromptDispatchError,
   ProviderDispatchPreparationError,
@@ -1450,6 +1451,7 @@ export class BuildPipelineReviewFanout {
       interruption,
       contextUsage,
       usagePending,
+      activity,
     } = await readProviderStatus(
       provider,
       consolidation.providerSessionId,
@@ -1471,7 +1473,14 @@ export class BuildPipelineReviewFanout {
     const completionChanged = observedStatus === "idle" && session.completedAt === undefined;
     if (observedStatus === "idle") session.completedAt ??= reviewFanoutNowIso();
     if (turnEnded) this.settleConsolidationArtifactTurn(pipeline, consolidation);
-    if (status !== "running" || persistDue || statusChanged) {
+    // Task cards and the turn's status line for the stage view, as the main
+    // supervisor keeps them (`recordPipelineSessionActivity`).
+    const activityChange = recordPipelineSessionActivity(session, activity, status === "running");
+    const transcriptLook = status !== "running" || persistDue || statusChanged;
+    // A task starting or settling shows at once; any other change rides the
+    // transcript look below, which saves it.
+    if (activityChange.transition && !transcriptLook) await this.save(pipeline);
+    if (transcriptLook) {
       const transcript = sharedTranscriptRead(provider, consolidation.providerSessionId);
       const changed = await this.deps.refreshMovedTranscript(session, provider, {
         force: turnEnded,
@@ -1485,7 +1494,7 @@ export class BuildPipelineReviewFanout {
         contextUsage,
         transcript.taken(),
       );
-      if (changed || statusChanged || completionChanged || usageChanged) {
+      if (changed || statusChanged || completionChanged || usageChanged || activityChange.changed) {
         session.status = observedStatus;
         session.messagesPersistedAt = reviewFanoutNowIso();
         await this.save(pipeline);

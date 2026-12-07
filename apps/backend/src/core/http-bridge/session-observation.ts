@@ -1,7 +1,12 @@
 import type { NativeAgentContextUsage } from "@orkestrator/protocol/native-agent";
 import type { ProviderSessionObservation } from "../agent-provider-contract.js";
 import type { HttpBridgeAgent } from "./catalog.js";
-import { claudeBackgroundObservation, claudeReadOnlySandboxObservation } from "./claude-runtime.js";
+import { bridgeBackgroundTasks } from "./acp-session-state.js";
+import {
+  claudeBackgroundObservation,
+  claudeReadOnlySandboxObservation,
+  claudeTurnActivityFromPayload,
+} from "./claude-runtime.js";
 import { throwExplainedTurnFailure } from "./transport.js";
 
 /**
@@ -34,5 +39,29 @@ export function sessionObservationFromSnapshot(
       : {}),
     ...claudeBackgroundObservation(body, status),
     ...claudeReadOnlySandboxObservation(body),
+    ...sessionActivityFromSnapshot(agent, body),
+  };
+}
+
+/**
+ * The tasks and turn activity a `/session/:id` body reports, normalized the
+ * way the interactive projection normalizes them, so a workflow view can draw
+ * the same cards. Only what the body carries: a body with no task record says
+ * nothing about tasks, while an empty record says there are none.
+ */
+function sessionActivityFromSnapshot(
+  agent: HttpBridgeAgent,
+  body: Record<string, unknown>,
+): Pick<ProviderSessionObservation, "activity"> {
+  const turn = claudeTurnActivityFromPayload(body);
+  const reportsTasks = body.backgroundTasks !== undefined && body.backgroundTasks !== null;
+  if (!reportsTasks && !turn) return {};
+  return {
+    activity: {
+      ...(reportsTasks
+        ? { backgroundTasks: bridgeBackgroundTasks(agent, body.backgroundTasks) ?? [] }
+        : {}),
+      ...(turn ? { turn } : {}),
+    },
   };
 }

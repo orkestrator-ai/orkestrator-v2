@@ -23,6 +23,7 @@ import { validationRun } from "../../apps/web/src/components/build-pipeline/pipe
 import { usePrMonitorStore } from "../../apps/web/src/stores/prMonitorStore";
 import { useFlowGraphViewStore } from "../../apps/web/src/stores/flowGraphViewStore";
 import type { Environment } from "../../apps/web/src/types";
+import type { NativeAgentBackgroundTaskSummary } from "@orkestrator/protocol/native-agent";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
 
 /**
@@ -49,6 +50,10 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  *   "Restart reviewer" with the rewind the real one records.
  * - `error-notice`: a failed pipeline with multi-line diagnostics.
  *   `&unbrokenError` starts with a single long error token instead.
+ *
+ * `&stageActivity=waiting` gives the current session a turn that ended while
+ * an agent and a shell task it launched still run; `&stageActivity=compacting`
+ * a running turn that is compacting.
  *
  * `&longTranscript` gives the current session a transcript that overflows its
  * inspector; `&longTranscript=report` also files a review report in its footer;
@@ -933,6 +938,61 @@ function TabRecorder({ onOpen }: { onOpen: (options: CreateTabOptions) => void }
   return null;
 }
 
+/** What the supervisor keeps of a stage's agent at work (`PipelineSession.activity`). */
+function withStageActivity(pipeline: BuildPipeline, kind: string) {
+  const session = pipeline.sessions[pipeline.currentSessionIndex]!;
+  const launched = new Date(Date.now() - 4 * 60_000).toISOString();
+  session.status = "running";
+  session.turnStartedAt = new Date(Date.now() - 6 * 60_000).toISOString();
+  session.messages = [
+    message(
+      "activity-1",
+      "I'll run the full comparison in the background and review the bridge meanwhile.",
+    ),
+    {
+      id: "activity-2",
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-invocation",
+          content: "Agent",
+          toolName: "Agent",
+          toolUseId: "toolu_review",
+          backgroundTaskId: "agent-review",
+          toolState: "success",
+          toolArgs: { description: "Review the bridge changes", run_in_background: true },
+        },
+      ],
+    },
+    message("activity-3", "Both are running. I'll check the comparison output when it finishes."),
+  ];
+  const backgroundTasks: NativeAgentBackgroundTaskSummary[] = [
+    {
+      id: "agent-review",
+      status: "running",
+      kind: "agent",
+      description: "Review the bridge changes",
+      toolUseId: "toolu_review",
+      startedAt: launched,
+    },
+    {
+      id: "bash-compare",
+      status: "running",
+      kind: "shell",
+      description: "Run the full transcript comparison",
+      command: "bun scripts/compare-transcripts.ts --all",
+      startedAt: launched,
+      outputTail: "Compared 390 of 644 sessions",
+    },
+  ];
+  if (kind === "compacting") {
+    session.activity = { backgroundTasks, turn: { compacting: true } };
+    return;
+  }
+  session.awaitingBackgroundWork = true;
+  session.activity = { backgroundTasks };
+}
+
 /** Seeds the stores and the fake backend before the first render. */
 function seed(): BuildPipeline {
   const params = new URLSearchParams(window.location.search);
@@ -980,6 +1040,8 @@ function seed(): BuildPipeline {
       session.reviewReport = TEST_STRUCTURED_REVIEW_REPORT;
     }
   }
+  const stageActivity = params.get("stageActivity");
+  if (stageActivity) withStageActivity(pipeline, stageActivity);
   installBackend(pipeline);
   if (params.has("autoSteer")) {
     const { config } = appCommandStore(useConfigStore.def).getState();

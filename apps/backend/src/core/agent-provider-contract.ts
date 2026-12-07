@@ -79,6 +79,13 @@ export type ProviderActivityBatchEntry = ProviderActivityObservation | "unavaila
 export type ProviderExecutionMode = "plan" | "build";
 export type ProviderAgent = AgentInteractionProvider;
 
+/** See {@link ProviderSessionObservation.activity}. */
+export interface ProviderSessionActivity {
+  /** Absent when the read carried no task record; empty when it reported none. */
+  backgroundTasks?: NativeAgentBackgroundTaskSummary[];
+  turn?: NativeAgentTurnActivity;
+}
+
 export interface ProviderSessionObservation {
   status: ProviderStatus;
   /** Request-scoped completion proof; never evidence of prompt dispatch. */
@@ -93,6 +100,14 @@ export interface ProviderSessionObservation {
    * awaiting this turn's result must keep supervising it.
    */
   backgroundWorkLive?: boolean;
+  /**
+   * What the session is doing beyond its transcript, as the snapshot that
+   * answered this read reported it: background tasks and the running turn's
+   * activity. Present only from a provider whose read carries the snapshot
+   * (the HTTP bridges); a workflow keeps it so its view can draw what an
+   * interactive tab draws. Absent when the read reported neither.
+   */
+  activity?: ProviderSessionActivity;
   /** Released Claude dispatches whose query is still awaiting its root continuation. */
   retainedContinuationRequestIds?: string[];
   /**

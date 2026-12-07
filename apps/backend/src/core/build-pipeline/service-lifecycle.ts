@@ -784,9 +784,13 @@ export class BuildPipelineLifecycle {
       }
       if (candidate.validationRun && !candidate.reviewPackage) return;
       const session = sessionForCurrentPhase(candidate);
+      // Persist the selected target with the resumed dispatch. Saving the
+      // phase or target on its own could leave a legacy turn eligible to
+      // complete before it ever received the new prompt.
+      if (session?.status !== "idle" || session.phase !== sessionPhaseFor(phase)) return;
       const targetBranch =
         phase === "creating-pr" && candidate.delivery?.policy !== "push-no-pr"
-          ? await this.recovery.pinShipTarget(candidate)
+          ? await this.recovery.selectShipTarget(candidate)
           : (candidate.reviewPackage?.targetBranch ??
             defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(candidate.projectId)));
       const resumePrompt = resumePromptFor(phase, {
@@ -795,7 +799,7 @@ export class BuildPipelineLifecycle {
         deliveryPolicy: candidate.delivery?.policy,
       });
       const prompt = resumePrompt ? withUnattendedPolicy(resumePrompt) : null;
-      if (prompt && session?.status === "idle" && session.phase === sessionPhaseFor(phase)) {
+      if (prompt) {
         const requestId = randomUUID();
         const startedAt = new Date().toISOString();
         // An Address session resumes with a result slot only when it was

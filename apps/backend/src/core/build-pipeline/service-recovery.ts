@@ -447,14 +447,13 @@ export class BuildPipelineRecovery {
     });
   }
 
-  /** Persists the target before dispatch. A new or resumed turn receives this target. */
-  async pinShipTarget(pipeline: BuildPipeline): Promise<string> {
+  /** Selects a target to save together with the new or resumed turn. */
+  async selectShipTarget(pipeline: BuildPipeline): Promise<string> {
     if (pipeline.delivery?.targetBranch) return pipeline.delivery.targetBranch;
     const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
     const targetBranch = defaultPrTargetBranch(repository);
     pipeline.delivery ??= { policy: "open-pr", decidedAt: new Date().toISOString() };
     pipeline.delivery.targetBranch = targetBranch;
-    await this.ctx.save(pipeline, pipeline.backendRevision);
     return targetBranch;
   }
 

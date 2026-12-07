@@ -1701,7 +1701,7 @@ export class BuildPipelineSupervisor {
         (sessionPhase === "pr" && pipeline.delivery?.policy !== "push-no-pr") ||
         sessionPhase === "resolve-conflicts"
       ) {
-        await this.recovery.pinShipTarget(pipeline);
+        await this.recovery.selectShipTarget(pipeline);
       }
       if (sessionPhase === "build") {
         await this.recovery.updateKanbanLifecycle(

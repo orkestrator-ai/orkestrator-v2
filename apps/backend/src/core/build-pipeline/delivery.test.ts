@@ -159,6 +159,40 @@ describe("delivery after a passed Verify", () => {
     },
   );
 
+  test("resuming a paused Ship keeps the base it was dispatched with", async () => {
+    await withService(async (service, storage, provider, _invocations, controls) => {
+      await storage.updateRepositoryConfig("project-1", {
+        defaultBranch: "main",
+        prBaseBranch: "dev",
+      });
+      const started = await service.start(startInput());
+      provider.runningPhases.add("pr");
+      await advanceUntil(
+        service,
+        storage,
+        started.id,
+        (snapshot) => snapshot.phase === "creating-pr",
+      );
+      await service.pause(started.id);
+      provider.runningPhases.delete("pr");
+      await storage.updateRepositoryConfig("project-1", {
+        defaultBranch: "main",
+        prBaseBranch: "release",
+      });
+      await service.resume(started.id);
+      await service.advanceNow(started.id);
+      const resumed = provider.sent.find(({ prompt }) =>
+        prompt.includes("Resume creating the pull request"),
+      );
+      expect(resumed?.prompt).toContain("gh pr edit --base dev");
+
+      controls.detection = { ...controls.detection!, baseBranch: "dev" };
+      const result = await advanceUntil(service, storage, started.id, finished);
+      expect(result.phase).toBe("complete");
+      expect(result.delivery?.targetBranch).toBe("dev");
+    });
+  });
+
   test("Ship will not close the ticket for a PR merged into another branch", async () => {
     await withService(async (service, storage, _provider, invocations, controls) => {
       await storage.updateRepositoryConfig("project-1", {

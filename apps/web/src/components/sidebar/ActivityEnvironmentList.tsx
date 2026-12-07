@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Boxes, FolderGit2, Plus } from "lucide-react";
 import { UnreadBellIcon } from "@/components/environments/UnreadBellIcon";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -118,6 +119,28 @@ export interface ActivityCreateTarget {
   onSelect: () => void;
 }
 
+/** Rows shaped like environment rows, while the environment lists are read. */
+function ActivitySkeletonRows() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading environments"
+      data-testid="activity-skeleton"
+      className="flex flex-col gap-1 px-3 pt-2"
+    >
+      {["w-36", "w-28", "w-32"].map((width) => (
+        <div key={width} className="flex h-11 items-center gap-2">
+          <Skeleton className="size-2 shrink-0 rounded-full" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <Skeleton className={cn("h-2.5", width)} />
+            <Skeleton className="h-2 w-20" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** One row of the activity list: its content and how its frame looks. */
 export interface ActivityListRow {
   key: string;
@@ -141,6 +164,7 @@ export function ActivityEnvironmentList({
   waitingCount,
   homes,
   rows,
+  loading = false,
 }: {
   testId: string;
   createTargets: readonly ActivityCreateTarget[];
@@ -148,6 +172,12 @@ export function ActivityEnvironmentList({
   waitingCount: number;
   homes: ReactNode;
   rows: readonly ActivityListRow[];
+  /**
+   * Some environment list has not been read yet. With no rows, the list shows
+   * skeleton rows rather than "No environments yet", which only a read can
+   * establish.
+   */
+  loading?: boolean;
 }) {
   return (
     <div data-testid={testId}>
@@ -224,7 +254,9 @@ export function ActivityEnvironmentList({
         </div>
       </div>
       {homes}
-      {rows.length === 0 ? (
+      {rows.length === 0 && loading ? (
+        <ActivitySkeletonRows />
+      ) : rows.length === 0 ? (
         <div className="px-4 py-8 text-center text-sm text-muted-foreground">
           No environments yet
         </div>

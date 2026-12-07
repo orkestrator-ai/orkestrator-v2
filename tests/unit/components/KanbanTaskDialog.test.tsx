@@ -95,7 +95,7 @@ const updateTaskContentMock = mock(
 );
 const deleteTaskMock = mock(async (_taskId: string) => {});
 const moveTaskMock = mock(async (_taskId: string, _status: KanbanTask["status"]) => {});
-const addCommentMock = mock(async (_taskId: string, _text: string) => {});
+const addCommentMock = mock(async (_taskId: string, _text: string) => true);
 const deleteCommentMock = mock(async (_taskId: string, _commentId: string) => {});
 const addImageMock = mock(async (_taskId: string, _filename: string, _data: string) => {});
 const deleteImageMock = mock(async (_taskId: string, _imageId: string) => {});
@@ -1422,6 +1422,28 @@ describe("KanbanTaskDialog", () => {
     expect(input.value).toBe("");
   });
 
+  test("puts a comment back in the box when saving it fails", async () => {
+    addCommentMock.mockImplementationOnce(async () => false);
+    renderInAppCommandScope(<KanbanTaskDialog task={makeTask()} open onOpenChange={() => {}} />);
+    const input = screen.getByPlaceholderText("Add a comment...") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Will not save" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("");
+    await waitFor(() => expect(input.value).toBe("Will not save"));
+  });
+
+  test("shows a comment still being saved without a delete button", () => {
+    const task = makeTask({
+      comments: [
+        { id: "pending-comment:1", text: "On its way", createdAt: "2026-12-07T00:00:00.000Z" },
+      ],
+    });
+    renderInAppCommandScope(<KanbanTaskDialog task={task} open onOpenChange={() => {}} />);
+    const comment = screen.getByText("On its way").closest("li")!;
+    expect(within(comment).getByText("Saving…")).toBeTruthy();
+    expect(within(comment).queryByRole("button", { name: "Delete comment" }) === null).toBe(true);
+  });
+
   test("renders real comment links and opens them through the backend wrapper", () => {
     renderInAppCommandScope(
       <KanbanTaskDialog
@@ -1679,7 +1701,7 @@ describe("KanbanTaskDialog", () => {
     expect(addImageMock).not.toHaveBeenCalled();
   });
 
-  test("reports when task creation for a build returns no id", async () => {
+  test("does not start a build when task creation returns no id", async () => {
     addTaskMock.mockImplementationOnce(async () => "");
     renderInAppCommandScope(
       <KanbanTaskDialog task={null} open onOpenChange={() => {}} createForProjectId="project-1" />,
@@ -1689,7 +1711,9 @@ describe("KanbanTaskDialog", () => {
     });
     launchBuild("Container");
 
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("Failed to create task"));
+    // The store reports a failed create itself; the dialog only stops.
+    await waitFor(() => expect(addTaskMock).toHaveBeenCalled());
+    expect(toastErrorMock).not.toHaveBeenCalledWith("Failed to create task");
     expect(startBuildMock).not.toHaveBeenCalled();
   });
 
@@ -2439,7 +2463,9 @@ describe("KanbanTaskDialog", () => {
 
     launchBuild("Container");
 
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("Failed to create task"));
+    // The store reports a failed create itself; the dialog only stops.
+    await waitFor(() => expect(addTaskMock).toHaveBeenCalled());
+    expect(toastErrorMock).not.toHaveBeenCalledWith("Failed to create task");
     expect(startBuildMock).not.toHaveBeenCalled();
     await waitFor(() => expect(buildButton().disabled).toBe(false));
     expect(

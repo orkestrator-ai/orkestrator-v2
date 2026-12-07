@@ -16,6 +16,7 @@ import {
   serializedInitialPromptAttachmentBytes,
 } from "@orkestrator/protocol/initial-prompt-attachments";
 import { useState, useCallback, useRef, useEffect, useEffectEvent, useMemo } from "react";
+import { useDelayedFlag } from "@/hooks/useDelayedFlag";
 import {
   Dialog,
   DialogContent,
@@ -288,20 +289,6 @@ function mapFeatureModels(
     pr: map(models.pr),
     resolve: map(models.resolve),
   };
-}
-
-/** `value` once it has held for `delayMs`; `null` at once when it goes. */
-function useDelayed(value: string | null, delayMs: number): string | null {
-  const [shown, setShown] = useState<string | null>(null);
-  useEffect(() => {
-    if (value === null) return;
-    const timer = setTimeout(() => setShown(value), delayMs);
-    return () => {
-      clearTimeout(timer);
-      setShown(null);
-    };
-  }, [delayMs, value]);
-  return shown === value ? shown : null;
 }
 
 interface CreateEnvironmentDialogProps {
@@ -1987,7 +1974,12 @@ export function CreateEnvironmentDialog({
         (!featureName.trim() && !initialPrompt.trim())));
 
   // Named only when it takes a while, so an ordinary switch changes nothing here.
-  const connectingTo = useDelayed(switchingTo, CONNECTING_LABEL_DELAY_MS);
+  // A quick switch never shows "Connecting to…"; a slow one names the
+  // machine being reached until the switch ends.
+  const showConnecting = useDelayedFlag(switchingTo !== null, {
+    delayMs: CONNECTING_LABEL_DELAY_MS,
+  });
+  const connectingTo = showConnecting ? switchingTo : null;
 
   // Plain Enter never submits: multi-line fields take it as a newline, and a
   // single-line field (the name, ports) would otherwise submit the form

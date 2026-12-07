@@ -15,6 +15,7 @@ import { defineScopedStore } from "@/lib/node-scope/scoped-store";
 import { scopedStoreHook } from "@/lib/node-scope/scoped-store";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { createLogger, formatLogError } from "@/lib/logger";
+import { DEFAULT_TICKET_KIND, parseTicketMarkdown } from "@orkestrator/protocol/ticket-sections";
 
 const log = createLogger("web.kanban");
 
@@ -65,6 +66,39 @@ export type KanbanBuildStart =
 /** Bound on remembered build starts; the oldest is dropped first. */
 export const MAX_KANBAN_BUILD_STARTS = 256;
 
+/**
+ * Boards remembered for a quick return, the open one included. Leaving a
+ * board keeps its last cards; the least recently opened is dropped first.
+ */
+export const MAX_CACHED_KANBAN_BOARDS = 4;
+
+const PENDING_TICKET_PREFIX = "pending-ticket:";
+const PENDING_COMMENT_PREFIX = "pending-comment:";
+
+/**
+ * Whether `id` names a ticket shown before the backend has created it. The
+ * backend assigns ticket ids: such an id must never reach a backend call, a
+ * link or a drag.
+ */
+export function isPendingTicketId(id: string): boolean {
+  return id.startsWith(PENDING_TICKET_PREFIX);
+}
+
+/** Whether `id` names a comment shown before the backend has saved it. */
+export function isPendingCommentId(id: string): boolean {
+  return id.startsWith(PENDING_COMMENT_PREFIX);
+}
+
+function temporaryId(prefix: string): string {
+  return `${prefix}${crypto.randomUUID()}`;
+}
+
+/**
+ * Where the open board's cards came from: nothing yet, the board's cards from
+ * the last visit (possibly stale until the read answers), or a read.
+ */
+export type KanbanTasksSource = "none" | "cache" | "backend";
+
 export interface KanbanState {
   tasks: KanbanTask[];
   /** Background build starts by ticket id, for this window only (never persisted). */
@@ -72,6 +106,8 @@ export interface KanbanState {
   isLoading: boolean;
   currentProjectId: string | null;
   taskLoadResult: "loaded" | "failed" | null;
+  /** Where `tasks` came from for `currentProjectId`. */
+  tasksSource: KanbanTasksSource;
   notes: string;
   notesLoading: boolean;
   /** A successful snapshot exists for currentNotesProjectId, even during refresh. */
@@ -94,6 +130,11 @@ export interface KanbanState {
 
   // Task actions
   loadTasks: (projectId: string) => Promise<void>;
+  /**
+   * Shows the ticket at once under a temporary id, then replaces it with the
+   * backend's record. Resolves to the backend's id, or undefined (after a
+   * toast, with the card removed) when creating failed.
+   */
   addTask: (projectId: string, title: string, description: string) => Promise<string | undefined>;
   updateTask: (
     taskId: string,
@@ -121,7 +162,8 @@ export interface KanbanState {
   pendingBuildStatusClear: (taskId: string) => Promise<void> | undefined;
   deleteTask: (taskId: string) => Promise<void>;
   moveTask: (taskId: string, newStatus: KanbanStatus) => Promise<void>;
-  addComment: (taskId: string, text: string) => Promise<void>;
+  /** Appends the comment at once; resolves false (after a toast, comment removed) on failure. */
+  addComment: (taskId: string, text: string) => Promise<boolean>;
   deleteComment: (taskId: string, commentId: string) => Promise<void>;
   addImage: (taskId: string, filename: string, data: string) => Promise<void>;
   deleteImage: (taskId: string, imageId: string) => Promise<void>;
@@ -168,12 +210,51 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
   const requestedStatusRevisions = new Map<string, number>();
   const clearingBuildStatuses = new Map<string, Promise<void>>();
   let taskLoadSequence = 0;
+  /**
+   * The last cards of recently opened boards, least recently opened first
+   * (`MAX_CACHED_KANBAN_BOARDS`). The open board's entry is refreshed when
+   * the user leaves it.
+   */
+  const cachedBoards = new Map<string, KanbanTask[]>();
+  /** Advances whenever `tasks` changes to another project's board. */
+  let boardGeneration = 0;
+  /** Tickets removed on screen whose delete has not answered yet. */
+  const pendingDeletes = new Set<string>();
+  /** Comments shown on screen whose save has not answered yet, by ticket. */
+  const pendingComments = new Map<string, KanbanComment[]>();
+
+  const rememberBoard = (projectId: string, tasks: readonly KanbanTask[]) => {
+    cachedBoards.delete(projectId);
+    cachedBoards.set(
+      projectId,
+      tasks.filter((task) => task.projectId === projectId && !isPendingTicketId(task.id)),
+    );
+    while (cachedBoards.size > MAX_CACHED_KANBAN_BOARDS) {
+      const oldest = cachedBoards.keys().next().value;
+      if (oldest === undefined) break;
+      cachedBoards.delete(oldest);
+    }
+  };
+
+  /** A read's tickets with this window's unanswered edits laid over them. */
+  const withPendingEdits = (tasks: readonly KanbanTask[]): KanbanTask[] =>
+    tasks
+      .filter((task) => !pendingDeletes.has(task.id))
+      .map((task) => {
+        const comments = pendingComments.get(task.id);
+        if (!comments?.length) return task;
+        const saved = new Set(task.comments.map((comment) => comment.id));
+        const unsaved = comments.filter((comment) => !saved.has(comment.id));
+        return unsaved.length ? { ...task, comments: [...task.comments, ...unsaved] } : task;
+      });
+
   return {
     tasks: [],
     buildStarts: new Map(),
     isLoading: false,
     currentProjectId: null,
     taskLoadResult: null,
+    tasksSource: "none",
     notes: "",
     notesLoading: false,
     notesLoaded: false,
@@ -200,12 +281,38 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
 
     loadTasks: async (projectId) => {
       const sequence = ++taskLoadSequence;
-      if (get().currentProjectId !== projectId) requestedStatusRevisions.clear();
-      set({ isLoading: true, currentProjectId: projectId, taskLoadResult: null });
+      const previous = get();
+      if (previous.currentProjectId !== projectId) {
+        requestedStatusRevisions.clear();
+        // Keep the board being left, and show this one's last cards (if any)
+        // until the read below replaces them.
+        if (previous.currentProjectId !== null && previous.tasksSource !== "none") {
+          rememberBoard(previous.currentProjectId, previous.tasks);
+        }
+        boardGeneration += 1;
+        const cached = cachedBoards.get(projectId);
+        if (cached) rememberBoard(projectId, cached);
+        // Without a cached board the previous cards stay until the read
+        // answers; the board shows only this project's, so it shows none.
+        set({
+          isLoading: true,
+          currentProjectId: projectId,
+          taskLoadResult: null,
+          ...(cached ? { tasks: cached } : {}),
+          tasksSource: cached ? "cache" : "none",
+        });
+      } else {
+        set({ isLoading: true, taskLoadResult: null });
+      }
       try {
         const tasks = await api().getKanbanTasks(projectId);
         // A newer load supersedes this one, even for the same project.
-        if (sequence === taskLoadSequence) {
+        if (sequence !== taskLoadSequence) {
+          // An answer for a board the user has left refreshes only its cache.
+          if (get().currentProjectId !== projectId && cachedBoards.has(projectId)) {
+            cachedBoards.set(projectId, tasks);
+          }
+        } else {
           if (requestedStatusRevisions.size > 0) {
             const byId = new Map(tasks.map((task) => [task.id, task]));
             let restored = false;
@@ -218,7 +325,16 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
             }
             if (restored) showHeldTicketMove();
           }
-          set({ tasks, isLoading: false, taskLoadResult: "loaded" });
+          // Tickets still being created stay on the board until they answer.
+          const creating = get().tasks.filter(
+            (task) => isPendingTicketId(task.id) && task.projectId === projectId,
+          );
+          set({
+            tasks: [...withPendingEdits(tasks), ...creating],
+            isLoading: false,
+            taskLoadResult: "loaded",
+            tasksSource: "backend",
+          });
         }
       } catch (error) {
         log.error("tasks.load-failed", { projectId, error: formatLogError(error) });
@@ -229,17 +345,61 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     addTask: async (projectId, title, description) => {
+      const temporary = temporaryId(PENDING_TICKET_PREFIX);
+      const generation = boardGeneration;
+      const now = new Date().toISOString();
+      set((state) => {
+        const lastOrder = state.tasks
+          .filter((task) => task.projectId === projectId && task.status === "backlog")
+          .reduce((highest, task) => Math.max(highest, task.order), -1);
+        const placeholder: KanbanTask = {
+          id: temporary,
+          projectId,
+          title,
+          description,
+          acceptanceCriteria: "",
+          kind: DEFAULT_TICKET_KIND,
+          sections: description ? parseTicketMarkdown(description) : {},
+          status: "backlog",
+          comments: [],
+          images: [],
+          createdAt: now,
+          updatedAt: now,
+          order: lastOrder + 1,
+        };
+        return { tasks: [...state.tasks, placeholder] };
+      });
       try {
         const task = await api().addKanbanTask(projectId, title, description);
-        set((state) => ({ tasks: [...state.tasks, task] }));
+        set((state) => {
+          const shown = state.tasks.some((t) => t.id === temporary);
+          const listed = state.tasks.some((t) => t.id === task.id);
+          if (shown) {
+            return {
+              tasks: listed
+                ? state.tasks.filter((t) => t.id !== temporary)
+                : state.tasks.map((t) => (t.id === temporary ? task : t)),
+            };
+          }
+          // The placeholder went with a board change; add the ticket only to
+          // the board it was created on.
+          return generation === boardGeneration && !listed
+            ? { tasks: [...state.tasks, task] }
+            : state;
+        });
         return task.id;
       } catch (error) {
         log.error("task.add-failed", { projectId, error: formatLogError(error) });
+        set((state) => ({ tasks: state.tasks.filter((t) => t.id !== temporary) }));
+        toast.error("Could not create ticket", {
+          description: "What you typed is kept in the new-ticket form, so you can retry.",
+        });
         return undefined;
       }
     },
 
     updateTask: async (taskId, updates) => {
+      if (isPendingTicketId(taskId)) return;
       try {
         const updated = await api().updateKanbanTask(
           taskId,
@@ -262,6 +422,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     updateTaskContent: async (taskId, content) => {
+      if (isPendingTicketId(taskId)) return false;
       try {
         const updated = await api().updateKanbanTaskContent(taskId, content);
         set((state) => ({
@@ -279,6 +440,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
 
     pendingBuildStatusClear: (taskId) => clearingBuildStatuses.get(taskId),
     clearTaskBuildStatus: async (taskId) => {
+      if (isPendingTicketId(taskId)) return;
       const start = get().buildStarts.get(taskId);
       if (start?.status === "starting") return;
       const pending = clearingBuildStatuses.get(taskId);
@@ -313,19 +475,36 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     deleteTask: async (taskId) => {
+      if (isPendingTicketId(taskId) || pendingDeletes.has(taskId)) return;
+      const removed = get().tasks.find((t) => t.id === taskId);
+      const generation = boardGeneration;
+      // Off the board at once; a refresh while the delete is in flight must
+      // not bring it back.
+      pendingDeletes.add(taskId);
+      set((state) => ({ tasks: state.tasks.filter((t) => t.id !== taskId) }));
       try {
         await api().deleteKanbanTask(taskId);
         get().setBuildStart(taskId, null);
-        set((state) => ({ tasks: state.tasks.filter((t) => t.id !== taskId) }));
+        pendingComments.delete(taskId);
       } catch (error) {
         log.error("task.delete-failed", { taskId, error: formatLogError(error) });
+        // Back where it was, unless the board changed or a refresh already
+        // holds a newer copy.
+        if (removed && generation === boardGeneration) {
+          set((state) =>
+            state.tasks.some((t) => t.id === taskId) ? state : { tasks: [...state.tasks, removed] },
+          );
+        }
         toast.error("Could not delete ticket", {
           description: "The ticket is still on the board.",
         });
+      } finally {
+        pendingDeletes.delete(taskId);
       }
     },
 
     moveTask: async (taskId, newStatus) => {
+      if (isPendingTicketId(taskId)) return;
       const task = get().tasks.find((t) => t.id === taskId);
       if (!task || task.status === newStatus) return;
 
@@ -369,17 +548,53 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     addComment: async (taskId, text) => {
+      if (isPendingTicketId(taskId)) return false;
+      const comment: KanbanComment = {
+        id: temporaryId(PENDING_COMMENT_PREFIX),
+        text,
+        createdAt: new Date().toISOString(),
+      };
+      const withoutComment = (task: KanbanTask): KanbanTask => ({
+        ...task,
+        comments: task.comments.filter((c) => c.id !== comment.id),
+      });
+      pendingComments.set(taskId, [...(pendingComments.get(taskId) ?? []), comment]);
+      set((state) => ({
+        tasks: state.tasks.map((t) =>
+          t.id === taskId ? { ...t, comments: [...t.comments, comment] } : t,
+        ),
+      }));
+      const settle = () => {
+        const remaining = (pendingComments.get(taskId) ?? []).filter((c) => c.id !== comment.id);
+        if (remaining.length) pendingComments.set(taskId, remaining);
+        else pendingComments.delete(taskId);
+      };
       try {
         const updated = await api().addKanbanComment(taskId, text);
+        settle();
+        // The backend's record holds the saved comment; others still in
+        // flight stay on top of it.
         set((state) => ({
-          tasks: state.tasks.map((t) => (t.id === taskId ? updated : t)),
+          tasks: state.tasks.map((t) =>
+            t.id === taskId ? (withPendingEdits([updated])[0] ?? updated) : t,
+          ),
         }));
+        return true;
       } catch (error) {
         log.error("comment.add-failed", { taskId, error: formatLogError(error) });
+        settle();
+        set((state) => ({
+          tasks: state.tasks.map((t) => (t.id === taskId ? withoutComment(t) : t)),
+        }));
+        toast.error("Could not add comment", {
+          description: "It is back in the comment box, so you can retry.",
+        });
+        return false;
       }
     },
 
     deleteComment: async (taskId, commentId) => {
+      if (isPendingTicketId(taskId) || isPendingCommentId(commentId)) return;
       try {
         const updated = await api().deleteKanbanComment(taskId, commentId);
         set((state) => ({
@@ -391,6 +606,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     addImage: async (taskId, filename, data) => {
+      if (isPendingTicketId(taskId)) return;
       try {
         const updated = await api().addKanbanImage(taskId, filename, data);
         set((state) => ({
@@ -402,6 +618,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     deleteImage: async (taskId, imageId) => {
+      if (isPendingTicketId(taskId)) return;
       try {
         const updated = await api().deleteKanbanImage(taskId, imageId);
         set((state) => ({

@@ -118,6 +118,80 @@ export interface MediaDimensions {
   height: number;
 }
 
+function validDimensions(width: number, height: number): MediaDimensions | null {
+  return Number.isSafeInteger(width) && Number.isSafeInteger(height) && width > 0 && height > 0
+    ? { width, height }
+    : null;
+}
+
+/**
+ * Dimensions an image element declares itself (`width`/`height` attributes),
+ * or null when either is missing or not a positive whole number of pixels.
+ */
+export function mediaDimensionsFromAttributes(
+  width: unknown,
+  height: unknown,
+): MediaDimensions | null {
+  const parse = (value: unknown) =>
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : Number.NaN;
+  return validDimensions(parse(width), parse(height));
+}
+
+/** Images whose size this window has learned, for sizing their placeholder next time. */
+export const KNOWN_MEDIA_DIMENSIONS_LIMIT = 512;
+const knownDimensions = new Map<string, MediaDimensions>();
+
+/**
+ * Remembers an image's size under `key` (bounded; the least recently
+ * remembered is dropped first), so the placeholder of a remounted image (a
+ * message scrolled back into view, a tab reopened) has its shape before the
+ * bytes arrive again.
+ */
+export function rememberMediaDimensions(key: string, width: number, height: number): void {
+  const dimensions = validDimensions(width, height);
+  if (!dimensions) return;
+  knownDimensions.delete(key);
+  knownDimensions.set(key, dimensions);
+  while (knownDimensions.size > KNOWN_MEDIA_DIMENSIONS_LIMIT) {
+    const oldest = knownDimensions.keys().next().value;
+    if (oldest === undefined) break;
+    knownDimensions.delete(oldest);
+  }
+}
+
+export function knownMediaDimensions(key: string): MediaDimensions | null {
+  return knownDimensions.get(key) ?? null;
+}
+
+/** Tests only: forgets every remembered size. */
+export function clearKnownMediaDimensions(): void {
+  knownDimensions.clear();
+}
+
+/** The transcript's maximum image height (`max-h-80`), which a placeholder keeps too. */
+const MEDIA_MAX_HEIGHT = "20rem";
+
+/**
+ * The box an image takes before its bytes arrive: its own aspect ratio when
+ * its size is known, no wider than the image and no taller than the
+ * transcript's maximum image height; a bounded 4:3 box otherwise.
+ */
+export function mediaPlaceholderBox(dimensions: MediaDimensions | null): {
+  aspectRatio: string;
+  width: string;
+} {
+  if (!dimensions) return { aspectRatio: MEDIA_PLACEHOLDER_ASPECT_RATIO, width: "10rem" };
+  const ratio = dimensions.width / dimensions.height;
+  return {
+    aspectRatio: `${dimensions.width} / ${dimensions.height}`,
+    width: `min(100%, ${dimensions.width}px, calc(${MEDIA_MAX_HEIGHT} * ${Number(ratio.toFixed(4))}))`,
+  };
+}
+
 /** Intrinsic image dimensions from a base64 data URL's header, or null. */
 export function imageDimensionsFromDataUrl(url: string | null | undefined): MediaDimensions | null {
   if (!url?.startsWith("data:")) return null;

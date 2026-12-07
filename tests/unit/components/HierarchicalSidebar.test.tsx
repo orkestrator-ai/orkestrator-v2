@@ -692,7 +692,7 @@ describe("HierarchicalSidebar", () => {
     projectsLoadingValue = true;
     view.rerender(<HierarchicalSidebar />);
     expect(screen.getByTestId("sidebar-list-content").className).toBe("py-2");
-    expect(screen.getByText("Loading projects...")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading projects" })).toBeTruthy();
   });
 
   test("shows ordered project creation, environment count, and waiting count in the activity bar", async () => {
@@ -1466,7 +1466,7 @@ describe("HierarchicalSidebar", () => {
     projectsValue = [];
     projectsLoadingValue = true;
     const loadingView = renderInAppCommandScope(<HierarchicalSidebar />);
-    expect(screen.getByText("Loading projects...")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading projects" })).toBeTruthy();
     expect(screen.queryByText("No projects yet") === null).toBe(true);
 
     loadingView.unmount();
@@ -1474,6 +1474,47 @@ describe("HierarchicalSidebar", () => {
     renderInAppCommandScope(<HierarchicalSidebar />);
     expect(screen.getByText("No projects yet")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add your first project" })).toBeTruthy();
+  });
+
+  test("shows skeleton rows, not the first-project prompt, before the first project read answers", () => {
+    projectsValue = [];
+    projectsLoadingValue = false;
+    appCommandStore(projectStore).setState({ hasLoaded: false, error: null });
+    const view = renderInAppCommandScope(<HierarchicalSidebar />);
+    expect(screen.getByRole("status", { name: "Loading projects" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add your first project" }) === null).toBe(true);
+    expect(screen.queryByText("No projects yet") === null).toBe(true);
+
+    act(() => appCommandStore(projectStore).setState({ hasLoaded: true }));
+    view.rerender(<HierarchicalSidebar />);
+    expect(screen.queryByRole("status", { name: "Loading projects" }) === null).toBe(true);
+    expect(screen.getByRole("button", { name: "Add your first project" })).toBeTruthy();
+  });
+
+  test("a failed first project read ends the skeleton rows", () => {
+    projectsValue = [];
+    appCommandStore(projectStore).setState({ hasLoaded: false, error: "offline" });
+    renderInAppCommandScope(<HierarchicalSidebar />);
+    expect(screen.queryByRole("status", { name: "Loading projects" }) === null).toBe(true);
+    expect(screen.getByText("No projects yet")).toBeTruthy();
+  });
+
+  test("the activity list shows skeleton rows until every project's environments are read", () => {
+    environmentsValue = [];
+    act(() => useUIChromeStore.getState().setEnvironmentSortMode("activity"));
+    appCommandStore(environmentStore).setState({ authoritativeProjectIds: new Set() });
+    const view = renderInAppCommandScope(<HierarchicalSidebar />);
+    expect(screen.getByRole("status", { name: "Loading environments" })).toBeTruthy();
+    expect(screen.queryByText("No environments yet") === null).toBe(true);
+
+    act(() =>
+      appCommandStore(environmentStore).setState({
+        authoritativeProjectIds: new Set([project.id]),
+      }),
+    );
+    view.rerender(<HierarchicalSidebar />);
+    expect(screen.queryByRole("status", { name: "Loading environments" }) === null).toBe(true);
+    expect(screen.getByText("No environments yet")).toBeTruthy();
   });
 
   test("clears multi-selection only when Escape is pressed", () => {

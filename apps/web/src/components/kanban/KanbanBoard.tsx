@@ -11,11 +11,13 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import {
+  isPendingTicketId,
   kanbanStore,
   useKanbanStore,
   type KanbanStatus,
@@ -34,7 +36,7 @@ import {
   type BuildPhase,
 } from "@/stores/buildPipelineStore";
 import { useShallow } from "zustand/react/shallow";
-import { KanbanCard, isKanbanBuildRunning } from "./KanbanCard";
+import { KanbanCard, KanbanPendingCard, isKanbanBuildRunning } from "./KanbanCard";
 import { KanbanCardBuildLauncher, KanbanCardDeleteConfirm } from "./KanbanBoardTicketActions";
 import { TicketSyncStrip, useTicketSyncLeafStatus, useTicketSyncStatus } from "./TicketSyncStrip";
 import { GraphLaunchDialog } from "@/components/graph-launch/GraphLaunchDialog";
@@ -80,9 +82,31 @@ export function canClearTaskBuildStatus(
   return hasClearableStatus && !(buildPhase ? isActiveBuildPhase(buildPhase) : false);
 }
 
+/** Card-shaped placeholders per column while a board with nothing cached loads. */
+const SKELETON_CARDS: Record<KanbanStatus, number> = {
+  backlog: 3,
+  "in-progress": 2,
+  review: 1,
+  done: 2,
+};
+
+function KanbanCardSkeleton({ index }: { index: number }) {
+  return (
+    <div className="relative overflow-hidden rounded-lg border border-border/60 bg-card p-3 pl-4">
+      <div className="min-w-0 pb-8">
+        <Skeleton className={index % 2 === 0 ? "h-3.5 w-3/4" : "h-3.5 w-1/2"} />
+        <Skeleton className="mt-2.5 h-2.5 w-full" />
+        <Skeleton className="mt-1.5 h-2.5 w-2/3" />
+      </div>
+      <Skeleton className="absolute bottom-3 left-4 h-2.5 w-16" />
+    </div>
+  );
+}
+
 function DroppableColumn({
   column,
   tasks,
+  loading,
   onClickTask,
   onAddTask,
   onClearTaskStatus,
@@ -98,6 +122,8 @@ function DroppableColumn({
 }: {
   column: (typeof COLUMNS)[number];
   tasks: KanbanTask[];
+  /** The board has no cards to show yet: placeholders, not "Drop tasks here". */
+  loading: boolean;
   onClickTask: (task: KanbanTask) => void;
   onAddTask?: () => void;
   onClearTaskStatus: (task: KanbanTask) => void;
@@ -124,9 +150,13 @@ function DroppableColumn({
       <div className="mb-2 flex h-9 items-center gap-2 border-b border-border/60 px-1 pb-2">
         <div className={`h-2 w-2 rounded-full ${column.color}`} />
         <h3 className="text-sm font-semibold text-foreground">{column.label}</h3>
-        <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground">
-          {tasks.length}
-        </span>
+        {loading ? (
+          <Skeleton className="h-4 w-5" />
+        ) : (
+          <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground">
+            {tasks.length}
+          </span>
+        )}
         {onAddTask && (
           <Button
             variant="ghost"
@@ -147,7 +177,14 @@ function DroppableColumn({
         }`}
       >
         <div className="space-y-2">
+          {loading
+            ? Array.from({ length: SKELETON_CARDS[column.id] }, (_, index) => (
+                <KanbanCardSkeleton key={index} index={index} />
+              ))
+            : null}
           {tasks.map((task) => {
+            // Not yet created: shown, but not clickable, draggable or linkable.
+            if (isPendingTicketId(task.id)) return <KanbanPendingCard key={task.id} task={task} />;
             const buildPhase = buildPhaseByTaskId.get(task.id);
             const environment = environmentByTaskId.get(task.id);
             return (
@@ -181,8 +218,9 @@ function DroppableColumn({
             );
           })}
         </div>
-        {tasks.length === 0 && (
+        {tasks.length === 0 && !loading && (
           <div
+            data-testid="kanban-column-empty"
             className={`flex h-20 items-center justify-center rounded-lg border border-dashed text-xs transition-colors ${
               isOver
                 ? "border-primary/60 bg-primary/5 text-primary"
@@ -212,6 +250,18 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const loadTasks = useKanbanStore((s) => s.loadTasks);
   const taskLoadFailed = useKanbanStore(
     (s) => s.currentProjectId === projectId && s.taskLoadResult === "failed",
+  );
+  // Cards from the last visit, shown until the read replaces them; after a
+  // failed read they may be out of date.
+  const showingCachedTasks = useKanbanStore(
+    (s) => s.currentProjectId === projectId && s.tasksSource === "cache",
+  );
+  // Nothing to show yet: the columns show placeholders rather than claiming
+  // to be empty. A failed read ends the wait and says so.
+  const awaitingFirstRead = useKanbanStore(
+    (s) =>
+      s.currentProjectId !== projectId ||
+      (s.tasksSource === "none" && s.taskLoadResult !== "failed"),
   );
   const moveTask = useKanbanStore((s) => s.moveTask);
   const clearTaskBuildStatus = useKanbanStore((s) => s.clearTaskBuildStatus);
@@ -298,6 +348,8 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
     () => tasks.filter((t) => t.projectId === projectId),
     [tasks, projectId],
   );
+  // A ticket created while the first read runs is shown alone, not with placeholders.
+  const boardLoading = awaitingFirstRead && projectTasks.length === 0;
   // Any change to the board can move another machine's sync state (behind, in
   // sync); a dismissal changes only the conflict list, so it re-reads too.
   const [syncReads, setSyncReads] = useState(0);
@@ -470,7 +522,11 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
           />
           {taskLoadFailed && (
             <div className="flex items-center justify-between gap-3 border-b px-4 py-2 text-sm">
-              <p role="alert">Could not load Kanban tickets.</p>
+              <p role="alert">
+                {showingCachedTasks
+                  ? "Could not load Kanban tickets. These are from your last visit and may be out of date."
+                  : "Could not load Kanban tickets."}
+              </p>
               <Button size="sm" variant="outline" onClick={() => void loadTasks(projectId)}>
                 Retry
               </Button>
@@ -484,12 +540,18 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
               onDragStart={handleDragStart}
               onDragEnd={handleDragEnd}
             >
-              <div className="flex h-full gap-3 sm:gap-4 [&>div]:snap-center">
+              <div
+                className="flex h-full gap-3 sm:gap-4 [&>div]:snap-center"
+                role={boardLoading ? "status" : undefined}
+                aria-label={boardLoading ? "Loading tickets" : undefined}
+                aria-busy={boardLoading || undefined}
+              >
                 {COLUMNS.map((column) => (
                   <DroppableColumn
                     key={column.id}
                     column={column}
                     tasks={tasksByColumn[column.id]}
+                    loading={boardLoading}
                     onClickTask={handleClickTask}
                     onAddTask={
                       column.id === "backlog" ? () => setCreateDialogOpen(true) : undefined

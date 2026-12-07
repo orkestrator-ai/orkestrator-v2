@@ -76,6 +76,9 @@ export function FederatedActivityList({
       testId="federated-activity-list"
       createTargets={createTargets}
       totalCount={rows.length}
+      loading={machines.some((machine) =>
+        machine.bound ? machine.boundEnvironmentsComplete !== true : machine.loadedAt === null,
+      )}
       waitingCount={
         (machines.some((machine) => machine.bound) ? boundWaitingCount : 0) + remoteWaiting
       }

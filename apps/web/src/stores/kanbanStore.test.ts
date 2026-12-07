@@ -40,8 +40,14 @@ mock.module("@/lib/backend", () => ({
   deleteKanbanImage: deleteKanbanImageMock,
 }));
 
-const { findTaskForEnvironment, kanbanStore, MAX_KANBAN_BUILD_STARTS } =
-  await import("./kanbanStore");
+const {
+  findTaskForEnvironment,
+  isPendingCommentId,
+  isPendingTicketId,
+  kanbanStore,
+  MAX_CACHED_KANBAN_BOARDS,
+  MAX_KANBAN_BUILD_STARTS,
+} = await import("./kanbanStore");
 
 afterAll(() => {
   mock.module("@/lib/backend", () => realBackendSnapshot);
@@ -601,6 +607,268 @@ describe("kanbanStore task actions", () => {
       await action();
     }
     expect(appCommandStore(kanbanStore).getState().tasks).toEqual([task()]);
+  });
+});
+
+describe("kanbanStore board cache and immediate edits", () => {
+  // The store and its board cache live for the whole file, so each test
+  // uses its own project ids.
+  let run = 0;
+  const projectId = (name: string) => `cache-${run}-${name}`;
+  const board = () => appCommandStore(kanbanStore);
+
+  beforeEach(() => {
+    run += 1;
+    getKanbanTasksMock.mockReset();
+    addKanbanTaskMock.mockReset();
+    updateKanbanTaskMock.mockReset();
+    deleteKanbanTaskMock.mockReset();
+    addKanbanCommentMock.mockReset();
+    deleteKanbanCommentMock.mockReset();
+    addKanbanImageMock.mockReset();
+    deleteKanbanImageMock.mockReset();
+    mockToastError.mockClear();
+    board().setState({
+      tasks: [],
+      isLoading: false,
+      currentProjectId: null,
+      taskLoadResult: null,
+      tasksSource: "none",
+    });
+  });
+
+  async function open(id: string, tasks: KanbanTask[]) {
+    getKanbanTasksMock.mockResolvedValueOnce(tasks);
+    await board().getState().loadTasks(id);
+  }
+
+  test("returning to a board shows its cached cards before the read answers", async () => {
+    const first = projectId("a");
+    const second = projectId("b");
+    const cards = [task({ id: "a-1", projectId: first })];
+    await open(first, cards);
+    await open(second, [task({ id: "b-1", projectId: second })]);
+
+    const read = deferred<KanbanTask[]>();
+    getKanbanTasksMock.mockReturnValueOnce(read.promise);
+    const returning = board().getState().loadTasks(first);
+    expect(board().getState()).toMatchObject({
+      currentProjectId: first,
+      isLoading: true,
+      tasksSource: "cache",
+      tasks: cards,
+    });
+
+    const fresh = [task({ id: "a-1", projectId: first, title: "Renamed" })];
+    read.resolve(fresh);
+    await returning;
+    expect(board().getState()).toMatchObject({
+      tasksSource: "backend",
+      taskLoadResult: "loaded",
+      tasks: fresh,
+    });
+  });
+
+  test("a board with nothing cached reports no source until the read answers", async () => {
+    const id = projectId("new");
+    const read = deferred<KanbanTask[]>();
+    getKanbanTasksMock.mockReturnValueOnce(read.promise);
+    const loading = board().getState().loadTasks(id);
+    expect(board().getState()).toMatchObject({ tasksSource: "none", taskLoadResult: null });
+    read.resolve([]);
+    await loading;
+    expect(board().getState()).toMatchObject({ tasksSource: "backend", taskLoadResult: "loaded" });
+  });
+
+  test("a failed read keeps the cached cards, marked as from the cache", async () => {
+    const first = projectId("a");
+    const cards = [task({ id: "a-1", projectId: first })];
+    await open(first, cards);
+    await open(projectId("b"), []);
+    getKanbanTasksMock.mockRejectedValueOnce(new Error("offline"));
+    await board().getState().loadTasks(first);
+    expect(board().getState()).toMatchObject({
+      tasksSource: "cache",
+      taskLoadResult: "failed",
+      tasks: cards,
+    });
+  });
+
+  test("a late answer for a board the user left does not replace the current board", async () => {
+    const left = projectId("left");
+    const current = projectId("current");
+    const late = deferred<KanbanTask[]>();
+    getKanbanTasksMock.mockReturnValueOnce(late.promise);
+    const leaving = board().getState().loadTasks(left);
+    const currentCards = [task({ id: "c-1", projectId: current })];
+    await open(current, currentCards);
+    late.resolve([task({ id: "l-1", projectId: left })]);
+    await leaving;
+    expect(board().getState()).toMatchObject({ currentProjectId: current, tasks: currentCards });
+  });
+
+  test("keeps a bounded number of boards, dropping the least recently opened", async () => {
+    const ids = Array.from({ length: MAX_CACHED_KANBAN_BOARDS + 1 }, (_, index) =>
+      projectId(`p${index}`),
+    );
+    for (const id of ids) await open(id, [task({ id: `${id}-card`, projectId: id })]);
+    // Leave the last board so it is cached too.
+    await open(projectId("elsewhere"), []);
+
+    const read = deferred<KanbanTask[]>();
+    getKanbanTasksMock.mockReturnValue(read.promise);
+    // The first two boards were pushed out by the later ones and the current one.
+    void board().getState().loadTasks(ids[0]!);
+    expect(board().getState().tasksSource).toBe("none");
+    void board()
+      .getState()
+      .loadTasks(ids[ids.length - 1]!);
+    expect(board().getState().tasksSource).toBe("cache");
+    read.resolve([]);
+    getKanbanTasksMock.mockReset();
+  });
+
+  test("a created ticket is on the board before the backend answers", async () => {
+    const id = projectId("create");
+    await open(id, [task({ id: "existing", projectId: id, status: "backlog", order: 4 })]);
+    const created = deferred<KanbanTask>();
+    addKanbanTaskMock.mockReturnValueOnce(created.promise);
+    const adding = board().getState().addTask(id, "New ticket", "Why it matters");
+
+    const placeholder = board()
+      .getState()
+      .tasks.find((t) => t.title === "New ticket");
+    expect(placeholder).toBeDefined();
+    expect(isPendingTicketId(placeholder!.id)).toBe(true);
+    expect(placeholder).toMatchObject({ projectId: id, status: "backlog", order: 5 });
+    expect(placeholder!.sections.summary).toBe("Why it matters");
+
+    const saved = task({ id: "saved", projectId: id, title: "New ticket", status: "backlog" });
+    created.resolve(saved);
+    await expect(adding).resolves.toBe("saved");
+    expect(
+      board()
+        .getState()
+        .tasks.map((t) => t.id),
+    ).toEqual(["existing", "saved"]);
+  });
+
+  test("a failed create removes the ticket and says so", async () => {
+    const id = projectId("create-fails");
+    await open(id, []);
+    const created = deferred<KanbanTask>();
+    addKanbanTaskMock.mockReturnValueOnce(created.promise);
+    const adding = board().getState().addTask(id, "Doomed", "");
+    expect(board().getState().tasks).toHaveLength(1);
+    created.reject(new Error("offline"));
+    await expect(adding).resolves.toBeUndefined();
+    expect(board().getState().tasks).toEqual([]);
+    expect(mockToastError.mock.calls[0]?.[0]).toBe("Could not create ticket");
+  });
+
+  test("a refresh while creating keeps the new ticket, and its answer does not duplicate it", async () => {
+    const id = projectId("create-refresh");
+    await open(id, []);
+    const created = deferred<KanbanTask>();
+    addKanbanTaskMock.mockReturnValueOnce(created.promise);
+    const adding = board().getState().addTask(id, "Racing", "");
+    const saved = task({ id: "saved", projectId: id, title: "Racing", status: "backlog" });
+
+    await open(id, [saved]);
+    expect(
+      board()
+        .getState()
+        .tasks.map((t) => isPendingTicketId(t.id) || t.id),
+    ).toEqual(["saved", true]);
+    created.resolve(saved);
+    await adding;
+    expect(
+      board()
+        .getState()
+        .tasks.map((t) => t.id),
+    ).toEqual(["saved"]);
+  });
+
+  test("a temporary ticket id never reaches the backend", async () => {
+    const id = projectId("temporary");
+    await open(id, []);
+    const created = deferred<KanbanTask>();
+    addKanbanTaskMock.mockReturnValueOnce(created.promise);
+    const adding = board().getState().addTask(id, "Pending", "");
+    const temporary = board().getState().tasks[0]!.id;
+    const state = board().getState();
+    await state.moveTask(temporary, "done");
+    await state.updateTask(temporary, { title: "x" });
+    await state.updateTaskContent(temporary, { title: "x" });
+    await state.deleteTask(temporary);
+    await state.addComment(temporary, "x");
+    await state.deleteComment(temporary, "comment");
+    await state.addImage(temporary, "x.png", "data");
+    await state.deleteImage(temporary, "image");
+    await state.clearTaskBuildStatus(temporary);
+    for (const call of [
+      updateKanbanTaskMock,
+      deleteKanbanTaskMock,
+      addKanbanCommentMock,
+      deleteKanbanCommentMock,
+      addKanbanImageMock,
+      deleteKanbanImageMock,
+      clearTaskBuildStatusMock,
+    ]) {
+      expect(call.mock.calls.some((args) => (args as unknown[]).includes(temporary))).toBe(false);
+    }
+    created.resolve(task({ id: "real", projectId: id }));
+    await adding;
+  });
+
+  test("a deleted ticket leaves at once, stays gone through a refresh, and returns on failure", async () => {
+    const id = projectId("delete");
+    const card = task({ id: "doomed", projectId: id });
+    await open(id, [card]);
+
+    const deleting = deferred<void>();
+    deleteKanbanTaskMock.mockReturnValueOnce(deleting.promise);
+    const first = board().getState().deleteTask("doomed");
+    expect(board().getState().tasks).toEqual([]);
+    await open(id, [card]);
+    expect(board().getState().tasks).toEqual([]);
+    deleting.resolve();
+    await first;
+    expect(board().getState().tasks).toEqual([]);
+
+    await open(id, [card]);
+    deleteKanbanTaskMock.mockRejectedValueOnce(new Error("offline"));
+    await board().getState().deleteTask("doomed");
+    expect(board().getState().tasks).toEqual([card]);
+    expect(mockToastError.mock.calls.at(-1)?.[0]).toBe("Could not delete ticket");
+  });
+
+  test("a comment shows at once and is removed, with a toast, when saving fails", async () => {
+    const id = projectId("comment");
+    await open(id, [task({ id: "ticket", projectId: id })]);
+
+    const saving = deferred<KanbanTask>();
+    addKanbanCommentMock.mockReturnValueOnce(saving.promise);
+    const adding = board().getState().addComment("ticket", "Looks good");
+    const shown = board().getState().tasks[0]!.comments;
+    expect(shown.map((comment) => comment.text)).toEqual(["Looks good"]);
+    expect(isPendingCommentId(shown[0]!.id)).toBe(true);
+    // A refresh before the save answers keeps it.
+    await open(id, [task({ id: "ticket", projectId: id })]);
+    expect(
+      board()
+        .getState()
+        .tasks[0]!.comments.map((comment) => comment.text),
+    ).toEqual(["Looks good"]);
+    const saved = { id: "comment-1", text: "Looks good", createdAt: "2026-12-07T00:00:00Z" };
+    saving.resolve(task({ id: "ticket", projectId: id, comments: [saved] }));
+    await expect(adding).resolves.toBe(true);
+    expect(board().getState().tasks[0]!.comments).toEqual([saved]);
+
+    addKanbanCommentMock.mockRejectedValueOnce(new Error("offline"));
+    await expect(board().getState().addComment("ticket", "Lost")).resolves.toBe(false);
+    expect(board().getState().tasks[0]!.comments).toEqual([saved]);
+    expect(mockToastError.mock.calls.at(-1)?.[0]).toBe("Could not add comment");
   });
 });
 

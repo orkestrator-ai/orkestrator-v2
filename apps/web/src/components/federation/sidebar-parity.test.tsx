@@ -175,14 +175,14 @@ for (const source of ["bound", "remote"] as const) {
       );
     }
     const view = renderInAppCommandScope(<List loading />);
-    expect(screen.getByText("Loading projects...")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading projects" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add your first project" }) === null).toBe(true);
     view.rerender(<List loading={false} />);
     expect(screen.getByText("No projects yet")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add your first project" })).toBeTruthy();
     if (source === "remote") {
       view.rerender(<List loading shown={false} />);
-      expect(screen.queryByText("Loading projects...") === null).toBe(true);
+      expect(screen.queryByRole("status", { name: "Loading projects" }) === null).toBe(true);
       expect(screen.getByRole("button", { name: "Add your first project" })).toBeTruthy();
     }
   });

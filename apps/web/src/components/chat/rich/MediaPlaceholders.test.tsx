@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke } from "@/lib/native/backend";
 import { clearImagePreviewCache } from "@/lib/chat/image-preview-cache";
-import { INLINE_MEDIA_PLAYBACK_MAX_BYTES } from "@/lib/chat/media-presentation";
+import {
+  clearKnownMediaDimensions,
+  INLINE_MEDIA_PLAYBACK_MAX_BYTES,
+  mediaPlaceholderBox,
+} from "@/lib/chat/media-presentation";
 import { clearMediaResolverInflight } from "@/lib/chat/rich-markdown/media-resolver";
 import { FilePreview } from "./FilePreview";
 import { MarkdownImage, MediaScopeContext } from "./MediaBlock";
@@ -58,6 +62,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearImagePreviewCache();
+  clearKnownMediaDimensions();
   clearMediaResolverInflight();
   invokeMock.mockReset();
   invokeMock.mockImplementation(() => Promise.resolve());
@@ -117,6 +122,40 @@ describe("Markdown image placeholders", () => {
     expect(button.style.aspectRatio).toBe("4 / 3");
     fireEvent.load(container.querySelector("img")!);
     expect(button.style.aspectRatio).toBe("");
+  });
+
+  test("a placeholder takes the image's declared aspect ratio before the bytes arrive", () => {
+    class NeverIntersects {
+      observe() {}
+      disconnect() {}
+    }
+    (globalThis as ObserverGlobal).IntersectionObserver = NeverIntersects;
+    render(<MarkdownImage src="/workspace-storage/tall.png" alt="Tall" width="300" height="900" />);
+    const button = screen.getByRole("button", { name: "Open image: Tall" });
+    expect(button.getAttribute("data-media-state")).toBe("pending");
+    expect(button.style.aspectRatio).toBe("300 / 900");
+    expect(readCalls()).toHaveLength(0);
+  });
+
+  test("a remounted image's placeholder has the size it loaded with last time", () => {
+    const first = render(<MarkdownImage src="https://example.com/b.png" alt="Again" />);
+    const image = first.container.querySelector("img")!;
+    Object.defineProperty(image, "naturalWidth", { configurable: true, value: 800 });
+    Object.defineProperty(image, "naturalHeight", { configurable: true, value: 400 });
+    fireEvent.load(image);
+    first.unmount();
+
+    render(<MarkdownImage src="https://example.com/b.png" alt="Again" />);
+    const button = screen.getByRole("button", { name: "Open image: Again" });
+    expect(button.style.aspectRatio).toBe("800 / 400");
+  });
+
+  test("a known-size placeholder stays within the image's width and the maximum height", () => {
+    expect(mediaPlaceholderBox(null)).toEqual({ aspectRatio: "4 / 3", width: "10rem" });
+    expect(mediaPlaceholderBox({ width: 300, height: 900 })).toEqual({
+      aspectRatio: "300 / 900",
+      width: "min(100%, 300px, calc(20rem * 0.3333))",
+    });
   });
 
   test("a path outside the workspace is its own state with no file actions", async () => {

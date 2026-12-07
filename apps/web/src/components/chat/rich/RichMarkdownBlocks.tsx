@@ -133,8 +133,24 @@ function RichTableElement(props: ElementProps & { blockId?: string }) {
   );
 }
 
-function RichImageElement(props: ElementProps & { src?: string; alt?: string; title?: string }) {
-  return <MarkdownImage src={props.src} alt={props.alt} title={props.title} />;
+function RichImageElement(
+  props: ElementProps & {
+    src?: string;
+    alt?: string;
+    title?: string;
+    width?: number | string;
+    height?: number | string;
+  },
+) {
+  return (
+    <MarkdownImage
+      src={props.src}
+      alt={props.alt}
+      title={props.title}
+      width={props.width}
+      height={props.height}
+    />
+  );
 }
 
 /** True below a Markdown link, where a nested file link would be invalid. */

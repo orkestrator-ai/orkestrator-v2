@@ -366,6 +366,17 @@ export function HierarchicalSidebar() {
   const setProjectFolderCollapsed = useUIStore((state) => state.setProjectFolderCollapsed);
   const clearMultiSelection = useUIStore((state) => state.clearMultiSelection);
   const projectsLoaded = useProjectStore((state) => state.hasLoaded);
+  const projectsLoadFailed = useProjectStore((state) => state.error !== null);
+  // "No projects yet" is only true once a read has answered with nothing.
+  // Until then (the store starts neither loading nor loaded) the list shows
+  // skeleton rows; a failed first read ends the wait.
+  const projectsPending =
+    projects.length === 0 && (projectsLoading || (!projectsLoaded && !projectsLoadFailed));
+  // The same for the activity list's "No environments yet": every project's
+  // environment list must have been read.
+  const environmentsPending = useEnvironmentStore((state) =>
+    projects.some((project) => !state.authoritativeProjectIds.has(project.id)),
+  );
   const setEnvironmentSortMode = useUIChromeStore((state) => state.setEnvironmentSortMode);
   const setActivitySortOrder = useUIChromeStore((state) => state.setActivitySortOrder);
   // Multi-machine presentation (design EL01). With other machines, every
@@ -992,83 +1003,83 @@ export function HierarchicalSidebar() {
   );
 
   /** This window's own machine's projects and environments. */
-  const localTree =
-    projectsLoading && projects.length === 0 ? (
-      <SidebarEmptyState loading />
-    ) : projects.length === 0 ? (
-      <SidebarEmptyState onAdd={() => setShowAddProjectDialog(true)} />
-    ) : environmentSortMode === "activity" ? (
-      <ActivityEnvironmentList
-        testId="activity-environment-list"
-        createTargets={projects.map((project) => ({
-          key: project.id,
-          name: project.name,
-          onSelect: () => handleOpenCreateEnvDialog(project.id),
-        }))}
-        totalCount={totalEnvironmentCount}
-        waitingCount={waitingEnvironmentCount}
-        homes={sortEnvironmentsByActivity(
-          allEnvironments,
-          projects,
-          activitySortOrder,
-          displayedActivity,
+  const localTree = projectsPending ? (
+    <SidebarEmptyState loading />
+  ) : projects.length === 0 ? (
+    <SidebarEmptyState onAdd={() => setShowAddProjectDialog(true)} />
+  ) : environmentSortMode === "activity" ? (
+    <ActivityEnvironmentList
+      testId="activity-environment-list"
+      createTargets={projects.map((project) => ({
+        key: project.id,
+        name: project.name,
+        onSelect: () => handleOpenCreateEnvDialog(project.id),
+      }))}
+      totalCount={totalEnvironmentCount}
+      waitingCount={waitingEnvironmentCount}
+      loading={environmentsPending}
+      homes={sortEnvironmentsByActivity(
+        allEnvironments,
+        projects,
+        activitySortOrder,
+        displayedActivity,
+      )
+        .filter(
+          (environment) =>
+            environment.projectHome &&
+            !environment.deletionRequestedAt &&
+            environment.lifecycleOperation !== "deleting",
         )
-          .filter(
-            (environment) =>
-              environment.projectHome &&
-              !environment.deletionRequestedAt &&
-              environment.lifecycleOperation !== "deleting",
-          )
-          .map((home) => renderActivityHome(home))}
-        rows={activityEnvironments.map((environment) => ({
-          key: environment.id,
-          environmentId: environment.id,
-          selected: selectedEnvironmentId === environment.id && !isMultiSelectMode,
-          content: renderActivityItem(environment),
-        }))}
-      />
-    ) : (
-      <DndContext
-        sensors={sensors}
-        collisionDetection={sidebarCollisionDetection}
-        onDragStart={handleDragStart}
-        onDragEnd={handleDragEnd}
-      >
-        <SortableContext items={projectSortableItems} strategy={projectSortingStrategy}>
-          {projectTree.map((entry) =>
-            entry.kind === "project" ? (
-              renderProjectGroup(entry.project)
-            ) : (
-              <SortableProjectFolder
-                key={`folder:${entry.key}`}
-                name={entry.name}
-                projectCount={entry.projects.length}
-                isCollapsed={isProjectFolderCollapsed(collapsedProjectFolders, entry.name)}
-                onToggleCollapse={() => toggleProjectFolderCollapse(entry.name)}
-                onRename={(nextName) => handleRenameFolder(entry.name, nextName)}
-                onSort={() => handleSortFolder(entry.name)}
-                onUngroup={() => handleUngroupFolder(entry.name)}
-              >
-                {entry.projects.map((project) => renderProjectGroup(project))}
-              </SortableProjectFolder>
-            ),
-          )}
-          <SidebarRootDropZone active={activeType === "project"} />
-        </SortableContext>
+        .map((home) => renderActivityHome(home))}
+      rows={activityEnvironments.map((environment) => ({
+        key: environment.id,
+        environmentId: environment.id,
+        selected: selectedEnvironmentId === environment.id && !isMultiSelectMode,
+        content: renderActivityItem(environment),
+      }))}
+    />
+  ) : (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={sidebarCollisionDetection}
+      onDragStart={handleDragStart}
+      onDragEnd={handleDragEnd}
+    >
+      <SortableContext items={projectSortableItems} strategy={projectSortingStrategy}>
+        {projectTree.map((entry) =>
+          entry.kind === "project" ? (
+            renderProjectGroup(entry.project)
+          ) : (
+            <SortableProjectFolder
+              key={`folder:${entry.key}`}
+              name={entry.name}
+              projectCount={entry.projects.length}
+              isCollapsed={isProjectFolderCollapsed(collapsedProjectFolders, entry.name)}
+              onToggleCollapse={() => toggleProjectFolderCollapse(entry.name)}
+              onRename={(nextName) => handleRenameFolder(entry.name, nextName)}
+              onSort={() => handleSortFolder(entry.name)}
+              onUngroup={() => handleUngroupFolder(entry.name)}
+            >
+              {entry.projects.map((project) => renderProjectGroup(project))}
+            </SortableProjectFolder>
+          ),
+        )}
+        <SidebarRootDropZone active={activeType === "project"} />
+      </SortableContext>
 
-        <SidebarDragOverlay
-          item={
-            activeProject
-              ? { kind: "project", name: activeProject.name }
-              : activeFolder
-                ? { kind: "folder", name: activeFolder.name }
-                : activeEnvironment
-                  ? { kind: "environment", name: activeEnvironment.name }
-                  : null
-          }
-        />
-      </DndContext>
-    );
+      <SidebarDragOverlay
+        item={
+          activeProject
+            ? { kind: "project", name: activeProject.name }
+            : activeFolder
+              ? { kind: "folder", name: activeFolder.name }
+              : activeEnvironment
+                ? { kind: "environment", name: activeEnvironment.name }
+                : null
+        }
+      />
+    </DndContext>
+  );
 
   const handleBoundEnvironmentDrop = (activeId: string, overId: string) => {
     const reorder = resolveSidebarReorder(
@@ -1423,7 +1434,7 @@ export function HierarchicalSidebar() {
           machines={federation.enabled && boundMachineView ? machineViews : NO_MACHINES}
           localProjects={compactLocalProjects}
           environments={allEnvironments}
-          loading={projectsLoading}
+          loading={projectsLoading || projectsPending}
           onAddProject={() => setShowAddProjectDialog(true)}
           rendering={{
             ordering: environmentOrdering,
@@ -1455,7 +1466,7 @@ export function HierarchicalSidebar() {
                 listedIds={repositoryListedIds}
                 ordering={environmentOrdering}
                 bound={boundRendering}
-                boundLoading={projectsLoading && projects.length === 0}
+                boundLoading={projectsPending}
                 onAddProject={() => setShowAddProjectDialog(true)}
               />
             ) : federatedMode === "repository" ? (

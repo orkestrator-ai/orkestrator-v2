@@ -743,7 +743,12 @@ export function KanbanTaskDialog({
 
   const handleAddComment = () => {
     if (commentText.trim() && task) {
-      void addComment(task.id, commentText.trim());
+      const text = commentText.trim();
+      // The comment shows at once; a failed save removes it and puts the
+      // text back, unless something new has been typed since.
+      void addComment(task.id, text).then((saved) => {
+        if (!saved) setCommentText((current) => (current === "" ? text : current));
+      });
       setCommentText("");
     }
   };
@@ -782,11 +787,9 @@ export function KanbanTaskDialog({
     // build then starts in the background, as for an existing ticket.
     setIsBuildStarting(true);
     try {
+      // The store has already said why a create failed.
       const newTaskId = await addTaskStore(createForProjectId, title, description);
-      if (!newTaskId) {
-        toast.error("Failed to create task");
-        return;
-      }
+      if (!newTaskId) return;
 
       if (ac) {
         try {

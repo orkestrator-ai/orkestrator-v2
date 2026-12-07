@@ -24,11 +24,20 @@
  * a Bun test, or runs no tests fails the command, even when Bun exited 0.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, type Dirent } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type Dirent,
+} from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { isRootNodeTestFile, ROOT_NODE_TEST_ENV } from "./root-test-sets";
+import { junitReportPath } from "./test-report-dir";
 import { SLOW_TESTS } from "./test-tiers";
 
 const repositoryRoot = path.resolve(import.meta.dir, "..");
@@ -514,6 +523,21 @@ export const rootSuiteOwner = (discoveryPaths: readonly string[] = ["."]): TestS
 });
 
 /** Runs the focused files; returns the process exit status. */
+/**
+ * In review validation, leaves a copy of a suite's JUnit report in the
+ * worker's report folder so the Tests table lists each test
+ * (`test-report-dir.ts`). Best effort: the copy never fails the run.
+ */
+function keepReviewReport(env: NodeJS.ProcessEnv, owner: string, xml: string): void {
+  const outfile = junitReportPath(env, `files-${owner === "." ? "root" : owner}`);
+  if (!outfile) return;
+  try {
+    writeFileSync(outfile, xml, { flag: "wx", mode: 0o600 });
+  } catch {
+    // The worker then falls back to the test lines the command printed.
+  }
+}
+
 export async function runFocusedTests(
   argv: readonly string[],
   dependencies: FocusedRunnerDependencies,
@@ -574,6 +598,7 @@ export async function runFocusedTests(
       // Stopped by a signal: report what ran and start nothing more.
       if (status > 128) interrupted = true;
       const xml = dependencies.readReport(report);
+      if (xml !== undefined) keepReviewReport(env, run.owner.directory, xml);
       const counts = xml === undefined ? undefined : parseJunitFileCounts(xml);
       if (counts === undefined)
         log(`Bun wrote no per-file report for ${run.owner.directory} (exit ${status}).`);

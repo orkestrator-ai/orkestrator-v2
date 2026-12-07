@@ -12,6 +12,7 @@
 import path from "node:path";
 import process from "node:process";
 import { forwardWithDotLines, withProgressDots } from "./test-progress-dots";
+import { junitReportFlags } from "./test-report-dir";
 import { testTier, tierArguments } from "./test-tiers";
 
 const root = path.resolve(import.meta.dir, "..");
@@ -26,7 +27,12 @@ if (!packageDirectory || separator < 1) {
 const paths = rest.slice(0, separator);
 // A run that hides passing tests reports each finished one as a dot, so the
 // aggregate's no-output watchdog follows real progress (test-progress-dots.ts).
-const flags = withProgressDots(rest.slice(separator + 1));
+// In review validation the run also writes a JUnit report, so the Tests
+// table can list passing tests this reporter hides (test-report-dir.ts).
+const flags = [
+  ...withProgressDots(rest.slice(separator + 1)),
+  ...junitReportFlags(process.env, packageDirectory),
+];
 const tier = testTier(process.env);
 const selection = tierArguments(tier, root, packageDirectory, paths);
 if (!selection) {

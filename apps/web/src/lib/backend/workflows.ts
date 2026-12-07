@@ -1176,6 +1176,7 @@ export {
 } from "./build-pipelines";
 export {
   getReviewValidationOutput,
+  getReviewValidationTests,
   stopReviewValidationCommand,
   runReviewValidationCommandNow,
   startMultiReview,

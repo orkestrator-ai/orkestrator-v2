@@ -195,7 +195,12 @@ describe("test tier selection", () => {
 function packageFixture() {
   const context = fixture();
   context.write("scripts/placeholder", "");
-  for (const file of ["bun-test-tier.ts", "test-progress-dots.ts", "test-tiers.ts"])
+  for (const file of [
+    "bun-test-tier.ts",
+    "test-progress-dots.ts",
+    "test-report-dir.ts",
+    "test-tiers.ts",
+  ])
     copyFileSync(
       path.join(repositoryRoot, "scripts", file),
       path.join(context.root, "scripts", file),

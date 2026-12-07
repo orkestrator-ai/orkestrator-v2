@@ -389,6 +389,52 @@ read from a worktree that may have moved since; one it cannot place there is
 `null` with a `symbol`. Address Findings is told the same and finds a moved
 location by file and symbol.
 
+### Per-test results
+
+Clicking a row of the validation table expands it to that command's tests:
+file, then each `describe` group, then the test, with failed, passed and
+skipped counts and durations. Groups holding a failure open by default, and a
+failing command opens on its failures. Each failing test shows its error and
+the failure triage's verdict (related, pre-existing, flaky), and links to the
+command's output. The status cell shows the totals.
+
+The worker collects the list when a command exits
+(`review/validation-test-cases.ts`) and saves it as
+`validation-NN.tests.json`, with the totals in the result's `testSummary`. It
+never changes the command's status. Its sources, best first:
+
+1. **JUnit XML.** Each command gets an empty, private
+   `ORKESTRATOR_TEST_REPORT_DIR`. The worker reads every report written there,
+   plus the default JUnit locations of common runners when they changed during
+   the command: Maven's `target/surefire-reports` and `failsafe-reports`,
+   Gradle's `build/test-results`, `test-results/`, `reports/`, and JUnit-named
+   files at the command's working directory. Bun, Playwright, pytest, Jest,
+   Vitest, Go (through `gotestsum`), Maven, Gradle and .NET loggers all write
+   this format.
+2. **The test lines the command printed.** Bun, Playwright's `list` reporter,
+   Vitest, Jest's verbose output, pytest `-v`, `go test -v` and `-json`, cargo
+   test and cargo-nextest are recognized. A runner that prints only failures
+   lists only failures.
+3. **The failure triage** in the review package, when neither found tests.
+
+This repository's runners print only failures, so they write JUnit when the
+variable is set (`scripts/test-report-dir.ts`). That covers `mise run test`
+(each root group and each package suite through `bun-test-tier.ts`) and
+`test:files`, which copies the report it already writes. The browser suites
+add Playwright's `junit` reporter (`tests/playwright-review-validation.ts`).
+A command that names its own report flags needs nothing more than writing into
+`$ORKESTRATOR_TEST_REPORT_DIR`. Preparation does not add reporter flags
+itself: a `$` in a planned command would stop the changed-scope count check
+from recognizing it.
+
+Bounds: 200 report files of up to 32 MiB each (64 MiB in total), 20,000 listed
+tests (failures kept first, the rest counted as omitted), and 4,000 characters
+of error for each of at most 1,000 tests. The backend reads the list with `get_review_validation_tests`
+(`review/validation-tests-read.ts`), which also maps the package's failure
+triage onto the failing tests. Concurrent commands that share a working
+directory can each pick up the other's reports in the default locations;
+reports in `ORKESTRATOR_TEST_REPORT_DIR` are never shared.
+
 ## Failure triage
 
 A failed aggregate command (`mise run test`, `playwright test`) says nothing

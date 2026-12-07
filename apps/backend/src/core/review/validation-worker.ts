@@ -14,6 +14,11 @@ import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
 } from "./validation-test-counts.js";
+import {
+  collectValidationTests,
+  createValidationTestCaseScanner,
+  parseJUnitXml,
+} from "./validation-test-cases.js";
 
 /**
  * Environment-side worker, launched with the application's Bun runtime from a
@@ -55,6 +60,11 @@ const parseSchedulingPolicy = (${TEST_SCHEDULING_POLICY_SOURCE});
 // none fails (validation-test-counts.ts).
 const createTestCountScanner = (${createValidationTestCountScanner.toString()});
 const changedScopeTestCountFailure = (${changedScopeTestCountFailure.toString()});
+// Per-test results for the Tests table: JUnit reports the command wrote, or
+// the test lines it printed (validation-test-cases.ts). Evidence only.
+const createTestCaseScanner = (${createValidationTestCaseScanner.toString()});
+const parseJUnitXml = (${parseJUnitXml.toString()});
+const collectValidationTests = (${collectValidationTests.toString()});
 const tickets = new Set();
 const QUEUE_TIMEOUT_MS = Math.max(1000, Math.min(7200000, Number(process.env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000));
 // A cooperative child does real setup before its first publish (shell profile,
@@ -289,6 +299,12 @@ async function execute(cmd, index, readyAt) {
   const started = performance.now();
   let testCounts;
   try { testCounts = createTestCountScanner(cmd.command, cwd); } catch {}
+  let testCases;
+  try { testCases = createTestCaseScanner(); } catch {}
+  // Each command gets its own folder for JUnit reports (ORKESTRATOR_TEST_REPORT_DIR).
+  const reportDir = path.join(directory, "validation-" + ordinal + ".reports");
+  const startedAtMs = Date.now();
+  try { fs.mkdirSync(reportDir, { mode: 0o700 }); } catch {}
   persist();
   await new Promise(resolve => {
     // Only the command is lowered: this supervisor's heartbeat must stay prompt.
@@ -304,6 +320,8 @@ async function execute(cmd, index, readyAt) {
     delete env.ORKESTRATOR_VALIDATION_DEADLINE_MS;
     // Lets a suite tell review validation from a person's run of it.
     env.ORKESTRATOR_REVIEW_VALIDATION = "1";
+    // Where a runner writes JUnit XML for the Tests table's per-test list.
+    env.ORKESTRATOR_TEST_REPORT_DIR = reportDir;
     // The wall-clock instant (epoch ms) this command is killed, so a suite can
     // stop itself first and report what was still running (Playwright's
     // globalTimeout). A cooperative command's budget is execution time, not
@@ -390,6 +408,7 @@ async function execute(cmd, index, readyAt) {
       if (failure) return;
       // Counting is evidence only; it must never stop the command.
       try { testCounts?.push(i, chunk); } catch { testCounts = undefined; }
+      try { testCases?.push(i, chunk); } catch { testCases = undefined; }
       if (chunk.length > 0) {
         lastOutputAt = performance.now();
         result.lastOutputAt = new Date().toISOString();
@@ -422,6 +441,20 @@ async function execute(cmd, index, readyAt) {
       let counted;
       try { counted = testCounts?.finish(); } catch {}
       if (counted && counted.testsRun !== undefined) result.testsRun = counted.testsRun;
+      // Per-test results never change the command's status.
+      try {
+        const tests = collectValidationTests({
+          reportDir, cwd, root, startedAtMs,
+          consoleCases: testCases ? testCases.finish() : [],
+          parseJUnit: parseJUnitXml,
+        }, require);
+        if (tests) {
+          const file = path.join(directory, "validation-" + ordinal + ".tests.json");
+          fs.writeFileSync(file, JSON.stringify(tests), { mode: 0o600, flag: "wx" });
+          fs.chmodSync(file, 0o400);
+          result.testSummary = tests.summary;
+        }
+      } catch {}
       // A command scoped to the change's own tests that ran none fails, even
       // when its runner exited 0: it says nothing about those tests.
       const ranNoTests = !unavailable && counted ? changedScopeTestCountFailure(cmd.scope, counted) : null;

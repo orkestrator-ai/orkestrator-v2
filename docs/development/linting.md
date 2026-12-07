@@ -198,22 +198,20 @@ default-view commit has marked the visible frames live, and a native tab
 starts restoring a reader's place only once a commit shows their part
 dropped, `useRestorePlaceAfterHistoryDrop`).
 
-These seven rules are **lint-only**: they are enforced as errors, but the
-React Compiler is not in the build (the Vite plugins are `react()`,
-`tailwindcss()` and the renderer security plugin, and no package depends on
-`babel-plugin-react-compiler`), so nothing is memoised automatically and every
-re-render fix is still written by hand. The maintainer decided on 2026-12-07
-to keep it that way for now. The rules are kept because they still catch real
-mistakes whether or not anything compiles the code: refs read or written
-during render, state set in effects, impure renders and mutated props. The
-measurement behind the decision is in
+These seven rules are **lint-only**. The linter enforces them as errors, and
+the default web build uses `react()`, `tailwindcss()` and the renderer
+security plugin with React Compiler off for Orkestrator's application sources.
+The maintainer decided on 2026-12-07 to keep this setup because the rules catch
+refs read or written during render, state set in effects, impure renders and
+mutated props. The measurement behind the decision is in
 [efficiency item 3002](../../plans/efficiency/3002-react-compiler-decision.md)
 (Notes): in annotation mode on the native chat shell and compose bar the
-compiler removed 3–4% of component renders on the transcript paths and no
-commits, while production builds took 20% longer, hot updates 66% longer and
-the first transform of the native tab 81% longer, and it bailed out of the
-native agent controller (`AgentNativeTab.controller.tsx`) entirely on
-constructs compiler 1.0 does not support.
+compiler reduced component renders on the transcript paths by 3–4% with the
+same commit count. Production builds took 20% longer, hot updates to
+`NativeComposeBar.tsx` took 66% longer, and the first transform of the three
+target modules (`AgentNativeTab.controller.tsx`, `NativeChatShell.tsx` and
+`NativeComposeBar.tsx`) took 81% longer. The controller hit constructs
+unsupported by React Compiler 1.0 and was skipped.
 
 The experiment stays in the tree, off by default. Setting
 `ORKESTRATOR_REACT_COMPILER=annotation` makes `apps/web`'s Vite configs add

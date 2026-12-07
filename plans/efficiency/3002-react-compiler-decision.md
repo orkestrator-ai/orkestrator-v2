@@ -7,8 +7,8 @@ status: done
 depends_on: [2004]
 blocked_by: ""
 owner: "build pipeline (efficiency 3002)"
-branch: "20261207-204040-106d4374a6b0"
-pr: "#2669 (experiment and figures); the decision record opened by this branch's pipeline"
+branch: "lint-decision-106d4374a6b0-r1"
+pr: "https://github.com/orkestrator-ai/orkestrator-v2/pulls?q=is%3Apr+base%3Amain+head%3Alint-decision-106d4374a6b0-r1"
 updated: 2026-12-07
 ---
 
@@ -43,13 +43,13 @@ build.
 - [x] Measure the cost: dev-server cold start and hot-update time, production build time, and the startup closure's size (with [2003](2003-startup-bundle-and-cli-load.md)'s guard if it has merged).
 - [x] Run the web test suite and `mise run test:browser` with the experiment on, and list every behaviour difference.
 - [x] Write the result into Notes and take the decision below to the maintainer with the figures.
-- [ ] ~~**If enabled:** land annotation mode for the measured components here, and open a follow-on item for widening it.~~ Struck 2026-12-07: the maintainer chose to keep the rules lint-only (Decision 1, see Notes, "Decision 1: decided by the maintainer, 2026-12-07"); the build is left as on `main`, with the opt-in experiment off by default.
+- ~~**If enabled:** land annotation mode for the measured components here, and open a follow-on item for widening it.~~ Inapplicable since 2026-12-07. The maintainer chose to keep the rules lint-only (Decision 1), with the opt-in experiment off by default.
 - [x] **If not enabled:** state in `docs/development/linting.md` that the rules are lint-only and why they are kept, and leave the build as it is. Done 2026-12-07: `linting.md`'s "Severity policy" says the seven rules are lint-only, why they are kept, where these figures are, how to repeat them with `ORKESTRATOR_REACT_COMPILER=annotation`, and that the decision is revisited after the native agent controller is split. No build, configuration or code file changed.
 
 ## Tests
 
-- [ ] ~~With the compiler on, the web suite and the browser suite pass with no test loosened.~~ Not applicable since 2026-12-07: the compiler is not enabled (Decision 1). Measured 2026-12-06: with the compiler on, one web test fails, `NativeChatShell.test.tsx` "keeps the list's inputs across a render that changes nothing they show": the compiled shell skips re-rendering the list, which the test's precondition expects. No test was changed or loosened; enabling the compiler would need that test updated (see Notes, "Behaviour differences").
-- [ ] ~~A component compiled in annotation mode keeps the behaviour its owning test pins, including effects that depend on reference identity.~~ Not applicable since 2026-12-07: the compiler is not enabled (Decision 1). Measured 2026-12-06: `NativeComposeBar` keeps every pinned behaviour, and so does `NativeChatShell` except the one test above, whose pinned behaviour (the list re-renders with stable inputs) the compiler replaces with no list render at all. `SharedNativeAgentController` is not compiled (see Notes).
+- ~~With the compiler on, the web suite and the browser suite pass with no test loosened.~~ Not applicable since 2026-12-07: the compiler is not enabled (Decision 1). Measured 2026-12-06: with the compiler on, one web test fails, `NativeChatShell.test.tsx` "keeps the list's inputs across a render that changes nothing they show": the compiled shell skips re-rendering the list, which the test's precondition expects. No test was changed or loosened; enabling the compiler would need that test updated (see Notes, "Behaviour differences").
+- ~~A component compiled in annotation mode keeps the behaviour its owning test pins, including effects that depend on reference identity.~~ Not applicable since 2026-12-07: the compiler is not enabled (Decision 1). Measured 2026-12-06: `NativeComposeBar` keeps every pinned behaviour, and so does `NativeChatShell` except the one test above, whose pinned behaviour (the list re-renders with stable inputs) the compiler replaces with no list render at all. `SharedNativeAgentController` is not compiled (see Notes).
 - [x] If not enabled: `tests/unit/docs/instruction-links.test.ts` passes after the documentation change. Passed 2026-12-07 on this branch, with the new link from `linting.md` to this item.
 
 ## Invariants to keep
@@ -92,6 +92,7 @@ the frontend-to-browser cycle on a `dev:test` profile.
 Measured 2026-12-06 on beelink (Linux x64), base `5124c9a58` (2004 and 2003
 merged). The build configuration is unchanged by default; the experiment is
 behind `ORKESTRATOR_REACT_COMPILER=annotation` (see "How to repeat").
+The experiment and figures landed in [#2669](https://github.com/orkestrator-ai/orkestrator-v2/pull/2669).
 
 ### Decision 1: decided by the maintainer, 2026-12-07
 

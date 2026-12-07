@@ -42,7 +42,11 @@ beforeEach(() => {
   });
   appCommandStore(kanbanStore).setState({
     tasks: [],
+    pendingTasks: [],
     buildStarts: new Map(),
+    currentProjectId: "project-1",
+    tasksSource: "backend",
+    taskLoadResult: "loaded",
     loadTasks: loadTasksMock as unknown as KanbanState["loadTasks"],
     deleteTask: realDeleteTask,
   });
@@ -499,5 +503,102 @@ describe("KanbanBoard card right-click menu", () => {
     await waitFor(() => expect(screen.queryByRole("dialog") === null).toBe(true));
     expect(mockToastError).toHaveBeenCalledWith("This ticket was removed from the board");
     expect(launch).not.toHaveBeenCalled();
+  });
+});
+
+describe("KanbanBoard first load", () => {
+  const realLoadTasks = appCommandStore(kanbanStore).getState().loadTasks;
+
+  test("a board with nothing cached shows placeholders, not empty columns, while loading", () => {
+    appCommandStore(kanbanStore).setState({
+      currentProjectId: "project-1",
+      tasksSource: "none",
+      taskLoadResult: null,
+    });
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.getByRole("status", { name: "Loading tickets" })).toBeTruthy();
+    expect(screen.queryByText("Drop tasks here") === null).toBe(true);
+  });
+
+  test("shows the empty columns once a read has answered with nothing", () => {
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.queryByRole("status", { name: "Loading tickets" }) === null).toBe(true);
+    expect(screen.getAllByText("Drop tasks here")).toHaveLength(4);
+  });
+
+  test("a failed first read ends the placeholders and says so", () => {
+    appCommandStore(kanbanStore).setState({ tasksSource: "none", taskLoadResult: "failed" });
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.queryByRole("status", { name: "Loading tickets" }) === null).toBe(true);
+    expect(screen.getByRole("alert").textContent).toBe("Could not load Kanban tickets.");
+    expect(screen.queryByText("Drop tasks here") === null).toBe(true);
+  });
+
+  test("says when the cards shown are from the last visit after a failed read", () => {
+    appCommandStore(kanbanStore).setState({
+      tasks: [makeTask({ title: "Remembered" })],
+      tasksSource: "cache",
+      taskLoadResult: "failed",
+    });
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.getByText("Remembered")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("from your last visit");
+  });
+
+  test("returning to a board shows its cached cards before the read answers", async () => {
+    const read = spyOn(backend, "getKanbanTasks");
+    appCommandStore(kanbanStore).setState({
+      loadTasks: realLoadTasks,
+      currentProjectId: null,
+      tasksSource: "none",
+      taskLoadResult: null,
+    });
+    const board = appCommandStore(kanbanStore).getState();
+    read.mockResolvedValueOnce([makeTask({ title: "Cached card" })]);
+    await board.loadTasks("project-1");
+    read.mockResolvedValueOnce([]);
+    await board.loadTasks("project-2");
+
+    let answer!: (tasks: KanbanTask[]) => void;
+    read.mockImplementationOnce(() => new Promise<KanbanTask[]>((resolve) => (answer = resolve)));
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.getByText("Cached card")).toBeTruthy();
+    expect(screen.queryByRole("status", { name: "Loading tickets" }) === null).toBe(true);
+
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    await act(async () => answer([makeTask({ title: "Fresh card" })]));
+    expect(screen.getByText("Fresh card")).toBeTruthy();
+    expect(screen.queryByText("Cached card") === null).toBe(true);
+  });
+
+  test("shows a background answer on remount before revalidation replies", async () => {
+    const read = spyOn(backend, "getKanbanTasks");
+    let finish!: (tasks: KanbanTask[]) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    appCommandStore(kanbanStore).setState({ loadTasks: realLoadTasks });
+    const view = renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    view.unmount();
+    await act(async () => finish([makeTask({ title: "Arrived while away" })]));
+    read.mockResolvedValueOnce([makeTask({ title: "Refreshed on return" })]);
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.getByText("Arrived while away")).toBeTruthy();
+    expect(await screen.findByText("Refreshed on return")).toBeTruthy();
+  });
+
+  test("a ticket still being created is shown but cannot be opened or dragged", () => {
+    appCommandStore(kanbanStore).setState({
+      pendingTasks: [makeTask({ id: "pending-ticket:1", title: "Just created" })],
+      tasksSource: "none",
+    });
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.getByRole("status", { name: "Loading tickets" })).toBeTruthy();
+    expect(screen.queryByText("Drop tasks here") === null).toBe(true);
+    const card = screen.getByTestId("kanban-card-pending");
+    expect(within(card).getByText("Just created")).toBeTruthy();
+    expect(within(card).getByText("Saving…")).toBeTruthy();
+    expect(screen.queryByTestId("kanban-card") === null).toBe(true);
+    expect(within(card).queryByRole("button") === null).toBe(true);
+    fireEvent.click(card);
+    expect(screen.queryByRole("dialog") === null).toBe(true);
   });
 });

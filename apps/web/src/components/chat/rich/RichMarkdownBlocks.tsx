@@ -133,8 +133,28 @@ function RichTableElement(props: ElementProps & { blockId?: string }) {
   );
 }
 
-function RichImageElement(props: ElementProps & { src?: string; alt?: string; title?: string }) {
-  return <MarkdownImage src={props.src} alt={props.alt} title={props.title} />;
+function RichImageElement(
+  props: ElementProps & {
+    src?: string;
+    alt?: string;
+    title?: string;
+    width?: number | string;
+    height?: number | string;
+  },
+) {
+  // Markdown image destinations may declare a size in the optional title,
+  // for example ![Diagram](diagram.png "size=640x360"). Regular titles
+  // and reference-style images continue through the same renderer.
+  const declaredSize = /^size=(\d{1,16})x(\d{1,16})$/.exec(props.title ?? "");
+  return (
+    <MarkdownImage
+      src={props.src}
+      alt={props.alt}
+      title={declaredSize ? undefined : props.title}
+      width={props.width ?? declaredSize?.[1]}
+      height={props.height ?? declaredSize?.[2]}
+    />
+  );
 }
 
 /** True below a Markdown link, where a nested file link would be invalid. */

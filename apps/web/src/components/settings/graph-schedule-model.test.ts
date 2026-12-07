@@ -28,6 +28,13 @@ describe("graph schedule form", () => {
     ]);
   });
 
+  test("rejects a draft with an unsaved Kanban ticket", () => {
+    const form = chosen();
+    form.draft!.ticketTaskId = "pending-ticket:42";
+    expect(graphScheduleProblems(form)).toEqual(["Wait for the ticket to finish saving"]);
+    expect(() => graphScheduleRequest(form)).toThrow("Wait for the ticket to finish saving");
+  });
+
   test("with saved defaults the request leaves roles and parameters to fire time", () => {
     expect(graphScheduleRequest(chosen())).toEqual({
       ref: GRAPH_REF,

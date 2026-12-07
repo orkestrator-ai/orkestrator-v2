@@ -1,0 +1,250 @@
+# Interaction timing harness
+
+Status: Living — how to run `timing:interactions`, what it measures and what
+it cannot. Built as item 2007 of
+[`plans/ui-performance/`](../../plans/ui-performance/2007-interaction-timing-harness.md).
+
+The harness gives a repeatable figure for how long the app takes to respond
+to an input: the time from a click or key press to the frame that shows its
+result. It drives the browser client in headless Chromium against a
+disposable `dev:test --fixture` profile, performs a fixed list of
+interactions several times, and reports the median and the worst for each,
+labelled first use or repeat. It complements the other measurements:
+
+- `apps/desktop/scripts/measure-launch.ts`: first window and mounted workspace.
+- [`terminal-latency.md`](terminal-latency.md#in-a-real-browser): keydown to
+  echo in a terminal.
+- [`efficiency-harness.md`](efficiency-harness.md): request counts and bytes.
+
+It is on demand only. It boots a whole profile and takes minutes, so it is
+not part of `mise run test`, CI or review preparation
+(`tests/unit/mise-tasks.test.ts` checks that). Nothing is billed: the agent
+interactions use the profile's own Claude pointed at the loopback
+`e2e/agent-testing/fake-anthropic-model.ts`.
+
+## Running
+
+```bash
+# The full list, five fresh page loads
+mise run timing:interactions
+
+# The same through the slow-link profile (see below)
+mise run timing:interactions -- --slow-link
+
+# Fewer or more page loads (1 to 20)
+mise run timing:interactions -- --runs 3
+
+# The harness's own check: two interactions, one run, exits 0
+mise run timing:interactions -- --self-test
+
+# Through test:logged, as validation records it
+mise run test:logged -- --name interaction-timing -- mise run timing:interactions
+```
+
+On Linux, run it from a shell without a display (`env -u DISPLAY -u
+WAYLAND_DISPLAY …`) or as an agent; the profile is always headless.
+
+Each command:
+
+1. starts a disposable profile, `qa-interaction-timing-<id>`, with
+   `--fixture --headless --no-agent-credentials --no-host-seed
+   --agent-platforms claude` and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+   `--no-host-seed` means the profile downloads its Claude toolchain and reads
+   nothing from the production data directory;
+2. runs `e2e/agent-testing/interaction-timing.spec.ts` with
+   `e2e/agent-testing/playwright.interaction-timing.config.ts`;
+3. stops and resets the profile, whether the run passed or failed, through the
+   same supervised lifecycle as the other one-shot suites
+   (`apps/desktop/scripts/dev/isolated-browser.ts`). It signals only the
+   process groups it started;
+4. prints the table and the path of the JSON report.
+
+The dedicated Playwright config also runs fixture regressions for transient
+and one-frame results, trusted input and deadlines, Event Timing delivery,
+terminal output, user rows and authenticated reporter errors. CI runs these
+same synthetic fixtures in Chromium without starting a profile, through
+`e2e/agent-testing/playwright.interaction-probe.config.ts`.
+
+The command fails if a fixture regression fails, an interaction step fails,
+or an interaction never shows its result in any run. The table counts
+timeouts for interactions that succeed in at least one run.
+
+## What it times
+
+Each run is a fresh browser context, so its cache and module graph are empty
+and a view's first open in it is a cold one. The run signs in with
+`dev:login`, selects the `timing-local` environment and then performs, in
+order:
+
+| Interaction | Input | The result it waits for |
+| --- | --- | --- |
+| Switch to another environment | click `timing-other` in the sidebar | that environment's terminal marker rendered |
+| Switch back | click `timing-local` | its terminal marker rendered |
+| Switch tab within a pane | click the second terminal tab | the second terminal marker rendered in the active tab |
+| Cmd+K palette (twice) | Ctrl+K (Cmd+K on macOS) | the palette's search box rendered |
+| Settings (twice) | click Global settings | the settings dialog's section navigation rendered |
+| New environment dialog | click New environment on the project | the Create Ork (environment) dialog |
+| Open the Coordinator | click the project row | the loaded Coordinator panel (`data-agent-scope`) |
+| Open the board | click the Kanban tab | the board's Backlog column |
+| Open the files panel | click Show file panel | the panel's All files tab |
+| Open a file from the tree | click `server.ts` | a line of the Monaco editor rendered |
+| Send prompt: row appears | Enter in the composer | the matching user-authored row in the transcript |
+| Send prompt: composer usable again | the same Enter | the composer editable and empty |
+| Stop: first acknowledgement | click Stop | "Stopping…" or the Stop button gone, whichever shows first |
+| Type in the composer, idle | 20 key presses, each timed | the composer ending with the typed text |
+| Type in the composer beside a streaming turn | the same, while the agent streams a 600-delta answer | the same |
+
+The Cmd+K palette and Settings are opened twice per run, so their rows show a
+first use and a repeat. Every other interaction happens once per page load
+and is a first use; the typed keys after the first are repeats. Before each
+interaction the harness waits for two frames and an idle period, so one
+interaction's tail does not count toward the next.
+
+The fixture setup is the harness's own: it creates two local environments in
+the fixture project (`timing-local`, with two terminal tabs beside a Claude
+tab, and `timing-other`), writes the loopback model's `settings.json` into the
+profile's isolated Claude home, and warms the agent with one prompt before
+the first run.
+
+## How it measures
+
+An init script (`e2e/agent-testing/interaction-timing-probe.ts`) is installed
+in each page; nothing is added to the application.
+
+- **Start:** the `timeStamp` of the trusted `pointerdown` or `keydown` that
+  starts the interaction (a chord's modifier is skipped). Time the event
+  waited behind other main-thread work therefore counts. If any result is
+  already visible when the trusted input arrives, the sample is rejected.
+- **Result:** a mutation observer and animation-frame checks look for the
+  visible result, including changes made by application callbacks in the
+  same frame. A message-channel task after the frame verifies that the
+  result still holds and records its timestamp. A result after the deadline
+  is a timeout. The deadline starts at the input event's timestamp.
+- **Event Timing:** alongside, the report keeps each input's Event Timing
+  duration (input to the first paint after its handlers) and input delay.
+  Chromium reports an entry only for events of 16 ms and longer, rounded to
+  8 ms, so many are `null`. The probe allows up to 64 ms for late delivery
+  without extending the measured duration. For a view that renders synchronously the duration
+  is the result; for a lazy one it is the loading state's paint, which is why
+  the mutation timing is the primary figure.
+
+`e2e/agent-testing/interaction-timing-reducer.ts` groups the samples by
+interaction and use and reports the median (the mean of the middle pair for
+an even count) and the worst. Its unit test runs in the default suite.
+
+### Slow-link mode
+
+`--slow-link` applies Chromium's network emulation
+(`Network.emulateNetworkConditions`) to the measured page once the app has
+loaded: **150 ms latency, 1.6 Mbit/s down, 750 kbit/s up**. The figures are in
+the report's `slowLink` field. The first page load is not throttled, so a run
+measures interactions rather than launch; cold chunks and command requests
+pay the throttle. The result deadline rises from 30 s to 120 s.
+
+Pages load modules through Chromium's own network stack rather than the
+browser suite's out-of-Chromium module route (`browser-test.ts`), which would
+hide cold-chunk cost and bypass the throttle. A host interface change can
+abort a Chromium load on Linux (flake 2340): the sign-in is retried, and a
+lost chunk shows as a failed or timed-out interaction.
+
+## The report
+
+`output/interaction-timing/<time>-<mode>-<id>.json` (git-ignored) holds:
+
+- `commit` and `dirty` (whether uncommitted tracked changes were measured;
+  never which);
+- `host`: host name, platform, kernel release, architecture, CPU count and
+  model, memory, and the load average at the start and end;
+- `browser` (Chromium's version, headless), `viewport` (1440×900), `renderer`
+  (the `dev:test` Vite server's unbundled modules);
+- `profile`: the profile's name and its `dev:test` flags;
+- `runs`, `mode` (`normal`, `slow-link` or `self-test`) and `slowLink`;
+- `rows`: the table's figures; `samples`: every timed interaction (name, run,
+  occurrence, milliseconds); `eventTiming`: Event Timing per sample;
+- `streamCoveredTyping`: per run, whether the agent was still streaming for
+  the whole beside-a-stream typing window;
+- `errors`: interaction names and error classes only;
+- `table`: the printed table.
+
+It contains no prompts, terminal contents, file contents or tokens. Prompts
+are fixed marker strings held in memory, conditions are selectors, and error
+messages are reduced to their class because a Playwright message can quote
+page markup. The Playwright reporter emits only status and counts. Its artifacts go to
+`output/agent-testing/<profile>/interaction-timing/` with traces, videos and
+screenshots off, and pass through the artifact sanitizer.
+
+## Limitations
+
+- The renderer is the `dev:test` Vite dev server, which serves unbundled
+  modules. A first use loads many small modules rather than a production
+  chunk, so cold figures (and slow-link cold figures above all) are larger
+  than a packaged build's. Compare runs with each other, not with production.
+- "Rendered" means the result's element has a layout box and is visible.
+  Fully transparent elements and elements under fully transparent ancestors
+  do not qualify. Terminal switches require a fixture marker in the active
+  xterm.js rows.
+  Opening a file waits for the editor's first line. Streaming typing samples
+  enter the report only when visible assistant deltas bracket the batch and
+  the fixture stream stays active.
+- The Stop acknowledgement depends on the backend: the turn's `cancelling`
+  phase can be short or skipped, in which case the Stop button disappearing
+  is the first sign.
+- Headless Chromium on one host; the figures vary with the host's load (both
+  load averages are recorded).
+
+## Baseline
+
+Taken on 2026-12-07 on `beelink2` (Linux x64, Intel Core Ultra 9 285H, 16
+threads, 62 GiB; kernel 7.2.15), headless Chromium 159.0.8154.6, the
+`dev:test` Vite renderer at 1440×900. Both reports used a clean checkout of
+`4cff61e64`, with same-frame result confirmation and opacity-aware visibility.
+The application code measured is `main` at `8c206a56f`. Figures are milliseconds
+from the input to the frame that showed the result.
+
+- Normal: `mise run timing:interactions`, 5 runs
+  (`2026-12-07T22-28-14-819Z-normal-b53ccdaf.json`). The one-minute load
+  average was 5.25 at the start and 5.07 at the end.
+- Slow link: `mise run timing:interactions -- --slow-link --runs 3`
+  (`2026-12-07T22-30-19-608Z-slow-link-01d5e47c.json`). The one-minute load
+  average was 4.18 at the start and 3.03 at the end.
+
+Both runs finished without errors or timeouts. The agent streamed through
+every streaming-typing batch. Each run sends 20 keys per typing batch, so
+the repeat typing rows aggregate 95 normal and 57 slow-link samples. Every
+other row has one sample per run.
+
+| Interaction | Use | Median | Worst | Slow-link median | Slow-link worst |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Switch to another environment | first use | 187.5 | 187.8 | 1,118.5 | 1,185.0 |
+| Switch back | first use | 191.9 | 199.2 | 2,037.7 | 2,069.6 |
+| Switch tab within a pane | first use | 38.6 | 42.4 | 112.5 | 115.3 |
+| Cmd+K palette | first use | 338.9 | 350.9 | 1,747.9 | 1,847.2 |
+| Cmd+K palette | repeat | 48.4 | 71.3 | 69.3 | 73.7 |
+| Settings | first use | 367.3 | 457.6 | 15,842.1 | 15,889.2 |
+| Settings | repeat | 37.3 | 61.5 | 51.6 | 51.9 |
+| New environment dialog | first use | 358.3 | 370.4 | 1,837.4 | 1,917.6 |
+| Open the Coordinator | first use | 450.9 | 456.2 | 8,865.8 | 8,881.7 |
+| Open the board | first use | 34.1 | 93.3 | 70.3 | 96.4 |
+| Open the files panel | first use | 48.6 | 50.6 | 57.1 | 58.4 |
+| Open a file from the tree | first use | 1,234.6 | 1,716.9 | 32,029.7 | 32,061.1 |
+| Send prompt: row appears | first use | 63.3 | 67.2 | 49.4 | 60.4 |
+| Send prompt: composer usable again | first use | 338.9 | 343.9 | 1,826.4 | 1,856.5 |
+| Stop: first acknowledgement | first use | 149.1 | 189.5 | 4,129.1 | 4,151.4 |
+| Type in the composer, idle | first use | 11.3 | 28.4 | 26.0 | 27.4 |
+| Type in the composer, idle | repeat | 15.4 | 45.9 | 15.7 | 83.0 |
+| Type in the composer beside a streaming turn | first use | 25.6 | 31.3 | 11.3 | 23.7 |
+| Type in the composer beside a streaming turn | repeat | 16.2 | 36.7 | 16.5 | 87.6 |
+
+What the baseline shows, for the items that depend on this one:
+
+- The first Cmd+K, Settings, New environment and Coordinator opens take
+  340–450 ms in normal mode and 1.7–15.8 s on the slow link. Repeat Cmd+K
+  and Settings opens stay under 70 ms at the median in both modes.
+- Environment switches take about 190 ms until the active terminal shows
+  its fixture output. Tab switches take about 39 ms. On the slow link,
+  environment switches take 1.1–2.0 s and a tab switch takes about 113 ms.
+- The submitted row appears in about 50–63 ms in both modes. The composer
+  becomes usable again in about 339 ms in normal mode and 1.8 s on the slow
+  link. Stop is acknowledged in about 149 ms and 4.1 s, respectively.
+- Repeat typing takes 15–17 ms per key at the median in both modes. The
+  worst slow-link samples are 83 ms when idle and 88 ms during streaming.

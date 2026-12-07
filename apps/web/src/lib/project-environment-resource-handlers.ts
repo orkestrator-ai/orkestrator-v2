@@ -72,7 +72,21 @@ function registerEnvironments(context: StoreResourceSyncContext): void {
     const projectIds = projects.getState().projects.map(({ id }) => id);
     const read =
       context.options.getEnvironmentSnapshots ?? listReads(context.scope).getEnvironmentSnapshots;
-    const snapshots = await Promise.all(projectIds.map((projectId) => read(projectId)));
+    const snapshots = await Promise.all(
+      projectIds.map(async (projectId) => {
+        try {
+          return await read(projectId);
+        } catch (error) {
+          if (
+            !context.disposed() &&
+            projects.getState().projects.some(({ id }) => id === projectId)
+          ) {
+            environments.getState().markInitialProjectReadFailed(projectId);
+          }
+          throw error;
+        }
+      }),
+    );
     const accepted =
       !context.disposed() && environments.getState().environments === environmentsAtRequest;
     if (accepted) {

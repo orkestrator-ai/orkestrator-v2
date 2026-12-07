@@ -453,6 +453,12 @@ run = "orkestrator self-improvement run --dry-run --wait"
 description = "Show self-improvement's settings, last run, tracked tickets and themes"
 run = "orkestrator self-improvement status"
 
+[tasks."timing:interactions"]
+description = "Time UI interactions from input to painted result on a disposable profile (on demand; docs/development/interaction-timing.md)"
+raw_args = true
+depends = ["playwright:install"]
+run = "bun apps/desktop/scripts/timing-interactions.ts"
+
 [tasks."efficiency:baseline"]
 description = "Run the efficiency counters harness (docs/development/efficiency-harness.md)"
 raw_args = true

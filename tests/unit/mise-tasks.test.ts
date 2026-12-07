@@ -432,3 +432,35 @@ test("opt-in service preview checks have tasks that never run by default", () =>
     for (const workflow of workflowFiles()) expect(read(workflow)).not.toContain(name);
   }
 });
+
+// ui-performance 2007: it boots a profile and takes minutes, so it follows the
+// real-stack suites' rule and stays out of every default run.
+test("the interaction timing harness has an on-demand task that never runs by default", () => {
+  const tasks = miseTasks();
+  expect(tasks["timing:interactions"]!.run).toBe("bun apps/desktop/scripts/timing-interactions.ts");
+  expect(tasks["timing:interactions"]!.depends).toContain("playwright:install");
+  expect(read("e2e/agent-testing/playwright.interaction-timing.config.ts")).toContain(
+    'testMatch: ["interaction-timing.spec.ts", "interaction-timing-probe.spec.ts"]',
+  );
+  const fixtureConfig = "e2e/agent-testing/playwright.interaction-probe.config.ts";
+  expect(read(fixtureConfig)).toContain('testMatch: "interaction-timing-probe.spec.ts"');
+  expect(read(fixtureConfig)).not.toContain("globalSetup");
+  expect(read(".github/workflows/ci.yml")).toContain(`--config ${fixtureConfig}`);
+  for (const config of [
+    "e2e/agent-testing/playwright.browser.config.ts",
+    "e2e/agent-testing/playwright.electron.config.ts",
+  ]) {
+    expect(read(config)).not.toContain("interaction-timing");
+  }
+  const policy = JSON.stringify(JSON.parse(read(".orkestrator-test-scheduler.json")));
+  expect(policy).not.toContain("timing:interactions");
+  const aggregate = read("scripts/test-all.ts");
+  expect(aggregate).not.toContain("interaction-timing.spec");
+  expect(aggregate).not.toContain("timing-interactions");
+  // Only the reducer's unit test runs by default.
+  expect(aggregate).toContain('"./e2e/agent-testing/interaction-timing-reducer.test.ts"');
+  for (const workflow of workflowFiles()) {
+    expect(read(workflow)).not.toContain("timing:interactions");
+    expect(read(workflow)).not.toContain("interaction-timing");
+  }
+});

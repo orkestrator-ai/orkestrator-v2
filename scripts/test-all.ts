@@ -1156,6 +1156,7 @@ export const ROOT_TEST_PATHS = [
   "./e2e/agent-testing/window-focus-loss.test.ts",
   "./e2e/agent-testing/native-window-resize.test.ts",
   "./e2e/agent-testing/fake-anthropic-model.test.ts",
+  "./e2e/agent-testing/interaction-timing-reducer.test.ts",
   "./e2e/agent-testing/refused-login-model.test.ts",
   "./e2e/agent-testing/failed-turn-bell-support.test.ts",
   "./e2e/agent-testing/schedules-two-backends-support.test.ts",

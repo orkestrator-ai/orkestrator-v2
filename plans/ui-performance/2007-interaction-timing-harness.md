@@ -3,11 +3,11 @@ id: 2007
 title: "Interaction timing harness"
 phase: 2
 plan: "none (the report's Measuring before and after)"
-status: not-started
+status: in-progress
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline (ui-performance 2007)"
+branch: "ui-performance-timing-7b94644aabc7-r1"
 pr: ""
 updated: 2026-12-07
 ---
@@ -36,8 +36,8 @@ what this board is trying to shorten.
 
 ## Work
 
-- [ ] Read how the terminal-latency browser harness starts its profile, signs in and times events, and reuse its lifecycle code.
-- [ ] Write a Playwright harness that, against an isolated `dev:test` profile with `--fixture` and a loopback model, performs a fixed list of interactions and records for each the time from the input event to the frame that shows the result:
+- [x] Read how the terminal-latency browser harness starts its profile, signs in and times events, and reuse its lifecycle code.
+- [x] Write a Playwright harness that, against an isolated `dev:test` profile with `--fixture` and a loopback model, performs a fixed list of interactions and records for each the time from the input event to the frame that shows the result:
   - switch to another environment; switch back;
   - switch tab within a pane;
   - first Cmd+K, second Cmd+K;
@@ -48,18 +48,18 @@ what this board is trying to shorten.
   - send a prompt (input to the row appearing, and input to the composer being usable again);
   - press Stop (input to the first visible acknowledgement);
   - type twenty characters into the composer, idle and beside a streaming turn.
-- [ ] Take the timings from the browser's own Event Timing and paint entries where they are enough, and from a `MutationObserver` on the target element where the result arrives after a backend answer. Do not add instrumentation to the application for this.
-- [ ] Run each interaction several times and report the median and the worst, and say for each whether it was a first use (cold chunk) or a repeat.
-- [ ] **Slow-link mode.** A flag that throttles the browser's network to a fixed profile (state the latency and bandwidth in the output), for the browser-client case.
-- [ ] Write the results as JSON under `output/` (git-ignored) with the commit, the profile flags and the host, and print a short table.
-- [ ] Add a `mise` task for it and keep it on demand: it must not be part of `mise run test`, CI or review preparation.
-- [ ] Document it in a new `docs/development/interaction-timing.md`, list it in [`docs/README.md`](../../docs/README.md), and record a first baseline there with the host it was taken on.
+- [x] Take the timings from the browser's own Event Timing and paint entries where they are enough, and from a `MutationObserver` on the target element where the result arrives after a backend answer. Do not add instrumentation to the application for this.
+- [x] Run each interaction several times and report the median and the worst, and say for each whether it was a first use (cold chunk) or a repeat.
+- [x] **Slow-link mode.** A flag that throttles the browser's network to a fixed profile (state the latency and bandwidth in the output), for the browser-client case.
+- [x] Write the results as JSON under `output/` (git-ignored) with the commit, the profile flags and the host, and print a short table.
+- [x] Add a `mise` task for it and keep it on demand: it must not be part of `mise run test`, CI or review preparation.
+- [x] Document it in a new `docs/development/interaction-timing.md`, list it in [`docs/README.md`](../../docs/README.md), and record a first baseline there with the host it was taken on.
 
 ## Tests
 
-- [ ] A unit test of the timing reducer (median, worst, cold against warm labelling) with fixed inputs.
-- [ ] A self-test mode that runs two interactions against the fixture and exits 0, so the harness's own breakage is caught without a full run.
-- [ ] The harness stops and resets its profile on success and on failure.
+- [x] A unit test of the timing reducer (median, worst, cold against warm labelling) with fixed inputs.
+- [x] A self-test mode that runs two interactions against the fixture and exits 0, so the harness's own breakage is caught without a full run.
+- [x] The harness stops and resets its profile on success and on failure.
 
 ## Invariants to keep
 
@@ -81,8 +81,8 @@ what this board is trying to shorten.
 
 ## Done when
 
-- [ ] One command produces the table and the JSON for the list above, normal and slow-link.
-- [ ] A baseline on the current tree is recorded in the new doc.
+- [x] One command produces the table and the JSON for the list above, normal and slow-link.
+- [x] A baseline on the current tree is recorded in the new doc.
 
 ## Validation
 
@@ -93,4 +93,24 @@ review preparation runs `mise run test`.
 
 ## Notes
 
-None yet.
+- Record the implementing PR here and in the index when the pipeline opens it.
+
+- 2026-12-07: built as `mise run timing:interactions`
+  (`apps/desktop/scripts/timing-interactions.ts`,
+  `e2e/agent-testing/interaction-timing.spec.ts`, its probe and reducer).
+  How to run it, how it measures and the first baseline are in
+  [`interaction-timing.md`](../../docs/development/interaction-timing.md).
+- The runner reuses the one-shot lifecycle of the other isolated suites
+  (`apps/desktop/scripts/dev/isolated-browser.ts`): a supervised profile it
+  starts, then stops and resets on success and failure. The terminal-latency
+  spec's sign-in, loopback-model and layout-seeding code was copied rather
+  than shared, as that spec keeps its own copies.
+- The harness creates its own two local environments (`timing-local`,
+  `timing-other`) in the fixture project rather than asking for
+  `--fixture-environments`, so it needs no Docker and the self-test creates
+  none.
+- Pages load modules through Chromium's own network stack, not the browser
+  suite's out-of-Chromium module route (`browser-test.ts`): the route would
+  hide cold-chunk cost and bypass the slow-link throttle. A host interface
+  change can therefore abort a load (flake 2340); the sign-in is retried, and
+  a lost chunk shows as a failed or timed-out interaction in the report.

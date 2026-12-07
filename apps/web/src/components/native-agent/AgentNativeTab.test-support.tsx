@@ -235,6 +235,10 @@ export const resolveNativeAgentInteractionMock = mock(
 );
 const defaultResolveNativeAgentInteraction =
   resolveNativeAgentInteractionMock.getMockImplementation()!;
+export const approveAndRememberMock = mock(async (input: { interactionId: string }) => ({
+  outcome: await defaultResolveNativeAgentInteraction(input),
+}));
+const defaultApproveAndRemember = approveAndRememberMock.getMockImplementation()!;
 const defaultUpdateNativeAgentControls = updateNativeAgentControlsMock.getMockImplementation()!;
 export const dispatchNativeAgentIntentMock = mock(
   async (
@@ -937,6 +941,7 @@ export async function installAgentNativeTabFixture() {
     dismissNativeAgentSuggestedPrompt: dismissNativeAgentSuggestedPromptMock,
     updateNativeAgentControls: updateNativeAgentControlsMock,
     resolveNativeAgentInteraction: resolveNativeAgentInteractionMock,
+    approveNativeAgentInteractionAndRemember: approveAndRememberMock,
   }));
   mock.module("@/lib/pane-layout-persistence", () => ({
     ...realPaneLayoutPersistenceSnapshot,
@@ -1053,6 +1058,8 @@ export async function installAgentNativeTabFixture() {
     // Reset, not cleared: a test may install a deferred or failing answer.
     updateNativeAgentControlsMock.mockReset();
     updateNativeAgentControlsMock.mockImplementation(defaultUpdateNativeAgentControls);
+    approveAndRememberMock.mockReset();
+    approveAndRememberMock.mockImplementation(defaultApproveAndRemember);
     resolveNativeAgentInteractionMock.mockReset();
     resolveNativeAgentInteractionMock.mockImplementation(defaultResolveNativeAgentInteraction);
     // Reset, not cleared: a failed test can leave queued once-implementations.

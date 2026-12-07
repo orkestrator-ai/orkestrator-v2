@@ -687,8 +687,11 @@ steering rather than evicting uncertain text. The composer shows retained text i
 expandable notices, including after reload, and keeps an occupied draft intact.
 Sending clears the box in the frame of the press and shows the message in a
 "Sending…" chip until the backend answers, so the next message can be typed at
-once; a send that fails puts its text back ahead of anything typed meanwhile,
-and the UI never sends it again.
+once. A failed send puts its text ahead of anything typed meanwhile if the
+combined draft fits the message limit. Otherwise it keeps the new draft in the
+box and shows the failed text in an expandable notice. The notice can load the
+failed text when the composer is free. Sending either draft requires another
+explicit Send.
 If typing races an Edit response, the withdrawn text appears in a retained notice.
 Validation against a fixed snapshot disables sending and steering, while queued
 messages can still be edited or removed. A typed `/steer` still goes straight to the

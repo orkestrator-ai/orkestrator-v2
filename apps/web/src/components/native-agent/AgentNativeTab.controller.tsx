@@ -358,6 +358,17 @@ export async function enqueueNativeAsyncQuestionResponse(input: {
   });
 }
 
+function sameSubmittedDraft(before: NativeComposeDraft, after: NativeComposeDraft): boolean {
+  return (
+    before.text === after.text &&
+    before.mentions === after.mentions &&
+    before.attachments === after.attachments &&
+    before.annotations === after.annotations &&
+    before.commandSelection === after.commandSelection &&
+    before.requestId === after.requestId
+  );
+}
+
 export function SharedNativeAgentController({
   tabId,
   data,
@@ -1618,9 +1629,9 @@ export function SharedNativeAgentController({
   );
   const applyControls = optimisticControls.apply;
   const updateControlsSafely = useCallback(
-    async (update: Parameters<typeof updateControls>[0]) => {
+    async (update: Parameters<typeof updateControls>[0], expectedModelId?: string) => {
       if (queueEditPendingRef.current) return null;
-      return applyControls(update);
+      return applyControls(update, expectedModelId);
     },
     [applyControls],
   );
@@ -1638,19 +1649,26 @@ export function SharedNativeAgentController({
   /*
    * Stop is acknowledged in the frame of the press (FB-3): the button and the
    * working indicator read "Stopping…" until the backend reports the turn
-   * over. It is a label only; the turn is shown as stopped when the backend
-   * says so, and a rejected stop clears it.
+   * over or replaces it. A rejection clears only the request it belongs to.
    */
-  const [stopRequested, setStopRequested] = useState(false);
-  const [stopTurnActive, setStopTurnActive] = useState(isTurnActive);
-  if (stopTurnActive !== isTurnActive) {
-    setStopTurnActive(isTurnActive);
-    if (!isTurnActive) setStopRequested(false);
-  }
-  const isStopping = isTurnActive && (stopRequested || phase === "cancelling");
   const turnActivity = phase === "running" ? projection?.turn.activity : undefined;
   // The run a `/steer` from this tab is bound to (to-do 8107 (retired)).
   const turnRunId = projection?.turn.runId;
+  const turnSessionId = projection?.sessionId;
+  const stopTurnIdentity = turnRunId ?? projection?.turn.startedAt;
+  const [stopRequest, setStopRequest] = useState<{
+    sessionKey: string;
+    sessionId: string | undefined;
+    turn: string | number | undefined;
+  } | null>(null);
+  const stoppingThisTurn =
+    isTurnActive &&
+    stopRequest !== null &&
+    stopRequest.sessionKey === sessionKey &&
+    stopRequest.sessionId === turnSessionId &&
+    stopRequest.turn === stopTurnIdentity;
+  if (stopRequest && !stoppingThisTurn) setStopRequest(null);
+  const isStopping = isTurnActive && (stoppingThisTurn || phase === "cancelling");
   /*
    * "Stopping" and "reconnecting" are still loading, but they mean something
    * different to the user than ordinary thinking. Derived from the neutral
@@ -2195,7 +2213,13 @@ export function SharedNativeAgentController({
        * render that holds the backend's answer, so it runs on the confirmed
        * model and mode, never on a pending one.
        */
+      const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
       if (controlsPending()) {
+        // Transfer a held composer intent from session readiness to this wait.
+        // Otherwise that intent could replay after an edit or a failed read.
+        if (!preparedPrompt && currentDraft().heldSubmit) settleHeldSubmit();
+        const pendingDraft = currentDraft();
+        const lifetime = composerLifetimeRef.current;
         // The ref alone holds off a second send: `isSubmitting` would lock the
         // very render the prompt is resubmitted from.
         submitInFlightRef.current = true;
@@ -2206,7 +2230,17 @@ export function SharedNativeAgentController({
           submitInFlightRef.current = false;
         }
         const latestSubmit = latestSubmitRef.current;
-        if (!mounted || !latestSubmit) return false;
+        if (!mounted || !latestSubmit || lifetime !== composerLifetimeRef.current) return false;
+        if (committedTranscriptRef.current.sessionId !== projectedSessionId) {
+          setSendError(
+            "The conversation changed while updating settings. Review the draft and send again.",
+          );
+          return false;
+        }
+        if (!sameSubmittedDraft(pendingDraft, currentDraft())) {
+          setSendError("The draft changed while updating settings. Review it and send again.");
+          return false;
+        }
         return latestSubmit(text, requestId, preparedPrompt, modeOverride, submitOptions);
       }
       // The draft stays: this says why Enter did nothing, and nothing is sent.
@@ -2223,7 +2257,6 @@ export function SharedNativeAgentController({
       // A composer send claims its held intent before validation. Launches have
       // their own request id and leave any separate held composer send intact.
       if (launchRequestId === undefined) settleHeldSubmit();
-      const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
       const launchDraft = launchRequestId === undefined ? undefined : currentDraft();
       const reportSendError = (error: string | null) => {
         setSendError(error);
@@ -2645,14 +2678,7 @@ export function SharedNativeAgentController({
         try {
           const proceed = await beforeSend();
           if (composerLifetimeRef.current !== lifetime || proceed === false) return false;
-          const currentDraft = nativeComposeDraft(composeDrafts.getState(), sessionKey);
-          if (
-            currentDraft.text !== pendingDraft.text ||
-            currentDraft.mentions !== pendingDraft.mentions ||
-            currentDraft.attachments !== pendingDraft.attachments ||
-            currentDraft.annotations !== pendingDraft.annotations ||
-            currentDraft.commandSelection !== pendingDraft.commandSelection
-          ) {
+          if (!sameSubmittedDraft(pendingDraft, currentDraft())) {
             reportSendError("The draft changed while preparing to send. Review it and send again.");
             return false;
           }
@@ -2926,6 +2952,7 @@ export function SharedNativeAgentController({
       performAction,
       platform,
       projection?.capabilities,
+      projectedSessionId,
       projection?.sessionId,
       projection?.slashCommands,
       turnRunId,
@@ -3113,14 +3140,15 @@ export function SharedNativeAgentController({
   ]);
 
   const stopSafely = useCallback(async () => {
-    setStopRequested(true);
+    const request = { sessionKey, sessionId: turnSessionId, turn: stopTurnIdentity };
+    setStopRequest(request);
     try {
       await stop();
     } catch (error) {
-      setStopRequested(false);
+      setStopRequest((current) => (current === request ? null : current));
       toast.error(error instanceof Error ? error.message : `Failed to stop ${label}`);
     }
-  }, [label, stop]);
+  }, [label, sessionKey, stop, stopTurnIdentity, turnSessionId]);
   useEscapeToStop({
     isActive: ownsGlobalShortcuts ?? isActive,
     isLoading: isTurnActive,
@@ -4926,7 +4954,7 @@ export function SharedNativeAgentController({
                   onReasoningChange={
                     (selectedModel?.reasoning?.length ?? 0) > 0
                       ? (reasoningId) => {
-                          void updateControlsSafely({ reasoningId });
+                          void updateControlsSafely({ reasoningId }, selectedModel?.id);
                         }
                       : undefined
                   }

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 
 import {
   TOOLTIP_DELAY_MS,
@@ -49,8 +51,43 @@ describe("TooltipProvider", () => {
     cleanup();
   });
 
-  test("opens after about 300 ms by default", () => {
-    expect(TOOLTIP_DELAY_MS).toBe(300);
+  test("waits 300 ms for the first hover and skips the delay between neighbours", () => {
+    render(
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger>First</TooltipTrigger>
+          <TooltipContent>First tip</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger>Second</TooltipTrigger>
+          <TooltipContent>Second tip</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>,
+    );
+    const first = screen.getByRole("button", { name: "First" });
+    const second = screen.getByRole("button", { name: "Second" });
+    const clock = installControlledTimeout(300, { label: "tooltip hover or skip delay" });
+    try {
+      fireEvent.pointerMove(first, { pointerType: "mouse" });
+      expect(first.getAttribute("data-state")).toBe("closed");
+      expect(clock.pendingCount()).toBe(1);
+
+      act(() => {
+        expect(clock.advance()).toBe(1);
+      });
+      expect(first.getAttribute("data-state")).toBe("delayed-open");
+      expect(screen.getByRole("tooltip").textContent).toBe("First tip");
+
+      fireEvent.pointerLeave(first, { pointerType: "mouse" });
+      // Move outside the first tooltip's hover area before entering its neighbour.
+      fireEvent.pointerMove(document.body, { pointerType: "mouse", clientX: 100, clientY: 100 });
+      fireEvent.pointerMove(second, { pointerType: "mouse" });
+      expect(second.getAttribute("data-state")).toBe("instant-open");
+      expect(screen.getByRole("tooltip").textContent).toBe("Second tip");
+    } finally {
+      cleanup();
+      expect(clock.restore()).toBe(0);
+    }
   });
 
   test("tooltips below a provider share it instead of wrapping their own", async () => {

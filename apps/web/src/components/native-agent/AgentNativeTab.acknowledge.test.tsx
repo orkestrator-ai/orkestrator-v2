@@ -12,18 +12,25 @@
 import { describe, expect, test } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { NativeAgentSessionProjection } from "@orkestrator/protocol/native-agent";
+import { createSessionKey } from "@/lib/utils";
+import { nativeComposeStore } from "@/stores/nativeComposeStore";
+import { appCommandStore } from "@/test/app-command-store";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { mockToastError } from "../../../../../tests/mocks/sonner";
 import {
   AgentNativeTab,
+  approveAndRememberMock,
   defaultProjection,
+  dismissNativeAgentSuggestedPromptMock,
   dispatchNativeAgentIntentMock,
   fixtureState,
   identity,
   installAgentNativeTabFixture,
   pendingInteraction,
+  publishProjection,
   resolveNativeAgentInteractionMock,
   sessionProjectionMock,
+  sessionBackend,
   stopNativeAgentSessionMock,
   updateNativeAgentControlsMock,
 } from "./AgentNativeTab.test-support";
@@ -45,11 +52,15 @@ function deferred<T>() {
 /** The session as the fake backend holds it; tests change it as the backend would. */
 function seedSession(overrides: {
   phase?: Projection["turn"]["phase"];
+  runId?: string;
+  suggestedPrompt?: string;
   composer?: Partial<NonNullable<Projection["composer"]>>;
   composerCapabilities?: Partial<Projection["capabilities"]["composer"]>;
 }) {
   const backend = {
     phase: overrides.phase ?? ("idle" as Projection["turn"]["phase"]),
+    runId: overrides.runId,
+    suggestedPrompt: overrides.suggestedPrompt,
     composer: {
       models: [
         { platform: "codex" as const, id: "model-a", label: "Model A" },
@@ -70,7 +81,8 @@ function seedSession(overrides: {
     const base = await defaultProjection(input);
     return {
       ...base,
-      turn: { phase: backend.phase },
+      turn: { phase: backend.phase, runId: backend.runId },
+      suggestedPrompt: backend.suggestedPrompt,
       messages: [
         {
           id: "assistant-1",
@@ -107,6 +119,7 @@ describe("Stop (FB-3)", () => {
     // Before `stop()` resolves: the button and the working indicator say so.
     expect(within(stop).getByText("Stopping…")).toBeTruthy();
     expect(stop.getAttribute("data-stopping")).toBe("true");
+    expect(screen.getByText("Stopping…", { selector: '[role="status"]' })).toBeTruthy();
     expect(stopNativeAgentSessionMock).toHaveBeenCalledTimes(1);
     // The turn is still running: Stop is a label, not a status.
     expect(screen.getByTitle("Stop current query")).toBe(stop);
@@ -118,15 +131,15 @@ describe("Stop (FB-3)", () => {
     await waitFor(() => expect(mockToastError).toHaveBeenCalledWith("bridge refused the stop"));
     expect(within(stop).queryByText("Stopping…") === null).toBe(true);
     expect(stop.getAttribute("data-stopping")).toBeNull();
+    expect(screen.queryByText("Stopping…", { selector: '[role="status"]' }) === null).toBe(true);
   });
 
   test("keeps Stopping… until the backend reports the turn over", async () => {
+    const tabId = "tab-stop-confirmed";
     const session = seedSession({ phase: "running" });
     const answer = deferred<Projection>();
     stopNativeAgentSessionMock.mockImplementationOnce(() => answer.promise as never);
-    renderInAppCommandScope(
-      <AgentNativeTab tabId="tab-stop-confirmed" data={identity("claude")} isActive />,
-    );
+    renderInAppCommandScope(<AgentNativeTab tabId={tabId} data={identity("claude")} isActive />);
 
     const stop = await screen.findByTitle("Stop current query");
     fireEvent.click(stop);
@@ -141,12 +154,37 @@ describe("Stop (FB-3)", () => {
     expect(within(screen.getByTitle("Stop current query")).getByText("Stopping…")).toBeTruthy();
 
     session.backend.phase = "idle";
-    stopNativeAgentSessionMock.mockImplementationOnce(async () =>
-      session.projection({ agent: "claude", environmentId: "env-1" }),
-    );
-    // A second press (Escape works the same) reads the stopped turn back.
-    fireEvent.click(screen.getByTitle("Stop current query"));
+    const idle = await session.projection({ agent: "claude", environmentId: "env-1" });
+    publishProjection(createSessionKey("env-1", tabId), { ...idle, revision: 99 });
     await waitFor(() => expect(screen.queryByTitle("Stop current query") === null).toBe(true));
+    expect(screen.queryByText("Stopping…", { selector: '[role="status"]' }) === null).toBe(true);
+  });
+
+  test("an older rejected Stop leaves the latest request visible until a replacement run", async () => {
+    const tabId = "tab-stop-owner";
+    const session = seedSession({ phase: "running", runId: "run-a" });
+    const first = deferred<never>();
+    const second = deferred<never>();
+    stopNativeAgentSessionMock
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    renderInAppCommandScope(<AgentNativeTab tabId={tabId} data={identity("claude")} isActive />);
+
+    const stop = await screen.findByRole("button", { name: "Stop current query" });
+    fireEvent.click(stop);
+    fireEvent.click(stop);
+    expect(stopNativeAgentSessionMock).toHaveBeenCalledTimes(2);
+    await act(async () => first.reject(new Error("first stop rejected")));
+    expect(within(stop).getByText("Stopping…")).toBeTruthy();
+    expect(screen.getByText("Stopping…", { selector: '[role="status"]' })).toBeTruthy();
+
+    session.backend.runId = "run-b";
+    const replacement = await session.projection({ agent: "claude", environmentId: "env-1" });
+    publishProjection(createSessionKey("env-1", tabId), { ...replacement, revision: 99 });
+    await waitFor(() => expect(within(stop).queryByText("Stopping…") === null).toBe(true));
+    expect(screen.queryByText("Stopping…", { selector: '[role="status"]' }) === null).toBe(true);
+    expect(screen.getByRole("button", { name: "Stop current query" })).toBe(stop);
+    await act(async () => second.reject(new Error("old run already ended")));
   });
 });
 
@@ -296,6 +334,133 @@ describe("pickers (FB-4)", () => {
       mode: "build",
     });
   });
+
+  for (const change of ["edit", "clear", "attachment"] as const) {
+    test(`a parked send preserves the draft after a subsequent ${change}`, async () => {
+      const tabId = `tab-picker-send-${change}`;
+      const session = seedSession({});
+      const answer = deferred<void>();
+      updateNativeAgentControlsMock.mockImplementationOnce(async () => {
+        await answer.promise;
+        session.backend.composer.selectedModeId = "plan";
+        return session.projection({ agent: "codex", environmentId: "env-1" });
+      });
+      renderInAppCommandScope(<AgentNativeTab tabId={tabId} data={identity("codex")} isActive />);
+      const input = await screen.findByRole("textbox");
+      fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+      await waitFor(() => expect(updateNativeAgentControlsMock).toHaveBeenCalledTimes(1));
+      fireEvent.input(input, { target: { textContent: "Original draft" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+
+      const sessionKey = createSessionKey("env-1", tabId);
+      const draftStore = appCommandStore(nativeComposeStore);
+      const attachment = {
+        id: "notes",
+        name: "notes.txt",
+        path: "/workspace/notes.txt",
+        type: "file",
+      } as const;
+      if (change === "attachment") {
+        act(() => draftStore.getState().updateDraft(sessionKey, { attachments: [attachment] }));
+      } else {
+        fireEvent.input(input, {
+          target: { textContent: change === "edit" ? "Revised draft" : "" },
+        });
+      }
+      const revised = draftStore.getState().drafts.get(sessionKey);
+
+      await act(async () => answer.resolve());
+      await screen.findByText(
+        "The draft changed while updating settings. Review it and send again.",
+      );
+      expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+      const actual = draftStore.getState().drafts.get(sessionKey);
+      expect(actual?.text ?? "").toBe(revised?.text ?? "");
+      expect(actual?.attachments ?? []).toEqual(revised?.attachments ?? []);
+      expect(actual?.requestId).toBeUndefined();
+    });
+  }
+
+  test("a superseded settings reply holds the prompt until fresh session state is applied", async () => {
+    const session = seedSession({ suggestedPrompt: "Try the suggested prompt" });
+    const answer = deferred<void>();
+    const reconciliation = deferred<void>();
+    const stateRead = sessionBackend.api.getNativeAgentSessionStateUpdate.getMockImplementation()!;
+    sessionBackend.api.getNativeAgentSessionStateUpdate.mockImplementation(async (input) => {
+      if ("freshSource" in input && input.freshSource === true) await reconciliation.promise;
+      return stateRead(input);
+    });
+    updateNativeAgentControlsMock.mockImplementationOnce(async () => {
+      await answer.promise;
+      session.backend.composer.selectedModeId = "plan";
+      return session.projection({ agent: "claude", environmentId: "env-1" });
+    });
+    renderInAppCommandScope(
+      <AgentNativeTab tabId="tab-picker-superseded" data={identity("claude")} isActive />,
+    );
+
+    const input = await screen.findByRole("textbox");
+    fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+    await waitFor(() => expect(updateNativeAgentControlsMock).toHaveBeenCalledTimes(1));
+    session.backend.suggestedPrompt = undefined;
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss suggested prompt" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Dismiss suggested prompt" }) === null).toBe(
+        true,
+      ),
+    );
+    expect(dismissNativeAgentSuggestedPromptMock).toHaveBeenCalledTimes(1);
+    fireEvent.input(input, { target: { textContent: "Use the accepted settings" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await act(async () => answer.resolve());
+    await waitFor(() =>
+      expect(sessionBackend.api.getNativeAgentSessionStateUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ freshSource: true, forceSnapshot: true }),
+      ),
+    );
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+    await act(async () => reconciliation.resolve());
+    await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+    expect(dispatchNativeAgentIntentMock.mock.calls[0]?.[0]?.mode).toBe("plan");
+  });
+
+  test("rejecting a pending model leaves the old model's reasoning alone", async () => {
+    const low = { id: "low", label: "Low" };
+    const high = { id: "high", label: "High" };
+    seedSession({
+      composer: {
+        selectedReasoningId: "low",
+        models: [
+          { platform: "codex", id: "model-a", label: "Model A", reasoning: [low, high] },
+          { platform: "codex", id: "model-b", label: "Model B", reasoning: [low, high] },
+        ],
+      },
+    });
+    const answer = deferred<never>();
+    updateNativeAgentControlsMock.mockImplementationOnce(() => answer.promise);
+    renderInAppCommandScope(
+      <AgentNativeTab tabId="tab-picker-reasoning-owner" data={identity("codex")} isActive />,
+    );
+
+    const picker = await screen.findByTitle(/Choose model/);
+    fireEvent.pointerDown(picker);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Model B/ }));
+    await waitFor(() => expect(picker.textContent).toContain("Model B"));
+    if (!screen.queryByRole("menuitemradio", { name: "High" })) fireEvent.pointerDown(picker);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "High" }));
+    expect(picker.textContent).toContain("High");
+
+    await act(async () => answer.reject(new Error("model change refused")));
+    await waitFor(() =>
+      expect(mockToastError).toHaveBeenCalledWith(
+        "The model selection changed. Choose a reasoning level again.",
+      ),
+    );
+    expect(updateNativeAgentControlsMock).toHaveBeenCalledTimes(1);
+    expect(picker.textContent).toContain("Model A");
+    expect(picker.textContent).toContain("Low");
+  });
 });
 
 describe("approval cards (FB-10f)", () => {
@@ -338,4 +503,54 @@ describe("approval cards (FB-10f)", () => {
     );
     expect(screen.getByText("Approve command")).toBeTruthy();
   });
+});
+
+test("Approve and remember releases the card while the follow-up refresh is held", async () => {
+  fixtureState.renderVirtualizedMessages = true;
+  const pending = pendingInteraction("command-approval", "approval-remember");
+  sessionProjectionMock.mockImplementation(async (input) => ({
+    ...(await defaultProjection(input)),
+    interactions: [
+      {
+        ...pending,
+        presentation: {
+          ...pending.presentation,
+          ruleOffer: { kind: "command-prefix", patterns: ["bun test"], suggested: 0 },
+        },
+      },
+    ],
+  }));
+  const resolved = deferred<{
+    outcome: Awaited<ReturnType<typeof resolveNativeAgentInteractionMock>>;
+  }>();
+  approveAndRememberMock.mockImplementationOnce(() => resolved.promise);
+  renderInAppCommandScope(
+    <AgentNativeTab tabId="tab-remember-release" data={identity("claude")} isActive />,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "Approve and remember…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve and remember" }));
+  const approve = screen.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+  expect(approve.disabled).toBe(true);
+  expect(approveAndRememberMock).toHaveBeenCalledTimes(1);
+
+  const heldRefresh = deferred<Awaited<ReturnType<typeof defaultProjection>>>();
+  sessionProjectionMock.mockImplementation(() => heldRefresh.promise);
+  await act(async () =>
+    resolved.resolve({
+      outcome: {
+        result: "applied",
+        sessionId: "claude-session",
+        interactionId: pending.id,
+        revision: 2,
+      },
+    }),
+  );
+
+  await waitFor(() => expect(approve.disabled).toBe(false));
+  expect(screen.getByText("Approve command")).toBeTruthy();
+  await act(async () =>
+    heldRefresh.resolve(await defaultProjection({ agent: "claude", environmentId: "env-1" })),
+  );
+  await waitFor(() => expect(screen.queryByText("Approve command") === null).toBe(true));
 });

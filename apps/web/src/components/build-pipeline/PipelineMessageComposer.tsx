@@ -110,6 +110,8 @@ export interface PipelineComposerState {
   sendingText?: string;
   messageBlocked: boolean;
   recoveredTexts: string[];
+  failedTexts: string[];
+  recoverFailedText: (text: string) => void;
   backgroundMessageRefusal?: string;
   send: () => Promise<void>;
   sendTitle: string;
@@ -147,6 +149,7 @@ export function usePipelineMessageComposer({
     updateDraft(text);
   };
   const [recoveredTexts, setRecoveredTexts] = useState<string[]>([]);
+  const [failedTexts, setFailedTexts] = useState<string[]>([]);
   const retainText = (text: string) => {
     if (!draftRef.current.trim()) setDraft(text);
     else setRecoveredTexts((current) => (current.includes(text) ? current : [...current, text]));
@@ -156,13 +159,19 @@ export function usePipelineMessageComposer({
   // Read synchronously: a second Enter in the same frame must not send again.
   const sendPendingRef = useRef(false);
   const [sendingText, setSendingText] = useState<string | undefined>();
-  /**
-   * A send that failed puts its text back. Anything typed while it was in
-   * flight is kept after it, so neither is lost and nothing is sent again.
-   */
   const restoreFailedSend = (text: string) => {
     const typed = draftRef.current;
-    setDraft(typed.trim() ? `${text}\n\n${typed}` : text);
+    const restored = typed.trim() ? `${text}\n\n${typed}` : text;
+    if (restored.length <= MAX_PIPELINE_USER_MESSAGE_LENGTH) {
+      setDraft(restored);
+    } else {
+      setFailedTexts((current) => (current.includes(text) ? current : [...current, text]));
+    }
+  };
+  const recoverFailedText = (text: string) => {
+    if (draftRef.current.trim() || sendPendingRef.current) return;
+    setDraft(text);
+    setFailedTexts((current) => current.filter((entry) => entry !== text));
   };
 
   // A session waiting on background work stays `running`, but its turn is over:
@@ -314,6 +323,8 @@ export function usePipelineMessageComposer({
     sendPending,
     sendingText,
     messageBlocked,
+    failedTexts,
+    recoverFailedText,
     recoveredTexts: Array.from(
       new Set([
         ...(pipeline.pendingUserSteers ?? []).map((entry) => entry.text),
@@ -394,6 +405,25 @@ export function PipelineMessageComposer({ state }: { state: PipelineComposerStat
 
   return (
     <div className={COMPOSE_COLUMN_CLASS_NAME}>
+      {state.failedTexts.map((text) => (
+        <details key={text} className="mb-2 rounded-lg border border-border bg-input-surface p-3">
+          <summary>Message failed to send</summary>
+          <p className="mt-2 whitespace-pre-wrap break-words select-text">{text}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            disabled={messageBlocked || sendPending || Boolean(draft.trim())}
+            onClick={() => {
+              state.recoverFailedText(text);
+              inputRef.current?.focus();
+            }}
+          >
+            Load into composer
+          </Button>
+        </details>
+      ))}
       {recoveredTexts.map((text) => (
         <details key={text} className="mb-2 rounded-lg border border-border bg-input-surface p-3">
           <summary>Retained message — check the transcript before sending again</summary>

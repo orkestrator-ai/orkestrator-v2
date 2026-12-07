@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { UnconfirmedComposerControlsError } from "@/lib/native-composer-controls";
 import type {
   NativeAgentComposerState,
   NativeAgentControlUpdate,
@@ -95,7 +96,7 @@ export function useOptimisticComposerControls<TResult>({
   onError,
 }: {
   composer: NativeAgentComposerState | undefined;
-  updateControls: (update: NativeAgentControlUpdate) => Promise<TResult>;
+  updateControls: (update: NativeAgentControlUpdate, expectedModelId?: string) => Promise<TResult>;
   onError: (error: unknown) => void;
 }) {
   const [state, setState] = useState<PendingState>(IDLE_STATE);
@@ -104,6 +105,7 @@ export function useOptimisticComposerControls<TResult>({
   const ownersRef = useRef(new Map<PendingField, number>());
   const inFlightRef = useRef(0);
   const sequenceRef = useRef(0);
+  const unconfirmedRef = useRef(false);
   const chainRef = useRef<Promise<unknown>>(Promise.resolve());
   const waitersRef = useRef<Array<(mounted: boolean) => void>>([]);
   const mountedRef = useRef(true);
@@ -123,7 +125,7 @@ export function useOptimisticComposerControls<TResult>({
   }, []);
 
   const apply = useCallback(
-    (update: NativeAgentControlUpdate): Promise<TResult> => {
+    (update: NativeAgentControlUpdate, expectedModelId?: string): Promise<TResult> => {
       const sequence = ++sequenceRef.current;
       const pending = pendingComposerControlsFromUpdate(update);
       const fields = Object.keys(pending) as PendingField[];
@@ -151,7 +153,7 @@ export function useOptimisticComposerControls<TResult>({
         publish();
       };
 
-      const run = chainRef.current.then(() => updateControlsRef.current(update));
+      const run = chainRef.current.then(() => updateControlsRef.current(update, expectedModelId));
       // The chain only orders the requests; one failure must not stop the next.
       chainRef.current = run.catch(() => undefined);
       return run.then(
@@ -160,6 +162,7 @@ export function useOptimisticComposerControls<TResult>({
           return result;
         },
         (error: unknown) => {
+          if (error instanceof UnconfirmedComposerControlsError) unconfirmedRef.current = true;
           release();
           throw error;
         },
@@ -179,7 +182,7 @@ export function useOptimisticComposerControls<TResult>({
   /**
    * Resolves once no change is in flight and that state has been rendered, so
    * a caller reading the latest props afterwards sees the confirmed values.
-   * Resolves `false` when the tab unmounted while waiting.
+   * Resolves `false` when the tab unmounted or a write could not be confirmed.
    */
   const settled = useCallback((): Promise<boolean> => {
     if (inFlightRef.current === 0 && renderedInFlightRef.current === 0) {
@@ -190,10 +193,12 @@ export function useOptimisticComposerControls<TResult>({
 
   useEffect(() => {
     renderedInFlightRef.current = state.inFlight;
-    if (state.inFlight !== 0 || waitersRef.current.length === 0) return;
+    if (state.inFlight !== 0 || inFlightRef.current !== 0) return;
     const waiters = waitersRef.current;
     waitersRef.current = [];
-    for (const resolve of waiters) resolve(true);
+    const confirmed = !unconfirmedRef.current;
+    unconfirmedRef.current = false;
+    for (const resolve of waiters) resolve(confirmed);
   }, [state]);
 
   useEffect(() => {
@@ -212,9 +217,9 @@ export function useOptimisticComposerControls<TResult>({
   );
 
   const applySafely = useCallback(
-    async (update: NativeAgentControlUpdate): Promise<TResult | null> => {
+    async (update: NativeAgentControlUpdate, expectedModelId?: string): Promise<TResult | null> => {
       try {
-        return await apply(update);
+        return await apply(update, expectedModelId);
       } catch (error) {
         onErrorRef.current(error);
         return null;

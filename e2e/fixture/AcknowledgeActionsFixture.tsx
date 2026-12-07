@@ -21,6 +21,11 @@ import { useOptimisticComposerControls } from "../../apps/web/src/components/nat
 export function AcknowledgeActionsFixture() {
   const inputRef = useRef<MentionableInputRef | null>(null);
   const inputContainerRef = useRef<HTMLDivElement | null>(null);
+  const showRecovery = new URLSearchParams(window.location.search).has("failed-draft");
+  const [draft, setDraft] = useState(showRecovery ? "A newer draft stays here." : "");
+  const [failedTexts, setFailedTexts] = useState(
+    showRecovery ? ["Please also update the release notes with the changes from this build."] : [],
+  );
   const [turnRunning, setTurnRunning] = useState(true);
   const [stopRequested, setStopRequested] = useState(false);
   const held = useRef<Array<() => void>>([]);
@@ -74,19 +79,26 @@ export function AcknowledgeActionsFixture() {
           Backend answers ({heldCount})
         </button>
       </div>
-      <PipelineMessageComposer
-        state={{
-          draft: "",
-          setDraft: () => {},
-          sendPending: true,
-          sendingText: "Please also update the release notes",
-          messageBlocked: false,
-          recoveredTexts: [],
-          send: async () => {},
-          sendTitle: "Send message",
-          queue: { length: 0, items: [] },
-        }}
-      />
+      <div data-testid="fixture-pipeline-composer">
+        <PipelineMessageComposer
+          state={{
+            draft,
+            setDraft,
+            sendPending: !showRecovery,
+            sendingText: showRecovery ? undefined : "Please also update the release notes",
+            failedTexts,
+            recoverFailedText: (text) => {
+              setDraft(text);
+              setFailedTexts([]);
+            },
+            messageBlocked: false,
+            recoveredTexts: [],
+            send: async () => {},
+            sendTitle: "Send message",
+            queue: { length: 0, items: [] },
+          }}
+        />
+      </div>
       <NativeComposeBar
         attachments={[]}
         onRemoveAttachment={() => {}}

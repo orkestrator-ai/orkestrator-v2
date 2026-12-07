@@ -42,3 +42,32 @@ test("Stop and the mode picker acknowledge in the frame of the press", async ({
   await expect(mode).toHaveAccessibleName("Mode: Plan");
   await fixture.screenshot({ path: preview("answered", testInfo.project.name) });
 });
+
+test("a retained failed draft can be loaded once the composer is free", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/acknowledge-actions?failed-draft");
+  const fixture = page.getByTestId("fixture-pipeline-composer");
+  const input = page.getByRole("textbox", { name: "Send a message to the agent" });
+  const failed = page.getByText("Message failed to send");
+  await expect(input).toHaveValue("A newer draft stays here.");
+  await fixture.screenshot({ path: preview("recovery-collapsed", testInfo.project.name) });
+
+  await failed.click();
+  const load = page.getByRole("button", { name: "Load into composer" });
+  await expect(load).toBeDisabled();
+  await fixture.screenshot({ path: preview("recovery-occupied", testInfo.project.name) });
+
+  await input.clear();
+  await expect(load).toBeEnabled();
+  await fixture.screenshot({ path: preview("recovery-empty", testInfo.project.name) });
+  await load.focus();
+  await expect(load).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveValue(
+    "Please also update the release notes with the changes from this build.",
+  );
+  await expect(failed).toHaveCount(0);
+  await expect(input).toBeFocused();
+  await fixture.screenshot({ path: preview("recovery-loaded", testInfo.project.name) });
+});

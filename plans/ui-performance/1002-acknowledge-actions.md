@@ -111,13 +111,13 @@ Every finding held; only line numbers had drifted.
 
 ### What was built
 
-- **FB-3.** A local stop request (`stopRequested`) set before `stop()` is
+- **FB-3.** A local stop request (`stopRequest`) set before `stop()` is
   awaited. `isStopping` (turn active and a stop requested, or the phase is
   `cancelling`) drives the working indicator and the Stop button, which reads
   "Stopping…" with a spinner but keeps its name and stays pressable, so a stop
   that did not take can be sent again and Escape still stops. The request
-  clears on rejection (with the existing toast) and when the turn stops being
-  active; nothing marks the turn stopped before the backend does.
+  clears if the latest request rejects (with the existing toast), the active
+  run changes, or the turn ends. Only the backend confirms the turn has stopped.
 - **FB-4.** `useOptimisticComposerControls` holds a pending value per composer
   field and the pickers render `pending ?? projected`. Changes go to the
   backend one after another in the order made; a failure drops that change's
@@ -125,13 +125,16 @@ Every finding held; only line numbers had drifted.
   Shift+Tab reads the pending values synchronously, so two presses advance two
   modes. Decision 1 (recommended option): a prompt sent while a change is
   pending waits for it to settle and is then submitted from the render that
-  holds the backend's answer, so it runs on the confirmed value. Plan →
+  holds the backend's answer, so it runs on the confirmed value. An edited draft
+  stays in the composer. Superseded replies require a fresh session state, and
+  a reasoning choice is checked against the model that offered it. Plan →
   Implement orders its mode change after any pending one and sends with the
   composer that answer returns.
 - **FB-8.** The pipeline box clears at once and shows a "Sending…" chip with
   the text. A failed send puts the text back, ahead of anything typed
-  meanwhile (both kept in the box); nothing is re-sent. The auto-steer path no
-  longer clears the box after its queue write.
+  meanwhile when both fit. If the result would exceed the message limit, the
+  failed text can be loaded separately once the composer is empty. The
+  auto-steer path preserves edits while the message queues and steers.
 - **FB-9.** Decision 2 (recommended option): 300 ms with one shared provider.
   `Tooltip` joins the nearest `TooltipProvider` (the one `App.tsx` mounts) and
   creates its own only when none is above it (isolated renders), because

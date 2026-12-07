@@ -28,6 +28,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, type Dirent }
 import { constants as osConstants, tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { isRootNodeTestFile, ROOT_NODE_TEST_ENV } from "./root-test-sets";
 import { SLOW_TESTS } from "./test-tiers";
 
 const repositoryRoot = path.resolve(import.meta.dir, "..");
@@ -167,7 +168,8 @@ export interface FocusedSelection {
   refused: { input: string; reason: string }[];
 }
 
-function listTestFiles(root: string, directory: string): string[] {
+/** Repository-relative Bun test files under `directory`, sorted. */
+export function listTestFiles(root: string, directory: string): string[] {
   const found: string[] = [];
   const pending = [directory];
   while (pending.length > 0) {
@@ -331,6 +333,8 @@ export interface FocusedRun {
   files: string[];
   /** Bun arguments after `test`, without the JUnit reporter flags. */
   args: string[];
+  /** Variables layered over the runner's environment (the root node set's). */
+  env?: Record<string, string>;
 }
 
 export function planFocusedRuns(
@@ -339,20 +343,32 @@ export function planFocusedRuns(
   rootOwner: TestSuiteOwner,
   extraFlags: readonly string[] = [],
 ): FocusedRun[] {
-  const byOwner = new Map<string, { owner: TestSuiteOwner; files: string[] }>();
+  const byOwner = new Map<
+    string,
+    { owner: TestSuiteOwner; files: string[]; env?: Record<string, string> }
+  >();
   for (const file of files) {
     const owner = ownerOf(file, owners, rootOwner);
-    const entry = byOwner.get(owner.directory) ?? { owner, files: [] };
+    // Root files of the node set run in their own invocation without the DOM
+    // preload, as the aggregate runs them (scripts/root-test-sets.ts).
+    const nodeSet = owner.directory === "." && isRootNodeTestFile(file);
+    const key = nodeSet ? `${owner.directory}\0node` : owner.directory;
+    const entry = byOwner.get(key) ?? {
+      owner,
+      files: [],
+      ...(nodeSet ? { env: { ...ROOT_NODE_TEST_ENV } } : {}),
+    };
     entry.files.push(file);
-    byOwner.set(owner.directory, entry);
+    byOwner.set(key, entry);
   }
-  return Array.from(byOwner.values()).map(({ owner, files: owned }) => {
+  return Array.from(byOwner.values()).map(({ owner, files: owned, env }) => {
     const flags = owner.flags.includes("--only-failures")
       ? owner.flags
       : [...owner.flags, "--only-failures"];
     return {
       owner,
       files: owned,
+      ...(env ? { env } : {}),
       args: [
         // A `./` prefix makes Bun treat each argument as a path, never a name filter.
         ...owned.map((file) => `./${ownerRelative(file, owner)}`),
@@ -552,7 +568,7 @@ export async function runFocusedTests(
       const status = await dependencies.runBun(
         cwd,
         [...run.args, "--reporter=junit", `--reporter-outfile=${report}`],
-        env,
+        run.env ? { ...env, ...run.env } : env,
       );
       if (status !== 0 && failedStatus === 0) failedStatus = status;
       // Stopped by a signal: report what ran and start nothing more.

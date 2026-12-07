@@ -1,5 +1,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { ROOT_DOM_GROUP, ROOT_NODE_GROUP } from "../../scripts/root-test-groups";
+import { registerTestInvocations } from "../../scripts/root-test-sets";
 import { buildConcurrentGroups } from "../../scripts/test-all";
 import type { RepositoryIndex } from "./repository-index";
 
@@ -118,13 +120,32 @@ export const CROSS_PACKAGE_CONTRACTS: ReadonlySet<string> = new Set([
 const SOURCE_IMPORT =
   /(?:from|import\(|mock\.module\()\s*["'](?:\.\.\/)+apps\/(?:backend|desktop)\//;
 
-const ROOT_GROUP = "root and agent-support tests";
 const WORKSPACE_GROUP = "workspace (web, backend, desktop, web-public, cli, protocol, toolchain)";
 
 function groupArgs(name: string): string[] {
   const args = buildConcurrentGroups(8).find((group) => group.name === name)?.args;
   if (!args) throw new Error(`No test group named ${name}`);
   return args;
+}
+
+/** Expand the emitted selectors and exclusions for all root invocations. */
+export function effectiveRootFiles(
+  files: readonly string[],
+  invocations: readonly { args: readonly string[] }[],
+): string[] {
+  const selected = new Set<string>();
+  for (const { args } of invocations) {
+    const paths = testSelectors(args.join(" "));
+    const prefix = "--path-ignore-patterns=";
+    const ignores = args
+      .filter((arg) => arg.startsWith(prefix))
+      .map((arg) => new Bun.Glob(arg.slice(prefix.length)));
+    for (const file of files) {
+      if (selects(paths, file) && !ignores.some((pattern) => pattern.match(file)))
+        selected.add(file);
+    }
+  }
+  return Array.from(selected);
 }
 
 /** Ownership derived from one repository listing. */
@@ -185,7 +206,15 @@ export class OwnershipModel {
 
   derive(): Ownership {
     const directories = this.workspaceDirectories();
-    const rootOwned = this.ownedPaths(".", groupArgs(ROOT_GROUP).join(" "));
+    const rootInvocations = (["default", "slow"] as const)
+      .flatMap((tier) =>
+        buildConcurrentGroups(8, false, undefined, tier, new Set(["root"]), tier === "default"),
+      )
+      .filter(({ name }) => name === ROOT_DOM_GROUP || name === ROOT_NODE_GROUP);
+    const rootOwned = effectiveRootFiles(
+      this.index.files.filter((file) => TEST_FILE.test(file)),
+      [...rootInvocations, ...registerTestInvocations()],
+    );
 
     const workspaceOwned: string[] = [];
     const filtered = groupArgs(WORKSPACE_GROUP)
@@ -253,7 +282,7 @@ export class OwnershipModel {
         problems.push(`dropping ${first} from its package script would not make it unowned`);
     }
 
-    const rootArgs = groupArgs(ROOT_GROUP);
+    const rootArgs = groupArgs(ROOT_DOM_GROUP);
     for (const expected of [
       "./tests",
       "./e2e/agent-testing/artifact-sanitizer.test.ts",

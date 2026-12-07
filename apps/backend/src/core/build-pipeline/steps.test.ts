@@ -1260,6 +1260,7 @@ describe("per-step stage coverage", () => {
         url: "https://github.com/acme/repo/pull/9",
         state: "open",
         hasMergeConflicts: true,
+        baseBranch: "main",
       };
 
       const started = await service.start(startInput());
@@ -1278,6 +1279,7 @@ describe("per-step stage coverage", () => {
         url: "https://github.com/acme/repo/pull/9",
         state: "open",
         hasMergeConflicts: false,
+        baseBranch: "main",
       };
       await service.advanceNow(started.id);
       expect((await snapshot(storage, started.id)).phase).toBe("complete");
@@ -1534,6 +1536,7 @@ describe("per-step reconnect accounting", () => {
         url: "https://github.com/acme/repo/pull/4",
         state: "open",
         hasMergeConflicts: false,
+        baseBranch: "main",
       };
       const started = await service.start(startInput());
       for (let pass = 0; pass < 8; pass += 1) {

@@ -1,4 +1,8 @@
 import {
+  detectEnvironmentPullRequest,
+  environmentToPrMonitorTarget,
+} from "./commands/pr-monitor.js";
+import {
   createRichInteractionService,
   type RichInteractionService,
 } from "./rich-interactions/index.js";
@@ -1774,6 +1778,11 @@ export class OrkestratorBackend {
         workspaceWriters,
         prepareLinearFiles: (pipeline, signal) =>
           linearFiles.prepareBuild(pipeline, undefined, signal),
+        lookupPullRequest: (environment, url) =>
+          detectEnvironmentPullRequest(
+            { ...environmentToPrMonitorTarget(environment), prUrl: url, prState: null },
+            { storage, gitHubCli: context.runtime.gitHubCli, fresh: true },
+          ),
         onPullRequestMerged: (pipeline, prUrl) =>
           context.runtime.linearMergedLabels.recordPipelineMerge(storage, pipeline, prUrl),
         writeLinearComment: (pipeline, comment) =>

@@ -986,22 +986,25 @@ Resuming a paused push-only Ship explicitly forbids opening or editing a PR.
   `build-pipeline/prompts.ts`) forbids creating, retargeting, editing or
   merging one, because a bare `gh pr create` targets the repository's default
   branch, which may be production rather than the project's target. Ship
-  always uses the pipeline's target branch (`defaultPrTargetBranch`: the
-  project's PR base branch, else its default branch, else `main`), creates with
-  `gh pr create --base <target>`, and retargets an existing PR on another base
-  with `gh pr edit --base <target>` rather than adopting its base. When the
-  turn ends the backend refuses to finish Ship on an open PR whose base is
-  neither that target nor the target the review package was sealed against
-  (`pullRequestBaseMismatch`); the stage fails without recording the PR as
-  raised, and a retry retargets it. It fetches the exact
+  records the project's PR base branch (else its default branch, else `main`)
+  before dispatch. Retries, resumes, and conflict resolution use this same
+  target. An explicit Ship restart reads the current setting for the new
+  attempt. An older in-flight turn with no recorded target needs a retry before
+  it can record delivery. Ship creates with `gh pr create --base <target>`, retargets existing
+  PRs with `gh pr edit --base <target>`, and reopens a closed PR only after
+  GitHub confirms its base. Ship and conflict resolution require a matching
+  base before recording a PR, including one already merged. The supervisor
+  keeps checking when GitHub has yet to list the PR. During Ship and its
+  conflict stage, monitor observations cannot update delivery metadata. Ship
+  fetches the exact
   remote base before pushing and checks mergeability in a temporary Git
   directory without the local merge drivers. On conflict, it merges the
   fetched commit using the repository’s merge tooling, resolves and verifies
   the result, and retries within three catch-up passes. Verified commits
   stay in history. Ship repeats the check against the pushed commit and
   current base immediately before creating, reopening or editing the PR.
-  The graph publisher enforces the same checks in its system action. The
-  Build Pipeline graph routes an unpublished conflict to its resolver and
+  The Build Pipeline graph's publisher checks the configured base and asks
+  for manual retargeting if an existing PR points elsewhere. It routes an unpublished conflict to its resolver and
   repeats publication with the resolved workspace, up to three publication
   attempts. The mergeability check and GitHub write are separate operations. Either ref
   can still move after the last check, and the existing post-publication

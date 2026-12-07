@@ -2649,6 +2649,17 @@ describe("pipeline restart requests", () => {
 describe("pipeline delivery", () => {
   const decidedAt = "2026-11-02T00:00:00.000Z";
 
+  test("accepts legacy delivery records and validates a pinned PR target", () => {
+    const legacy = { policy: "open-pr", decidedAt };
+    expect(isBuildPipeline({ ...snapshot(), delivery: legacy })).toBe(true);
+    expect(isBuildPipeline({ ...snapshot(), delivery: { ...legacy, targetBranch: "dev" } })).toBe(
+      true,
+    );
+    for (const targetBranch of [" ", null, 42]) {
+      expect(isBuildPipeline({ ...snapshot(), delivery: { ...legacy, targetBranch } })).toBe(false);
+    }
+  });
+
   test("the summary says what happened instead of a pull request", () => {
     expect(pipelineDeliverySummary({ policy: "open-pr" })).toBeUndefined();
     expect(pipelineDeliverySummary({ policy: "push-no-pr" })).toBe(

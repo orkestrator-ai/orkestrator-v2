@@ -1167,6 +1167,14 @@ export function reworkTaskPrompt(
     .join("\n\n");
 }
 
+/** Also sent when Ship resumes a session whose original prompt may predate this rule. */
+export function shipPullRequestBaseRule(targetBranch: string, canCreate = true): string {
+  const create = canCreate
+    ? `Use \`gh pr create --base ${targetBranch}\` only when no existing PR should be updated. `
+    : "";
+  return `The pull request always targets \`${targetBranch}\`, this pipeline's target branch. ${create}For an existing PR, use \`gh pr edit --base ${targetBranch}\` as needed, then read its state and baseRefName with \`gh pr view --json state,baseRefName\`. A closed PR may be reopened with \`gh pr reopen\` only after GitHub confirms its base is already \`${targetBranch}\`. If retargeting the closed PR fails or the base cannot be confirmed, stop and report it. Never reopen it on another or unknown base, and never merge a PR.`;
+}
+
 /**
  * The Ship step. `existingPullRequestUrl` is the pull request an earlier Ship
  * of this pipeline opened: a restart that ships again updates that pull
@@ -1192,8 +1200,8 @@ export function prPrompt(
     ? `3. This branch was rewound on purpose: \`${upstream}\` still has commits that are no longer on it. Push the current branch with \`git push --force-with-lease\`. Never use plain \`--force\`, and never pull, merge or rebase the remote commits back in. If the lease is refused, stop and report it.`
     : "3. Push the current branch to origin.";
   const createStep = existing
-    ? `4. This build already opened a pull request: ${existing}. Do not create another one. Update that pull request: the push above adds the new commits to it; if it was closed, reopen it with \`gh pr reopen\`; then update it with \`gh pr edit --base ${targetBranch}\` and its title and description so it targets \`${targetBranch}\` and describes the work as it is now.`
-    : `4. If step 3 found the branch’s existing pull request, update that pull request with \`gh pr edit --base ${targetBranch}\` and its title and description, so it targets \`${targetBranch}\` even if an earlier stage opened it against another branch. Otherwise, create the pull request with \`gh pr create --base ${targetBranch}\`. Always pass \`--base ${targetBranch}\`: without it gh targets the repository's default branch, which may not be \`${targetBranch}\`.`;
+    ? `4. This build already opened a pull request: ${existing}. Do not create another one. Update that pull request's base, title and description using \`gh pr edit --base ${targetBranch}\`. If it is closed, follow the base confirmation rule below before reopening it.`
+    : `4. If step 3 found the branch’s existing pull request, update it with \`gh pr edit --base ${targetBranch}\` and update its title and description. Otherwise, create the pull request with \`gh pr create --base ${targetBranch}\`. Always pass \`--base ${targetBranch}\`: without it gh targets the repository's default branch, which may not be \`${targetBranch}\`.`;
   return `${existing ? "Update the pull request for the completed work." : "Create the pull request for the completed work."}
 
 1. Inspect git status and diffs. Stage only task-related safe files; never stage secrets, .env files, caches, generated artifacts, or unrelated changes.
@@ -1203,7 +1211,7 @@ ${pushStep.replace(/^3\./, "4.")}
 ${createStep.replace(/^4\./, "5. Immediately before any GitHub write, run the publication recheck below. On clean, proceed.")}
 6. Confirm the pull request's base with \`gh pr view --json url,baseRefName\`. If baseRefName is not \`${targetBranch}\`, run \`gh pr edit --base ${targetBranch}\` and check again; stop and report it if the base still differs. Report the PR URL and its base branch.
 
-The pull request always targets \`${targetBranch}\`, this pipeline's target branch. Never target the repository's default branch or another branch instead, whatever an existing pull request, the repository's instructions or earlier stages chose.
+${shipPullRequestBaseRule(targetBranch, !existing)}
 
 When you write or update the description: ${PR_CHECK_CLAIMS_RULE}
 ${pullRequestFollowUpsSection(options.followUps, options.followUpsPath)}

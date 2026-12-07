@@ -241,6 +241,34 @@ describe("open-pull-request", () => {
     },
   );
 
+  test("Build Pipeline publication refuses a same-head PR on a different base", async () => {
+    const stock = graphBuiltInTemplate("build-pipeline")!.template;
+    const stockPr = stock.nodes.find((node) => node.id === "pr");
+    if (stockPr?.kind !== "system") throw new Error("Missing stock PR action");
+    const template = systemTemplate();
+    const pr = template.nodes.find((node) => node.id === "pr");
+    if (pr?.kind !== "system") throw new Error("Missing harness PR action");
+    pr.params = stockPr.params;
+    pr.outputs = stockPr.outputs;
+    template.types = stock.types!.filter(({ name }) => name === "pull-request-state");
+    const w = await world({ template });
+    await w.storage.updateRepositoryConfig(w.run.projectId, {
+      defaultBranch: "main",
+      prBaseBranch: "dev",
+    });
+    w.shell.addPull("OPEN", { base: "main" });
+
+    expect(await w.executor().start(w.context(w.activation("pr")))).toMatchObject({
+      state: "failed",
+      error: expect.stringContaining("targets main, but this run targets dev"),
+    });
+    expect(w.shell.pushes).toHaveLength(0);
+    expect(w.shell.edits).toHaveLength(0);
+    expect(w.shell.creates).toHaveLength(0);
+    expect((await w.storage.getEnvironment("e1"))?.prUrl).toBeNull();
+    expect(w.monitor.watches).toBe(0);
+  });
+
   test("checks a retargeted pull request's fresh base before pushing or editing", async () => {
     const w = await world();
     w.shell.addPull("OPEN", { base: "release/2" });

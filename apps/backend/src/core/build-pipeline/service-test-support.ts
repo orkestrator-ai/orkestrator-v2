@@ -238,6 +238,7 @@ export async function withService(
     environmentGit?: EnvironmentGit;
     /** Origin's copy of the branch, for `push-no-pr` Ship tests. */
     branchPushState?: BuildPipelineServiceOptions["branchPushState"];
+    lookupPullRequest?: BuildPipelineServiceOptions["lookupPullRequest"];
     environmentFence?: EnvironmentMutationFence;
     assertEnvironmentQuiescent?: (environmentId: string) => Promise<void>;
     /** D3 across engines: the shared workspace-holder projection. */
@@ -292,6 +293,7 @@ export async function withService(
       url: "https://github.com/acme/repo/pull/1",
       state: "open" as const,
       hasMergeConflicts: false,
+      baseBranch: "main",
     } as {
       url: string;
       state: "open" | "merged" | "closed";
@@ -453,6 +455,7 @@ export async function withService(
     writeGitHubComment: options.writeGitHubComment,
     restoreGitHubComment: options.restoreGitHubComment,
     branchPushState: options.branchPushState,
+    lookupPullRequest: options.lookupPullRequest,
     environmentFence: options.environmentFence,
     assertEnvironmentQuiescent: options.assertEnvironmentQuiescent,
     ...(options.prepareLinearFiles ? { prepareLinearFiles: options.prepareLinearFiles } : {}),

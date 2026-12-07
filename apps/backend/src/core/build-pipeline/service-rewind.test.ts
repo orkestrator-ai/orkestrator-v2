@@ -368,11 +368,16 @@ describe("rewinding to an earlier step", () => {
         );
         const url = controls.detection!.url;
         const ship = completed.sessions.find((entry) => entry.phase === "pr")!;
-        controls.detection = { url, state: "closed", hasMergeConflicts: false };
+        controls.detection = { url, state: "closed", hasMergeConflicts: false, baseBranch: "main" };
+        await storage.updateRepositoryConfig("project-1", {
+          defaultBranch: "main",
+          prBaseBranch: "dev",
+        });
         await storage.updateEnvironment("env-1", { prState: "closed" });
         provider.runningPhases.add("pr");
         const restarted = await service.restartStep(started.id, ship.sessionKey);
         expect(restarted.phase).toBe("creating-pr");
+        expect(restarted.delivery?.targetBranch).toBe("dev");
         expect(controls.kanbanTasks.get("task-default")!.status).toBe("in-progress");
         const sent = provider.sent.at(-1)!;
         expect(sent.prompt).toContain(url);
@@ -380,12 +385,14 @@ describe("rewinding to an earlier step", () => {
         expect(sent.prompt).toContain("gh pr edit");
         expect(sent.prompt).not.toContain("gh pr create");
         // The provider boundary finishes its push/reopen/edit turn; the backend
-        // must independently observe the same PR open before reporting success.
+        // must independently observe that it reopened on the selected base.
         await service.advanceNow(started.id);
         expect((await pipeline(storage, started.id)).phase).toBe("creating-pr");
         expect((await storage.getEnvironment("env-1"))!.prState).toBe("closed");
         provider.runningPhases.delete("pr");
-        if (reopened) controls.detection = { url, state: "open", hasMergeConflicts: false };
+        if (reopened) {
+          controls.detection = { url, state: "open", hasMergeConflicts: false, baseBranch: "dev" };
+        }
         const result = await advanceUntil(
           service,
           storage,

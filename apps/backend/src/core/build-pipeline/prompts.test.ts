@@ -1594,7 +1594,7 @@ describe("build pipeline prompts", () => {
       expect(steps[5]).toContain("gh pr view --json url,baseRefName");
       expect(steps[5]).toContain("If baseRefName is not `dev`, run `gh pr edit --base dev`");
       expect(prompt).toContain("The pull request always targets `dev`");
-      expect(prompt).toContain("Never target the repository's default branch");
+      expect(prompt).toContain("Never reopen it on another or unknown base");
     }
     const create = prPrompt("dev");
     expect(create).toContain("gh pr create --base dev");
@@ -1614,6 +1614,22 @@ describe("build pipeline prompts", () => {
     expect(prompt).toContain("gh pr edit");
     expect(prompt).not.toContain("gh pr create");
     expect(prompt).toContain("Push the current branch to origin");
+  });
+
+  test("a closed PR can reopen only after retargeting and base confirmation succeed", () => {
+    const prompt = prPrompt("dev", {
+      existingPullRequestUrl: "https://github.com/acme/repo/pull/7",
+    });
+    const retarget = prompt.indexOf("gh pr edit --base dev");
+    const confirm = prompt.indexOf("gh pr view --json state,baseRefName");
+    const reopen = prompt.indexOf("gh pr reopen");
+    expect(retarget).toBeGreaterThanOrEqual(0);
+    expect(confirm).toBeGreaterThan(retarget);
+    expect(reopen).toBeGreaterThan(confirm);
+    expect(prompt).toContain("only after GitHub confirms its base is already `dev`");
+    expect(prompt).toContain(
+      "If retargeting the closed PR fails or the base cannot be confirmed, stop and report it.",
+    );
   });
 
   test("prPrompt force-pushes with lease after a code rewind dropped pushed commits", () => {

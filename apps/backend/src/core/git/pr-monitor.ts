@@ -210,6 +210,8 @@ export interface PrMonitorEffects {
     target: PrMonitorTarget,
     options: PrMonitorDetectionOptions,
   ) => Promise<PrDetection | null>;
+  /** A workflow can own publication while the monitor continues to observe. */
+  canApplyDetection?: (environmentId: string) => Promise<boolean>;
   persistPr: (environmentId: string, detection: PrDetection) => Promise<void>;
   clearPr: (environmentId: string) => Promise<void>;
   findTaskForEnvironment: (environmentId: string) => Promise<PrMonitorKanbanTask | null>;
@@ -1208,6 +1210,15 @@ export class PrMonitorService {
         // The slot covers the physical `gh`/`docker exec` call only; local
         // persistence and task effects must not hold back other detections.
         lease.release();
+      }
+
+      if (!failure && this.options.effects.canApplyDetection) {
+        try {
+          if (!(await this.options.effects.canApplyDetection(entry.target.environmentId))) return;
+        } catch (error) {
+          failure = classifyPrDetectionFailure(error);
+          this.warn("monitor.detection-failed", entry.target.environmentId, error);
+        }
       }
 
       // Deleted (and possibly re-tracked as a different entry) while the

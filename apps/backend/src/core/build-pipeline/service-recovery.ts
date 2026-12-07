@@ -447,35 +447,41 @@ export class BuildPipelineRecovery {
     });
   }
 
+  /** Persists the target before dispatch. A new or resumed turn receives this target. */
+  async pinShipTarget(pipeline: BuildPipeline): Promise<string> {
+    if (pipeline.delivery?.targetBranch) return pipeline.delivery.targetBranch;
+    const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
+    const targetBranch = defaultPrTargetBranch(repository);
+    pipeline.delivery ??= { policy: "open-pr", decidedAt: new Date().toISOString() };
+    pipeline.delivery.targetBranch = targetBranch;
+    await this.ctx.save(pipeline, pipeline.backendRevision);
+    return targetBranch;
+  }
+
+  private requireShipTarget(pipeline: BuildPipeline): string {
+    const target = pipeline.delivery?.targetBranch;
+    if (!target) {
+      throw new Error(
+        "This delivery turn started without a recorded target branch. Retry the stage to select and verify the target.",
+      );
+    }
+    return target;
+  }
+
   async finishPullRequest(pipeline: BuildPipeline): Promise<void> {
     if (pipeline.delivery?.policy === "push-no-pr") {
       await this.finishBranchPush(pipeline);
       return;
     }
+    const target = this.requireShipTarget(pipeline);
     const detection = await this.detectPullRequest(pipeline);
-    if (!detection) {
-      // PR creation and GitHub indexing are not atomic. Keep the pipeline in
-      // creating-pr and let the durable monitor plus the next supervisor pass
-      // observe it; absence is not evidence that creation succeeded.
-      await this.ctx.invoke("pr_monitor_watch", {
-        environmentId: pipeline.environmentId,
-        mode: "create-pending",
-      });
-      return;
-    }
+    // GitHub can index a PR later. The durable supervisor retries detection
+    // without giving the PR monitor permission to publish a pending result.
+    if (!detection) return;
     if (detection.state === "closed") {
       throw new Error("The pull request is still closed. Reopen it before completing Ship.");
     }
-    // Ship's pull request must target the pipeline's target branch: the one
-    // Ship was told to use, or the one the review was sealed against. A pull
-    // request on another base (one an earlier stage opened against the
-    // repository's default branch) is not the delivery the run was for, so
-    // it is not recorded as raised.
-    const mismatch = pullRequestBaseMismatch(
-      detection,
-      defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(pipeline.projectId)),
-      [pipeline.reviewPackage?.targetBranch],
-    );
+    const mismatch = pullRequestBaseMismatch(detection, target);
     if (mismatch) throw new Error(mismatch);
     await this.persistPullRequest(pipeline, detection);
     if (pullRequestNeedsConflictResolution(detection)) {
@@ -501,10 +507,13 @@ export class BuildPipelineRecovery {
   }
 
   async finishConflictResolution(pipeline: BuildPipeline): Promise<void> {
+    const target = this.requireShipTarget(pipeline);
     const detection = await this.detectPullRequest(pipeline);
     if (!detection) {
       throw new Error("The pull request could not be found after conflict resolution");
     }
+    const mismatch = pullRequestBaseMismatch(detection, target);
+    if (mismatch) throw new Error(mismatch);
     await this.persistPullRequest(pipeline, detection);
     if (detection.hasMergeConflicts === true) {
       throw new Error("Merge conflicts could not be fully resolved automatically");
@@ -545,7 +554,12 @@ export class BuildPipelineRecovery {
     ) {
       throw new Error("Pull request detection returned an invalid result");
     }
-    return result;
+    if (typeof result.baseBranch === "string" && result.baseBranch.trim()) return result;
+    if (result.state === "closed") return { ...result, baseBranch: undefined };
+    // A branch listing can return an incomplete record. Ask for this exact
+    // PR once before treating its base as unknown.
+    const exact = await this.ctx.options.lookupPullRequest?.(environment, result.url);
+    return exact?.url === result.url ? exact : { ...result, baseBranch: undefined };
   }
 
   async persistPullRequest(

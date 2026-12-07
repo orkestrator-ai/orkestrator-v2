@@ -1,3 +1,4 @@
+import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
 import { randomUUID } from "node:crypto";
 import {
@@ -587,6 +588,32 @@ export class PrMonitorRuntime {
             requiredChecks: this.requiredChecks,
             batch: this.prBatches,
           }),
+        canApplyDetection: async (environmentId) => {
+          const storage = this.requireStorage();
+          const environment = await storage.getEnvironment(environmentId);
+          if (!environment) return false;
+          const pipelines = await storage.listBuildPipelinesForEnvironment(
+            environment.projectId,
+            environmentId,
+          );
+          const latest = pipelines
+            .map(({ snapshot }) => snapshot as BuildPipeline)
+            .reduce<BuildPipeline | undefined>(
+              (newest, pipeline) =>
+                !newest || pipeline.createdAt >= newest.createdAt ? pipeline : newest,
+              undefined,
+            );
+          if (!latest || latest.delivery?.policy === "push-no-pr") return true;
+          const phase =
+            latest.phase === "paused"
+              ? latest.pausedFromPhase
+              : latest.phase === "failed"
+                ? latest.failureContext?.phase
+                : latest.phase;
+          // Ship and its conflict stage persist their own verified reading.
+          // A pending watch can also come from a client or a pre-upgrade run.
+          return phase !== "creating-pr" && phase !== "resolving-conflicts";
+        },
         persistPr: async (environmentId, detection) => {
           await this.requireStorage().updateEnvironment(environmentId, {
             prUrl: detection.url,

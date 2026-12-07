@@ -203,6 +203,12 @@ function ticketArtifact(): GraphBuiltInPromptInputValue {
 const NOTES = "Use bun for everything.";
 
 describe("graphBuiltInPromptText", () => {
+  test("Build reserves PR publication for the configured target", () => {
+    const text = graphBuiltInPromptText({ ...exampleContext("build"), targetBranch: "dev" });
+    expect(text).toContain("do not create, reopen, retarget, edit or merge a pull request");
+    expect(text).toContain("against the target branch `dev`");
+  });
+
   for (const id of GRAPH_BUILT_IN_PROMPT_IDS) {
     test(`${id}: writes its builder's text from the type examples`, () => {
       const text = graphBuiltInPromptText(exampleContext(id));

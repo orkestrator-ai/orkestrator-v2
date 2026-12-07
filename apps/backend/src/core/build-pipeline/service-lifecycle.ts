@@ -1,3 +1,4 @@
+import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { MAX_LINEAR_PENDING_COMMENTS } from "../storage/index.js";
 import { unsignedLinearFileMarkdown } from "@orkestrator/protocol/linear-files";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -783,7 +784,13 @@ export class BuildPipelineLifecycle {
       }
       if (candidate.validationRun && !candidate.reviewPackage) return;
       const session = sessionForCurrentPhase(candidate);
+      const targetBranch =
+        phase === "creating-pr" && candidate.delivery?.policy !== "push-no-pr"
+          ? await this.recovery.pinShipTarget(candidate)
+          : (candidate.reviewPackage?.targetBranch ??
+            defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(candidate.projectId)));
       const resumePrompt = resumePromptFor(phase, {
+        targetBranch,
         addressFindingsResult: session?.addressFindingsReportKind !== undefined,
         deliveryPolicy: candidate.delivery?.policy,
       });
@@ -1434,6 +1441,11 @@ export class BuildPipelineLifecycle {
         if (!(restart.kind === "session" && restart.phase === "rework")) {
           delete candidate.verificationFeedback;
         }
+      }
+      if (selectedPhase === "pr" && candidate.delivery) {
+        // An explicit restart is a replacement attempt. A retry or resume
+        // keeps its target, even when the project settings changed.
+        delete candidate.delivery.targetBranch;
       }
       if (restart.kind === "session" && restart.phase === "rework") {
         // A fix answers the verification that ended the round before it.

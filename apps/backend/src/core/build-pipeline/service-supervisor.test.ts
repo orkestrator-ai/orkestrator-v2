@@ -284,6 +284,7 @@ async function withService(
       url: "https://github.com/acme/repo/pull/1",
       state: "open" as const,
       hasMergeConflicts: false,
+      baseBranch: "main",
     } as {
       url: string;
       state: "open" | "merged" | "closed";
@@ -1114,6 +1115,40 @@ describe("BuildPipelineService", () => {
     });
   });
 
+  test("a standalone preparation turn and a resumed Build turn name the PR restriction", async () => {
+    await withService(async (service, storage, provider) => {
+      await storage.updateRepositoryConfig("project-1", {
+        defaultBranch: "main",
+        prBaseBranch: "dev",
+      });
+      const { started, session } = await startBuilding(service, storage, {
+        reviewPreparation: { agent: "claude" },
+      });
+      await service.pause(started.id);
+      await service.resume(started.id);
+      await service.advanceNow(started.id);
+      const resumed = provider.sent.find(({ prompt }) =>
+        prompt.includes("Resume the build pipeline from where you left off"),
+      );
+      expect(resumed?.sessionId).toBe(session.sdkSessionId);
+      const rule = "against the target branch `dev`";
+      expect(provider.sent.at(-1)?.prompt).toContain(rule);
+      expect(provider.sent.at(-1)?.prompt).toContain(
+        "do not create, reopen, retarget, edit or merge",
+      );
+
+      for (let pass = 0; pass < 10; pass++) {
+        if ((await pipeline(storage, started.id)).phase === "preparing-package") break;
+        await service.advanceNow(started.id);
+      }
+      expect((await pipeline(storage, started.id)).phase).toBe("preparing-package");
+      const preparation = provider.sent.at(-1);
+      expect(provider.phases.get(preparation!.sessionId)).toBe("package-preparation");
+      expect(preparation?.prompt).toContain(rule);
+      expect(preparation?.prompt).toContain("do not create, reopen, retarget, edit or merge");
+    });
+  });
+
   test("does not complete until PR detection returns an authoritative result", async () => {
     await withService(async (service, storage, _provider, invocations, controls) => {
       controls.detection = null;
@@ -1122,15 +1157,13 @@ describe("BuildPipelineService", () => {
         await service.advanceNow(started.id);
       }
       expect((await pipeline(storage, started.id)).phase).toBe("creating-pr");
-      expect(invocations).toContainEqual({
-        command: "pr_monitor_watch",
-        args: { environmentId: "env-1", mode: "create-pending" },
-      });
+      expect(invocations.some(({ command }) => command === "pr_monitor_watch")).toBe(false);
 
       controls.detection = {
         url: "https://github.com/acme/repo/pull/42",
         state: "open",
         hasMergeConflicts: false,
+        baseBranch: "main",
       };
       await service.advanceNow(started.id);
       expect((await pipeline(storage, started.id)).phase).toBe("complete");

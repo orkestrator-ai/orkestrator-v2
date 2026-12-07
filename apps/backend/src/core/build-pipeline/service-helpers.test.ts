@@ -538,6 +538,7 @@ async function withService(
       url: "https://github.com/acme/repo/pull/1",
       state: "open" as const,
       hasMergeConflicts: false,
+      baseBranch: "main",
     } as {
       url: string;
       state: "open" | "merged" | "closed";
@@ -1606,19 +1607,16 @@ describe("pullRequestBaseMismatch", () => {
     expect(reason).toContain("Retry Ship to retarget it to dev");
   });
 
-  test("the target base, a missing base and a merged or closed pull request pass", () => {
-    expect(pullRequestBaseMismatch({ url, state: "open", baseBranch: "dev" }, "dev")).toBeNull();
-    expect(pullRequestBaseMismatch({ url, state: "open", baseBranch: " dev " }, "dev")).toBeNull();
-    expect(pullRequestBaseMismatch({ url, state: "open" }, "dev")).toBeNull();
-    expect(pullRequestBaseMismatch({ url, state: "open", baseBranch: "" }, "dev")).toBeNull();
-    expect(pullRequestBaseMismatch({ url, state: "merged", baseBranch: "main" }, "dev")).toBeNull();
-    expect(pullRequestBaseMismatch({ url, state: "closed", baseBranch: "main" }, "dev")).toBeNull();
-  });
-
-  test("the branch the review was sealed against stays accepted after the target changes", () => {
-    const open = { url, state: "open" as const, baseBranch: "main" };
-    expect(pullRequestBaseMismatch(open, "dev", ["main"])).toBeNull();
-    expect(pullRequestBaseMismatch(open, "dev", [undefined])).toContain("targets main");
-    expect(pullRequestBaseMismatch(open, "dev", ["release"])).toContain("targets main");
+  test("requires a known matching base for open and merged pull requests", () => {
+    for (const state of ["open", "merged"] as const) {
+      expect(pullRequestBaseMismatch({ url, state, baseBranch: " dev " }, "dev")).toBeNull();
+      expect(pullRequestBaseMismatch({ url, state }, "dev")).toContain("Could not verify the base");
+      expect(pullRequestBaseMismatch({ url, state, baseBranch: "" }, "dev")).toContain(
+        "Could not verify the base",
+      );
+    }
+    expect(pullRequestBaseMismatch({ url, state: "merged", baseBranch: "main" }, "dev")).toContain(
+      "already merged into main",
+    );
   });
 });

@@ -293,6 +293,19 @@ async function openOnce(
   return { url: opened.url, createdNow };
 }
 
+/** Build Pipeline conflict routing is always against the configured publication base. */
+function requirePublicationBase(
+  ctx: GraphSystemActionContext,
+  target: PullRequestTarget,
+  view: PrDetectionResult,
+): void {
+  if (ctx.params.prePublicationResolution !== true || view.baseBranch === target.base) return;
+  throw new GraphSystemActionError(
+    `Pull request ${view.url} targets ${view.baseBranch}, but this run targets ${target.base}. Retarget it on GitHub before retrying publication.`,
+    "provider-error",
+  );
+}
+
 async function syncDescription(
   ctx: GraphSystemActionContext,
   target: PullRequestTarget,
@@ -319,6 +332,7 @@ async function syncDescription(
   }
   if (current.title === description.title && current.body === description.body) return false;
   const view = await viewPullRequest(ctx, target, url);
+  requirePublicationBase(ctx, target, view);
   await checkPublication(ctx, { ...target, base: view.baseBranch! }, head, true);
   await gh(
     ctx,
@@ -405,6 +419,7 @@ export const openPullRequestAction: GraphSystemActionHandler = {
           : existing?.state === "merged"
             ? undefined
             : existing;
+      if (candidate) requirePublicationBase(ctx, target, candidate);
       await checkPublication(
         ctx,
         { ...target, base: candidate?.baseBranch ?? target.base },
@@ -415,6 +430,7 @@ export const openPullRequestAction: GraphSystemActionHandler = {
 
       opened = await openOnce(ctx, target, description, replacementKey, head);
       view = await viewPullRequest(ctx, target, opened.url);
+      requirePublicationBase(ctx, target, view);
       if (view.state === "closed") {
         await checkPublication(ctx, { ...target, base: view.baseBranch! }, head, true);
         await gh(ctx, target, "Could not reopen the pull request", [
@@ -426,9 +442,12 @@ export const openPullRequestAction: GraphSystemActionHandler = {
         ]);
         reopened = true;
         view = await viewPullRequest(ctx, target, opened.url);
+        requirePublicationBase(ctx, target, view);
       }
-      edited =
-        !opened.createdNow && (await syncDescription(ctx, target, opened.url, description, head));
+      if (!opened.createdNow) {
+        edited = await syncDescription(ctx, target, opened.url, description, head);
+        if (routeConflicts) view = await viewPullRequest(ctx, target, opened.url);
+      }
     } catch (error) {
       if (!(error instanceof PublicationConflict)) throw error;
       if (!routeConflicts) throw new GraphSystemActionError(error.message);
@@ -459,6 +478,7 @@ export const openPullRequestAction: GraphSystemActionHandler = {
       ctx.throwIfAborted();
       view = await viewPullRequest(ctx, target, opened.url);
     }
+    requirePublicationBase(ctx, target, view);
     await ctx.deps.storage.updateEnvironment(environment.id, {
       prUrl: opened.url,
       prState: view.state,

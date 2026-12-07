@@ -13,12 +13,8 @@
  *   timer that sends the latest size when it fires. Throttling may delay a
  *   resize; it never drops the final one.
  *
- * The coalescer does not decide ownership: `send` does (see
- * `terminal-geometry-owner.ts`), and reports what it published through
- * `noteSent`. A view that does not own the size therefore records nothing and
- * keeps trying with each layout change, exactly as before. Every other path
- * that resizes the PTY (the visibility redraw's bounce) reports through
- * `noteSent` too, so the remembered size is the one the PTY was last given.
+ * Layout, claims and the visibility redraw share one acknowledgement record.
+ * Only a delivered size can suppress a later layout once its send settles.
  *
  * It owns one timer; `dispose()` stops it (AGENTS.md invariant 15).
  */
@@ -31,7 +27,7 @@ type TerminalSize = { cols: number; rows: number };
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 export type TerminalResizeCoalescerOptions = {
-  /** Publishes a size when this view owns it; calls `noteSent` when it does. */
+  /** Starts an ownership-checked publication via `publish`. */
   send: (cols: number, rows: number) => void;
   intervalMs?: number;
   now?: () => number;
@@ -41,6 +37,7 @@ export type TerminalResizeCoalescerOptions = {
 
 export class TerminalResizeCoalescer {
   private last: TerminalSize | null = null;
+  private inFlight: TerminalSize | null = null;
   private pending: TerminalSize | null = null;
   private timer: TimerHandle | null = null;
   private lastAttemptAt = Number.NEGATIVE_INFINITY;
@@ -61,13 +58,17 @@ export class TerminalResizeCoalescer {
 
   /** A layout produced this size: publish it now, later, or not at all. */
   request(cols: number, rows: number): void {
-    if (sameSize(this.last, cols, rows)) {
+    if (sameSize(this.inFlight ?? this.last, cols, rows)) {
       // Back where the PTY already is: whatever was waiting is stale.
       this.cancelPending();
       return;
     }
     this.pending = { cols, rows };
-    if (this.timer !== null) return;
+    this.schedulePending();
+  }
+
+  private schedulePending(): void {
+    if (!this.pending || this.inFlight || this.timer !== null) return;
     const waitMs = this.lastAttemptAt + this.intervalMs - this.now();
     if (waitMs <= 0) {
       this.flush();
@@ -79,29 +80,48 @@ export class TerminalResizeCoalescer {
     }, waitMs);
   }
 
-  /** Records a size the PTY was given, by this coalescer or any other path. */
-  noteSent(cols: number, rows: number): void {
-    this.last = { cols, rows };
-    if (this.pending && sameSize(this.last, this.pending.cols, this.pending.rows)) {
-      this.cancelPending();
+  /** Send geometry now, committing its size only on a current positive reply. */
+  async publish(
+    cols: number,
+    rows: number,
+    send: (cols: number, rows: number) => boolean | Promise<boolean>,
+    discardPending = false,
+  ): Promise<void> {
+    if (discardPending) this.cancelPending();
+    const attempt = { cols, rows };
+    this.inFlight = attempt;
+    this.last = null;
+    try {
+      const result = send(cols, rows);
+      const applied = typeof result === "boolean" ? result : await result;
+      if (this.inFlight === attempt && applied) {
+        this.last = attempt;
+        if (this.pending && sameSize(attempt, this.pending.cols, this.pending.rows)) {
+          this.cancelPending();
+        }
+      }
+    } finally {
+      if (this.inFlight === attempt) {
+        this.inFlight = null;
+        this.schedulePending();
+      }
     }
   }
 
-  /**
-   * Forgets the published size, so the next layout publishes even when it is
-   * unchanged: the view's session, ownership or window focus changed, and the
-   * PTY may no longer have this view's size.
-   */
+  /** Invalidate geometry and queued work across session, ownership or focus changes. */
   forget(): void {
+    this.cancelPending();
     this.last = null;
+    this.inFlight = null;
+    this.lastAttemptAt = Number.NEGATIVE_INFINITY;
   }
 
-  /** Stops the trailing timer and drops anything waiting on it. */
   dispose(): void {
-    this.cancelPending();
+    this.forget();
   }
 
   private flush(): void {
+    if (this.inFlight) return;
     const next = this.pending;
     this.pending = null;
     if (!next || sameSize(this.last, next.cols, next.rows)) return;

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { useRef, type ChangeEvent } from "react";
+import { useRef, type ChangeEvent, type KeyboardEvent } from "react";
 import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
+import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
 import type { IdleDeadlineLike } from "@/lib/idle-scheduling";
 import { findAgentChatMatches, useAgentChatFind, type AgentChatFindMatch } from "./AgentChatFind";
 import { AgentChatSearchIndex } from "./agent-chat-search-index";
@@ -69,6 +70,7 @@ type RenderRecord = {
 
 function setup(items: Row[]) {
   const getSearchText = mock(textOf);
+  const onNavigate = mock((_match: AgentChatFindMatch, _query: string) => {});
   const renders: RenderRecord[] = [];
   const hook = renderHook(() => {
     const ownerRef = useRef<HTMLElement | null>(null);
@@ -77,7 +79,7 @@ function setup(items: Row[]) {
       getSearchText,
       isActive: true,
       ownerRef,
-      onNavigate: () => {},
+      onNavigate,
     });
     renders.push({
       query: find.query,
@@ -92,7 +94,7 @@ function setup(items: Row[]) {
       hook.result.current.onQueryChange({ target: { value } } as ChangeEvent<HTMLInputElement>);
     });
   const openFind = () => fireEvent.keyDown(document, { key: "f", metaKey: true });
-  return { ...hook, getSearchText, renders, type, openFind };
+  return { ...hook, getSearchText, onNavigate, renders, type, openFind };
 }
 
 describe("useAgentChatFind: when matches are computed", () => {
@@ -131,6 +133,43 @@ describe("useAgentChatFind: when matches are computed", () => {
     expect(result.current.matches.map((match) => match.itemIndex)).toEqual([
       12, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129,
     ]);
+  });
+
+  test("broadening a query selects the first new result and never navigates to a stale one", () => {
+    const items = ["boat", "beta", "beet", "berry"].map((content, index) => ({
+      id: `row-${index}`,
+      parts: [{ type: "text", content }],
+    }));
+    const { onNavigate, result, type, openFind } = setup(items);
+    openFind();
+    type("be");
+    act(() => {
+      const enter = { key: "Enter", preventDefault() {} } as KeyboardEvent<HTMLInputElement>;
+      result.current.onInputKeyDown(enter);
+    });
+    act(() => result.current.onNext());
+    expect(result.current.currentMatchIndex).toBe(2);
+    expect(result.current.currentMatch?.itemIndex).toBe(3);
+    onNavigate.mockClear();
+
+    type("b");
+    expect(result.current.currentMatchIndex).toBe(0);
+    expect(result.current.currentMatch?.itemIndex).toBe(0);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate).toHaveBeenLastCalledWith(result.current.currentMatch, "b");
+  });
+
+  test("a protected cache reset cancels queued warm-up, even if an old callback runs", () => {
+    const { getSearchText, openFind } = setup(rows(50));
+    openFind();
+    expect(idleQueue.size).toBe(1);
+    const queued = idleQueue.values().next().value!;
+
+    act(() => clearProtectedRichContent("credentials", { nodeId: "backend-A" }));
+    expect(idleQueue.size).toBe(0);
+    act(() => queued({ didTimeout: false, timeRemaining: () => 50 }));
+    expect(getSearchText).not.toHaveBeenCalled();
+    expect(idleQueue.size).toBe(0);
   });
 
   test("closing the bar before idle time stops the warm-up", () => {

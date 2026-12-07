@@ -133,9 +133,11 @@ function warmSearchIndex<TItem>(
 ): () => void {
   const idle = defaultIdleScheduling();
   let handle: unknown = null;
+  let cancelled = false;
   let cursor = 0;
   let warmedItems = itemsRef.current;
   const slice = (deadline: IdleDeadlineLike) => {
+    if (cancelled) return;
     handle = null;
     const items = itemsRef.current;
     if (items !== warmedItems) {
@@ -158,6 +160,7 @@ function warmSearchIndex<TItem>(
   };
   handle = idle.request(slice, SEARCH_INDEX_WARM_TIMEOUT_MS);
   return () => {
+    cancelled = true;
     if (handle !== null) idle.cancel(handle);
     handle = null;
   };
@@ -176,6 +179,7 @@ export function useAgentChatFind<TItem>({
 }: UseAgentChatFindOptions<TItem>) {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [awaitingFirstPaint, setAwaitingFirstPaint] = useState(false);
   const [selection, setSelection] = useState<AgentChatFindSelection | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -188,10 +192,20 @@ export function useAgentChatFind<TItem>({
     searching ? artifactSearchBodyRevision : NO_BODY_REVISION,
   );
 
-  // The input shows `query` at once; the matches follow `searchQuery`, which
-  // React renders after the keystroke has painted. The first character is the
-  // one that reads every row's text, so it must not hold the input back.
-  const searchQuery = useDeferredValue(query);
+  // React can start a deferred render before the browser paints. Give the
+  // first character a frame before starting the cold scan for its matches.
+  useEffect(() => {
+    if (!awaitingFirstPaint || !searching) return;
+    const view = inputRef.current?.ownerDocument.defaultView;
+    if (!view) return;
+    let frame = view.requestAnimationFrame(() => {
+      frame = view.requestAnimationFrame(() => setAwaitingFirstPaint(false));
+    });
+    return () => view.cancelAnimationFrame(frame);
+  }, [awaitingFirstPaint, searching]);
+  const deferredQuery = useDeferredValue(query);
+  const searchQuery = awaitingFirstPaint ? "" : deferredQuery;
+  const resultsAreCurrent = searchQuery === query;
   const matches = useMemo(
     () =>
       searching && searchQuery.trim()
@@ -212,29 +226,35 @@ export function useAgentChatFind<TItem>({
     warmItemsRef.current = items;
     warmGetSearchTextRef.current = getSearchText;
   }, [getSearchText, items]);
-  useEffect(() => {
-    if (!searching) return;
-    return warmSearchIndex(searchIndex, warmItemsRef, warmGetSearchTextRef);
-  }, [searchIndex, searching]);
-
   // The index holds message text: cleared with other protected rich content.
   // It is one transcript's, so a clear of another node leaves it; a transcript
   // that does not know its node yet is cleared by any node's clear.
   const searchIndexCacheId = useId();
   const transcriptBackendId = useRichTranscriptScope()?.backendId ?? null;
-  useEffect(
-    () =>
-      registerProtectedRichCache(`agent-chat-find:${searchIndexCacheId}`, {
-        clearAll: () => searchIndex.clear(),
-        clearBackend: (nodeId) => {
-          if (transcriptBackendId === null || transcriptBackendId === nodeId) searchIndex.clear();
-        },
-      }),
-    [searchIndex, searchIndexCacheId, transcriptBackendId],
-  );
+  useEffect(() => {
+    if (!searching) return;
+    const cancelWarmup = warmSearchIndex(searchIndex, warmItemsRef, warmGetSearchTextRef);
+    const clear = () => {
+      cancelWarmup();
+      searchIndex.clear();
+    };
+    const unregister = registerProtectedRichCache(`agent-chat-find:${searchIndexCacheId}`, {
+      clearAll: clear,
+      clearBackend: (nodeId) => {
+        if (transcriptBackendId === null || transcriptBackendId === nodeId) clear();
+      },
+    });
+    return () => {
+      unregister();
+      cancelWarmup();
+    };
+  }, [searchIndex, searchIndexCacheId, searching, transcriptBackendId]);
   const resolved = useMemo(
-    () => resolveFindSelection(selection, matches, items, getSearchProjection),
-    [getSearchProjection, items, matches, selection],
+    () =>
+      resultsAreCurrent
+        ? resolveFindSelection(selection, matches, items, getSearchProjection)
+        : { selection, index: -1 },
+    [getSearchProjection, items, matches, resultsAreCurrent, selection],
   );
   if (resolved.selection !== selection) setSelection(resolved.selection);
   const normalizedCurrentMatchIndex = resolved.index;
@@ -270,11 +290,11 @@ export function useAgentChatFind<TItem>({
 
   const move = useCallback(
     (direction: 1 | -1) => {
-      if (matches.length === 0) return;
+      if (!resultsAreCurrent || matches.length === 0) return;
       const next = (normalizedCurrentMatchIndex + direction + matches.length) % matches.length;
       setSelection(selectionOfMatch(matches[next]!, next, items, getSearchProjection));
     },
-    [getSearchProjection, items, matches, normalizedCurrentMatchIndex],
+    [getSearchProjection, items, matches, normalizedCurrentMatchIndex, resultsAreCurrent],
   );
 
   useEffect(() => {
@@ -290,10 +310,25 @@ export function useAgentChatFind<TItem>({
   useEffect(() => {
     // Clearing the query starts a new search even if it returns to the same match.
     if (!isOpen || !searchQuery.trim()) navigatedRef.current = null;
-    if (!isActive || !isOpen || !currentMatch || selectionIdentity === navigatedRef.current) return;
+    if (
+      !isActive ||
+      !isOpen ||
+      !resultsAreCurrent ||
+      !currentMatch ||
+      selectionIdentity === navigatedRef.current
+    )
+      return;
     navigatedRef.current = selectionIdentity;
     onNavigate(currentMatch, searchQuery);
-  }, [currentMatch, isActive, isOpen, onNavigate, searchQuery, selectionIdentity]);
+  }, [
+    currentMatch,
+    isActive,
+    isOpen,
+    onNavigate,
+    resultsAreCurrent,
+    searchQuery,
+    selectionIdentity,
+  ]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -323,10 +358,16 @@ export function useAgentChatFind<TItem>({
     return () => ownerDocument.removeEventListener("keydown", handleKeyDown);
   }, [close, isActive, isOpen, open, ownerRef]);
 
-  const onQueryChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
-    setQuery(event.target.value);
-    setSelection(null);
-  }, []);
+  const onQueryChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      const next = event.target.value;
+      if (!next.trim()) setAwaitingFirstPaint(false);
+      else if (!query.trim() && inputRef.current) setAwaitingFirstPaint(true);
+      setQuery(next);
+      setSelection(null);
+    },
+    [query],
+  );
 
   const onInputKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -373,11 +414,12 @@ export function AgentChatFindBar({
 }: AgentChatFindBarProps) {
   if (!isOpen) return null;
 
-  const resultLabel = searchQuery.trim()
-    ? matchCount > 0
-      ? `${currentMatchIndex + 1} of ${matchCount}`
-      : "No results"
-    : "";
+  const resultLabel =
+    query === searchQuery && searchQuery.trim()
+      ? matchCount > 0
+        ? `${currentMatchIndex + 1} of ${matchCount}`
+        : "No results"
+      : "";
 
   return (
     <>

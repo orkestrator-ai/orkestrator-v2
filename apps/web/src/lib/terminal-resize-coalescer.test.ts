@@ -6,13 +6,17 @@ function harness(options: { owned?: () => boolean } = {}) {
   let now = 0;
   let nextHandle = 1;
   const timers = new Map<number, { at: number; callback: () => void }>();
+  const sendTimes: number[] = [];
   const sent: Array<[number, number]> = [];
   const owned = options.owned ?? (() => true);
   const coalescer: TerminalResizeCoalescer = new TerminalResizeCoalescer({
     send: (cols, rows) => {
       if (!owned()) return;
-      coalescer.noteSent(cols, rows);
-      sent.push([cols, rows]);
+      void coalescer.publish(cols, rows, () => {
+        sendTimes.push(now);
+        sent.push([cols, rows]);
+        return true;
+      });
     },
     now: () => now,
     setTimeoutFn: (callback, delayMs) => {
@@ -37,7 +41,7 @@ function harness(options: { owned?: () => boolean } = {}) {
     }
     now = until;
   };
-  return { coalescer, sent, advance, pendingTimers: () => timers.size };
+  return { coalescer, sent, sendTimes, advance, pendingTimers: () => timers.size };
 }
 
 /** One layout fit per 60 Hz frame across a drag, then the drag's settle time. */
@@ -93,19 +97,12 @@ describe("TerminalResizeCoalescer", () => {
 
   test("never sends twice inside one interval", () => {
     const h = harness();
-    const sendTimes: number[] = [];
-    let clock = 0;
     const sizes = Array.from({ length: 60 }, (_, index) => [80 + index, 24] as [number, number]);
-    for (const [cols, rows] of sizes) {
-      const before = h.sent.length;
-      h.coalescer.request(cols, rows);
-      if (h.sent.length > before) sendTimes.push(clock);
-      h.advance(7);
-      clock += 7;
-    }
-    h.advance(1000);
-    for (let index = 1; index < sendTimes.length; index += 1) {
-      expect(sendTimes[index]! - sendTimes[index - 1]!).toBeGreaterThanOrEqual(
+    drag(h, sizes, 7);
+    expect(h.sendTimes.length).toBeGreaterThan(2);
+    expect(h.sendTimes.at(-1)).toBeGreaterThan(59 * 7);
+    for (let index = 1; index < h.sendTimes.length; index += 1) {
+      expect(h.sendTimes[index]! - h.sendTimes[index - 1]!).toBeGreaterThanOrEqual(
         TERMINAL_RESIZE_INTERVAL_MS,
       );
     }
@@ -141,7 +138,7 @@ describe("TerminalResizeCoalescer", () => {
     h.coalescer.request(80, 24);
     h.coalescer.request(90, 24);
     // The visibility redraw settled the PTY at the same size first.
-    h.coalescer.noteSent(90, 24);
+    void h.coalescer.publish(90, 24, () => true);
     h.advance(1000);
     expect(h.sent).toEqual([[80, 24]]);
     expect(h.pendingTimers()).toBe(0);
@@ -156,6 +153,22 @@ describe("TerminalResizeCoalescer", () => {
     expect(h.sent).toEqual([
       [80, 24],
       [80, 24],
+    ]);
+  });
+
+  test("an acknowledgement from a forgotten session cannot suppress its replacement's layout", async () => {
+    const h = harness();
+    const old = Promise.withResolvers<boolean>();
+    const done = h.coalescer.publish(90, 24, () => old.promise);
+    h.coalescer.forget();
+    h.coalescer.request(80, 24);
+    old.resolve(true);
+    await done;
+    h.coalescer.request(90, 24);
+    h.advance(1000);
+    expect(h.sent).toEqual([
+      [80, 24],
+      [90, 24],
     ]);
   });
 

@@ -82,7 +82,7 @@ describe("findAgentChatMatches", () => {
 });
 
 describe("agent chat find controls", () => {
-  test("opens with Cmd+F, counts the full transcript, and navigates matches", () => {
+  test("opens with Cmd+F, counts the full transcript, and navigates matches", async () => {
     const onNavigate = mock(() => {});
     render(<FindHarness onNavigate={onNavigate} />);
 
@@ -91,7 +91,7 @@ describe("agent chat find controls", () => {
     expect(document.activeElement).toBe(input);
 
     fireEvent.change(input, { target: { value: "needle" } });
-    expect(screen.getByText("1 of 3")).toBeTruthy();
+    expect(await screen.findByText("1 of 3")).toBeTruthy();
     expect(onNavigate).toHaveBeenLastCalledWith(
       {
         itemIndex: 0,
@@ -127,7 +127,7 @@ describe("agent chat find controls", () => {
     );
   });
 
-  test("reports no results and closes with Escape", () => {
+  test("reports no results and closes with Escape", async () => {
     render(<FindHarness />);
     const previousFocus = screen.getByRole("button", { name: "Before search" });
     previousFocus.focus();
@@ -135,7 +135,7 @@ describe("agent chat find controls", () => {
     fireEvent.keyDown(document, { key: "f", ctrlKey: true });
     const input = screen.getByRole("textbox", { name: "Find in chat" });
     fireEvent.change(input, { target: { value: "missing" } });
-    expect(screen.getByText("No results")).toBeTruthy();
+    expect(await screen.findByText("No results")).toBeTruthy();
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("search", { name: "Find in agent chat" }) === null).toBe(true);
@@ -169,7 +169,7 @@ describe("agent chat find controls", () => {
     expect(input.selectionEnd).toBe("needle".length);
   });
 
-  test("stops owning shortcuts after becoming inactive and ignores modified find", () => {
+  test("stops owning shortcuts after becoming inactive and ignores modified find", async () => {
     const view = render(<FindHarness />);
     fireEvent.keyDown(document, { key: "f", metaKey: true });
     expect(screen.getByRole("search", { name: "Find in agent chat" })).toBeTruthy();
@@ -177,6 +177,7 @@ describe("agent chat find controls", () => {
       target: { value: "needle" },
     });
 
+    await screen.findByText("1 of 3");
     view.rerender(<FindHarness active={false} />);
     expect(screen.getByText("No results")).toBeTruthy();
     const inactiveEvent = new KeyboardEvent("keydown", {

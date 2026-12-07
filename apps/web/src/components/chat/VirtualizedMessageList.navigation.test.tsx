@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef, type ReactNode } from "react";
 import * as realVirtuoso from "react-virtuoso";
 import type { TranscriptScrollController } from "@/lib/transcript-scroll/transcript-scroll-controller";
@@ -167,12 +167,12 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
     fireEvent.keyDown(document, { key: "f", metaKey: true });
     const input = await screen.findByRole("textbox", { name: "Find in chat" });
     fireEvent.change(input, { target: { value: "needle" } });
-    expect(navigateTo).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(navigateTo).toHaveBeenCalledTimes(1));
     // A reader departs while find remains open.
     Object.assign(controller, { generation: controller.generation + 1 });
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.change(input, { target: { value: "needle" } });
-    expect(navigateTo).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(navigateTo).toHaveBeenCalledTimes(2));
   });
 
   test("refining a query at the same offset navigates again, while streaming does not", async () => {
@@ -182,7 +182,7 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
     fireEvent.keyDown(document, { key: "f", metaKey: true });
     const input = await screen.findByRole("textbox", { name: "Find in chat" });
     fireEvent.change(input, { target: { value: "need" } });
-    expect(navigateTo).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(navigateTo).toHaveBeenCalledTimes(1));
     Object.assign(controller, { generation: controller.generation + 1 });
     fireEvent.change(input, { target: { value: "needle" } });
     expect(navigateTo).toHaveBeenCalledTimes(2);
@@ -248,6 +248,8 @@ describe("VirtualizedMessageList navigation and index spaces", () => {
       act(() => {
         fireEvent.change(input, { target: { value: "needle" } });
       });
+      runFrames();
+      runFrames();
       expect(await screen.findByText("1 of 1")).toBeTruthy();
       runFrames();
       expect(retarget).toHaveBeenCalled();

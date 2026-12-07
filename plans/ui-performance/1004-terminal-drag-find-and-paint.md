@@ -41,7 +41,7 @@ and opening a modal does not blur the whole window.
 - [x] **IN-2.** Remember the last columns and rows published for the session and skip the send when they are unchanged.
 - [x] **IN-2.** While sizes keep changing, send the resize on a short trailing timer (about 100 ms) and always send the final size. The local `fit()` stays per frame so the terminal follows the drag.
 - [x] **IN-2.** Confirm the size-claim path (`useTerminalSizeClaim`) still publishes on a click or input even when the size is unchanged, since a claim is about ownership, not size.
-- [x] **IN-4.** Start building the search index in idle slices when the find bar opens, and pass the query through `useDeferredValue` so the input paints before the matches.
+- [x] **IN-4.** Start building the search index in idle slices when the find bar opens, and give the first character a paint opportunity before computing matches with `useDeferredValue`.
 - [x] **IN-6c, overlay.** Remove `backdrop-blur-md` from the modal overlay class and compare the result with the current look.
 - [x] **IN-6c, animations.** Where the look can be kept, drive the working spinner with a `transform` rotation and the shimmer with a translated pseudo-element. Leave either as it is if the look would change.
 
@@ -111,23 +111,20 @@ narrow viewport. Review preparation runs `mise run test`.
   the PTY, sends the first change after a quiet period at once, and sends
   later changes on a trailing timer of 100 ms (`TERMINAL_RESIZE_INTERVAL_MS`)
   that always carries the latest size. The fit itself still runs every frame.
-  Ownership is unchanged: the send goes through
-  `publishTerminalGeometryIfOwned`, and only a size actually published is
-  remembered, so a window that is not the owner sends nothing and keeps
-  trying, as before. The visibility redraw's bounce reports its sizes to the
-  coalescer and is not throttled. The remembered size is forgotten when the
-  session or ownership changes and when the window regains focus, so those
-  publish even an unchanged size, as they did. The size claim
-  (`useTerminalSizeClaim`) is untouched and still publishes on a click or
-  input at an unchanged size (tested).
+  Passive sends check window ownership with `shouldPublishTerminalGeometry`
+  and remember a size only after the backend acknowledges it. The visibility redraw's bounce
+  reports its sizes to the coalescer and is not throttled. The coalescer
+  forgets geometry when the session, connection, ownership or window focus
+  changes. A click or keystroke still claims unchanged geometry and discards an
+  older queued layout update. New layout sizes can publish after the claim.
 - **IN-4.** The find bar reads the rows' search text into its index in idle
   slices from the moment it opens (`AgentChatSearchIndex.prepare`, driven by
-  `requestIdleCallback`, or a 16 ms timeout where there is none). Rows with an
-  artifact part are left to `texts()`, which tracks their body revision. The
-  matches are computed from `useDeferredValue(query)`, so the keystroke
-  renders first. The hook returns the deferred query as `searchQuery`; the
-  highlighter, document find and result label use it, so they always describe
-  the matches on screen. The idle-scheduling helper moved from
+  `requestIdleCallback`, or a 16 ms timeout where there is none). A protected
+  cache reset cancels queued warming. Rows with an artifact part are left to
+  `texts()`, which tracks their body revision. The first character gets a
+  paint opportunity before matching starts. After that, matches follow the
+  deferred query and navigation waits for those results to catch up with the
+  input. The idle-scheduling helper moved from
   `terminal-background-writes.ts` to `lib/idle-scheduling.ts` for both users.
 - **IN-6c, overlay.** Decision 2, recommended option: `backdrop-blur-md` is
   removed from `MODAL_OVERLAY_CLASS_NAME` and the 75% black layer stays. The

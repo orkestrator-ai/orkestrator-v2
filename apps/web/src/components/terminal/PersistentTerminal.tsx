@@ -13,7 +13,7 @@ import { useHiddenTerminalWrites } from "./use-hidden-terminal-writes";
 import { useAgentState } from "@/hooks/useAgentState";
 import { useClipboardImagePaste } from "@/hooks/useClipboardImagePaste";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { publishTerminalGeometryIfOwned } from "@/lib/terminal-geometry-owner";
+import { shouldPublishTerminalGeometry } from "@/lib/terminal-geometry-owner";
 import { TerminalResizeCoalescer } from "@/lib/terminal-resize-coalescer";
 import { createXtermTerminal } from "@/lib/terminal-xterm";
 import { escapePathForTerminalInput, handleTerminalPaste } from "@/lib/terminal-paste";
@@ -1336,19 +1336,15 @@ export function PersistentTerminal({
   );
   const publishTerminalGeometry = useCallback(
     (cols: number, rows: number): Promise<void> => {
-      return publishTerminalGeometryIfOwned(
-        isActive && isEnvironmentVisible,
-        cols,
-        rows,
-        (publishedCols, publishedRows) => {
-          // Synchronous with the ownership check, so the coalescer knows the
-          // PTY's size before anything else is scheduled.
-          resizeCoalescer.noteSent(publishedCols, publishedRows);
-          return resize(publishedCols, publishedRows);
-        },
-      ).then(() => undefined);
+      if (!shouldPublishTerminalGeometry(isActive && isEnvironmentVisible))
+        return Promise.resolve();
+      return resizeCoalescer.publish(cols, rows, resize);
     },
     [isActive, isEnvironmentVisible, resize, resizeCoalescer],
+  );
+  const publishClaimedGeometry = useCallback(
+    (cols: number, rows: number) => resizeCoalescer.publish(cols, rows, claimSize, true),
+    [claimSize, resizeCoalescer],
   );
   useEffect(() => {
     publishLayoutGeometryRef.current = (cols, rows) => void publishTerminalGeometry(cols, rows);
@@ -1362,7 +1358,7 @@ export function PersistentTerminal({
       wrapperRef: terminalRef,
       canClaim: isActive && isEnvironmentVisible && isConnected,
       sessionId,
-      claimSize,
+      claimSize: publishClaimedGeometry,
     },
   );
   const claimTerminalSizeOnInputRef = useRef(claimTerminalSizeOnInput);
@@ -1815,7 +1811,15 @@ export function PersistentTerminal({
         fitAnimationFrameRef.current = null;
       }
     };
-  }, [terminal, fitAddon, scheduleFit, resizeCoalescer, publishTerminalGeometry]);
+  }, [
+    terminal,
+    fitAddon,
+    scheduleFit,
+    resizeCoalescer,
+    publishTerminalGeometry,
+    sessionId,
+    isConnected,
+  ]);
 
   // Connect when terminal is opened to DOM
   // This is a fallback - primary connection happens immediately after terminal.open()

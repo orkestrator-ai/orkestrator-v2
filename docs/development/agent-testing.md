@@ -603,6 +603,14 @@ retried click on the Changes tab never got through (to-do 8348, retired
 - The helper clicks any matching live toast and checks that it is gone. Each
   selection records what it saw in an `unread-toast` annotation.
 
+Selecting the container does not clear it. The Cursor and Pi cells' sessions
+are not the tab a selection shows, so each later activation shows the toast
+again. `container-settings.spec.ts` meets it too: at 390 px the toast spans
+the top of the window, over "Open projects and environments". Its narrow flow
+dismisses the toast after selecting `fixture-container`, and before the first
+drawer click after a reload that restores that selection. The window keeps its
+selection in session storage, so the spec reads it before reloading.
+
 To check the order dependence, start a fresh disposable profile. Substitute
 a unique profile name if this name is already in use.
 
@@ -623,27 +631,27 @@ For the Files spec alone, omit `container-fake-engines.spec.ts` and use a
 fresh profile. Follow the [profile cleanup instructions](#stop-and-reset)
 after each run.
 
-Results on beelink at `5bdc0b951` (2026-12-07), each on a fresh profile that
-was stopped and reset afterwards, with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`:
+Results on beelink (2026-12-07). Each run used a fresh profile that was
+stopped and reset afterwards, with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
 
-| Run | Exit | Result |
-| --- | --- | --- |
-| Fake-engine cells, then the Files spec (`--workers=1`) | 0 | 7 passed |
-| Files spec alone | 0 | 3 passed |
-| `mise run test:agent:docker:isolated` | 1 | Shard 1 (7 files): 11 passed, 3 skipped, 1 failed, plus 1 error outside any test. Shard 2 (12 files): 16 passed, 5 skipped. |
+| Commit | Run | Exit | Result |
+| --- | --- | --- | --- |
+| `5bdc0b951` | Fake-engine cells, then the Files spec (`--workers=1`) | 0 | 7 passed |
+| `5bdc0b951` | Files spec alone | 0 | 3 passed |
+| `5bdc0b951` | `mise run test:agent:docker:isolated` | 1 | Shard 1 (7 files): 11 passed, 3 skipped, 1 failed, plus 1 error outside any test. Shard 2 (12 files): 16 passed, 5 skipped. |
+| `530998ece` | `container-settings.spec.ts` alone (`--workers=1`) | 0 | 3 passed |
+| `530998ece` | `mise run test:agent:docker:isolated` | 0 | Shard 1 (7 files): 12 passed, 3 skipped. Shard 2 (12 files): 16 passed, 5 skipped. 225 s. |
 
-In the isolated run, the Files spec's three cases passed in shard 1 after the
-fake-engine cells. The failure was a different case,
-`container-settings.spec.ts:89` "Docker fixture container settings show
-backend state and rehydrate (narrow)". It hit the 120 s test timeout in
-`openContainerSettings` (line 62). After selecting `fixture-container` from
-the drawer, its click on "Open projects and environments" kept landing on the
-unread toast "Agent finished — fixture-container: The agent completed its
-work.", which on a 390 px viewport covers the top of the window. That spec does
-not use `unread-toast-support.ts`. The error outside any test was global
-teardown refusing that case's trace (`ArtifactBoundError`: more than the
-67 108 864-byte sanitization limit), so no trace was kept. This case was not
-rerun alone.
+At `5bdc0b951` the Files spec passed in shard 1. The failure was the narrow
+`container-settings.spec.ts` case. It hit the 120 s test timeout because its
+click on "Open projects and environments" kept landing on the toast "Agent
+finished — fixture-container: The agent completed its work." The error
+outside any test was global teardown refusing that case's trace, which was
+larger than the 67 108 864-byte sanitization limit.
+
+At `530998ece` the narrow settings case and the withheld-login case each
+annotated `unread true`, with the toast shown and clicked away both after
+selection and after the restoring reload.
 
 `e2e/agent-testing/container-app-wiring.spec.ts` covers the rest of the
 container UI on the same profile:

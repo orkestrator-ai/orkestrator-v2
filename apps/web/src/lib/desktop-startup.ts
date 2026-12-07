@@ -24,22 +24,42 @@ const browserTimer: StartupTimer = {
  * screen, while a main process that stops answering still times out. Main
  * then reloads the window, and the reloaded document's check succeeds. A
  * `failed` answer (the backend did not start) ends the wait at once.
+ *
+ * `get_config` is the readiness proof for a Local backend: its answer is
+ * discarded, but a backend that hangs or keeps failing it shows the failure
+ * screen rather than a workspace that cannot load. `onReachable` runs once,
+ * when the connection list has answered and only that proof is still out,
+ * so the caller can load the renderer meanwhile (UI-performance item 1003).
+ * The preload is ready and main has bound the window to its connection by
+ * then, so the modules may choose a transport and capture the desktop APIs.
  */
 export function waitForDesktopConnection({
-  // A window on the direct gateway transport composes `orkestrator` only once
-  // the application modules load; its preload proves the same round trip.
-  getApi = () => window.orkestrator ?? window.orkestratorDesktopHost?.api,
+  // The early renderer import can replace `orkestrator` with the composed
+  // gateway transport. Readiness retries still go through preload IPC.
+  getApi = () => window.orkestratorDesktopHost?.api ?? window.orkestrator,
   timeoutMs = 10_000,
   retryDelayMs = 250,
   timer = browserTimer,
+  onReachable,
 }: {
   getApi?: () => DesktopApi | undefined;
   timeoutMs?: number;
   retryDelayMs?: number;
   timer?: StartupTimer;
+  onReachable?: () => void;
 } = {}): Promise<ConnectionResult> {
   return new Promise((resolve) => {
     let finished = false;
+    let reached = false;
+    const reach = () => {
+      if (reached || !onReachable) return;
+      reached = true;
+      try {
+        onReachable();
+      } catch {
+        // The caller's own start repeats the work and reports its failure.
+      }
+    };
     let retry: unknown;
     let failure: ConnectionResult = "bridge-unavailable";
     const finish = (result: ConnectionResult) => {
@@ -73,7 +93,9 @@ export function waitForDesktopConnection({
           // App owns its degraded-state banner and connection switching remains
           // available, while another reload cannot revive the backend process.
           if (connections.activeConnectionId === "local" && connections.localAvailable) {
-            await api.invoke("get_config");
+            const proof = api.invoke("get_config");
+            reach();
+            await proof;
           }
           finish("ready");
           return;
@@ -141,14 +163,21 @@ export function onFirstRootCommit(document: Document, onCommit: () => void): () 
   return () => observer.disconnect();
 }
 
+/**
+ * `prepare` starts loading the renderer once the connection is reachable,
+ * while its readiness proof is still out (`waitForDesktopConnection`); `start`
+ * runs only when the connection is ready, and must reuse that load.
+ */
 export async function startDesktopRenderer({
   start,
+  prepare,
   target = window,
   connect = waitForDesktopConnection,
 }: {
   start(): Promise<void>;
+  prepare?: () => void;
   target?: Pick<Window, "location" | "navigator" | "document">;
-  connect?: () => Promise<ConnectionResult>;
+  connect?: (options: { onReachable?: () => void }) => Promise<ConnectionResult>;
 }): Promise<void> {
   const desktop = isDesktopRenderer(target);
   let stopWaitingForMount: () => void = () => undefined;
@@ -156,7 +185,7 @@ export async function startDesktopRenderer({
     if (desktop) {
       showStartupScreen(target.document, false, () => target.location.reload());
       emitDesktopStartupMarker("checking");
-      const result = await connect();
+      const result = await connect(prepare ? { onReachable: prepare } : {});
       if (result !== "ready") {
         showStartupScreen(target.document, true, () => target.location.reload());
         emitDesktopStartupMarker(result);

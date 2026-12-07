@@ -9,6 +9,7 @@ import {
 import * as realBackend from "@/lib/backend";
 import { configStore } from "@/stores/configStore";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
+import { FALLBACK_CLAUDE_MODELS } from "@/lib/claude-fallback-models";
 import { appCommandStore } from "@/test/app-command-store";
 
 import { NodeScopeProvider, WindowScopeProvider } from "@/lib/node-scope/providers";
@@ -307,6 +308,30 @@ describe("useBuildLaunchOptions", () => {
       "default",
       "anthropic/claude-pi",
     ]);
+  });
+
+  test("a launcher opened before the startup catalogue read shows the bundled list, then the real one", async () => {
+    // UI-performance item 1003: the first render no longer waits for the
+    // catalogue read, so a launcher can open on the bundled fallback.
+    const fallbackIds = FALLBACK_CLAUDE_MODELS.map((model) => model.id);
+    appCommandStore(agentModelCatalogStore).setState({ claudeModels: [] });
+    try {
+      const { result } = renderHookInAppCommandScope(() =>
+        useBuildLaunchOptions("project-1", true),
+      );
+      await flushPromises();
+      expect(result.current.catalog.claude.map((model) => model.id)).toEqual(fallbackIds);
+
+      act(() => {
+        appCommandStore(agentModelCatalogStore)
+          .getState()
+          .setClaudeModels([{ id: "claude-live-7", name: "Claude Live 7" }]);
+      });
+      // The bundled list is not kept beside the real one as if it were current.
+      expect(result.current.catalog.claude.map((model) => model.id)).toEqual(["claude-live-7"]);
+    } finally {
+      appCommandStore(agentModelCatalogStore).setState({ claudeModels: [] });
+    }
   });
 
   test("ignores a cached catalog snapshot that belongs to another project", async () => {

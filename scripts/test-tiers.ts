@@ -177,6 +177,7 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "src/components/chat/rich-transcript.long-fixture.test.tsx",
     "src/hooks/useArtifactPublications.test.ts",
     "src/lib/store-resource-sync.test.ts",
+    "src/lib/vite-plugin-renderer-preload.integration.test.ts",
   ],
   "bridges/acp-bridge": [
     "src/acp-context.test.ts",

@@ -248,6 +248,28 @@ function renderDialog(overrides: Partial<Parameters<typeof ReviewLaunchDialog>[0
 }
 
 describe("ReviewLaunchDialog", () => {
+  test.each([false, true])(
+    "uses a late preferred model unless the picker was edited (%s)",
+    (edited) => {
+      const { onConfirm, props, rerender } = renderDialog({
+        catalog: { ...catalog, claude: [catalog.claude[0]!] },
+        preferredModels: { claude: "claude-b" },
+        preferredReasoningEfforts: { claude: "xhigh" },
+      });
+      expect(picker().textContent).toContain("Claude A");
+      if (edited) chooseModel(/Claude A/);
+
+      rerender(<ReviewLaunchDialog {...props} catalog={catalog} />);
+      expect(picker().textContent).toContain(edited ? "Claude A" : "Claude B");
+      fireEvent.click(screen.getByRole("button", { name: "Start review" }));
+      expect(onConfirm).toHaveBeenCalledWith({
+        tabType: "claude",
+        model: edited ? "claude-a" : "claude-b",
+        reasoningEffort: edited ? undefined : "xhigh",
+      });
+    },
+  );
+
   test("offers every native provider in one picker and confirms a one-pass review", () => {
     const onConfirm = mock((_selection: ReviewLaunchSelection) => undefined);
     renderInAppCommandScope(
@@ -872,8 +894,7 @@ describe("ReviewLaunchDialog reopen behaviour", () => {
     chooseProvider("codex");
     expect(picker().textContent).toContain("Codex A");
 
-    // A parent re-render hands down an equal but fresh catalog object, which
-    // changes the effect's dependencies without the dialog having reopened.
+    // A parent re-render hands down an equal but fresh catalog object.
     rerender(<ReviewLaunchDialog {...props} catalog={structuredClone(catalog)} />);
 
     expect(picker().textContent).toContain("Codex A");

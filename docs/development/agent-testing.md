@@ -585,6 +585,36 @@ the spec sets two test-only timings (from to-do 7569, retired 2026-11-11):
   has not acknowledged its revision, so an ignored override cannot make the
   window shorter than the real cache.
 
+The spec does not assume the fixture environments start read. Playwright runs
+a shard's files in path order, so `container-fake-engines.spec.ts` finishes
+agent turns on the fixture container just before this spec opens it. Opening
+an unread environment shows its unread toast at the top right, over the Files
+panel header, and Sonner keeps a toast open while the pointer is on it, so a
+retried click on the Changes tab never got through (to-do 8348, retired
+2026-12-07). The spec now uses `e2e/agent-testing/unread-toast-support.ts`:
+
+- `recordToasts` keeps a per-page list of every toast shown since the page
+  loaded. A load that restores the selected environment shows its toast
+  before the spec clicks anything, and the toast can expire before the spec
+  looks for it.
+- Before each selection the spec reads whether the backend holds the
+  environment unread (`get_environment`), before the page load when the
+  selection follows one.
+- `dismissUnreadToast` then waits for the toast when one is due, clicks it
+  away if it is still on screen and checks none is left. Each selection is
+  annotated `unread-toast` with what it saw.
+
+Another spec that clicks near the top right after an environment switch should
+use the same helpers rather than a forced click or a longer timeout. To check
+the order dependence, run the fake-engine cells and the Files spec on one
+fresh profile (`--fixture-environments local,container --agent-platforms
+cursor,pi`, no credentials):
+
+```bash
+ORKESTRATOR_AGENT_TEST_PROFILE=<profile> mise run test:agent:docker -- \
+  container-fake-engines.spec.ts container-files-wiring.spec.ts --workers=1
+```
+
 `e2e/agent-testing/container-app-wiring.spec.ts` covers the rest of the
 container UI on the same profile:
 

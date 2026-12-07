@@ -6,7 +6,7 @@ Analysed 2026-12-06 against `main` at `5124c9a58`. Found by the image checks at 
 
 ### Tasks
 
-1. **Make the container Files panel spec independent of the unread state earlier specs leave.** Status: open.
+1. **Make the container Files panel spec independent of the unread state earlier specs leave.** Status: done (2026-12-07).
 
 ### 1. Make the container Files panel spec independent of the unread state earlier specs leave
 
@@ -37,6 +37,36 @@ Analysed 2026-12-06 against `main` at `5124c9a58`. Found by the image checks at 
     - Pros: a real user hovering the Files panel tabs is not blocked either.
     - Cons: a UI change with its own design question; a toast that pauses on hover is Sonner's default for good reason; the test should not depend on toast placement either way.
 
+## Current state
+
+Task 1 is done; the file has no open task.
+
+Evidence, beelink, 2026-12-07:
+
+- `mise run test:agent:docker:isolated` with the recording helper (before the
+  annotation was added) exited 0 in 226 s. Shard 1: 11 passed, 3 skipped, 0
+  failed; the four fake-engine cases ran before the Files spec on the same
+  profile, and the Files panel case passed in 30 s. Shard 2: 16 passed, 5
+  skipped, 0 failed. The eight skips are the opt-in cases this file's
+  investigation lists.
+- Paired command on a fresh profile, final code: 6 of 6 passed (203 s). The
+  Files panel case passed in 106 s. Its annotations show the container still
+  unread at every selection, and its toast shown once and clicked away each
+  of the four times; `fixture-local` was read and showed none.
+- Files spec alone on a fresh profile, final code: 2 of 2 passed (136 s), with
+  no environment unread and no toast shown.
+- `mise run test:agent:docker:isolated` on the final code exited 0 in 350 s.
+  Shard 1: 11 passed, 3 skipped, 0 failed; the Files panel case passed in
+  33 s after the four fake-engine cases on the same profile, and its
+  annotations show the container's toast shown and clicked away at all four
+  selections. Shard 2: 16 passed, 5 skipped, 0 failed.
+- Two runs on the final code before that one exited 1 before any test ran:
+  the fixture container's egress gateway could not apply its network policy
+  (`ContainerLifecycleError:not-ready`). The host's unauthenticated GitHub API
+  limit was spent at the time (`api.github.com/meta` answered 403, 0 of 60
+  remaining until 21:43 UTC), and the gateway firewall needs GitHub's
+  published ranges. The passing run started after the limit reset.
+
 ## Constraints and rationale
 
 - Do not loosen the case (no longer timeout, no `force: true` click that hides the overlay). The fix must make the spec independent of earlier state.
@@ -66,12 +96,36 @@ ORKESTRATOR_AGENT_TEST_PROFILE=files-toast-8348 mise run test:agent:docker -- co
 Stop and reset the disposable profile after each run. Follow the
 [profile cleanup instructions](../../development/agent-testing.md#stop-and-reset).
 
-## Needs verification
-
-- After the fix, `mise run test:agent:docker:isolated` passes on beelink, and the
-  paired fixture command above passes.
-
 ## Related
 
 - [Image checks at the 2026-12-03 pins](../../development/upgrade-agents.md#image-checks-at-the-2026-12-03-pins)
 - [Agent testing](../../development/agent-testing.md)
+
+## Assumptions and decisions
+
+### Task 1: dismiss the toast from the spec, through a shared helper
+
+Chose the recommended option. `e2e/agent-testing/unread-toast-support.ts`
+holds the helpers and `container-files-wiring.spec.ts` uses them after every
+environment selection; no product code changed and no timeout, forced click
+or hidden overlay was added.
+
+- **Waiting for a toast that is due, not any toast.** Before each selection
+  the spec reads `hasUnreadWork` from `get_environment` (before the page load
+  when the selection follows one). Only then does the helper wait for the
+  toast; otherwise it only dismisses one already on screen. Waiting for a
+  toast unconditionally would fail on a fresh profile, and checking only for
+  one on screen could miss a toast that appears a moment after the click.
+- **Recording toasts from page load.** The first version waited for the toast
+  after the click and failed in the first isolated run (30 s with no toast
+  found, the container's bell still lit). A page load that restores the
+  selected environment shows its toast before the spec clicks anything, and
+  the toast can expire before the spec looks. `recordToasts` keeps every
+  toast a page shows from load, so "shown and gone" counts as shown.
+- **Matching the description without a word boundary.** The toast's text
+  content joins the title and the description with no space
+  (`Agent finishedfixture-container: …`), so the match is just
+  `<environment>: `.
+- **Annotations.** Each selection is annotated `unread-toast` with whether the
+  environment was unread, how many toasts were shown and whether one was
+  clicked away, so a run's report shows which path it took.

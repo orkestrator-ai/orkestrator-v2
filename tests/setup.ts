@@ -4,6 +4,10 @@ import "./isolate-worktree-dir";
 import "./isolate-tmpdir";
 import "./default-test-timeout";
 import { installBoundedTestDiagnostics } from "./bounded-test-diagnostics";
+// Every log area, registered before any test runs. The renderer registers its
+// areas after first paint (`apps/web/src/lib/logger.ts`); here a test that
+// spies on the console sees each line as it is written, never held.
+import "@orkestrator/protocol/logger";
 
 process.env.CODEX_BRIDGE_NO_SERVER ??= "1";
 

@@ -6,7 +6,7 @@ import {
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import { nativeAgentSessionActivityEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { NativeEvent, UnlistenFn } from "@/lib/native/events";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot, listenInScope } from "@/lib/node-scope-slots";
 

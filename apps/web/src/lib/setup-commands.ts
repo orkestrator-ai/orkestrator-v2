@@ -4,7 +4,7 @@ import { backendApiForScope } from "@/lib/backend/client";
 import { createConfigIntegrationsApi } from "@/lib/backend/config-integrations";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import type { Environment } from "@/types";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 
 const log = createLogger("environment");
 

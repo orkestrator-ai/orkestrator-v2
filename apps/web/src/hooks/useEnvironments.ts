@@ -50,7 +50,7 @@ import {
   activateProjectForEnvironmentCleanup,
   startEnvironmentCleanupSelectionSync,
 } from "@/lib/environment-cleanup-selection";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import {
   claimEnvironmentFailureToast,
   resetEnvironmentFailureToast,

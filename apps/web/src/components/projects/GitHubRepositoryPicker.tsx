@@ -35,7 +35,7 @@ import { formatCompactRelativeTime } from "@/lib/format-relative-time";
 import { usePickHostPath } from "@/lib/host-path-picker";
 import { joinHostPath, normalizeGitHubRemote, parentDirectory } from "@/lib/github-clone";
 import { cn } from "@/lib/utils";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.project");
 

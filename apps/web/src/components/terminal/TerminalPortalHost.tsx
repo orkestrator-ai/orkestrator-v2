@@ -17,7 +17,7 @@ import {
   DEFAULT_TERMINAL_SCROLLBACK,
   resolveTerminalBackgroundColor,
 } from "@/constants/terminal";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 
 const log = createLogger("terminal");
 

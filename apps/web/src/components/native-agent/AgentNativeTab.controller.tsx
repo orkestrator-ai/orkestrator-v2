@@ -1,7 +1,7 @@
 import { useRenderedUnreadResult } from "@/lib/unread-result-view";
 import { useCoordinatorActionHistory } from "@/components/projects/useCoordinatorActionHistory";
 import { useCoordinatorActionMarking } from "@/components/projects/useCoordinatorActionMarking";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { parseUserCommand } from "@orkestrator/protocol/user-commands";
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { usePaletteResume } from "./usePaletteResume";

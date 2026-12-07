@@ -84,7 +84,7 @@ import { moveAgentPrompt, removeAgentPrompt } from "@/lib/prompt-queue-sources";
 import { composerOccupiedError } from "@/lib/prompt-queue-errors";
 import { fallbackReasoningId } from "@orkestrator/protocol/native-agent";
 import type { FileCandidate, FileMention } from "@/types";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.claude-tmux");
 

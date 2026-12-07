@@ -36,7 +36,7 @@
       "error",
       {
         "name": "console",
-        "message": "Use createLogger from @orkestrator/protocol/logger (docs/architecture/logging.md)."
+        "message": "Use createLogger from @orkestrator/protocol/logger, or @/lib/logger in the renderer (docs/architecture/logging.md)."
       }
     ],
     "no-restricted-imports": [
@@ -1034,7 +1034,7 @@
         "**/*.live-probe.ts",
         "packages/cli/**",
         "docker/**",
-        "packages/protocol/src/logger.ts",
+        "packages/protocol/src/logger-core.ts",
         "packages/protocol/src/node/application-logging.ts",
         "packages/protocol/src/fatal-rejections.ts",
         "apps/backend/src/bounded-console.ts",

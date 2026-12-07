@@ -503,10 +503,11 @@ export interface ReviewFanoutHost {
   reviewSnapshot?(): Promise<ReviewWorktreeSnapshot>;
   /** True when the owner tolerated live-worktree drift after pinning the snapshot. */
   worktreeChangedDuringReview?(): boolean;
+  /** Answers what the session is parked on; resolves to how many it answered. */
   resolveUnattendedInteractions(
     provider: BuildPipelineProvider,
     providerSessionId: string,
-  ): Promise<void>;
+  ): Promise<number>;
   /** Best-effort abort of a session the workflow is discarding. */
   abandonSession(selection: ReviewerModelSelection, providerSessionId: string): Promise<void>;
   /**

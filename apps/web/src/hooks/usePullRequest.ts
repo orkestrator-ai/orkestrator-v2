@@ -8,7 +8,7 @@
  * mode requests are backend commands so they survive a renderer reload, and
  * detection status is mirrored into prMonitorStore by usePrMonitorService.
  */
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { useCallback, useState } from "react";

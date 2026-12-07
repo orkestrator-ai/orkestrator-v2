@@ -33,7 +33,7 @@ import {
   getNativeAgentData,
 } from "@/types/paneLayout";
 import { boundBrowserHistory, sanitizeBrowserHistoryForPersistence } from "@/lib/browser-history";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { runtimeTimeoutTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 
 const log = createLogger("web.pane-layout");

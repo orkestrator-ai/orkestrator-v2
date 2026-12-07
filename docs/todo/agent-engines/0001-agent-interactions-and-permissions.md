@@ -340,7 +340,7 @@ or a person.
     host lacks, and a container session reports the network its firewall
     enforces, which follows the environment (`reconcileContainerBoundary`).
   - Shown in Agent Info through `describeNativeAgentExecutionPolicy`
-    (`AgentInfoButton.tsx`), which renders the policy's effects
+    (`AgentInfoPopover.tsx`), which renders the policy's effects
     (`nativeAgentPolicyEffects`, `packages/protocol/src/native-agent-policy-effects.ts`)
     from the policy each bridge reports. A bridge reports what it applies:
     Cursor, Pi, Grok and OpenCode rewrite an axis they cannot honour and

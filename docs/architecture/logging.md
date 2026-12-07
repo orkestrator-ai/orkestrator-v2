@@ -30,7 +30,9 @@ Each entry has four parts:
 - **Optional fields:** scalars and formatted errors.
 
 `packages/protocol/src/logger.ts` is browser-safe and has no dependencies.
-Node-only setup is in `src/node/logger-environment.ts`.
+Node-only setup is in `src/node/logger-environment.ts`. The renderer imports
+`@/lib/logger` instead; [The renderer's vocabulary](#the-renderers-vocabulary)
+says why.
 
 Stateful diagnostics that advance a baseline only after writing use
 `tryWriteLog(level, area, event, fields)`. It applies the same levels, vocabulary,
@@ -187,6 +189,55 @@ export const UPDATER_LOG_AREAS = defineLogAreas({
 - `tag` keeps a text form that support recipes already search for. Only
   `desktop.startup` (`[DesktopStartup]`) and `bridge.diagnostics`
   (`[bridge-diagnostics]`) have one. A new area never needs it.
+- A new `web.*` domain file is also listed in `log-vocabulary/renderer.ts`;
+  the test fails until it is.
+
+### Where the vocabulary is registered
+
+The logger reads areas from a registry (`log-areas.ts`: `registerLogAreas`,
+`registeredLogArea`), not from the vocabulary module, so the logger and the
+vocabulary are separate modules:
+
+- `logger-core.ts` is the logger itself. It holds the registry lookups, levels,
+  throttling, the essential log and the sink, and imports the vocabulary only as
+  a type.
+- `logger.ts` registers the whole vocabulary and re-exports the core. The
+  backend, Electron, the bridges and the CLI import it, so every area is known
+  before the first entry. Tests load it from `tests/setup.ts` for the same reason.
+- Essential projection and label checks use the shipped vocabulary directly, so
+  relays and standalone projector consumers do not depend on logger registration.
+  The renderer core uses its registry for live event eligibility.
+- `backend-profile.ts` registers the `contract` area itself, so the gateway client
+  logs without pulling in the vocabulary.
+- `log-detail-areas.ts` holds `logDetailAreas()`, the list the log-detail settings
+  show, which needs every area. `log-policy.ts` no longer imports the vocabulary.
+
+### The renderer's vocabulary
+
+The full vocabulary is 177 KB minified, and the renderer's first paint needs none
+of it (plan item 2011). `apps/web/src/lib/logger.ts` re-exports `logger-core`,
+narrows `createLogger` to the renderer's areas (`RendererLogArea`), and loads
+`log-vocabulary/renderer.ts` (every `web.*` area plus `contract`, `environment`,
+`logging`, `terminal` and `terminal.setup`) with a dynamic import after the first committed application frame has had a
+chance to paint. In a hidden window, the commit itself releases the load. If
+startup fails, the recovery screen releases the load so startup errors can still
+flush. Renderer code
+imports `createLogger` from `@/lib/logger`; `startup-closure.test.ts` fails when
+first paint reaches `logger.ts` or a vocabulary file.
+
+Until that chunk arrives (`deferLogVocabulary` in `logger-core.ts`):
+
+- An entry for an area not yet registered is held, with its time, and written in
+  order once the areas are registered. An unlisted event is then still written as
+  `invalid-event`. Entries for registered areas are never held.
+- The queue stores sanitized snapshots, up to 256 entries or 256 KiB of
+  conservatively counted encoded bytes. Later ones are dropped, so the earliest
+  survive, and the flush reports `logging` `entries.dropped` with
+  `reason=vocabulary-pending`.
+- A level that is off holds nothing, and a throttled entry is counted as usual.
+- If the chunk fails to load, held entries and later ones are written without
+  event validation rather than lost: the renderer cannot reload its own code in
+  that state, and the line is more use than nothing.
 
 ## Restricted fields
 

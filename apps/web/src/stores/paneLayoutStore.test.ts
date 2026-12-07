@@ -1,6 +1,6 @@
 import { createSessionKey } from "@/lib/utils";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { configureLogger } from "@orkestrator/protocol/logger";
+import { configureLogger } from "@/lib/logger";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import type { TabInfo } from "@/types/paneLayout";
 

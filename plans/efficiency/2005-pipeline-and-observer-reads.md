@@ -227,7 +227,9 @@ allocates no key array.
 - **L-1, same pattern elsewhere:** consolidation starts an independent
   status read immediately after answering an interaction when an earlier
   observation was started. Sequential reviewer polls still read the side
-  routes. Joining them across their eight hosts remains a follow-up.
+  routes. Joining them across their eight hosts remains a follow-up, taken
+  by [2011](2011-efficiency-follow-ups.md) (2026-12-06): reviewer polls and
+  consolidation now share `observeUnattendedSession`.
 - **T-2, sharing the session read:** the status and state share a lazy memo
   (`OpenCode2SessionRound`). Within a combined read, the transcript uses the
   session read from that state round, after its run boundary. The state

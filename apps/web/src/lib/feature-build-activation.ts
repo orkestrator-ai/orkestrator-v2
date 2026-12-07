@@ -10,7 +10,7 @@ import { environmentStore } from "@/stores/environmentStore";
 import { uiStore } from "@/stores/uiStore";
 import { noteNodeSelectionRecents } from "@/stores/windowSelectionStore";
 import { armBuildPipelineTabActivation } from "@/lib/pane-layout-authoritative";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.build-pipeline");
 

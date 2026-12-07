@@ -5,7 +5,7 @@ import {
   type NativeEvent,
   type UnlistenFn,
 } from "@/lib/native/events";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.resource-sync");
 

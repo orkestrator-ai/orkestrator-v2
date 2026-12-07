@@ -24,7 +24,7 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
-import { createLogger, logErrorKind } from "@orkestrator/protocol/logger";
+import { createLogger, logErrorKind } from "@/lib/logger";
 
 const log = createLogger("web.node-scope");
 

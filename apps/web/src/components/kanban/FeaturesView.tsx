@@ -63,7 +63,7 @@ import type {
 } from "@/stores/featurePlanStore";
 import type { NativeMessage as NativeMessageType } from "@/lib/chat/native-message-types";
 import { findPreviousNativeMessage } from "@/lib/chat/native-message-adapters";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.feature-plan");

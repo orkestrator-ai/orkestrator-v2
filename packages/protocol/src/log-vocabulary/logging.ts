@@ -9,7 +9,7 @@ export const LOGGING_LOG_AREAS = defineLogAreas({
       "config.invalid": "A logging environment variable held a value that was ignored.",
       "entries.dropped": {
         description:
-          "Entries were dropped and counted, for the fixed `reason` given: the queue was full, a write failed or, in the essential log, one event was repeating too fast.",
+          "Entries were dropped and counted, for the fixed `reason` given: the queue was full, a write failed, in the essential log one event was repeating too fast, or in the renderer more were written than are held while its vocabulary loads.",
         essential: true,
         fields: { entries: "number", bytes: "number", reason: "label" },
       },

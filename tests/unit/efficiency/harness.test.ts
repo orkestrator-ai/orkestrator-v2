@@ -431,6 +431,33 @@ describe("supervision workloads", () => {
     expect(await pass("codex-revisions-moving")).toMatchObject({ requests: 60, "side.total": 40 });
   });
 
+  // Plan item 2011: an unattended reviewer's poll goes through the same
+  // conditional read; the earlier order (`sequential`) is kept as a reference.
+  test("a reviewer poll over an unchanged session is one conditional request", async () => {
+    const poll = (caseId: string) =>
+      counters(pipelinePassWorkload as typeof activitySweepWorkload, caseId);
+    for (const caseId of [
+      "claude-reviewer-revisions-unchanged",
+      "codex-reviewer-revisions-unchanged",
+    ]) {
+      expect(await poll(caseId)).toMatchObject({
+        requests: 20,
+        "state.conditional": 20,
+        "state.unconditional": 0,
+        "side.total": 0,
+      });
+    }
+    expect(await poll("claude-reviewer-no-revisions")).toMatchObject({
+      requests: 80,
+      "state.unconditional": 20,
+      "side.total": 60,
+    });
+    expect(await poll("claude-revisions-unchanged-sequential")).toMatchObject({
+      requests: 80,
+      "side.total": 60,
+    });
+  });
+
   // Plan item 2005, T-2: an idle OpenCode round with the event stream live
   // shares one session read with the transcript.
   test("an idle OpenCode observer round reads the session once", async () => {

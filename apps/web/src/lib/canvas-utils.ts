@@ -2,7 +2,7 @@
  * Canvas utilities for image processing.
  */
 
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 
 const log = createLogger("terminal");
 

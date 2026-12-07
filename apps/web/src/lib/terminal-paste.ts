@@ -9,7 +9,7 @@ import {
   type ClipboardImageWriter,
 } from "@/hooks/useClipboardImagePaste";
 import { escapePathForTerminalInput } from "@orkestrator/protocol/tmux-prompt";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("terminal");
 

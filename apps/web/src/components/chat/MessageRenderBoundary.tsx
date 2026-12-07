@@ -1,4 +1,4 @@
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { createLazyLoadFailureDiagnostic } from "@/components/LazyLoadBoundary";
 import type { NativeMessage, NativeMessagePart } from "@/lib/chat/native-message-types";

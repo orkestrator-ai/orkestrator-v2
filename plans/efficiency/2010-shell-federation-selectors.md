@@ -17,7 +17,7 @@ updated: 2026-12-06
 - **Report:** [R. Renderer state and shell re-renders](../../docs/reports/2026-12-05-efficiency.md#r-renderer-state-and-shell-re-renders) (R-4, the part [2009](2009-multi-machine-relay-and-projections.md) could not take)
 - **Depends on:** [2009](2009-multi-machine-relay-and-projections.md) (it adds the selector hooks this item uses)
 - **Blocks:** nothing
-- **Parallel with:** everything except [1004](1004-shell-rerenders-and-polls.md) and [2003](2003-startup-bundle-and-cli-load.md), which edit the same files; see [Do not run these in parallel](0000-index.md#do-not-run-these-in-parallel). Start after 1004 is on `main`.
+- **Parallel with:** everything except [1004](1004-shell-rerenders-and-polls.md), [2003](2003-startup-bundle-and-cli-load.md) and [2011](2011-efficiency-follow-ups.md), which edit the same files; see [Do not run these in parallel](0000-index.md#do-not-run-these-in-parallel). Start after 1004 is on `main`.
 - **Size:** S
 - **Area:** `apps/web` shell. Read [`docs/architecture/federation.md`](../../docs/architecture/federation.md) and [`docs/development/node-scopes.md`](../../docs/development/node-scopes.md) first.
 
@@ -33,13 +33,13 @@ forbade editing 1004's files while 1004 ran. This item moves them.
 
 | ID | What | Where | Evidence | Impact |
 | --- | --- | --- | --- | --- |
-| R-4 (remainder) | Three always-mounted shell components read the whole portal state through `useFederation()`, so each re-renders on every change to any node, though each reads only the scope, the bound machine, the command node's ID or one node's name. | `apps/web/src/components/sidebar/HierarchicalSidebar.tsx:380` (reads `enabled`, `portalState.selfId`); `components/layout/AgentInfoButton.tsx:299` (reads `enabled`, `boundMachine`); `components/layout/AppDialogHost.tsx:312` (reads one node's name from `portalState.nodes`) | traced (2026-12-06, on the 2009 branch at `e1669ee37`) | Medium: the sidebar is the shell's largest component |
+| R-4 (remainder) | Three always-mounted shell components read the whole portal state through `useFederation()`, so each re-renders on every change to any node, though each reads only the scope, the bound machine, the command node's ID or one node's name. | `apps/web/src/components/sidebar/HierarchicalSidebar.tsx:380` (reads `enabled`, `portalState.selfId`); `components/layout/AgentInfoButton.tsx:299` (reads `enabled`, `boundMachine`; since [2011](2011-efficiency-follow-ups.md) split the button, the read is at `components/layout/AgentInfoPopover.tsx:283`, and the guard baseline names that file); `components/layout/AppDialogHost.tsx:312` (reads one node's name from `portalState.nodes`) | traced (2026-12-06, on the 2009 branch at `e1669ee37`) | Medium: the sidebar is the shell's largest component |
 
 ## Work
 
 - [ ] Re-open each cited site on the current tree (after 1004 merges) and record drift in Notes.
 - [ ] **HierarchicalSidebar.** Read `useFederationScope()` for `enabled` and `usePortalSelfId()` for the command node's ID.
-- [ ] **AgentInfoButton.** Read `useFederationScope()` for `enabled` and `boundMachine`.
+- [ ] **AgentInfoButton.** Read `useFederationScope()` for `enabled` and `boundMachine` (in `AgentInfoPopover.tsx` since 2011).
 - [ ] **AppDialogHost.** Read the one node with `usePortalNode(nodeId)` and take its name, instead of searching `portalState.nodes`.
 - [ ] **Guard.** Remove the three entries from the `whole-portal-state` baseline in `tests/source-guards/baseline.json`, so no production file may import `useFederation`. See Decisions for whether the hook itself goes.
 

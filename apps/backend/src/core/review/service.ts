@@ -14,6 +14,7 @@ import {
   type PipelineWorkerMailbox,
   resolveFastMode,
   structuredReportRepairPrompt,
+  observeUnattendedSession,
   workerMailTurnFor,
 } from "../build-pipeline/index.js";
 import {
@@ -5069,17 +5070,13 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     // the provider explained itself, and can report the explanation when it did.
     let observation: Awaited<ReturnType<typeof readProviderStatus>>;
     try {
-      await this.resolveUnattendedInteractions(
-        workflow,
-        token,
+      observation = await observeUnattendedSession({
         provider,
-        session.providerSessionId,
-      );
-      observation = await readProviderStatus(
-        provider,
-        session.providerSessionId,
-        request.requestId,
-      );
+        sessionId: session.providerSessionId,
+        requestId: request.requestId,
+        answerInteractions: () =>
+          this.resolveUnattendedInteractions(workflow, token, provider, session.providerSessionId),
+      });
     } catch (error) {
       if (!(error instanceof ProviderUnreachableError)) throw error;
       // A bridge that cannot be reached is an observation fault, not the
@@ -5692,7 +5689,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     token: string,
     provider: BuildPipelineProvider,
     providerSessionId: string,
-  ): Promise<void> {
+  ): Promise<number> {
     return resolveUnattendedReviewerInteractions(provider, providerSessionId, () =>
       this.assertFence(workflow.id, token),
     );

@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { hydrateAgentModelCatalogCache } from "./agent-model-catalog-cache";
 
 const log = createLogger("web.startup");

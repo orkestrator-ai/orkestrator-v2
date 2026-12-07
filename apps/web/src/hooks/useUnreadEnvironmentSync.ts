@@ -12,7 +12,7 @@ import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore
 import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import type { Environment } from "@/types";
 import { useVisibleEnvironmentId } from "./useVisibleEnvironmentId";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.environment");

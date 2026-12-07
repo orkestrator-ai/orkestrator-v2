@@ -79,7 +79,9 @@ function harness(
     async reviewerPrompt() {
       return "Inspect the immutable review package";
     },
-    async resolveUnattendedInteractions() {},
+    async resolveUnattendedInteractions() {
+      return 0;
+    },
     async abandonSession(_reviewer, sessionId) {
       abandoned.push(sessionId);
     },

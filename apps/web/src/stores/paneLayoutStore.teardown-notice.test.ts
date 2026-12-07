@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { configureLogger } from "@orkestrator/protocol/logger";
+import { configureLogger } from "@/lib/logger";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import { toast } from "sonner";
 import type { TabInfo } from "@/types/paneLayout";

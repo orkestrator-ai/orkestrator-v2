@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { UserCommandCard } from "./UserCommandCard";
 import { PermissionRuleNote } from "./PermissionRuleNote";
 import {

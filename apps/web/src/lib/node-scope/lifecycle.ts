@@ -47,7 +47,7 @@
  */
 
 import type { BackendId } from "@orkestrator/protocol/federation";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import type { ReadableSignal, Unlisten } from "@orkestrator/protocol/node-client";
 import type { ByteBudget, ByteBudgetEntry, WindowByteBudgets } from "./byte-budget";
 import { pageHeapReader, type HeapReader, type LifecycleConfig } from "./lifecycle-config";

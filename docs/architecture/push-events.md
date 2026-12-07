@@ -233,7 +233,12 @@ provider's mode decides the observer's timer
   (efficiency item 2005, L-1). An unchanged session with a warm cache costs
   one request. The interaction gate only joins observations already in
   flight, with a single 100 ms budget per pending observation. Standalone
-  interaction polls go directly to the side routes.
+  interaction polls go directly to the side routes. Unattended reviewer polls
+  (Multi Review and pipeline reviewers, the consolidation pass, graph,
+  goal-verifier and subork branches) read the same way through
+  `observeUnattendedSession` (`build-pipeline/pass-observation.ts`, efficiency
+  item 2011); a poll that answered a request reads the status again, fresh,
+  after its answers.
 - A connect, a gap (`replay.required`, Codex's sessionless
   `session.reconcile-required`) or a lost stream wakes every observer of that
   provider at once; each re-reads and, if the stream is no longer live with

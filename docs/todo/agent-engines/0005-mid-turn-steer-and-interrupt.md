@@ -224,7 +224,7 @@ entry point handles them differently:
 | Agent mail (`agent-mail-service.ts`) | delivered as a turn at once | held, delivered after the running turn |
 | Queue Steer button and Auto-steer (`steerQueuedPrompt`) | stays queued, sent when the queue drains | stays queued |
 | Composer `/steer` (`AgentNativeTab.controller.tsx`) | error, draft restored | error, draft restored |
-| Agent Info steer box (`AgentInfoButton.tsx`) | error | error |
+| Agent Info steer box (`AgentInfoPopover.tsx`) | error | error |
 | Public CLI steer (`public-api/actions-session-controls.ts`) | fails, `session-idle` | fails, `target-mismatch` |
 | Recovery retry of a parked steer (`retryRecoverableDispatch`) | "There is no active turn to steer." | "The active turn changed…" |
 

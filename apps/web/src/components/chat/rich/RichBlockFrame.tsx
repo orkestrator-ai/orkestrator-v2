@@ -1,4 +1,4 @@
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { createLazyLoadFailureDiagnostic } from "@/components/LazyLoadBoundary";

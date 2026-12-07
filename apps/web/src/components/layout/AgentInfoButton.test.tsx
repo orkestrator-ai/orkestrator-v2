@@ -66,9 +66,9 @@ const mockNativeProjectionRead =
   );
 
 const { SYSTEM_USAGE_STALE_AFTER_MS } = await import("@/hooks/useSystemUsage");
+const { AgentInfoButton, preloadAgentInfoPopover } = await import("./AgentInfoButton");
 const {
   AGENT_INFO_SYSTEM_USAGE_INTERVAL_MS,
-  AgentInfoButton,
   describeRewindTarget,
   formatResetDateTime,
   labelWindowMinutes,
@@ -76,7 +76,9 @@ const {
   summarizeRewindPreview,
   summarizeRewindResult,
   windowDurationMinutes,
-} = await import("./AgentInfoButton");
+} = await import("./AgentInfoPopover");
+// The popover loads on first use; once its code is here a first open renders at once.
+await preloadAgentInfoPopover();
 
 const ENVIRONMENT_ID = "env-1";
 const TAB_ID = "tab-1";
@@ -390,8 +392,8 @@ function reopen() {
 }
 
 /**
- * The section is always mounted — visibility is `aria-hidden` plus classes —
- * so it is fetched by id rather than by role. `aria-hidden` also removes it
+ * Once first opened the section stays mounted — visibility is `aria-hidden`
+ * plus classes — so it is fetched by id rather than by role. `aria-hidden` also removes it
  * from the accessibility tree, which is asserted separately.
  */
 function popover(): HTMLElement {
@@ -552,18 +554,12 @@ describe("AgentInfoButton popover lifecycle", () => {
   test("the panel is hidden until the trigger is clicked and closes again on a second click", () => {
     renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);
 
-    /*
-     * The section is always in the DOM — `aria-hidden` plus the visibility
-     * classes are the state. Closed, it is also absent from the accessibility
-     * tree, so both facts are asserted.
-     */
-    expect(isPopoverOpen()).toBe(false);
-    expect(popover().className).toContain("invisible");
-    expect(popover().className).toContain("pointer-events-none");
-    expect(screen.queryByRole("dialog", { name: "Agent information" }) === null).toBe(true);
-    expect(
-      screen.getByRole("button", { name: "Open agent information" }).getAttribute("aria-expanded"),
-    ).toBe("false");
+    // Until its first use the popover is not mounted at all: its code loads
+    // when the trigger is first used (plan item 2011).
+    expect(document.getElementById("agent-information-popover") === null).toBe(true);
+    const lightTrigger = screen.getByRole("button", { name: "Open agent information" });
+    expect(lightTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(lightTrigger.hasAttribute("aria-controls")).toBe(false);
 
     open();
     expect(isPopoverOpen()).toBe(true);
@@ -575,9 +571,19 @@ describe("AgentInfoButton popover lifecycle", () => {
         .getAttribute("aria-expanded"),
     ).toBe("true");
 
+    /*
+     * Once mounted the section stays in the DOM — `aria-hidden` plus the
+     * visibility classes are the state. Closed, it is also absent from the
+     * accessibility tree, so both facts are asserted.
+     */
     fireEvent.click(screen.getAllByRole("button", { name: "Close agent information" })[0]!);
     expect(isPopoverOpen()).toBe(false);
+    expect(popover().className).toContain("invisible");
+    expect(popover().className).toContain("pointer-events-none");
     expect(screen.queryByRole("dialog", { name: "Agent information" }) === null).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Open agent information" }).getAttribute("aria-controls"),
+    ).toBe("agent-information-popover");
   });
 
   test("a closed panel does not re-render on each projection update; an open one does", () => {
@@ -670,7 +676,6 @@ describe("AgentInfoButton popover lifecycle", () => {
 
   test("the X button closes the panel and returns focus to the trigger", async () => {
     renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);
-    const trigger = screen.getByRole("button", { name: "Open agent information" });
     open();
 
     // Three controls share the close label once open: the trigger, the
@@ -682,12 +687,15 @@ describe("AgentInfoButton popover lifecycle", () => {
     fireEvent.click(xButton!);
 
     expect(isPopoverOpen()).toBe(false);
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Open agent information" }),
+      ),
+    );
   });
 
   test("the backdrop closes the panel and returns focus to the trigger", async () => {
     const { container } = renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);
-    const trigger = screen.getByRole("button", { name: "Open agent information" });
     open();
 
     const backdrop = container.querySelector("button.fixed.inset-0");
@@ -695,7 +703,11 @@ describe("AgentInfoButton popover lifecycle", () => {
     fireEvent.click(backdrop!);
 
     expect(isPopoverOpen()).toBe(false);
-    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Open agent information" }),
+      ),
+    );
   });
 
   test("Escape closes the panel, and a key a nested control consumed does not", () => {

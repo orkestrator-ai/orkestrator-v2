@@ -52,7 +52,7 @@ import {
 import { sessionStore } from "@/stores/sessionStore";
 import { agentMailStore } from "@/stores/agentMailStore";
 import type { ResourceManifestKind } from "@orkestrator/protocol/resource-events";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import type { AppConfig } from "@/types";
 
 const log = createLogger("web.resource-sync");

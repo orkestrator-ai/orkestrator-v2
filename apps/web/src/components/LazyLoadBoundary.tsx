@@ -9,7 +9,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { AlertTriangle, Loader2 } from "lucide-react";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import { Button } from "@/components/ui/button";
 import {
   createLazyLoadFailureDiagnostic,

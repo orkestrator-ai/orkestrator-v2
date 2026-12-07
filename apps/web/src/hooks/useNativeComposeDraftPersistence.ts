@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useEffect, useEffectEvent, useState } from "react";
 import { toast } from "sonner";
 import {

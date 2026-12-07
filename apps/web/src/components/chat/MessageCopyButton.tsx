@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { writeText } from "@/lib/native/clipboard";

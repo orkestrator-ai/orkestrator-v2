@@ -18,8 +18,11 @@ import { invoke as nativeInvoke } from "@/lib/native/backend";
 import { createSessionKey } from "@/lib/utils";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { mockToastError, mockToastSuccess } from "../../../../../tests/mocks/sonner";
-import { AgentInfoButton } from "./AgentInfoButton";
+import { AgentInfoButton, preloadAgentInfoPopover } from "./AgentInfoButton";
 import { appCommandStore } from "@/test/app-command-store";
+
+// The popover loads on first use; once its code is here a first open renders at once.
+await preloadAgentInfoPopover();
 
 const ENVIRONMENT_ID = "env-transcript-reads";
 const TAB_ID = "tab-transcript-reads";

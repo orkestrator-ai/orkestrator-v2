@@ -15,7 +15,7 @@ import { NATIVE_EVENT_STREAM_CONNECTED_EVENT, type UnlistenFn } from "@/lib/nati
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot, listenInScope } from "@/lib/node-scope-slots";
 import { notifyReadCoordinatorReconnected } from "@/lib/read-coordinator";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { nativeSessionInvalidationNamesDiscovery } from "@orkestrator/protocol/native-agent-observation";
 
 const log = createLogger("web.resource-sync");

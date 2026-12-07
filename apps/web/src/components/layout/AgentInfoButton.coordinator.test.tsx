@@ -13,8 +13,11 @@ import {
   nativeAgentCapabilities,
   type NativeAgentSessionProjection,
 } from "@orkestrator/protocol/native-agent";
-import { AgentInfoButton } from "./AgentInfoButton";
+import { AgentInfoButton, preloadAgentInfoPopover } from "./AgentInfoButton";
 import { appCommandStore } from "@/test/app-command-store";
+
+// The popover loads on first use; once its code is here a first open renders at once.
+await preloadAgentInfoPopover();
 
 const COORDINATOR_ENVIRONMENT_ID = coordinatorRuntimeId("workspace-1", "conversation-1");
 const TAB_ID = "coordinator-tab-1";

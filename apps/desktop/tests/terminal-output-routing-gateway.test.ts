@@ -217,6 +217,7 @@ async function startRelayedLeaf() {
 
 async function refusingProxy(upstreamUrl: URL, mainGate?: Promise<void>) {
   const terminalStreams: Array<{ body: string; closed: boolean; query: URLSearchParams }> = [];
+  const invokes: string[] = [];
   let upgrades = 0;
   const proxy: Server = createServer((request, response) => {
     const target = new URL(request.url ?? "/", upstreamUrl);
@@ -233,17 +234,32 @@ async function refusingProxy(upstreamUrl: URL, mainGate?: Promise<void>) {
         } else if (target.pathname.endsWith("/__orkestrator/events")) {
           await mainGate;
         }
+        // Commands go through too: the in-place filter change is one.
+        let body: string | undefined;
+        if (request.method === "POST") {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(chunk as Buffer);
+          body = Buffer.concat(chunks).toString();
+          invokes.push(String((JSON.parse(body) as { command?: unknown }).command));
+        }
         const upstream = await Bun.fetch(target, {
-          headers: { authorization: String(request.headers.authorization ?? "") },
+          method: request.method,
+          headers: {
+            authorization: String(request.headers.authorization ?? ""),
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body }),
           signal: controller.signal,
         });
         response.writeHead(upstream.status, {
           "content-type": upstream.headers.get("content-type") ?? "application/octet-stream",
         });
         if (!upstream.body) return void response.end();
-        const body = Readable.fromWeb(upstream.body as never).on("error", () => response.destroy());
+        const upstreamBody = Readable.fromWeb(upstream.body as never).on("error", () =>
+          response.destroy(),
+        );
         if (!terminalStream) {
-          body.pipe(response);
+          upstreamBody.pipe(response);
           return;
         }
         const capture = new Transform({
@@ -252,7 +268,7 @@ async function refusingProxy(upstreamUrl: URL, mainGate?: Promise<void>) {
             done(null, chunk);
           },
         });
-        body.pipe(capture).pipe(response);
+        upstreamBody.pipe(capture).pipe(response);
       } catch {
         response.destroy();
       }
@@ -276,6 +292,7 @@ async function refusingProxy(upstreamUrl: URL, mainGate?: Promise<void>) {
     origin: `http://127.0.0.1:${address.port}`,
     upgrades: () => upgrades,
     terminalStreams: () => terminalStreams,
+    invokes: () => invokes,
   };
 }
 
@@ -407,6 +424,52 @@ describe("shown terminals' output from a leaf workspace", () => {
     ]);
     expect(output(received, HIDDEN)).toEqual([]);
   });
+
+  test.each(["direct", "relayed"] as const)(
+    "a second terminal joins the %s leaf's fallback stream in place",
+    async (path) => {
+      const direct = path === "direct" ? await startGateway(leafBackend().backend) : undefined;
+      const relay = direct ? undefined : await startRelayedLeaf();
+      const { gateway, url, token } = direct ?? relay!.leafGateway;
+      const proxy = await refusingProxy(relay?.command.url ?? url);
+      const { client, received } = relay
+        ? listeningClient(`${proxy.origin}/__orkestrator/nodes/${LEAF_NODE}`, relay.command.token, {
+            relayGrant: relay.grant.token,
+          })
+        : listeningClient(proxy.origin, token);
+
+      client.setTerminalOutputSessions([SHOWN]);
+      await waitForTerminalPath(client, SHOWN);
+      await waitUntil(
+        () => proxy.terminalStreams()[0]?.body.includes("gateway.terminal-stream") === true,
+        "The leaf did not name its terminal stream",
+      );
+      const reconcilesOf = (sessionId: string) =>
+        received.filter(
+          ({ event, payload }) =>
+            event === `terminal-output-${sessionId}` &&
+            (payload as { desynced?: boolean }).desynced === true,
+        ).length;
+      const shownReconciles = reconcilesOf(SHOWN);
+
+      client.setTerminalOutputSessions([SHOWN, HIDDEN]);
+      await waitForTerminalPath(client, HIDDEN);
+      expect(proxy.invokes()).toEqual(["set_terminal_stream_events"]);
+      expect(proxy.terminalStreams()).toHaveLength(1);
+      expect(client.terminalOutputStats()).toMatchObject({
+        onStream: 2,
+        streamOpens: 1,
+        filterUpdates: 1,
+      });
+      // The terminal the stream already carried lost nothing and reads no snapshot.
+      expect(reconcilesOf(SHOWN)).toBe(shownReconciles);
+      expect(reconcilesOf(HIDDEN)).toBe(1);
+
+      gateway.emit(`terminal-output-${HIDDEN}`, { text: "joined", generation: 1, revision: 1 });
+      await waitUntil(() => output(received, HIDDEN).length === 1, "The joined terminal's output");
+      expect(output(received, HIDDEN)).toEqual([{ text: "joined", generation: 1, revision: 1 }]);
+    },
+  );
 
   test("through a refusing relay the raw fallback stream is exact and terminal-only", async () => {
     const { leafGateway, command, grant } = await startRelayedLeaf();

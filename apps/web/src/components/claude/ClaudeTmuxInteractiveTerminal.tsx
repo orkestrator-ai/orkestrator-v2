@@ -23,7 +23,7 @@ import {
 import { MobileTerminalKeyBar } from "@/components/terminal/MobileTerminalKeyBar";
 import { publishTerminalGeometryIfOwned } from "@/lib/terminal-geometry-owner";
 import { isKeyboardShortcutsShortcut } from "@/lib/keyboard-shortcuts";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useClaudeTmuxClient } from "@/lib/claude-tmux-scope";
 import { CLAUDE_TMUX_INTERACTIVE_RENEW_MS } from "@orkestrator/protocol/contract/domains/claude-tmux";
 

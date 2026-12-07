@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { isEssentialLabel } from "./log-essential-labels.js";
 import { hasEssentialEvents, isEssentialEntry, projectEssentialRecord } from "./log-essential.js";
 import { LOG_VOCABULARY, type LogAreaSpec } from "./log-vocabulary/index.js";
-import { formatLogError, type LogLevel, type LogRecord, type LogWireValue } from "./logger.js";
+import { formatLogError } from "./log-error.js";
+import type { LogLevel, LogRecord, LogWireValue } from "./logger-core.js";
 
 const TS = "2026-11-04T10:00:00.000Z";
 const areas = LOG_VOCABULARY as Readonly<Record<string, LogAreaSpec>>;

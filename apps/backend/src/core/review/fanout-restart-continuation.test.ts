@@ -77,7 +77,9 @@ function harness(transport: ReviewerRecord["resultTransport"] = "structured-outp
     },
     async save() {},
     async assertFence() {},
-    async resolveUnattendedInteractions() {},
+    async resolveUnattendedInteractions() {
+      return 0;
+    },
     async abandonSession(_selection, providerSessionId) {
       abandoned.push(providerSessionId);
     },

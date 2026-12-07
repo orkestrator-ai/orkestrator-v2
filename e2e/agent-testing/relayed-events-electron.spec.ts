@@ -6,6 +6,7 @@ import { _electron as electron } from "playwright";
 import type { ElectronApplication, Page } from "playwright";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
 
@@ -43,11 +44,13 @@ type Project = { id: string; name: string };
 type Frame = { nodeId?: string; kind?: string; event?: string };
 type RendererGlobals = typeof globalThis & {
   __relayed?: Frame[];
+  __leafTerminalFrames?: Record<string, { reconciles: number; text: string }>;
   __pushProbe?: { streamId?: string; status?: string; stop(): Promise<void> };
   orkestrator: {
     invoke<R>(command: string, args?: Record<string, unknown>): Promise<R>;
     listen<T = Frame>(event: string, callback: (payload: T) => void): () => void;
     eventStreamReady(event: string): Promise<void>;
+    node(nodeId: string): Pick<RendererGlobals["orkestrator"], "listen" | "eventStreamReady">;
     connections: {
       connect(input: { address: string; token: string }): Promise<unknown>;
       use(connectionId: string): Promise<unknown>;
@@ -78,6 +81,46 @@ async function waitForUrl(url: string): Promise<void> {
     .toBe(true);
 }
 
+/** Keep HTTP to the real leaf available while making its terminal socket fall back. */
+async function leafWithoutWebSockets(origin: string) {
+  let terminalStreams = 0;
+  const proxy = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", origin);
+    if (url.searchParams.has("includeEventsExact")) terminalStreams += 1;
+    const upstream = httpRequest(
+      url,
+      { method: request.method, headers: request.headers },
+      (answer) => {
+        response.writeHead(answer.statusCode ?? 502, answer.headers);
+        response.flushHeaders();
+        answer.on("error", () => response.destroy());
+        answer.pipe(response);
+      },
+    );
+    response.on("close", () => upstream.destroy());
+    upstream.on("error", () => response.destroy());
+    request.pipe(upstream);
+  });
+  proxy.on("upgrade", (_request, socket) => {
+    socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n");
+  });
+  await new Promise<void>((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", resolve);
+  });
+  const address = proxy.address();
+  if (!address || typeof address === "string") throw new Error("No leaf proxy address");
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    terminalStreams: () => terminalStreams,
+    close: () =>
+      new Promise<void>((resolve) => {
+        proxy.close(() => resolve());
+        proxy.closeAllConnections();
+      }),
+  };
+}
+
 test.beforeAll(() => {
   const build = spawnSync("bun", ["scripts/electron-bundle.ts"], {
     cwd: packageRoot,
@@ -92,6 +135,7 @@ test("main takes a node's relayed events only for the windows listening", async 
   let vite: ChildProcess | null = null;
   let app: ElectronApplication | null = null;
   let leafChild: ChildProcess | null = null;
+  let leafProxy: Awaited<ReturnType<typeof leafWithoutWebSockets>> | undefined;
   const [rendererPort, gatewayPort] = (await reserveLoopbackPorts(2)) as [number, number];
   const profile = resolveRuntimeProfile({
     repositoryRoot,
@@ -117,6 +161,7 @@ test("main takes a node's relayed events only for the windows listening", async 
   try {
     const leaf = await startLeaf(temporaryRoot);
     leafChild = leaf.child;
+    leafProxy = await leafWithoutWebSockets(leaf.origin);
     vite = spawn("bun", ["run", "dev"], {
       cwd: webRoot,
       detached: true,
@@ -206,7 +251,7 @@ test("main takes a node's relayed events only for the windows listening", async 
       localPath: projectPath,
     });
     await invoke("add_node", {
-      routes: [{ id: "loopback", kind: "https", enabled: true, origin: leaf.origin }],
+      routes: [{ id: "loopback", kind: "https", enabled: true, origin: leafProxy.origin }],
       token: leaf.token,
     });
     await expect
@@ -449,8 +494,61 @@ test("main takes a node's relayed events only for the windows listening", async 
     const usage = await invoke<{ paths: Record<string, unknown> }>("get_compatibility_path_usage");
     expect(usage.paths["relayed-node-event.legacy-stream"]).toBeUndefined();
     expect(usage.paths["relayed-node-event.legacy-desktop-stream"]).toBeUndefined();
+
+    // The real desktop node scope reaches two PTYs on the leaf through a
+    // single filtered SSE connection when the terminal socket is refused.
+    await leaf.invoke("start_environment", { environmentId: leaf.environment.id });
+    const subscribeTerminal = async (terminalKey: string) => {
+      const { sessionId } = await leaf.invoke<{ sessionId: string }>(
+        "create_local_terminal_session",
+        {
+          environmentId: leaf.environment.id,
+          terminalKey,
+          cols: 80,
+          rows: 24,
+        },
+      );
+      await window.evaluate(
+        async ({ nodeId, sessionId }) => {
+          const renderer = globalThis as RendererGlobals;
+          const node = renderer.orkestrator.node(nodeId);
+          renderer.__leafTerminalFrames ??= {};
+          const frames = { reconciles: 0, text: "" };
+          renderer.__leafTerminalFrames[sessionId] = frames;
+          const event = `terminal-output-${sessionId}`;
+          node.listen<{ desynced?: boolean; text?: string }>(event, (frame) => {
+            if (frame.desynced) frames.reconciles += 1;
+            if (frame.text) frames.text = (frames.text + frame.text).slice(-8192);
+          });
+          await node.eventStreamReady(event);
+        },
+        { nodeId: leaf.nodeId, sessionId },
+      );
+      await leaf.invoke("start_local_terminal_session", { sessionId });
+      return sessionId;
+    };
+    const readTerminal = (sessionId: string) =>
+      window.evaluate(
+        (id) => (globalThis as RendererGlobals).__leafTerminalFrames?.[id],
+        sessionId,
+      );
+    const firstTerminal = await subscribeTerminal("leaf-first");
+    await expect.poll(leafProxy.terminalStreams).toBe(1);
+    expect((await readTerminal(firstTerminal))?.reconciles).toBe(1);
+    const secondTerminal = await subscribeTerminal("leaf-second");
+    await leaf.invoke("local_terminal_write", {
+      sessionId: secondTerminal,
+      data: "echo LEAF-SECOND\r",
+    });
+    await expect
+      .poll(async () => (await readTerminal(secondTerminal))?.text)
+      .toContain("LEAF-SECOND");
+    expect(leafProxy.terminalStreams()).toBe(1);
+    expect((await readTerminal(firstTerminal))?.reconciles).toBe(1);
+    expect((await readTerminal(secondTerminal))?.reconciles).toBe(1);
   } finally {
     await closeElectronWithin(app).catch(() => undefined);
+    await leafProxy?.close();
     if (vite) await stopProcessGroup(vite).catch(() => undefined);
     if (leafChild && leafChild.exitCode === null) {
       const exited = new Promise<void>((resolve) => leafChild!.once("exit", () => resolve()));

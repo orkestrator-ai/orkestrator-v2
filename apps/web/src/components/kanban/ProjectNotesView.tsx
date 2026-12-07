@@ -5,7 +5,7 @@ import { Info } from "lucide-react";
 import { useKanbanStore } from "@/stores/kanbanStore";
 import { useProjectStore } from "@/stores";
 import { useDurableComposeDraft } from "@/hooks/useDurableComposeDraft";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.kanban");
 

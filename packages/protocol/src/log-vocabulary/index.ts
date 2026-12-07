@@ -1,3 +1,4 @@
+import type { LogAreaSpec } from "./define.js";
 import { AGENT_MAIL_LOG_AREAS } from "./agent-mail.js";
 import { BACKEND_LOG_AREAS } from "./backend.js";
 import { BRIDGE_LOG_AREAS } from "./bridge.js";
@@ -126,3 +127,10 @@ export const LOG_VOCABULARY = {
   ...WEB_SHELL_LOG_AREAS,
   ...WEB_SYNC_LOG_AREAS,
 } as const;
+
+/** Static lookup for essential projection and relays, independent of logger registration. */
+export function shippedLogArea(area: string): LogAreaSpec | undefined {
+  return Object.hasOwn(LOG_VOCABULARY, area)
+    ? LOG_VOCABULARY[area as keyof typeof LOG_VOCABULARY]
+    : undefined;
+}

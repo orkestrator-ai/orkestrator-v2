@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { uiStore } from "@/stores/uiStore";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.sidebar");
 

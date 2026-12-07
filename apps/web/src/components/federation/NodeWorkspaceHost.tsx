@@ -24,7 +24,7 @@ import {
 } from "@/stores/windowSelectionStore";
 import { windowScopeOf } from "@/lib/node-scope/window-scope";
 import { uiStore } from "@/stores/uiStore";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.federation");
 

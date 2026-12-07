@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import { Button } from "@/components/ui/button";
 import { createLazyLoadFailureDiagnostic } from "@/lib/failure-diagnostic";
 

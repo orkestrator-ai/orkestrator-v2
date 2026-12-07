@@ -179,6 +179,39 @@ describe("bridge transcript route bodies with earlier history", () => {
     });
   });
 
+  test("archived detail and output locators expire before reading a new generation or epoch", async () => {
+    const summary = bridgeTranscriptRouteBody(withEarlier, query({ version: "2" }));
+    if (summary.version !== 2 || summary.status !== "snapshot") throw new Error("expected v2");
+    const page = await bridgeTranscriptPageRouteBodyWithEarlier(
+      withEarlier,
+      query({ cursor: summary.value.historyCursor! }),
+    );
+    if (page.status !== "page") throw new Error("expected a page");
+    const { locator } = (page.messages[0] as Message).parts[0]!.detail as { locator: string };
+    for (const version of [{ generation: "g2" }, { contentEpoch: 5 }]) {
+      let reads = 0;
+      const rotated = {
+        ...withEarlier,
+        ...version,
+        // Even if the same row is reachable, an old locator must read nothing.
+        earlier: {
+          available: true,
+          read: async () => {
+            reads += 1;
+            return { messages: archived, hasEarlier: false };
+          },
+        },
+      };
+      expect(
+        await bridgeTranscriptDetailRouteBodyWithEarlier(rotated, query({ locator })),
+      ).toMatchObject({ status: "expired" });
+      expect(
+        await bridgeTranscriptOutputRouteBodyWithEarlier(rotated, query({ locator, mode: "tail" })),
+      ).toEqual({ status: "expired" });
+      expect(reads).toBe(0);
+    }
+  });
+
   test("a block that cannot be read answers a detail in band", async () => {
     const summary = bridgeTranscriptRouteBody(withEarlier, query({ version: "2" }));
     if (summary.version !== 2 || summary.status !== "snapshot") {

@@ -21,7 +21,7 @@ import {
   type NativeAgentToolOutputRead,
 } from "../native-agent-tool-output.js";
 import {
-  bridgeDetailLocatorBlock,
+  bridgeDetailLocatorArchive,
   bridgeTranscriptPage,
   bridgeTranscriptPageWithEarlier,
   bridgeTranscriptSummaryUpdate,
@@ -107,16 +107,19 @@ export function bridgeTranscriptDetailRouteBody<T extends { content: string; par
 
 /**
  * The messages a locator resolves against: the source's own, or the earlier
- * block the locator names. `undefined` when that block cannot be read.
+ * block the locator names. A locator from a replaced source has expired.
  */
 async function locatorMessages<T extends { content: string; parts: unknown[] }>(
   source: BridgeTranscriptSource<T>,
   locator: string,
-): Promise<readonly unknown[] | undefined> {
-  const block = bridgeDetailLocatorBlock(locator);
-  if (block === undefined) return source.messages;
+): Promise<readonly unknown[] | "expired" | undefined> {
+  const archive = bridgeDetailLocatorArchive(locator);
+  if (!archive) return source.messages;
+  if (archive.g !== String(source.generation) || archive.e !== String(source.contentEpoch)) {
+    return "expired";
+  }
   if (source.earlier?.available !== true) return undefined;
-  return (await source.earlier.read(block))?.messages;
+  return (await source.earlier.read(archive.s))?.messages;
 }
 
 /** {@link bridgeTranscriptDetailRouteBody} for a source with earlier history. */
@@ -130,6 +133,7 @@ export async function bridgeTranscriptDetailRouteBodyWithEarlier<
   const locator = query("locator");
   if (!locator) return { version: 1, status: "invalid" };
   const messages = await locatorMessages(source, locator);
+  if (messages === "expired") return { version: 1, status: "expired" };
   return messages
     ? readBridgeTranscriptDetail(messages, locator)
     : { version: 1, status: "missing" };
@@ -155,7 +159,7 @@ export async function bridgeTranscriptOutputRouteBodyWithEarlier<
   const locator = query("locator");
   if (!locator) return { status: "expired" };
   const messages = await locatorMessages(source, locator);
-  return messages ? outputRead(messages, query) : { status: "expired" };
+  return messages && messages !== "expired" ? outputRead(messages, query) : { status: "expired" };
 }
 
 function outputRead(

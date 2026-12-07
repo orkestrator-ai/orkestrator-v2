@@ -12,6 +12,15 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { defineScopedStore } from "@/lib/node-scope/scoped-store";
 import { scopedStoreHook } from "@/lib/node-scope/scoped-store";
 
+export interface NativeAgentRetainedPageState {
+  /** A terminal incomplete page left a gap beyond the retained history. */
+  unavailable?: boolean;
+  /** Minimum additional bytes needed to resume from the held cursor. */
+  minimumBytes?: number;
+  /** Retained rows from pages that reported a byte cut. */
+  trimmedRowIds?: ReadonlySet<string>;
+}
+
 export interface NativeAgentSyncCacheEntry {
   /**
    * The joined projection token this entry was built from.
@@ -40,6 +49,7 @@ export interface NativeAgentSyncCacheEntry {
    */
   historyUnpageable?: boolean;
   historyComplete: boolean;
+  historyPageState?: NativeAgentRetainedPageState;
   historyMessages: unknown[];
   /**
    * Encoded bytes of `historyMessages` (zero when empty), measured by the

@@ -4,13 +4,12 @@
  *
  * `earlier-history.ts` hands the SDK a stretch of the rollout through its
  * alpha `sessionStore` option and relies on two things the SDK does not
- * document: a store-backed read rebuilds the chain that ends at the newest row
- * it was given, and the first record of a chain that begins at a compaction is
- * that compaction's boundary. Both are pinned here against the pinned SDK.
+ * document: a store-backed read follows the newest leaf, and the first record
+ * of a chain that begins at a compaction is that compaction's boundary. Both are pinned here against the pinned SDK.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -21,11 +20,14 @@ import {
   bridgeTranscriptRouteBody,
   type BridgeTranscriptSource,
 } from "@orkestrator/protocol/node/bridge-transcript-routes";
+import { BRIDGE_EARLIER_BLOCKS_MAX } from "@orkestrator/protocol/node/bridge-transcript-summary";
 import { registerSessionTranscriptRoutes } from "../routes/session-transcript.js";
 import type { NormalizedMessage, SessionState } from "../types/index.js";
 import { claudeHomeOverrideForTesting, setClaudeHomeForTesting } from "./claude-home.js";
 import {
   EARLIER_BLOCK_CACHE_MAX_BLOCKS,
+  EARLIER_BLOCK_CACHE_MAX_BYTES,
+  EARLIER_WINDOW_MAX_BYTES,
   earlierHistoryCacheForTesting,
   earlierHistoryFor,
   noteHydratedTranscriptStart,
@@ -341,6 +343,70 @@ describe("earlier history of a compacted session", () => {
     expect(texts(messages)).toEqual(["first question", "first answer"]);
   });
 
+  test("the compaction's logical parent selects its branch over a later sibling", async () => {
+    const rollout = new Rollout();
+    rollout.turn("shared");
+    const fork = rollout.parent;
+    rollout.user("selected question", fork);
+    const selected = rollout.assistant([{ type: "text", text: "selected answer" }]);
+    rollout.user("abandoned question", fork);
+    rollout.assistant([{ type: "text", text: "abandoned answer" }]);
+    rollout.parent = selected;
+    rollout.compact();
+    rollout.turn("latest");
+    await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+
+    const { messages, pages } = await walk(session, summaryOf(session).value.historyCursor);
+    expect(texts(messages)).toEqual([
+      "shared question",
+      "shared answer",
+      "selected question",
+      "selected answer",
+    ]);
+    expect(pages.at(-1).complete).toBe(true);
+  });
+
+  test("three compactions can preserve the same turn even outside the initial window", async () => {
+    const rollout = new Rollout();
+    rollout.turn("first");
+    const head = rollout.user("preserved question");
+    const tail = rollout.assistant([{ type: "text", text: "preserved answer" }]);
+    for (const label of ["second", "third", "latest"]) {
+      const { boundary, summary } = rollout.compact();
+      const row = rollout.rows.find((entry) => entry.uuid === boundary)!;
+      (row.compactMetadata as Record<string, unknown>).preservedMessages = {
+        anchorUuid: summary,
+        uuids: [head, tail],
+        allUuids: [head, tail],
+      };
+      rollout.turn(label);
+    }
+    await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+
+    const { messages, pages } = await walk(session, summaryOf(session).value.historyCursor);
+    expect(texts(messages)).toEqual([
+      "first question",
+      "first answer",
+      "second question",
+      "second answer",
+      "third question",
+      "third answer",
+    ]);
+    expect(texts(session.messages)).toEqual([
+      "preserved question",
+      "preserved answer",
+      "latest question",
+      "latest answer",
+    ]);
+    const ids = [...messages, ...session.messages].map((row) => row.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(pages.at(-1).complete).toBe(true);
+  });
+
   test("a chain that began before an abandoned compaction is read whole", async () => {
     const rollout = new Rollout();
     rollout.turn("first");
@@ -417,6 +483,72 @@ describe("earlier history of a compacted session", () => {
     );
     expect(page).toMatchObject({ status: "page", messages: [], startIndex: 0, complete: false });
     expect(page.nextCursor).toBeUndefined();
+    await rollout.write();
+    expect(
+      await bridgeTranscriptPageRouteBodyWithEarlier(sourceOf(session), queryOf({ cursor })),
+    ).toMatchObject({
+      messages: [{ content: "first question" }, { content: "first answer" }],
+      complete: true,
+    });
+  });
+
+  test("a short indexed read stays incomplete and retries after the file is restored", async () => {
+    const rollout = new Rollout();
+    rollout.turn("first");
+    rollout.compact();
+    rollout.turn("second");
+    rollout.compact();
+    rollout.turn("third");
+    const path = await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+    const page = await bridgeTranscriptPageRouteBodyWithEarlier(
+      sourceOf(session),
+      queryOf({ cursor: summaryOf(session).value.historyCursor }),
+    );
+    if (page.status !== "page" || !page.nextCursor) throw new Error("expected older cursor");
+    const query = queryOf({ cursor: page.nextCursor });
+    await truncate(path, 20);
+    expect(await bridgeTranscriptPageRouteBodyWithEarlier(sourceOf(session), query)).toMatchObject({
+      messages: [],
+      complete: false,
+    });
+    expect(earlierHistoryCacheForTesting().blocks).toBe(1);
+    await rollout.write();
+    expect(await bridgeTranscriptPageRouteBodyWithEarlier(sourceOf(session), query)).toMatchObject({
+      messages: [{ content: "first question" }, { content: "first answer" }],
+      complete: true,
+    });
+  });
+
+  test("the maximum reachable ordinal still reports older history", async () => {
+    const rollout = new Rollout();
+    for (let index = 0; index <= BRIDGE_EARLIER_BLOCKS_MAX; index += 1) {
+      rollout.turn(String(index));
+      rollout.compact();
+    }
+    rollout.turn("latest");
+    await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+    const source = sourceOf(session);
+    for (let ordinal = 1; ordinal < BRIDGE_EARLIER_BLOCKS_MAX; ordinal += 1) {
+      if (!(await source.earlier!.read(ordinal))?.hasEarlier) {
+        throw new Error("fixture ended before ordinal " + ordinal);
+      }
+    }
+    const cursor =
+      "bp1." +
+      Buffer.from(
+        JSON.stringify({
+          s: BRIDGE_EARLIER_BLOCKS_MAX,
+          g: source.generation,
+          e: source.contentEpoch,
+        }),
+      ).toString("base64url");
+    const last = await bridgeTranscriptPageRouteBodyWithEarlier(source, queryOf({ cursor }));
+    expect(last).toMatchObject({ status: "page", complete: false });
+    expect(last.status === "page" && last.nextCursor).toBeUndefined();
   });
 
   test("a cursor for a block no read has reached is not served", async () => {
@@ -433,6 +565,124 @@ describe("earlier history of a compacted session", () => {
     // Block 2 ends at a boundary only a read of block 1 can name.
     expect(await earlierHistoryFor(session, session.transcriptEpoch!)!.read(2)).toBeUndefined();
     expect(await earlierHistoryFor(session, session.transcriptEpoch!)!.read(0)).toBeUndefined();
+    const earlier = sourceOf(session).earlier!;
+    expect((await earlier.read(1))?.hasEarlier).toBe(true);
+    expect((await earlier.read(2))?.hasEarlier).toBe(false);
+    expect(await earlier.read(3)).toBeUndefined();
+  });
+
+  test("a rollout window wider than the parse cap stays unavailable", async () => {
+    const rollout = new Rollout();
+    rollout.turn("first");
+    rollout.compact();
+    rollout.turn("latest");
+    const path = await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+    const rows = await readFile(path);
+    // Sparse non-message lines keep both the fixture and the index scan bounded.
+    const handle = await open(path, "w");
+    try {
+      const chunkBytes = 1024 * 1024;
+      for (let end = chunkBytes; end <= EARLIER_WINDOW_MAX_BYTES; end += chunkBytes) {
+        await handle.write("\n", end - 1);
+      }
+      await handle.write(rows, 0, rows.length, EARLIER_WINDOW_MAX_BYTES);
+    } finally {
+      await handle.close();
+    }
+    expect(await sourceOf(session).earlier!.read(1)).toBeUndefined();
+    expect(earlierHistoryCacheForTesting()).toEqual({ blocks: 0, bytes: 0 });
+  });
+
+  test("normalized payloads from several sessions count against the block cache", async () => {
+    const makeArchive = async (label: string, bytes: number) => {
+      const rollout = new Rollout();
+      rollout.turn("first");
+      const head = rollout.user(label);
+      const carried = rollout.assistant([{ type: "text", text: "x".repeat(bytes) }]);
+      const { boundary, summary } = rollout.compact();
+      (
+        rollout.rows.find((row) => row.uuid === boundary)!.compactMetadata as Record<
+          string,
+          unknown
+        >
+      ).preservedMessages = { anchorUuid: summary, uuids: [head, carried] };
+      rollout.turn("second");
+      rollout.compact();
+      rollout.turn("latest");
+      const path = await rollout.write();
+      const session = sessionFor(rollout);
+      await hydrate(session);
+      return { earlier: sourceOf(session).earlier!, path };
+    };
+    // The stored assistant text is retained in both content and parts, and
+    // it precedes the compaction that begins the archived block.
+    const first = await makeArchive("first preserved", 17 * 1024 * 1024);
+    await first.earlier.read(1);
+    expect(earlierHistoryCacheForTesting().bytes).toBeGreaterThan(
+      EARLIER_BLOCK_CACHE_MAX_BYTES / 2,
+    );
+    const second = await makeArchive("second preserved", 17 * 1024 * 1024);
+    await second.earlier.read(1);
+    expect(earlierHistoryCacheForTesting().blocks).toBe(1);
+    expect(earlierHistoryCacheForTesting().bytes).toBeLessThanOrEqual(
+      EARLIER_BLOCK_CACHE_MAX_BYTES,
+    );
+    expect(
+      (await first.earlier.read(1))?.messages.some((row) => row.content === "first preserved"),
+    ).toBe(true);
+
+    resetEarlierHistoryForTesting();
+    const oversized = await makeArchive("oversized preserved", 33 * 1024 * 1024);
+    expect(
+      (await oversized.earlier.read(1))?.messages.some(
+        (row) => row.content === "oversized preserved",
+      ),
+    ).toBe(true);
+    expect(earlierHistoryCacheForTesting()).toEqual({ blocks: 0, bytes: 0 });
+    // A second request goes to the rollout even though the first read succeeded.
+    await rm(oversized.path);
+    expect(await oversized.earlier.read(1)).toBeUndefined();
+  });
+
+  test("an archived launch reads its subagent sidecar and charges its restored output", async () => {
+    const rollout = new Rollout();
+    rollout.user("Launch work");
+    const launch = "toolu_archive_agent";
+    rollout.assistant([{ type: "tool_use", id: launch, name: "Agent", input: { prompt: "work" } }]);
+    rollout.toolResult(launch, "finished");
+    rollout.compact();
+    rollout.turn("latest");
+    const path = await rollout.write();
+    const session = sessionFor(rollout);
+    await hydrate(session);
+
+    const sidecars = join(path.slice(0, -".jsonl".length), "subagents", "nested");
+    await mkdir(sidecars, { recursive: true });
+    const child = new Rollout();
+    const payload = "child output ".repeat(500);
+    child.user("work");
+    child.assistant([{ type: "tool_use", id: "toolu_child_read", name: "Read", input: {} }]);
+    child.toolResult("toolu_child_read", payload);
+    await writeFile(
+      join(sidecars, "agent-worker.jsonl"),
+      child.rows.map((row) => JSON.stringify({ ...row, sessionId: rollout.sessionId })).join("\n") +
+        "\n",
+    );
+    await writeFile(
+      join(sidecars, "agent-worker.meta.json"),
+      JSON.stringify({ toolUseId: launch }),
+    );
+    const block = await sourceOf(session).earlier!.read(1);
+    expect(block?.messages.flatMap((row) => row.parts)).toContainEqual(
+      expect.objectContaining({
+        toolUseId: "toolu_child_read",
+        parentTaskUseId: launch,
+        toolOutput: payload,
+      }),
+    );
+    expect(earlierHistoryCacheForTesting().bytes).toBeGreaterThan(payload.length);
   });
 
   test("the block cache stays within its bound and evicted blocks are read again", async () => {
@@ -499,6 +749,8 @@ describe("GET /session/:id/transcript routes of a compacted session", () => {
       expect(texts(summary.value.messages)).toEqual(["second question", "second answer"]);
       expect(summary.value.complete).toBe(false);
 
+      const idleClock = Date.parse("2026-11-01T00:00:00.000Z");
+      session.lastAccessedAt = idleClock;
       const page: Body = await read(
         `transcript/page?${new URLSearchParams({ cursor: summary.value.historyCursor })}`,
       );
@@ -516,6 +768,7 @@ describe("GET /session/:id/transcript routes of a compacted session", () => {
       );
       expect(output.status).toBe("ok");
 
+      expect(session.lastAccessedAt).toBe(idleClock);
       // Reading earlier history changed nothing about the session itself.
       expect(texts(session.messages)).toEqual(["second question", "second answer"]);
       const unchanged: Body = await read(

@@ -32,8 +32,7 @@ const log = createLogger("bridge.claude");
  * `peekSession` only: building a source never materializes a persisted session
  * or probes the catalogue. The summary route materializes one first (see
  * {@link registerSessionTranscriptRoutes}); detail and page never do.
- * `getSessionMessages` refreshes the idle clock, as a user-driven tab read
- * should.
+ * Only the summary refreshes the idle clock.
  *
  * A hydrated transcript begins at the session's last compaction. The source
  * names what the rollout holds before that as `earlier`
@@ -43,6 +42,7 @@ const log = createLogger("bridge.claude");
 export function claudeTranscriptSource(
   id: string,
   generation: string,
+  touch = false,
 ): { source: BridgeTranscriptSource<NormalizedMessage>; needsHydration: boolean } | undefined {
   const sessionData = peekSession(id);
   if (!sessionData) return undefined;
@@ -52,7 +52,7 @@ export function claudeTranscriptSource(
   // flight `messages` is still the preview and must not read as a complete,
   // current (and possibly empty) conversation.
   const loaded = !needsHydration && sessionData.persistedHydration === undefined;
-  const messages = getSessionMessages(id);
+  const messages = touch ? getSessionMessages(id) : sessionData.messages;
   const version = readTranscriptVersion(sessionData);
   const earlier = loaded ? earlierHistoryFor(sessionData, version.epoch) : undefined;
   return {
@@ -138,7 +138,7 @@ export function registerSessionTranscriptRoutes(
       const resolved = await materialize(id);
       if (!resolved.ok) return c.json(resolved.body, resolved.status);
     }
-    const read = claudeTranscriptSource(id, generation);
+    const read = claudeTranscriptSource(id, generation, true);
     if (!read) return c.json({ error: "Session not found" }, 404);
     const response = c.json(bridgeTranscriptRouteBody(read.source, query(c)));
     if (read.needsHydration) {

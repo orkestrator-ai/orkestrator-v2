@@ -2741,7 +2741,9 @@ export interface NativeAgentMessageWindow {
   omittedMessages?: number;
   /** Parts omitted from the front of the oldest retained message. */
   omittedParts?: number;
-  /** False when the authoritative source has no older page it can serve. */
+  /** History is unavailable even when there is also a byte omission to display. */
+  historyUnavailable?: boolean;
+  /** Whether the reader can request an older page. */
   canLoadEarlier?: boolean;
 }
 

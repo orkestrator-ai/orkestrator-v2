@@ -19,9 +19,8 @@
  *    mention a boundary are parsed.
  * 2. The lines between the boundary a block ends at and the boundary two
  *    before it are parsed and handed to the SDK as a session store, so the
- *    SDK rebuilds the chain exactly as it does on hydration, including the
- *    rows a compaction preserved from the segment before its own. The window
- *    widens when the chain turns out to begin outside it (a rewound branch).
+ *    SDK rebuilds the chain ending at the compaction's logical parent. The
+ *    window widens for rewound branches and for preserved rows outside it.
  * 3. The SDK's rows go through the same normalizer as hydration, so an
  *    earlier row renders as it did before the compaction.
  *
@@ -29,9 +28,8 @@
  * which is where the next block ends. A block that begins with anything else
  * is the start of the conversation.
  *
- * A row a compaction preserved is in two chains: the one it was written in
- * and the one it was carried into. It is served once, in the newer block, so
- * each block drops the rows the block after it already holds.
+ * A row can be carried forward across compactions. Each block drops the
+ * rows held in the live tail and the next newer block.
  *
  * Nothing here changes a session: no message array is replaced, no epoch
  * moves and no liveness clock is touched. Blocks are cached in one bounded
@@ -54,18 +52,21 @@ import { claudeProjectsDir } from "./claude-home.js";
 import { commandChangeJournal, overlayCommandChanges } from "./command-changes.js";
 import { claudeSdk, currentWorkingDirectory } from "./session-manager-core.js";
 import { normalizePersistedSessionMessages } from "./session-manager-messages.js";
+import { indexArchivedSubagents } from "./earlier-history-subagents.js";
 import { rehydrateSubagentParts } from "./session-manager-subagent-rehydration.js";
 
 const log = createLogger("bridge.claude");
 
 /** Blocks kept for the whole process, most recently used last. */
 export const EARLIER_BLOCK_CACHE_MAX_BLOCKS = 8;
-/** Rollout bytes the cached blocks were read from, as the measure of their size. */
+/** Encoded bytes of the normalized rows retained by the cache. */
 export const EARLIER_BLOCK_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 /** Largest stretch of a rollout one block read parses. */
 export const EARLIER_WINDOW_MAX_BYTES = 128 * 1024 * 1024;
 /** Project directories searched for a rollout that is not under the working directory's own. */
 const MAX_PROJECT_DIRECTORIES = 4096;
+/** Includes abandoned branches as well as the reachable block cuts. */
+const MAX_INDEXED_BOUNDARIES = BRIDGE_EARLIER_BLOCKS_MAX * 8;
 const SCAN_CHUNK_BYTES = 1024 * 1024;
 /** Bytes parsed between two yields to the event loop, which also runs live turns. */
 const PARSE_YIELD_BYTES = 1024 * 1024;
@@ -77,6 +78,7 @@ const SDK_SESSION_ID = /^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/;
 /** One main-chain compaction boundary's line in the rollout. */
 interface RolloutBoundary {
   uuid: string;
+  logicalParentUuid?: string | null;
   /** Byte offset of the line's first byte. */
   start: number;
   /** Byte offset just past the line's newline. */
@@ -99,11 +101,10 @@ interface EarlierState {
    * of the hydrated transcript; reading block `n` records `cuts[n + 1]`.
    */
   cuts: Array<string | undefined>;
-  /** The oldest block's ordinal, once a read reached the conversation's start. */
-  lastOrdinal?: number;
   /** The hydrated transcript begins the conversation after all. */
   none: boolean;
   index?: Promise<RolloutIndex | undefined>;
+  subagents?: Map<string, string[]>;
   /** Reads of one session run one at a time, so two pages never parse one block twice. */
   queue: Promise<unknown>;
 }
@@ -209,14 +210,14 @@ async function readBlock(
   if (!Number.isSafeInteger(ordinal) || ordinal < 1 || ordinal > BRIDGE_EARLIER_BLOCKS_MAX) {
     return undefined;
   }
-  if (state.none) return END_OF_HISTORY;
-  if (state.lastOrdinal !== undefined && ordinal > state.lastOrdinal) return END_OF_HISTORY;
+  if (state.none) return ordinal === 1 ? END_OF_HISTORY : undefined;
   const block = await rawBlock(state, ordinal);
   if (!block) return state.none ? END_OF_HISTORY : undefined;
   if (!block.served) {
     const newer = ordinal === 1 ? session.messages : (await rawBlock(state, ordinal - 1))?.messages;
     if (!newer) return undefined;
-    const held = new Set(newer.map((message) => message.id));
+    const held = new Set(session.messages.map((message) => message.id));
+    for (const message of newer) held.add(message.id);
     block.served = block.messages.filter((message) => !held.has(message.id));
   }
   return { messages: block.served, hasEarlier: block.hasEarlier };
@@ -246,6 +247,9 @@ function cacheBlock(key: string, block: CachedBlock): void {
 
 /** Block `ordinal` as the SDK's chain gives it, from the cache or the rollout. */
 async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlock | undefined> {
+  // A read may only follow a cut already discovered for this hydration.
+  const cut = state.cuts[ordinal];
+  if (!cut) return undefined;
   const key = cacheKey(state, ordinal);
   const cached = blockCache.get(key);
   if (cached) {
@@ -253,23 +257,25 @@ async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlo
     blockCache.set(key, cached);
     return cached;
   }
-  // A cursor for block `n + 1` is minted only by a read of block `n`, which
-  // recorded this cut. One that names a block nothing has reached is not ours.
-  const cut = state.cuts[ordinal];
-  if (!cut) return undefined;
   const pendingIndex = (state.index ??= buildRolloutIndex(state));
-  let index: RolloutIndex | undefined;
-  try {
-    index = await pendingIndex;
-  } catch (error) {
-    // A failed scan is not an answer; the next read scans again.
-    if (state.index === pendingIndex) state.index = undefined;
+  const index = await pendingIndex.catch((error: unknown) => {
+    state.index = undefined;
     throw error;
+  });
+  if (!index) {
+    state.index = undefined;
+    return undefined;
   }
-  if (!index) return undefined;
   const cutIndex = index.byUuid.get(cut);
   if (cutIndex === undefined) return undefined;
   const cutBoundary = index.boundaries[cutIndex]!;
+  // An explicit null declares a root. Older records without the field
+  // still use the SDK's leaf selection for the physical prefix.
+  if (cutBoundary.logicalParentUuid === null) {
+    const block = { messages: [], hasEarlier: false, bytes: 2 };
+    cacheBlock(key, block);
+    return block;
+  }
 
   const sdk = await claudeSdk();
   const dir = currentWorkingDirectory();
@@ -279,44 +285,128 @@ async function rawBlock(state: EarlierState, ordinal: number): Promise<CachedBlo
     // preserved rows are before the window, and nothing in the window needs it.
     const windowStart = first >= 0 ? index.boundaries[first]!.end : 0;
     if (cutBoundary.start - windowStart > EARLIER_WINDOW_MAX_BYTES) return undefined;
-    const entries = await readRolloutEntries(index.path, windowStart, cutBoundary.start);
-    const persisted = await sdk.getSessionMessages(state.sdkSessionId, {
+    const entries = await readRolloutEntries(index.path, windowStart, cutBoundary.start).catch(
+      (error: unknown) => {
+        // Missing, replaced or shortened since the index was built.
+        state.index = undefined;
+        state.subagents = undefined;
+        throw error;
+      },
+    );
+    const byUuid = new Map<string, Record<string, unknown>>();
+    for (const entry of entries) {
+      if (typeof entry.uuid === "string") byUuid.set(entry.uuid, entry);
+    }
+    const tip = cutBoundary.logicalParentUuid;
+    if (tip && !byUuid.has(tip)) {
+      if (windowStart === 0) return undefined;
+      continue;
+    }
+    if (tip) {
+      // A final child selects the logical tip even when a later physical
+      // sibling would win the SDK's leaf selection. Remove it before display.
+      entries.push({
+        type: "user",
+        uuid: cutBoundary.uuid,
+        parentUuid: tip,
+        sessionId: state.sdkSessionId,
+        timestamp: byUuid.get(tip)!.timestamp,
+        message: { role: "user", content: "Archive boundary" },
+      });
+    }
+    const chain = await sdk.getSessionMessages(state.sdkSessionId, {
       dir,
       includeSystemMessages: true,
       sessionStore: { load: async () => entries, append: async () => undefined },
     });
+    const persisted = tip ? chain.filter((row) => row.uuid !== cutBoundary.uuid) : chain;
+    if (tip && persisted.length === chain.length) return undefined;
     const head = persisted[0] as { type?: unknown; uuid?: unknown } | undefined;
     const nextIndex =
       head?.type === "system" && typeof head.uuid === "string"
         ? index.byUuid.get(head.uuid)
         : undefined;
     const beginsAtBoundary = nextIndex !== undefined && nextIndex < cutIndex;
-    // A chain that begins at neither a boundary nor the rollout's first line
-    // was cut by the window: it belongs to a branch that began further back.
-    if (!beginsAtBoundary && windowStart > 0) continue;
+    // The SDK can return a shortened chain with a valid head if a preserved
+    // segment's rows fell outside the window. Verify the selected boundary.
+    const dependenciesPresent =
+      !beginsAtBoundary || hasPreservedDependencies(byUuid, index.boundaries[nextIndex]!.uuid);
+    if (!dependenciesPresent || (!beginsAtBoundary && windowStart > 0)) {
+      if (windowStart === 0) return undefined;
+      continue;
+    }
 
     const normalized = normalizePersistedSessionMessages(
       persisted as Parameters<typeof normalizePersistedSessionMessages>[0],
     );
-    await rehydrateSubagentParts(sdk, state.sdkSessionId, dir, normalized.messages).catch(
-      () => undefined,
-    );
+    if (
+      normalized.messages.some((row) =>
+        row.parts.some(
+          (part) => part.toolUseId && (part.toolName === "Agent" || part.toolName === "Task"),
+        ),
+      )
+    ) {
+      const subagents = (state.subagents ??= await indexArchivedSubagents(index.path).catch(
+        () => undefined,
+      ));
+      if (subagents) {
+        await rehydrateSubagentParts(
+          sdk,
+          state.sdkSessionId,
+          dir,
+          normalized.messages,
+          subagents,
+        ).catch(() => undefined);
+      }
+    }
     const commandChanges = await commandChangeJournal(state.sdkSessionId)
       ?.read()
       .catch(() => undefined);
     if (commandChanges) overlayCommandChanges(normalized.messages, commandChanges);
 
-    const hasEarlier = beginsAtBoundary && ordinal < BRIDGE_EARLIER_BLOCKS_MAX;
-    if (hasEarlier) state.cuts[ordinal + 1] = index.boundaries[nextIndex]!.uuid;
-    else state.lastOrdinal = ordinal;
-    const block: CachedBlock = {
-      messages: normalized.messages,
-      hasEarlier,
-      bytes: cutBoundary.start - (beginsAtBoundary ? index.boundaries[nextIndex]!.start : 0),
-    };
+    const hasEarlier = beginsAtBoundary;
+    if (hasEarlier && ordinal < BRIDGE_EARLIER_BLOCKS_MAX) {
+      state.cuts[ordinal + 1] = index.boundaries[nextIndex]!.uuid;
+    }
+    // A second array holds references to the served subset of these rows.
+    let bytes = 2;
+    for (const row of normalized.messages) {
+      bytes += Buffer.byteLength(JSON.stringify(row)) + 16;
+      if (bytes > EARLIER_BLOCK_CACHE_MAX_BYTES) break;
+    }
+    const block = { messages: normalized.messages, hasEarlier, bytes };
     cacheBlock(key, block);
     return block;
   }
+}
+
+/** A widened window must contain the rows the SDK needs to relink a boundary. */
+function hasPreservedDependencies(
+  entries: ReadonlyMap<string, Record<string, unknown>>,
+  boundary: string,
+): boolean {
+  const metadata = entries.get(boundary)?.compactMetadata as
+    | {
+        preservedMessages?: { anchorUuid?: string; uuids?: string[] };
+        preservedSegment?: { anchorUuid?: string; headUuid?: string; tailUuid?: string };
+      }
+    | undefined;
+  const modern = metadata?.preservedMessages;
+  if (modern) {
+    return (
+      typeof modern.anchorUuid === "string" &&
+      entries.has(modern.anchorUuid) &&
+      Array.isArray(modern.uuids) &&
+      modern.uuids.every((uuid) => entries.has(uuid))
+    );
+  }
+  const legacy = metadata?.preservedSegment;
+  return (
+    !legacy ||
+    [legacy.headUuid, legacy.tailUuid, legacy.anchorUuid].every(
+      (uuid) => typeof uuid === "string" && entries.has(uuid),
+    )
+  );
 }
 
 async function isFile(path: string): Promise<boolean> {
@@ -393,7 +483,18 @@ async function buildRolloutIndex(state: EarlierState): Promise<RolloutIndex | un
         record.type === "system" &&
         record.subtype === "compact_boundary" &&
         record.isSidechain !== true;
-      if (boundary) boundaries.push({ uuid: record.uuid, start, end });
+      if (boundary) {
+        if (boundaries.length >= MAX_INDEXED_BOUNDARIES) throw new Error("Archive index limit");
+        const logicalParentUuid = record.logicalParentUuid;
+        boundaries.push({
+          uuid: record.uuid,
+          start,
+          end,
+          ...(logicalParentUuid === null || typeof logicalParentUuid === "string"
+            ? { logicalParentUuid }
+            : {}),
+        });
+      }
       if (record.uuid !== root) return false;
       rootIsBoundary = boundary;
       return true;
@@ -406,14 +507,16 @@ async function buildRolloutIndex(state: EarlierState): Promise<RolloutIndex | un
       for (;;) {
         const newline = chunk.indexOf(NEWLINE, from);
         if (newline === -1 || newline >= bytesRead) break;
+        const end = position + newline + 1;
+        if (end - lineStart > EARLIER_WINDOW_MAX_BYTES) return undefined;
         const piece = chunk.subarray(from, newline);
         const line = pending.length > 0 ? Buffer.concat([...pending, piece]) : piece;
         pending = [];
-        const end = position + newline + 1;
         if (inspect(line, lineStart, end)) break scan;
         lineStart = end;
         from = newline + 1;
       }
+      if (position + bytesRead - lineStart > EARLIER_WINDOW_MAX_BYTES) return undefined;
       if (from < bytesRead) pending.push(chunk.subarray(from, bytesRead));
       position += bytesRead;
     }
@@ -451,7 +554,7 @@ async function readRolloutEntries(
     let filled = 0;
     while (filled < length) {
       const { bytesRead } = await handle.read(buffer, filled, length - filled, start + filled);
-      if (bytesRead === 0) break;
+      if (bytesRead === 0) throw new Error("Short archived rollout read");
       filled += bytesRead;
     }
     let from = 0;

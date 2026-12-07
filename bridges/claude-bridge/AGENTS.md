@@ -238,10 +238,10 @@ for the transcript detail, output and page routes. When touching it:
 
 - **The SDK builds the chain, not the bridge.** A block is the rollout lines
   before a boundary, handed to `getSessionMessages` through its `sessionStore`
-  option, so preserved segments, rewound branches and sidechains are resolved
-  the same way as the hydrated transcript. `sessionStore` is an alpha option;
-  `earlier-history.test.ts` runs the real SDK against synthetic rollouts and
-  is the check to rerun on every Claude bump.
+  option with the compaction's logical parent selected as the tip. Widen the
+  window when the selected chain needs older rows to relink a preserved
+  segment. `sessionStore` is an alpha option. Rerun the synthetic-rollout tests
+  against the real SDK in `earlier-history.test.ts` on every Claude bump.
 - **Both hydration sites record where the transcript starts.**
   `hydratePersistedSessionMessages` and `installPromptTranscript` call
   `noteHydratedTranscriptStart` with the first record the SDK returned, right
@@ -254,16 +254,18 @@ for the transcript detail, output and page routes. When touching it:
 - **Reads are bounded.** The index scan streams the rollout in 1 MiB chunks
   and parses only boundary lines. A block read parses only the lines between
   the boundary it ends at and the one two before it (wider for a rewound
-  branch), up to `EARLIER_WINDOW_MAX_BYTES` (128 MiB), and yields while
-  parsing. Parsed blocks are cached for all sessions together, up to
+  branch or a preserved segment), up to `EARLIER_WINDOW_MAX_BYTES` (128 MiB),
+  and yields while parsing. Parsed blocks are cached for all sessions together, up to
   `EARLIER_BLOCK_CACHE_MAX_BLOCKS` (8) and `EARLIER_BLOCK_CACHE_MAX_BYTES`
-  (64 MiB of source).
+  (64 MiB of encoded normalized rows, including restored subagent output).
+  The archive indexes subagent sidecars for the epoch and opens transcripts
+  only for launches in the requested block.
 - **A block ordinal is served only after the block before it was read.** The
   cut for block N+1 is the boundary block N began at, so an ordinal no read
   has reached answers as unreadable, never as a guess.
-- **A failed read ends paging, not the conversation.** It logs
-  `transcript.earlier-read-failed` with a content-free reason and the page
-  answers `complete: false` with no cursor; the next read retries.
+- **A failed read leaves history incomplete.** The page answers
+  `complete: false` with no cursor, and the same request can retry. An I/O
+  exception logs `transcript.earlier-read-failed` with a content-free reason.
 
 ## Session catalogue and transport
 

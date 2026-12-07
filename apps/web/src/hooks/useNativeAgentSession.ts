@@ -84,6 +84,7 @@ import {
   useNativeAgentProjectionStore,
   type NativeAgentProjectionState,
   type NativeAgentSyncCacheEntry,
+  type NativeAgentRetainedPageState,
   type NativeAgentProgressiveCacheEntry,
 } from "@/stores/nativeAgentProjectionStore";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
@@ -250,56 +251,69 @@ function withEffectiveLoadEarlier<TMessage>(
  * - History paged to its start is missing no message. The server's window
  *   still reports the bytes it cut from the live tail, but those rows are on
  *   screen now; repeating its 16 MiB notice told the user that messages were
- *   omitted at the top of a conversation that was all there. Only parts cut
- *   from a row survive paging, so only they keep the notice.
- * - A cursor this client can no longer spend (its own row or byte ceiling)
- *   means older messages exist and are not shown here. That is not the
- *   server's 16 MiB cut, so it is reported as a count window.
- * - A tail nothing can page (no cursor, or a click that proved it) keeps the
- *   server's own reason.
+ *   omitted at the top of a conversation that was all there. A byte omission
+ *   in a live or retained row still needs a notice.
+ * - A cursor blocked by the client budget or a terminal incomplete page
+ *   means some history is unavailable. An outstanding byte omission can be
+ *   shown alongside that gap.
  */
 function historyMessageWindow(params: {
   messageCount: number;
-  /** The cursor this client holds, if paging has one left to spend. */
+  retainedCount: number;
   cursor?: string;
-  /** Server-reported completeness of the backend's own history. */
   complete: boolean;
-  /** The server's own window, kept when nothing can be fetched. */
   serverWindow?: NativeAgentMessageWindow;
-  /** A click already proved nothing more is fetchable. */
   unpageable?: boolean;
-  /** Room remains in the client history budget for another page. */
-  budgetAvailable?: boolean;
+  budgetAvailable: boolean;
+  pageState?: NativeAgentRetainedPageState;
 }): NativeAgentMessageWindow | undefined {
+  const { serverWindow, pageState } = params;
   const pageable =
-    params.budgetAvailable !== false &&
+    params.budgetAvailable &&
     !params.unpageable &&
     params.messageCount < MAX_MESSAGE_WINDOW &&
     Boolean(params.cursor);
+  const unavailable = pageState?.unavailable === true || (!pageable && Boolean(params.cursor));
+  const omittedMessages = Math.max(0, (serverWindow?.omittedMessages ?? 0) - params.retainedCount);
+  const omittedParts = serverWindow?.omittedParts ?? 0;
   const bytesNotice =
-    params.serverWindow?.truncated === true && params.serverWindow.truncationReason === "bytes";
-  const withServerFields = (canLoadEarlier: boolean): NativeAgentMessageWindow => ({
-    ...(params.serverWindow ?? { limit: params.messageCount }),
+    (pageState?.trimmedRowIds?.size ?? 0) > 0 ||
+    (serverWindow?.truncationReason === "bytes" &&
+      (omittedParts > 0 ||
+        (!unavailable &&
+          !params.complete &&
+          (omittedMessages > 0 || serverWindow.omittedMessages === undefined))));
+  if (
+    !pageable &&
+    !unavailable &&
+    !bytesNotice &&
+    (params.complete || params.unpageable || !serverWindow?.truncated)
+  ) {
+    return undefined;
+  }
+  return {
     limit: params.messageCount,
     truncated: true,
-    truncationReason: params.serverWindow?.truncationReason ?? "count",
-    ...(params.serverWindow?.omittedMessages !== undefined
-      ? { omittedMessages: params.serverWindow.omittedMessages }
-      : {}),
-    ...(params.serverWindow?.omittedParts !== undefined
-      ? { omittedParts: params.serverWindow.omittedParts }
-      : {}),
-    canLoadEarlier,
-  });
-  if (pageable) return withServerFields(true);
-  if (params.complete) {
-    return bytesNotice && (params.serverWindow?.omittedParts ?? 0) > 0
-      ? withServerFields(false)
-      : undefined;
+    truncationReason: bytesNotice ? "bytes" : "count",
+    ...(omittedMessages > 0 ? { omittedMessages } : {}),
+    ...(omittedParts > 0 ? { omittedParts } : {}),
+    ...(unavailable && bytesNotice ? { historyUnavailable: true } : {}),
+    canLoadEarlier: pageable,
+  };
+}
+
+/** Retained page metadata follows the rows through replacements and eviction. */
+function retainedPageState(
+  state: NativeAgentRetainedPageState | undefined,
+  messages: readonly unknown[],
+): NativeAgentRetainedPageState | undefined {
+  if (!state?.trimmedRowIds) return state;
+  const trimmedRowIds = new Set<string>();
+  for (const message of messages) {
+    const id = (message as { id?: unknown })?.id;
+    if (typeof id === "string" && state.trimmedRowIds.has(id)) trimmedRowIds.add(id);
   }
-  if (params.unpageable) return bytesNotice ? withServerFields(false) : undefined;
-  if (params.cursor) return { ...withServerFields(false), truncationReason: "count" };
-  return params.serverWindow?.truncated ? withServerFields(false) : undefined;
+  return { ...state, trimmedRowIds };
 }
 
 /**
@@ -437,6 +451,7 @@ interface SyncMaterializationPlan<TMessage> {
   /** Server-reported first message before the live tail, for recovery. */
   boundaryCursor?: string;
   historyComplete: boolean;
+  historyPageState?: NativeAgentRetainedPageState;
   historyMessages: TMessage[];
   historyBytes: number;
   evictionGeneration: number;
@@ -855,6 +870,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     sharedSyncCache?.historyBoundaryCursor,
   );
   const historyCompleteRef = useRef(sharedSyncCache?.historyComplete ?? false);
+  const historyPageStateRef = useRef(sharedSyncCache?.historyPageState);
   const historyUnpageableRef = useRef(sharedSyncCache?.historyUnpageable === true);
   /** Rows before the live tail may be out of date until a re-read settles. */
   const heldHistoryReconcileOwedRef = useRef(false);
@@ -1034,7 +1050,12 @@ export function useNativeAgentSession<TMessage = unknown>({
       /** Server-reported completeness of the backend's own history. */
       historyComplete: boolean;
       /** The retained rows and the cursor behind them, replacing the current refs. */
-      retained: { messages: TMessage[]; cursor?: string; complete: boolean };
+      retained: {
+        messages: TMessage[];
+        cursor?: string;
+        complete: boolean;
+        pageState?: NativeAgentRetainedPageState;
+      };
     }): SyncMaterializationPlan<TMessage> => {
       const { live, token, historyEpoch, historyComplete } = params;
       // The live tail's last reported boundary: every recovery path below
@@ -1048,14 +1069,10 @@ export function useNativeAgentSession<TMessage = unknown>({
 
       let retainedMessages = [...params.retained.messages];
       const retainedCursor = params.retained.cursor;
-      /*
-       * Completeness describes the backend's history for this session, not how
-       * far this client has paged, so the authoritative value always wins.
-       * Accumulating it with AND made `false` absorbing: one transient
-       * incomplete read left the transcript permanently marked truncated even
-       * after a later snapshot proved otherwise.
-       */
-      const retainedComplete = !historyEpochChanged ? params.retained.complete : historyComplete;
+      // Within an epoch, completeness follows the rows we actually retained.
+      // An epoch replacement uses the authoritative snapshot's own answer.
+      let retainedComplete = !historyEpochChanged ? params.retained.complete : historyComplete;
+      let pageState = historyEpochChanged ? undefined : params.retained.pageState;
 
       const liveIds = new Set(
         live.messages
@@ -1087,7 +1104,10 @@ export function useNativeAgentSession<TMessage = unknown>({
         retainedMessages = [];
         historyBytes = 0;
         settledCursor = boundaryCursor;
+        retainedComplete = false;
+        pageState = undefined;
       }
+      pageState = retainedPageState(pageState, retainedMessages);
 
       const seen = new Set<string>();
       const messages = [...retainedMessages, ...displayLive].filter((message) => {
@@ -1101,10 +1121,13 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(settledCursor ? { cursor: settledCursor } : {}),
         complete: retainedComplete,
         ...(historyUnpageableRef.current ? { unpageable: true } : {}),
+        retainedCount: retainedMessages.length,
+        pageState,
         budgetAvailable:
           messages.length < CLIENT_HISTORY_MAX_MESSAGES &&
-          historyBytes < CLIENT_HISTORY_MAX_BYTES &&
-          historyBytes + otherHistoryBytes < historyTotalMaxBytes,
+          Math.min(CLIENT_HISTORY_MAX_BYTES, historyTotalMaxBytes - otherHistoryBytes) -
+            historyBytes >=
+            (pageState?.minimumBytes ?? 1),
         ...(live.messageWindow ? { serverWindow: live.messageWindow } : {}),
       });
       return {
@@ -1119,6 +1142,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(settledCursor ? { historyCursor: settledCursor } : {}),
         ...(boundaryCursor ? { boundaryCursor } : {}),
         historyComplete: retainedComplete,
+        historyPageState: pageState,
         historyMessages: retainedMessages,
         historyBytes,
         evictionGeneration,
@@ -1138,6 +1162,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       historyCursorRef.current = plan.historyCursor;
       historyBoundaryCursorRef.current = plan.boundaryCursor;
       historyCompleteRef.current = plan.historyComplete;
+      historyPageStateRef.current = plan.historyPageState;
       historyMessagesRef.current = plan.historyMessages;
       historyEvictionRef.current = plan.evictionGeneration;
       syncTokenRef.current = plan.token;
@@ -1150,6 +1175,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(plan.boundaryCursor ? { historyBoundaryCursor: plan.boundaryCursor } : {}),
         ...(historyUnpageableRef.current ? { historyUnpageable: true } : {}),
         historyComplete: plan.historyComplete,
+        historyPageState: plan.historyPageState,
         historyMessages: plan.historyMessages,
         historyBytes: plan.historyBytes,
       });
@@ -1170,6 +1196,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         : {}),
       ...(historyUnpageableRef.current ? { historyUnpageable: true } : {}),
       historyComplete: historyCompleteRef.current,
+      historyPageState: historyPageStateRef.current,
       historyMessages: historyMessagesRef.current,
       historyBytes: retainedHistoryBytes(historyMessagesRef.current),
     }),
@@ -1212,6 +1239,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     historyBoundaryCursorRef.current = undefined;
     historyEpochRef.current = undefined;
     historyCompleteRef.current = false;
+    historyPageStateRef.current = undefined;
     historyUnpageableRef.current = false;
   }, []);
 
@@ -1562,13 +1590,25 @@ export function useNativeAgentSession<TMessage = unknown>({
         : pagingCarriesOver && historyBoundaryCursor && !settledHistoryCursor
           ? historyCompleteRef.current
           : value.historyComplete;
-      const budget = historyRequestBudget();
+      const pageState =
+        pagingCarriesOver && !prefixDropped && !retentionCollapsed
+          ? retainedPageState(historyPageStateRef.current, retained)
+          : undefined;
+      const remainingBytes =
+        Math.min(
+          CLIENT_HISTORY_MAX_BYTES,
+          nativeAgentHistoryBudgetBytes(scope) - nativeAgentHistoryBytesExcept(sessionKey, scope),
+        ) - retainedBytes;
       const messageWindow = historyMessageWindow({
         messageCount: messages.length,
+        retainedCount: retained.length,
+        pageState,
         ...(settledHistoryCursor ? { cursor: settledHistoryCursor } : {}),
         complete: historyComplete,
         ...(historyUnpageableRef.current ? { unpageable: true } : {}),
-        budgetAvailable: budget.messages > 0 && budget.bytes > 0,
+        budgetAvailable:
+          messages.length < CLIENT_HISTORY_MAX_MESSAGES &&
+          remainingBytes >= (pageState?.minimumBytes ?? 1),
         ...(value.messageWindow ? { serverWindow: value.messageWindow } : {}),
       });
       const live: NativeAgentSessionProjection<TMessage> = {
@@ -1653,6 +1693,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       historyCursorRef.current = settledHistoryCursor;
       historyBoundaryCursorRef.current = historyBoundaryCursor;
       historyCompleteRef.current = historyComplete;
+      historyPageStateRef.current = pageState;
       historyMessagesRef.current = retained;
       historyEvictionRef.current = evictionGeneration;
       heldHistoryReconcileOwedRef.current = heldHistoryReconcileOwed;
@@ -1675,6 +1716,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...(historyBoundaryCursor ? { historyBoundaryCursor } : {}),
         ...(historyUnpageableRef.current ? { historyUnpageable: true } : {}),
         historyComplete,
+        historyPageState: pageState,
         historyMessages: retained,
         historyBytes: retainedBytes,
       });
@@ -1709,7 +1751,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       applyProjection,
       discoverySchedule,
       environmentId,
-      historyRequestBudget,
+      scope,
       identityBelongsToView,
       platform,
       markSessionStateAvailability,
@@ -1934,17 +1976,20 @@ export function useNativeAgentSession<TMessage = unknown>({
           .map((message) => (message as { id?: unknown })?.id)
           .filter((id): id is string => typeof id === "string"),
       );
-      const messages = [
-        ...retained.filter((message) => !nextIds.has((message as { id?: unknown })?.id as string)),
-        ...next.messages,
-      ];
+      const retainedForDisplay = retained.filter(
+        (message) => !nextIds.has((message as { id?: unknown })?.id as string),
+      );
+      const messages = [...retainedForDisplay, ...next.messages];
       const budget = historyRequestBudget();
       const messageWindow = historyMessageWindow({
         messageCount: messages.length,
         ...(historyCursorRef.current ? { cursor: historyCursorRef.current } : {}),
         complete: historyCompleteRef.current,
         ...(historyUnpageableRef.current ? { unpageable: true } : {}),
-        budgetAvailable: budget.messages > 0 && budget.bytes > 0,
+        retainedCount: retainedForDisplay.length,
+        pageState: retainedPageState(historyPageStateRef.current, retainedForDisplay),
+        budgetAvailable:
+          budget.messages > 0 && budget.bytes >= (historyPageStateRef.current?.minimumBytes ?? 1),
         ...(next.messageWindow ? { serverWindow: next.messageWindow } : {}),
       });
       const merged = {
@@ -2701,6 +2746,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       historyCursorRef.current = cached.historyCursor;
       historyBoundaryCursorRef.current = cached.historyBoundaryCursor;
       historyCompleteRef.current = cached.historyComplete;
+      historyPageStateRef.current = cached.historyPageState;
       historyUnpageableRef.current = cached.historyUnpageable === true;
       historyMessagesRef.current = cached.historyMessages as TMessage[];
     }
@@ -3444,7 +3490,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       }
       const before = historyCursorRef.current;
       if (!before) {
-        if (historyUnpageableRef.current) return projectionRef.current;
+        if (historyUnpageableRef.current || historyPageStateRef.current?.unavailable) {
+          return projectionRef.current;
+        }
         // Nothing names an older page, and no other read can restore the
         // omitted content, so retire the control on this transcript instead of
         // leaving a repeatable no-op on screen.
@@ -3463,7 +3511,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         scope,
       );
       const budget = historyRequestBudget();
-      if (budget.messages <= 0 || budget.bytes <= 0) {
+      if (budget.messages <= 0 || budget.bytes < (historyPageStateRef.current?.minimumBytes ?? 1)) {
         return retireLoadEarlierControl();
       }
       /*
@@ -3551,6 +3599,7 @@ export function useNativeAgentSession<TMessage = unknown>({
        * its local copy — whichever carries more of the row wins. The live
        * tail itself stays authoritative for the rows it covers.
        */
+      let remainingBytes = historyRequestBudget().bytes;
       const refreshed = new Map<unknown, TMessage>();
       const newMessages: TMessage[] = [];
       for (const message of page.messages) {
@@ -3566,7 +3615,11 @@ export function useNativeAgentSession<TMessage = unknown>({
         if (heldAtStart.get(id) !== heldCopy) continue;
         const merged = preferCompleteLiveHead([heldCopy], [message]).messages[0]!;
         if (merged !== heldCopy && JSON.stringify(merged) !== JSON.stringify(heldCopy)) {
-          refreshed.set(id, merged);
+          const growth = encodedValueBytes(merged) - encodedValueBytes(heldCopy);
+          if (growth <= remainingBytes) {
+            refreshed.set(id, merged);
+            remainingBytes -= growth;
+          }
         }
       }
       /*
@@ -3579,7 +3632,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       if (
         newMessages.length === 0 &&
         refreshed.size === 0 &&
-        page.messages.length > 0 &&
+        !page.rowsTrimmed &&
         page.nextCursor &&
         page.nextCursor !== before &&
         duplicatePageSkipsRef.current < MAX_DUPLICATE_PAGE_SKIPS
@@ -3594,25 +3647,27 @@ export function useNativeAgentSession<TMessage = unknown>({
       );
       const accepted: TMessage[] = [];
       const messageBudget = Math.max(0, CLIENT_HISTORY_MAX_MESSAGES - live.messages.length);
-      let acceptedBytes = 0;
+      let minimumBytes: number | undefined;
+      if (retained.length === 0) remainingBytes -= 1; // The retained array adds its second bracket.
       for (let index = newMessages.length - 1; index >= 0; index -= 1) {
-        if (accepted.length + retained.length >= messageBudget) break;
         const message = newMessages[index]!;
-        // Element size plus its separating comma. Measured once: planning
-        // and the store reuse the cached size of every accepted message.
         const bytes = encodedValueBytes(message) + 1;
-        if (acceptedBytes + bytes > budget.bytes) break;
+        if (accepted.length + retained.length >= messageBudget || bytes > remainingBytes) {
+          minimumBytes = bytes + (retained.length === 0 && accepted.length === 0 ? 1 : 0);
+          break;
+        }
         accepted.unshift(message);
-        acceptedBytes += bytes;
-      }
-      // One message larger than the whole remaining byte budget would otherwise
-      // make the control permanently inert. Take it anyway: the plan below
-      // still enforces the retained-history ceiling, and a click must always
-      // either show more or stop offering to.
-      if (accepted.length === 0 && newMessages.length > 0 && retained.length < messageBudget) {
-        accepted.push(newMessages[newMessages.length - 1]!);
+        remainingBytes -= bytes;
       }
       const acceptedWholePage = accepted.length === newMessages.length;
+      const trimmedRowIds = new Set(historyPageStateRef.current?.trimmedRowIds);
+      for (const row of [...accepted, ...refreshed.values()]) {
+        const id = pageMessageId(row);
+        if (typeof id !== "string") continue;
+        if (page.rowsTrimmed) trimmedRowIds.add(id);
+        else trimmedRowIds.delete(id);
+      }
+      const complete = acceptedWholePage && page.complete;
       /*
        * A partially accepted page keeps the cursor it was fetched with.
        * Advancing to `nextCursor` would acknowledge messages that were never
@@ -3623,7 +3678,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         live,
         ...(token ? { token } : {}),
         historyEpoch: page.historyEpoch,
-        historyComplete: page.complete,
+        historyComplete: complete,
         retained: {
           messages: [...accepted, ...retained],
           ...(acceptedWholePage
@@ -3631,7 +3686,14 @@ export function useNativeAgentSession<TMessage = unknown>({
               ? { cursor: page.nextCursor }
               : {}
             : { cursor: before }),
-          complete: page.complete,
+          complete,
+          pageState: {
+            ...(acceptedWholePage && !page.nextCursor && !page.complete
+              ? { unavailable: true }
+              : {}),
+            ...(minimumBytes !== undefined ? { minimumBytes } : {}),
+            ...(trimmedRowIds.size > 0 ? { trimmedRowIds } : {}),
+          },
         },
       });
       return commitSyncMaterialization(plan);
@@ -3749,7 +3811,8 @@ export function useNativeAgentSession<TMessage = unknown>({
         retained: {
           messages: retained,
           cursor: overflow ? historyBoundaryCursorRef.current : historyCursorRef.current,
-          complete: historyCompleteRef.current,
+          complete: !overflow && historyCompleteRef.current,
+          pageState: overflow ? undefined : historyPageStateRef.current,
         },
       });
       commitSyncMaterialization(plan);

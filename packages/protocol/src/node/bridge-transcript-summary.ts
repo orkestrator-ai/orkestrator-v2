@@ -172,6 +172,12 @@ function earlierBlockOrdinal(value: unknown): number | undefined {
 // ---------------------------------------------------------------------------
 // Locators
 
+interface ArchivedLocatorScope {
+  s: number;
+  g: string;
+  e: string;
+}
+
 interface LocatorBody {
   /** Message id. */
   m: string;
@@ -181,6 +187,8 @@ interface LocatorBody {
   d: string;
   /** Earlier block holding the message; absent for the bridge's own messages. */
   s?: number;
+  g?: string;
+  e?: string;
 }
 
 const LOCATOR_PREFIX = "bd1.";
@@ -203,24 +211,24 @@ function decodeLocator(locator: string): LocatorBody | undefined {
       Buffer.from(locator.slice(LOCATOR_PREFIX.length), "base64url").toString("utf8"),
     ) as unknown;
     if (!isRecord(body)) return undefined;
-    const { m, p, d, s } = body;
+    const { m, p, d, s, g, e } = body;
     if (typeof m !== "string" || typeof d !== "string" || !Array.isArray(p)) return undefined;
     if (p.length === 0 || p.length > MAX_SUMMARY_DEPTH * 2 + 1) return undefined;
     if (!p.every((segment) => typeof segment === "string")) return undefined;
     if (s === undefined) return { m, p: p as string[], d };
     const block = earlierBlockOrdinal(s);
-    return block === undefined ? undefined : { m, p: p as string[], d, s: block };
+    if (block === undefined || typeof g !== "string" || typeof e !== "string") return undefined;
+    return { m, p: p as string[], d, s: block, g, e };
   } catch {
     return undefined;
   }
 }
 
-/**
- * The earlier block a locator's message is in, or undefined for one of the
- * bridge's own messages (and for a string that is not a locator).
- */
-export function bridgeDetailLocatorBlock(locator: string): number | undefined {
-  return decodeLocator(locator)?.s;
+/** An archived locator's ordinal and source version. */
+export function bridgeDetailLocatorArchive(locator: string): ArchivedLocatorScope | undefined {
+  const body = decodeLocator(locator);
+  if (body?.s === undefined || body.g === undefined || body.e === undefined) return undefined;
+  return { s: body.s, g: body.g, e: body.e };
 }
 
 /** Whether a string is shaped like a locator this module mints. */
@@ -379,7 +387,7 @@ function summarizePart(
   messageId: string,
   path: string[],
   depth: number,
-  block: number | undefined,
+  archive: ArchivedLocatorScope | undefined,
 ): unknown {
   if (!isRecord(raw) || depth > MAX_SUMMARY_DEPTH) return raw;
   const part = raw;
@@ -395,7 +403,7 @@ function summarizePart(
             m: messageId,
             p: path,
             d: measured.digest,
-            ...(block === undefined ? {} : { s: block }),
+            ...archive,
           })
         : undefined;
     if (locator) {
@@ -443,7 +451,7 @@ function summarizePart(
         messageId,
         [...path, field, String(index)],
         depth + 1,
-        block,
+        archive,
       );
       if (summarized !== child) changed = true;
       return summarized;
@@ -451,7 +459,7 @@ function summarizePart(
     if (changed) writable()[field] = next;
   }
   if (isRecord(part.task)) {
-    const task = summarizePart(part.task, messageId, [...path, "task"], depth + 1, block);
+    const task = summarizePart(part.task, messageId, [...path, "task"], depth + 1, archive);
     if (task !== part.task) writable().task = task;
   }
   return summary ?? part;
@@ -471,10 +479,10 @@ function isSummarizable(
 /**
  * The lightweight form of one normalized message. Returns the message itself
  * when nothing needed replacing, so an unchanged light message costs no copy.
- * `block` is the earlier block the message was read from, which its locators
+ * `archive` identifies the earlier block and source version, which its locators
  * then name (see {@link BridgeEarlierHistory}).
  */
-export function summarizeBridgeMessage<T>(message: T, block?: number): T {
+export function summarizeBridgeMessage<T>(message: T, archive?: ArchivedLocatorScope): T {
   if (!isSummarizable(message)) return message;
   let changed = false;
   const keys = message.parts.map(topLevelKey);
@@ -487,7 +495,7 @@ export function summarizeBridgeMessage<T>(message: T, block?: number): T {
       message.id,
       [counts.get(key)! > 1 ? `i:${index}` : key],
       0,
-      block,
+      archive,
     );
     if (summarized !== part) changed = true;
     return summarized;
@@ -867,14 +875,14 @@ function cutPage(
   messages: readonly unknown[],
   end: number,
   options: Pick<BridgeTranscriptPageOptions, "limit" | "targetBytes">,
-  block?: number,
+  archive?: ArchivedLocatorScope,
 ): { messages: unknown[]; firstIndex: number; truncated: boolean } {
   const limit = boundedInteger(options.limit, BRIDGE_PAGE_MAX_MESSAGES, 100);
   const targetBytes = boundedInteger(options.targetBytes, BRIDGE_PAGE_TARGET_BYTES, 512 * 1024);
   const start = Math.max(0, end - limit);
   const candidates = messages
     .slice(start, end)
-    .map((message) => summarizeBridgeMessage(message, block));
+    .map((message) => summarizeBridgeMessage(message, archive));
   const boundOptions = { envelopeReserveBytes: 0, contentFallbackBytes: 64 * 1024 };
   let bounded = boundTranscriptResponse(
     candidates as Array<{ content: string; parts: unknown[] }>,
@@ -960,8 +968,8 @@ export function bridgeTranscriptPage(
  *
  * A block that cannot be read ends paging with an empty page that is not
  * `complete`: the history is there, and nothing here can serve it. A block
- * with no rows of its own is stepped over, so a reader never spends a request
- * on an empty page that only carries a cursor.
+ * with no rows of its own is stepped over up to a work limit. A continuation
+ * lets the next request resume the walk when that limit is reached.
  */
 export async function bridgeTranscriptPageWithEarlier(
   messages: readonly unknown[],
@@ -1001,7 +1009,7 @@ export async function bridgeTranscriptPageWithEarlier(
     answer({ messages: [], firstIndex: 0, truncated: false }, undefined, false);
   let ordinal = cursor.s;
   let end = cursor.b;
-  for (let skipped = 0; skipped <= BRIDGE_EARLIER_EMPTY_BLOCK_SKIPS; skipped += 1) {
+  for (let read = 0; read < BRIDGE_EARLIER_EMPTY_BLOCK_SKIPS; read += 1) {
     const block = await earlier.read(ordinal);
     if (!block) return unreadable();
     if (end !== undefined && end > block.messages.length) return { version: 1, status: "expired" };
@@ -1011,7 +1019,11 @@ export async function bridgeTranscriptPageWithEarlier(
       end = undefined;
       continue;
     }
-    const page = cutPage(block.messages, end ?? block.messages.length, options, ordinal);
+    const page = cutPage(block.messages, end ?? block.messages.length, options, {
+      s: ordinal,
+      g: cursor.g,
+      e: cursor.e,
+    });
     const olderBlock = block.hasEarlier && ordinal < BRIDGE_EARLIER_BLOCKS_MAX;
     const nextCursor =
       page.firstIndex > 0
@@ -1026,7 +1038,11 @@ export async function bridgeTranscriptPageWithEarlier(
       page.firstIndex === 0 && !block.hasEarlier && options.complete,
     );
   }
-  return unreadable();
+  return answer(
+    { messages: [], firstIndex: 0, truncated: false },
+    encodePageCursor({ g: cursor.g, e: cursor.e, s: ordinal }),
+    false,
+  );
 }
 
 // ---------------------------------------------------------------------------

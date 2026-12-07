@@ -3807,7 +3807,9 @@ export function SharedNativeAgentController({
   // back. Showing the remainder as if it were the whole conversation would
   // read as data loss.
   const showOmittedNotice =
-    messageWindow?.truncated === true && !showBytesNotice && !showLoadEarlier;
+    messageWindow?.truncated === true &&
+    !showLoadEarlier &&
+    (!showBytesNotice || messageWindow.historyUnavailable === true);
   const scrollController = scrollProps.controller;
   const transcriptHeader = useMemo(
     () =>

@@ -376,6 +376,42 @@ describe("summary transcripts", () => {
     );
   });
 
+  test("retrying a terminal incomplete archive page reads the provider within the cache TTL", async () => {
+    const history = { messages: [message("live")], epoch: 1, revision: 1 };
+    const read = mock(
+      async () => undefined as { messages: TestMessage[]; hasEarlier: boolean } | undefined,
+    );
+    const { stub } = summaryProvider(history, { earlier: { available: true, read } });
+    await withService(
+      { prefix: "orkestrator-summary-archive-retry-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        const update = await service.getTranscriptUpdate({
+          ...identity,
+          viewVersion: 1,
+          liveWindow,
+          forceSnapshot: true,
+        });
+        if (update.status !== "snapshot" || !update.value.historyCursor) {
+          throw new Error("expected a compacted snapshot");
+        }
+        const input = { ...identity, syncVersion: 1 as const, before: update.value.historyCursor };
+        expect(await service.getMessagePage(input)).toMatchObject({
+          messages: [],
+          complete: false,
+        });
+        read.mockImplementation(async () => ({
+          messages: [message("restored")],
+          hasEarlier: false,
+        }));
+        const retried = await service.getMessagePage(input);
+        expect(retried).toMatchObject({ messages: [{ id: "restored" }], complete: true });
+        expect(await service.getMessagePage(input)).toEqual(retried);
+        expect(read).toHaveBeenCalledTimes(2);
+      },
+    );
+  });
+
   test("a view whose byte bound drops rows the bridge sent pages from the first row it kept", async () => {
     // Calls with tiny outputs: the projection's detail reference is larger
     // than the output the summary kept inline, so the projected window is

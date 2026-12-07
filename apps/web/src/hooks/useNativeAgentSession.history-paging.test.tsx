@@ -669,7 +669,7 @@ describe("useNativeAgentSession history paging", () => {
 });
 
 describe("useNativeAgentSession history client budgets", () => {
-  test("a partially accepted page leaves its omitted range reachable", async () => {
+  test("a partially accepted final page reports the budget limit and keeps its cursor", async () => {
     const { result } = await renderConnectedSession(tail("transcript-1", [message("m9")]));
 
     // Both page messages encode to the same size, so a ceiling of one of them
@@ -697,10 +697,20 @@ describe("useNativeAgentSession history client budgets", () => {
     });
 
     expect(ids(result.current.projection)).toEqual(["m2", "m9"]);
-    expect(result.current.projection?.messageWindow?.canLoadEarlier).toBe(true);
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+    expect(syncCache()).toMatchObject({
+      historyComplete: false,
+      historyCursor: "cursor-before-m9",
+    });
 
-    // The rejected older half is still behind the cursor the page was fetched
-    // with, so asking again requests exactly that range rather than skipping it.
+    // Free the shared budget. The same cursor can still recover the older row.
+    act(() => {
+      appCommandStore(nativeAgentProjectionStore).getState().setProjection("other-session", null);
+    });
     messagePages = [() => page([older, newer])];
     await act(async () => {
       await result.current.loadEarlierMessages();
@@ -748,6 +758,97 @@ describe("useNativeAgentSession history client budgets", () => {
     });
     expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
     expect(result.current.projection?.messageWindow).toBeUndefined();
+  });
+
+  test("a trimmed archive row retains its byte notice when the next tail poll lands", async () => {
+    const { result } = await renderConnectedSession(tail("transcript-1", liveTail));
+    messagePages = [() => page([message("m1")], { rowsTrimmed: true, truncated: true })];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "bytes",
+      canLoadEarlier: false,
+    });
+    transcriptUpdates = [() => tail("transcript-2", liveTail)];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(ids(result.current.projection)).toEqual(["m1", "m3", "m4"]);
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "bytes",
+      canLoadEarlier: false,
+    });
+  });
+
+  test("an unavailable archive after restoring the live gap replaces the stale byte notice", async () => {
+    const { result } = await renderConnectedSession(
+      tail("transcript-1", liveTail, { messageWindow: byteCutWindow }),
+    );
+    messagePages = [
+      () => page([message("m1"), message("m2")], { complete: false, nextCursor: "archive" }),
+      () => page([], { complete: false, truncated: true }),
+    ];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    expect(result.current.projection?.messageWindow?.truncationReason).toBe("count");
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+    transcriptUpdates = [() => tail("transcript-2", liveTail, { messageWindow: byteCutWindow })];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+  });
+
+  test("a whole row that exceeds the remaining budget leaves earlier pages on screen", async () => {
+    const { result } = await renderConnectedSession(tail("transcript-1", liveTail));
+    const held = message("m2", "a".repeat(4 * 1024 * 1024 - 100));
+    const alsoHeld = message("m1", "b".repeat(3 * 1024 * 1024));
+    const oversized = message("m0", "c".repeat(2 * 1024 * 1024));
+    messagePages = [
+      () => page([held], { complete: false, nextCursor: "older" }),
+      () => page([alsoHeld], { complete: false, nextCursor: "archive" }),
+      () => page([oversized]),
+    ];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+    expect(syncCache()).toMatchObject({ historyComplete: false, historyCursor: "archive" });
+    transcriptUpdates = [() => tail("transcript-2", liveTail)];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.projection?.messageWindow?.canLoadEarlier).toBe(false);
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
   });
 
   test("parts cut from a row are still reported after paging to the first message", async () => {

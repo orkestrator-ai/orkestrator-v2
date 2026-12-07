@@ -196,63 +196,55 @@ screenshots off, and pass through the artifact sanitizer.
 
 Taken on 2026-12-07 on `beelink2` (Linux x64, Intel Core Ultra 9 285H, 16
 threads, 62 GiB; kernel 7.2.15), headless Chromium 159.0.8154.6, the
-`dev:test` Vite renderer at 1440×900. The tree was this branch at
-`4b1041f87`, the harness with its terminal markers, user-row matching and
-renderer-confirmed streaming windows, with no uncommitted changes (both
-reports say `dirty: false`). The harness changes no application code, so the
-application measured is `main` at `8c206a56f`. Figures are milliseconds from
-the input to the frame that showed the result.
+`dev:test` Vite renderer at 1440×900. Both reports used a clean checkout of
+`4cff61e64`, with same-frame result confirmation and opacity-aware visibility.
+The application code measured is `main` at `8c206a56f`. Figures are milliseconds
+from the input to the frame that showed the result.
 
 - Normal: `mise run timing:interactions`, 5 runs
-  (`2026-12-07T22-05-30-980Z-normal-01172388.json`); load average 0.8 at the
-  start and 1.6 at the end. No errors or timeouts; the agent streamed through
-  the whole typing window in every run.
+  (`2026-12-07T22-28-14-819Z-normal-b53ccdaf.json`). The one-minute load
+  average was 5.25 at the start and 5.07 at the end.
 - Slow link: `mise run timing:interactions -- --slow-link --runs 3`
-  (`2026-12-07T22-07-18-596Z-slow-link-398e24b7.json`); load average 2.2 and
-  0.9. No errors or timeouts; the agent streamed through the whole typing
-  window in every run.
+  (`2026-12-07T22-30-19-608Z-slow-link-01d5e47c.json`). The one-minute load
+  average was 4.18 at the start and 3.03 at the end.
 
-Typed keys are 20 per run, so the repeat rows hold 95 (normal) and 57 (slow
-link) samples; every other row holds one sample per run.
+Both runs finished without errors or timeouts. The agent streamed through
+every streaming-typing batch. Each run sends 20 keys per typing batch, so
+the repeat typing rows aggregate 95 normal and 57 slow-link samples. Every
+other row has one sample per run.
 
 | Interaction | Use | Median | Worst | Slow-link median | Slow-link worst |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Switch to another environment | first use | 198.6 | 200.0 | 1,130.1 | 1,214.7 |
-| Switch back | first use | 183.3 | 185.5 | 2,049.6 | 2,127.3 |
-| Switch tab within a pane | first use | 35.0 | 46.1 | 102.5 | 104.0 |
-| Cmd+K palette | first use | 344.2 | 350.2 | 1,798.2 | 1,819.3 |
-| Cmd+K palette | repeat | 57.4 | 70.5 | 56.3 | 56.5 |
-| Settings | first use | 375.7 | 421.4 | 15,880.7 | 15,934.1 |
-| Settings | repeat | 26.0 | 38.0 | 46.4 | 46.5 |
-| New environment dialog | first use | 355.1 | 389.0 | 1,853.0 | 1,856.7 |
-| Open the Coordinator | first use | 452.4 | 457.0 | 8,937.9 | 9,029.1 |
-| Open the board | first use | 42.1 | 62.3 | 70.4 | 87.9 |
-| Open the files panel | first use | 41.9 | 48.8 | 44.9 | 45.6 |
-| Open a file from the tree | first use | 1,221.7 | 1,823.3 | 31,770.3 | 32,035.2 |
-| Send prompt: row appears | first use | 37.5 | 44.7 | 35.3 | 41.2 |
-| Send prompt: composer usable again | first use | 317.3 | 353.7 | 1,791.7 | 1,824.8 |
-| Stop: first acknowledgement | first use | 133.7 | 136.1 | 4,131.9 | 4,255.4 |
-| Type in the composer, idle | first use | 9.7 | 11.2 | 11.5 | 26.6 |
-| Type in the composer, idle | repeat | 14.9 | 47.2 | 15.6 | 30.6 |
-| Type in the composer beside a streaming turn | first use | 12.5 | 26.9 | 18.1 | 25.9 |
-| Type in the composer beside a streaming turn | repeat | 23.5 | 39.1 | 19.2 | 35.4 |
+| Switch to another environment | first use | 187.5 | 187.8 | 1,118.5 | 1,185.0 |
+| Switch back | first use | 191.9 | 199.2 | 2,037.7 | 2,069.6 |
+| Switch tab within a pane | first use | 38.6 | 42.4 | 112.5 | 115.3 |
+| Cmd+K palette | first use | 338.9 | 350.9 | 1,747.9 | 1,847.2 |
+| Cmd+K palette | repeat | 48.4 | 71.3 | 69.3 | 73.7 |
+| Settings | first use | 367.3 | 457.6 | 15,842.1 | 15,889.2 |
+| Settings | repeat | 37.3 | 61.5 | 51.6 | 51.9 |
+| New environment dialog | first use | 358.3 | 370.4 | 1,837.4 | 1,917.6 |
+| Open the Coordinator | first use | 450.9 | 456.2 | 8,865.8 | 8,881.7 |
+| Open the board | first use | 34.1 | 93.3 | 70.3 | 96.4 |
+| Open the files panel | first use | 48.6 | 50.6 | 57.1 | 58.4 |
+| Open a file from the tree | first use | 1,234.6 | 1,716.9 | 32,029.7 | 32,061.1 |
+| Send prompt: row appears | first use | 63.3 | 67.2 | 49.4 | 60.4 |
+| Send prompt: composer usable again | first use | 338.9 | 343.9 | 1,826.4 | 1,856.5 |
+| Stop: first acknowledgement | first use | 149.1 | 189.5 | 4,129.1 | 4,151.4 |
+| Type in the composer, idle | first use | 11.3 | 28.4 | 26.0 | 27.4 |
+| Type in the composer, idle | repeat | 15.4 | 45.9 | 15.7 | 83.0 |
+| Type in the composer beside a streaming turn | first use | 25.6 | 31.3 | 11.3 | 23.7 |
+| Type in the composer beside a streaming turn | repeat | 16.2 | 36.7 | 16.5 | 87.6 |
 
 What the baseline shows, for the items that depend on this one:
 
-- A cold view costs about 340–450 ms on this host before any network delay
-  (Cmd+K, Settings, New environment, Coordinator); its repeat costs 25–60 ms.
-  On the slow link the cold opens rise to 2–16 s and the first file open to
-  32 s, while the repeats barely move, which points to the cost being code
-  loading rather than rendering.
-- An environment switch takes about 190 ms either way until the other
-  environment's terminal shows its content, against 35 ms for a tab switch
-  inside a pane. On the slow link the switches take 1–2 s and the tab switch
-  about 100 ms, so a switch waits on requests.
-- After a send, the row appears in about 35 ms, but the composer takes about
-  320 ms to become usable again, and about 1.8 s on the slow link, so it
-  waits on requests rather than on rendering.
-- Stop's first acknowledgement is about 135 ms (4 s on the slow link). The
-  page changes nothing on its own when Stop is pressed (the composer awaits
-  the stop request), so the first sign comes from the backend.
-- Typing takes about 15 ms per key when idle and about 20–25 ms beside a
-  streaming turn, with a worst of 35–47 ms.
+- The first Cmd+K, Settings, New environment and Coordinator opens take
+  340–450 ms in normal mode and 1.7–15.8 s on the slow link. Repeat Cmd+K
+  and Settings opens stay under 70 ms at the median in both modes.
+- Environment switches take about 190 ms until the active terminal shows
+  its fixture output. Tab switches take about 39 ms. On the slow link,
+  environment switches take 1.1–2.0 s and a tab switch takes about 113 ms.
+- The submitted row appears in about 50–63 ms in both modes. The composer
+  becomes usable again in about 339 ms in normal mode and 1.8 s on the slow
+  link. Stop is acknowledged in about 149 ms and 4.1 s, respectively.
+- Repeat typing takes 15–17 ms per key at the median in both modes. The
+  worst slow-link samples are 83 ms when idle and 88 ms during streaming.

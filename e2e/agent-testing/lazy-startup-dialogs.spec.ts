@@ -191,6 +191,7 @@ test("the merge options can be cancelled while their dialog loads", async ({ pag
   await skipIdlePreloads(page);
   const chunk = await holdChunk(page, "MergePrDialog");
   try {
+    await invoke("start_environment", { environmentId: environment.id });
     await invoke("set_environment_pr", {
       environmentId: environment.id,
       prUrl: "https://github.com/orkestrator-fixture/none/pull/1",
@@ -201,8 +202,11 @@ test("the merge options can be cancelled while their dialog loads", async ({ pag
     const { expand } = await projectHeader(page, project.name);
     if (await expand.isVisible()) await expand.click();
     await page.getByText(environment.name, { exact: true }).click();
+    // Let the terminal's first-focus handoff finish before choosing a return target.
+    await expect(page.locator(".xterm-helper-textarea:focus")).toHaveCount(1);
     const merge = page.getByRole("button", { name: "Merge PR", exact: true });
     await merge.focus();
+    await expect(merge).toBeFocused();
     await page.keyboard.press("Enter");
     const loading = page.getByRole("status", { name: "Loading merge options…" });
     await expect(loading).toBeVisible();

@@ -77,6 +77,44 @@ describe("delivery after a passed Verify", () => {
     },
   );
 
+  // A stage before Ship opened the branch's pull request with a bare
+  // `gh pr create`, which targets the repository's default branch (`main`)
+  // rather than the project's target (`dev`).
+  test("Ship never finishes on a pull request against another base, and a retry retargets it", async () => {
+    await withService(async (service, storage, provider, _invocations, controls) => {
+      await storage.updateRepositoryConfig("project-1", { defaultBranch: "dev", prBaseBranch: "" });
+      controls.detection = {
+        url: "https://github.com/acme/repo/pull/9",
+        state: "open",
+        hasMergeConflicts: false,
+        baseBranch: "main",
+      };
+      const started = await service.start(startInput({ source: KANBAN_SOURCE }));
+
+      const failed = await advanceUntil(service, storage, started.id, finished);
+
+      expect(failed.phase).toBe("failed");
+      expect(failed.failureContext?.phase).toBe("creating-pr");
+      expect(failed.error).toContain("targets main, not this pipeline's target branch dev");
+      const ship = failed.sessions.find((session) => session.phase === "pr")!;
+      const prompt = provider.sent.find((sent) => sent.sessionId === ship.sdkSessionId)?.prompt;
+      expect(prompt).toContain("gh pr create --base dev");
+      expect(prompt).toContain("gh pr edit --base dev");
+      // A pull request on the wrong base is not recorded as raised.
+      expect((await storage.getEnvironment("env-1"))!.prUrl ?? null).toBeNull();
+      expect(commentTexts(controls).some((text) => text.startsWith("🔗 PR raised"))).toBe(false);
+
+      // The retried Ship retargets it; the backend then sees it on dev.
+      controls.detection = { ...controls.detection, baseBranch: "dev" };
+      await service.retryStage(started.id);
+      const completed = await advanceUntil(service, storage, started.id, finished);
+
+      expect(completed.phase).toBe("complete");
+      expect((await storage.getEnvironment("env-1"))!.prBaseBranch).toBe("dev");
+      expect(commentTexts(controls).some((text) => text.startsWith("🔗 PR raised"))).toBe(true);
+    });
+  });
+
   test("push-no-pr pushes, opens no pull request and finishes as a success", async () => {
     await withService(
       async (service, storage, provider, invocations, controls) => {

@@ -981,8 +981,19 @@ in [tickets.md](tickets.md#delivery). The decision is saved before creating a
 Ship session, so a failed session creation and retry keep the same policy.
 Resuming a paused push-only Ship explicitly forbids opening or editing a PR.
 
-- **`open-pr`** starts the PR stage. Ship reads an existing PR’s actual
-  base or uses the configured target for a new PR. It fetches the exact
+- **`open-pr`** starts the PR stage, the only stage that opens a pull request:
+  every other stage's prompt (`pullRequestStageOnlyRule` in
+  `build-pipeline/prompts.ts`) forbids creating, retargeting, editing or
+  merging one, because a bare `gh pr create` targets the repository's default
+  branch, which may be production rather than the project's target. Ship
+  always uses the pipeline's target branch (`defaultPrTargetBranch`: the
+  project's PR base branch, else its default branch, else `main`), creates with
+  `gh pr create --base <target>`, and retargets an existing PR on another base
+  with `gh pr edit --base <target>` rather than adopting its base. When the
+  turn ends the backend refuses to finish Ship on an open PR whose base is
+  neither that target nor the target the review package was sealed against
+  (`pullRequestBaseMismatch`); the stage fails without recording the PR as
+  raised, and a retry retargets it. It fetches the exact
   remote base before pushing and checks mergeability in a temporary Git
   directory without the local merge drivers. On conflict, it merges the
   fetched commit using the repository’s merge tooling, resolves and verifies

@@ -7,6 +7,7 @@ import {
   pipelineBuildStop,
   pipelineBuildStopSummary,
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
+import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { randomUUID } from "node:crypto";
 import {
@@ -48,6 +49,7 @@ import {
   DEFAULT_INTERACTION_PROCESSING_LEASE_MS,
   appendInteractionSummary,
   PULL_REQUEST_DETECTION_STATES,
+  pullRequestBaseMismatch,
   pullRequestNeedsConflictResolution,
   verificationPassed,
   type PullRequestDetection,
@@ -464,6 +466,17 @@ export class BuildPipelineRecovery {
     if (detection.state === "closed") {
       throw new Error("The pull request is still closed. Reopen it before completing Ship.");
     }
+    // Ship's pull request must target the pipeline's target branch: the one
+    // Ship was told to use, or the one the review was sealed against. A pull
+    // request on another base (one an earlier stage opened against the
+    // repository's default branch) is not the delivery the run was for, so
+    // it is not recorded as raised.
+    const mismatch = pullRequestBaseMismatch(
+      detection,
+      defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(pipeline.projectId)),
+      [pipeline.reviewPackage?.targetBranch],
+    );
+    if (mismatch) throw new Error(mismatch);
     await this.persistPullRequest(pipeline, detection);
     if (pullRequestNeedsConflictResolution(detection)) {
       await this.stageSupervisor.startStage(pipeline, "resolve-conflicts", "resolving-conflicts");

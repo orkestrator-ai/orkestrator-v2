@@ -290,6 +290,8 @@ export function graphBuiltInPromptText(context: GraphBuiltInPromptContext): stri
         inputs.ticket(inputs.required("ticket")),
         notes,
         IMPLEMENTATION_VALIDATION_HANDOFF,
+        false,
+        target,
       );
     case "pipeline-rework": {
       inputs.optional("code");

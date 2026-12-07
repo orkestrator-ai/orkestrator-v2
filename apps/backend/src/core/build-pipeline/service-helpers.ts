@@ -569,6 +569,33 @@ export type PullRequestDetection = {
 };
 
 /**
+ * Why Ship may not finish on this pull request: it is open against a branch
+ * other than the pipeline's target. A stage before Ship that ran a bare
+ * `gh pr create` opened its pull request against the repository's default
+ * branch, which can be production rather than the branch the work is for.
+ *
+ * `targetBranch` is the project's target now, the one Ship is told to use.
+ * `acceptedBranches` are other branches this run legitimately aimed at: the
+ * target its review package was sealed against, which Address and Verify
+ * compared with, still holds when the project target changes mid-run.
+ *
+ * Null when the base is accepted, when detection did not report one, and for
+ * a merged or closed pull request, whose base can no longer be changed or is
+ * handled by the closed-PR rule.
+ */
+export function pullRequestBaseMismatch(
+  detection: Pick<PullRequestDetection, "url" | "state" | "baseBranch">,
+  targetBranch: string,
+  acceptedBranches: ReadonlyArray<string | undefined> = [],
+): string | null {
+  const base = detection.baseBranch?.trim();
+  const target = targetBranch.trim();
+  if (detection.state !== "open" || !base || !target) return null;
+  if ([target, ...acceptedBranches].some((branch) => branch?.trim() === base)) return null;
+  return `The pull request ${detection.url} targets ${base}, not this pipeline's target branch ${target}. Retry Ship to retarget it to ${target}, or change its base on GitHub.`;
+}
+
+/**
  * After Ship: GitHub reports merge conflicts, so conflict resolution runs. An
  * unknown answer (null, still computing) is not a conflict.
  */

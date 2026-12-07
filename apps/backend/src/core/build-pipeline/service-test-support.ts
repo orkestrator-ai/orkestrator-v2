@@ -204,6 +204,7 @@ export async function withService(
         url: string;
         state: "open" | "merged" | "closed";
         hasMergeConflicts: boolean | null;
+        baseBranch?: string;
       } | null;
       failCommands: Set<string>;
       failCommandsOnce: Map<string, number>;
@@ -295,6 +296,7 @@ export async function withService(
       url: string;
       state: "open" | "merged" | "closed";
       hasMergeConflicts: boolean | null;
+      baseBranch?: string;
     } | null,
     failCommands: new Set<string>(),
     // Counts down a command's remaining transient failures, so a test can make

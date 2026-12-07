@@ -68,3 +68,10 @@ rerun alone again: it already fails alone on this host and on clean `main`
 ## Triage note (2026-11-15)
 
 Not changed. Recorded failure: HMR not applied within 30 s, also failing alone and on clean `origin/main`, so a product or fixture defect rather than load. Electron specs and their configs were not run or edited in this pass (shared with other groups, and unverifiable here); no spec-local explicit signal could be justified without a live reproduction. Stays `open`.
+
+## UI-performance 1003 Electron run on macOS — 2026-12-07
+
+- **Branch and base:** `launch-polish-f518d1c398a3-r1`, base `8c206a56f`. `mise run flaky:recurrence -- 1303 --base 8c206a56f`: open, record as a recurrence. The branch changes startup ordering in the renderer, the main window's background colour and a build-only `index.html` plugin; it does not touch this spec, the service preview code or HMR.
+- **Original command:** `ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name agent-electron -- mise run test:agent:electron` (one Playwright worker) on this Mac (macOS 27.2, Apple silicon) with the load average between 20 and 30 from other builds. Suite: 76 passed, 3 failed, 11 skipped, 6 did not run, 12.3 min. This test was one of the three failures (the others were a missing-build precondition and `relayed-events-electron.spec.ts:132`, which also fails alone on the base commit).
+- **Rerun alone:** `bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts … service-preview-electron.spec.ts:2243` through `test:logged` passed. Unlike the 2026-11-13 runs, it did not fail alone this time.
+- **Changes:** evidence only.

@@ -51,6 +51,7 @@ export function AutoMergeToggleButton({
               aria-pressed={autoMerge.enabled}
               disabled={confirmation.disabled}
               onClick={confirmation.toggle}
+              {...confirmation.intent}
             >
               {autoMerge.saving ? <Loader2 className="size-4 animate-spin" /> : <AutoMergeIcon />}
             </Button>

@@ -587,6 +587,21 @@ describe("PaneLeafContainer", () => {
     await waitFor(() => expect(screen.getByTestId("file-viewer-tab")).toBeTruthy());
   });
 
+  test.each([
+    { id: "designer", type: "graph-designer" },
+    { id: "run", type: "graph-run", graphRunData: { runId: "run-1" } },
+  ] satisfies PaneLeaf["tabs"])("shows a graph outline while $type loads", (tab) => {
+    renderInAppCommandScope(
+      <PaneLeafContainer
+        pane={{ kind: "leaf", id: "graph-pane", activeTabId: tab.id, tabs: [tab] }}
+        containerId="container-hidden"
+        environmentId="env-hidden"
+        isActive
+      />,
+    );
+    expect(screen.getByTestId("tab-launch-shimmer").dataset.surface).toBe("graph");
+  });
+
   test("routes diff tabs by their change target; legacy diff tabs show the environment's current file", async () => {
     const historical: ChangeDiffTarget = {
       kind: "historical",

@@ -251,47 +251,28 @@ export function LazyLoadBoundary({
  */
 export const LAZY_DIALOG_OVERLAY_DELAY_MS = 150;
 
-/** A key that types a character, rather than a shortcut or a control key. */
-function isTypedCharacter(event: KeyboardEvent): boolean {
-  return event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey;
-}
-
-function isActivationKey(event: KeyboardEvent): boolean {
-  return event.key === "Enter" || event.key === " " || event.key === "Spacebar";
-}
-
-/**
- * Stands in for a lazy dialog while its code loads. It takes focus at once,
- * so keys typed meanwhile do not land in whatever had it, but shows nothing
- * for `LAZY_DIALOG_OVERLAY_DELAY_MS`; only a slower load shows the overlay.
- *
- * With `onCancel`, Escape cancels and focus goes back where it was. Focus
- * sits on the overlay itself rather than on Cancel, so a Space or Enter
- * typed for the dialog does not cancel it; Tab moves focus to Cancel, and
- * from there those keys press it. `onTypeAhead` receives each character
- * (and Backspace) typed meanwhile, for a dialog that opens with a text field.
- */
+/** Focuses a temporary control until the lazy dialog commits. */
 export function LazyDialogLoadingFallback({
   label = "Loading…",
   onCancel,
   getReturnFocus,
   onTypeAhead,
+  isLoading,
   delayMs = LAZY_DIALOG_OVERLAY_DELAY_MS,
 }: {
   label?: string;
   onCancel?: () => void;
   getReturnFocus?: () => HTMLElement | null;
-  onTypeAhead?: (key: string) => void;
-  /** Overrides the overlay's delay; tests pass 0 to see it at once. */
+  onTypeAhead?: (value: string) => void;
+  isLoading?: () => boolean;
   delayMs?: number;
 }) {
   const [visible, setVisible] = useState(delayMs <= 0);
   const focusSink = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const cancel = () => {
-    // Remove the focused loading control before moving focus back. Escape
-    // arrives through a native listener, where React can batch the close.
     flushSync(() => onCancel?.());
     const previous = previousFocus.current;
     if (previous?.isConnected && previous !== document.body && previous.getClientRects().length) {
@@ -301,6 +282,14 @@ export function LazyDialogLoadingFallback({
     }
   };
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      !(event.target instanceof Node) ||
+      !focusSink.current?.contains(event.target) ||
+      event.isComposing ||
+      event.keyCode === 229
+    )
+      return;
+
     const stop = () => {
       event.preventDefault();
       event.stopPropagation();
@@ -308,43 +297,41 @@ export function LazyDialogLoadingFallback({
     if (event.key === "Escape") {
       stop();
       cancel();
-      return;
-    }
-    if (event.key === "Tab") {
+    } else if (event.key === "Tab") {
       stop();
-      // The overlay's only control: Tab (either way) reaches it.
-      cancelButton.current?.focus();
-      return;
-    }
-    const onCancelButton =
-      cancelButton.current !== null && document.activeElement === cancelButton.current;
-    if (onCancelButton && isActivationKey(event)) return;
-    if (onTypeAhead && (isTypedCharacter(event) || event.key === "Backspace")) {
+      const next =
+        event.target === cancelButton.current
+          ? (input.current ?? focusSink.current)
+          : cancelButton.current;
+      next?.focus();
+    } else if (
+      event.target !== cancelButton.current &&
+      (event.key === "Enter" || (event.key === " " && event.target !== input.current))
+    ) {
       stop();
-      onTypeAhead(event.key);
-      return;
     }
-    if (isActivationKey(event)) stop();
   });
   const cancellable = onCancel !== undefined;
   useLayoutEffect(() => {
     if (!cancellable) return;
     const active = document.activeElement;
-    const ours = active === focusSink.current || active === cancelButton.current;
-    // Strict Mode can run this effect again with the overlay already focused.
-    if (!ours) {
+    if (!focusSink.current?.contains(active)) {
       previousFocus.current = active instanceof HTMLElement ? active : null;
-      focusSink.current?.focus({ preventScroll: true });
+      (input.current ?? focusSink.current)?.focus({ preventScroll: true });
     }
+    // Escape must reach this surface before a containing drawer's listener.
+    // The handler only owns events from within the fallback.
     const keyDown = (event: KeyboardEvent) => onKeyDown(event);
     window.addEventListener("keydown", keyDown, true);
     return () => window.removeEventListener("keydown", keyDown, true);
   }, [cancellable]);
   useEffect(() => {
-    if (visible) return;
-    const timer = setTimeout(() => setVisible(true), delayMs);
+    const timer = setTimeout(() => {
+      // Suspense can retain the fallback after the import has settled.
+      if (isLoading?.() !== false) setVisible(true);
+    }, delayMs);
     return () => clearTimeout(timer);
-  }, [delayMs, visible]);
+  }, [delayMs, isLoading]);
 
   return (
     <div
@@ -357,6 +344,19 @@ export function LazyDialogLoadingFallback({
         visible ? "bg-background/70 backdrop-blur-sm" : "pointer-events-none",
       )}
     >
+      {onTypeAhead && (
+        <input
+          ref={input}
+          className="sr-only"
+          tabIndex={-1}
+          aria-label={label}
+          onInput={(event) => {
+            if (!(event.nativeEvent as InputEvent).isComposing)
+              onTypeAhead(event.currentTarget.value);
+          }}
+          onCompositionEnd={(event) => onTypeAhead(event.currentTarget.value)}
+        />
+      )}
       {visible && (
         <div className="flex items-center gap-3 rounded-md border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
           <div role="status" aria-label={label} className="flex items-center gap-2">

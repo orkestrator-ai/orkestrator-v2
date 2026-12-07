@@ -151,7 +151,12 @@ function EnvironmentSettingsHost({
   if (!environment) return null;
   return (
     <LazyLoadBoundary
-      loadingFallback={<LazyDialogLoadingFallback label="Loading environment settings…" />}
+      loadingFallback={
+        <LazyDialogLoadingFallback
+          label="Loading environment settings…"
+          isLoading={LazyEnvironmentSettingsDialog.isLoading}
+        />
+      }
     >
       <LazyEnvironmentSettingsDialog
         open
@@ -196,7 +201,12 @@ function RepositorySettingsHost({ projectId }: { projectId: string }) {
   if (!project || !configLoaded) return null;
   return (
     <LazyLoadBoundary
-      loadingFallback={<LazyDialogLoadingFallback label="Loading repository settings…" />}
+      loadingFallback={
+        <LazyDialogLoadingFallback
+          label="Loading repository settings…"
+          isLoading={LazyRepositorySettings.isLoading}
+        />
+      }
     >
       <LazyRepositorySettings
         project={project}

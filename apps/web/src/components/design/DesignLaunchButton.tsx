@@ -1,3 +1,4 @@
+import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { useState } from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Paintbrush } from "lucide-react";
@@ -9,6 +10,8 @@ import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 const DesignWorkspaceDialog = lazyWithPreload(
   async () => (await import("./DesignWorkspaceDialog")).DesignWorkspaceDialog,
 );
+
+const launchIntent = intentPreloadHandlers(DesignWorkspaceDialog.preload);
 
 /**
  * Toolbar entry for design workspaces. It stays focusable and enabled whenever
@@ -41,12 +44,14 @@ export function DesignLaunchButton({
         aria-label="New design workspace"
         title="Design workspace"
         disabled={!environmentId}
+        {...launchIntent}
         onClick={() => setOpen(true)}
       >
         <Paintbrush className="size-4" />
       </Button>
       {environmentId && (
         <LazyDialogSlot
+          isLoading={DesignWorkspaceDialog.isLoading}
           onCancel={() => setOpen(false)}
           open={open}
           label="Loading design workspaces…"

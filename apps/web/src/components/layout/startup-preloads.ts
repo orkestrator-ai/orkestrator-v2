@@ -3,7 +3,8 @@ import { preloadCreateEnvironmentDialog } from "@/components/environments/LazyCr
 import { preloadProjectSearch } from "@/components/sidebar/LazyProjectSearchBar";
 import { preloadTerminalPortalHost } from "@/components/terminal/LazyTerminalPortalHost";
 import { runIdlePreloads, type IdlePreload } from "@/lib/idle-preload";
-import { preloadActionBarDialogs } from "./ActionBar.view";
+import { ACTION_BAR_DIALOGS } from "./ActionBar.view";
+import { preloadOpenFileDialog } from "./OpenFileDialog";
 import { preloadGlobalSettings } from "./lazy-settings-page";
 
 /**
@@ -17,8 +18,11 @@ export const STARTUP_IDLE_PRELOADS: readonly IdlePreload[] = [
   preloadProjectSearch,
   preloadCreateEnvironmentDialog,
   preloadTerminalPortalHost,
-  preloadActionBarDialogs,
+  ACTION_BAR_DIALOGS.review.preload,
+  ACTION_BAR_DIALOGS.multiReview.preload,
+  ACTION_BAR_DIALOGS.agent.preload,
   preloadGlobalSettings,
+  preloadOpenFileDialog,
 ];
 
 /** Runs the idle list once the shell has painted; stops it on unmount. */

@@ -31,11 +31,6 @@ export function preloadProjectSearch(): Promise<unknown> {
 
 const triggerIntent = intentPreloadHandlers(preloadProjectSearch);
 
-/** What typing does to the query the palette will open with. */
-function applyTypeAhead(query: string, key: string): string {
-  return key === "Backspace" ? query.slice(0, -1) : query + key;
-}
-
 type ProjectSearchBarProps = Omit<
   ComponentProps<typeof ProjectSearchBarType>,
   "defaultOpen" | "restoreFocusTo"
@@ -127,7 +122,8 @@ export function LazyProjectSearchBar(props: ProjectSearchBarProps) {
               label="Loading search…"
               onCancel={dismiss}
               getReturnFocus={getReturnFocus}
-              onTypeAhead={(key) => setTypedAhead((query) => applyTypeAhead(query, key))}
+              onTypeAhead={setTypedAhead}
+              isLoading={ProjectSearchBar.isLoading}
             />
           }
         >

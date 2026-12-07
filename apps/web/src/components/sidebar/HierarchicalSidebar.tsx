@@ -1562,7 +1562,12 @@ export function HierarchicalSidebar() {
       {/* Repository Settings Dialog */}
       {settingsProject && showSettingsDialog && (
         <LazyLoadBoundary
-          loadingFallback={<LazyDialogLoadingFallback label="Loading repository settings…" />}
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              label="Loading repository settings…"
+              isLoading={LazyRepositorySettings.isLoading}
+            />
+          }
         >
           <LazyRepositorySettings
             project={settingsProject}

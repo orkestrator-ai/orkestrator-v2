@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { lazy, type ComponentType } from "react";
 import { expectDomAbsent } from "../../../../tests/bounded-test-diagnostics";
 import { LazyDialogSlot } from "./LazyDialogSlot";
-import { lazyWithPreload } from "./lazy-with-preload";
+import { lazyWithPreload, type PreloadableLazy } from "./lazy-with-preload";
 
 // Plan item 2003: launch dialogs load on their first open. The slot mounts
 // nothing (and fetches nothing) until then, shows the shared loading overlay
@@ -20,16 +19,21 @@ function slowDialog() {
   let arrive!: () => void;
   const load = mock(
     () =>
-      new Promise<{ default: ComponentType<DialogProps> }>((resolve) => {
-        arrive = () => resolve({ default: FakeDialog });
+      new Promise<typeof FakeDialog>((resolve) => {
+        arrive = () => resolve(FakeDialog);
       }),
   );
-  return { Dialog: lazy(load), load, arrive: () => arrive() };
+  return { Dialog: lazyWithPreload(load), load, arrive: () => arrive() };
 }
 
-function Host({ open, Dialog }: { open: boolean; Dialog: ComponentType<DialogProps> }) {
+function Host({ open, Dialog }: { open: boolean; Dialog: PreloadableLazy<typeof FakeDialog> }) {
   return (
-    <LazyDialogSlot onCancel={() => undefined} open={open} label="Loading thing options…">
+    <LazyDialogSlot
+      isLoading={Dialog.isLoading}
+      onCancel={() => undefined}
+      open={open}
+      label="Loading thing options…"
+    >
       <Dialog open={open} />
     </LazyDialogSlot>
   );

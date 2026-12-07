@@ -1061,7 +1061,12 @@ function ServicePreview({
       ) : null}
       {dialog === "settings" && environment && (
         <LazyLoadBoundary
-          loadingFallback={<LazyDialogLoadingFallback label="Loading environment settings…" />}
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              label="Loading environment settings…"
+              isLoading={LazyEnvironmentSettingsDialog.isLoading}
+            />
+          }
         >
           <LazyEnvironmentSettingsDialog
             open

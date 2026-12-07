@@ -49,7 +49,12 @@ export function GlobalSettingsHost() {
   if (!open) return null;
   return (
     <LazyLoadBoundary
-      loadingFallback={<LazyDialogLoadingFallback label="Loading global settings…" />}
+      loadingFallback={
+        <LazyDialogLoadingFallback
+          label="Loading global settings…"
+          isLoading={LazySettingsPage.isLoading}
+        />
+      }
     >
       <LazySettingsPage
         open

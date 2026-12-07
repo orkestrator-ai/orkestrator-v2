@@ -229,7 +229,11 @@ export function ProjectGroupHeader({
             Repository settings
           </ContextMenuItem>
           <ContextMenuSeparator />
-          <ContextMenuItem disabled={!writable} onClick={menu.newEnvironment}>
+          <ContextMenuItem
+            disabled={!writable}
+            onClick={menu.newEnvironment}
+            {...newEnvironmentIntent}
+          >
             <Plus className="h-4 w-4 mr-2" />
             New environment
           </ContextMenuItem>

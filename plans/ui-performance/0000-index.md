@@ -5,7 +5,7 @@ into work items. The report holds the analysis and the evidence for each
 finding. Each file here holds one item: its goal, the findings it covers, a
 checklist, tests, the decisions it needs and a record of the work.
 
-- **Report status:** in progress (1001 done). Written 2026-12-07.
+- **Report status:** in progress. Written 2026-12-07.
 - **Plan written against:** `main` at `12ea98d9a`, on 2026-12-07. Nothing in
   the report was measured: it was read from code. Findings marked
   *re-checked* had their cited code opened a second time; findings marked
@@ -129,7 +129,7 @@ second.
 
 | ID | File | Status | Depends on | Findings | Summary |
 | --- | --- | --- | --- | --- | --- |
-| 1001 | [1001-lazy-first-open.md](1001-lazy-first-open.md) | done | — | LZ-1, LZ-2, LZ-4, LZ-5 | Preload lazy dialogs and panes when idle and on intent; stop the loading overlay appearing at once and dropping typed keys; give the terminal and board a fallback; give each tab type the right-shaped skeleton. |
+| 1001 | [1001-lazy-first-open.md](1001-lazy-first-open.md) | in-progress | — | LZ-1, LZ-2, LZ-4, LZ-5 | Preload lazy dialogs and panes when idle and on intent; stop the loading overlay appearing at once and dropping typed keys; give the terminal and board a fallback; give each tab type the right-shaped skeleton. |
 | 1002 | [1002-acknowledge-actions.md](1002-acknowledge-actions.md) | not-started | — | FB-3, FB-4, FB-8, FB-9, FB-10d, FB-10f | Stop shows "Stopping…" at once; the model and mode pickers are optimistic; the pipeline composer stops wiping typed text; tooltips share one provider; mail banner buttons get a busy state; approval cards stop waiting on a refresh. |
 | 1003 | [1003-launch-polish.md](1003-launch-polish.md) | not-started | — | LA-3, LA-4, LA-5 | Give the main window a background colour; render before the model catalogue arrives; preload the renderer chunk during the startup round trips. |
 | 1004 | [1004-terminal-drag-find-and-paint.md](1004-terminal-drag-find-and-paint.md) | not-started | — | IN-2, IN-4, IN-6c | Send a terminal resize only when the size changed; build the find index when idle; drop the full-window blur under modal overlays and cheapen two always-on animations. |

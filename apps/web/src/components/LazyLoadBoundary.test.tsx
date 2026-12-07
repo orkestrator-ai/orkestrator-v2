@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { lazy, type ReactNode } from "react";
+import { lazyWithPreload } from "./lazy-with-preload";
 import {
   createLazyLoadFailureDiagnostic,
   isModuleLoadError,
@@ -466,10 +467,10 @@ describe("LazyDialogLoadingFallback", () => {
 
   function deferredView() {
     let arrive!: () => void;
-    const View = lazy(
+    const View = lazyWithPreload(
       () =>
-        new Promise<{ default: () => ReactNode }>((resolve) => {
-          arrive = () => resolve({ default: () => <div>Loaded dialog</div> });
+        new Promise<() => ReactNode>((resolve) => {
+          arrive = () => resolve(() => <div>Loaded dialog</div>);
         }),
     );
     return { View, arrive: () => arrive() };
@@ -491,16 +492,21 @@ describe("LazyDialogLoadingFallback", () => {
     try {
       render(
         <LazyLoadBoundary
-          loadingFallback={<LazyDialogLoadingFallback label="Loading thing…" onCancel={() => {}} />}
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              label="Loading thing…"
+              onCancel={() => {}}
+              isLoading={View.isLoading}
+            />
+          }
         >
           <View />
         </LazyLoadBoundary>,
       );
       expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        arrive();
-      });
+      // Settle outside act so React can retain the fallback through its retry delay.
+      arrive();
+      await View.preload();
       expect(await screen.findByText("Loaded dialog")).toBeTruthy();
       await act(
         () => new Promise((resolve) => setTimeout(resolve, LAZY_DIALOG_OVERLAY_DELAY_MS + 50)),
@@ -555,21 +561,41 @@ describe("LazyDialogLoadingFallback", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  test("hands typed characters to onTypeAhead and leaves shortcuts alone", () => {
-    const typed: string[] = [];
+  test("forwards native text edits and committed composition", () => {
+    const onTypeAhead = mock((_value: string) => undefined);
     render(
       <LazyDialogLoadingFallback
         label="Loading search…"
-        onCancel={() => undefined}
-        onTypeAhead={(key) => typed.push(key)}
+        onCancel={() => {}}
+        onTypeAhead={onTypeAhead}
       />,
     );
-    const target = document.activeElement!;
-    for (const key of ["a", " ", "b", "Backspace"]) {
-      expect(fireEvent.keyDown(target, { key })).toBe(false);
-    }
-    expect(fireEvent.keyDown(target, { key: "k", metaKey: true })).toBe(true);
-    expect(fireEvent.keyDown(target, { key: "ArrowDown" })).toBe(true);
-    expect(typed).toEqual(["a", " ", "b", "Backspace"]);
+    const field = screen.getByRole("textbox", { name: "Loading search…" });
+    expect(document.activeElement).toBe(field);
+    expect(fireEvent.keyDown(field, { key: "@", ctrlKey: true, altKey: true })).toBe(true);
+    fireEvent.input(field, { target: { value: "@😀" } });
+    expect(onTypeAhead).toHaveBeenLastCalledWith("@😀");
+    fireEvent.compositionStart(field);
+    fireEvent.input(field, { target: { value: "@😀n" }, isComposing: true });
+    expect(onTypeAhead).toHaveBeenCalledTimes(1);
+    fireEvent.compositionEnd(field, { target: { value: "@😀你" }, data: "你" });
+    expect(onTypeAhead).toHaveBeenLastCalledWith("@😀你");
+  });
+
+  test("lets another focused field receive text and Escape", () => {
+    const onTypeAhead = mock(() => undefined);
+    const onCancel = mock(() => undefined);
+    render(
+      <>
+        <input aria-label="Other" />
+        <LazyDialogLoadingFallback onCancel={onCancel} onTypeAhead={onTypeAhead} />
+      </>,
+    );
+    const other = screen.getByRole("textbox", { name: "Other" });
+    other.focus();
+    expect(fireEvent.keyDown(other, { key: "a" })).toBe(true);
+    expect(fireEvent.keyDown(other, { key: "Escape" })).toBe(true);
+    expect(onTypeAhead).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
   });
 });

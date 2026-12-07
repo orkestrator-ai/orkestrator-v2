@@ -26,6 +26,7 @@ export function LazyCreateEnvironmentFlowDialog(
 ) {
   return (
     <LazyDialogSlot
+      isLoading={CreateEnvironmentFlowDialog.isLoading}
       onCancel={() => props.onOpenChange(false)}
       open={props.open}
       label="Loading environment options…"

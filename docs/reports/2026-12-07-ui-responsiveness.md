@@ -460,7 +460,7 @@ below are about that remaining gap.
   (`apps/web/src/stores/uiStore.ts:392-409`), so the sidebar row's highlight
   cannot paint until the whole incoming environment has rendered. The renderer
   has no `startTransition` or `useTransition`, one `useDeferredValue`
-  (`apps/web/src/components/layout/OpenFileDialog.tsx:52`) and `Suspense` in
+  (`apps/web/src/components/layout/OpenFileSearchDialog.tsx:41`) and `Suspense` in
   two files, one of them the shared lazy-load boundary (counted for this
   review, tests excluded). That the highlight is visibly late is inferred.
 - **Change:** feed the workspace a deferred selected-environment id so the
@@ -638,8 +638,9 @@ first-open delay, and only one of them is preloaded.
 #### LZ-1 Only the agent tab is preloaded **[re-checked]**
 
 - **Where:** `apps/web/src/components/pane-layout/PaneLeafContainer.tsx:80-84`,
-  `:193`; `apps/web/src/components/layout/ActionBar.view.tsx:128`
-  (`preloadActionBarDialogs`, referenced only by `ActionBar.test.tsx`).
+  `:193`; the baseline toolbar preload helper was at
+  `ActionBar.view.tsx:128`. Its current replacements are the individual
+  launch preloads in `components/layout/startup-preloads.ts`.
 - **Today:** the first Cmd+K, the first Cmd+, and the first "New environment"
   each show a blurred overlay while their chunk loads. On the desktop that is
   a file read and a parse; through a remote gateway it is one or more network

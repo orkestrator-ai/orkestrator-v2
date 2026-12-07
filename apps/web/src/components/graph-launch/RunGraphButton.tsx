@@ -1,4 +1,5 @@
-import { lazy, useState } from "react";
+import { useState } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { GraphPlayIcon } from "@/components/icons/GraphPlayIcon";
 import { Button } from "@/components/ui/button";
 import { LazyDialogSlot } from "@/components/LazyDialogSlot";
@@ -6,9 +7,9 @@ import { openLaunchedGraphRun } from "./open-launched-run";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 
 // Plan item 2003: the dialog loads on first open, not with the toolbar.
-const GraphLaunchDialog = lazy(async () => ({
-  default: (await import("./GraphLaunchDialog")).GraphLaunchDialog,
-}));
+const GraphLaunchDialog = lazyWithPreload(
+  async () => (await import("./GraphLaunchDialog")).GraphLaunchDialog,
+);
 
 /**
  * "Run graph…" in the environment action bar (item 214, D17): opens the

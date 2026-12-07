@@ -3,6 +3,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { lazy, type ComponentType } from "react";
 import { expectDomAbsent } from "../../../../tests/bounded-test-diagnostics";
 import { LazyDialogSlot } from "./LazyDialogSlot";
+import { lazyWithPreload } from "./lazy-with-preload";
 
 // Plan item 2003: launch dialogs load on their first open. The slot mounts
 // nothing (and fetches nothing) until then, shows the shared loading overlay
@@ -50,7 +51,9 @@ describe("LazyDialogSlot", () => {
     view.rerender(<Host open Dialog={Dialog} />);
 
     expect(load).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status", { name: "Loading thing options…" })).toBeTruthy();
+    // The overlay holds back for a moment (plan item 1001), then shows.
+    expectDomAbsent(screen.queryByRole("status"));
+    expect(await screen.findByRole("status", { name: "Loading thing options…" })).toBeTruthy();
     expectDomAbsent(screen.queryByRole("dialog"));
 
     await act(async () => arrive());
@@ -61,7 +64,7 @@ describe("LazyDialogSlot", () => {
   test("closing while the chunk loads drops the overlay until the dialog is reopened", async () => {
     const { Dialog, arrive } = slowDialog();
     const view = render(<Host open Dialog={Dialog} />);
-    expect(screen.getByRole("status", { name: "Loading thing options…" })).toBeTruthy();
+    expect(await screen.findByRole("status", { name: "Loading thing options…" })).toBeTruthy();
 
     view.rerender(<Host open={false} Dialog={Dialog} />);
     expectDomAbsent(screen.queryByRole("status"));
@@ -85,5 +88,15 @@ describe("LazyDialogSlot", () => {
     view.rerender(<Host open Dialog={Dialog} />);
     expect(screen.getByRole("dialog", { name: "Configure thing" })).toBeTruthy();
     expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  test("a dialog whose chunk is already loaded opens with no fallback rendered", async () => {
+    const Dialog = lazyWithPreload(async () => FakeDialog);
+    await Dialog.preload();
+    const view = render(<Host open={false} Dialog={Dialog} />);
+    view.rerender(<Host open Dialog={Dialog} />);
+    // In the same commit as the open: no overlay, not even its pending sink.
+    expect(screen.getByRole("dialog", { name: "Configure thing" })).toBeTruthy();
+    expectDomAbsent(screen.queryByTestId("lazy-dialog-loading"));
   });
 });

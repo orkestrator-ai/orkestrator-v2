@@ -133,6 +133,20 @@ export function preloadActionBarDialogs(): Promise<unknown> {
   ]);
 }
 
+/**
+ * Starts a launch dialog's fetch when the pointer or keyboard focus reaches
+ * its trigger (plan item 1001). Only enter and focus: these triggers' own
+ * long-press handlers own `onPointerDown`, and a touch delivers
+ * `pointerenter` before it anyway.
+ */
+function launchIntent(preload: () => Promise<unknown>) {
+  const start = () => void preload().catch(() => undefined);
+  return { onPointerEnter: start, onFocus: start };
+}
+const reviewDialogIntent = launchIntent(() => ReviewLaunchDialog.preload());
+const multiReviewDialogIntent = launchIntent(() => MultiReviewLaunchDialog.preload());
+const agentLaunchDialogIntent = launchIntent(() => AgentLaunchDialog.preload());
+
 const ToolbarTooltipsEnabledContext = createContext(true);
 
 function launchReturnFocus(button: HTMLButtonElement | null): HTMLButtonElement | null {
@@ -626,6 +640,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
           openPrDialog();
         }}
         {...prLongPress.handlers}
+        {...agentLaunchDialogIntent}
         data-toolbar-custom-context-menu="true"
         disabled={!isRunning || !canLaunchBackendJob || createPrLaunchPending}
         // The visible label is shortened to fit the toolbar, but "PR" on its own
@@ -1048,6 +1063,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                         openReviewDialog();
                       }}
                       {...reviewLongPress.handlers}
+                      {...reviewDialogIntent}
                       data-toolbar-custom-context-menu="true"
                       disabled={!selectedEnvironment || !canCreateTab}
                       aria-label="Code review"
@@ -1089,6 +1105,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                         openMultiReviewDialog();
                       }}
                       {...multiReviewLongPress.handlers}
+                      {...multiReviewDialogIntent}
                       data-toolbar-custom-context-menu="true"
                       disabled={
                         !selectedEnvironment ||
@@ -1185,6 +1202,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                         openScriptDialog();
                       }}
                       {...scriptLongPress.handlers}
+                      {...agentLaunchDialogIntent}
                       data-toolbar-custom-context-menu="true"
                       aria-disabled={!canRunCommands}
                       aria-label="Run commands"
@@ -1481,6 +1499,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
                           openResolveDialog();
                         }}
                         {...resolveLongPress.handlers}
+                        {...agentLaunchDialogIntent}
                         data-toolbar-custom-context-menu={canConfigureResolve ? "true" : undefined}
                         disabled={isMerging}
                       >

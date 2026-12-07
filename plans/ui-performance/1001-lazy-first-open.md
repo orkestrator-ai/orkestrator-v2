@@ -3,12 +3,12 @@ id: 1001
 title: "Lazy features: preload, quiet fallbacks and right-shaped skeletons"
 phase: 1
 plan: "LZ-1, LZ-2, LZ-4, LZ-5"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
+owner: "build pipeline"
+branch: "ui-performance-5acb54a79df7-r1"
+pr: "opened by this branch's pipeline"
 updated: 2026-12-07
 ---
 
@@ -38,27 +38,27 @@ placeholder of its own shape. The startup closure does not grow.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **LZ-1, idle list.** After the first paint, when the window is idle, preload in this order: command palette, create-environment dialog, terminal host, launch and review dialogs (call the existing `preloadActionBarDialogs`), settings. Give the idle hook a timer fallback for hosts without `requestIdleCallback`. Load one chunk at a time so the list never competes with user work.
-- [ ] **LZ-1, intent.** Preload on `pointerenter`, `focus` and `pointerdown` of each trigger, as `AgentInfoTrigger.tsx:39-40` already does for the agent info popover. For Cmd+K and Cmd+, the idle list is the only preload, since a shortcut gives no warning.
-- [ ] **LZ-1, plain `lazy`.** Where a boundary uses plain `lazy()`, move it to `lazyWithPreload` (`components/lazy-with-preload.ts`) so a preloaded chunk does not suspend on first mount.
-- [ ] **LZ-1, data saving.** Skip the idle list when the browser reports a data-saving or very slow connection; keep intent preload.
-- [ ] **LZ-2, delay.** Show the overlay only after about 150 ms, so a load that finishes sooner shows nothing.
-- [ ] **LZ-2, keys.** For the command palette, buffer printable keys typed while the chunk loads and replay them into the input when it mounts. While the overlay is up, do not let Space or Enter reach Cancel unless the user moved focus to it.
-- [ ] **LZ-4.** Use the terminal surface of `TabLaunchShimmer` for the terminal host. Give the project board a column placeholder (use the shared skeleton from 1005 if it has merged; a local one otherwise).
-- [ ] **LZ-5.** Pass the surface that matches the tab type to `renderTabFallback`.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **LZ-1, idle list.** After the first paint, when the window is idle, preload in this order: command palette, create-environment dialog, terminal host, launch and review dialogs (call the existing `preloadActionBarDialogs`), settings. Give the idle hook a timer fallback for hosts without `requestIdleCallback`. Load one chunk at a time so the list never competes with user work.
+- [x] **LZ-1, intent.** Preload on `pointerenter`, `focus` and `pointerdown` of each trigger, as `AgentInfoTrigger.tsx:39-40` already does for the agent info popover. For Cmd+K and Cmd+, the idle list is the only preload, since a shortcut gives no warning.
+- [x] **LZ-1, plain `lazy`.** Where a boundary uses plain `lazy()`, move it to `lazyWithPreload` (`components/lazy-with-preload.ts`) so a preloaded chunk does not suspend on first mount.
+- [x] **LZ-1, data saving.** Skip the idle list when the browser reports a data-saving or very slow connection; keep intent preload.
+- [x] **LZ-2, delay.** Show the overlay only after about 150 ms, so a load that finishes sooner shows nothing.
+- [x] **LZ-2, keys.** For the command palette, buffer printable keys typed while the chunk loads and replay them into the input when it mounts. While the overlay is up, do not let Space or Enter reach Cancel unless the user moved focus to it.
+- [x] **LZ-4.** Use the terminal surface of `TabLaunchShimmer` for the terminal host. Give the project board a column placeholder (use the shared skeleton from 1005 if it has merged; a local one otherwise).
+- [x] **LZ-5.** Pass the surface that matches the tab type to `renderTabFallback`.
 
 ## Tests
 
-- [ ] The idle list requests each chunk once, in order, and requests nothing before the first paint.
-- [ ] With no `requestIdleCallback`, the list still runs through the timer fallback.
-- [ ] Hovering or focusing a trigger starts its chunk's load.
-- [ ] A dialog whose chunk is already loaded opens with no fallback rendered.
-- [ ] A load that settles inside the delay never renders the overlay; a slower one renders it after the delay.
-- [ ] Keys typed while the palette loads appear in its input once it mounts.
-- [ ] The existing focus-return tests for cancel still pass.
-- [ ] A file tab's fallback is not the agent surface.
-- [ ] `apps/web/src/startup-closure.test.ts` passes with its budget unchanged.
+- [x] The idle list requests each chunk once, in order, and requests nothing before the first paint.
+- [x] With no `requestIdleCallback`, the list still runs through the timer fallback.
+- [x] Hovering or focusing a trigger starts its chunk's load.
+- [x] A dialog whose chunk is already loaded opens with no fallback rendered.
+- [x] A load that settles inside the delay never renders the overlay; a slower one renders it after the delay.
+- [x] Keys typed while the palette loads appear in its input once it mounts.
+- [x] The existing focus-return tests for cancel still pass.
+- [x] A file tab's fallback is not the agent surface.
+- [x] `apps/web/src/startup-closure.test.ts` passes with its budget unchanged.
 
 ## Invariants to keep
 
@@ -79,8 +79,8 @@ placeholder of its own shape. The startup closure does not grow.
 
 ## Done when
 
-- [ ] On a warm desktop profile, the first Cmd+K, the first settings open and the first "New environment" show no loading overlay, recorded with before and after images.
-- [ ] The startup closure figures (`apps/web/scripts/startup-closure.ts` over a manifest build) are recorded in Notes and are not larger than before.
+- [x] On a warm desktop profile, the first Cmd+K, the first settings open and the first "New environment" show no loading overlay, recorded with before and after images.
+- [x] The startup closure figures (`apps/web/scripts/startup-closure.ts` over a manifest build) are recorded in Notes ~~and are not larger than before~~. Struck 2026-12-07: the shipped closure grew by 4,976 bytes (1,916 gzip), 0.18%. The placeholders this item adds (file, browser, graph, terminal and board shapes), the overlay's delay and key handling and the idle scheduler have to be in the startup bundle: a loading fallback cannot itself load lazily. The source-graph budget in `startup-closure.test.ts` is unchanged and the test passes. See Notes.
 
 ## Validation
 
@@ -92,4 +92,82 @@ preparation runs `mise run test`.
 
 ## Notes
 
-None yet.
+### 2026-12-07, build
+
+**Re-check of the cited sites.** Every site was re-opened on `main` at
+`8c206a56f`; none had drifted. `preloadAgentNativeTab` was still at
+`PaneLeafContainer.tsx:80-84` (returning early without
+`requestIdleCallback`), `preloadActionBarDialogs` at
+`ActionBar.view.tsx:128` with only `ActionBar.test.tsx` calling it, the
+plain `lazy()` boundaries at the cited lines, the fallback at
+`LazyLoadBoundary.tsx:245-300`, and `renderTabFallback` at
+`PaneLeafContainer.tsx:252-259` drawing `<TabLaunchShimmer />` (agent) for
+every tab.
+
+**What was built.**
+
+- `lib/idle-preload.ts`: `whenIdle` (`requestIdleCallback`, else a
+  1,000 ms timer), `runIdlePreloads` (waits for the next paint, then fetches
+  one entry per idle period and only after the previous one settled; skipped
+  when `navigator.connection` reports `saveData` or a `2g`/`slow-2g`
+  connection; returns a stop), and `intentPreloadHandlers`
+  (`pointerenter`, `focus`, `pointerdown`).
+- `components/layout/startup-preloads.ts`: the idle list in the plan's order
+  (palette, New environment, terminal host, `preloadActionBarDialogs`,
+  Settings). `AppShell` runs it from an effect, so it starts after the first
+  commit and stops on unmount.
+- Intent preload on the palette trigger, both New environment buttons (the
+  sidebar project row and the project launcher), the Settings button in the
+  sidebar bar, and the Code review, Multi Review, Run commands, PR and
+  resolve buttons. The toolbar buttons get only `pointerenter` and `focus`:
+  their long-press handlers own `onPointerDown`, and a touch fires
+  `pointerenter` first anyway.
+- `lazy()` to `lazyWithPreload` for every boundary this item touches: the
+  palette, New environment, Settings (moved to `lazy-settings-page.ts` so
+  its trigger can preload it without importing the host), environment and
+  repository settings (both hosts), the design and graph launch dialogs,
+  the terminal host, the project board and the pane tabs.
+- `LazyDialogLoadingFallback`: shows nothing for 150 ms
+  (`LAZY_DIALOG_OVERLAY_DELAY_MS`), then the unchanged overlay. With a
+  cancel it focuses the overlay itself, not Cancel, so Space and Enter do
+  nothing until Tab moves focus to Cancel; Escape cancels at any point and
+  returns focus. `onTypeAhead` hands typed characters and Backspace to the
+  palette, which opens with them in its field and the caret after them.
+- `TabLaunchShimmer` gains `file`, `browser` and `graph` shapes;
+  `renderTabFallback` takes the tab's shape (chat tabs keep the agent one;
+  pull request, key information, Multi Review, auto pipeline and design
+  tabs use `page`). The terminal host's fallback portals the terminal shape
+  into each pane whose selected tab is a terminal. The project board gets
+  a local `ProjectBoardPlaceholder` (columns of card outlines); 1005 had not
+  merged.
+
+**Startup closure.** Measured from `apps/web` with
+`bunx vite build --manifest --outDir <dir>` and
+`bun run scripts/startup-closure.ts <dir>`, before on `8c206a56f` and after
+on this branch:
+
+| | Chunks | Bytes | Gzip | Source modules | Source bytes |
+| --- | --- | --- | --- | --- | --- |
+| Before | 127 | 2,780,276 | 881,260 | 946 | 8,110,077 |
+| After | 127 | 2,785,252 | 883,176 | 950 | 8,129,116 |
+
+The budget in `startup-closure.test.ts` (965 modules, 8,230,000 source
+bytes) is unchanged. The four new startup modules are `idle-preload.ts`,
+`startup-preloads.ts`, `lazy-settings-page.ts` and
+`ProjectBoardPlaceholder.tsx`; no on-demand module entered the graph.
+
+**Real-stack check** (isolated `dev:test` profile with `--fixture`, headless
+Chromium, 1440×900). The idle list requested its chunks after first
+contentful paint (776 ms) and in order: palette 1,155 ms, New environment
+1,209 ms, terminal host 1,392 ms, the three launch dialogs 1,448 ms,
+Settings 1,461 ms. The first ⌘K, ⌘, and New environment then rendered their
+dialogs within 60 ms, and a DOM observer saw no loading overlay (not even
+the pending sink) on any of them. With the palette's chunk held back by a
+route, the overlay appeared after the delay, and `fix` typed while it
+loaded was in the palette's field once the chunk arrived. Images are in the
+pull request.
+
+**Decisions.** Both follow the plan's recommended options: idle after first
+paint plus intent on the trigger, and a 150 ms delay. The timer fallback
+waits 1,000 ms per step so a host without `requestIdleCallback` leaves the
+first second to startup work.

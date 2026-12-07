@@ -1,5 +1,4 @@
 import {
-  lazy,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -9,15 +8,33 @@ import {
   type ComponentProps,
 } from "react";
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
+import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { onAppShortcut } from "@/lib/app-shortcuts";
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import type { ProjectSearchBar as ProjectSearchBarType } from "./ProjectSearchBar";
 import { ProjectSearchTrigger, projectSearchBarClassName } from "./ProjectSearchTrigger";
 
-const ProjectSearchBar = lazy(async () => ({
-  default: (await import("./ProjectSearchBar")).ProjectSearchBar,
-}));
+const ProjectSearchBar = lazyWithPreload(
+  async () => (await import("./ProjectSearchBar")).ProjectSearchBar,
+);
+
+/**
+ * Fetches the command palette's code ahead of its first open (plan item
+ * 1001): from the idle list after first paint, since ⌘K gives no warning,
+ * and when the pointer or focus reaches the trigger.
+ */
+export function preloadProjectSearch(): Promise<unknown> {
+  return ProjectSearchBar.preload();
+}
+
+const triggerIntent = intentPreloadHandlers(preloadProjectSearch);
+
+/** What typing does to the query the palette will open with. */
+function applyTypeAhead(query: string, key: string): string {
+  return key === "Backspace" ? query.slice(0, -1) : query + key;
+}
 
 type ProjectSearchBarProps = Omit<
   ComponentProps<typeof ProjectSearchBarType>,
@@ -47,6 +64,8 @@ export function LazyProjectSearchBar(props: ProjectSearchBarProps) {
     restoreFocusTo: HTMLElement | "trigger" | null;
   } | null>(null);
   const [loaded, setLoaded] = useState(false);
+  /** Keys typed while the palette's code loads; it opens with them in its field. */
+  const [typedAhead, setTypedAhead] = useState("");
   const triggerRef = useRef<HTMLButtonElement>(null);
   const activate = useCallback(() => {
     const active = document.activeElement;
@@ -63,9 +82,13 @@ export function LazyProjectSearchBar(props: ProjectSearchBarProps) {
     activation?.restoreFocusTo === "trigger"
       ? triggerRef.current
       : (activation?.restoreFocusTo ?? null);
+  const dismiss = () => {
+    setActivation(null);
+    setTypedAhead("");
+  };
   const cancel = () => {
     const target = getReturnFocus();
-    setActivation(null);
+    dismiss();
     if (target?.isConnected) target.focus();
   };
 
@@ -89,7 +112,12 @@ export function LazyProjectSearchBar(props: ProjectSearchBarProps) {
     <>
       {!loaded && (
         <div data-testid="project-search-bar" className={projectSearchBarClassName(iconOnly)}>
-          <ProjectSearchTrigger ref={triggerRef} iconOnly={iconOnly} onClick={activate} />
+          <ProjectSearchTrigger
+            ref={triggerRef}
+            iconOnly={iconOnly}
+            onClick={activate}
+            {...triggerIntent}
+          />
         </div>
       )}
       {activation && (
@@ -97,12 +125,18 @@ export function LazyProjectSearchBar(props: ProjectSearchBarProps) {
           loadingFallback={
             <LazyDialogLoadingFallback
               label="Loading search…"
-              onCancel={() => setActivation(null)}
+              onCancel={dismiss}
               getReturnFocus={getReturnFocus}
+              onTypeAhead={(key) => setTypedAhead((query) => applyTypeAhead(query, key))}
             />
           }
         >
-          <ProjectSearchBar {...props} defaultOpen restoreFocusTo={activation.restoreFocusTo} />
+          <ProjectSearchBar
+            {...props}
+            defaultOpen
+            initialQuery={typedAhead}
+            restoreFocusTo={activation.restoreFocusTo}
+          />
           <Committed onCommit={markLoaded} />
         </LazyLoadBoundary>
       )}

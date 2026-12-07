@@ -1,4 +1,5 @@
-import { lazy, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,14 +48,14 @@ import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.app");
 
-const LazyEnvironmentSettingsDialog = lazy(async () => ({
-  default: (await import("@/components/environments/EnvironmentSettingsDialog"))
-    .EnvironmentSettingsDialog,
-}));
+const LazyEnvironmentSettingsDialog = lazyWithPreload(
+  async () =>
+    (await import("@/components/environments/EnvironmentSettingsDialog")).EnvironmentSettingsDialog,
+);
 
-const LazyRepositorySettings = lazy(async () => ({
-  default: (await import("@/components/settings/RepositorySettings")).RepositorySettings,
-}));
+const LazyRepositorySettings = lazyWithPreload(
+  async () => (await import("@/components/settings/RepositorySettings")).RepositorySettings,
+);
 
 /**
  * Renders the dialog `useAppDialogStore` holds, outside every drawer and row,

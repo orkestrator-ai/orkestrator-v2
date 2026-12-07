@@ -57,14 +57,18 @@ for (const dialog of [
       const cancel = page.getByRole("button", { name: "Cancel", exact: true });
 
       await open();
+      // The overlay shows after its delay (plan item 1001). Focus sits on the
+      // overlay, not on Cancel, so Enter typed for the dialog cancels nothing.
       await expect(loading).toBeVisible();
-      await expect(cancel).toBeFocused();
+      await expect(cancel).not.toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(loading).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(loading).toHaveCount(0);
       await expect(trigger).toBeFocused();
 
       await open();
-      await expect(cancel).toBeFocused();
+      await expect(loading).toBeVisible();
       await cancel.click();
       await expect(loading).toHaveCount(0);
       await expect(trigger).toBeFocused();

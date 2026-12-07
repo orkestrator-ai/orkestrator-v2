@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { requestAppShortcut } from "@/lib/app-shortcuts";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
-import { LazyProjectSearchBar } from "./LazyProjectSearchBar";
+import { LazyProjectSearchBar, preloadProjectSearch } from "./LazyProjectSearchBar";
 
 // Plan item 2003: the shell ships the search trigger and the ⌘K handler; the
 // palette's code loads on the first activation and takes over from there.
@@ -40,6 +40,25 @@ describe("LazyProjectSearchBar", () => {
     renderSearch();
     expect(screen.getByRole("button", PALETTE)).toBeTruthy();
     expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+  });
+
+  // Plan item 1001 (LZ-2). Runs before any test here loads the palette's code.
+  test("keys typed while the palette loads appear in its field once it mounts", async () => {
+    renderSearch();
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    act(() => requestAppShortcut("search-projects"));
+    const loading = screen.getByTestId("lazy-dialog-loading");
+    expect(document.activeElement).toBe(loading);
+    for (const key of ["d", "e", "x", "Backspace", "v"]) {
+      fireEvent.keyDown(document.activeElement!, { key });
+    }
+
+    await screen.findByRole("dialog", PALETTE);
+    const field = screen.getByRole("combobox", PALETTE) as HTMLInputElement;
+    expect(field.value).toBe("dev");
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    // The caret follows what was typed; nothing is selected for replacement.
+    expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3]);
   });
 
   test("a click on the trigger opens the palette, and dismissing returns focus to the trigger", async () => {
@@ -79,5 +98,15 @@ describe("LazyProjectSearchBar", () => {
     act(() => requestAppShortcut("search-projects"));
     expect(useUIChromeStore.getState().sidebarOpen).toBe(true);
     expect(await screen.findByRole("dialog", PALETTE)).toBeTruthy();
+  });
+
+  test("once hover has fetched the palette, activating it renders no loading fallback", async () => {
+    renderSearch();
+    const trigger = screen.getByTestId("project-search-trigger");
+    fireEvent.pointerEnter(trigger);
+    await preloadProjectSearch();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", PALETTE)).toBeTruthy();
+    expect(screen.queryByTestId("lazy-dialog-loading") === null).toBe(true);
   });
 });

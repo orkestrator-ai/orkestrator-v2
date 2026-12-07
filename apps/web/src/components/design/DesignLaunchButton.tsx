@@ -1,13 +1,14 @@
-import { lazy, useState } from "react";
+import { useState } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Paintbrush } from "lucide-react";
 import type { CreatableTabType, CreateTabOptions } from "@/contexts/TerminalContext";
 import { Button } from "@/components/ui/button";
 import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 
 // Plan item 2003: the dialog loads on first open, not with the toolbar.
-const DesignWorkspaceDialog = lazy(async () => ({
-  default: (await import("./DesignWorkspaceDialog")).DesignWorkspaceDialog,
-}));
+const DesignWorkspaceDialog = lazyWithPreload(
+  async () => (await import("./DesignWorkspaceDialog")).DesignWorkspaceDialog,
+);
 
 /**
  * Toolbar entry for design workspaces. It stays focusable and enabled whenever

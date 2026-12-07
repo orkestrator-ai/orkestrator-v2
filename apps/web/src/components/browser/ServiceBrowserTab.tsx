@@ -1,5 +1,4 @@
 import {
-  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,6 +7,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import {
   ArrowLeft,
   ArrowRight,
@@ -108,10 +108,10 @@ import { PreviewServicePicker, ReadinessDot } from "./PreviewServicePicker";
 import { commandClient } from "@/lib/node-scope/app-window-scope";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
-const LazyEnvironmentSettingsDialog = lazy(async () => ({
-  default: (await import("@/components/environments/EnvironmentSettingsDialog"))
-    .EnvironmentSettingsDialog,
-}));
+const LazyEnvironmentSettingsDialog = lazyWithPreload(
+  async () =>
+    (await import("@/components/environments/EnvironmentSettingsDialog")).EnvironmentSettingsDialog,
+);
 
 type ServiceTarget = Extract<PreviewTabTarget, { kind: "service" | "intent" }>;
 

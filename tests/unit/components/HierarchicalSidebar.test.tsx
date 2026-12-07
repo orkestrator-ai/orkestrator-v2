@@ -2551,7 +2551,9 @@ describe("HierarchicalSidebar", () => {
     fireEvent.contextMenu(projectButton);
     fireEvent.click(await screen.findByRole("menuitem", { name: "Repository settings" }));
 
-    expect(screen.getByRole("status", { name: "Loading repository settings…" })).toBeTruthy();
+    // The loading overlay stands in at once, though it shows only for a load
+    // slower than its delay (plan item 1001).
+    expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
     // The dialog is a lazily imported chunk now, so resolving it is a real
     // async boundary rather than a render tick. The default 1s waitFor is not
     // enough headroom for that under a loaded parallel suite.

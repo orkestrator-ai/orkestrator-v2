@@ -1,12 +1,17 @@
 import { useMemo, useState } from "react";
 import { ChevronRight, FolderGit2, Plus } from "lucide-react";
-import { LazyCreateEnvironmentFlowDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
+import {
+  LazyCreateEnvironmentFlowDialog,
+  preloadCreateEnvironmentDialog,
+} from "@/components/environments/LazyCreateEnvironmentFlowDialog";
 import { Button } from "@/components/ui/button";
 import { useProjects } from "@/hooks/useProjects";
 import { useUIStore } from "@/stores/uiStore";
 import type { Project } from "@/types";
+import { intentPreloadHandlers } from "@/lib/idle-preload";
 
 const RECENT_PROJECT_LIMIT = 5;
+const newEnvironmentIntent = intentPreloadHandlers(preloadCreateEnvironmentDialog);
 
 export function resolveRecentProjects(projects: Project[], recentProjectIds: string[]): Project[] {
   const projectsById = new Map(projects.map((project) => [project.id, project]));
@@ -110,6 +115,7 @@ export function ProjectLauncherContent({
                 variant="ghost"
                 className="h-auto w-14 shrink-0 rounded-none border-l border-border/80 text-zinc-400 hover:bg-zinc-800 hover:text-foreground"
                 onClick={() => onCreateEnvironment(project.id)}
+                {...newEnvironmentIntent}
                 aria-label={`Create environment for ${project.name}`}
                 title={`Create environment for ${project.name}`}
               >

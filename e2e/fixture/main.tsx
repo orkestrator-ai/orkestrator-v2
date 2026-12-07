@@ -73,6 +73,7 @@ import { DesignAgentLinksFixture, installDesignAgentLinksFixture } from "./Desig
 import { MenuPlacementFixture } from "./MenuPlacementFixture";
 import { KeyboardShortcutsDialog } from "@/components/layout/KeyboardShortcutsDialog";
 import { ComposerIconPickersFixture } from "./ComposerIconPickersFixture";
+import { AcknowledgeActionsFixture } from "./AcknowledgeActionsFixture";
 import { ComposerNarrowToolsFixture } from "./ComposerNarrowToolsFixture";
 import { FeaturesComposeFixture, TerminalComposeFixture } from "./ComposeFramesFixture";
 import { QueuedPromptEditFixture } from "./QueuedPromptEditFixture";
@@ -2312,6 +2313,7 @@ function fixtureForPath() {
       </Suspense>
     );
   if (window.location.pathname === "/composer-icon-pickers") return <ComposerIconPickersFixture />;
+  if (window.location.pathname === "/acknowledge-actions") return <AcknowledgeActionsFixture />;
   if (window.location.pathname === "/composer-narrow-tools") return <ComposerNarrowToolsFixture />;
   if (window.location.pathname === "/features-compose") return <FeaturesComposeFixture />;
   if (window.location.pathname === "/terminal-compose") return <TerminalComposeFixture />;

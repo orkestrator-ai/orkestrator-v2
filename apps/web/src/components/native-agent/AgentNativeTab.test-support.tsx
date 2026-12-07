@@ -223,6 +223,19 @@ export const updateNativeAgentControlsMock = mock(
   async (_input: { update: Record<string, unknown> }) =>
     sessionProjectionMock({ agent: "codex", environmentId: "env-1" }),
 );
+export const resolveNativeAgentInteractionMock = mock(
+  async (input: {
+    interactionId: string;
+  }): Promise<import("@orkestrator/protocol/agent-interactions").AgentInteractionApplyOutcome> => ({
+    result: "applied",
+    interactionId: input.interactionId,
+    sessionId: "claude-session",
+    revision: 2,
+  }),
+);
+const defaultResolveNativeAgentInteraction =
+  resolveNativeAgentInteractionMock.getMockImplementation()!;
+const defaultUpdateNativeAgentControls = updateNativeAgentControlsMock.getMockImplementation()!;
 export const dispatchNativeAgentIntentMock = mock(
   async (
     input: Parameters<typeof realBackend.dispatchNativeAgentIntent>[0],
@@ -257,6 +270,7 @@ export const stopNativeAgentSessionMock = mock(async () =>
     environmentId: "env-1",
   }),
 );
+const defaultStopNativeAgentSession = stopNativeAgentSessionMock.getMockImplementation()!;
 export const defaultProjection = async (input: {
   agent: AgentPlatform;
   environmentId: string;
@@ -922,6 +936,7 @@ export async function installAgentNativeTabFixture() {
     finishPromptQueueMessageEdit: finishPromptQueueMessageEditMock,
     dismissNativeAgentSuggestedPrompt: dismissNativeAgentSuggestedPromptMock,
     updateNativeAgentControls: updateNativeAgentControlsMock,
+    resolveNativeAgentInteraction: resolveNativeAgentInteractionMock,
   }));
   mock.module("@/lib/pane-layout-persistence", () => ({
     ...realPaneLayoutPersistenceSnapshot,
@@ -1013,7 +1028,8 @@ export async function installAgentNativeTabFixture() {
     renameEnvironmentFromPromptMock.mockReset();
     renameEnvironmentFromPromptMock.mockImplementation(async () => {});
     resumeNativeAgentSessionMock.mockClear();
-    stopNativeAgentSessionMock.mockClear();
+    stopNativeAgentSessionMock.mockReset();
+    stopNativeAgentSessionMock.mockImplementation(defaultStopNativeAgentSession);
     stopNativeAgentBackgroundTaskMock.mockClear();
     performNativeAgentSessionActionMock.mockClear();
     steerNativeAgentQueuedPromptMock.mockReset();
@@ -1034,7 +1050,11 @@ export async function installAgentNativeTabFixture() {
       editCommandUnknown("finish_prompt_queue_message_edit"),
     );
     dismissNativeAgentSuggestedPromptMock.mockClear();
-    updateNativeAgentControlsMock.mockClear();
+    // Reset, not cleared: a test may install a deferred or failing answer.
+    updateNativeAgentControlsMock.mockReset();
+    updateNativeAgentControlsMock.mockImplementation(defaultUpdateNativeAgentControls);
+    resolveNativeAgentInteractionMock.mockReset();
+    resolveNativeAgentInteractionMock.mockImplementation(defaultResolveNativeAgentInteraction);
     // Reset, not cleared: a failed test can leave queued once-implementations.
     sessionProjectionMock.mockReset();
     sessionProjectionMock.mockImplementation(defaultProjection);

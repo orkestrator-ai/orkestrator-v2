@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
+import {
+  TOOLTIP_DELAY_MS,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "./tooltip";
 
 describe("TooltipContent", () => {
   afterEach(() => {
@@ -35,5 +41,47 @@ describe("TooltipContent", () => {
     expect(arrow?.classList.contains("border-l")).toBe(false);
     expect(arrow?.classList.contains("border-t")).toBe(false);
     expect(arrow?.classList.contains("border-zinc-700/70")).toBe(true);
+  });
+});
+
+describe("TooltipProvider", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  test("opens after about 300 ms by default", () => {
+    expect(TOOLTIP_DELAY_MS).toBe(300);
+  });
+
+  test("tooltips below a provider share it instead of wrapping their own", async () => {
+    // A tooltip that made its own provider would wait its own 300 ms; one that
+    // joins the shared provider opens on that provider's (here immediate) delay.
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button type="button">First</button>
+          </TooltipTrigger>
+          <TooltipContent>First tip</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button type="button">Second</button>
+          </TooltipTrigger>
+          <TooltipContent>Second tip</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>,
+    );
+
+    fireEvent.pointerMove(screen.getByRole("button", { name: "Second" }), {
+      pointerType: "mouse",
+    });
+    await waitFor(
+      () =>
+        expect(document.body.querySelector('[data-slot="tooltip-content"]')?.textContent).toContain(
+          "Second tip",
+        ),
+      { timeout: TOOLTIP_DELAY_MS / 3 },
+    );
   });
 });

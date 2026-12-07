@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { ArrowUp, FileText, MessageSquareText, Square, X } from "lucide-react";
+import { ArrowUp, FileText, Loader2, MessageSquareText, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
@@ -73,6 +73,12 @@ export interface NativeComposeBarProps {
   primaryControls: ReactNode;
   queue?: NativeComposeQueueState;
   onStop?: () => void | Promise<void>;
+  /**
+   * A stop has been asked for and the turn is still running. The Stop button
+   * reads "Stopping…" until the backend reports the turn over; it stays
+   * pressable so a stop that did not take can be sent again.
+   */
+  isStopping?: boolean;
   showAddressAll?: boolean;
   onAddressAll?: () => void | Promise<void>;
   showSendButton?: boolean;
@@ -113,6 +119,7 @@ export function NativeComposeBar({
   primaryControls,
   queue,
   onStop,
+  isStopping = false,
   showAddressAll = false,
   onAddressAll,
   showSendButton = true,
@@ -369,11 +376,26 @@ export function NativeComposeBar({
                   // submitted, and a prompt the provider has not accepted yet is
                   // one a user may need to stop. Escape stops it too.
                   disabled={!onStop}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-destructive text-white transition-colors hover:bg-destructive/85 disabled:cursor-not-allowed disabled:opacity-50"
+                  data-stopping={isStopping ? "true" : undefined}
+                  aria-busy={isStopping || undefined}
+                  className={cn(
+                    "flex h-7 items-center justify-center gap-1.5 rounded-lg bg-destructive text-white transition-colors hover:bg-destructive/85 disabled:cursor-not-allowed disabled:opacity-50",
+                    isStopping ? "bg-destructive/70 px-2.5 text-xs font-medium" : "w-7",
+                  )}
+                  // The control keeps its name while stopping: it still stops
+                  // the turn if pressed again, and the working indicator
+                  // announces "Stopping…" as a status.
                   title="Stop current query"
                   aria-label="Stop current query"
                 >
-                  <Square className="h-3.5 w-3.5 fill-current" />
+                  {isStopping ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <span>Stopping…</span>
+                    </>
+                  ) : (
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  )}
                 </button>
               ) : null}
 

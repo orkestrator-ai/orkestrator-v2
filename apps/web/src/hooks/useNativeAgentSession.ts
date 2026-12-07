@@ -3190,7 +3190,9 @@ export function useNativeAgentSession<TMessage = unknown>({
         interactionId,
         resolution,
       });
-      await refresh();
+      // The backend has answered, so the card is released now (FB-10f). The
+      // refresh that drops it runs behind; it settles its own failures.
+      void refresh();
       return outcome;
     },
     [scope, identity, refresh],
@@ -3226,7 +3228,7 @@ export function useNativeAgentSession<TMessage = unknown>({
         ...choice,
       });
       if (ruleSaveWarning) toast.warning(ruleSaveWarning);
-      await refresh();
+      void refresh();
       return outcome;
     },
     [scope, identity, refresh],

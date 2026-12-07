@@ -222,6 +222,72 @@ describe("Auto-steer on", () => {
     expect(box.value).toBe("use the helper");
   });
 
+  describe("acknowledged at once (FB-8)", () => {
+    test("clears the box with a sending chip and keeps text typed before the acknowledgement", async () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      sendMessageMock.mockImplementationOnce(async (pipelineId: string, text: string) => {
+        await held;
+        return {
+          ...pipelineStore().getState().pipelines.get(pipelineId)!,
+          pendingUserMessages: [{ id: "queued-1", text, createdAt: "2026-07-29T00:02:00.000Z" }],
+          backendRevision: 12,
+        };
+      });
+      const box = renderComposer(betweenTurns);
+
+      sendText(box, "first message");
+      // Before the backend answers: the box is free and the message shows as sending.
+      expect(box.value).toBe("");
+      const chip = screen.getByTestId("pipeline-composer-sending");
+      expect(chip.textContent).toContain("Sending…");
+      expect(chip.textContent).toContain("first message");
+      expect(box.disabled).toBe(false);
+
+      fireEvent.change(box, { target: { value: "second thought" } });
+      release();
+      await waitFor(() =>
+        expect(screen.queryByTestId("pipeline-composer-sending") === null).toBe(true),
+      );
+      expect(box.value).toBe("second thought");
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    });
+
+    test("a failed send restores its text after anything typed meanwhile and sends nothing again", async () => {
+      let fail!: (error: Error) => void;
+      const held = new Promise<never>((_, reject) => {
+        fail = reject;
+      });
+      sendMessageMock.mockImplementationOnce(() => held);
+      const box = renderComposer(betweenTurns);
+
+      sendText(box, "first message");
+      expect(box.value).toBe("");
+      fireEvent.change(box, { target: { value: "typed meanwhile" } });
+      fail(new Error("queue full"));
+
+      await waitFor(() =>
+        expect(mockToastError).toHaveBeenCalledWith("Failed to send the message", {
+          description: "queue full",
+        }),
+      );
+      expect(box.value).toBe("first message\n\ntyped meanwhile");
+      expect(screen.queryByTestId("pipeline-composer-sending") === null).toBe(true);
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    });
+
+    test("a failed send into an empty box restores the text alone", async () => {
+      sendMessageMock.mockRejectedValueOnce(new Error("offline"));
+      const box = renderComposer(betweenTurns);
+
+      sendText(box, "first message");
+      await waitFor(() => expect(box.value).toBe("first message"));
+      expect(sendMessageMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test("only queues when no turn is running", async () => {
     const box = renderComposer(betweenTurns);
 

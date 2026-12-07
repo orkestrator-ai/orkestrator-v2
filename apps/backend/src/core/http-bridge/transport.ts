@@ -24,6 +24,7 @@ import {
   type ProviderSessionStateSnapshot,
   ProviderSessionFailedError,
   type ProviderTurnInterruption,
+  type ProviderSessionActivity,
   BridgePolicyWideningRefusedError,
   ProviderUnavailableError,
   ProviderUnreachableError,
@@ -399,6 +400,7 @@ function normalizedFailureTime(value: unknown): string | undefined {
 export function throwExplainedTurnFailure(
   agent: ProviderAgent,
   body: Record<string, unknown>,
+  activity?: ProviderSessionActivity,
 ): { interruption: ProviderTurnInterruption; interruptedRequestId?: string } | undefined {
   const interruption = body.interruption === "restart" ? ("restart" as const) : undefined;
   if (body.status !== "error") return undefined;
@@ -416,6 +418,7 @@ export function throwExplainedTurnFailure(
     throw new ProviderSessionFailedError(agent, detail, {
       interruption,
       interruptedRequestId,
+      ...(activity ? { activity } : {}),
       ...(failureKind ? { failureKind } : {}),
     });
   }

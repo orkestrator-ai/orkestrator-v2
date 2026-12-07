@@ -1,3 +1,4 @@
+import { settlePipelineSessionActivity } from "./session-activity.js";
 import { buildPipelineDisputedCheckInput } from "./review-fanout.js";
 /**
  * Agent harness resolution for build pipelines: the cached provider per
@@ -445,9 +446,12 @@ export class BuildPipelineAgents {
       if (unconfirmed.has(sessionId)) {
         session.status = "running";
         delete session.completedAt;
-      } else if (session.status === "running") {
-        session.status = sessionStatus;
-        session.completedAt ??= now;
+      } else {
+        settlePipelineSessionActivity(session);
+        if (session.status === "running") {
+          session.status = sessionStatus;
+          session.completedAt ??= now;
+        }
       }
     }
     return results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));

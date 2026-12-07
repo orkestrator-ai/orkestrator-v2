@@ -89,6 +89,10 @@ import {
   sharedTranscriptRead,
 } from "./session-usage.js";
 import {
+  recordPipelineSessionActivity,
+  settlePipelineSessionActivity,
+} from "./session-activity.js";
+import {
   AmbiguousPromptDispatchError,
   ProviderDispatchPreparationError,
   type BuildPipelineProvider,
@@ -576,6 +580,7 @@ export class BuildPipelineReviewFanout {
         (candidate) => candidate.sessionKey === consolidation.sessionKey,
       );
       if (session) {
+        settlePipelineSessionActivity(session);
         session.status = "idle";
         session.superseded = true;
         delete session.reviewReport;
@@ -1343,6 +1348,8 @@ export class BuildPipelineReviewFanout {
       );
       delete session.completedAt;
       delete session.usageFinalizationPolls;
+      session.turnStartedAt = reviewFanoutNowIso();
+      delete session.awaitingBackgroundWork;
       consolidation.state = "dispatching";
       await this.save(pipeline);
       try {
@@ -1419,6 +1426,7 @@ export class BuildPipelineReviewFanout {
         );
       }
       delete consolidation.idleResultPolls;
+      session.turnStartedAt ??= consolidation.createdAt;
       consolidation.state = "sent";
       delete consolidation.continuationPrompt;
       await this.save(pipeline);
@@ -1432,9 +1440,11 @@ export class BuildPipelineReviewFanout {
       failureKind,
       turnSettled,
       backgroundWorkLive,
+      retainedContinuationRequestIds,
       interruption,
       contextUsage,
       usagePending,
+      activity,
     } = await observeUnattendedSession({
       provider,
       sessionId: consolidation.providerSessionId,
@@ -1455,33 +1465,62 @@ export class BuildPipelineReviewFanout {
     // polls stay conditional. Progress observation reads its own bounded tail
     // on its own cadence.
     const persistDue = this.deps.shouldPersistTranscript(session);
-    const observedStatus = status === "running" || backgroundWorkLive ? "running" : "idle";
+    const backgroundWait =
+      status === "idle" &&
+      (backgroundWorkLive === true || (retainedContinuationRequestIds?.length ?? 0) > 0);
+    const observedStatus = status === "running" || backgroundWait ? "running" : "idle";
     const statusChanged = session.status !== observedStatus;
-    const turnEnded = statusChanged && observedStatus === "idle";
-    const completionChanged = observedStatus === "idle" && session.completedAt === undefined;
-    if (observedStatus === "idle") session.completedAt ??= reviewFanoutNowIso();
+    const waitChanged = session.awaitingBackgroundWork !== (backgroundWait || undefined);
+    const clockMissing = status === "running" && session.turnStartedAt === undefined;
+    if (clockMissing) session.turnStartedAt = consolidation.createdAt;
+    const terminal = observedStatus === "idle";
+    const turnEnded = statusChanged && terminal;
+    const completionChanged = terminal && session.completedAt === undefined;
+    if (terminal) session.completedAt ??= reviewFanoutNowIso();
     if (turnEnded) this.settleConsolidationArtifactTurn(pipeline, consolidation);
-    if (status !== "running" || persistDue || statusChanged) {
+    session.status = observedStatus;
+    if (backgroundWait) session.awaitingBackgroundWork = true;
+    else delete session.awaitingBackgroundWork;
+
+    const transcriptLook = terminal || persistDue || statusChanged || waitChanged;
+    const activityChange = terminal
+      ? settlePipelineSessionActivity(session, activity)
+      : recordPipelineSessionActivity(session, activity, status === "running", transcriptLook);
+    let transcriptChanged = false;
+    let usageChanged = false;
+    if (transcriptLook) {
       const transcript = sharedTranscriptRead(provider, consolidation.providerSessionId);
-      const changed = await this.deps.refreshMovedTranscript(session, provider, {
+      transcriptChanged = await this.deps.refreshMovedTranscript(session, provider, {
         force: turnEnded,
         read: transcript.read,
       });
-      // Usage rides the same cadence as the transcript: every terminal look,
-      // and the persist boundary while the turn runs.
-      const usageChanged = await recordPipelineSessionUsage(
+      usageChanged = await recordPipelineSessionUsage(
         session,
         provider,
         contextUsage,
         transcript.taken(),
       );
-      if (changed || statusChanged || completionChanged || usageChanged) {
-        session.status = observedStatus;
-        session.messagesPersistedAt = reviewFanoutNowIso();
-        await this.save(pipeline);
-      }
+    }
+    if (
+      transcriptChanged ||
+      statusChanged ||
+      waitChanged ||
+      completionChanged ||
+      clockMissing ||
+      usageChanged ||
+      activityChange.changed
+    ) {
+      if (transcriptLook) session.messagesPersistedAt = reviewFanoutNowIso();
+      await this.save(pipeline);
     }
     if (status === "running") {
+      if (consolidation.idleResultPolls !== undefined) {
+        delete consolidation.idleResultPolls;
+        await this.save(pipeline);
+      }
+      return this.observeConsolidationProgress(pipeline, state, provider);
+    }
+    if (backgroundWait) {
       if (consolidation.idleResultPolls !== undefined) {
         delete consolidation.idleResultPolls;
         await this.save(pipeline);
@@ -1524,11 +1563,7 @@ export class BuildPipelineReviewFanout {
       };
     }
 
-    if (
-      status === "idle" &&
-      !backgroundWorkLive &&
-      (await this.prepareWorkerMail(pipeline, consolidation))
-    )
+    if (status === "idle" && (await this.prepareWorkerMail(pipeline, consolidation)))
       return { kind: "working" };
     const result =
       consolidation.resultTransport === "tool-v1"
@@ -1581,13 +1616,6 @@ export class BuildPipelineReviewFanout {
       return { kind: "working" };
     }
     if (!result) {
-      if (backgroundWorkLive) {
-        if (consolidation.idleResultPolls !== undefined) {
-          delete consolidation.idleResultPolls;
-          await this.save(pipeline);
-        }
-        return this.observeConsolidationProgress(pipeline, state, provider);
-      }
       return this.countIdlePoll(
         pipeline,
         state,

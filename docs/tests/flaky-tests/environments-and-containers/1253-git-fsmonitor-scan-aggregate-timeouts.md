@@ -577,3 +577,27 @@ in the address-findings stage.
   November recurrences remains possible. Increasing Bun's deadline did not
   prevent this rejection. No fsmonitor implementation, assertion, timeout or
   skip changed; the default suite remains failed.
+
+## Stage activity review preparation recurrence — 2026-12-07
+
+`mise run flaky:recurrence 1253 --base 8ea4e42d2bce433637f6318d9e990fc11b36e450`
+returned `open`.
+
+- **Branch and base:** `investigate-background-task-d00378c23810-r1`,
+  validated commit `5a5a042204f7cfca663b5bef4aaa805582024697`, merge base
+  `8ea4e42d2bce433637f6318d9e990fc11b36e450`.
+- **Command:** `mise run test:logged -- --name review-default-tests -- mise run test`.
+  The run reported 59,631 passes and 5 failures across the groups.
+- **Failure:** `git fsmonitor > project-home status auto-starts and preserves the configured daemon`
+  failed at 11,403.68 ms when `git fsmonitor--daemon status` rejected after the
+  service status returned. The preparation runner's one-worker retry of the
+  owner had 24 passes and one failure with the same signature at 11,362.44 ms.
+  The validation package recorded a named pass on the merge base.
+- **Isolated rerun:** `mise run test:logged -- --name address-findings-fsmonitor-diagnosis -- mise run test:files -- apps/backend/src/core/git/fsmonitor.test.ts`
+  passed in 3.5 s with the Git implementation and test unchanged.
+- **Evidence:** `validation-05.stderr.txt` in the round's review artifacts and
+  the preparation runner's `rerun-apps-backend-src-core-git-fsmonitor-test-ts.log.gz`.
+  The two-hop import through the pipeline protocol led to the automated
+  attribution. The changed code records stage activity and does not alter
+  the Git subprocess or its configuration. The daemon rejection's cause
+  remains unconfirmed.

@@ -5,6 +5,10 @@ import {
 import { isWorkspaceGitBaseline, type WorkspaceGitBaseline } from "./workspace-guard.js";
 import { isReviewValidationRun, type ReviewValidationRun } from "./review-validation.js";
 import { isPipelineLongCheckList, type PipelineLongCheck } from "./build-pipeline-long-checks.js";
+import {
+  isPipelineSessionActivity,
+  type PipelineSessionActivity,
+} from "./build-pipeline-session-activity.js";
 import { isStructuredReviewReport, type StructuredReviewReport } from "./structured-review.js";
 import { isPersistedReviewPackage, type PersistedReviewPackage } from "./review-workflow.js";
 import {
@@ -932,6 +936,13 @@ export interface PipelineSession {
    * and a user message goes out as a new turn.
    */
   awaitingBackgroundWork?: boolean;
+  /**
+   * What the agent is doing that the transcript does not show: its background
+   * tasks and, while a turn runs, what that turn is busy with. Taken from the
+   * provider snapshot the supervisor reads on each pass, so the stage view can
+   * draw what an interactive tab draws. Bounded; see `PipelineSessionActivity`.
+   */
+  activity?: PipelineSessionActivity;
   /** Earliest next try for a user message the bridge refused during that wait. */
   backgroundMessageRetryAt?: string;
   backgroundMessageRefusal?: string;
@@ -2094,6 +2105,7 @@ function isPipelineSession(value: unknown): value is PipelineSession {
     (value.resultReminderSent === undefined || typeof value.resultReminderSent === "boolean") &&
     (value.awaitingBackgroundWork === undefined ||
       typeof value.awaitingBackgroundWork === "boolean") &&
+    (value.activity === undefined || isPipelineSessionActivity(value.activity)) &&
     (value.backgroundMessageRetryAt === undefined || isIsoDate(value.backgroundMessageRetryAt)) &&
     (value.backgroundMessageRefusal === undefined ||
       typeof value.backgroundMessageRefusal === "string") &&

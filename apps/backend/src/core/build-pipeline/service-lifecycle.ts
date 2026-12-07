@@ -1,4 +1,5 @@
 import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
+import { settlePipelineSessionActivity } from "./session-activity.js";
 import { MAX_LINEAR_PENDING_COMMENTS } from "../storage/index.js";
 import { unsignedLinearFileMarkdown } from "@orkestrator/protocol/linear-files";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -733,6 +734,7 @@ export class BuildPipelineLifecycle {
         try {
           const provider = await this.agents.provider(pipeline, sessionAgent(pipeline, session));
           await provider.abort(session.sdkSessionId);
+          settlePipelineSessionActivity(session);
           session.status = "idle";
           session.completedAt ??= new Date().toISOString();
         } catch (error) {
@@ -1676,6 +1678,7 @@ export class BuildPipelineLifecycle {
       // The pipeline moves to a new session; a failed best-effort abort must
       // not strand the durable request on the obsolete generation.
     }
+    settlePipelineSessionActivity(current);
     current.status = "idle";
     current.completedAt ??= new Date().toISOString();
   }
@@ -1905,6 +1908,7 @@ export class BuildPipelineLifecycle {
             await (
               await this.agents.provider(pipeline, sessionAgent(pipeline, session))
             ).abort(session.sdkSessionId);
+            settlePipelineSessionActivity(session);
             session.status = "idle";
           } catch (error) {
             abortErrors = [error];

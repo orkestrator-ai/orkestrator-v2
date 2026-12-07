@@ -1,4 +1,7 @@
-import { ProviderUnreachableError } from "../agent-provider-contract.js";
+import {
+  ProviderUnreachableError,
+  type ProviderSessionObservation,
+} from "../agent-provider-contract.js";
 import { describe, expect, spyOn, test } from "bun:test";
 import { RecordingEfficiencyObserver } from "../review/efficiency.js";
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
@@ -1059,6 +1062,91 @@ describe("build pipeline multi-model review", () => {
         const after = (await storage.getBuildPipeline(started.id))!.revision;
 
         expect(after).toBe(before);
+      },
+      { transcriptPersistIntervalMs: 60_000 },
+    );
+  });
+
+  test("persists consolidation waits and transitions, throttling output until the transcript boundary", async () => {
+    await withPipeline(
+      async ({ service, storage, read, provider }) => {
+        provider.runningConsolidation = true;
+        const observe = provider.observeSession.bind(provider);
+        let activity: ProviderSessionObservation = {
+          status: "running",
+          activity: { turn: { compacting: true } },
+        };
+        Object.assign(provider, {
+          observeSession: async (id: string) =>
+            id.includes("consolidation") ? activity : observe(id),
+        });
+        const started = await service.start(
+          startInput([
+            { agent: "claude", model: "opus" },
+            { agent: "claude", model: "sonnet" },
+          ]),
+        );
+        await advanceUntil(service, read, started.id, "reviewing");
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+          await service.advanceNow(started.id);
+          if ((await read(started.id)).reviewFanout?.consolidation?.state === "sent") break;
+        }
+        const stage = (snapshot: BuildPipeline) =>
+          snapshot.sessions.find((session) => session.label === "Consolidation")!;
+        const consolidation = async () => stage(await read(started.id));
+        const running = await consolidation();
+        expect(running.turnStartedAt).toBeDefined();
+        expect(running.activity?.turn).toEqual({ compacting: true });
+
+        const task = { id: "compare", status: "running" as const, outputTail: "Started" };
+        activity = {
+          status: "idle",
+          backgroundWorkLive: true,
+          activity: { backgroundTasks: [task] },
+        };
+        await service.advanceNow(started.id);
+        const waiting = await consolidation();
+        expect(waiting).toMatchObject({
+          status: "running",
+          awaitingBackgroundWork: true,
+          activity: { backgroundTasks: [task] },
+        });
+        expect(waiting.activity?.turn).toBeUndefined();
+
+        activity.activity = { backgroundTasks: [{ ...task, outputTail: "Partial output" }] };
+        await service.advanceNow(started.id);
+        expect((await consolidation()).activity?.backgroundTasks).toEqual([task]);
+
+        const completed = { ...task, status: "completed" as const };
+        activity.activity = { backgroundTasks: [completed, { id: "next", status: "running" }] };
+        await service.advanceNow(started.id);
+        const settled = await consolidation();
+        expect(settled.activity?.backgroundTasks).toContainEqual(completed);
+        expect(settled.messagesPersistedAt).toBe(waiting.messagesPersistedAt);
+
+        await rewritePipeline(storage, started.id, (snapshot) => {
+          stage(snapshot).messagesPersistedAt = new Date(Date.now() - 120_000).toISOString();
+        });
+        activity.activity.backgroundTasks![1]!.outputTail = "At the boundary";
+        await service.advanceNow(started.id);
+        expect((await consolidation()).activity?.backgroundTasks?.[1]?.outputTail).toBe(
+          "At the boundary",
+        );
+
+        activity = { status: "running" };
+        await service.advanceNow(started.id);
+        expect((await consolidation()).awaitingBackgroundWork).toBeUndefined();
+
+        // A follow-up reuses the session but must start a new elapsed clock.
+        const old = "2026-12-06T00:00:00.000Z";
+        await rewritePipeline(storage, started.id, (snapshot) => {
+          stage(snapshot).turnStartedAt = old;
+          const dispatch = snapshot.reviewFanout!.consolidation!;
+          dispatch.state = "prepared";
+          dispatch.continuationPrompt = "Finish the review";
+        });
+        await service.advanceNow(started.id);
+        expect(Date.parse((await consolidation()).turnStartedAt!)).toBeGreaterThan(Date.parse(old));
       },
       { transcriptPersistIntervalMs: 60_000 },
     );

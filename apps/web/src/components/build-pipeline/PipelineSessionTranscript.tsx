@@ -23,10 +23,15 @@ import { COMPOSE_COLUMN_CLASS_NAME } from "@/components/chat/NativeComposeBar";
 import { COMPOSE_DOCK_GROUND_CLASS_NAME } from "@/components/chat/NativeComposeDock";
 import { cn } from "@/lib/utils";
 import { NativeMessage } from "@/components/chat/NativeMessage";
+import { AgentTurnStatusRow, agentTurnActivityStatus } from "@/components/chat/AgentTurnStatusRow";
+import { BackgroundTaskChildrenContext } from "@/components/chat/NativeMessage.shared";
+import {
+  useBackgroundTaskRows,
+  useClaudeBackgroundTaskDecorator,
+} from "@/hooks/useAgentBackgroundTasks";
 import { TranscriptSignInOwnerContext } from "@/components/chat/transcript-sign-in-owner";
 import { PipelineSignInCard, type PipelineSignInCardProps } from "./PipelineSignInCard";
 import { stepSignInNeed } from "./pipeline-sign-in";
-import { AgentThinkingIndicator } from "@/components/chat/AgentThinkingIndicator";
 import { VirtualizedMessageList } from "@/components/chat/VirtualizedMessageList";
 import { getNativeMessageSearchText } from "@/components/chat/native-message-search";
 import {
@@ -34,6 +39,7 @@ import {
   type CoalescedRowAliases,
   findPreviousNativeMessage,
 } from "@/lib/chat/native-message-adapters";
+import { isLiveBackgroundTask } from "@/lib/chat/background-task-records";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
 import { StructuredReviewReportView } from "@/components/review/StructuredReviewReportView";
 import { INSPECTOR_SPLIT_MIN_WIDTH_PX } from "@/components/review/MultiReviewInspectorViews";
@@ -284,14 +290,50 @@ export function PipelineSessionTranscript({
   // through the Claude adapter silently drops its subagent and tool-group parts.
   // Snapshots written before per-step harnesses carry no session agent.
   const agentType = session?.agent ?? pipeline.agentType;
+  /*
+   * What the agent is doing beyond its transcript, drawn as the interactive
+   * tab draws it (`useAgentBackgroundTasks`): the supervisor keeps the
+   * provider's task snapshot on the session. A turn that ended while its
+   * background work runs on is settled, as the tab's snapshot would say.
+   */
+  const pipelineActive = !["paused", "complete", "failed"].includes(pipeline.phase);
+  const sessionLive = pipelineActive && session?.status === "running";
+  const recordedTasks = session?.activity?.backgroundTasks;
+  // Older snapshots and unconfirmed aborts can still carry live task states.
+  const backgroundTasks = useMemo(
+    () =>
+      sessionLive
+        ? recordedTasks
+        : recordedTasks?.filter((task) => !isLiveBackgroundTask(task.status)),
+    [recordedTasks, sessionLive],
+  );
+  const turnStartedAt = session?.turnStartedAt ? Date.parse(session.turnStartedAt) : NaN;
+  const decorateClaude = useClaudeBackgroundTaskDecorator(agentType, backgroundTasks, {
+    turnSettled: !sessionLive || session?.awaitingBackgroundWork === true,
+    turnStartedAt: Number.isFinite(turnStartedAt) ? turnStartedAt : undefined,
+  });
+  const transcript = useMemo(
+    () =>
+      agentType
+        ? toPipelineTranscriptRows(
+            session?.messages,
+            agentType,
+            session?.startedAt ?? transcriptFallbackCreatedAt,
+            session?.interactionTranscript,
+            { decorateClaude },
+          )
+        : [],
+    [
+      agentType,
+      decorateClaude,
+      session?.messages,
+      session?.startedAt,
+      session?.interactionTranscript,
+      transcriptFallbackCreatedAt,
+    ],
+  );
   const stageRows = useMemo(() => {
     if (!agentType) return [];
-    const transcript = toPipelineTranscriptRows(
-      session?.messages,
-      agentType,
-      session?.startedAt ?? transcriptFallbackCreatedAt,
-      session?.interactionTranscript,
-    );
     if (session?.phase === "package-preparation") {
       return hideMachineOutputText(transcript, {
         stripTrailingPayload: true,
@@ -320,23 +362,21 @@ export function PipelineSessionTranscript({
       );
     }
     return transcript;
-  }, [
-    agentType,
-    reviewReport,
-    session?.messages,
-    session?.phase,
-    session?.startedAt,
-    session?.interactionTranscript,
-    structuredResultAccepted,
-    transcriptFallbackCreatedAt,
-  ]);
+  }, [agentType, reviewReport, session?.phase, structuredResultAccepted, transcript]);
   // Records are parsed afresh on every read, so a coalesced run's surviving id
   // is remembered by member id here. Merged after the rows above are hidden, so
   // tool runs either side of a withheld document become one block.
   const [coalescedAliases] = useState<CoalescedRowAliases>(() => new Map());
-  const stageTranscript = useMemo(
+  const coalescedRows = useMemo(
     () => coalesceAdjacentToolMessages(stageRows, coalescedAliases),
     [coalescedAliases, stageRows],
+  );
+  // A card for each task the transcript has no row for, and each agent's own
+  // tasks listed under its card.
+  const { messages: stageTranscript, childBackgroundTasks } = useBackgroundTaskRows(
+    coalescedRows,
+    backgroundTasks,
+    true,
   );
   /*
    * The stage session's own key owns what its agent publishes, in the
@@ -360,10 +400,7 @@ export function PipelineSessionTranscript({
 
   const displayedAgent = session?.agent ?? pipeline.agentType;
   const agentLabel = findNativeAgentAdapter(displayedAgent)?.label ?? displayedAgent;
-  const pipelineActive = !["paused", "complete", "failed"].includes(pipeline.phase);
-  // Pause/cancel abort errors can leave a session at "running" after the
-  // pipeline itself has stopped, so the footer only shimmers while it runs.
-  const showThinking = visible && pipelineActive && session?.status === "running";
+  const showThinking = visible && sessionLive;
   const composerState = usePipelineMessageComposer({
     pipeline,
     session,
@@ -462,86 +499,95 @@ export function PipelineSessionTranscript({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col">
           <RichTranscriptScopeContext.Provider value={scope}>
-            <TranscriptSignInOwnerContext.Provider
-              value={signInCard ? signInNeed?.rowId : undefined}
-            >
-              <VirtualizedMessageList
-                messages={messages}
-                computeItemKey={(_index, message) => message.id}
-                resolvePreviousMessage={findPreviousNativeMessage}
-                renderMessage={(_index, message, previous) => (
-                  <NativeMessage
-                    message={message}
-                    previousMessage={previous}
-                    assistantLabel={agentLabel}
-                    containerId={containerId}
-                    agentExpansionScope={environmentId}
-                    platform={isAgentPlatform(displayedAgent) ? displayedAgent : undefined}
-                  />
-                )}
-                emptyState={
-                  <div className="py-12 text-center text-sm text-muted-foreground">
-                    {!session
-                      ? "Waiting for the backend to start a build stage."
-                      : transcriptUnavailable
-                        ? "The stored transcript for this stage could not be read."
-                        : transcriptStale && session.messages === undefined
-                          ? "Loading this stage's transcript…"
-                          : session.status === "running"
-                            ? "This stage is running. Its authoritative transcript will appear here as it is synchronized."
-                            : "No text transcript was produced for this stage."}
-                  </div>
-                }
-                header={
-                  (session?.transcript && !session.transcript.complete) ||
-                  session?.transcriptCheckpointError ? (
-                    <div className="px-3 py-2 text-center text-[11px] text-muted-foreground @sm:px-6">
-                      {session.transcript && !session.transcript.complete ? (
-                        <p>
-                          {session.transcript.omittedMessages ?? "Some"}{" "}
-                          {session.transcript.omittedMessages === 1
-                            ? "message was"
-                            : "messages were"}{" "}
-                          not kept in the stored transcript because of its size limit.
-                        </p>
-                      ) : null}
-                      {session.transcriptCheckpointError ? (
-                        <p>The newest messages of this stage could not be stored yet.</p>
-                      ) : null}
+            <BackgroundTaskChildrenContext.Provider value={childBackgroundTasks}>
+              <TranscriptSignInOwnerContext.Provider
+                value={signInCard ? signInNeed?.rowId : undefined}
+              >
+                <VirtualizedMessageList
+                  messages={messages}
+                  computeItemKey={(_index, message) => message.id}
+                  resolvePreviousMessage={findPreviousNativeMessage}
+                  renderMessage={(_index, message, previous) => (
+                    <NativeMessage
+                      message={message}
+                      previousMessage={previous}
+                      assistantLabel={agentLabel}
+                      containerId={containerId}
+                      agentExpansionScope={environmentId}
+                      platform={isAgentPlatform(displayedAgent) ? displayedAgent : undefined}
+                    />
+                  )}
+                  emptyState={
+                    <div className="py-12 text-center text-sm text-muted-foreground">
+                      {!session
+                        ? "Waiting for the backend to start a build stage."
+                        : transcriptUnavailable
+                          ? "The stored transcript for this stage could not be read."
+                          : transcriptStale && session.messages === undefined
+                            ? "Loading this stage's transcript…"
+                            : session.status === "running"
+                              ? "This stage is running. Its authoritative transcript will appear here as it is synchronized."
+                              : "No text transcript was produced for this stage."}
                     </div>
-                  ) : undefined
-                }
-                footer={
-                  showReviewReport || showThinking || signInCard ? (
-                    <>
-                      {signInCard}
-                      {showReviewReport ? (
-                        <div className="px-3 py-3 @sm:px-6">{reviewReportView}</div>
-                      ) : null}
-                      {showThinking ? (
-                        <div className="px-2 @sm:px-4">
-                          <div className="chat-status-row mx-auto max-w-3xl min-w-0">
-                            {session?.awaitingBackgroundWork ? (
-                              <span role="status" className="agent-thinking-shimmer text-xs">
-                                {agentLabel} is waiting on background work…
-                              </span>
-                            ) : (
-                              <AgentThinkingIndicator agentName={agentLabel} />
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                    </>
-                  ) : undefined
-                }
-                scrollProps={scrollProps}
-                virtuosoRef={virtuosoRef}
-                find={{
-                  isActive: ownsGlobalShortcuts && visible,
-                  getSearchText: getNativeMessageSearchText,
-                }}
-              />
-            </TranscriptSignInOwnerContext.Provider>
+                  }
+                  header={
+                    (session?.transcript && !session.transcript.complete) ||
+                    session?.transcriptCheckpointError ? (
+                      <div className="px-3 py-2 text-center text-[11px] text-muted-foreground @sm:px-6">
+                        {session.transcript && !session.transcript.complete ? (
+                          <p>
+                            {session.transcript.omittedMessages ?? "Some"}{" "}
+                            {session.transcript.omittedMessages === 1
+                              ? "message was"
+                              : "messages were"}{" "}
+                            not kept in the stored transcript because of its size limit.
+                          </p>
+                        ) : null}
+                        {session.transcriptCheckpointError ? (
+                          <p>The newest messages of this stage could not be stored yet.</p>
+                        ) : null}
+                      </div>
+                    ) : undefined
+                  }
+                  footer={
+                    showReviewReport || showThinking || signInCard ? (
+                      <>
+                        {signInCard}
+                        {showReviewReport ? (
+                          <div className="px-3 py-3 @sm:px-6">{reviewReportView}</div>
+                        ) : null}
+                        {showThinking ? (
+                          <AgentTurnStatusRow
+                            agentLabel={agentLabel}
+                            statusLabel={
+                              session?.awaitingBackgroundWork ? (
+                                <span role="status" className="agent-thinking-shimmer text-xs">
+                                  {agentLabel} is waiting on background work…
+                                </span>
+                              ) : (
+                                agentTurnActivityStatus(agentLabel, session?.activity?.turn)
+                              )
+                            }
+                            // The model turn's clock; a background wait has no turn to time.
+                            elapsedStartedAt={
+                              session?.awaitingBackgroundWork || !Number.isFinite(turnStartedAt)
+                                ? undefined
+                                : turnStartedAt
+                            }
+                          />
+                        ) : null}
+                      </>
+                    ) : undefined
+                  }
+                  scrollProps={scrollProps}
+                  virtuosoRef={virtuosoRef}
+                  find={{
+                    isActive: ownsGlobalShortcuts && visible,
+                    getSearchText: getNativeMessageSearchText,
+                  }}
+                />
+              </TranscriptSignInOwnerContext.Provider>
+            </BackgroundTaskChildrenContext.Provider>
           </RichTranscriptScopeContext.Provider>
         </div>
         {visible && (composer || !isAtBottom) && (

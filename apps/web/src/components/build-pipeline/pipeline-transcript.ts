@@ -22,6 +22,7 @@
  * every view of a stored transcript that uses this adapter draws it the same way.
  */
 
+import { BACKGROUND_TASK_ID_MAX_LENGTH } from "@orkestrator/protocol/native-agent";
 import type {
   BuildPipelineAgent,
   PipelineInteractionTranscriptEntry,
@@ -101,6 +102,11 @@ function asBackgroundTaskStatus(value: unknown): NativeBackgroundTaskStatus | un
     BACKGROUND_TASK_STATUSES.has(value as NativeBackgroundTaskStatus)
     ? (value as NativeBackgroundTaskStatus)
     : undefined;
+}
+
+function asBoundedId(value: unknown): string | undefined {
+  const id = asString(value);
+  return id && id.length <= BACKGROUND_TASK_ID_MAX_LENGTH ? id : undefined;
 }
 
 function asBackgroundTask(value: unknown): NativeBackgroundTask | undefined {
@@ -269,6 +275,9 @@ function toNativePart(value: unknown): NativeMessagePart | null {
     subagentReasoningEffort: asString(raw.subagentReasoningEffort),
     isMcpTool: raw.isMcpTool === true ? true : undefined,
     mcpServerName: asString(raw.mcpServerName),
+    // The task a launch row started. Without it the stage cannot join the
+    // task snapshot onto its launch, and shows the task twice.
+    backgroundTaskId: asBoundedId(raw.backgroundTaskId),
     backgroundTask: asBackgroundTask(raw.backgroundTask),
     taskSnapshot: asTaskSnapshot(raw.taskSnapshot),
     // Deferred bodies (lightweight reviewer transcripts): resolved on expand
@@ -486,27 +495,37 @@ export function toPipelineTranscript(
  * merge is safest as one pass over the final list: a second pass sharing an
  * alias map would prune the members the first pass recorded.
  */
+export interface PipelineTranscriptRowOptions {
+  /**
+   * Joins Claude's background-task snapshot onto its rows, as the interactive
+   * tab does (`useClaudeBackgroundTaskDecorator`). It runs on the whole
+   * transcript's Claude rows at once, before they are grouped for display:
+   * grouping nests an Agent launch inside its task group, where the join can
+   * no longer find it.
+   */
+  decorateClaude?: (messages: NativeMessage[]) => NativeMessage[];
+}
+
 export function toPipelineTranscriptRows(
   messages: unknown[] | undefined,
   agentType: BuildPipelineAgent,
   fallbackCreatedAt: string,
   interactions: readonly PipelineInteractionTranscriptEntry[] = [],
+  options: PipelineTranscriptRowOptions = {},
 ): NativeMessage[] {
-  const transcript: NativeMessage[] = [];
+  let transcript: NativeMessage[] = [];
+  /** Claude rows awaiting the task join and grouping, by their place in `transcript`. */
+  const claudeRows: Array<{ at: number; message: ClaudeMessage }> = [];
+  const skewNotices = new Set<NativeMessage>();
   let hasSeenProviderEntry = false;
   const shownMailIds = new Set<string>();
   /** The current run of entries this renderer cannot show, awaiting its notice. */
   let skipped: { kind: TranscriptSkewKind; count: number; anchor: string } | null = null;
   const flushSkipped = () => {
     if (!skipped) return;
-    transcript.push(
-      transcriptSkewNoticeMessage({
-        ...skipped,
-        // The time of the row it follows, so the merge with interaction
-        // entries below leaves it where the skipped entries were.
-        createdAt: transcript[transcript.length - 1]?.createdAt ?? fallbackCreatedAt,
-      }),
-    );
+    const notice = transcriptSkewNoticeMessage({ ...skipped, createdAt: fallbackCreatedAt });
+    transcript.push(notice);
+    skewNotices.add(notice);
     skipped = null;
   };
 
@@ -563,9 +582,7 @@ export function toPipelineTranscriptRows(
         createdAt,
         ...(modelId ? { modelId } : {}),
       };
-      transcript.push(
-        ...normalizeClaudeMessagesForDisplay([claudeMessage]).filter(hasRenderableContent),
-      );
+      claudeRows.push({ at: transcript.length, message: claudeMessage });
       return;
     }
 
@@ -578,9 +595,21 @@ export function toPipelineTranscriptRows(
       ...(modelId ? { modelId } : {}),
       ...(asString(raw.turnId) ? { turnId: asString(raw.turnId) } : {}),
     };
-    transcript.push(...normalizeNativeMessages([message]).filter(hasRenderableContent));
+    const rows = normalizeNativeMessages([message]).filter(hasRenderableContent);
+    transcript.push(...rows);
   });
   flushSkipped();
+  if (claudeRows.length > 0) transcript = withClaudeRows(transcript, claudeRows, options);
+  if (skewNotices.size > 0) {
+    // Claude's display blocks can have later clocks than their raw message.
+    // Anchor notices after display splitting so the interaction merge keeps them in place.
+    let lastCreatedAt = fallbackCreatedAt;
+    transcript = transcript.map((row) => {
+      if (skewNotices.has(row)) return { ...row, createdAt: lastCreatedAt };
+      lastCreatedAt = row.createdAt ?? lastCreatedAt;
+      return row;
+    });
+  }
 
   if (interactions.length === 0) return transcript;
 
@@ -632,6 +661,31 @@ export function toPipelineTranscriptRows(
   // a stage belongs beside the work it interrupted, not below the stage's last
   // message with an earlier timestamp than everything above it.
   return mergeByCreatedAt(transcript, interactionMessages);
+}
+
+/** Places the Claude rows, task-joined and grouped, back where they were read. */
+function withClaudeRows(
+  transcript: NativeMessage[],
+  claudeRows: ReadonlyArray<{ at: number; message: ClaudeMessage }>,
+  options: PipelineTranscriptRowOptions,
+): NativeMessage[] {
+  const source = claudeRows.map(({ message }) => message);
+  const joined = options.decorateClaude
+    ? (options.decorateClaude(source as unknown as NativeMessage[]) as unknown as ClaudeMessage[])
+    : source;
+  const result: NativeMessage[] = [];
+  let next = 0;
+  for (let index = 0; index <= transcript.length; index += 1) {
+    for (; next < claudeRows.length && claudeRows[next]!.at === index; next += 1) {
+      result.push(
+        ...normalizeClaudeMessagesForDisplay([joined[next] ?? source[next]!]).filter(
+          hasRenderableContent,
+        ),
+      );
+    }
+    if (index < transcript.length) result.push(transcript[index]!);
+  }
+  return result;
 }
 
 /**

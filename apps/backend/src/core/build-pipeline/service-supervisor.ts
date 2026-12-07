@@ -8,6 +8,10 @@ import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failu
 import { randomUUID } from "node:crypto";
 import { dispatchWorkerMailTurn } from "./worker-mail.js";
 import {
+  recordPipelineSessionActivity,
+  settlePipelineSessionActivity,
+} from "./session-activity.js";
+import {
   dispatchUserMessageDuringBackgroundWork,
   userMessageDueDuringBackgroundWork,
 } from "./service-user-messages.js";
@@ -729,6 +733,7 @@ export class BuildPipelineSupervisor {
       interruption,
       contextUsage,
       usagePending,
+      activity,
     } = observed.status;
     // Only the harness that was recorded as unreachable can clear its own
     // reconnect attempt. A stage transition resolves the *next* step's provider
@@ -753,6 +758,7 @@ export class BuildPipelineSupervisor {
       throw new Error(`The ${session.label.toLowerCase()} is no longer available`);
     }
     if (status === "error") {
+      settlePipelineSessionActivity(session, activity);
       // Usage must survive failure handling, including when the transcript is
       // unreadable. Meter the observation independently of that best-effort read.
       await recordPipelineSessionUsage(session, provider, contextUsage, undefined);
@@ -895,6 +901,10 @@ export class BuildPipelineSupervisor {
       } else {
         clearBackgroundWait(session);
       }
+      // What the stage view draws beside the transcript: task cards and the
+      // turn's status line. A task starting or settling shows at once; output
+      // and token movement waits for the persist boundary below.
+      const activityChange = recordPipelineSessionActivity(session, activity, status === "running");
       // Viewers read the committed copy, which only a save changes, so the
       // transcript is looked at only when this pass may save it: a status
       // change, the persist boundary, or a shown stall warning that movement
@@ -902,10 +912,11 @@ export class BuildPipelineSupervisor {
       // bounded probe shows it moved since that committed copy.
       const persistDue = this.shouldPersistTranscript(session);
       const transcript = sharedTranscriptRead(provider, session.sdkSessionId);
-      const transcriptChanged =
-        statusChanged || waitChanged || persistDue || pipeline.stallWarning !== undefined
-          ? await this.refreshMovedTranscript(session, provider, { read: transcript.read })
-          : false;
+      const transcriptLook =
+        statusChanged || waitChanged || persistDue || pipeline.stallWarning !== undefined;
+      const transcriptChanged = transcriptLook
+        ? await this.refreshMovedTranscript(session, provider, { read: transcript.read })
+        : false;
       // Live usage, so a running node shows what the turn has cost so far.
       // Like a transcript delta it waits for the persist boundary below.
       const usageChanged = await recordPipelineSessionUsage(
@@ -941,9 +952,10 @@ export class BuildPipelineSupervisor {
         statusChanged ||
         waitChanged ||
         warningChanged ||
-        ((transcriptChanged || usageChanged) && persistDue)
+        activityChange.transition ||
+        ((transcriptChanged || usageChanged || activityChange.changed) && persistDue)
       ) {
-        session.messagesPersistedAt = new Date().toISOString();
+        if (transcriptLook) session.messagesPersistedAt = new Date().toISOString();
         await this.ctx.save(pipeline, record.revision);
       }
       return;
@@ -951,7 +963,7 @@ export class BuildPipelineSupervisor {
 
     const wasRunning = session.status === "running";
     session.status = "idle";
-    clearBackgroundWait(session);
+    const activityChanged = settlePipelineSessionActivity(session, activity).changed;
     const completionChanged = session.completedAt === undefined;
     session.completedAt ??= new Date().toISOString();
     delete pipeline.stallWarning;
@@ -991,6 +1003,7 @@ export class BuildPipelineSupervisor {
       completionChanged ||
       transcriptChanged ||
       usageChanged ||
+      activityChanged ||
       previousUsagePolls !== session.usageFinalizationPolls
     ) {
       // The turn is over, so this is the final transcript. Persist it now

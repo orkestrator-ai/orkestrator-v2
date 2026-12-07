@@ -1,3 +1,4 @@
+import { settlePipelineSessionActivity } from "./session-activity.js";
 /**
  * Build pipeline stage completion and recovery: structured-result waits and
  * repair, verification and pull-request outcomes, terminal reconciliation with
@@ -1306,6 +1307,7 @@ export class BuildPipelineRecovery {
       sessionId: session.sdkSessionId,
       requestId: pending.interactionId,
     };
+    settlePipelineSessionActivity(session);
     session.status = "error";
     session.error = boundedPipelineSessionError(pipeline.error);
     pipeline.phase = "failed";

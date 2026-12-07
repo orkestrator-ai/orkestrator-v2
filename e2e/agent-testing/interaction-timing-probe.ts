@@ -33,6 +33,8 @@ export interface ResultCondition {
 export interface ProbeReading {
   /** The input event's own timestamp, page clock. */
   inputAt: number | null;
+  /** A condition was already visible when the trusted input arrived. */
+  resultBeforeInput: boolean;
   /** Per condition: after the frame that showed it was rendered, page clock. */
   resultAt: Array<number | null>;
   /** Event Timing: input to the first paint after its handlers, when reported. */
@@ -62,6 +64,7 @@ function probeScript() {
   };
   type Reading = {
     inputAt: number | null;
+    resultBeforeInput: boolean;
     resultAt: Array<number | null>;
     eventDurationMs: number | null;
     inputDelayMs: number | null;
@@ -86,7 +89,7 @@ function probeScript() {
   const rendered = (element: Element) =>
     element.isConnected &&
     element.getClientRects().length > 0 &&
-    ((element as HTMLElement).checkVisibility?.({ visibilityProperty: true }) ?? true);
+    (element.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ?? true);
 
   const holds = (condition: Condition) => {
     const matches = Array.from(document.querySelectorAll(condition.selector)).filter((element) => {
@@ -106,12 +109,13 @@ function probeScript() {
     timeoutMs: number;
     first: boolean;
     inputAt: number | null;
+    resultBeforeInput: boolean;
     inputType: string | null;
     deadline: number;
     resultAt: Array<number | null>;
     frame: number | null;
     observer: MutationObserver | null;
-    confirming: boolean;
+    frameCandidates: Set<number> | null;
     timer: ReturnType<typeof setTimeout> | null;
     resolve: () => void;
     done: Promise<void>;
@@ -132,21 +136,27 @@ function probeScript() {
       current.resultAt[index] === null && holds(condition) ? [index] : [],
     );
 
-  const confirm = (current: NonNullable<typeof state>, candidates: number[]) => {
-    current.confirming = true;
+  const poll = () => {
+    const current = state;
+    if (!current || current.finished) return;
+    current.frame = null;
+    const candidates = new Set(candidatesFor(current));
+    current.frameCandidates = candidates;
+    // Every frame gets a confirmation task, even when our callback ran before
+    // the application's callback that exposes the result in this same frame.
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {
       channel.port1.close();
       channel.port2.close();
       if (state !== current || current.finished) return;
-      current.confirming = false;
+      current.frameCandidates = null;
       const at = performance.now();
       if (at > current.deadline) {
         finish();
         return;
       }
-      for (const index of candidates) {
-        if (!holds(current.conditions[index]!)) continue;
+      for (const index of candidatesFor(current)) {
+        if (!candidates.has(index)) continue;
         current.resultAt[index] = at;
         if (current.first) break;
       }
@@ -160,25 +170,11 @@ function probeScript() {
     channel.port2.postMessage(null);
   };
 
-  const poll = () => {
-    const current = state;
-    if (!current || current.finished) return;
-    current.frame = null;
-    const candidates = candidatesFor(current);
-    if (candidates.length) confirm(current, candidates);
-    else current.frame = requestAnimationFrame(poll);
-  };
-
   const onMutation = () => {
     const current = state;
-    if (!current || current.finished || current.confirming || !candidatesFor(current).length)
-      return;
-    if (current.frame !== null) cancelAnimationFrame(current.frame);
-    current.confirming = true;
-    current.frame = requestAnimationFrame(() => {
-      current.confirming = false;
-      poll();
-    });
+    if (!current?.frameCandidates || current.finished) return;
+    // A mutation from a later animation callback still belongs to this frame.
+    for (const index of candidatesFor(current)) current.frameCandidates.add(index);
   };
 
   const onInput = (event: Event) => {
@@ -186,6 +182,11 @@ function probeScript() {
     // A chord's modifier arrives first; the input is the key that completes it.
     if (event instanceof KeyboardEvent && ["Meta", "Control", "Shift", "Alt"].includes(event.key))
       return;
+    if (state.conditions.some(holds)) {
+      state.resultBeforeInput = true;
+      finish();
+      return;
+    }
     state.inputAt = event.timeStamp;
     state.inputType = event.type;
     state.deadline = event.timeStamp + state.timeoutMs;
@@ -214,12 +215,13 @@ function probeScript() {
         timeoutMs,
         first,
         inputAt: null,
+        resultBeforeInput: false,
         inputType: null,
         deadline: Infinity,
         resultAt: conditions.map(() => null),
         frame: null,
         observer: null,
-        confirming: false,
+        frameCandidates: null,
         timer: null,
         resolve,
         done,
@@ -249,6 +251,7 @@ function probeScript() {
       }
       return {
         inputAt: current.inputAt,
+        resultBeforeInput: current.resultBeforeInput,
         resultAt: [...current.resultAt],
         eventDurationMs: entry ? entry.duration : null,
         inputDelayMs: entry ? entry.processingStart - entry.startTime : null,
@@ -259,8 +262,15 @@ function probeScript() {
 }
 
 /** Installs the probe in every page the context opens from now on. */
-export async function installInteractionProbe(context: BrowserContext): Promise<void> {
-  await context.addInitScript(probeScript);
+export async function installInteractionProbe(
+  context: BrowserContext,
+  beforeProbe?: () => void,
+): Promise<void> {
+  // Playwright does not order separate init scripts. Fixture setup and the
+  // probe must run in the same script when the fixture supplies browser APIs.
+  await context.addInitScript(
+    beforeProbe ? { content: `(${beforeProbe})();(${probeScript})();` } : probeScript,
+  );
 }
 
 export interface TimedResult {
@@ -297,6 +307,8 @@ export async function timeInteraction(
   } finally {
     await page.evaluate(() => window.__interactionProbe?.finish()).catch(() => undefined);
   }
+  if (reading.resultBeforeInput)
+    throw new Error("the result of this interaction already showed before its input");
   if (reading.inputAt === null) throw new Error("the interaction's input never reached the page");
   const inputAt = reading.inputAt;
   return {

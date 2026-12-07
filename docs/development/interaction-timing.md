@@ -60,8 +60,10 @@ Each command:
 4. prints the table and the path of the JSON report.
 
 The dedicated Playwright config also runs fixture regressions for transient
-results, trusted input and deadlines, Event Timing delivery, terminal output,
-user rows and authenticated reporter errors.
+and one-frame results, trusted input and deadlines, Event Timing delivery,
+terminal output, user rows and authenticated reporter errors. CI runs these
+same synthetic fixtures in Chromium without starting a profile, through
+`e2e/agent-testing/playwright.interaction-probe.config.ts`.
 
 The command fails if a fixture regression fails, an interaction step fails,
 or an interaction never shows its result in any run. The table counts
@@ -111,12 +113,13 @@ in each page; nothing is added to the application.
 
 - **Start:** the `timeStamp` of the trusted `pointerdown` or `keydown` that
   starts the interaction (a chord's modifier is skipped). Time the event
-  waited behind other main-thread work therefore counts.
+  waited behind other main-thread work therefore counts. If any result is
+  already visible when the trusted input arrives, the sample is rejected.
 - **Result:** a mutation observer and animation-frame checks look for the
-  visible result. A
-  message-channel task after the frame verifies that the result still holds
-  and records its timestamp. A result after the deadline is a timeout. The
-  deadline starts at the input event's timestamp.
+  visible result, including changes made by application callbacks in the
+  same frame. A message-channel task after the frame verifies that the
+  result still holds and records its timestamp. A result after the deadline
+  is a timeout. The deadline starts at the input event's timestamp.
 - **Event Timing:** alongside, the report keeps each input's Event Timing
   duration (input to the first paint after its handlers) and input delay.
   Chromium reports an entry only for events of 16 ms and longer, rounded to
@@ -176,8 +179,10 @@ screenshots off, and pass through the artifact sanitizer.
   modules. A first use loads many small modules rather than a production
   chunk, so cold figures (and slow-link cold figures above all) are larger
   than a packaged build's. Compare runs with each other, not with production.
-- "Rendered" means the result's element has a layout box and is visible. The
-  terminal switches require a fixture marker in the active xterm.js rows.
+- "Rendered" means the result's element has a layout box and is visible.
+  Fully transparent elements and elements under fully transparent ancestors
+  do not qualify. Terminal switches require a fixture marker in the active
+  xterm.js rows.
   Opening a file waits for the editor's first line. Streaming typing samples
   enter the report only when visible assistant deltas bracket the batch and
   the fixture stream stays active.

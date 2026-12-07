@@ -23,7 +23,7 @@ test("uses trusted input and records only a result that survives its frame", asy
   await openFixture(page, '<button>Go</button><div id="result" hidden>Result</div>');
   await page.evaluate(() => {
     document.querySelector("button")!.addEventListener("keydown", (event) => {
-      if (!event.isTrusted) return;
+      if (!event.isTrusted || event.key !== "Enter") return;
       const result = document.querySelector<HTMLElement>("#result")!;
       result.hidden = false;
       requestAnimationFrame(() => {
@@ -81,11 +81,95 @@ test("uses the trusted input deadline even if the input action finishes late", a
   expect(timed.durationsMs).toEqual([null]);
 });
 
+test("records a result shown by an animation callback for exactly one frame", async ({
+  context,
+  page,
+}) => {
+  await installInteractionProbe(context);
+  await openFixture(page, '<button>Go</button><p id="result" hidden>Result</p>');
+  await page.evaluate(() => {
+    const result = document.querySelector<HTMLElement>("#result")!;
+    document.querySelector("button")!.addEventListener("keydown", (event) => {
+      requestAnimationFrame(() => {
+        result.hidden = false;
+        result.dataset.shownAfter = String(performance.now() - event.timeStamp);
+        requestAnimationFrame(() => {
+          result.hidden = true;
+          result.dataset.hiddenAfter = String(performance.now() - event.timeStamp);
+        });
+      });
+    });
+  });
+  const timed = await timeInteraction(
+    page,
+    [{ selector: "#result" }],
+    () => page.getByRole("button").press("Enter"),
+    2_000,
+  );
+  const result = page.locator("#result");
+  await expect(result).toBeHidden();
+  const { shownAfter, hiddenAfter } = await result.evaluate((element) => element.dataset);
+  expect(timed.durationsMs[0]).toBeGreaterThanOrEqual(Number(shownAfter));
+  expect(timed.durationsMs[0]).toBeLessThan(Number(hiddenAfter));
+});
+
+test("rejects a result that appeared after arming and before trusted input", async ({
+  context,
+  page,
+}) => {
+  await installInteractionProbe(context);
+  await openFixture(page, '<button>Go</button><p id="result" hidden>Result</p>');
+  await expect(
+    timeInteraction(
+      page,
+      [{ selector: "#result" }],
+      async () => {
+        await page.evaluate(() => {
+          document.querySelector<HTMLElement>("#result")!.hidden = false;
+        });
+        await page.getByRole("button").press("Enter");
+      },
+      2_000,
+    ),
+  ).rejects.toThrow("already showed before its input");
+});
+
+test("waits for a fully transparent ancestor to become visible", async ({ context, page }) => {
+  await installInteractionProbe(context);
+  await openFixture(
+    page,
+    '<button>Go</button><div style="opacity: 0"><p id="result" hidden>Result</p></div>',
+  );
+  await page.evaluate(() => {
+    const result = document.querySelector<HTMLElement>("#result")!;
+    document.querySelector("button")!.addEventListener("keydown", (event) => {
+      result.hidden = false;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          result.parentElement!.style.opacity = "1";
+          result.dataset.revealedAfter = String(performance.now() - event.timeStamp);
+        });
+      });
+    });
+  });
+  const timed = await timeInteraction(
+    page,
+    [{ selector: "#result" }],
+    () => page.getByRole("button").press("Enter"),
+    2_000,
+  );
+  const result = page.locator("#result");
+  await expect(result).toHaveAttribute("data-revealed-after", /\d/);
+  expect(timed.durationsMs[0]).toBeGreaterThanOrEqual(
+    Number(await result.getAttribute("data-revealed-after")),
+  );
+});
+
 test("uses the earliest visible acknowledgement and retains late Event Timing", async ({
   context,
   page,
 }) => {
-  await context.addInitScript(() => {
+  await installInteractionProbe(context, () => {
     class DelayedObserver {
       constructor(private readonly callback: PerformanceObserverCallback) {}
       observe() {
@@ -116,7 +200,6 @@ test("uses the earliest visible acknowledgement and retains late Event Timing", 
     }
     Object.defineProperty(window, "PerformanceObserver", { value: DelayedObserver });
   });
-  await installInteractionProbe(context);
   await openFixture(
     page,
     '<button>Go</button><p id="later" hidden>Later</p><p id="first" hidden>First</p>',

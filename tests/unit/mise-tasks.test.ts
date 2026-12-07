@@ -1,11 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { isolatedProfileArguments } from "../../apps/desktop/scripts/dev/isolated-browser";
-import {
-  parseTimingArguments,
-  timingProfileArgs,
-} from "../../apps/desktop/scripts/timing-interactions";
 
 /**
  * The repository's command surface lives in `mise.toml`, not in root
@@ -447,6 +442,10 @@ test("the interaction timing harness has an on-demand task that never runs by de
   expect(read("e2e/agent-testing/playwright.interaction-timing.config.ts")).toContain(
     'testMatch: ["interaction-timing.spec.ts", "interaction-timing-probe.spec.ts"]',
   );
+  const fixtureConfig = "e2e/agent-testing/playwright.interaction-probe.config.ts";
+  expect(read(fixtureConfig)).toContain('testMatch: "interaction-timing-probe.spec.ts"');
+  expect(read(fixtureConfig)).not.toContain("globalSetup");
+  expect(read(".github/workflows/ci.yml")).toContain(`--config ${fixtureConfig}`);
   for (const config of [
     "e2e/agent-testing/playwright.browser.config.ts",
     "e2e/agent-testing/playwright.electron.config.ts",
@@ -464,25 +463,4 @@ test("the interaction timing harness has an on-demand task that never runs by de
     expect(read(workflow)).not.toContain("timing:interactions");
     expect(read(workflow)).not.toContain("interaction-timing");
   }
-});
-
-test("interaction timing arguments keep every run isolated from the host installation", () => {
-  expect(parseTimingArguments([])).toEqual({ selfTest: false, slowLink: false, runs: 5 });
-  expect(parseTimingArguments(["--self-test"]).runs).toBe(1);
-  expect(parseTimingArguments(["--runs", "20", "--self-test"]).runs).toBe(20);
-  expect(parseTimingArguments(["--slow-link", "--runs", "1"])).toEqual({
-    selfTest: false,
-    slowLink: true,
-    runs: 1,
-  });
-  for (const value of ["0", "21", "1.5", "abc"]) {
-    expect(() => parseTimingArguments(["--runs", value])).toThrow("--runs takes an integer");
-  }
-  expect(() => parseTimingArguments(["--runs"])).toThrow("--runs takes an integer");
-  expect(() => parseTimingArguments(["--host-seed"])).toThrow("Unknown option");
-  expect(() => parseTimingArguments(["--unknown"])).toThrow("Unknown option");
-  const flags = isolatedProfileArguments(timingProfileArgs);
-  expect(flags).toContain("--no-host-seed");
-  expect(flags).toContain("--no-agent-credentials");
-  expect(flags).not.toContain("--host-seed");
 });

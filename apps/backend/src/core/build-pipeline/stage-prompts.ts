@@ -270,7 +270,7 @@ export class BuildPipelineStagePrompts {
         );
       }
       return {
-        prompt: prPrompt(target, {
+        prompt: prPrompt(pipeline.delivery?.targetBranch ?? target, {
           ...(existingPullRequestUrl ? { existingPullRequestUrl } : {}),
           ...(forcePush ? { forcePushUpstream: forcePush } : {}),
           followUps,
@@ -282,7 +282,8 @@ export class BuildPipelineStagePrompts {
     const environment = await this.ctx.storage.getEnvironment(pipeline.environmentId);
     return {
       prompt: resolveConflictsPrompt(
-        resolvePrTargetBranch({ environmentBase: environment?.prBaseBranch, repository }),
+        pipeline.delivery?.targetBranch ??
+          resolvePrTargetBranch({ environmentBase: environment?.prBaseBranch, repository }),
       ),
       images: [],
     };

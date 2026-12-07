@@ -440,7 +440,7 @@ describe("retirement list", () => {
     );
     expect(checkRetirementList(list, manifest.commands, document)).toEqual([]);
     const adapters = parseAdapterList(readJson("packages/protocol/contracts/adapters.json"))!;
-    // As the job computes it on the day the one-time floor was recorded.
+    // Reconstruct the release index as it stood when the floor was recorded.
     const now = new Date("2026-11-26T12:00:00Z");
     const contracts = path.join(root, CONTRACTS_DIRECTORY);
     const releaseIndex = readReleaseIndex(contracts);
@@ -455,7 +455,12 @@ describe("retirement list", () => {
       adapters,
       list,
       stable: releaseIndex.releases
-        .filter((entry) => entry.channel === "stable")
+        .filter(
+          (entry) =>
+            entry.channel === "stable" &&
+            entry.publishedAt !== null &&
+            Date.parse(entry.publishedAt) <= now.getTime(),
+        )
         .map((entry) => asStable(entry.version, entry.publishedAt)),
       floor: floor.version,
       now,

@@ -53,6 +53,8 @@ import {
 import {
   MERGE_RESOLUTION_VALIDATION_INSTRUCTION,
   REVIEW_PREPARATION_OUTPUT_CONTRACT,
+  pullRequestStageOnlyRule,
+  shipPullRequestBaseRule,
 } from "./prompts.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -525,26 +527,31 @@ export function executionModeOverrideForPhase(
  */
 export function resumePromptFor(
   phase: ResumableBuildPhase,
-  options: { addressFindingsResult?: boolean; deliveryPolicy?: DeliveryPolicy } = {},
+  options: {
+    addressFindingsResult?: boolean;
+    deliveryPolicy?: DeliveryPolicy;
+    targetBranch?: string;
+  } = {},
 ): string | null {
+  const prRule = pullRequestStageOnlyRule(options.targetBranch);
   switch (phase) {
     case "building":
-      return `Resume the build pipeline from where you left off. Continue implementing the original ticket, incorporate any messages sent while the pipeline was paused, validate the work as appropriate, and stop when the implementation is ready for review. If review should still not run (no work is needed, or you remain blocked), say so again with \`update_key_information\` (\`continueReview: false\`, \`stopKind\` and \`stopReason\`); otherwise the pipeline continues to review. ${REVIEW_PREPARATION_OUTPUT_CONTRACT} Do not ask questions; make sensible assumptions.`;
+      return `${prRule}\n\nResume the build pipeline from where you left off. Continue implementing the original ticket, incorporate any messages sent while the pipeline was paused, validate the work as appropriate, and stop when the implementation is ready for review. If review should still not run (no work is needed, or you remain blocked), say so again with \`update_key_information\` (\`continueReview: false\`, \`stopKind\` and \`stopReason\`); otherwise the pipeline continues to review. ${REVIEW_PREPARATION_OUTPUT_CONTRACT} Do not ask questions; make sensible assumptions.`;
     case "reviewing":
       return "Resume the build pipeline review from where you left off. Continue reviewing the current changes against the original ticket and target branch, incorporate any messages sent while the pipeline was paused, and finish with the required structured review result. Use ordinary prose for interim progress and make the final assistant message the only structured report. Do not ask questions; make sensible assumptions.";
     case "addressing-findings":
-      return `Resume addressing the review findings from where you left off. Incorporate any messages sent while the pipeline was paused, make the required code and test changes, and validate the result as appropriate.${options.addressFindingsResult ? " Commit every fix, then finish with the required fix result: the files you changed, the checks you ran with their results, the failures you fixed, and anything you left with its evidence." : ""} Do not ask questions; make sensible assumptions.`;
+      return `${prRule}\n\nResume addressing the review findings from where you left off. Incorporate any messages sent while the pipeline was paused, make the required code and test changes, and validate the result as appropriate.${options.addressFindingsResult ? " Commit every fix, then finish with the required fix result: the files you changed, the checks you ran with their results, the failures you fixed, and anything you left with its evidence." : ""} Do not ask questions; make sensible assumptions.`;
     case "verifying":
-      return "Resume verification from where you left off. Re-check the current codebase against the original ticket and incorporate any messages sent while the pipeline was paused. Use ordinary prose for interim progress, never emit a provisional verdict, and make the final assistant message the only JSON object required by the verification instructions.";
+      return `${prRule}\n\nResume verification from where you left off. Re-check the current codebase against the original ticket and incorporate any messages sent while the pipeline was paused. Use ordinary prose for interim progress, never emit a provisional verdict, and make the final assistant message the only JSON object required by the verification instructions.`;
     case "reworking":
-      return `Resume fixing the verification failures from where you left off. Incorporate any messages sent while the pipeline was paused, finish the requested fixes, and validate the result as appropriate. ${REVIEW_PREPARATION_OUTPUT_CONTRACT} Do not ask questions; make sensible assumptions.`;
+      return `${prRule}\n\nResume fixing the verification failures from where you left off. Incorporate any messages sent while the pipeline was paused, finish the requested fixes, and validate the result as appropriate. ${REVIEW_PREPARATION_OUTPUT_CONTRACT} Do not ask questions; make sensible assumptions.`;
     case "preparing-package":
-      return "Resume preparing the review package from where you left off. Incorporate any messages sent while the pipeline was paused, finish discovering the validation plan for the committed change, and finish with the required validation plan. Do not ask questions; make sensible assumptions.";
+      return `${prRule}\n\nResume preparing the review package from where you left off. Incorporate any messages sent while the pipeline was paused, finish discovering the validation plan for the committed change, and finish with the required validation plan. Do not ask questions; make sensible assumptions.`;
     case "creating-pr":
       if (options.deliveryPolicy === "push-no-pr") {
         return "Resume pushing the current branch to origin from where you left off. Incorporate messages sent while paused, commit the work as needed, and push the branch. Do not create, edit, or reopen a pull request. Do not merge. Do not ask questions; make sensible assumptions.";
       }
-      return "Resume creating the pull request from where you left off. Incorporate any messages sent while the pipeline was paused, push or prepare the branch as needed, and create the PR against the target branch if it is not already created. Do not ask questions; make sensible assumptions.";
+      return `Resume creating the pull request from where you left off. Incorporate any messages sent while the pipeline was paused and recheck the exact remote base and head before every GitHub write. ${shipPullRequestBaseRule(options.targetBranch ?? "main")} Do not ask questions; make sensible assumptions.`;
     case "resolving-conflicts":
       return `Resume resolving PR merge conflicts from where you left off. Incorporate any messages sent while the pipeline was paused and finish the conflict resolution.
 
@@ -567,6 +574,23 @@ export type PullRequestDetection = {
   hasMergeConflicts: boolean | null;
   baseBranch?: string;
 };
+
+/** Why this observation cannot be recorded against Ship's pinned base. */
+export function pullRequestBaseMismatch(
+  detection: Pick<PullRequestDetection, "url" | "state" | "baseBranch">,
+  targetBranch: string,
+): string | null {
+  const base = detection.baseBranch?.trim();
+  const target = targetBranch.trim();
+  if (base === target) return null;
+  if (!base) {
+    return `Could not verify the base of pull request ${detection.url}. Ship requires ${target}. Retry after GitHub reports its base branch.`;
+  }
+  if (detection.state === "merged") {
+    return `The pull request ${detection.url} already merged into ${base}, not this pipeline's target branch ${target}.`;
+  }
+  return `The pull request ${detection.url} targets ${base}, not this pipeline's target branch ${target}. Retry Ship to retarget it to ${target}, or change its base on GitHub.`;
+}
 
 /**
  * After Ship: GitHub reports merge conflicts, so conflict resolution runs. An

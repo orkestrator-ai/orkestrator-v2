@@ -7,7 +7,9 @@
  * byte-for-byte what it was before the setting existed. The digests below
  * were taken from the builders as they were before the setting was added,
  * and updated on 2026-12-03 when the validation report guide gained its
- * `outcome` and test counts; change them only when the excuse-path text is meant to change.
+ * `outcome` and test counts, and on 2026-12-07 when the pipeline Address
+ * guidance gained the rule that only the pull request stage opens a pull
+ * request; change them only when the excuse-path text is meant to change.
  */
 import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
@@ -53,17 +55,17 @@ const builders: Array<{
 }> = [
   {
     name: "pipeline Address instruction",
-    digest: "38147e4c003a37bce0ef725e05013156ae60467be984f76521562638d33f89bd",
+    digest: "5a7fa8cfaf0b665ab14b53b6b7bb505255d5b558375e1fddd9dad63cd28f6c1d",
     build: (...policy) => addressFindingsValidationInstruction(reviewPackage, "release", ...policy),
   },
   {
     name: "pipeline Address instruction without a package",
-    digest: "e30d812d0ff66dcde356b4711d8d8c417a9a93e7c9aa5517d7f1e78315caa6f8",
+    digest: "19199dfbbf552549e76b5665c405c453f185a509ab411445ace0d468dcc8db3e",
     build: (...policy) => addressFindingsValidationInstruction(undefined, "release", ...policy),
   },
   {
     name: "graph Address node guidance",
-    digest: "66ec28bf8b4552eba0e5abb4ac63205017a9a385c702afbe17b9168e2332611d",
+    digest: "68187d18cbfc73a31da19c2b0c8845b8999c12d02c133a2bc3b51e23fbb34942",
     build: (...policy) => addressFindingsValidationGuidance(reviewPackage, "release", ...policy),
   },
   {

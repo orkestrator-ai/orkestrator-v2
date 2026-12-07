@@ -98,6 +98,7 @@ import {
 } from "@orkestrator/protocol/workflow-results";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
 import {
+  pullRequestStageOnlyRule,
   buildPipelineReviewPackageContext,
   buildPipelineReviewPackageId,
   reviewPackagePreparationPrompt,
@@ -1582,7 +1583,7 @@ export class BuildPipelineSupervisor {
     await this.startStage(pipeline, "package-preparation", "preparing-package", {
       // The dedicated preparation runs under the preparation step, not Build.
       prompt: withBuildStepInstructions(
-        reviewValidationDiscoveryPrompt(targetBranch),
+        `${pullRequestStageOnlyRule(targetBranch)}\n\n${reviewValidationDiscoveryPrompt(targetBranch)}`,
         pipelineReviewPreparationInstructions(pipeline),
       ),
       images: [],
@@ -1709,6 +1710,12 @@ export class BuildPipelineSupervisor {
       return;
     }
     const dispatch = await (async () => {
+      if (
+        (sessionPhase === "pr" && pipeline.delivery?.policy !== "push-no-pr") ||
+        sessionPhase === "resolve-conflicts"
+      ) {
+        await this.recovery.selectShipTarget(pipeline);
+      }
       if (sessionPhase === "build") {
         await this.recovery.updateKanbanLifecycle(
           pipeline,

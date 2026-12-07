@@ -321,6 +321,7 @@ export async function withService(
         url: "https://github.com/acme/repo/pull/1",
         state: "open",
         hasMergeConflicts: false,
+        baseBranch: "main",
       } as T;
     }
     if (command === "get_environment_uncommitted_paths") {

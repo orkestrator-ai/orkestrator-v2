@@ -734,6 +734,7 @@ describe("BuildPipelineService", () => {
         url: "https://github.com/acme/repo/pull/43",
         state: "open",
         hasMergeConflicts: null,
+        baseBranch: "main",
       };
       const started = await service.start(startInput());
       for (let pass = 0; pass < 6; pass += 1) {
@@ -1642,6 +1643,7 @@ describe("BuildPipelineService", () => {
         url: "https://github.com/acme/repo/pull/9",
         state: "open",
         hasMergeConflicts: true,
+        baseBranch: "main",
       };
       const started = await service.start(startInput());
       for (let pass = 0; pass < 6; pass += 1) {
@@ -1653,6 +1655,7 @@ describe("BuildPipelineService", () => {
       controls.detection = {
         ...controls.detection,
         hasMergeConflicts: null,
+        baseBranch: "main",
       };
       await service.advanceNow(started.id);
       expect((await pipeline(storage, started.id)).phase).toBe("resolving-conflicts");
@@ -1663,6 +1666,7 @@ describe("BuildPipelineService", () => {
       controls.detection = {
         ...controls.detection,
         hasMergeConflicts: false,
+        baseBranch: "main",
       };
       await service.advanceNow(started.id);
       expect((await pipeline(storage, started.id)).phase).toBe("complete");
@@ -1679,6 +1683,7 @@ describe("BuildPipelineService", () => {
         url: "https://github.com/acme/repo/pull/9",
         state: "open",
         hasMergeConflicts: true,
+        baseBranch: "main",
       };
       const started = await service.start(
         startInput({

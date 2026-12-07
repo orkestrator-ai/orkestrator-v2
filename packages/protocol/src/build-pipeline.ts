@@ -803,6 +803,8 @@ export function pipelineReachedPullRequestStage(
 export interface PipelineDelivery {
   policy: DeliveryPolicy;
   decidedAt: string;
+  /** The configured base selected for the current Ship attempt. */
+  targetBranch?: string;
   /** `commit-only`: uncommitted non-ignored paths left in the worktree. */
   uncommittedPaths?: number;
 }
@@ -812,6 +814,10 @@ function isPipelineDelivery(value: unknown): value is PipelineDelivery {
     isRecord(value) &&
     isDeliveryPolicy(value.policy) &&
     isIsoDate(value.decidedAt) &&
+    (value.targetBranch === undefined ||
+      (value.policy === "open-pr" &&
+        typeof value.targetBranch === "string" &&
+        value.targetBranch.trim().length > 0)) &&
     (value.uncommittedPaths === undefined ||
       (Number.isSafeInteger(value.uncommittedPaths) && (value.uncommittedPaths as number) >= 0))
   );

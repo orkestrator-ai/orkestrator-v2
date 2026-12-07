@@ -38,7 +38,7 @@ import type {
   StructuredOutputProvider,
   StructuredOutputResult,
 } from "@orkestrator/protocol/structured-output";
-import type { PersistedBuildPipeline } from "../models.js";
+import type { Environment, PersistedBuildPipeline } from "../models.js";
 import type { StorageService } from "../storage/index.js";
 import type { AgentToolConnection } from "../agent-tools.js";
 import {
@@ -71,6 +71,7 @@ import {
   DEFAULT_STRUCTURED_RESULT_DEADLINE_MS,
   DEFAULT_TRANSCRIPT_PERSIST_INTERVAL_MS,
   type CommandInvoker,
+  type PullRequestDetection,
 } from "./service-helpers.js";
 import { resolveEnvironmentExecutionPolicy } from "../native-agent/index.js";
 import {
@@ -148,6 +149,11 @@ export type BuildPipelineServiceOptions = {
    * the push session's own report is taken as it stands.
    */
   branchPushState?: (environmentId: string) => Promise<BranchPushState>;
+  /** Rechecks an identified PR when the branch listing did not include its base. */
+  lookupPullRequest?: (
+    environment: Environment,
+    url: string,
+  ) => Promise<PullRequestDetection | null>;
   /**
    * The build found its pull request merged (`persistPullRequest`): queues the
    * `merged` label for a Linear-sourced build's issue (`linear/merged-label.ts`).

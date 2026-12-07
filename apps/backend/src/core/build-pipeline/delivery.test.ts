@@ -8,6 +8,10 @@ import {
   BRANCH_PUSH_SESSION_LABEL,
   type BuildPipeline,
 } from "@orkestrator/protocol/build-pipeline";
+import { BackendRuntime } from "../backend-runtime.js";
+import { EnvironmentLifecycleTaskTracker } from "../environments/lifecycle-tasks.js";
+import { environmentToPrMonitorTarget } from "../commands/pr-monitor.js";
+import type { PrMonitorEffects } from "../git/pr-monitor.js";
 import type { DeliveryPolicy } from "@orkestrator/protocol/ticket-sections";
 import { createFeatureBuild, FeatureBuildTasks } from "../features/index.js";
 import { launchBuildPipeline } from "./launch.js";
@@ -76,6 +80,301 @@ describe("delivery after a passed Verify", () => {
       });
     },
   );
+
+  // A stage before Ship opened the branch's pull request with a bare
+  // `gh pr create`, which targets the repository's default branch (`main`)
+  // rather than the project's target (`dev`).
+  test("Ship never finishes on a pull request against another base, and a retry retargets it", async () => {
+    await withService(async (service, storage, provider, _invocations, controls) => {
+      await storage.updateRepositoryConfig("project-1", { defaultBranch: "dev", prBaseBranch: "" });
+      controls.detection = {
+        url: "https://github.com/acme/repo/pull/9",
+        state: "open",
+        hasMergeConflicts: false,
+        baseBranch: "main",
+      };
+      const started = await service.start(startInput({ source: KANBAN_SOURCE }));
+
+      const failed = await advanceUntil(service, storage, started.id, finished);
+
+      expect(failed.phase).toBe("failed");
+      expect(failed.failureContext?.phase).toBe("creating-pr");
+      expect(failed.error).toContain("targets main, not this pipeline's target branch dev");
+      const ship = failed.sessions.find((session) => session.phase === "pr")!;
+      const prompt = provider.sent.find((sent) => sent.sessionId === ship.sdkSessionId)?.prompt;
+      expect(prompt).toContain("gh pr create --base dev");
+      expect(prompt).toContain("gh pr edit --base dev");
+      // A pull request on the wrong base is not recorded as raised.
+      expect((await storage.getEnvironment("env-1"))!.prUrl ?? null).toBeNull();
+      expect(commentTexts(controls).some((text) => text.startsWith("🔗 PR raised"))).toBe(false);
+
+      // The retried Ship retargets it; the backend then sees it on dev.
+      controls.detection = { ...controls.detection, baseBranch: "dev" };
+      await storage.updateRepositoryConfig("project-1", {
+        defaultBranch: "main",
+        prBaseBranch: "release",
+      });
+      await service.retryStage(started.id);
+      expect(provider.sent.at(-1)?.prompt).toContain("gh pr edit --base dev");
+      const completed = await advanceUntil(service, storage, started.id, finished);
+
+      expect(completed.phase).toBe("complete");
+      expect((await storage.getEnvironment("env-1"))!.prBaseBranch).toBe("dev");
+      expect(commentTexts(controls).some((text) => text.startsWith("🔗 PR raised"))).toBe(true);
+    });
+  });
+
+  test.each(["main", "dev", "release"])(
+    "Ship pins dev after review and only accepts that base when settings move again (%s)",
+    async (baseBranch) => {
+      await withService(async (service, storage, provider, _invocations, controls) => {
+        const started = await service.start(startInput({ source: KANBAN_SOURCE }));
+        const reviewed = await advanceUntil(service, storage, started.id, verifying);
+        expect(reviewed.reviewPackage?.targetBranch).toBe("main");
+
+        await storage.updateRepositoryConfig("project-1", {
+          defaultBranch: "main",
+          prBaseBranch: "dev",
+        });
+        const shipping = await advanceUntil(
+          service,
+          storage,
+          started.id,
+          (snapshot) => snapshot.phase === "creating-pr",
+        );
+        expect(shipping.delivery?.targetBranch).toBe("dev");
+        expect(provider.sent.at(-1)?.prompt).toContain("gh pr create --base dev");
+
+        await storage.updateRepositoryConfig("project-1", {
+          defaultBranch: "main",
+          prBaseBranch: "release",
+        });
+        controls.detection = { ...controls.detection!, baseBranch };
+        const result = await advanceUntil(service, storage, started.id, finished);
+        expect(result.phase).toBe(baseBranch === "dev" ? "complete" : "failed");
+        expect((await storage.getEnvironment("env-1"))?.prBaseBranch ?? null).toBe(
+          baseBranch === "dev" ? "dev" : null,
+        );
+      });
+    },
+  );
+
+  test("resuming a paused Ship keeps the base it was dispatched with", async () => {
+    await withService(async (service, storage, provider, _invocations, controls) => {
+      await storage.updateRepositoryConfig("project-1", {
+        defaultBranch: "main",
+        prBaseBranch: "dev",
+      });
+      const started = await service.start(startInput());
+      provider.runningPhases.add("pr");
+      await advanceUntil(
+        service,
+        storage,
+        started.id,
+        (snapshot) => snapshot.phase === "creating-pr",
+      );
+      await service.pause(started.id);
+      provider.runningPhases.delete("pr");
+      await storage.updateRepositoryConfig("project-1", {
+        defaultBranch: "main",
+        prBaseBranch: "release",
+      });
+      await service.resume(started.id);
+      await service.advanceNow(started.id);
+      const resumed = provider.sent.find(({ prompt }) =>
+        prompt.includes("Resume creating the pull request"),
+      );
+      expect(resumed?.prompt).toContain("gh pr edit --base dev");
+
+      controls.detection = { ...controls.detection!, baseBranch: "dev" };
+      const result = await advanceUntil(service, storage, started.id, finished);
+      expect(result.phase).toBe("complete");
+      expect(result.delivery?.targetBranch).toBe("dev");
+    });
+  });
+
+  test("Ship will not close the ticket for a PR merged into another branch", async () => {
+    await withService(async (service, storage, _provider, invocations, controls) => {
+      await storage.updateRepositoryConfig("project-1", {
+        defaultBranch: "main",
+        prBaseBranch: "dev",
+      });
+      controls.detection = { ...controls.detection!, state: "merged", baseBranch: "main" };
+      const started = await service.start(startInput({ source: KANBAN_SOURCE }));
+      const failed = await advanceUntil(service, storage, started.id, finished);
+      expect(failed).toMatchObject({
+        phase: "failed",
+        error: expect.stringContaining("already merged into main"),
+      });
+      expect(failed.shippedPullRequestUrl).toBeUndefined();
+      expect(controls.kanbanTasks.get(TICKET)?.prUrl).toBeUndefined();
+      expect(invocations.map(({ command }) => command)).not.toContain(
+        "close_kanban_task_for_merged_pr",
+      );
+    });
+  });
+
+  test("a missing base requires a matching lookup of the identified PR before Ship can finish", async () => {
+    const url = "https://github.com/acme/repo/pull/9";
+    let confirmed = false;
+    const lookedUp: string[] = [];
+    await withService(
+      async (service, storage, _provider, _invocations, controls) => {
+        await storage.updateRepositoryConfig("project-1", {
+          defaultBranch: "main",
+          prBaseBranch: "dev",
+        });
+        controls.detection = { url, state: "open", hasMergeConflicts: false };
+        const started = await service.start(startInput({ source: KANBAN_SOURCE }));
+        const failed = await advanceUntil(service, storage, started.id, finished);
+        expect(failed.error).toContain("Could not verify the base");
+        expect(failed.shippedPullRequestUrl).toBeUndefined();
+        expect(controls.kanbanTasks.get(TICKET)?.prUrl).toBeUndefined();
+
+        confirmed = true;
+        await service.retryStage(started.id);
+        const complete = await advanceUntil(service, storage, started.id, finished);
+        expect(complete.phase).toBe("complete");
+        expect(lookedUp).toEqual([url, url]);
+        expect((await storage.getEnvironment("env-1"))?.prBaseBranch).toBe("dev");
+      },
+      {
+        lookupPullRequest: async (_environment, prUrl) => {
+          lookedUp.push(prUrl);
+          return confirmed
+            ? { url, state: "open", hasMergeConflicts: false, baseBranch: "dev" }
+            : null;
+        },
+      },
+    );
+  });
+
+  test.each([
+    ["main", "targets main"],
+    [undefined, "Could not verify the base"],
+  ])(
+    "conflict resolution preserves the accepted base when the next reading reports %s",
+    async (baseBranch, error) => {
+      await withService(async (service, storage, provider, _invocations, controls) => {
+        await storage.updateRepositoryConfig("project-1", {
+          defaultBranch: "main",
+          prBaseBranch: "dev",
+        });
+        controls.detection = { ...controls.detection!, baseBranch: "dev", hasMergeConflicts: true };
+        const started = await service.start(startInput({ source: KANBAN_SOURCE }));
+        const resolving = await advanceUntil(
+          service,
+          storage,
+          started.id,
+          (snapshot) => snapshot.phase === "resolving-conflicts",
+        );
+        expect(resolving.delivery?.targetBranch).toBe("dev");
+        expect(provider.sent.at(-1)?.prompt).toContain("merge origin/dev");
+
+        await storage.updateRepositoryConfig("project-1", {
+          defaultBranch: "main",
+          prBaseBranch: "main",
+        });
+        controls.detection = { ...controls.detection, baseBranch, hasMergeConflicts: false };
+        const failed = await advanceUntil(service, storage, started.id, finished);
+        expect(failed.phase).toBe("failed");
+        expect(failed.error).toContain(error!);
+        expect(await storage.getEnvironment("env-1")).toMatchObject({
+          prBaseBranch: "dev",
+          hasMergeConflicts: true,
+        });
+      });
+    },
+  );
+
+  test("late discovery by a pending PR monitor cannot publish an unverified Ship PR", async () => {
+    await withService(
+      async (service, storage, _provider, invocations, controls) => {
+        await storage.updateRepositoryConfig("project-1", {
+          defaultBranch: "main",
+          prBaseBranch: "dev",
+        });
+        const task = await storage.kanban.addKanbanTask("project-1", "Ticket", "Body");
+        const started = await service.start(
+          startInput({ taskId: task.id, source: { type: "kanban", taskId: task.id } }),
+        );
+        controls.detection = null;
+        await advanceUntil(
+          service,
+          storage,
+          started.id,
+          (snapshot) => snapshot.phase === "creating-pr",
+        );
+        await service.advanceNow(started.id);
+        expect((await pipeline(storage, started.id)).phase).toBe("creating-pr");
+        expect(invocations.some(({ command }) => command === "pr_monitor_watch")).toBe(false);
+
+        const reading = {
+          url: "https://github.com/acme/repo/pull/9",
+          state: "open" as const,
+          baseBranch: "main",
+          hasMergeConflicts: false,
+          checkSummary: null,
+          checkSummaryStatus: "skipped" as const,
+        };
+        const completed = Promise.withResolvers<void>();
+        let startPoll: (() => void) | undefined;
+        const runtime = new BackendRuntime({
+          emit: () => undefined,
+          prMonitor: {
+            timing: {
+              schedule: (callback, delay) => {
+                if (delay === 0) startPoll = callback;
+                else completed.resolve();
+                return delay;
+              },
+              cancel: () => undefined,
+            },
+          },
+        });
+        try {
+          await runtime.prMonitor.sync({
+            runtime,
+            storage,
+            emit: () => undefined,
+            appRoot: "",
+            resourceRoot: "",
+            environmentLifecycleTasks: new EnvironmentLifecycleTaskTracker(),
+          });
+          const monitor = runtime.prMonitor.service;
+          const { effects } = (monitor as unknown as { options: { effects: PrMonitorEffects } })
+            .options;
+          // Only GitHub's observation is faked. The monitor's persistence,
+          // task linking and runtime ownership check all use real storage.
+          effects.detect = async () => reading;
+          monitor.requestMode(
+            environmentToPrMonitorTarget((await storage.getEnvironment("env-1"))!),
+            "create-pending",
+          );
+          expect(startPoll).toBeDefined();
+          startPoll!();
+          await completed.promise;
+          expect(
+            monitor.snapshot().find(({ environmentId }) => environmentId === "env-1"),
+          ).toMatchObject({
+            consecutiveErrors: 0,
+            lastCheckAt: expect.any(String),
+          });
+          expect((await storage.getEnvironment("env-1"))?.prUrl).toBeNull();
+          expect((await storage.kanban.getKanbanTask(task.id))?.prUrl).toBeUndefined();
+
+          controls.detection = reading;
+          const failed = await advanceUntil(service, storage, started.id, finished);
+          expect(failed.error).toContain("targets main, not this pipeline's target branch dev");
+          expect((await storage.getEnvironment("env-1"))?.prUrl).toBeNull();
+          expect((await storage.kanban.getKanbanTask(task.id))?.prUrl).toBeUndefined();
+        } finally {
+          runtime.shutdown();
+        }
+      },
+      { realKanban: true },
+    );
+  });
 
   test("push-no-pr pushes, opens no pull request and finishes as a success", async () => {
     await withService(

@@ -28,6 +28,7 @@ import {
   fastModeForModel,
   legacyTranscriptFingerprint,
   normalizeTranscriptFingerprint,
+  pullRequestBaseMismatch,
   resumePromptFor,
   stageAfterReview,
   recordedValidationFailed,
@@ -537,6 +538,7 @@ async function withService(
       url: "https://github.com/acme/repo/pull/1",
       state: "open" as const,
       hasMergeConflicts: false,
+      baseBranch: "main",
     } as {
       url: string;
       state: "open" | "merged" | "closed";
@@ -1592,5 +1594,29 @@ describe("transcript fingerprints", () => {
       transcriptFingerprint(messages),
     );
     expect(normalizeTranscriptFingerprint(undefined)).toBeUndefined();
+  });
+});
+
+describe("pullRequestBaseMismatch", () => {
+  const url = "https://github.com/acme/repo/pull/9";
+
+  test("an open pull request against another branch blocks Ship and names both", () => {
+    const reason = pullRequestBaseMismatch({ url, state: "open", baseBranch: "main" }, "dev");
+    expect(reason).toContain(url);
+    expect(reason).toContain("targets main, not this pipeline's target branch dev");
+    expect(reason).toContain("Retry Ship to retarget it to dev");
+  });
+
+  test("requires a known matching base for open and merged pull requests", () => {
+    for (const state of ["open", "merged"] as const) {
+      expect(pullRequestBaseMismatch({ url, state, baseBranch: " dev " }, "dev")).toBeNull();
+      expect(pullRequestBaseMismatch({ url, state }, "dev")).toContain("Could not verify the base");
+      expect(pullRequestBaseMismatch({ url, state, baseBranch: "" }, "dev")).toContain(
+        "Could not verify the base",
+      );
+    }
+    expect(pullRequestBaseMismatch({ url, state: "merged", baseBranch: "main" }, "dev")).toContain(
+      "already merged into main",
+    );
   });
 });

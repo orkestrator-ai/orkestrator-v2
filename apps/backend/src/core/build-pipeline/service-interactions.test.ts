@@ -248,6 +248,7 @@ async function withService(
       url: "https://github.com/acme/repo/pull/1",
       state: "open" as const,
       hasMergeConflicts: false,
+      baseBranch: "main",
     } as {
       url: string;
       state: "open" | "merged" | "closed";

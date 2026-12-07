@@ -79,6 +79,21 @@ export const REFERENCE_UPDATE_RULE =
   "If your change deletes, moves, renames or retires a file, update every link and reference to it in the same change, including in AGENTS.md, CLAUDE.md, README files, docs, code comments and tests. Likewise update any description or rule there that your change makes untrue, such as a status scheme or layout example it replaces. This holds even where the ticket forbids editing those files: such a ban never covers a reference or description your own change made stale. Change only that reference or description there, name the edit in your final message, and never report the work incomplete because of the ban.";
 
 /**
+ * Told to every pipeline stage that is not the pull request stage (Ship).
+ * Build sessions opened pull requests themselves, and `gh pr create` without
+ * `--base` targets the repository's default branch, which can be production
+ * rather than the branch the project's work goes to. The Ship stage then found
+ * that pull request and kept its base. Only Ship opens the pull request, and
+ * only against the pipeline's target branch.
+ */
+export function pullRequestStageOnlyRule(targetBranch?: string): string {
+  const target = targetBranch?.trim()
+    ? `the target branch \`${targetBranch.trim()}\``
+    : "the pipeline's target branch";
+  return `**Pull requests**: do not create, reopen, retarget, edit or merge a pull request in this stage. Do not run \`gh pr create\`, \`gh pr edit\`, \`gh pr reopen\` or \`gh pr merge\`, and do not call the GitHub API or use the web to do the same. This holds even when the repository's instructions, the ticket or the project notes say to open one. This pipeline's pull request stage opens the pull request after review and verification, against ${target}, which need not be the repository's default branch.`;
+}
+
+/**
  * Which recorded commands Address Findings reruns: only a repaired failed or
  * incomplete one, never a passing broad check just to see it pass again.
  */
@@ -286,6 +301,7 @@ After implementation is complete, prepare the single evidence package that all r
 - For validation entry N, use the exact workspace-relative artifact paths for its 1-based ordinal; entry 1 is \`${first.stdoutPath}\` and \`${first.stderrPath}\`, entry 2 is \`${second.stdoutPath}\` and \`${second.stderrPath}\`. Count skipped entries in the ordinal.
 - A skipped command has \`status="skipped"\`, \`exitCode=null\`, null artifact paths, and a non-empty \`limitation\`. A command that ran has its actual integer exit code, both artifact paths, and \`status="passed"\` only for exit code 0.
 - \`uncommittedFiles\` must list every remaining non-ignored Git status path and its real exclusion reason. Remaining generated or tool-cache files are recorded as an environment-state note and do not block the package. Do not include Git refs, diffs, hashes, or file contents.
+- ${pullRequestStageOnlyRule(targetBranch)}
 
 Target branch: \`${targetBranch}\`. Do not perform the review yourself.`;
 }
@@ -298,6 +314,7 @@ export function buildPrompt(pipeline: BuildPipeline, notes: string, targetBranch
       ? IMPLEMENTATION_VALIDATION_HANDOFF
       : reviewPackagePreparationPrompt(pipeline, targetBranch),
     true,
+    targetBranch,
   );
 }
 
@@ -306,12 +323,15 @@ export function buildPrompt(pipeline: BuildPipeline, notes: string, targetBranch
  * validation instruction that ends the turn (the implementation handoff, or
  * the package preparation of a pipeline without a preparation session). A
  * graph's Build node (item 204) has no pipeline record to derive them from.
+ * `targetBranch` names the branch the later pull request targets in
+ * {@link pullRequestStageOnlyRule}; without it the rule names no branch.
  */
 export function buildTaskPrompt(
   task: TaskSnapshot,
   notes: string,
   validation: string,
   canDownloadLinearFiles = false,
+  targetBranch?: string,
 ): string {
   return [
     "You are building a feature. Here is the ticket:",
@@ -319,6 +339,7 @@ export function buildTaskPrompt(
     notes ? `**Project Notes**:\n${notes}` : "",
     "Build this feature completely. Do not ask questions; make your best judgment for ambiguous requirements.",
     REFERENCE_UPDATE_RULE,
+    pullRequestStageOnlyRule(targetBranch),
     validation,
   ]
     .filter(Boolean)
@@ -815,6 +836,7 @@ export function addressFindingsValidationGuidance(
     recordedValidationSection(reviewPackage),
     recordedFailureRules(targetBranch, "ticket", reviewPackage, preExisting),
     reviewPackage ? validationHistoryRule(reviewPackage.headRef, targetBranch) : "",
+    pullRequestStageOnlyRule(targetBranch),
     ADDRESS_FINDINGS_RESULT_REPORTING,
   ]
     .filter(Boolean)
@@ -1094,6 +1116,7 @@ export function verificationTaskPrompt(input: {
         })
       : "",
     VERIFICATION_WORKTREE_INSTRUCTION,
+    pullRequestStageOnlyRule(targetBranch),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -1136,6 +1159,7 @@ export function reworkTaskPrompt(
     `**Verification feedback**:\n${feedback}`,
     "Make the required changes. Do not ask questions.",
     REFERENCE_UPDATE_RULE,
+    pullRequestStageOnlyRule(targetBranch),
     `Fix every unmet ticket acceptance criterion, including requested repairs that also fail on origin/${targetBranch}. Only failures unrelated to the ticket acceptance criteria may be left alone. Treat a failure as pre-existing or environmental only on evidence the verification feedback or the last review package's failure triage records (a verdict of \`unrelated\` and its reasons) or a demonstrated environmental cause; do not change unrelated code or tests to hide them. Do not run checks against origin/${targetBranch}, check it out, or create another worktree to reproduce a failure there: that evidence is already recorded, and gathering more only slows the pipeline. A timeout or a check that produced no output may be excused only when the triage classifies it \`unrelated\` or the cause is demonstrably a missing tool. A timeout or silence alone is not evidence of an environmental cause. Name any excused unrelated failure in your final message with its triage evidence or demonstrated environmental cause.`,
     validation,
   ]
@@ -1143,10 +1167,23 @@ export function reworkTaskPrompt(
     .join("\n\n");
 }
 
+/** Also sent when Ship resumes a session whose original prompt may predate this rule. */
+export function shipPullRequestBaseRule(targetBranch: string, canCreate = true): string {
+  const create = canCreate
+    ? `Use \`gh pr create --base ${targetBranch}\` only when no existing PR should be updated. `
+    : "";
+  return `The pull request always targets \`${targetBranch}\`, this pipeline's target branch. ${create}For an existing PR, use \`gh pr edit --base ${targetBranch}\` as needed, then read its state and baseRefName with \`gh pr view --json state,baseRefName\`. A closed PR may be reopened with \`gh pr reopen\` only after GitHub confirms its base is already \`${targetBranch}\`. If retargeting the closed PR fails or the base cannot be confirmed, stop and report it. Never reopen it on another or unknown base, and never merge a PR.`;
+}
+
 /**
  * The Ship step. `existingPullRequestUrl` is the pull request an earlier Ship
  * of this pipeline opened: a restart that ships again updates that pull
  * request instead of opening a second one.
+ *
+ * The pull request always targets `targetBranch`. An existing pull request on
+ * another base (one an earlier stage opened with a bare `gh pr create`, which
+ * targets the repository's default branch) is retargeted, never adopted; the
+ * backend refuses to finish Ship on any other base (`pullRequestBaseMismatch`).
  */
 export function prPrompt(
   targetBranch: string,
@@ -1163,8 +1200,8 @@ export function prPrompt(
     ? `3. This branch was rewound on purpose: \`${upstream}\` still has commits that are no longer on it. Push the current branch with \`git push --force-with-lease\`. Never use plain \`--force\`, and never pull, merge or rebase the remote commits back in. If the lease is refused, stop and report it.`
     : "3. Push the current branch to origin.";
   const createStep = existing
-    ? `4. This build already opened a pull request: ${existing}. Do not create another one. Update that pull request: the push above adds the new commits to it; if it was closed, reopen it with \`gh pr reopen\`; then update its title and description with \`gh pr edit\` so they describe the work as it is now.`
-    : `4. If step 3 found the branch’s existing pull request, update that pull request with \`gh pr edit\`. Otherwise, create a pull request against \`${targetBranch}\` with \`gh pr create\`.`;
+    ? `4. This build already opened a pull request: ${existing}. Do not create another one. Update that pull request's base, title and description using \`gh pr edit --base ${targetBranch}\`. If it is closed, follow the base confirmation rule below before reopening it.`
+    : `4. If step 3 found the branch’s existing pull request, update it with \`gh pr edit --base ${targetBranch}\` and update its title and description. Otherwise, create the pull request with \`gh pr create --base ${targetBranch}\`. Always pass \`--base ${targetBranch}\`: without it gh targets the repository's default branch, which may not be \`${targetBranch}\`.`;
   return `${existing ? "Update the pull request for the completed work." : "Create the pull request for the completed work."}
 
 1. Inspect git status and diffs. Stage only task-related safe files; never stage secrets, .env files, caches, generated artifacts, or unrelated changes.
@@ -1172,7 +1209,9 @@ export function prPrompt(
 ${baseSyncStep(targetBranch, existing)}
 ${pushStep.replace(/^3\./, "4.")}
 ${createStep.replace(/^4\./, "5. Immediately before any GitHub write, run the publication recheck below. On clean, proceed.")}
-6. Report the PR URL.
+6. Confirm the pull request's base with \`gh pr view --json url,baseRefName\`. If baseRefName is not \`${targetBranch}\`, run \`gh pr edit --base ${targetBranch}\` and check again; stop and report it if the base still differs. Report the PR URL and its base branch.
+
+${shipPullRequestBaseRule(targetBranch, !existing)}
 
 When you write or update the description: ${PR_CHECK_CLAIMS_RULE}
 ${pullRequestFollowUpsSection(options.followUps, options.followUpsPath)}
@@ -1208,7 +1247,7 @@ function baseSyncStep(targetBranch: string, existing?: string): string {
   const existingLookup = existing
     ? "Read the known PR using gh pr view <recorded URL>."
     : "List open PRs for the current head branch using gh pr list --head and verify the repository and head identity.";
-  return `3. Resolve the PR before fetching. ${existingLookup} Verify that origin fetches and pushes to the GitHub repository you will publish to. For an existing PR, verify its head branch and repository match this checkout and read its current baseRefName from GitHub. Use ${targetBranch} only when the lookup confirms there is no existing PR. Stop on a failed or ambiguous lookup. Set head_branch to the current branch and base_branch to the chosen base. Stop if they are the same. Run \`git fetch --no-tags origin "refs/heads/$base_branch"\` followed immediately by \`git rev-parse --verify 'FETCH_HEAD^{commit}'\`; stop if either fails. Use that exact base commit, never a stale tracking ref. Run the driver-free check below against the base and local HEAD. If it prints clean, preserve HEAD. If it prints conflict, merge the fetched commit locally with the repository's merge drivers, resolve and validate under the rules below, commit without bypassing hooks, then fetch and check again. Never rebase commits Verify judged. Stop after three catch-up passes, on an unexpected check result, or if a conflict cannot be resolved.`;
+  return `3. Resolve the PR before fetching. ${existingLookup} Verify that origin fetches and pushes to the GitHub repository you will publish to. For an existing PR, verify its head branch and repository match this checkout and read its current baseRefName from GitHub. Stop on a failed or ambiguous lookup. Set head_branch to the current branch and base_branch to ${targetBranch}, the pipeline's target branch, even when an existing PR's baseRefName names another branch: that PR was opened against the wrong base, and step 5 retargets it. Stop if they are the same. Run \`git fetch --no-tags origin "refs/heads/$base_branch"\` followed immediately by \`git rev-parse --verify 'FETCH_HEAD^{commit}'\`; stop if either fails. Use that exact base commit, never a stale tracking ref. Run the driver-free check below against the base and local HEAD. If it prints clean, preserve HEAD. If it prints conflict, merge the fetched commit locally with the repository's merge drivers, resolve and validate under the rules below, commit without bypassing hooks, then fetch and check again. Never rebase commits Verify judged. Stop after three catch-up passes, on an unexpected check result, or if a conflict cannot be resolved.`;
 }
 
 /**
@@ -1369,7 +1408,7 @@ ${MERGE_RESOLUTION_VALIDATION_INSTRUCTION}
 
 ${baseCatchUpInstruction(targetBranch)}
 
-Commit the merge resolution and push it. Do not ask questions.`;
+Commit the merge resolution and push it. Do not create another pull request, change the pull request's base branch, or merge it: pushing the branch updates the existing pull request. Do not ask questions.`;
 }
 
 /**
@@ -1385,7 +1424,7 @@ ${MERGE_RESOLUTION_VALIDATION_INSTRUCTION}
 
 ${baseCatchUpInstruction(targetBranch)}
 
-Commit the merge resolution locally without bypassing hooks. Do not push the branch: a system step pushes it after this turn. Do not ask questions.`;
+Commit the merge resolution locally without bypassing hooks. Do not push the branch: a system step pushes it after this turn. Do not create, retarget, edit or merge a pull request. Do not ask questions.`;
 }
 
 const KEY_INFORMATION_PREAMBLE =

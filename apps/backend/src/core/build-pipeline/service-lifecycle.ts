@@ -1,3 +1,4 @@
+import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { settlePipelineSessionActivity } from "./session-activity.js";
 import { MAX_LINEAR_PENDING_COMMENTS } from "../storage/index.js";
 import { unsignedLinearFileMarkdown } from "@orkestrator/protocol/linear-files";
@@ -785,12 +786,22 @@ export class BuildPipelineLifecycle {
       }
       if (candidate.validationRun && !candidate.reviewPackage) return;
       const session = sessionForCurrentPhase(candidate);
+      // Persist the selected target with the resumed dispatch. Saving the
+      // phase or target on its own could leave a legacy turn eligible to
+      // complete before it ever received the new prompt.
+      if (session?.status !== "idle" || session.phase !== sessionPhaseFor(phase)) return;
+      const targetBranch =
+        phase === "creating-pr" && candidate.delivery?.policy !== "push-no-pr"
+          ? await this.recovery.selectShipTarget(candidate)
+          : (candidate.reviewPackage?.targetBranch ??
+            defaultPrTargetBranch(await this.ctx.storage.getRepositoryConfig(candidate.projectId)));
       const resumePrompt = resumePromptFor(phase, {
+        targetBranch,
         addressFindingsResult: session?.addressFindingsReportKind !== undefined,
         deliveryPolicy: candidate.delivery?.policy,
       });
       const prompt = resumePrompt ? withUnattendedPolicy(resumePrompt) : null;
-      if (prompt && session?.status === "idle" && session.phase === sessionPhaseFor(phase)) {
+      if (prompt) {
         const requestId = randomUUID();
         const startedAt = new Date().toISOString();
         // An Address session resumes with a result slot only when it was
@@ -1436,6 +1447,11 @@ export class BuildPipelineLifecycle {
         if (!(restart.kind === "session" && restart.phase === "rework")) {
           delete candidate.verificationFeedback;
         }
+      }
+      if (selectedPhase === "pr" && candidate.delivery) {
+        // An explicit restart is a replacement attempt. A retry or resume
+        // keeps its target, even when the project settings changed.
+        delete candidate.delivery.targetBranch;
       }
       if (restart.kind === "session" && restart.phase === "rework") {
         // A fix answers the verification that ended the round before it.

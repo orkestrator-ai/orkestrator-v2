@@ -8,6 +8,7 @@ import {
   pipelineBuildStop,
   pipelineBuildStopSummary,
 } from "@orkestrator/protocol/build-pipeline-build-outcome";
+import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { randomUUID } from "node:crypto";
 import {
@@ -49,6 +50,7 @@ import {
   DEFAULT_INTERACTION_PROCESSING_LEASE_MS,
   appendInteractionSummary,
   PULL_REQUEST_DETECTION_STATES,
+  pullRequestBaseMismatch,
   pullRequestNeedsConflictResolution,
   verificationPassed,
   type PullRequestDetection,
@@ -446,25 +448,41 @@ export class BuildPipelineRecovery {
     });
   }
 
+  /** Selects a target to save together with the new or resumed turn. */
+  async selectShipTarget(pipeline: BuildPipeline): Promise<string> {
+    if (pipeline.delivery?.targetBranch) return pipeline.delivery.targetBranch;
+    const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
+    const targetBranch = defaultPrTargetBranch(repository);
+    pipeline.delivery ??= { policy: "open-pr", decidedAt: new Date().toISOString() };
+    pipeline.delivery.targetBranch = targetBranch;
+    return targetBranch;
+  }
+
+  private requireShipTarget(pipeline: BuildPipeline): string {
+    const target = pipeline.delivery?.targetBranch;
+    if (!target) {
+      throw new Error(
+        "This delivery turn started without a recorded target branch. Retry the stage to select and verify the target.",
+      );
+    }
+    return target;
+  }
+
   async finishPullRequest(pipeline: BuildPipeline): Promise<void> {
     if (pipeline.delivery?.policy === "push-no-pr") {
       await this.finishBranchPush(pipeline);
       return;
     }
+    const target = this.requireShipTarget(pipeline);
     const detection = await this.detectPullRequest(pipeline);
-    if (!detection) {
-      // PR creation and GitHub indexing are not atomic. Keep the pipeline in
-      // creating-pr and let the durable monitor plus the next supervisor pass
-      // observe it; absence is not evidence that creation succeeded.
-      await this.ctx.invoke("pr_monitor_watch", {
-        environmentId: pipeline.environmentId,
-        mode: "create-pending",
-      });
-      return;
-    }
+    // GitHub can index a PR later. The durable supervisor retries detection
+    // without giving the PR monitor permission to publish a pending result.
+    if (!detection) return;
     if (detection.state === "closed") {
       throw new Error("The pull request is still closed. Reopen it before completing Ship.");
     }
+    const mismatch = pullRequestBaseMismatch(detection, target);
+    if (mismatch) throw new Error(mismatch);
     await this.persistPullRequest(pipeline, detection);
     if (pullRequestNeedsConflictResolution(detection)) {
       await this.stageSupervisor.startStage(pipeline, "resolve-conflicts", "resolving-conflicts");
@@ -489,10 +507,13 @@ export class BuildPipelineRecovery {
   }
 
   async finishConflictResolution(pipeline: BuildPipeline): Promise<void> {
+    const target = this.requireShipTarget(pipeline);
     const detection = await this.detectPullRequest(pipeline);
     if (!detection) {
       throw new Error("The pull request could not be found after conflict resolution");
     }
+    const mismatch = pullRequestBaseMismatch(detection, target);
+    if (mismatch) throw new Error(mismatch);
     await this.persistPullRequest(pipeline, detection);
     if (detection.hasMergeConflicts === true) {
       throw new Error("Merge conflicts could not be fully resolved automatically");
@@ -533,7 +554,12 @@ export class BuildPipelineRecovery {
     ) {
       throw new Error("Pull request detection returned an invalid result");
     }
-    return result;
+    if (typeof result.baseBranch === "string" && result.baseBranch.trim()) return result;
+    if (result.state === "closed") return { ...result, baseBranch: undefined };
+    // A branch listing can return an incomplete record. Ask for this exact
+    // PR once before treating its base as unknown.
+    const exact = await this.ctx.options.lookupPullRequest?.(environment, result.url);
+    return exact?.url === result.url ? exact : { ...result, baseBranch: undefined };
   }
 
   async persistPullRequest(

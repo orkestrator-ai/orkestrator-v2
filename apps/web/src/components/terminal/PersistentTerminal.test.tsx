@@ -1883,6 +1883,120 @@ describe("PersistentTerminal", () => {
     }
   });
 
+  describe("layout resizes", () => {
+    // A real ResizeObserver and real frames, driven by hand: each observer
+    // callback schedules a fit for the next frame, as a drag does.
+    let frames: FrameRequestCallback[] = [];
+    let observerCallbacks: Array<() => void> = [];
+    const originalRequestAnimationFrame = window.requestAnimationFrame;
+    const originalCancelAnimationFrame = window.cancelAnimationFrame;
+    const originalResizeObserver = globalThis.ResizeObserver;
+
+    beforeEach(() => {
+      frames = [];
+      observerCallbacks = [];
+      window.requestAnimationFrame = ((callback: FrameRequestCallback) =>
+        frames.push(callback)) as typeof window.requestAnimationFrame;
+      window.cancelAnimationFrame = ((handle: number) => {
+        frames[handle - 1] = () => {};
+      }) as typeof window.cancelAnimationFrame;
+      globalThis.ResizeObserver = class {
+        constructor(callback: () => void) {
+          observerCallbacks.push(() => callback());
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+    });
+
+    afterEach(() => {
+      window.requestAnimationFrame = originalRequestAnimationFrame;
+      window.cancelAnimationFrame = originalCancelAnimationFrame;
+      globalThis.ResizeObserver = originalResizeObserver;
+    });
+
+    const runFrames = () =>
+      act(() => {
+        const due = frames;
+        frames = [];
+        for (const frame of due) frame(0);
+      });
+    const observeResize = () =>
+      act(() => {
+        for (const callback of observerCallbacks) callback();
+      });
+
+    function renderPlainTerminal() {
+      portalTerminalIsOpened = false;
+      const terminalData = createTerminalData();
+      renderInAppCommandScope(
+        <PersistentTerminal
+          terminalData={terminalData}
+          tabId="tab-1"
+          tabType="plain"
+          containerId="container-1"
+          environmentId="env-1"
+          isEnvironmentVisible
+          isActive
+          isFocused
+          isFirstTab={false}
+          paneId="pane-1"
+        />,
+      );
+      runFrames();
+      return terminalData;
+    }
+
+    it("sends no resize for observer callbacks whose columns and rows are unchanged", async () => {
+      const terminalData = renderPlainTerminal();
+      await waitFor(() => expect(resizeMock).toHaveBeenCalledWith(80, 24));
+      resizeMock.mockClear();
+      const fit = terminalData.fitAddon.fit as ReturnType<typeof mock>;
+      const fitsBefore = fit.mock.calls.length;
+
+      for (let frame = 0; frame < 20; frame += 1) {
+        observeResize();
+        runFrames();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150));
+
+      // The terminal still fitted every frame; only the backend was spared.
+      expect(fit.mock.calls.length - fitsBefore).toBe(20);
+      expect(resizeMock).not.toHaveBeenCalled();
+    });
+
+    it("sends far fewer resizes than frames during a drag, ending at the final size", async () => {
+      const terminalData = renderPlainTerminal();
+      await waitFor(() => expect(resizeMock).toHaveBeenCalledWith(80, 24));
+      resizeMock.mockClear();
+      const terminal = portalTerminal!;
+      const fit = terminalData.fitAddon.fit as ReturnType<typeof mock>;
+      // Each fit follows the drag: one column wider per frame.
+      fit.mockImplementation(() => {
+        terminal.cols += 1;
+      });
+
+      for (let frame = 0; frame < 40; frame += 1) {
+        observeResize();
+        runFrames();
+      }
+      expect(terminal.cols).toBe(120);
+
+      await waitFor(() => expect(resizeMock).toHaveBeenLastCalledWith(120, 24));
+      expect(resizeMock.mock.calls.length).toBeLessThanOrEqual(3);
+
+      // Typing claims the size even though the layout already published it:
+      // a claim is about ownership, not size.
+      fit.mockImplementation(() => {});
+      claimSizeMock.mockClear();
+      act(() => {
+        terminalKeyHandler?.(new KeyboardEvent("keydown", { key: "x" }));
+      });
+      await waitFor(() => expect(claimSizeMock).toHaveBeenCalledWith(120, 24));
+    });
+  });
+
   it("clicking the terminal updates the active pane for its own environment", async () => {
     const { container } = renderInAppCommandScope(
       <PersistentTerminal

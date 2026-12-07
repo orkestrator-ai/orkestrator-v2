@@ -1,4 +1,4 @@
-export const MODAL_OVERLAY_CLASS_NAME = "bg-black/75 backdrop-blur-md";
+export const MODAL_OVERLAY_CLASS_NAME = "bg-black/75";
 
 export const MODAL_CONTENT_CLASS_NAME =
   "border-zinc-700/70 bg-background shadow-[0_28px_90px_rgba(0,0,0,0.72)] rounded-2xl [&_input]:bg-input-surface [&_textarea]:bg-input-surface [&_[data-slot=select-trigger]]:bg-input-surface";

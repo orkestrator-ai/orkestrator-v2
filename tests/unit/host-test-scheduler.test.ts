@@ -24,7 +24,13 @@ import {
 import { createTestTimingsDirectory, runAllTests } from "../../scripts/test-all";
 
 const cleanups: Array<() => void> = [];
-function fixture(options = { workers: 2, memoryMiB: 128 }) {
+function fixture(
+  options: {
+    workers: number;
+    memoryMiB: number;
+    hardware?: { cores: number; memoryMiB: number };
+  } = { workers: 2, memoryMiB: 128 },
+) {
   const directory = mkdtempSync(path.join(tmpdir(), "test-admission-fixture-"));
   const scheduler = createHostTestScheduler({ directory, ...options });
   cleanups.push(() => {
@@ -50,6 +56,19 @@ test("the host budget defaults to every core and may oversubscribe up to four sl
   );
   expect(fixture({ workers: 10_000, memoryMiB: 128 }).scheduler.capacity().workers).toBe(
     Math.min(256, cores * 4),
+  );
+});
+
+test("injected hardware replaces this host's cores and memory in the defaults and ceilings", () => {
+  const hardware = { cores: 3, memoryMiB: 10_000 };
+  // Defaults: every injected core, and 65% of the injected memory.
+  expect(fixture({ workers: 0, memoryMiB: 0, hardware }).scheduler.capacity()).toEqual({
+    workers: 3,
+    memoryMiB: 6500,
+  });
+  // Ceilings: four slots per injected core, and no more memory than the default.
+  expect(fixture({ workers: 10_000, memoryMiB: 1_000_000, hardware }).scheduler.capacity()).toEqual(
+    { workers: 12, memoryMiB: 6500 },
   );
 });
 
@@ -998,6 +1017,25 @@ test("cooperative admission continues on a dirty worktree and still refuses a mo
 
 // Learned group CPU, adaptive reservations and the experimental pressure gate.
 const SCOPE = "test-scope";
+// These tests reason about one fixed budget: 8 slots and 16 GiB on a host with
+// 8 cores and 32 GiB. createTestAdmission opens its own scheduler on the
+// fixture's directory, and a scheduler that opens with no job queued reseeds
+// the budget from its own options, so the admission pins the same budget and
+// hardware. Left to the defaults it took the build host's cores and memory: 4
+// slots on a 4-CPU runner, which capped the 6-worker plan at 4. (Under Happy
+// DOM, Bun's os.availableParallelism() reads navigator.hardwareConcurrency,
+// which Happy DOM fixes at 8; that hid the dependency until this file moved
+// to the node-only root set.)
+const USAGE_HARDWARE = { cores: 8, memoryMiB: 32768 };
+const USAGE_BUDGET = { workers: 8, memoryMiB: 16384 };
+const usageFixture = () => fixture({ ...USAGE_BUDGET, hardware: USAGE_HARDWARE });
+const usageEnv = (directory: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
+  ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
+  ORKESTRATOR_TEST_HOST_WORKERS: String(USAGE_BUDGET.workers),
+  ORKESTRATOR_TEST_HOST_MEMORY_MIB: String(USAGE_BUDGET.memoryMiB),
+  ...extra,
+});
+const usageOptions = { usageScope: SCOPE, hardware: USAGE_HARDWARE };
 const usageGroup = { name: "usage group", command: "unused", args: [] as string[], workers: 6 };
 const usageKeyFor = (group = usageGroup, tier = "default") => groupUsageKey(SCOPE, group, tier);
 const queuedJobs = (directory: string) => {
@@ -1031,14 +1069,16 @@ const until = async (condition: () => boolean, timeoutMs = 4000) => {
 };
 
 test("an undisturbed measured group records its parallelism and reports it, with the default reservation unchanged", async () => {
-  const { directory, scheduler } = fixture({ workers: 8, memoryMiB: 16384 });
+  const { directory, scheduler } = usageFixture();
   const lines: string[] = [];
   const admission = createTestAdmission(
     worktreeRoot(),
-    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory },
+    usageEnv(directory),
     (line) => lines.push(line),
-    { usageScope: SCOPE },
+    usageOptions,
   );
+  // The admission sees the pinned budget whatever host runs the test.
+  expect(admission.capacity).toEqual(USAGE_BUDGET);
   let seen: ReturnType<typeof queuedJobs> = [];
   let measureCpu: boolean | undefined;
   try {
@@ -1051,6 +1091,7 @@ test("an undisturbed measured group records its parallelism and reports it, with
     });
     expect(measureCpu).toBe(true);
     expect(seen).toHaveLength(1);
+    // The whole 6-worker plan fits the 8-slot budget, so it is reserved as planned.
     expect(seen[0]).toMatchObject({ workers: 6, minWorkers: null, state: "running" });
     expect(lines.filter((line) => line.startsWith("RUNNING"))).toEqual([
       expect.stringMatching(/^RUNNING usage group \(6 worker slots; waited \d+\.\ds\)$/),
@@ -1066,12 +1107,12 @@ test("an undisturbed measured group records its parallelism and reports it, with
 });
 
 test("only undisturbed groups that ran at least a second teach the scheduler", async () => {
-  const { directory, scheduler } = fixture({ workers: 8, memoryMiB: 16384 });
+  const { directory, scheduler } = usageFixture();
   const admission = createTestAdmission(
     worktreeRoot(),
-    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory },
+    usageEnv(directory),
     () => {},
-    { usageScope: SCOPE },
+    usageOptions,
   );
   const cpu = { ms: 9_000, spanMs: 3_000 };
   const run = (
@@ -1123,14 +1164,14 @@ test("a group's usage key is shared across worktrees and separates what changes 
 });
 
 test("adaptive reservation is off by default and unaffected by history", async () => {
-  const { directory, scheduler } = fixture({ workers: 8, memoryMiB: 16384 });
+  const { directory, scheduler } = usageFixture();
   scheduler.recordUsage(usageKeyFor(), 0.3);
   for (const env of [
-    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory },
-    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory, [ADAPTIVE_RESERVATION_ENV]: "0" },
-    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory, [ADAPTIVE_RESERVATION_ENV]: "true" },
+    usageEnv(directory),
+    usageEnv(directory, { [ADAPTIVE_RESERVATION_ENV]: "0" }),
+    usageEnv(directory, { [ADAPTIVE_RESERVATION_ENV]: "true" }),
   ]) {
-    const admission = createTestAdmission(worktreeRoot(), env, () => {}, { usageScope: SCOPE });
+    const admission = createTestAdmission(worktreeRoot(), env, () => {}, usageOptions);
     let seen: ReturnType<typeof queuedJobs> = [];
     try {
       await admission.run(usageGroup, async () => {
@@ -1138,6 +1179,7 @@ test("adaptive reservation is off by default and unaffected by history", async (
         return { status: 0 };
       });
       expect(seen).toHaveLength(1);
+      // History of 0.3 cores is ignored: the full 6-worker plan, with no elastic floor.
       expect(seen[0]).toMatchObject({ workers: 6, minWorkers: null });
     } finally {
       admission.close();
@@ -1146,13 +1188,13 @@ test("adaptive reservation is off by default and unaffected by history", async (
 });
 
 test("adaptive reservation sizes a group from its last runs, bounded by the plan, with an elastic floor", async () => {
-  const { directory, scheduler } = fixture({ workers: 8, memoryMiB: 16384 });
+  const { directory, scheduler } = usageFixture();
   const lines: string[] = [];
   const admission = createTestAdmission(
     worktreeRoot(),
-    { ORKESTRATOR_TEST_SCHEDULER_DIR: directory, [ADAPTIVE_RESERVATION_ENV]: "1" },
+    usageEnv(directory, { [ADAPTIVE_RESERVATION_ENV]: "1" }),
     (line) => lines.push(line),
-    { usageScope: SCOPE },
+    usageOptions,
   );
   const reserved = async (group = usageGroup) => {
     let seen: ReturnType<typeof queuedJobs> = [];
@@ -1163,7 +1205,8 @@ test("adaptive reservation sizes a group from its last runs, bounded by the plan
     return seen[0];
   };
   try {
-    // No history: the plan, with no floor, exactly as without the switch.
+    // No history: the plan, with no floor, exactly as without the switch. Six
+    // planned workers fit the 8-slot budget, and their 6 x 1 GiB fits 16 GiB.
     expect(await reserved()).toMatchObject({ workers: 6, minWorkers: null, memory: 6144 });
     expect(lines.filter((line) => line.startsWith("RUNNING"))[0]).toMatch(
       /^RUNNING usage group \(6 worker slots; waited \d+\.\ds\)$/,
@@ -1194,16 +1237,16 @@ test("adaptive reservation sizes a group from its last runs, bounded by the plan
 });
 
 test("a mostly waiting group starts on a busy host only when adaptive reservation is on", async () => {
-  const { directory, scheduler } = fixture({ workers: 8, memoryMiB: 16384 });
+  const { directory, scheduler } = usageFixture();
   scheduler.recordUsage(usageKeyFor(), 3.5); // learned: 4 of 6 planned
   const hold = scheduler.enqueue({ owner: "b".repeat(64), workers: 6, memoryMiB: 1 });
   const run = (env: NodeJS.ProcessEnv) => {
     const lines: string[] = [];
     const admission = createTestAdmission(
       worktreeRoot(),
-      { ORKESTRATOR_TEST_SCHEDULER_DIR: directory, ...env },
+      usageEnv(directory, env),
       (line) => lines.push(line),
-      { usageScope: SCOPE },
+      usageOptions,
     );
     let started = false;
     const finished = admission.run(usageGroup, async () => {

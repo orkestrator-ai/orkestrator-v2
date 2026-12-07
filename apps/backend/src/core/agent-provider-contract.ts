@@ -79,6 +79,13 @@ export type ProviderActivityBatchEntry = ProviderActivityObservation | "unavaila
 export type ProviderExecutionMode = "plan" | "build";
 export type ProviderAgent = AgentInteractionProvider;
 
+/** See {@link ProviderSessionObservation.activity}. */
+export interface ProviderSessionActivity {
+  /** Absent when the read carried no task record; empty when it reported none. */
+  backgroundTasks?: NativeAgentBackgroundTaskSummary[];
+  turn?: NativeAgentTurnActivity;
+}
+
 export interface ProviderSessionObservation {
   status: ProviderStatus;
   /** Request-scoped completion proof; never evidence of prompt dispatch. */
@@ -93,6 +100,14 @@ export interface ProviderSessionObservation {
    * awaiting this turn's result must keep supervising it.
    */
   backgroundWorkLive?: boolean;
+  /**
+   * What the session is doing beyond its transcript, as the snapshot that
+   * answered this read reported it: background tasks and the running turn's
+   * activity. Present only from a provider whose read carries the snapshot
+   * (the HTTP bridges); a workflow keeps it so its view can draw what an
+   * interactive tab draws. Absent when the read reported neither.
+   */
+  activity?: ProviderSessionActivity;
   /** Released Claude dispatches whose query is still awaiting its root continuation. */
   retainedContinuationRequestIds?: string[];
   /**
@@ -270,6 +285,7 @@ export class ProviderSessionFailedError extends Error {
    * provider said the plan allowance is used up. Older bridges never send it.
    */
   readonly failureKind?: TurnFailureKind;
+  readonly activity?: ProviderSessionActivity;
 
   constructor(
     agent: ProviderAgent,
@@ -278,6 +294,7 @@ export class ProviderSessionFailedError extends Error {
       interruption?: ProviderTurnInterruption;
       interruptedRequestId?: string;
       failureKind?: TurnFailureKind;
+      activity?: ProviderSessionActivity;
     } = {},
   ) {
     super(`The ${agent} session failed: ${detail}`);
@@ -285,6 +302,7 @@ export class ProviderSessionFailedError extends Error {
     this.agent = agent;
     this.detail = detail;
     if (options.failureKind) this.failureKind = options.failureKind;
+    if (options.activity) this.activity = options.activity;
     if (options.interruption) this.interruption = options.interruption;
     if (options.interruption && options.interruptedRequestId) {
       this.interruptedRequestId = options.interruptedRequestId;
@@ -388,6 +406,7 @@ export async function readProviderStatus(
     if (error instanceof ProviderSessionFailedError) {
       const failed: ProviderSessionObservation = {
         status: "error",
+        ...(error.activity ? { activity: error.activity } : {}),
         ...(error.interruption ? { interruption: error.interruption } : {}),
         ...(error.interruptedRequestId ? { interruptedRequestId: error.interruptedRequestId } : {}),
       };

@@ -1,0 +1,247 @@
+/**
+ * What a build stage shows of its agent's work beyond the transcript: the
+ * same background-task cards and status line an interactive tab shows, drawn
+ * from the task snapshot the supervisor keeps on the stage's session.
+ */
+import { afterAll, afterEach, describe, expect, mock, setSystemTime, test } from "bun:test";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import type { PipelineSessionActivity } from "@orkestrator/protocol/build-pipeline-session-activity";
+import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import type { BuildPipeline, PipelineSession } from "@/stores/buildPipelineStore";
+import * as realVirtualizedMessageList from "@/components/chat/VirtualizedMessageList";
+
+const realVirtualizedMessageListSnapshot = { ...realVirtualizedMessageList };
+
+/* react-virtuoso measures a real viewport, so its rows never render under happy-dom. */
+mock.module("@/components/chat/VirtualizedMessageList", () => ({
+  VirtualizedMessageList: ({
+    messages,
+    renderMessage,
+    footer,
+  }: {
+    messages: unknown[];
+    renderMessage: (index: number, message: unknown, previous: unknown) => ReactNode;
+    footer?: ReactNode;
+  }) => (
+    <div>
+      {messages.map((message, index) => (
+        <div key={index}>{renderMessage(index, message, null)}</div>
+      ))}
+      {footer}
+    </div>
+  ),
+}));
+
+const { PipelineSessionTranscript } = await import("./PipelineSessionTranscript");
+
+afterEach(() => {
+  cleanup();
+  setSystemTime();
+});
+afterAll(() => {
+  mock.module("@/components/chat/VirtualizedMessageList", () => realVirtualizedMessageListSnapshot);
+});
+
+const agentLaunch = {
+  id: "assistant-background-agent",
+  role: "assistant",
+  content: "",
+  createdAt: "2026-12-06T21:00:00.000Z",
+  parts: [
+    {
+      type: "tool-invocation",
+      content: "Agent",
+      toolName: "Agent",
+      toolUseId: "agent-launch",
+      backgroundTaskId: "child-task",
+      toolState: "success",
+      toolArgs: { description: "Review the bridge", run_in_background: true },
+    },
+  ],
+};
+
+function renderStage(
+  overrides: Partial<PipelineSession> & { activity?: PipelineSessionActivity },
+  messages: unknown[] = [],
+  phase?: BuildPipeline["phase"],
+) {
+  const session: PipelineSession = {
+    phase: "build",
+    iteration: 0,
+    sessionKey: "pipeline-1:build:0:key",
+    sdkSessionId: "build-session",
+    status: "running",
+    startedAt: "2026-12-06T20:50:00.000Z",
+    turnStartedAt: "2026-12-06T20:59:00.000Z",
+    label: "Build",
+    messages,
+    ...overrides,
+  };
+  const pipeline = {
+    id: "pipeline-1",
+    environmentId: "env-1",
+    agentType: "claude",
+    phase: phase ?? (session.status === "running" ? "building" : "complete"),
+    sessions: [session],
+    currentSessionIndex: 0,
+  } as unknown as BuildPipeline;
+  return renderInAppCommandScope(
+    <PipelineSessionTranscript
+      pipeline={pipeline}
+      session={session}
+      visible
+      isActive={false}
+      ownsGlobalShortcuts={false}
+      environmentId="env-1"
+      containerId={undefined}
+      composer={false}
+    />,
+  );
+}
+
+describe("pipeline stage background tasks", () => {
+  test("a running task with no transcript row gets a card, without a stop control", () => {
+    renderStage({
+      awaitingBackgroundWork: true,
+      activity: {
+        backgroundTasks: [
+          {
+            id: "watcher",
+            status: "running",
+            description: "Watch the comparison",
+            startedAt: "2026-12-06T21:00:00.000Z",
+          },
+        ],
+      },
+    });
+    expect(
+      screen.getAllByRole("button", { name: /Task Watch the comparison Running/ }),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Stop Watch the comparison" }) === null).toBe(true);
+    expect(screen.getByText("Claude is waiting on background work…")).toBeTruthy();
+  });
+
+  test("a running agent's launch row carries its task, so it is drawn once", () => {
+    renderStage(
+      {
+        awaitingBackgroundWork: true,
+        activity: {
+          backgroundTasks: [
+            {
+              id: "child-task",
+              status: "running",
+              description: "Review the bridge",
+              toolUseId: "agent-launch",
+            },
+          ],
+        },
+      },
+      [agentLaunch],
+    );
+    expect(screen.getByText("Running")).toBeTruthy();
+    expect(screen.queryByText("Finished") === null).toBe(true);
+    expect(screen.queryByRole("button", { name: /Task Review the bridge/ }) === null).toBe(true);
+  });
+
+  test("joins a launch by background task ID when the launch tool-use ID is unavailable", () => {
+    renderStage(
+      {
+        activity: {
+          backgroundTasks: [
+            { id: "child-task", status: "running", description: "Review the bridge" },
+          ],
+        },
+      },
+      [agentLaunch],
+    );
+    expect(screen.getAllByText("Running")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Task Review the bridge/ }) === null).toBe(true);
+  });
+
+  test("shows the command and restores a settled shell task with no transcript", () => {
+    const shell = {
+      id: "shell",
+      kind: "shell" as const,
+      status: "running" as const,
+      description: "Compare snapshots",
+      command: "bun run compare",
+    };
+    const running = renderStage({ activity: { backgroundTasks: [shell] } });
+    const card = screen.getByRole("button", { name: /Shell Compare snapshots Running/ });
+    fireEvent.click(card);
+    expect(screen.getAllByText("bun run compare").length).toBeGreaterThan(0);
+    running.unmount();
+    renderStage({
+      status: "idle",
+      activity: {
+        backgroundTasks: [{ ...shell, status: "completed", settledAt: "2026-12-06T21:00:00.000Z" }],
+      },
+    });
+    expect(screen.getByRole("button", { name: /Shell Compare snapshots Completed/ })).toBeTruthy();
+  });
+
+  test.each(["paused", "failed", "complete"] as const)(
+    "shows retained outcomes and suppresses stale running cards on a %s pipeline",
+    (phase) => {
+      renderStage(
+        {
+          activity: {
+            backgroundTasks: [
+              { id: "child-task", status: "running", description: "Review the bridge" },
+              { id: "leftover", status: "running", description: "Unconfirmed task" },
+              { id: "done", status: "completed", description: "Comparison finished" },
+            ],
+          },
+        },
+        [agentLaunch],
+        phase,
+      );
+      expect(screen.queryByText("Running") === null).toBe(true);
+      expect(screen.queryByText("Unconfirmed task") === null).toBe(true);
+      expect(
+        screen.getByRole("button", { name: /Task Comparison finished Completed/ }),
+      ).toBeTruthy();
+    },
+  );
+
+  test("shows thinking tokens and elapsed time from the turn clock only while thinking", () => {
+    setSystemTime(new Date("2026-12-06T21:00:30.000Z"));
+    const activity = { turn: { thinkingTokens: 1_200 } };
+    const running = renderStage({ activity });
+    expect(screen.getByText("~1.2k tokens")).toBeTruthy();
+    expect(screen.getByText("1m 30s")).toBeTruthy();
+    running.unmount();
+    renderStage({ activity, awaitingBackgroundWork: true });
+    expect(screen.getByText("Claude is waiting on background work…")).toBeTruthy();
+    expect(screen.queryByText("1m 30s") === null).toBe(true);
+  });
+
+  test("a foreground launch ends with the model turn, not with the stage", () => {
+    const pending = {
+      ...agentLaunch,
+      id: "foreground-launch",
+      parts: [
+        {
+          type: "tool-invocation",
+          content: "Agent",
+          toolName: "Agent",
+          toolUseId: "foreground",
+          toolState: "pending",
+          toolArgs: { description: "Review the bridge" },
+        },
+      ],
+    };
+    const running = renderStage({}, [pending]);
+    expect(screen.getByText("Active")).toBeTruthy();
+    running.unmount();
+    // The stage still runs, but its turn is over and it only waits on other work.
+    renderStage({ awaitingBackgroundWork: true }, [pending]);
+    expect(screen.getByText("Ended")).toBeTruthy();
+  });
+
+  test("the status line says when the turn is compacting", () => {
+    renderStage({ activity: { turn: { compacting: true } } });
+    expect(screen.getByText("Compacting conversation…")).toBeTruthy();
+  });
+});

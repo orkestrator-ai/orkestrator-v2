@@ -1,3 +1,4 @@
+import { settlePipelineSessionActivity } from "./session-activity.js";
 /**
  * Unattended interaction enforcement for build pipelines, plus the two ways a
  * supervisor pass ends badly: a stage failure and a reconnect attempt.
@@ -318,6 +319,7 @@ export class BuildPipelineInteractions {
       sessionId: failedSession?.sdkSessionId,
     };
     if (failedSession && !failedSession.adoptedFromTabId) {
+      settlePipelineSessionActivity(failedSession);
       failedSession.status = "error";
       failedSession.error = boundedPipelineSessionError(pipeline.error);
     }

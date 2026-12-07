@@ -1172,6 +1172,7 @@ const EMPTY_ROWLESS_TASKS: NativeMessage[] = [];
 export function rowlessBackgroundTaskMessages(
   tasks: readonly BackgroundTaskSnapshot[],
   messages: readonly NativeMessage[],
+  keepUnanchoredSettled = false,
 ): NativeMessage[] {
   if (tasks.length === 0) return EMPTY_ROWLESS_TASKS;
 
@@ -1190,7 +1191,7 @@ export function rowlessBackgroundTaskMessages(
     !rendered.has(task.id) &&
     !isResumeCleanupTask(task) &&
     (isLiveBackgroundTask(task.status) ||
-      (anchors.resolve(task.settledAt) !== undefined &&
+      ((keepUnanchoredSettled || anchors.resolve(task.settledAt) !== undefined) &&
         (task.kind === "workflow" || !hasLaunchRow(task))));
   const nested = nestedBackgroundTaskIds(
     tasks,

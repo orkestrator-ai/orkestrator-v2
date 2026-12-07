@@ -23,7 +23,6 @@ import { AlertCircle, ArrowDown, History, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { SessionRefreshShimmer } from "@/components/chat/SessionRefreshShimmer";
-import { AgentThinkingIndicator } from "@/components/chat/AgentThinkingIndicator";
 import { AgentPlatformIcon } from "@/components/icons/AgentIcons";
 import { NativeComposeDock } from "@/components/chat/NativeComposeDock";
 import {
@@ -35,7 +34,7 @@ import { TranscriptPromptNavigator } from "@/components/chat/TranscriptPromptNav
 import { useChatColumnShiftStyle } from "@/components/chat/chat-column-shift";
 import { getNativeMessageSearchText } from "@/components/chat/native-message-search";
 import { formatElapsed } from "@/lib/format-elapsed";
-import { LiveElapsed } from "@/components/chat/LiveElapsed";
+import { AgentTurnStatusRow } from "@/components/chat/AgentTurnStatusRow";
 import type { NativeMessage as NativeMessageType } from "@/lib/chat/native-message-types";
 import type {
   NativeAgentAsyncQuestionResponse,
@@ -475,20 +474,12 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
     () => (
       <>
         {isLoading && (
-          <div className="px-2 @sm:px-4">
-            <div className="chat-status-row mx-auto max-w-3xl min-w-0">
-              <div className="flex items-center gap-2 text-muted-foreground">
-                {statusLabel ?? <AgentThinkingIndicator agentName={agentLabel} />}
-                {elapsedStartedAt !== undefined ? (
-                  <LiveElapsed startedAt={elapsedStartedAt} />
-                ) : elapsedSeconds !== null && elapsedSeconds > 0 ? (
-                  <span className="text-xs text-muted-foreground">
-                    {formatElapsed(elapsedSeconds)}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-          </div>
+          <AgentTurnStatusRow
+            agentLabel={agentLabel}
+            statusLabel={statusLabel}
+            elapsedStartedAt={elapsedStartedAt}
+            elapsedSeconds={elapsedSeconds}
+          />
         )}
 
         {!isLoading && finalElapsedSeconds !== null && (

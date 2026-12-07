@@ -198,10 +198,14 @@ export function useAgentChatFind<TItem>({
     if (!awaitingFirstPaint || !searching) return;
     const view = inputRef.current?.ownerDocument.defaultView;
     if (!view) return;
-    let frame = view.requestAnimationFrame(() => {
-      frame = view.requestAnimationFrame(() => setAwaitingFirstPaint(false));
+    let searchFrame: number | undefined;
+    const inputFrame = view.requestAnimationFrame(() => {
+      searchFrame = view.requestAnimationFrame(() => setAwaitingFirstPaint(false));
     });
-    return () => view.cancelAnimationFrame(frame);
+    return () => {
+      view.cancelAnimationFrame(inputFrame);
+      if (searchFrame !== undefined) view.cancelAnimationFrame(searchFrame);
+    };
   }, [awaitingFirstPaint, searching]);
   const deferredQuery = useDeferredValue(query);
   const searchQuery = awaitingFirstPaint ? "" : deferredQuery;

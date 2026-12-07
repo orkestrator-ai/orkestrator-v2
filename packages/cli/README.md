@@ -208,10 +208,10 @@ derives that list from the built artifacts, so adding a dependency the bundles d
 not resolve — or bumping one in `apps/backend` or `bridges/` without mirroring it
 here — fails the suite.
 
-While trusted publishing is deferred, releases publish this package from a
-workstation with `mise run release:publish -- --npm-local`. Once trusted
-publishing is set up, `mise run release:publish` starts the "Publish npm
-package" GitHub workflow. See [releasing.md](../../docs/development/releasing.md#publishing-the-npm-package-from-github).
+Releases publish this package through GitHub: `mise run release:publish`
+starts the "Publish npm package" workflow. `--npm-local` publishes from a
+workstation instead, as a fallback for when GitHub Actions is down. See
+[releasing.md](../../docs/development/releasing.md#publishing-the-npm-package-from-github).
 
 For the npm step alone on a workstation:
 

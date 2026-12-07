@@ -137,25 +137,46 @@ for (const dialog of [
 }
 
 test("cold Open file carries text into the search field", async ({ page }, testInfo) => {
+  const project = await fixtureProject();
+  const environment = await invoke<Environment>("create_environment", {
+    projectId: project.id,
+    name: `open-file-${crypto.randomUUID().slice(0, 8)}`,
+    environmentType: "local",
+    networkAccessMode: "restricted",
+  });
   await skipIdlePreloads(page);
   const chunk = await holdChunk(page, "OpenFileSearchDialog");
   try {
+    await invoke("start_environment", { environmentId: environment.id });
     await login(page, testInfo);
+    const { expand } = await projectHeader(page, project.name);
+    if (await expand.isVisible()) await expand.click();
+    await page.getByText(environment.name, { exact: true }).click();
+    const terminal = page.locator(".xterm-helper-textarea:focus");
+    await expect(terminal).toHaveCount(1);
     await page.keyboard.press("Meta+Shift+p");
     const loading = page.getByRole("status", { name: "Loading file search…" });
+    const pending = page.getByRole("textbox", { name: "Loading file search…" });
     await expect(loading).toBeVisible();
+    await expect(pending).toBeFocused();
     await page.keyboard.insertText("fixture");
+    await expect(pending).toHaveValue("fixture");
     await page.screenshot({ path: testInfo.outputPath("open-file-slow.png") });
     chunk.release();
     const dialog = page.getByRole("dialog", { name: "Open file" });
-    await expect(dialog.getByRole("textbox", { name: "Search files" })).toHaveValue("fixture");
+    const search = dialog.getByRole("textbox", { name: "Search files" });
+    await expect(search).toHaveValue("fixture");
     await page.screenshot({ path: testInfo.outputPath("open-file-ready.png") });
+    await page.keyboard.insertText("name");
+    await expect(search).toHaveValue("fixturename");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
+    await expect(terminal).toHaveCount(1);
     await page.keyboard.press("Meta+Shift+p");
-    await expect(dialog.getByRole("textbox", { name: "Search files" })).toHaveValue("");
+    await expect(search).toHaveValue("");
   } finally {
     chunk.release();
+    await invoke("delete_environment", { environmentId: environment.id });
   }
 });
 
@@ -181,7 +202,8 @@ test("the merge options can be cancelled while their dialog loads", async ({ pag
     if (await expand.isVisible()) await expand.click();
     await page.getByText(environment.name, { exact: true }).click();
     const merge = page.getByRole("button", { name: "Merge PR", exact: true });
-    await merge.click();
+    await merge.focus();
+    await page.keyboard.press("Enter");
     const loading = page.getByRole("status", { name: "Loading merge options…" });
     await expect(loading).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("merge-slow.png") });

@@ -159,10 +159,10 @@ auto-merge toggle preload on intent. The Open file shortcut remains
 registered with the shell, and its dialog warms after Settings. The
 source-graph guard covers all three deferred modules.
 
-The review-fix manifest loads 132 chunks and 2,775,075 JavaScript bytes
-(880,290 gzip), which is 5,201 fewer bytes and 970 fewer gzip bytes than
+The review-fix manifest loads 132 chunks and 2,775,190 JavaScript bytes
+(880,336 gzip), which is 5,086 fewer bytes and 924 fewer gzip bytes than
 the recorded baseline. The chunk count rose by five. The source graph contains 947 modules and
-8,100,634 source bytes. The item remains in
+8,100,883 source bytes. The item remains in
 progress until the shipping pull request supplies its reference.
 
 **Real-stack check** (isolated `dev:test` profile with `--fixture`, headless

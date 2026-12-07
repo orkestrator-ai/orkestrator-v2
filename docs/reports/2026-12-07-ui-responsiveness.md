@@ -460,7 +460,7 @@ below are about that remaining gap.
   (`apps/web/src/stores/uiStore.ts:392-409`), so the sidebar row's highlight
   cannot paint until the whole incoming environment has rendered. The renderer
   has no `startTransition` or `useTransition`, one `useDeferredValue`
-  (`apps/web/src/components/layout/OpenFileSearchDialog.tsx:41`) and `Suspense` in
+  (`apps/web/src/components/layout/OpenFileSearchDialog.tsx:45`) and `Suspense` in
   two files, one of them the shared lazy-load boundary (counted for this
   review, tests excluded). That the highlight is visibly late is inferred.
 - **Change:** feed the workspace a deferred selected-environment id so the

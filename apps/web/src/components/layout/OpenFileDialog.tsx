@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 
@@ -28,6 +28,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
 export function OpenFileDialog({ enabled = true }: { enabled?: boolean } = {}) {
   const [pendingQuery, setPendingQuery] = useState<string | null>(null);
   const open = pendingQuery !== null;
+  const opener = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || (!enabled && !open)) {
@@ -42,7 +43,11 @@ export function OpenFileDialog({ enabled = true }: { enabled?: boolean } = {}) {
         event.key.toLowerCase() === "p"
       ) {
         event.preventDefault();
-        setPendingQuery((query) => query ?? "");
+        if (!open) {
+          const active = document.activeElement;
+          opener.current = active instanceof HTMLElement ? active : null;
+          setPendingQuery("");
+        }
         return;
       }
 
@@ -71,7 +76,12 @@ export function OpenFileDialog({ enabled = true }: { enabled?: boolean } = {}) {
       onTypeAhead={setPendingQuery}
       onCancel={close}
     >
-      <OpenFileSearchDialog open={open} onClose={close} initialQuery={pendingQuery ?? ""} />
+      <OpenFileSearchDialog
+        open={open}
+        onClose={close}
+        initialQuery={pendingQuery ?? ""}
+        opener={opener}
+      />
     </LazyDialogSlot>
   );
 }

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
 } from "react";
 import { Loader2, Search } from "lucide-react";
 import { useEnvironmentStore } from "@/stores/environmentStore";
@@ -29,10 +30,12 @@ export function OpenFileSearchDialog({
   open,
   onClose,
   initialQuery,
+  opener,
 }: {
   open: boolean;
   onClose: () => void;
   initialQuery: string;
+  opener: RefObject<HTMLElement | null>;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -141,6 +144,19 @@ export function OpenFileSearchDialog({
         size="2xl"
         className="gap-0 overflow-hidden p-0 sm:p-0"
         showCloseButton={false}
+        onOpenAutoFocus={(event) => {
+          const input = inputRef.current;
+          if (!input || input.disabled) return;
+          event.preventDefault();
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        }}
+        onCloseAutoFocus={(event) => {
+          const previous = opener.current;
+          if (!previous?.isConnected || !previous.getClientRects().length) return;
+          event.preventDefault();
+          previous.focus();
+        }}
       >
         <DialogHeader className="m-0 border-b border-divider bg-background px-5 py-4 sm:m-0">
           <DialogTitle className="flex items-center gap-2 text-base">

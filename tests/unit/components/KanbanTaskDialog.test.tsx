@@ -1432,6 +1432,26 @@ describe("KanbanTaskDialog", () => {
     await waitFor(() => expect(input.value).toBe("Will not save"));
   });
 
+  test("restores a failed draft only on its submitting ticket", async () => {
+    let settle!: (saved: boolean) => void;
+    addCommentMock.mockImplementationOnce(() => new Promise((resolve) => (settle = resolve)));
+    const a = makeTask({ id: "ticket-a" });
+    const b = makeTask({ id: "ticket-b" });
+    const view = renderInAppCommandScope(
+      <KanbanTaskDialog task={a} open onOpenChange={() => {}} />,
+    );
+    const input = screen.getByPlaceholderText("Add a comment...");
+    fireEvent.change(input, { target: { value: "Retry on A" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    view.rerender(<KanbanTaskDialog task={b} open onOpenChange={() => {}} />);
+    await act(async () => settle(false));
+    expect((screen.getByPlaceholderText("Add a comment...") as HTMLTextAreaElement).value).toBe("");
+    view.rerender(<KanbanTaskDialog task={a} open onOpenChange={() => {}} />);
+    expect((screen.getByPlaceholderText("Add a comment...") as HTMLTextAreaElement).value).toBe(
+      "Retry on A",
+    );
+  });
+
   test("shows a comment still being saved without a delete button", () => {
     const task = makeTask({
       comments: [

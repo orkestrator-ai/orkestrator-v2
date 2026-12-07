@@ -1003,6 +1003,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
           reconcileNodeLifecycleErrors(node);
         }
       } catch (err) {
+        if (!scope.disposed && request > reads.applied && request === reads.issued) {
+          node.environments.getState().markInitialProjectReadFailed(pid);
+        }
         const message = getErrorMessage(err, "Failed to load environments");
         if (silent) {
           log.warn("list.refresh-failed", { projectId: pid, error: formatLogError(err) });

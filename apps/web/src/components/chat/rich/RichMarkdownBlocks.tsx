@@ -142,13 +142,17 @@ function RichImageElement(
     height?: number | string;
   },
 ) {
+  // Markdown image destinations may declare a size in the optional title,
+  // for example ![Diagram](diagram.png "size=640x360"). Regular titles
+  // and reference-style images continue through the same renderer.
+  const declaredSize = /^size=(\d{1,16})x(\d{1,16})$/.exec(props.title ?? "");
   return (
     <MarkdownImage
       src={props.src}
       alt={props.alt}
-      title={props.title}
-      width={props.width}
-      height={props.height}
+      title={declaredSize ? undefined : props.title}
+      width={props.width ?? declaredSize?.[1]}
+      height={props.height ?? declaredSize?.[2]}
     />
   );
 }

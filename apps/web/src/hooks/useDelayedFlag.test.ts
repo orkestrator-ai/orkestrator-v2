@@ -64,10 +64,23 @@ describe("useDelayedFlag", () => {
     hook.rerender({ on: false });
     expect(hook.result.current).toBe(false);
     // A later load waits out the delay again.
-    advance(10);
     hook.rerender({ on: true });
     expect(hook.result.current).toBe(false);
     advance(200);
+    expect(hook.result.current).toBe(true);
+  });
+
+  test("a different attempt restarts the timer even during the original delay", () => {
+    jest.useFakeTimers();
+    const hook = renderHook(
+      ({ target }) => useDelayedFlag(true, { delayMs: 200, attemptKey: target }),
+      { initialProps: { target: "A" } },
+    );
+    advance(150);
+    hook.rerender({ target: "B" });
+    advance(100);
+    expect(hook.result.current).toBe(false);
+    advance(100);
     expect(hook.result.current).toBe(true);
   });
 

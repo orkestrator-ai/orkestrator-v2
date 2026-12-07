@@ -182,6 +182,16 @@ describe.each([
   });
 });
 
+test("a transcript Markdown image reserves a declared ratio before decoding", () => {
+  renderInAppCommandScope(
+    <NativeMessage
+      message={message('![Topology](https://example.test/layout.png "size=900x300")')}
+    />,
+  );
+  const image = screen.getByRole("button", { name: /Open image: Topology/ });
+  expect(image.style.aspectRatio).toBe("900 / 300");
+});
+
 describe("find projection", () => {
   test("a duplicate phrase in prose, a hidden disclosure and diagram source is counted once per place", async () => {
     setMermaidRenderer(async ({ source }) => ({

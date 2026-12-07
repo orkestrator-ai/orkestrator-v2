@@ -101,13 +101,11 @@ moved. Two facts differed from the plan's wording:
   `hasLoaded`; its per-project `authoritativeProjectIds` (already used by
   `useBoundMachineView`) is the equivalent, so the activity list waits for
   every project's list to be read.
-- LZ-8b: a transcript row carries no image width or height today (Markdown
-  images have only `src`, `alt` and `title`). The placeholder therefore takes
-  the image's own `width`/`height` attributes when the source gives them,
-  otherwise the size this window saw the last time it showed the same image
-  (a bounded memory of 512 sizes, filled on load), so a message scrolled back
-  into view or a reopened tab keeps its shape. A first-ever view of an image
-  with no declared size still uses the bounded 4:3 box.
+- LZ-8b: Markdown images can declare dimensions in the optional title, for
+  example `![Diagram](diagram.png "size=640x360")`. The transcript reserves space
+  for those dimensions on the first render. Undeclared images use the last
+  measured dimensions when available (up to 512 images), then fall back to a
+  bounded 4:3 box.
 
 **Decisions taken** (the plan's recommended options):
 
@@ -124,12 +122,12 @@ moved. Two facts differed from the plan's wording:
   create-environment dialog's "Connecting to …" label uses it.
 - FB-7: a new ticket is shown under a `pending-ticket:` id as a
   non-interactive card (no open, drag, menu or link) until the backend
-  answers. Every store action refuses a pending id, so it cannot reach a
-  backend call. A deleted ticket leaves at once and a refresh during the
+  answers. Pending cards live outside the shared ticket list. Graph launch and
+  schedules also reject a temporary ID in a draft. A deleted ticket leaves at once and a refresh during the
   delete does not bring it back; a failed delete puts it back with a toast. A
   comment shows at once marked "Saving…" (no delete button while its id is
   temporary); a failure removes it, toasts and puts the text back in the
-  comment box. A failed create toasts once from the store; the dialog's own
+  submitting ticket’s comment box. A failed create toasts once from the store; the dialog's own
   "Failed to create task" toast was removed so it is not doubled, and its
   draft keeps what was typed.
 - The board shows column skeletons only while it has nothing for the project

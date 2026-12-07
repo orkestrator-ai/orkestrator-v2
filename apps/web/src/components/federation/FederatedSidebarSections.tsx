@@ -7,6 +7,7 @@ import {
   ActivityEnvironmentList,
   type ActivityCreateTarget,
 } from "@/components/sidebar/ActivityEnvironmentList";
+import { SidebarReadError } from "@/components/sidebar/SidebarEmptyState";
 import { compareActivity, type ActivitySortKey } from "@/lib/activity-order";
 import type { FederatedEnvironment } from "@/lib/federation/summaries";
 import { RemoteEnvironmentItem, RemoteProjectHomeActivity } from "./RemoteMachineTree";
@@ -27,6 +28,7 @@ export function FederatedActivityList({
   boundSelectedId = null,
   onCreateBound,
   boundWaitingCount = 0,
+  boundReadError,
 }: {
   machines: readonly MachineView[];
   order?: ActivitySortOrder;
@@ -42,11 +44,16 @@ export function FederatedActivityList({
   onCreateBound?: (projectId: string) => void;
   /** This window's waiting count, from its runtime activity. */
   boundWaitingCount?: number;
+  boundReadError?: ReactNode;
 }) {
   const active = useRemoteWorkspaceStore((state) => state.active);
   const multiSelecting = useUIStore((state) => state.selectedEnvironmentIds.length > 0);
   const rows = activityRows(machines, order, boundActivity);
   const mixed = machines.length > 1;
+  const unavailable = machines.filter(
+    (machine) => !machine.bound && machine.loadedAt === null && machine.transport !== "connected",
+  );
+  const visibleBoundError = machines.some((machine) => machine.bound) ? boundReadError : null;
   const createTargets: ActivityCreateTarget[] = machines.flatMap((machine) =>
     isMachineWritable(machine)
       ? machine.projects.map((project) => ({
@@ -77,8 +84,23 @@ export function FederatedActivityList({
       createTargets={createTargets}
       totalCount={rows.length}
       loading={machines.some((machine) =>
-        machine.bound ? machine.boundEnvironmentsComplete !== true : machine.loadedAt === null,
+        machine.bound
+          ? !visibleBoundError && machine.boundEnvironmentsComplete !== true
+          : machine.transport === "connected" && machine.loadedAt === null,
       )}
+      readError={
+        visibleBoundError || unavailable.length > 0 ? (
+          <>
+            {visibleBoundError}
+            {unavailable.map((machine) => (
+              <SidebarReadError
+                key={machine.connectionId}
+                message={`Environments on ${machine.name} are unavailable.`}
+              />
+            ))}
+          </>
+        ) : null
+      }
       waitingCount={
         (machines.some((machine) => machine.bound) ? boundWaitingCount : 0) + remoteWaiting
       }

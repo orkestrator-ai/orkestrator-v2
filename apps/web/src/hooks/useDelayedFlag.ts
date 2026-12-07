@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 export interface DelayedFlagOptions {
   /** How long `active` must hold before the flag turns true. */
   delayMs: number;
+  /** Changing the key starts a fresh delay, even while active. */
+  attemptKey?: string | null;
   /**
    * Once true, the flag stays true at least this long, even when `active`
    * ends sooner, so a spinner or label never flashes for one frame.
@@ -19,10 +21,18 @@ export interface DelayedFlagOptions {
  * does not need it (see AGENTS.md, "UI Components").
  */
 export function useDelayedFlag(active: boolean, options: DelayedFlagOptions): boolean {
-  const { delayMs, minVisibleMs = 0 } = options;
+  const { delayMs, minVisibleMs = 0, attemptKey } = options;
   // When the flag turned on, or null while it is off.
   const [shownAt, setShownAt] = useState<number | null>(null);
-  const shown = shownAt !== null;
+  const [previousKey, setPreviousKey] = useState(attemptKey);
+  const keyChanged = previousKey !== attemptKey;
+  // Reset before committing this render. A zero-delay timer can be cancelled
+  // by the next operation before it has cleared the previous timestamp.
+  if (keyChanged) setPreviousKey(attemptKey);
+  if (shownAt !== null && (keyChanged || (!active && minVisibleMs === 0))) {
+    setShownAt(null);
+  }
+  const shown = shownAt !== null && !keyChanged;
 
   useEffect(() => {
     if (active && !shown) {
@@ -35,7 +45,7 @@ export function useDelayedFlag(active: boolean, options: DelayedFlagOptions): bo
       return () => clearTimeout(timer);
     }
     return undefined;
-  }, [active, shown, shownAt, delayMs, minVisibleMs]);
+  }, [active, shown, shownAt, delayMs, minVisibleMs, attemptKey]);
 
   // Without a minimum, the flag ends with `active` in the same render rather
   // than one timer later.

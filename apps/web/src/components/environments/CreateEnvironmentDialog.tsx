@@ -1977,6 +1977,7 @@ export function CreateEnvironmentDialog({
   // A quick switch never shows "Connecting to…"; a slow one names the
   // machine being reached until the switch ends.
   const showConnecting = useDelayedFlag(switchingTo !== null, {
+    attemptKey: switchingTo === null ? null : (selectedMachineKey ?? switchingTo),
     delayMs: CONNECTING_LABEL_DELAY_MS,
   });
   const connectingTo = showConnecting ? switchingTo : null;

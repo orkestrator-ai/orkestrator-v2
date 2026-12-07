@@ -42,6 +42,7 @@ beforeEach(() => {
   });
   appCommandStore(kanbanStore).setState({
     tasks: [],
+    pendingTasks: [],
     buildStarts: new Map(),
     currentProjectId: "project-1",
     tasksSource: "backend",
@@ -530,6 +531,7 @@ describe("KanbanBoard first load", () => {
     renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
     expect(screen.queryByRole("status", { name: "Loading tickets" }) === null).toBe(true);
     expect(screen.getByRole("alert").textContent).toBe("Could not load Kanban tickets.");
+    expect(screen.queryByText("Drop tasks here") === null).toBe(true);
   });
 
   test("says when the cards shown are from the last visit after a failed read", () => {
@@ -569,11 +571,28 @@ describe("KanbanBoard first load", () => {
     expect(screen.queryByText("Cached card") === null).toBe(true);
   });
 
+  test("shows a background answer on remount before revalidation replies", async () => {
+    const read = spyOn(backend, "getKanbanTasks");
+    let finish!: (tasks: KanbanTask[]) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    appCommandStore(kanbanStore).setState({ loadTasks: realLoadTasks });
+    const view = renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    view.unmount();
+    await act(async () => finish([makeTask({ title: "Arrived while away" })]));
+    read.mockResolvedValueOnce([makeTask({ title: "Refreshed on return" })]);
+    renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.getByText("Arrived while away")).toBeTruthy();
+    expect(await screen.findByText("Refreshed on return")).toBeTruthy();
+  });
+
   test("a ticket still being created is shown but cannot be opened or dragged", () => {
     appCommandStore(kanbanStore).setState({
-      tasks: [makeTask({ id: "pending-ticket:1", title: "Just created" })],
+      pendingTasks: [makeTask({ id: "pending-ticket:1", title: "Just created" })],
+      tasksSource: "none",
     });
     renderInAppCommandScope(<KanbanBoard projectId="project-1" />);
+    expect(screen.getByRole("status", { name: "Loading tickets" })).toBeTruthy();
+    expect(screen.queryByText("Drop tasks here") === null).toBe(true);
     const card = screen.getByTestId("kanban-card-pending");
     expect(within(card).getByText("Just created")).toBeTruthy();
     expect(within(card).getByText("Saving…")).toBeTruthy();

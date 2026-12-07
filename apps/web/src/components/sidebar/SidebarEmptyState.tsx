@@ -84,3 +84,16 @@ export function SidebarEmptyState({
     </div>
   );
 }
+
+export function SidebarReadError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div role="alert" className="space-y-2 px-4 py-3 text-sm text-muted-foreground">
+      <p>{message}</p>
+      {onRetry && (
+        <Button size="sm" variant="outline" onClick={onRetry}>
+          Retry
+        </Button>
+      )}
+    </div>
+  );
+}

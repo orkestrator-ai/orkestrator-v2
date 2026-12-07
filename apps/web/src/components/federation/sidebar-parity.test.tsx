@@ -188,6 +188,52 @@ for (const source of ["bound", "remote"] as const) {
   });
 }
 
+test("federated activity distinguishes a first read, an unavailable machine and an empty snapshot", () => {
+  const nodeId = "bk_remote" as BackendId;
+  const machine: MachineView = {
+    connectionId: "remote",
+    backendId: nodeId,
+    colorToken: "teal",
+    name: "Build machine",
+    bound: false,
+    freshness: "current",
+    transport: "connected",
+    loadedAt: null,
+    truncated: false,
+    projects: [],
+    environmentsByProject: new Map(),
+  };
+  const list = (machines: MachineView[]) => (
+    <FederatedActivityList machines={machines} renderBoundRow={() => "Local work"} />
+  );
+  const view = renderInAppCommandScope(list([machine]));
+  expect(screen.getByRole("status", { name: "Loading environments" })).toBeTruthy();
+  const offline: MachineView = { ...machine, transport: "unreachable" };
+  const boundId = "bk_bound" as BackendId;
+  const bound: MachineView = {
+    ...machine,
+    name: "Local",
+    connectionId: "bound",
+    backendId: boundId,
+    bound: true,
+    boundEnvironmentsComplete: true,
+    loadedAt: 1,
+    projects: [toNodeProjectSummary(boundId, { id: "p", name: "Local project" }, 0)!],
+    environmentsByProject: new Map([
+      [
+        "p",
+        [toNodeEnvironmentSummary(boundId, { id: "env", projectId: "p", name: "Local work" })!],
+      ],
+    ]),
+  };
+  view.rerender(list([offline, bound]));
+  expect(screen.getByRole("alert").textContent).toContain("Build machine");
+  expect(screen.getByText("Local work")).toBeTruthy();
+  expect(screen.queryByRole("status", { name: "Loading environments" }) === null).toBe(true);
+  view.rerender(list([{ ...machine, loadedAt: 1 }]));
+  expect(screen.getByText("No environments yet")).toBeTruthy();
+});
+
 // Exercise the actual home list and its private activitySortKey adapter, including
 // build-active homes whose displayed activity differs from their agent snapshot.
 for (const order of ["priority", "newest", "oldest"] as const) {

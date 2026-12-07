@@ -278,6 +278,21 @@ describe("GraphLaunchDialog", () => {
     expect(reasons.textContent).toContain("typed results");
   });
 
+  test("never offers pending cards or launches with a temporary ticket ID", async () => {
+    const temporary = "pending-ticket:42";
+    appCommandStore(kanbanStore).setState({
+      pendingTasks: [{ id: temporary, projectId: PROJECT, title: "Saving" } as KanbanTask],
+    });
+    renderDialog({ ticketTaskId: temporary });
+    await ready();
+    const picker = screen.getByLabelText(/Ticket/) as HTMLSelectElement;
+    expect(Array.from(picker.options).map((option) => option.value)).not.toContain(temporary);
+    const launch = screen.getByRole("button", { name: "Launch" }) as HTMLButtonElement;
+    expect(launch.disabled).toBe(true);
+    fireEvent.click(launch);
+    expect(launched).toEqual([]);
+  });
+
   test("prefills defaults and saved values, edits a panel with a lens, and launches", async () => {
     const { onLaunched, onOpenChange } = renderDialog();
     const role = await ready();

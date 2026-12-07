@@ -165,6 +165,7 @@ export function ActivityEnvironmentList({
   homes,
   rows,
   loading = false,
+  readError,
 }: {
   testId: string;
   createTargets: readonly ActivityCreateTarget[];
@@ -178,6 +179,7 @@ export function ActivityEnvironmentList({
    * establish.
    */
   loading?: boolean;
+  readError?: ReactNode;
 }) {
   return (
     <div data-testid={testId}>
@@ -254,13 +256,14 @@ export function ActivityEnvironmentList({
         </div>
       </div>
       {homes}
+      {readError}
       {rows.length === 0 && loading ? (
         <ActivitySkeletonRows />
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && !readError ? (
         <div className="px-4 py-8 text-center text-sm text-muted-foreground">
           No environments yet
         </div>
-      ) : (
+      ) : rows.length > 0 ? (
         <div data-testid="activity-environment-rows" className="px-1 pt-2">
           {rows.map((row, position) => (
             <AnimatedActivityRow
@@ -277,7 +280,7 @@ export function ActivityEnvironmentList({
             </AnimatedActivityRow>
           ))}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

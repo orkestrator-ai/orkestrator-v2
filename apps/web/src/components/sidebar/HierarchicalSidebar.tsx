@@ -33,7 +33,7 @@ import { CompactRepositoryList } from "./CompactRepositoryList";
 import { ActivityEnvironmentList } from "./ActivityEnvironmentList";
 import { SortableProjectGroup } from "./SortableProjectGroup";
 import { SidebarDragOverlay } from "./SidebarDragOverlay";
-import { SidebarEmptyState } from "./SidebarEmptyState";
+import { SidebarEmptyState, SidebarReadError } from "./SidebarEmptyState";
 import { SortableProjectFolder } from "./SortableProjectFolder";
 import { SidebarRootDropZone } from "./SidebarRootDropZone";
 import { AddProjectDialog } from "@/components/projects/AddProjectDialog";
@@ -329,6 +329,7 @@ export function HierarchicalSidebar() {
     arrangeProjectsByIntent,
     validateGitUrl,
     isLoading: projectsLoading,
+    loadProjects,
   } = useProjects();
   const {
     allEnvironments,
@@ -372,6 +373,24 @@ export function HierarchicalSidebar() {
   // skeleton rows; a failed first read ends the wait.
   const projectsPending =
     projects.length === 0 && (projectsLoading || (!projectsLoaded && !projectsLoadFailed));
+  const initialProjectsFailed = !projectsLoaded && projectsLoadFailed;
+  const environmentsFailed = useEnvironmentStore((state) =>
+    projects.some((project) => state.failedInitialProjectIds.has(project.id)),
+  );
+  const retryEnvironments = () => {
+    const { authoritativeProjectIds } = scope.store(environmentStore).getState();
+    for (const project of projects) {
+      if (!authoritativeProjectIds.has(project.id)) {
+        void loadEnvironments(project.id, { silent: true, reconcileStatus: false });
+      }
+    }
+  };
+  const projectsReadError = initialProjectsFailed ? (
+    <SidebarReadError message="Could not load projects." onRetry={() => void loadProjects()} />
+  ) : null;
+  const environmentsReadError = environmentsFailed ? (
+    <SidebarReadError message="Could not load environments." onRetry={retryEnvironments} />
+  ) : null;
   // The same for the activity list's "No environments yet": every project's
   // environment list must have been read.
   const environmentsPending = useEnvironmentStore((state) =>
@@ -1005,6 +1024,8 @@ export function HierarchicalSidebar() {
   /** This window's own machine's projects and environments. */
   const localTree = projectsPending ? (
     <SidebarEmptyState loading />
+  ) : projectsReadError ? (
+    projectsReadError
   ) : projects.length === 0 ? (
     <SidebarEmptyState onAdd={() => setShowAddProjectDialog(true)} />
   ) : environmentSortMode === "activity" ? (
@@ -1017,7 +1038,8 @@ export function HierarchicalSidebar() {
       }))}
       totalCount={totalEnvironmentCount}
       waitingCount={waitingEnvironmentCount}
-      loading={environmentsPending}
+      loading={environmentsPending && !environmentsFailed}
+      readError={environmentsReadError}
       homes={sortEnvironmentsByActivity(
         allEnvironments,
         projects,
@@ -1429,7 +1451,9 @@ export function HierarchicalSidebar() {
       {compactActive ? null : <MachineTiles machines={machineViews} />}
 
       {/* Projects List */}
-      {compactActive ? (
+      {compactActive && projectsReadError ? (
+        projectsReadError
+      ) : compactActive ? (
         <CompactRepositoryList
           machines={federation.enabled && boundMachineView ? machineViews : NO_MACHINES}
           localProjects={compactLocalProjects}
@@ -1458,17 +1482,22 @@ export function HierarchicalSidebar() {
                 boundSelectedId={isMultiSelectMode ? null : selectedEnvironmentId}
                 onCreateBound={handleOpenCreateEnvDialog}
                 boundWaitingCount={waitingEnvironmentCount}
+                boundReadError={projectsReadError ?? environmentsReadError}
               />
             ) : federatedMode === "repository" && boundMachineView ? (
-              <RepositoryEnvironmentList
-                machines={machineViews}
-                shownIds={repositoryShownIds}
-                listedIds={repositoryListedIds}
-                ordering={environmentOrdering}
-                bound={boundRendering}
-                boundLoading={projectsPending}
-                onAddProject={() => setShowAddProjectDialog(true)}
-              />
+              <>
+                {projectsReadError}
+                <RepositoryEnvironmentList
+                  showEmptyState={!initialProjectsFailed}
+                  machines={machineViews}
+                  shownIds={repositoryShownIds}
+                  listedIds={repositoryListedIds}
+                  ordering={environmentOrdering}
+                  bound={boundRendering}
+                  boundLoading={projectsPending}
+                  onAddProject={() => setShowAddProjectDialog(true)}
+                />
+              </>
             ) : federatedMode === "repository" ? (
               // This window's machine is not identified yet; its tree comes first.
               <>

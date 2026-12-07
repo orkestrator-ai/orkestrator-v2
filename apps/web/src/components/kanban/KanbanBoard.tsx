@@ -111,6 +111,7 @@ function DroppableColumn({
   column,
   tasks,
   loading,
+  hasSnapshot,
   onClickTask,
   onAddTask,
   onClearTaskStatus,
@@ -128,6 +129,7 @@ function DroppableColumn({
   tasks: KanbanTask[];
   /** The board has no cards to show yet: placeholders, not "Drop tasks here". */
   loading: boolean;
+  hasSnapshot: boolean;
   onClickTask: (task: KanbanTask) => void;
   onAddTask?: () => void;
   onClearTaskStatus: (task: KanbanTask) => void;
@@ -156,11 +158,11 @@ function DroppableColumn({
         <h3 className="text-sm font-semibold text-foreground">{column.label}</h3>
         {loading ? (
           <Skeleton className="h-4 w-5" />
-        ) : (
+        ) : hasSnapshot ? (
           <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground">
             {tasks.length}
           </span>
-        )}
+        ) : null}
         {onAddTask && (
           <Button
             variant="ghost"
@@ -181,7 +183,7 @@ function DroppableColumn({
         }`}
       >
         <div className="space-y-2">
-          {loading
+          {loading && tasks.length === 0
             ? Array.from({ length: SKELETON_CARDS[column.id] }, (_, index) => (
                 <KanbanCardSkeleton key={index} index={index} />
               ))
@@ -222,7 +224,7 @@ function DroppableColumn({
             );
           })}
         </div>
-        {tasks.length === 0 && !loading && (
+        {tasks.length === 0 && hasSnapshot && (
           <div
             data-testid="kanban-column-empty"
             className={`flex h-20 items-center justify-center rounded-lg border border-dashed text-xs transition-colors ${
@@ -251,6 +253,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   // The board's node: a launched run opens in its pane layout (plan item 4007).
   const launchScope = useScopesWithCommandFallback().scope;
   const tasks = useKanbanStore((s) => s.tasks);
+  const pendingTasks = useKanbanStore((s) => s.pendingTasks);
   const loadTasks = useKanbanStore((s) => s.loadTasks);
   const taskLoadFailed = useKanbanStore(
     (s) => s.currentProjectId === projectId && s.taskLoadResult === "failed",
@@ -262,10 +265,8 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   );
   // Nothing to show yet: the columns show placeholders rather than claiming
   // to be empty. A failed read ends the wait and says so.
-  const awaitingFirstRead = useKanbanStore(
-    (s) =>
-      s.currentProjectId !== projectId ||
-      (s.tasksSource === "none" && s.taskLoadResult !== "failed"),
+  const hasSnapshot = useKanbanStore(
+    (s) => s.currentProjectId === projectId && s.tasksSource !== "none",
   );
   const moveTask = useKanbanStore((s) => s.moveTask);
   const clearTaskBuildStatus = useKanbanStore((s) => s.clearTaskBuildStatus);
@@ -349,11 +350,10 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   const [taskToDelete, setTaskToDelete] = useState<KanbanTask | null>(null);
 
   const projectTasks = useMemo(
-    () => tasks.filter((t) => t.projectId === projectId),
-    [tasks, projectId],
+    () => [...tasks, ...pendingTasks].filter((t) => t.projectId === projectId),
+    [tasks, pendingTasks, projectId],
   );
-  // A ticket created while the first read runs is shown alone, not with placeholders.
-  const boardLoading = awaitingFirstRead && projectTasks.length === 0;
+  const boardLoading = !hasSnapshot && !taskLoadFailed;
   // Any change to the board can move another machine's sync state (behind, in
   // sync); a dismissal changes only the conflict list, so it re-reads too.
   const [syncReads, setSyncReads] = useState(0);
@@ -556,6 +556,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
                     column={column}
                     tasks={tasksByColumn[column.id]}
                     loading={boardLoading}
+                    hasSnapshot={hasSnapshot}
                     onClickTask={handleClickTask}
                     onAddTask={
                       column.id === "backlog" ? () => setCreateDialogOpen(true) : undefined

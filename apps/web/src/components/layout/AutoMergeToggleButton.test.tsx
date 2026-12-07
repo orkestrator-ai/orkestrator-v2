@@ -110,7 +110,8 @@ describe("AutoMergeToggleButton", () => {
     renderInAppCommandScope(<AutoMergeToggleButton environmentId="env-1" destination={release} />);
     fireEvent.click(toggle());
     expect(autoMergeCalls()).toEqual([]);
-    const accept = screen.getByRole("button", { name: "Accept and turn on auto-merge" });
+    const accept = await screen.findByRole("button", { name: "Accept and turn on auto-merge" });
+    expect(autoMergeCalls()).toEqual([]);
     await act(async () => {
       fireEvent.click(accept);
     });

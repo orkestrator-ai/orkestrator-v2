@@ -904,6 +904,8 @@ export interface SessionState {
     | {
         messages: NormalizedMessage[];
         taskRegistry: TaskRegistry;
+        /** The first record the SDK returned; see `noteHydratedTranscriptStart`. */
+        firstRecord?: { type: string; uuid: string };
       }
     | undefined
   >;

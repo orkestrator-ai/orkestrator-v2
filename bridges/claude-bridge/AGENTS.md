@@ -227,6 +227,44 @@ settled. Only what follows the fork prompt is the fork's, and a call the
 transcript already holds is never added again. A new CLI record shape that
 copies history needs the same treatment.
 
+## History before a compaction
+
+The SDK's `getSessionMessages` returns only the chain after the last
+compaction, so `session.messages` begins at the newest `compact_boundary` and
+an idle eviction or a restart rehydrates the same slice.
+`services/earlier-history.ts` serves what came before as
+[earlier blocks](../../docs/architecture/native-transcripts.md#history-pages-and-cursors)
+for the transcript detail, output and page routes. When touching it:
+
+- **The SDK builds the chain, not the bridge.** A block is the rollout lines
+  before a boundary, handed to `getSessionMessages` through its `sessionStore`
+  option, so preserved segments, rewound branches and sidechains are resolved
+  the same way as the hydrated transcript. `sessionStore` is an alpha option;
+  `earlier-history.test.ts` runs the real SDK against synthetic rollouts and
+  is the check to rerun on every Claude bump.
+- **Both hydration sites record where the transcript starts.**
+  `hydratePersistedSessionMessages` and `installPromptTranscript` call
+  `noteHydratedTranscriptStart` with the first record the SDK returned, right
+  after `resetTranscriptEpoch`. A new site that replaces `session.messages`
+  from the rollout must do the same, or earlier blocks belong to the wrong
+  epoch and are not offered.
+- **A read never changes the session.** No `lastAccessed` touch, no
+  hydration, no write to `session.messages`, the epoch or the revision. State
+  lives in a `WeakMap` beside the session and is dropped with it.
+- **Reads are bounded.** The index scan streams the rollout in 1 MiB chunks
+  and parses only boundary lines. A block read parses only the lines between
+  the boundary it ends at and the one two before it (wider for a rewound
+  branch), up to `EARLIER_WINDOW_MAX_BYTES` (128 MiB), and yields while
+  parsing. Parsed blocks are cached for all sessions together, up to
+  `EARLIER_BLOCK_CACHE_MAX_BLOCKS` (8) and `EARLIER_BLOCK_CACHE_MAX_BYTES`
+  (64 MiB of source).
+- **A block ordinal is served only after the block before it was read.** The
+  cut for block N+1 is the boundary block N began at, so an ordinal no read
+  has reached answers as unreadable, never as a guess.
+- **A failed read ends paging, not the conversation.** It logs
+  `transcript.earlier-read-failed` with a content-free reason and the page
+  answers `complete: false` with no cursor; the next read retries.
+
 ## Session catalogue and transport
 
 When touching the session catalogue (`session-manager-catalog.ts`):

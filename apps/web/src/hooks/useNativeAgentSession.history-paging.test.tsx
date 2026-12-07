@@ -711,6 +711,102 @@ describe("useNativeAgentSession history client budgets", () => {
     ]);
   });
 
+  const byteCutWindow = {
+    limit: 2,
+    truncated: true,
+    truncationReason: "bytes" as const,
+    omittedMessages: 2,
+    canLoadEarlier: true,
+  };
+
+  test("a byte-cut tail paged back to its first message reports nothing omitted", async () => {
+    // What a long conversation looks like on open: the live tail was cut for
+    // size, and the rest is behind the cursor.
+    const { result } = await renderConnectedSession(
+      tail("transcript-1", liveTail, { messageWindow: byteCutWindow }),
+    );
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncationReason: "bytes",
+      canLoadEarlier: true,
+    });
+
+    messagePages = [() => page([message("m1"), message("m2")])];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    // The server's window still reports its cut, and every row it cut is on
+    // screen: a window here would keep the 16 MiB notice above a conversation
+    // that is all there.
+    expect(result.current.projection?.messageWindow).toBeUndefined();
+
+    // A later poll of the same tail must not bring the notice back.
+    transcriptUpdates = [() => tail("transcript-2", liveTail, { messageWindow: byteCutWindow })];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(result.current.projection?.messageWindow).toBeUndefined();
+  });
+
+  test("parts cut from a row are still reported after paging to the first message", async () => {
+    const { result } = await renderConnectedSession(
+      tail("transcript-1", liveTail, {
+        messageWindow: { ...byteCutWindow, omittedParts: 3 },
+      }),
+    );
+    messagePages = [() => page([message("m1"), message("m2")])];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    // No page restores parts cut from a row the live tail owns.
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "bytes",
+      omittedParts: 3,
+      canLoadEarlier: false,
+    });
+  });
+
+  test("history this tab has no room for is not reported as the server's byte cut", async () => {
+    const { result } = await renderConnectedSession(
+      tail("transcript-1", liveTail, { messageWindow: byteCutWindow }),
+    );
+    const older = message("m2", "b".repeat(256));
+    const messageBytes = new TextEncoder().encode(JSON.stringify(older)).byteLength;
+    act(() => {
+      // Another conversation holds nearly the whole shared history budget.
+      appCommandStore(nativeAgentProjectionStore)
+        .getState()
+        .setProjection("other-session", projection([]), {
+          token: "other-token",
+          liveProjection: projection([]),
+          historyEpoch: "epoch-other",
+          historyComplete: true,
+          historyMessages: [],
+          // Exactly one more row fits: retained history is measured as the
+          // encoded array, so the row plus its two brackets.
+          historyBytes: CLIENT_HISTORY_TOTAL_MAX_BYTES - messageBytes - 2,
+        });
+    });
+
+    messagePages = [() => page([older], { nextCursor: "cursor-before-m2", complete: false })];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    expect(ids(result.current.projection)).toEqual(["m2", "m3", "m4"]);
+    // Older messages exist and this tab cannot hold them. That is said as
+    // "not available here", never as a 16 MiB cut the server did not make.
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+  });
+
   test("a global history eviction releases the pages this hook still held", async () => {
     const { result } = await renderConnectedSession(tail("transcript-1", [message("m3")]));
     messagePages = [() => page([message("m1"), message("m2")])];

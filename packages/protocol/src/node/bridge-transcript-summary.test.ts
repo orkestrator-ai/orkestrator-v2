@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  BRIDGE_EARLIER_BLOCKS_MAX,
   BRIDGE_REVISED_MESSAGES_MAX,
   BRIDGE_SUMMARY_INLINE_DETAIL_BYTES,
+  bridgeDetailLocatorBlock,
   bridgeTranscriptPage,
   bridgeTranscriptPageCursorAt,
   bridgeTranscriptPageCursorFor,
+  bridgeTranscriptPageWithEarlier,
   bridgeTranscriptSummaryUpdate,
   isBridgeDetailLocator,
   parseBridgeTranscriptDetailResponse,
@@ -12,6 +15,8 @@ import {
   parseBridgeTranscriptSummaryUpdate,
   readBridgeTranscriptDetail,
   summarizeBridgeMessage,
+  type BridgeEarlierBlock,
+  type BridgeEarlierHistory,
   type BridgePartDetail,
 } from "./bridge-transcript-summary.js";
 import { bridgeTranscriptUpdate } from "./progressive-transcript.js";
@@ -484,9 +489,218 @@ describe("pages", () => {
       truncated: false,
     };
     expect(parseBridgeTranscriptPageResponse({ ...base, startIndex: 5 })).toBeUndefined();
+    // Naming the cursor it was asked with is the page that would loop.
     expect(
-      parseBridgeTranscriptPageResponse({ ...base, startIndex: 0, nextCursor: "c" }),
+      parseBridgeTranscriptPageResponse({ ...base, startIndex: 0, nextCursor: "c" }, "c"),
     ).toBeUndefined();
+    expect(
+      parseBridgeTranscriptPageResponse({ ...base, startIndex: 5, nextCursor: "c" }, "c"),
+    ).toBeUndefined();
+    // A page at the first message may name the block before it.
+    expect(
+      parseBridgeTranscriptPageResponse({ ...base, startIndex: 0, nextCursor: "c" }, "b"),
+    ).toMatchObject({ status: "page", startIndex: 0, nextCursor: "c" });
+  });
+});
+
+describe("earlier blocks", () => {
+  const live = Array.from({ length: 4 }, (_, index) => message(`live${index}`));
+  const blocks: Record<number, BridgeEarlierBlock | undefined> = {
+    1: {
+      messages: Array.from({ length: 7 }, (_, index) => message(`one${index}`)),
+      hasEarlier: true,
+    },
+    // Every row of this block was carried into the block after it.
+    2: { messages: [], hasEarlier: true },
+    3: {
+      messages: [message("three0", [tool("archived", big(8 * 1024))]), message("three1")],
+      hasEarlier: false,
+    },
+  };
+  function earlierOf(
+    held: Record<number, BridgeEarlierBlock | undefined>,
+    reads: number[] = [],
+  ): BridgeEarlierHistory {
+    return {
+      available: true,
+      read: async (ordinal) => {
+        reads.push(ordinal);
+        return held[ordinal];
+      },
+    };
+  }
+  const pageOptions = {
+    generation: "g1",
+    contentEpoch: 3,
+    complete: true,
+    limit: 5,
+    targetBytes: 512 * 1024,
+  };
+  const forge = (body: Record<string, unknown>) =>
+    `bp1.${Buffer.from(JSON.stringify({ g: "g1", e: "3", ...body })).toString("base64url")}`;
+  function summary(earlierHistory: boolean) {
+    const update = bridgeTranscriptSummaryUpdate(live, { ...options, earlierHistory });
+    if (update.status !== "snapshot") throw new Error("expected a snapshot");
+    return update;
+  }
+
+  test("a window at the first message still names a cursor and is not complete", () => {
+    const without = summary(false);
+    expect(without.value.historyCursor).toBeUndefined();
+    expect(without.value.complete).toBe(true);
+    const withEarlier = summary(true);
+    expect(withEarlier.value.startIndex).toBe(0);
+    expect(typeof withEarlier.value.historyCursor).toBe("string");
+    expect(withEarlier.value.complete).toBe(false);
+    expect(withEarlier.value.messageWindow).toEqual({ truncated: true });
+    expect(parseBridgeTranscriptSummaryUpdate(withEarlier)).toEqual(withEarlier);
+    // The two answers differ, so neither token may answer the other.
+    expect(withEarlier.token).not.toBe(without.token);
+    expect(
+      bridgeTranscriptSummaryUpdate(live, { ...options, knownToken: withEarlier.token }).status,
+    ).toBe("snapshot");
+  });
+
+  test("pages walk each block from its end and step over an empty one", async () => {
+    const reads: number[] = [];
+    const earlier = earlierOf(blocks, reads);
+    const seen: string[] = [];
+    const starts: number[] = [];
+    let cursor = summary(true).value.historyCursor;
+    let last;
+    while (cursor) {
+      const page = await bridgeTranscriptPageWithEarlier(live, { ...pageOptions, cursor, earlier });
+      if (page.status !== "page") throw new Error(`expected a page, got ${page.status}`);
+      expect(parseBridgeTranscriptPageResponse(page, cursor)).toEqual(page);
+      seen.unshift(...page.messages.map((entry) => (entry as Message).id));
+      starts.push(page.startIndex);
+      last = page;
+      cursor = page.nextCursor;
+    }
+    expect(seen).toEqual([
+      "three0",
+      "three1",
+      ...Array.from({ length: 7 }, (_, index) => `one${index}`),
+    ]);
+    expect(starts).toEqual([2, 0, 0]);
+    expect(last).toMatchObject({ complete: true, startIndex: 0 });
+    // Block 2 cost a read but no page of its own.
+    expect(reads).toEqual([1, 1, 2, 3]);
+  });
+
+  test("the page that reaches the first message names block 1", async () => {
+    const history = Array.from({ length: 12 }, (_, index) => message(`m${index}`));
+    const cursor = bridgeTranscriptPageCursorFor("g1", 3, 4)!;
+    const plain = bridgeTranscriptPage(history, { ...pageOptions, cursor });
+    expect(plain).toMatchObject({ status: "page", startIndex: 0, complete: true });
+    expect(plain.status === "page" && plain.nextCursor).toBeUndefined();
+
+    const page = await bridgeTranscriptPageWithEarlier(history, {
+      ...pageOptions,
+      cursor,
+      earlier: earlierOf(blocks),
+    });
+    expect(page).toMatchObject({ status: "page", startIndex: 0, complete: false });
+    if (page.status !== "page") return;
+    const next = await bridgeTranscriptPageWithEarlier(history, {
+      ...pageOptions,
+      cursor: page.nextCursor!,
+      earlier: earlierOf(blocks),
+    });
+    expect(next.status === "page" && (next.messages.at(-1) as Message).id).toBe("one6");
+  });
+
+  test("an unreadable block ends paging without claiming complete history", async () => {
+    const cursor = summary(true).value.historyCursor!;
+    const page = await bridgeTranscriptPageWithEarlier(live, {
+      ...pageOptions,
+      cursor,
+      earlier: earlierOf({}),
+    });
+    expect(page).toMatchObject({ status: "page", messages: [], startIndex: 0, complete: false });
+    expect(page.status === "page" && page.nextCursor).toBeUndefined();
+  });
+
+  test("a block that turned out to be the start of history ends it complete", async () => {
+    const page = await bridgeTranscriptPageWithEarlier(live, {
+      ...pageOptions,
+      cursor: summary(true).value.historyCursor!,
+      earlier: earlierOf({ 1: { messages: [], hasEarlier: false } }),
+    });
+    expect(page).toMatchObject({ status: "page", messages: [], startIndex: 0, complete: true });
+  });
+
+  test("a block cursor is expired for another epoch, a shorter block or a bridge without blocks", async () => {
+    const earlier = earlierOf(blocks);
+    const cursor = summary(true).value.historyCursor!;
+    for (const identity of [{ generation: "g2" }, { contentEpoch: 4 }]) {
+      const page = await bridgeTranscriptPageWithEarlier(live, {
+        ...pageOptions,
+        ...identity,
+        cursor,
+        earlier,
+      });
+      expect(page).toEqual({ version: 1, status: "expired" });
+    }
+    // The helper every other bridge pages through reads only its messages.
+    expect(bridgeTranscriptPage(live, { ...pageOptions, cursor })).toEqual({
+      version: 1,
+      status: "expired",
+    });
+    expect(await bridgeTranscriptPageWithEarlier(live, { ...pageOptions, cursor })).toEqual({
+      version: 1,
+      status: "expired",
+    });
+    // A position past the end of the block it names.
+    const first = await bridgeTranscriptPageWithEarlier(live, { ...pageOptions, cursor, earlier });
+    if (first.status !== "page") throw new Error("expected a page");
+    const shrunk = await bridgeTranscriptPageWithEarlier(live, {
+      ...pageOptions,
+      cursor: first.nextCursor!,
+      earlier: earlierOf({ 1: { messages: [message("one0")], hasEarlier: false } }),
+    });
+    expect(shrunk).toEqual({ version: 1, status: "expired" });
+    // A block cursor cannot be moved to a position among the messages.
+    expect(bridgeTranscriptPageCursorAt(cursor, 3)).toBeUndefined();
+  });
+
+  test("a malformed block ordinal is not a cursor", async () => {
+    for (const body of [
+      { s: 0 },
+      { s: -1 },
+      { s: 1.5 },
+      { s: "1" },
+      { s: BRIDGE_EARLIER_BLOCKS_MAX + 1 },
+      { s: 1, b: 0 },
+      { s: 1, b: "2" },
+      {},
+    ]) {
+      const page = await bridgeTranscriptPageWithEarlier(live, {
+        ...pageOptions,
+        cursor: forge(body),
+        earlier: earlierOf(blocks),
+      });
+      expect(page).toEqual({ version: 1, status: "invalid" });
+    }
+  });
+
+  test("a locator names the block its row was read from", async () => {
+    const page = await bridgeTranscriptPageWithEarlier(live, {
+      ...pageOptions,
+      cursor: forge({ s: 3 }),
+      earlier: earlierOf(blocks),
+    });
+    if (page.status !== "page") throw new Error("expected a page");
+    const locator = detailOf((page.messages[0] as Message).parts[0])!.locator;
+    expect(bridgeDetailLocatorBlock(locator)).toBe(3);
+    expect(readBridgeTranscriptDetail(blocks[3]!.messages, locator)).toMatchObject({
+      status: "ok",
+      detail: { toolOutput: big(8 * 1024) },
+    });
+    // The same row summarized among the messages names no block.
+    const own = detailOf(summarizeBridgeMessage(blocks[3]!.messages[0] as Message).parts[0])!;
+    expect(bridgeDetailLocatorBlock(own.locator)).toBeUndefined();
+    expect(bridgeDetailLocatorBlock("not a locator")).toBeUndefined();
   });
 });
 

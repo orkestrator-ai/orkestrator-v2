@@ -1,12 +1,13 @@
 import type { Context, Hono } from "hono";
 import { compress } from "hono/compress";
 import {
-  bridgeTranscriptDetailRouteBody,
-  bridgeTranscriptOutputRouteBody,
-  bridgeTranscriptPageRouteBody,
+  bridgeTranscriptDetailRouteBodyWithEarlier,
+  bridgeTranscriptOutputRouteBodyWithEarlier,
+  bridgeTranscriptPageRouteBodyWithEarlier,
   bridgeTranscriptRouteBody,
   type BridgeTranscriptSource,
 } from "@orkestrator/protocol/node/bridge-transcript-routes";
+import { earlierHistoryFor } from "../services/earlier-history.js";
 import {
   getSessionMessages,
   hydratePersistedSessionMessages,
@@ -33,6 +34,11 @@ const log = createLogger("bridge.claude");
  * {@link registerSessionTranscriptRoutes}); detail and page never do.
  * `getSessionMessages` refreshes the idle clock, as a user-driven tab read
  * should.
+ *
+ * A hydrated transcript begins at the session's last compaction. The source
+ * names what the rollout holds before that as `earlier`
+ * (`services/earlier-history.ts`), which the page, detail and output routes
+ * read on demand; the summary only says that it is there.
  */
 export function claudeTranscriptSource(
   id: string,
@@ -48,6 +54,7 @@ export function claudeTranscriptSource(
   const loaded = !needsHydration && sessionData.persistedHydration === undefined;
   const messages = getSessionMessages(id);
   const version = readTranscriptVersion(sessionData);
+  const earlier = loaded ? earlierHistoryFor(sessionData, version.epoch) : undefined;
   return {
     needsHydration,
     source: {
@@ -69,6 +76,7 @@ export function claudeTranscriptSource(
             revisedRowsOverflowVersion: sessionData.revisedRows.overflowVersion,
           }
         : {}),
+      ...(earlier ? { earlier } : {}),
     },
   };
 }
@@ -101,6 +109,8 @@ function query(c: Context) {
  * they answer an unknown session in band (`missing` / `expired`) instead.
  * Neither of them hydrates: they serve exactly what the summary route serves,
  * preview or hydrated, and it is the summary route that starts hydration.
+ * A cursor or locator that names an earlier block is served from the rollout
+ * instead, without changing the session.
  *
  * The summary route first materializes a session that exists on disk but is
  * not resident yet (after a bridge restart), exactly as `/messages` does, so
@@ -141,27 +151,27 @@ export function registerSessionTranscriptRoutes(
     return response;
   });
 
-  app.get("/:id/transcript/detail", (c) =>
+  app.get("/:id/transcript/detail", async (c) =>
     c.json(
-      bridgeTranscriptDetailRouteBody(
+      await bridgeTranscriptDetailRouteBodyWithEarlier(
         claudeTranscriptSource(c.req.param("id"), generation)?.source,
         query(c),
       ),
     ),
   );
 
-  app.get("/:id/transcript/output", (c) =>
+  app.get("/:id/transcript/output", async (c) =>
     c.json(
-      bridgeTranscriptOutputRouteBody(
+      await bridgeTranscriptOutputRouteBodyWithEarlier(
         claudeTranscriptSource(c.req.param("id"), generation)?.source,
         query(c),
       ),
     ),
   );
 
-  app.get("/:id/transcript/page", (c) =>
+  app.get("/:id/transcript/page", async (c) =>
     c.json(
-      bridgeTranscriptPageRouteBody(
+      await bridgeTranscriptPageRouteBodyWithEarlier(
         claudeTranscriptSource(c.req.param("id"), generation)?.source,
         query(c),
       ),

@@ -819,7 +819,7 @@ describe("Claude transcript routes", () => {
       const source = readFileSync(join(routesDirectory, file), "utf8");
       if (/\bbridgeTranscript(?:Summary)?Update\(/.test(source)) direct.push(file);
       for (const match of source.matchAll(
-        /bridgeTranscript(?:Detail|Page)?RouteBody\(\s*([^,]+),/g,
+        /bridgeTranscript(?:Detail|Page)?RouteBody(?:WithEarlier)?\(\s*([^,]+),/g,
       )) {
         bodies.push(`${file}: ${match[1]}`);
       }

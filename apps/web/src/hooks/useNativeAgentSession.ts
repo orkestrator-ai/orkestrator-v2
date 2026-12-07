@@ -242,8 +242,21 @@ function withEffectiveLoadEarlier<TMessage>(
  * messages exist before the live tail long after this client has paged back to
  * the start of the conversation. After the client budget or message ceiling is
  * exhausted, or a click proved nothing is fetchable, the control is retired
- * rather than left as a repeatable no-op. A byte-capped tail still keeps its
- * window so the 16 MiB notice can render.
+ * rather than left as a repeatable no-op.
+ *
+ * The window that remains decides which notice the tab shows, so it has to
+ * say what is actually missing:
+ *
+ * - History paged to its start is missing no message. The server's window
+ *   still reports the bytes it cut from the live tail, but those rows are on
+ *   screen now; repeating its 16 MiB notice told the user that messages were
+ *   omitted at the top of a conversation that was all there. Only parts cut
+ *   from a row survive paging, so only they keep the notice.
+ * - A cursor this client can no longer spend (its own row or byte ceiling)
+ *   means older messages exist and are not shown here. That is not the
+ *   server's 16 MiB cut, so it is reported as a count window.
+ * - A tail nothing can page (no cursor, or a click that proved it) keeps the
+ *   server's own reason.
  */
 function historyMessageWindow(params: {
   messageCount: number;
@@ -279,9 +292,13 @@ function historyMessageWindow(params: {
     canLoadEarlier,
   });
   if (pageable) return withServerFields(true);
-  if (params.complete || params.unpageable) {
-    return bytesNotice ? withServerFields(false) : undefined;
+  if (params.complete) {
+    return bytesNotice && (params.serverWindow?.omittedParts ?? 0) > 0
+      ? withServerFields(false)
+      : undefined;
   }
+  if (params.unpageable) return bytesNotice ? withServerFields(false) : undefined;
+  if (params.cursor) return { ...withServerFields(false), truncationReason: "count" };
   return params.serverWindow?.truncated ? withServerFields(false) : undefined;
 }
 

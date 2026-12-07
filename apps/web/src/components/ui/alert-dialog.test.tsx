@@ -87,7 +87,7 @@ describe("AlertDialog primitives", () => {
     expect(overlay?.className).toContain("custom-overlay");
     expect(overlay?.className).toContain("z-50");
     expect(overlay?.className).toContain("bg-black/75");
-    expect(overlay?.className).toContain("backdrop-blur-md");
+    expect(overlay?.className).not.toContain("backdrop-blur");
     expect(screen.getByText("Confirm action").dataset.slot).toBe("alert-dialog-title");
     expect(screen.getByText("This cannot be undone.").dataset.slot).toBe(
       "alert-dialog-description",

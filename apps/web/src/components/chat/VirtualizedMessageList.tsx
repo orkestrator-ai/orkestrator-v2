@@ -527,7 +527,7 @@ export function VirtualizedMessageList<TMessage>({
   useStaticDocumentSearchIndex(
     messages,
     (find?.getSearchText as SearchTextGetter<TMessage> | undefined)?.artifacts,
-    Boolean(find?.isActive && chatFind.isOpen && chatFind.query.trim()),
+    Boolean(find?.isActive && chatFind.isOpen && chatFind.searchQuery.trim()),
   );
   // What the static documents in this transcript are asked about. Held as plain
   // values, so a streaming update that moves no match leaves the cards alone.
@@ -539,7 +539,7 @@ export function VirtualizedMessageList<TMessage>({
       : null;
   }, [chatFind.currentMatch, chatFind.matches, getSearchProjection, messages]);
   const documentFindQuery =
-    find?.isActive && chatFind.isOpen && chatFind.query.trim() ? chatFind.query : null;
+    find?.isActive && chatFind.isOpen && chatFind.searchQuery.trim() ? chatFind.searchQuery : null;
   const activePublicationId = activeDocument?.publicationId ?? null;
   const activeOccurrence = activeDocument?.occurrence ?? null;
   const documentFind = useMemo(
@@ -570,8 +570,8 @@ export function VirtualizedMessageList<TMessage>({
   // A cleared search has no navigation left to refine. Reset before the hook's
   // passive navigation effect runs.
   useLayoutEffect(() => {
-    if (!findOpen || !chatFind.query.trim()) findNavigationRef.current = null;
-  }, [chatFind.query, findOpen]);
+    if (!findOpen || !chatFind.searchQuery.trim()) findNavigationRef.current = null;
+  }, [chatFind.searchQuery, findOpen]);
 
   // Rows report whether they intersect the scroller viewport, so rich blocks
   // in Virtuoso's overscan request idle prefetch rather than visible work.
@@ -867,7 +867,7 @@ export function VirtualizedMessageList<TMessage>({
       cssHighlights?.delete(currentHighlightName);
     };
 
-    if (!find?.isActive || !chatFind.isOpen || !chatFind.query.trim()) {
+    if (!find?.isActive || !chatFind.isOpen || !chatFind.searchQuery.trim()) {
       // Find closed or emptied: undo every temporary reveal it made.
       restoreRichFindReveals(findInstanceId);
     }
@@ -875,7 +875,7 @@ export function VirtualizedMessageList<TMessage>({
       !cssHighlights ||
       !find?.isActive ||
       !chatFind.isOpen ||
-      !chatFind.query.trim() ||
+      !chatFind.searchQuery.trim() ||
       chatFind.matches.length === 0
     ) {
       clearHighlights();
@@ -935,7 +935,7 @@ export function VirtualizedMessageList<TMessage>({
       const domGroups = new Map<string, Range[]>();
       const domBlockGroups: Extract<SearchGroup, { type: "block" }>[] = [];
       for (const searchableRoot of searchableRoots) {
-        for (const range of createSearchRanges(searchableRoot, chatFind.query)) {
+        for (const range of createSearchRanges(searchableRoot, chatFind.searchQuery)) {
           const group = projection
             ? domSearchGroup(searchableRoot, range.startContainer)
             : PROSE_GROUP;
@@ -1099,7 +1099,7 @@ export function VirtualizedMessageList<TMessage>({
     chatFind.currentMatch,
     chatFind.isOpen,
     chatFind.matches,
-    chatFind.query,
+    chatFind.searchQuery,
     controller,
     find?.isActive,
     currentHighlightName,
@@ -1163,6 +1163,7 @@ export function VirtualizedMessageList<TMessage>({
       <AgentChatFindBar
         inputRef={chatFind.inputRef}
         query={chatFind.query}
+        searchQuery={chatFind.searchQuery}
         isOpen={chatFind.isOpen}
         currentMatchIndex={chatFind.currentMatchIndex}
         matchCount={chatFind.matches.length}

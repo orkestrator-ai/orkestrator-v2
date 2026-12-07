@@ -1,7 +1,9 @@
 import { useLayoutEffect, type RefObject } from "react";
 
 function syncToTimelineOrigin(element: Element): void {
-  for (const animation of element.getAnimations()) {
+  // `subtree` takes in the element's pseudo-elements: the square working ring
+  // turns its `::before`, not itself.
+  for (const animation of element.getAnimations({ subtree: true })) {
     // getAnimations() includes colour transitions and one-shot effects. Only
     // looping CSS animations share a phase; transitions keep their own clock.
     if (!("animationName" in animation) || animation.effect?.getTiming().iterations !== Infinity)
@@ -11,9 +13,9 @@ function syncToTimelineOrigin(element: Element): void {
 }
 
 /**
- * Pins every looping CSS animation running on an element to the start of the document
- * timeline, so repeated indicators (the sidebar's working spinners, waiting
- * pulses) turn in step however far apart they started. A CSS animation
+ * Pins every looping CSS animation running on an element or its pseudo-elements
+ * to the start of the document timeline, so repeated indicators (the sidebar's
+ * working spinners, waiting pulses) turn in step however far apart they started. A CSS animation
  * otherwise starts its own clock when its class is applied, which leaves each
  * row's spinner at a different angle.
  *

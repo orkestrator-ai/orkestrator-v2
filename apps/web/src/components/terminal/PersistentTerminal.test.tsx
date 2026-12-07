@@ -1,5 +1,5 @@
 import { KeyboardShortcutsDialog } from "@/components/layout/KeyboardShortcutsDialog";
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { InAppCommandScope, renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -10,6 +10,7 @@ import { defineScopedStore } from "@/lib/node-scope/scoped-store";
 import * as realTerminalPortalStore from "@/stores/terminalPortalStore";
 import * as realClipboardImagePaste from "@/hooks/useClipboardImagePaste";
 import { invoke } from "@/lib/native/backend";
+import { TERMINAL_RESIZE_INTERVAL_MS } from "@/lib/terminal-resize-coalescer";
 import { disposeBackgroundWriteScheduler } from "@/lib/terminal-background-writes";
 import { bindOsc52ClipboardGestures, installOsc52ClipboardHandler } from "@/lib/terminal-osc52";
 import { mockReadText, mockWriteText } from "../../../../../tests/mocks/clipboard";
@@ -33,8 +34,8 @@ import {
 
 // @/lib/native/clipboard is centrally mocked in tests/setup.ts.
 
-const resizeMock = mock(async () => {});
-const claimSizeMock = mock(async (_cols: number, _rows: number) => {});
+const resizeMock = mock(async (_cols: number, _rows: number) => true);
+const claimSizeMock = mock(async (_cols: number, _rows: number) => true);
 const connectMock = mock(async () => {});
 const reconnectMock = mock(async () => {});
 const writeMock = mock(async (_data: string) => {});
@@ -558,8 +559,10 @@ describe("PersistentTerminal", () => {
     setMobileViewport(false);
     portalTerminalIsOpened = true;
     cleanup();
-    resizeMock.mockClear();
-    claimSizeMock.mockClear();
+    resizeMock.mockReset();
+    resizeMock.mockImplementation(async () => true);
+    claimSizeMock.mockReset();
+    claimSizeMock.mockImplementation(async () => true);
     connectMock.mockReset();
     connectMock.mockImplementation(async () => {});
     reconnectMock.mockReset();
@@ -1881,6 +1884,232 @@ describe("PersistentTerminal", () => {
       window.requestAnimationFrame = originalRequestAnimationFrame;
       HTMLElement.prototype.getClientRects = originalGetClientRects;
     }
+  });
+
+  describe("layout resizes", () => {
+    // A real ResizeObserver and real frames, driven by hand: each observer
+    // callback schedules a fit for the next frame, as a drag does.
+    let frames: FrameRequestCallback[] = [];
+    let observerCallbacks: Array<() => void> = [];
+    const originalRequestAnimationFrame = window.requestAnimationFrame;
+    const originalCancelAnimationFrame = window.cancelAnimationFrame;
+    const originalResizeObserver = globalThis.ResizeObserver;
+
+    let now: number;
+    let clock: ControlledTimeout;
+    let restoreNow: () => void;
+
+    beforeEach(() => {
+      frames = [];
+      observerCallbacks = [];
+      now = 0;
+      const clockSource = spyOn(performance, "now").mockImplementation(() => now);
+      restoreNow = () => clockSource.mockRestore();
+      clock = installControlledTimeout(TERMINAL_RESIZE_INTERVAL_MS, { label: "layout resize" });
+      window.requestAnimationFrame = ((callback: FrameRequestCallback) =>
+        frames.push(callback)) as typeof window.requestAnimationFrame;
+      window.cancelAnimationFrame = ((handle: number) => {
+        frames[handle - 1] = () => {};
+      }) as typeof window.cancelAnimationFrame;
+      globalThis.ResizeObserver = class {
+        constructor(callback: () => void) {
+          observerCallbacks.push(() => callback());
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+    });
+
+    afterEach(() => {
+      cleanup();
+      clock.restore();
+      restoreNow();
+      window.requestAnimationFrame = originalRequestAnimationFrame;
+      window.cancelAnimationFrame = originalCancelAnimationFrame;
+      globalThis.ResizeObserver = originalResizeObserver;
+    });
+
+    const runFrames = () =>
+      act(() => {
+        const due = frames;
+        frames = [];
+        for (const frame of due) frame(0);
+      });
+    const observeResize = () =>
+      act(() => {
+        for (const callback of observerCallbacks) callback();
+      });
+
+    async function advanceLayoutClock() {
+      now += TERMINAL_RESIZE_INTERVAL_MS;
+      return advanceClock(clock);
+    }
+
+    function renderPlainTerminal() {
+      portalTerminalIsOpened = false;
+      const terminalData = createTerminalData();
+      const view = (active: boolean) => (
+        <PersistentTerminal
+          terminalData={terminalData}
+          tabId="tab-1"
+          tabType="plain"
+          containerId="container-1"
+          environmentId="env-1"
+          isEnvironmentVisible
+          isActive={active}
+          isFocused={active}
+          isFirstTab={false}
+          paneId="pane-1"
+        />
+      );
+      const rendered = renderInAppCommandScope(view(true));
+      runFrames();
+      return { ...terminalData, update: (active = true) => rendered.rerender(view(active)) };
+    }
+
+    it("sends no resize for observer callbacks whose columns and rows are unchanged", async () => {
+      const terminalData = renderPlainTerminal();
+      await waitFor(() => expect(resizeMock).toHaveBeenCalledWith(80, 24));
+      resizeMock.mockClear();
+      const fit = terminalData.fitAddon.fit as ReturnType<typeof mock>;
+      const fitsBefore = fit.mock.calls.length;
+
+      for (let frame = 0; frame < 20; frame += 1) {
+        observeResize();
+        runFrames();
+      }
+      expect(await advanceLayoutClock()).toBe(0);
+
+      // The terminal still fitted every frame; only the backend was spared.
+      expect(fit.mock.calls.length - fitsBefore).toBe(20);
+      expect(resizeMock).not.toHaveBeenCalled();
+    });
+
+    it("sends far fewer resizes than frames during a drag, ending at the final size", async () => {
+      const terminalData = renderPlainTerminal();
+      await waitFor(() => expect(resizeMock).toHaveBeenCalledWith(80, 24));
+      resizeMock.mockClear();
+      const terminal = portalTerminal!;
+      const fit = terminalData.fitAddon.fit as ReturnType<typeof mock>;
+      // Each fit follows the drag: one column wider per frame.
+      fit.mockImplementation(() => {
+        terminal.cols += 1;
+      });
+
+      for (let frame = 0; frame < 40; frame += 1) {
+        observeResize();
+        runFrames();
+      }
+      expect(terminal.cols).toBe(120);
+
+      await advanceLayoutClock();
+      expect(resizeMock).toHaveBeenLastCalledWith(120, 24);
+      expect(resizeMock.mock.calls.length).toBeLessThanOrEqual(3);
+
+      // Typing claims the size even though the layout already published it:
+      // a claim is about ownership, not size.
+      fit.mockImplementation(() => {});
+      claimSizeMock.mockClear();
+      act(() => {
+        terminalKeyHandler?.(new KeyboardEvent("keydown", { key: "x" }));
+      });
+      await waitFor(() => expect(claimSizeMock).toHaveBeenCalledWith(120, 24));
+    });
+
+    it.each(["transport failure", "ownership refusal"])(
+      "retries the same final size after %s",
+      async () => {
+        renderPlainTerminal();
+        await act(async () => {});
+        portalTerminal!.cols = 90;
+        resizeMock.mockResolvedValueOnce(false);
+        observeResize();
+        runFrames();
+        expect(await advanceLayoutClock()).toBe(1);
+        expect(resizeMock).toHaveBeenLastCalledWith(90, 24);
+        resizeMock.mockClear();
+
+        observeResize();
+        runFrames();
+        expect(await advanceLayoutClock()).toBe(1);
+        expect(resizeMock).toHaveBeenCalledTimes(1);
+        expect(resizeMock).toHaveBeenCalledWith(90, 24);
+      },
+    );
+
+    it("republishes the fitted geometry after the session connects", async () => {
+      useTerminalIsConnected = false;
+      resizeMock.mockResolvedValueOnce(false);
+      const { update } = renderPlainTerminal();
+      await act(async () => {});
+      expect(resizeMock).toHaveBeenCalledWith(80, 24);
+      resizeMock.mockClear();
+
+      useTerminalIsConnected = true;
+      update();
+      runFrames();
+      expect(resizeMock).toHaveBeenCalledWith(80, 24);
+    });
+
+    it("publishes the final layout after an intervening claim", async () => {
+      const applied: number[] = [];
+      const claim = Promise.withResolvers<boolean>();
+      resizeMock.mockImplementation(async (cols) => {
+        applied.push(cols);
+        return true;
+      });
+      claimSizeMock.mockImplementationOnce(async (cols) => {
+        const accepted = await claim.promise;
+        applied.push(cols);
+        return accepted;
+      });
+      renderPlainTerminal();
+      await act(async () => {});
+
+      portalTerminal!.cols = 90;
+      observeResize();
+      runFrames();
+      expect(clock.pendingCount()).toBe(1);
+      act(() => terminalKeyHandler?.(new KeyboardEvent("keydown", { key: "x" })));
+      expect(claimSizeMock).toHaveBeenCalledWith(90, 24);
+      expect(clock.pendingCount()).toBe(0);
+
+      portalTerminal!.cols = 80;
+      observeResize();
+      runFrames();
+      expect(await advanceLayoutClock()).toBe(0);
+      expect(applied).toEqual([80]);
+      await act(async () => claim.resolve(true));
+      expect(applied).toEqual([80, 90, 80]);
+    });
+
+    it("republishes on focus, ownership and session changes", async () => {
+      const { update } = renderPlainTerminal();
+      await act(async () => {});
+      expect(resizeMock).toHaveBeenCalledWith(80, 24);
+
+      resizeMock.mockClear();
+      act(() => window.dispatchEvent(new Event("focus")));
+      runFrames();
+      await act(async () => {});
+      expect(resizeMock).toHaveBeenCalledWith(80, 24);
+
+      update(false);
+      runFrames();
+      await act(async () => {});
+      resizeMock.mockClear();
+      update(true);
+      runFrames();
+      await act(async () => {});
+      expect(resizeMock).toHaveBeenCalledWith(80, 24);
+
+      resizeMock.mockClear();
+      useTerminalSessionId = "replacement";
+      update();
+      runFrames();
+      expect(resizeMock).toHaveBeenCalledWith(80, 24);
+    });
   });
 
   it("clicking the terminal updates the active pane for its own environment", async () => {

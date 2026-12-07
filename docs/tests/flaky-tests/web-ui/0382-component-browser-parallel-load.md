@@ -821,6 +821,26 @@ Against the 150 failures of the 2026-11-15 omarchy-hp run (30 s budget, six work
 - **Recurrence check.** `mise run flaky:recurrence -- 0382 --base a6acb1ed3664794fd129b2cb9006abc9b0c806b4 --registry-ref origin/main`
   reported `open`.
 
+## Recurrence 2026-12-07 (terminal drag and find review)
+
+- **Branch and base.** `terminal-drag-paint-29e61dfb19cc-r1` at reviewed commit
+  `ce6ff45eb62b086d05a274840be2ba5d7858fa5f`, base
+  `8c206a56f3e1489958ed343f6a007d7662edd3c0`.
+- **Aggregate run.** `mise run test:logged -- --name browser -- mise run test:browser`
+  ran 2,236 component cases with eight workers. It reported 2,067 passed,
+  166 skipped, one flaky and two failed (15.6 minutes).
+- **Failure.** Mobile Chromium's `floating actions fit their icon, reopen with
+  keyboard, and navigate` in `e2e/CoordinatorActions.spec.ts:4` timed out after
+  30 s at line 26. The `anchor` output remained empty when the test expected
+  `assistant`. The review package labels the case flaky because it passed on
+  retry. The diagnostic is in its `validation-03.stderr.txt` artifact.
+- **Isolated run.**
+  `ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name findings-coordinator-owner --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CoordinatorActions.spec.ts --workers=1 --retries=0 --output output/playwright/findings-coordinator-owner`
+  passed all 40 tests in 121.0 s. The spec and action navigation code stayed
+  intact. The cause of the empty anchor remains unconfirmed.
+- **Recurrence check.** `mise run flaky:recurrence -- 0382 --base 8c206a56f3e1489958ed343f6a007d7662edd3c0 --registry-ref origin/main`
+  reported `open`.
+
 ## Observation 2026-12-07 (loading primitives review)
 
 Review preparation at `a03b68546864101ed982f7963636c2c22dc67393`, base

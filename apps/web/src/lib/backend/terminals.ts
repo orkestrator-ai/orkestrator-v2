@@ -257,13 +257,8 @@ export function createTerminalsApi(client: BackendClient) {
    * window owns it or nobody does. Without it the call reads as an older
    * client's.
    */
-  async function resizeTerminal(
-    sessionId: string,
-    cols: number,
-    rows: number,
-    clientId?: string,
-  ): Promise<void> {
-    await domain().terminal_resize({
+  async function resizeTerminal(sessionId: string, cols: number, rows: number, clientId?: string) {
+    return domain().terminal_resize({
       sessionId,
       cols,
       rows,
@@ -273,7 +268,7 @@ export function createTerminalsApi(client: BackendClient) {
 
   /**
    * Takes a terminal's size for this window and applies `cols` x `rows`, for
-   * a container or a local session alike. Returns false when the backend
+   * a container or a local session alike. Returns "unsupported" when the backend
    * predates size ownership (it then applies every resize anyway, so the
    * caller sends an ordinary one instead).
    */
@@ -282,12 +277,13 @@ export function createTerminalsApi(client: BackendClient) {
     cols: number,
     rows: number,
     clientId: string,
-  ): Promise<boolean> {
+  ) {
     try {
-      await domain().claim_terminal_size({ sessionId, clientId, cols, rows });
-      return true;
+      return await domain().claim_terminal_size({ sessionId, clientId, cols, rows });
     } catch (error) {
-      if (incompatibility(error, "claim_terminal_size")?.code === "unknown-command") return false;
+      if (incompatibility(error, "claim_terminal_size")?.code === "unknown-command") {
+        return "unsupported" as const;
+      }
       throw error;
     }
   }

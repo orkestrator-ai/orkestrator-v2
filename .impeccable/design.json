@@ -681,7 +681,7 @@
       {
         "name": "modal",
         "value": "0 28px 90px rgba(0,0,0,0.72)",
-        "purpose": "Dialogs and alert dialogs over a blurred 75% black scrim."
+        "purpose": "Dialogs and alert dialogs over a 75% black scrim."
       },
       {
         "name": "control-lift",

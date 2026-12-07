@@ -325,7 +325,7 @@ describe("CreateEnvironmentDialog initial prompt attachments", () => {
     expect(dialog.style.getPropertyValue("--color-background")).toBe("");
     expect(header?.className).toContain("bg-background");
     expect(overlay?.className).toContain("bg-black/75");
-    expect(overlay?.className).toContain("backdrop-blur-md");
+    expect(overlay?.className).not.toContain("backdrop-blur");
   });
 
   test("creates a local environment in a folder picked next to its name", async () => {

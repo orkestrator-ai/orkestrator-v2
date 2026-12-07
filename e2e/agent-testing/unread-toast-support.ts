@@ -5,11 +5,14 @@ import { expect, type BrowserContext, type Locator, type Page } from "@playwrigh
  * (`showEnvironmentUnreadToast` in
  * `apps/web/src/components/environments/environmentUnreadToast.tsx`).
  *
- * It sits at the top right, over the Files panel header, and Sonner pauses
- * its dismissal timer while the pointer is on it. A spec that clicks there
- * after an environment switch can therefore be blocked for as long as it
- * retries, whenever an earlier spec on the same profile left that environment
- * unread (to-do 8348, retired). Specs dismiss it with {@link dismissUnreadToast}
+ * It sits at the top right, over the Files panel header, and across the top
+ * of a narrow window, over the "Open projects and environments" button.
+ * Sonner pauses its dismissal timer while the pointer is on it. A spec that
+ * clicks there after an environment switch can therefore be blocked for as
+ * long as it retries, whenever an earlier spec on the same profile left that
+ * environment unread (to-do 8348, retired). Selecting the environment does
+ * not always clear it: work in an agent tab the selection does not show
+ * stays unread, so each later activation shows the toast again. Specs dismiss it with {@link dismissUnreadToast}
  * rather than forcing a click through it or waiting out the timer.
  *
  * The toast is shown once per activation, and a page load that restores the
@@ -89,6 +92,49 @@ export async function unreadToastsShown(page: Page, environmentName: string): Pr
   return toasts.filter(
     (toast) => UNREAD_TITLE.test(toast.title) && description.test(toast.description),
   ).length;
+}
+
+/** The unread fields of a `get_environment` answer, sampled before a selection. */
+export type UnreadSnapshot = { hasUnreadWork?: boolean; unreadRevision?: number };
+
+/**
+ * Whether the page's renderer sees `environmentId` read at `minimumRevision`
+ * or later, with its snapshot sync live. Pass it as
+ * {@link dismissUnreadToast}'s `activationIsRead`.
+ */
+export async function rendererHasRead(
+  page: Page,
+  environmentId: string,
+  minimumRevision: number,
+): Promise<boolean> {
+  return page.evaluate(
+    async ({ id, revision }) => {
+      const { getWindowScope } = await import(
+        /* @vite-ignore */ "/src/lib/node-scope/app-window-scope.ts" as string
+      );
+      const { scopeSnapshotSync } = await import(
+        /* @vite-ignore */ "/src/lib/node-scope/snapshot-sync.ts" as string
+      );
+      const { environmentStore } = await import(
+        /* @vite-ignore */ "/src/stores/environmentStore.ts" as string
+      );
+      const scope = getWindowScope().commandScope();
+      const environment = scope.store(environmentStore).getState().getEnvironmentById(id);
+      if (
+        scopeSnapshotSync(scope).get().state !== "live" ||
+        !environment ||
+        environment.hasUnreadWork ||
+        (environment.unreadRevision ?? 0) < revision
+      ) {
+        return false;
+      }
+      // The unread hook queues Sonner's render before its optimistic read.
+      // Cross that queued task before the caller inspects the toast DOM.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      return true;
+    },
+    { id: environmentId, revision: minimumRevision },
+  );
 }
 
 /**

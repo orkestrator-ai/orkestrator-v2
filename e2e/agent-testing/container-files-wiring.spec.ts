@@ -23,7 +23,13 @@ import {
   selectEnvironment,
   setDocumentHidden,
 } from "./container-wiring-support";
-import { dismissUnreadToast, recordToasts, unreadToastsShown } from "./unread-toast-support";
+import {
+  dismissUnreadToast,
+  recordToasts,
+  rendererHasRead,
+  unreadToastsShown,
+  type UnreadSnapshot,
+} from "./unread-toast-support";
 
 /**
  * Container app wiring in a real browser (todo 0048, task 4), against a
@@ -98,45 +104,8 @@ function recordFilesPanelPolls(page: Page) {
   return polls;
 }
 
-type UnreadSnapshot = { hasUnreadWork?: boolean; unreadRevision?: number };
-
 function unreadSnapshot(environmentId: string): Promise<UnreadSnapshot> {
   return invoke<UnreadSnapshot>("get_environment", { environmentId });
-}
-
-async function rendererHasRead(
-  page: Page,
-  environmentId: string,
-  minimumRevision: number,
-): Promise<boolean> {
-  return page.evaluate(
-    async ({ id, revision }) => {
-      const { getWindowScope } = await import(
-        /* @vite-ignore */ "/src/lib/node-scope/app-window-scope.ts" as string
-      );
-      const { scopeSnapshotSync } = await import(
-        /* @vite-ignore */ "/src/lib/node-scope/snapshot-sync.ts" as string
-      );
-      const { environmentStore } = await import(
-        /* @vite-ignore */ "/src/stores/environmentStore.ts" as string
-      );
-      const scope = getWindowScope().commandScope();
-      const environment = scope.store(environmentStore).getState().getEnvironmentById(id);
-      if (
-        scopeSnapshotSync(scope).get().state !== "live" ||
-        !environment ||
-        environment.hasUnreadWork ||
-        (environment.unreadRevision ?? 0) < revision
-      ) {
-        return false;
-      }
-      // The unread hook queues Sonner's render before its optimistic read.
-      // Cross that queued task before the caller inspects the toast DOM.
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-      return true;
-    },
-    { id: environmentId, revision: minimumRevision },
-  );
 }
 
 /**

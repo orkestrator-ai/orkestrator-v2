@@ -3,13 +3,13 @@ id: 3002
 title: "React Compiler: apply it or document the rules as lint-only"
 phase: 3
 plan: "U-3"
-status: in-progress
+status: done
 depends_on: [2004]
 blocked_by: ""
 owner: "build pipeline (efficiency 3002)"
-branch: "efficiency-3002-react-compiler-eca21798a359-r1"
-pr: ""
-updated: 2026-12-06
+branch: "20261207-204040-106d4374a6b0"
+pr: "#2669 (experiment and figures); the decision record opened by this branch's pipeline"
+updated: 2026-12-07
 ---
 
 # 3002 · React Compiler: apply it or document the rules as lint-only
@@ -43,14 +43,14 @@ build.
 - [x] Measure the cost: dev-server cold start and hot-update time, production build time, and the startup closure's size (with [2003](2003-startup-bundle-and-cli-load.md)'s guard if it has merged).
 - [x] Run the web test suite and `mise run test:browser` with the experiment on, and list every behaviour difference.
 - [x] Write the result into Notes and take the decision below to the maintainer with the figures.
-- [ ] ~~**If enabled:** land annotation mode for the measured components here, and open a follow-on item for widening it.~~ Struck 2026-12-06: awaiting the maintainer's decision with these figures (see Notes, "Recommendation"); the build is left as on `main`.
-- [ ] ~~**If not enabled:** state in `docs/development/linting.md` that the rules are lint-only and why they are kept, and leave the build as it is.~~ Struck 2026-12-06: awaiting the maintainer's decision with these figures (see Notes, "Recommendation"); `linting.md` is unchanged.
+- [ ] ~~**If enabled:** land annotation mode for the measured components here, and open a follow-on item for widening it.~~ Struck 2026-12-07: the maintainer chose to keep the rules lint-only (Decision 1, see Notes, "Decision 1: decided by the maintainer, 2026-12-07"); the build is left as on `main`, with the opt-in experiment off by default.
+- [x] **If not enabled:** state in `docs/development/linting.md` that the rules are lint-only and why they are kept, and leave the build as it is. Done 2026-12-07: `linting.md`'s "Severity policy" says the seven rules are lint-only, why they are kept, where these figures are, how to repeat them with `ORKESTRATOR_REACT_COMPILER=annotation`, and that the decision is revisited after the native agent controller is split. No build, configuration or code file changed.
 
 ## Tests
 
-- [ ] ~~With the compiler on, the web suite and the browser suite pass with no test loosened.~~ Struck 2026-12-06: with the compiler on, one web test fails, `NativeChatShell.test.tsx` "keeps the list's inputs across a render that changes nothing they show": the compiled shell skips re-rendering the list, which the test's precondition expects. No test was changed or loosened; enabling the compiler would need that test updated (see Notes, "Behaviour differences").
-- [ ] ~~A component compiled in annotation mode keeps the behaviour its owning test pins, including effects that depend on reference identity.~~ Struck 2026-12-06: `NativeComposeBar` keeps every pinned behaviour, and so does `NativeChatShell` except the one test above, whose pinned behaviour (the list re-renders with stable inputs) the compiler replaces with no list render at all. `SharedNativeAgentController` is not compiled (see Notes).
-- [ ] ~~If not enabled: `tests/unit/docs/instruction-links.test.ts` passes after the documentation change.~~ Struck 2026-12-06: awaiting the maintainer's decision with these figures; no documentation change was made.
+- [ ] ~~With the compiler on, the web suite and the browser suite pass with no test loosened.~~ Not applicable since 2026-12-07: the compiler is not enabled (Decision 1). Measured 2026-12-06: with the compiler on, one web test fails, `NativeChatShell.test.tsx` "keeps the list's inputs across a render that changes nothing they show": the compiled shell skips re-rendering the list, which the test's precondition expects. No test was changed or loosened; enabling the compiler would need that test updated (see Notes, "Behaviour differences").
+- [ ] ~~A component compiled in annotation mode keeps the behaviour its owning test pins, including effects that depend on reference identity.~~ Not applicable since 2026-12-07: the compiler is not enabled (Decision 1). Measured 2026-12-06: `NativeComposeBar` keeps every pinned behaviour, and so does `NativeChatShell` except the one test above, whose pinned behaviour (the list re-renders with stable inputs) the compiler replaces with no list render at all. `SharedNativeAgentController` is not compiled (see Notes).
+- [x] If not enabled: `tests/unit/docs/instruction-links.test.ts` passes after the documentation change. Passed 2026-12-07 on this branch, with the new link from `linting.md` to this item.
 
 ## Invariants to keep
 
@@ -61,10 +61,10 @@ build.
 
 ## Decisions
 
-1. **Apply the compiler or keep the rules lint-only.** The maintainer decides, with the figures from this item.
+1. **Apply the compiler or keep the rules lint-only.** **Decided by the maintainer on 2026-12-07: keep lint-only, and revisit after the native agent controller is split** (see Notes).
    - Enable in annotation mode on the transcript components, then widen (recommended if the captures show fewer commits or renders at an acceptable build cost): the rules start paying for themselves, and hand-written memo boundaries stop being the only defence.
      - Cons: a Babel pass in a Rolldown build, more generated code in the bundle, and a class of bugs where compiled memoisation hides a missing dependency.
-   - Keep lint-only and document it: no build change. The rules still catch real mistakes (refs read during render, state set in effects).
+   - Keep lint-only and document it (**chosen, maintainer, 2026-12-07**): no build change. The rules still catch real mistakes (refs read during render, state set in effects).
      - Cons: every re-render fix stays a hand fix, as in [1004](1004-shell-rerenders-and-polls.md) and [2004](2004-transcript-row-identity.md).
    - Enable everywhere at once: the largest gain.
      - Cons: the largest risk, with no way to tell which component a regression came from.
@@ -73,8 +73,8 @@ build.
 ## Done when
 
 - [x] The three captures exist with the compiler off and on, with build and dev-server costs beside them.
-- [ ] ~~The decision is recorded in Notes with who made it and when.~~ Struck 2026-12-06: awaiting the maintainer's decision with these figures (see Notes, "Recommendation"); this pull request carries them in its Needs a look.
-- [ ] ~~Either annotation mode is in the build for the measured components, or `linting.md` says the rules are lint-only.~~ Struck 2026-12-06: awaiting the maintainer's decision with these figures; whichever branch is chosen lands in a follow-up change.
+- [x] The decision is recorded in Notes with who made it and when: the maintainer, 2026-12-07 (Notes, "Decision 1: decided by the maintainer, 2026-12-07").
+- [x] Either annotation mode is in the build for the measured components, or `linting.md` says the rules are lint-only: `linting.md` says they are lint-only (2026-12-07).
 
 ## Validation
 
@@ -85,7 +85,7 @@ the frontend-to-browser cycle on a `dev:test` profile.
 
 ## Needs live evidence or user approval
 
-- Decision 1 is the maintainer's.
+- None. Decision 1 was the maintainer's and was taken on 2026-12-07.
 
 ## Notes
 
@@ -93,7 +93,26 @@ Measured 2026-12-06 on beelink (Linux x64), base `5124c9a58` (2004 and 2003
 merged). The build configuration is unchanged by default; the experiment is
 behind `ORKESTRATOR_REACT_COMPILER=annotation` (see "How to repeat").
 
-### Recommendation (for the maintainer; Decision 1 is open)
+### Decision 1: decided by the maintainer, 2026-12-07
+
+The maintainer decided Decision 1 on 2026-12-07: **keep the seven React
+Compiler rules lint-only for now, and revisit after the native agent
+controller (`SharedNativeAgentController`, `AgentNativeTab.controller.tsx`) is
+split**. This is the recommendation below. What follows from it:
+
+- The build stays as on `main`: no compiler in the Vite plugins, no
+  `babel-plugin-react-compiler` dependency. The opt-in experiment
+  (`ORKESTRATOR_REACT_COMPILER=annotation`, "How to repeat") stays in the
+  tree, off by default, so the measurement can be repeated.
+- `docs/development/linting.md` ("Severity policy") says the rules are
+  lint-only, why they are kept, where these figures are, how to repeat them
+  and when to revisit.
+- Revisiting means repeating the captures and costs once the controller is
+  split into components the compiler can compile, not reusing these figures.
+  Hand-written memoisation remains the only defence against re-renders until
+  then, so 1004- and 2004-style fixes stay hand fixes (Decision 2).
+
+### Recommendation (taken by the maintainer on 2026-12-07)
 
 **Keep the rules lint-only for now, and revisit after the native controller
 is split.** In annotation mode on the three named components the compiler
@@ -329,3 +348,8 @@ bun scripts/react-compiler-experiment/run.ts all --repeat 3   # captures and cos
   added the opt-in experiment (off by default), the render probe, the capture
   reports in the three fixtures and the measurement driver. Recorded the
   captures and costs above. Decision 1 is left to the maintainer.
+- 2026-12-07: The maintainer decided Decision 1 (keep lint-only, revisit
+  after the native agent controller is split). Recorded it in Notes and
+  Decisions, stated the rules as lint-only in `docs/development/linting.md`,
+  closed the remaining boxes and set the item to done. No build, configuration
+  or code file changed.

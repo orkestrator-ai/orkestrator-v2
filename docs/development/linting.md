@@ -198,6 +198,33 @@ default-view commit has marked the visible frames live, and a native tab
 starts restoring a reader's place only once a commit shows their part
 dropped, `useRestorePlaceAfterHistoryDrop`).
 
+These seven rules are **lint-only**: they are enforced as errors, but the
+React Compiler is not in the build (the Vite plugins are `react()`,
+`tailwindcss()` and the renderer security plugin, and no package depends on
+`babel-plugin-react-compiler`), so nothing is memoised automatically and every
+re-render fix is still written by hand. The maintainer decided on 2026-12-07
+to keep it that way for now. The rules are kept because they still catch real
+mistakes whether or not anything compiles the code: refs read or written
+during render, state set in effects, impure renders and mutated props. The
+measurement behind the decision is in
+[efficiency item 3002](../../plans/efficiency/3002-react-compiler-decision.md)
+(Notes): in annotation mode on the native chat shell and compose bar the
+compiler removed 3–4% of component renders on the transcript paths and no
+commits, while production builds took 20% longer, hot updates 66% longer and
+the first transform of the native tab 81% longer, and it bailed out of the
+native agent controller (`AgentNativeTab.controller.tsx`) entirely on
+constructs compiler 1.0 does not support.
+
+The experiment stays in the tree, off by default. Setting
+`ORKESTRATOR_REACT_COMPILER=annotation` makes `apps/web`'s Vite configs add
+the compiler for the measured components; the item's "How to repeat" section
+lists the packages to install outside the workspace, the web-test preload and
+the driver (`bun scripts/react-compiler-experiment/run.ts all --repeat 3`,
+from `apps/web`). Revisit the decision after the native agent controller is split into smaller components,
+since it is the component that would gain most and the compiler cannot
+compile it as written; repeat the measurement then rather than reusing these
+figures.
+
 The `jsx-a11y` plugin is not enabled. Its interaction rules reported 58
 findings that are real accessibility gaps, but fixing them means adding keyboard
 handlers, roles and focus targets to live UI — behaviour changes that belong in

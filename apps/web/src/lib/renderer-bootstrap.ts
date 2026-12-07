@@ -68,12 +68,28 @@ export async function bootstrapRenderer({
     log.error("rejection.unhandled", { error: formatLogError(event.reason) });
   });
 
+  // One load, started either while the desktop connection's readiness proof
+  // is out (`prepare`, UI-performance item 1003) or by `start`. Diagnostics
+  // come first either way.
+  let rendererLoad: Promise<RendererModule> | undefined;
+  const loadOnce = () => {
+    if (!rendererLoad) {
+      startDiagnostics();
+      rendererLoad = loadRenderer();
+    }
+    return rendererLoad;
+  };
+
   try {
     await startDesktop({
+      prepare: () => {
+        // `start` awaits the same promise and reports a failure; this only
+        // keeps an early rejection from counting as unhandled meanwhile.
+        loadOnce().catch(() => undefined);
+      },
       start: async () => {
-        startDiagnostics();
         try {
-          const { startRenderer } = await loadRenderer();
+          const { startRenderer } = await loadOnce();
           await startRenderer({ reportStartupError });
         } catch (error) {
           recordRendererFailure(error, "window");

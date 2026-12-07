@@ -173,6 +173,110 @@ describe("desktop startup connection", () => {
   });
 });
 
+describe("loading the renderer while the backend read is out (UI-performance item 1003)", () => {
+  test("reaches once, after the connection list and while get_config is still pending", async () => {
+    const time = clock();
+    const bridge = api();
+    const order: string[] = [];
+    let answer!: () => void;
+    bridge.invoke = mock(() => {
+      order.push("get_config");
+      return new Promise((done) => {
+        answer = () => done({});
+      });
+    }) as typeof bridge.invoke;
+    let result: string | undefined;
+    void waitForDesktopConnection({
+      getApi: () => bridge,
+      timer: time.timer,
+      onReachable: () => order.push("reachable"),
+    }).then((value) => {
+      result = value;
+    });
+    await time.fire(0);
+    expect(order).toEqual(["get_config", "reachable"]);
+    expect(result).toBeUndefined();
+    answer();
+    await time.fire(0);
+    expect(result).toBe("ready");
+    expect(order).toEqual(["get_config", "reachable"]);
+  });
+
+  test("a hung backend still ends on the failure answer after the renderer began loading", async () => {
+    const time = clock();
+    const bridge = api();
+    bridge.invoke = mock(() => new Promise(() => undefined)) as typeof bridge.invoke;
+    const onReachable = mock(() => undefined);
+    const ready = waitForDesktopConnection({
+      getApi: () => bridge,
+      timer: time.timer,
+      onReachable,
+    });
+    await time.fire(0);
+    await time.fire(10_000);
+    expect(await ready).toBe("backend-unavailable");
+    expect(onReachable).toHaveBeenCalledTimes(1);
+  });
+
+  test("a retried read does not reach twice, and a throwing caller does not stop the check", async () => {
+    const time = clock();
+    const bridge = api();
+    bridge.invoke = mock().mockRejectedValueOnce(new Error("not ready")).mockResolvedValue({});
+    const onReachable = mock(() => {
+      throw new Error("diagnostics failed");
+    });
+    const ready = waitForDesktopConnection({
+      getApi: () => bridge,
+      timer: time.timer,
+      onReachable,
+    });
+    await time.fire(0);
+    await time.fire(250);
+    expect(await ready).toBe("ready");
+    expect(bridge.invoke).toHaveBeenCalledTimes(2);
+    expect(onReachable).toHaveBeenCalledTimes(1);
+  });
+
+  test("nothing is loaded early while main answers starting, or when it reports failure", async () => {
+    const time = clock();
+    const bridge = api();
+    bridge.connections!.list = mock()
+      .mockResolvedValueOnce({
+        activeConnectionId: "local",
+        connections: [],
+        startupState: "starting",
+      })
+      .mockResolvedValueOnce({
+        activeConnectionId: "local",
+        connections: [],
+        startupState: "failed",
+      }) as never;
+    const onReachable = mock(() => undefined);
+    const ready = waitForDesktopConnection({
+      getApi: () => bridge,
+      timer: time.timer,
+      onReachable,
+    });
+    await time.fire(0);
+    await time.fire(250);
+    expect(await ready).toBe("backend-unavailable");
+    expect(onReachable).not.toHaveBeenCalled();
+  });
+
+  test("the startup passes its prepare step to the connection check", async () => {
+    const view = target();
+    const prepare = mock(() => undefined);
+    const start = mock(async () => {});
+    const connect = mock(async ({ onReachable }: { onReachable?: () => void }) => {
+      onReachable?.();
+      return "ready" as const;
+    });
+    await startDesktopRenderer({ target: view as never, start, prepare, connect });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("desktop startup while the backend starts", () => {
   const startupReply = (startupState: "starting" | "failed") => ({
     activeConnectionId: "local",

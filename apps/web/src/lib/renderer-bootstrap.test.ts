@@ -59,6 +59,63 @@ describe("renderer entry bootstrap", () => {
     expect(loadRenderer).toHaveBeenCalledTimes(1);
   });
 
+  test("a load prepared while the backend read is out is the one start uses, after diagnostics", async () => {
+    const order: string[] = [];
+    const startRenderer = mock(async () => {
+      order.push("renderer:start");
+    });
+    const loadRenderer = mock(async () => {
+      order.push("renderer:import");
+      return { startRenderer };
+    });
+    const startDesktop = mock(
+      async ({ start, prepare }: { start(): Promise<void>; prepare?: () => void }) => {
+        prepare?.();
+        order.push("connection:ready");
+        await start();
+      },
+    );
+
+    await bootstrapRenderer({
+      target: { addEventListener: () => undefined } as never,
+      startDiagnostics: () => {
+        order.push("diagnostics");
+      },
+      startDesktop: startDesktop as never,
+      loadRenderer,
+      emitMarker: () => undefined,
+    });
+
+    expect(order).toEqual(["diagnostics", "renderer:import", "connection:ready", "renderer:start"]);
+    expect(loadRenderer).toHaveBeenCalledTimes(1);
+  });
+
+  test("a prepared load that fails is reported once, by start", async () => {
+    logs = captureLogs();
+    const failure = new Error("chunk missing");
+    let started: Promise<void> | undefined;
+    await bootstrapRenderer({
+      target: { addEventListener: () => undefined } as never,
+      startDiagnostics: () => undefined,
+      startDesktop: (async ({
+        start,
+        prepare,
+      }: {
+        start(): Promise<void>;
+        prepare?: () => void;
+      }) => {
+        prepare?.();
+        // Let the rejection settle before start awaits it.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        started = start();
+        await started.catch(() => undefined);
+      }) as never,
+      loadRenderer: () => Promise.reject(failure),
+      emitMarker: () => undefined,
+    });
+    await expect(started!).rejects.toBe(failure);
+  });
+
   test("keeps runtime error details in DevTools without emitting startup markers", async () => {
     const listeners = new Map<string, (event: any) => void>();
     logs = captureLogs();

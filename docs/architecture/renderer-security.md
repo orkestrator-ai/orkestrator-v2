@@ -47,6 +47,13 @@ What to keep in mind when changing it:
   `installRendererFilePolicy` runs on renderer sessions before load,
   resolves symlinks and refuses paths outside that root. CSP file-origin
   `self` alone is not a directory boundary.
+- **`index.html` preloads the renderer entry, it does not run it.** A
+  production build adds a `<link rel="modulepreload">` for every chunk the
+  renderer entry imports statically (`apps/web/vite-plugin-renderer-preload.ts`,
+  UI-performance item 1003), so the startup round trips overlap the download
+  and compile. They are links to `'self'` files governed by `script-src`, not
+  scripts: the document still has no inline script, and nothing in the entry
+  runs before `main.tsx` imports it once the preload is ready.
 - **Only `index.html` and the two frame documents get a policy.** Worker
   scripts have none, so the highlighter's Oniguruma WebAssembly needs no
   `'wasm-unsafe-eval'` in the document's `script-src`.

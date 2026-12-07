@@ -13,6 +13,14 @@ import { isTrustedRendererUrl } from "./trusted-renderer-url.js";
 
 export { isTrustedRendererUrl };
 
+/**
+ * The app's background (`--color-background` in `apps/web/src/index.css`), so
+ * the window paints it before the first document does rather than Electron's
+ * default white. The splash windows set theirs the same way
+ * (`toolchain-bootstrap-window.ts`).
+ */
+export const MAIN_WINDOW_BACKGROUND_COLOR = "#0e1014";
+
 type BrowserWindowConstructor = new (options: BrowserWindowConstructorOptions) => BrowserWindow;
 type ContextMenuMenu = Parameters<typeof installDefaultContextMenu>[1];
 
@@ -145,6 +153,7 @@ export async function createMainWindow(options: CreateMainWindowOptions): Promis
     minWidth: 800,
     minHeight: 600,
     titleBarStyle: desktopTitleBarStyle(options.platform ?? process.platform),
+    backgroundColor: MAIN_WINDOW_BACKGROUND_COLOR,
     webPreferences: {
       preload: path.join(options.dirname, "preload.js"),
       contextIsolation: true,

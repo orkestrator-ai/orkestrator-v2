@@ -68,8 +68,10 @@ function renderApp(reportStartupError?: () => void): void {
 export async function startRenderer({
   reportStartupError,
 }: { reportStartupError?: () => void } = {}): Promise<void> {
-  // Plan item 4003: the command node's snapshot is read while startup waits
-  // for the catalogues, so `App` can paint from it before the first read.
-  primeCommandScopeSnapshot();
-  await startApp({ render: () => renderApp(reportStartupError) });
+  // Plan item 4003: the command node's snapshot is read before the first
+  // render, so `App` can paint from it before the first authoritative read.
+  // The render waits for it (briefly), not for the model catalogues
+  // (UI-performance item 1003).
+  const snapshotRead = primeCommandScopeSnapshot();
+  await startApp({ render: () => renderApp(reportStartupError), ready: snapshotRead });
 }

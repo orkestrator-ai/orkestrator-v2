@@ -68,17 +68,10 @@ export async function bootstrapRenderer({
     log.error("rejection.unhandled", { error: formatLogError(event.reason) });
   });
 
-  // One load, started either while the desktop connection's readiness proof
-  // is out (`prepare`, UI-performance item 1003) or by `start`. Diagnostics
-  // come first either way.
+  // Local listeners are already installed when preparation starts the import.
+  // Backend uploaders start only once the connection check allows startup.
   let rendererLoad: Promise<RendererModule> | undefined;
-  const loadOnce = () => {
-    if (!rendererLoad) {
-      startDiagnostics();
-      rendererLoad = loadRenderer();
-    }
-    return rendererLoad;
-  };
+  const loadOnce = () => (rendererLoad ??= loadRenderer());
 
   try {
     await startDesktop({
@@ -89,6 +82,7 @@ export async function bootstrapRenderer({
       },
       start: async () => {
         try {
+          startDiagnostics();
           const { startRenderer } = await loadOnce();
           await startRenderer({ reportStartupError });
         } catch (error) {

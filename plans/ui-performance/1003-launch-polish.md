@@ -139,8 +139,10 @@ failure") depend on it to show the failure screen when the backend binds but
 cannot answer commands. So the second option was taken: the call stays and
 still decides `ready` or `backend-unavailable`, but the renderer entry starts
 loading (`onReachable` → `prepare`) as soon as the connection list answers,
-while `get_config` is out. Diagnostics are installed first, the load is
-reused by `start`, and an early failure is reported once, by `start`.
+while `get_config` is pending. Retries keep using preload IPC. Local error
+listeners are installed before preparation. Once the startup check allows
+mounting, `start` enables backend diagnostics uploads, reuses the prepared
+load, and reports an import failure once.
 
 **LA-5, preload.** Vite 8.3's `build.modulePreload` (docs checked through
 Context7) adds `modulepreload` only for the HTML entry's own imports and,

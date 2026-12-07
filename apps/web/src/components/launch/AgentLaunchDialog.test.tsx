@@ -201,6 +201,47 @@ describe("AgentLaunchDialog", () => {
     });
   });
 
+  test.each([false, true])(
+    "follows late defaults while preserving edits (picker edited: %s)",
+    (edited) => {
+      const hydratedCatalog: AgentModelCatalog = {
+        ...catalog,
+        claude: [
+          ...catalog.claude,
+          {
+            id: "claude-live",
+            name: "Claude Live",
+            reasoningEfforts: ["high"],
+            supportsSpeed: true,
+          },
+        ],
+      };
+      const { onConfirm, props, rerender } = renderDialog({
+        editableTargetBranch: true,
+        preferredModels: { claude: "claude-live" },
+        preferredFastModes: { claude: true },
+      });
+      expect(picker().textContent).toContain("Claude A");
+      fireEvent.change(screen.getByLabelText("Target branch"), { target: { value: "release" } });
+      if (edited) {
+        openPicker();
+        fireEvent.click(screen.getByRole("menuitemradio", { name: "Low" }));
+        closePicker();
+      }
+
+      rerender(<AgentLaunchDialog {...props} catalog={hydratedCatalog} />);
+      expect(picker().textContent).toContain(edited ? "Claude A" : "Claude Live");
+      submit();
+      expect(onConfirm).toHaveBeenCalledWith({
+        agent: "claude",
+        model: edited ? "claude-a" : "claude-live",
+        reasoningEffort: edited ? "low" : undefined,
+        fastMode: true,
+        targetBranch: "release",
+      });
+    },
+  );
+
   test("names the base branch the pull request will target", () => {
     renderDialog({ targetBranch: "release/2.10" });
 

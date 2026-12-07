@@ -1,6 +1,6 @@
 import type { HtmlTagDescriptor, IndexHtmlTransformContext, Plugin } from "vite";
 
-/** The module `renderer-bootstrap.ts` imports once the startup checks pass. */
+/** The module `renderer-bootstrap.ts` imports once the connection is reachable. */
 export const RENDERER_ENTRY_MODULE = "src/renderer-entry.tsx";
 
 /** The parts of a bundle entry this plugin reads (a Rolldown output chunk or asset). */
@@ -66,10 +66,10 @@ export function rendererPreloadTags(
 
 /**
  * UI-performance item 1003 (LA-5). `index.html` runs `main.tsx`, which imports
- * the renderer entry only after the desktop startup checks answer, two IPC
- * round trips later. A `modulepreload` link fetches and compiles a module
- * without evaluating it, so these links let the browser load the renderer's
- * chunks during those round trips while `main.tsx` stays independent of `App`
+ * the renderer entry once the desktop connection list answers. A
+ * `modulepreload` link fetches and compiles a module without evaluating it,
+ * so the browser can start fetching the renderer's chunks while the list
+ * is still pending and `main.tsx` stays independent of `App`
  * and its stores until the preload is ready. They are links, not scripts, so
  * the document still has no inline script. Production builds only: the dev
  * server serves modules one by one.

@@ -82,6 +82,38 @@ describe("desktop startup connection", () => {
     }
   });
 
+  test("readiness retries stay on preload IPC after preparation installs the gateway", async () => {
+    const time = clock();
+    const bridge = api();
+    bridge.invoke = mock().mockRejectedValueOnce(new Error("not ready")).mockResolvedValue({});
+    const gateway = api();
+    gateway.invoke = mock().mockRejectedValue(new Error("gateway unreachable"));
+    const original = window.orkestrator;
+    const originalHost = window.orkestratorDesktopHost;
+    window.orkestrator = undefined;
+    window.orkestratorDesktopHost = { api: bridge as never, baseUrl: "http://127.0.0.1:50123" };
+    try {
+      const ready = waitForDesktopConnection({
+        timer: time.timer,
+        onReachable: () => {
+          window.orkestrator = gateway;
+        },
+      });
+      await time.fire(0);
+      expect(bridge.invoke).toHaveBeenCalledTimes(1);
+      expect(window.orkestrator === gateway).toBe(true);
+
+      await time.fire(250);
+      expect(bridge.invoke).toHaveBeenCalledTimes(2);
+      expect(gateway.invoke).not.toHaveBeenCalled();
+      expect(await ready).toBe("ready");
+      expect(time.pending.size).toBe(0);
+    } finally {
+      window.orkestrator = original;
+      window.orkestratorDesktopHost = originalHost;
+    }
+  });
+
   test("a missing preload expires without leaving retries running", async () => {
     const time = clock();
     const ready = waitForDesktopConnection({ getApi: () => undefined, timer: time.timer });

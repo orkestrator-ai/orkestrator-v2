@@ -34,9 +34,9 @@ const browserTimer: StartupTimer = {
  * then, so the modules may choose a transport and capture the desktop APIs.
  */
 export function waitForDesktopConnection({
-  // A window on the direct gateway transport composes `orkestrator` only once
-  // the application modules load; its preload proves the same round trip.
-  getApi = () => window.orkestrator ?? window.orkestratorDesktopHost?.api,
+  // The early renderer import can replace `orkestrator` with the composed
+  // gateway transport. Readiness retries still go through preload IPC.
+  getApi = () => window.orkestratorDesktopHost?.api ?? window.orkestrator,
   timeoutMs = 10_000,
   retryDelayMs = 250,
   timer = browserTimer,

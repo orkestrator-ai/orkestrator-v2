@@ -2,8 +2,8 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import { bootstrapRenderer } from "./renderer-bootstrap";
 import { startRendererDiagnostics } from "./renderer-diagnostics";
-import { startRendererErrorUpload } from "./renderer-error-upload";
-import { startDesktopRenderer } from "./desktop-startup";
+import { RENDERER_ERROR_PENDING_KEY, startRendererErrorUpload } from "./renderer-error-upload";
+import { startDesktopRenderer, waitForDesktopConnection } from "./desktop-startup";
 import { applyRendererLogLevel } from "./debug-log";
 import { rendererErrorRing } from "./renderer-error-ring";
 
@@ -59,7 +59,7 @@ describe("renderer entry bootstrap", () => {
     expect(loadRenderer).toHaveBeenCalledTimes(1);
   });
 
-  test("a load prepared while the backend read is out is the one start uses, after diagnostics", async () => {
+  test("preparation loads once and starts diagnostics after readiness", async () => {
     const order: string[] = [];
     const startRenderer = mock(async () => {
       order.push("renderer:start");
@@ -86,7 +86,7 @@ describe("renderer entry bootstrap", () => {
       emitMarker: () => undefined,
     });
 
-    expect(order).toEqual(["diagnostics", "renderer:import", "connection:ready", "renderer:start"]);
+    expect(order).toEqual(["renderer:import", "connection:ready", "diagnostics", "renderer:start"]);
     expect(loadRenderer).toHaveBeenCalledTimes(1);
   });
 
@@ -234,7 +234,16 @@ test("a rejected import still reports debug and uploads content-free failure on 
           }),
         );
       },
-      startDesktop: (options) => startDesktopRenderer({ ...options, connect: async () => "ready" }),
+      startDesktop: (options) =>
+        startDesktopRenderer({
+          ...options,
+          target: { location: { protocol: "file:", reload() {} }, navigator, document } as never,
+          connect: async ({ onReachable }) => {
+            onReachable?.();
+            await Promise.resolve();
+            return "ready";
+          },
+        }),
       loadRenderer: async () => {
         throw new TypeError("private bundle path");
       },
@@ -284,6 +293,94 @@ test("backend-unavailable still reports debug without importing the app or uploa
     window.orkestrator = original;
     localStorage.removeItem("orkestrator:debug");
     applyRendererLogLevel();
+  }
+});
+
+test("prepared startup that times out leaves a pending diagnostics batch queued", async () => {
+  document.body.innerHTML = '<div id="root"></div>';
+  const original = window.orkestrator;
+  const pendingBatch = JSON.stringify([
+    {
+      errorClass: "TypeError",
+      boundary: "window",
+      route: "window",
+      fingerprint: "0a1b2c3d",
+      count: 1,
+    },
+  ]);
+  const originalBatch = sessionStorage.getItem(RENDERER_ERROR_PENDING_KEY);
+  sessionStorage.setItem(RENDERER_ERROR_PENDING_KEY, pendingBatch);
+  const proof = Promise.withResolvers<never>();
+  const invoke = mock((command: string) =>
+    command === "get_config" ? proof.promise : Promise.resolve({}),
+  );
+  window.orkestrator = {
+    invoke,
+    connections: { list: async () => ({ activeConnectionId: "local", localAvailable: true }) },
+  } as never;
+  let deadline: (() => void) | undefined;
+  let tick: (() => void) | undefined;
+  let stop: (() => void) | undefined;
+  const prepared = Promise.withResolvers<void>();
+  const startRenderer = mock(async () => {});
+  const startDiagnostics = mock(() => {
+    stop = startRendererDiagnostics(window, (options) =>
+      startRendererErrorUpload({
+        ...options,
+        timer: {
+          set: (callback) => {
+            tick = callback;
+            return callback;
+          },
+          clear: () => {},
+        },
+      }),
+    );
+    return stop;
+  });
+  try {
+    const startup = bootstrapRenderer({
+      target: { addEventListener: () => {} },
+      startDiagnostics,
+      startDesktop: (options) =>
+        startDesktopRenderer({
+          ...options,
+          target: { location: { protocol: "file:", reload() {} }, navigator, document } as never,
+          connect: ({ onReachable }) =>
+            waitForDesktopConnection({
+              onReachable,
+              timer: {
+                set: (callback) => {
+                  deadline = callback;
+                  return callback;
+                },
+                clear: () => {},
+              },
+            }),
+        }),
+      loadRenderer: async () => {
+        prepared.resolve();
+        return { startRenderer };
+      },
+    });
+    await prepared.promise;
+    expect(document.querySelector('[role="status"]')?.textContent).toContain("Starting");
+    deadline?.();
+    await startup;
+    await tick?.();
+
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("couldn’t connect");
+    expect(startRenderer).not.toHaveBeenCalled();
+    expect(startDiagnostics).not.toHaveBeenCalled();
+    expect(invoke.mock.calls).toEqual([["get_config"]]);
+    expect(sessionStorage.getItem(RENDERER_ERROR_PENDING_KEY)).toBe(pendingBatch);
+  } finally {
+    proof.reject(new Error("late backend failure"));
+    stop?.();
+    window.orkestrator = original;
+    rendererErrorRing.takeUnsent(Number.MAX_SAFE_INTEGER);
+    if (originalBatch === null) sessionStorage.removeItem(RENDERER_ERROR_PENDING_KEY);
+    else sessionStorage.setItem(RENDERER_ERROR_PENDING_KEY, originalBatch);
   }
 });
 

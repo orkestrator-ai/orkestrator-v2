@@ -781,16 +781,24 @@ test("separate runners queue without starting children and cancellation removes 
 });
 
 test("complete aggregate runs from different worktrees never overlap", async () => {
-  const { directory } = fixture({ workers: 8, memoryMiB: 8192 });
-  const env = { ORKESTRATOR_TEST_SCHEDULER_DIR: directory };
+  // Three one-worker groups need 3 GiB together. Match the fixture's budget
+  // when each admission opens the empty queue and reseeds it.
+  const hardware = { cores: 4, memoryMiB: 8192 };
+  const budget = { workers: 4, memoryMiB: 4096 };
+  const { directory } = fixture({ ...budget, hardware });
+  const env = {
+    ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
+    ORKESTRATOR_TEST_HOST_WORKERS: String(budget.workers),
+    ORKESTRATOR_TEST_HOST_MEMORY_MIB: String(budget.memoryMiB),
+  };
   const worktree = () => {
     const root = mkdtempSync(path.join(tmpdir(), "test-admission-worktree-"));
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     return root;
   };
-  const first = createTestAdmission(worktree(), env, () => {}, { exclusiveSuite: true });
-  const second = createTestAdmission(worktree(), env, () => {}, { exclusiveSuite: true });
-  const affected = createTestAdmission(worktree(), env, () => {});
+  const first = createTestAdmission(worktree(), env, () => {}, { exclusiveSuite: true, hardware });
+  const second = createTestAdmission(worktree(), env, () => {}, { exclusiveSuite: true, hardware });
+  const affected = createTestAdmission(worktree(), env, () => {}, { hardware });
   let finish!: () => void;
   const gate = new Promise<void>((resolve) => {
     finish = resolve;
@@ -1077,11 +1085,11 @@ test("an undisturbed measured group records its parallelism and reports it, with
     (line) => lines.push(line),
     usageOptions,
   );
-  // The admission sees the pinned budget whatever host runs the test.
-  expect(admission.capacity).toEqual(USAGE_BUDGET);
   let seen: ReturnType<typeof queuedJobs> = [];
   let measureCpu: boolean | undefined;
   try {
+    // The admission sees the pinned budget whatever host runs the test.
+    expect(admission.capacity).toEqual(USAGE_BUDGET);
     // History exists, but the adaptive switch is off: the plan is reserved as always.
     scheduler.recordUsage(usageKeyFor(), 0.5);
     const result = await admission.run(usageGroup, async (group) => {

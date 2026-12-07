@@ -35,8 +35,18 @@ import {
   installInteractionProbe,
   timeInteraction,
   type ResultCondition,
+  type TimedResult,
 } from "./interaction-timing-probe";
-import { formatTable, reduceTimings, type InteractionSample } from "./interaction-timing-reducer";
+import { formatTable, reduceTimings } from "./interaction-timing-reducer";
+import {
+  assistantRow,
+  collectStreamTyping,
+  displayedDelta,
+  submittedUserRow,
+  terminalMarker,
+  terminalShown,
+  timingSamples,
+} from "./interaction-timing-samples";
 import {
   resolveRuntimeProfile,
   statusManifestPath,
@@ -204,8 +214,30 @@ async function settle(page: Page) {
   );
 }
 
-function terminalShown(tabId: string): ResultCondition {
-  return { selector: `[data-terminal-tab-id="${tabId}"]:not(.opacity-0) .xterm-screen` };
+async function seedTerminal(invoke: Invoke, environmentId: string, tabId: string) {
+  const created = await invoke<{ sessionId: string } | string>("create_local_terminal_session", {
+    environmentId,
+    cols: 80,
+    rows: 24,
+    trackEnvironmentActivity: false,
+    terminalKey: tabId,
+  });
+  const sessionId = typeof created === "string" ? created : created.sessionId;
+  await invoke("start_local_terminal_session", { sessionId });
+  const marker = terminalMarker(tabId);
+  // Split the marker across arguments so shell input echo cannot satisfy the probe.
+  const result = await invoke<{ delivered: boolean }>("local_terminal_write", {
+    sessionId,
+    data: `printf '%s%s\\n' '${marker.slice(0, 7)}' '${marker.slice(7)}'\n`,
+  });
+  if (!result.delivered) throw new Error("Fixture terminal did not receive its marker command");
+}
+
+async function waitForTerminal(page: Page, tabId: string) {
+  const condition = terminalShown(tabId);
+  await expect(page.locator(condition.selector).filter({ hasText: condition.text })).toBeVisible({
+    timeout: 90_000,
+  });
 }
 
 function terminalLeaf(id: string, tabs: string[]) {
@@ -387,9 +419,7 @@ async function closeWithEscape(page: Page, dialog: ReturnType<Page["getByRole"]>
 async function openLocal(context: RunContext) {
   await sidebarEnvironment(context.page, LOCAL_ENVIRONMENT).click();
   // The tab step left the second terminal tab selected.
-  await expect(context.page.locator(terminalShown(SECOND_TAB).selector)).toBeVisible({
-    timeout: 90_000,
-  });
+  await waitForTerminal(context.page, SECOND_TAB);
 }
 
 async function fillComposer(page: Page, text: string) {
@@ -519,10 +549,7 @@ const STEPS: Step[] = [
     needsAgent: true,
     prepare: ({ page, run }) => fillComposer(page, `TIMINGSEND${run}X [stream:20]`),
     conditions: ({ run }) => [
-      {
-        selector: '[data-testid="transcript-region"] [data-transcript-item="message"]',
-        text: `TIMINGSEND${run}X`,
-      },
+      submittedUserRow(`TIMINGSEND${run}X`),
       { selector: `${COMPOSER}[contenteditable="true"]:not([aria-disabled="true"])`, empty: true },
     ],
     input: ({ page }) => composer(page).press("Enter"),
@@ -561,14 +588,7 @@ const STEPS: Step[] = [
   typingStep("Type in the composer beside a streaming turn"),
 ];
 
-interface RunResult {
-  samples: InteractionSample[];
-  details: Array<{
-    interaction: string;
-    run: number;
-    eventDurationMs: number | null;
-    inputDelayMs: number | null;
-  }>;
+interface RunResult extends Pick<ReturnType<typeof timingSamples>, "samples" | "details"> {
   errors: Array<{ interaction: string; run: number; kind: string }>;
   streamCoveredTyping: boolean | null;
 }
@@ -579,13 +599,8 @@ async function recover(page: Page) {
   }
 }
 
-async function typeKeys(
-  context: RunContext,
-  name: string,
-  result: RunResult,
-  occurrence: () => number,
-) {
-  const { page, run } = context;
+async function typeKeys(page: Page): Promise<TimedResult[]> {
+  const timings: TimedResult[] = [];
   await composer(page).click();
   let typed = "";
   for (const key of TYPED_KEYS) {
@@ -597,30 +612,46 @@ async function typeKeys(
       RESULT_TIMEOUT_MS,
     );
     typed = expected;
-    result.samples.push({
-      interaction: name,
-      run,
-      occurrence: occurrence(),
-      durationMs: timed.durationsMs[0] ?? null,
-    });
-    result.details.push({
-      interaction: name,
-      run,
-      eventDurationMs: timed.eventDurationMs,
-      inputDelayMs: timed.inputDelayMs,
-    });
+    timings.push(timed);
   }
-  await clearComposer(page);
+  return timings;
+}
+
+async function typeDuringStream(context: RunContext): Promise<TimedResult[]> {
+  const { page, model, run } = context;
+  const marker = `TIMINGSTREAM${run}X`;
+  await fillComposer(page, `${marker} [stream:${STREAM_DELTAS}]`);
+  await composer(page).press("Enter");
+
+  const row = page.locator(assistantRow(marker));
+  const delta = async () => displayedDelta((await row.textContent()) ?? "", STREAM_DELTAS);
+  const active = async () =>
+    (await stopButton(page).isVisible()) &&
+    model!.callsWith(marker).some((call) => call.answeredAt && !call.streamedAt && !call.aborted);
+
+  try {
+    await expect(row).toBeVisible({ timeout: 120_000 });
+    return await collectStreamTyping({
+      total: STREAM_DELTAS,
+      readDelta: delta,
+      isActive: active,
+      waitForDeltaAfter: async (previous) => {
+        await expect
+          .poll(delta, { timeout: previous === 0 ? 120_000 : 5_000 })
+          .toBeGreaterThan(previous);
+      },
+      type: () => typeKeys(page),
+    });
+  } finally {
+    if (await stopButton(page).isVisible()) await stopButton(page).click();
+    await expect(stopButton(page)).toHaveCount(0, { timeout: 60_000 });
+    await clearComposer(page);
+  }
 }
 
 async function performRun(context: RunContext): Promise<RunResult> {
-  const result: RunResult = { samples: [], details: [], errors: [], streamCoveredTyping: null };
-  const counts = new Map<string, number>();
-  const occurrence = (name: string) => () => {
-    const next = (counts.get(name) ?? 0) + 1;
-    counts.set(name, next);
-    return next;
-  };
+  const { samples, details, record } = timingSamples(context.run);
+  const result: RunResult = { samples, details, errors: [], streamCoveredTyping: null };
   const steps = SELF_TEST ? [paletteStep, settingsStep] : STEPS;
   for (const step of steps) {
     if (step.needsAgent && !context.model) continue;
@@ -630,29 +661,15 @@ async function performRun(context: RunContext): Promise<RunResult> {
       await settle(context.page);
       if (name.startsWith("Type in the composer")) {
         if (name.endsWith("streaming turn")) {
-          const marker = `TIMINGSTREAM${context.run}X`;
-          await fillComposer(context.page, `${marker} [stream:${STREAM_DELTAS}]`);
-          await composer(context.page).press("Enter");
-          await expect
-            .poll(() => context.model!.callsWith(marker).some((call) => call.answeredAt), {
-              timeout: 120_000,
-            })
-            .toBe(true);
-          const startedAt = Date.now();
-          await typeKeys(context, name, result, occurrence(name));
-          const endedAt = Date.now();
-          result.streamCoveredTyping = context
-            .model!.callsWith(marker)
-            .some(
-              (call) =>
-                call.answeredAt !== undefined &&
-                call.answeredAt <= startedAt &&
-                (call.streamedAt === undefined || call.streamedAt >= endedAt),
-            );
-          await stopButton(context.page).click();
-          await expect(stopButton(context.page)).toHaveCount(0, { timeout: 60_000 });
+          result.streamCoveredTyping = false;
+          const timings = await typeDuringStream(context);
+          if (!timings.length)
+            throw new Error("The renderer stream did not cover the typing batch");
+          result.streamCoveredTyping = true;
+          for (const timed of timings) record([name], timed);
         } else {
-          await typeKeys(context, name, result, occurrence(name));
+          for (const timed of await typeKeys(context.page)) record([name], timed);
+          await clearComposer(context.page);
         }
         continue;
       }
@@ -665,30 +682,7 @@ async function performRun(context: RunContext): Promise<RunResult> {
         RESULT_TIMEOUT_MS,
         { first: step.first },
       );
-      const names = step.first ? [name] : step.names;
-      const durations = step.first
-        ? [
-            timed.durationsMs.reduce<number | null>(
-              (best, value) =>
-                value === null ? best : best === null ? value : Math.min(best, value),
-              null,
-            ),
-          ]
-        : timed.durationsMs;
-      for (const [index, row] of names.entries()) {
-        result.samples.push({
-          interaction: row,
-          run: context.run,
-          occurrence: occurrence(row)(),
-          durationMs: durations[index] ?? null,
-        });
-        result.details.push({
-          interaction: row,
-          run: context.run,
-          eventDurationMs: timed.eventDurationMs,
-          inputDelayMs: timed.inputDelayMs,
-        });
-      }
+      record(step.names, timed, step.first);
       await step.after?.(context);
     } catch (error) {
       // Only the error's class: a Playwright message can quote page markup.
@@ -752,6 +746,9 @@ test("interaction timing", async ({ browser }) => {
       const other = await ensureEnvironment(invoke, project, OTHER_ENVIRONMENT);
       await seedLayout(invoke, other.id, terminalLeaf("timing-other-pane", [OTHER_TAB]));
       await seedLayout(invoke, local.id, localLayout(local.id));
+      await seedTerminal(invoke, local.id, FIRST_TAB);
+      await seedTerminal(invoke, local.id, SECOND_TAB);
+      await seedTerminal(invoke, other.id, OTHER_TAB);
       // Warm the agent once, so no run waits on the Claude CLI's cold start.
       await controlPage.goto(gatewayUrl, { waitUntil: "domcontentloaded" });
       await dismissStartupDialogs(controlPage, project.name);
@@ -776,9 +773,7 @@ test("interaction timing", async ({ browser }) => {
       try {
         if (!SELF_TEST) {
           await sidebarEnvironment(page, LOCAL_ENVIRONMENT).click();
-          await expect(page.locator(terminalShown(FIRST_TAB).selector)).toBeVisible({
-            timeout: 90_000,
-          });
+          await waitForTerminal(page, FIRST_TAB);
           await expect(composer(page)).toBeEditable({ timeout: 180_000 });
         }
         if (SLOW_LINK) await applySlowLink(context, page);
@@ -790,7 +785,7 @@ test("interaction timing", async ({ browser }) => {
     }
   } catch (error) {
     setupErrors.push(error instanceof Error ? error.name : "Error");
-    throw error;
+    throw new Error("Interaction timing setup failed");
   } finally {
     for (const context of contexts) await context.close().catch(() => undefined);
     await model?.stop().catch(() => undefined);
@@ -815,7 +810,7 @@ test("interaction timing", async ({ browser }) => {
       runs: RUNS,
       slowLink: SLOW_LINK ? { ...SLOW_LINK_PROFILE, appliedAfter: "first page load" } : null,
       method:
-        "input event timeStamp to the end of the frame that rendered the result (MutationObserver plus per-frame check, then requestAnimationFrame and a message-channel task); Event Timing duration and input delay alongside where Chromium reports them",
+        "input event timeStamp to the end of the frame that rendered the result (mutation observer and animation-frame checks confirmed in a message-channel task); Event Timing duration and input delay alongside where Chromium reports them",
       rows,
       samples,
       eventTiming: results.flatMap((result) => result.details),

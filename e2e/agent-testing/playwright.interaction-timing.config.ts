@@ -23,14 +23,16 @@ const outputRoot = path.join(
 
 export default defineConfig({
   testDir: import.meta.dirname,
-  testMatch: ["interaction-timing.spec.ts"],
+  testMatch: ["interaction-timing.spec.ts", "interaction-timing-probe.spec.ts"],
   fullyParallel: false,
   workers: 1,
   timeout: 3_000_000,
   expect: { timeout: 30_000 },
   reporter: [
-    ["line"],
-    ["json", { outputFile: path.join(outputRoot, "results.json") }],
+    [
+      path.join(import.meta.dirname, "interaction-timing-reporter.ts"),
+      { outputFile: path.join(outputRoot, "results.json") },
+    ],
     [
       path.join(import.meta.dirname, "artifact-sanitizing-reporter.ts"),
       { suite: "interaction-timing" },

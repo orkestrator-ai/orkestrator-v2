@@ -3,12 +3,12 @@ id: 2007
 title: "Interaction timing harness"
 phase: 2
 plan: "none (the report's Measuring before and after)"
-status: done
+status: in-progress
 depends_on: []
 blocked_by: ""
 owner: "build pipeline (ui-performance 2007)"
 branch: "ui-performance-timing-7b94644aabc7-r1"
-pr: "opened by this branch's pipeline"
+pr: ""
 updated: 2026-12-07
 ---
 
@@ -92,6 +92,8 @@ through `mise run test:files`, and one full run of the harness itself through
 review preparation runs `mise run test`.
 
 ## Notes
+
+- Record the implementing PR here and in the index when the pipeline opens it.
 
 - 2026-12-07: built as `mise run timing:interactions`
   (`apps/desktop/scripts/timing-interactions.ts`,

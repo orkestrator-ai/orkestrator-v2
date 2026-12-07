@@ -145,7 +145,7 @@ second.
 | 2004 | [2004-first-visit-reads.md](2004-first-visit-reads.md) | not-started | 2001 | NV-3, NV-4, NV-6, FB-5 | Prefetch the pane layout on intent; read the transcript beside the adopt; select on pointer-down; close a tab at once. |
 | 2005 | [2005-lighter-lists-and-polls.md](2005-lighter-lists-and-polls.md) | not-started | 1005, 2003 | PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g | Send known revisions on boot reads; list pipelines and reviews without detail; read one Kanban ticket; conditional pull-request polls; a lazier file tree and Changes page; a lighter usage poll and environment row. |
 | 2006 | [2006-other-action-feedback.md](2006-other-action-feedback.md) | not-started | 2005 | FB-6, FB-10a, FB-10b, FB-10c, FB-10e, FB-10g | Close the create-environment dialog at once with a "Creating…" row; apply settings switches without the debounce; optimistic pull-request toggles and file reverts; open review dialogs before their read. |
-| 2007 | [2007-interaction-timing-harness.md](2007-interaction-timing-harness.md) | done (PR opened by this branch's pipeline) | — | none (the report's "Measuring before and after") | A Playwright harness that times a fixed list of interactions from input to paint on a `dev:test` profile, with a slow-link mode. |
+| 2007 | [2007-interaction-timing-harness.md](2007-interaction-timing-harness.md) | in-progress | — | none (the report's "Measuring before and after") | A Playwright harness that times a fixed list of interactions from input to paint on a `dev:test` profile, with a slow-link mode. |
 
 ## Phase 3: structural, measure first
 

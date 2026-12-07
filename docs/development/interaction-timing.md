@@ -50,8 +50,7 @@ Each command:
    `--fixture --headless --no-agent-credentials --no-host-seed
    --agent-platforms claude` and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
    `--no-host-seed` means the profile downloads its Claude toolchain and reads
-   nothing from the production data directory; `--host-seed` keeps the faster
-   local copy instead;
+   nothing from the production data directory;
 2. runs `e2e/agent-testing/interaction-timing.spec.ts` with
    `e2e/agent-testing/playwright.interaction-timing.config.ts`;
 3. stops and resets the profile, whether the run passed or failed, through the
@@ -59,6 +58,10 @@ Each command:
    (`apps/desktop/scripts/dev/isolated-browser.ts`). It signals only the
    process groups it started;
 4. prints the table and the path of the JSON report.
+
+The dedicated Playwright config also runs fixture regressions for transient
+results, trusted input and deadlines, Event Timing delivery, terminal output,
+user rows and authenticated reporter errors.
 
 The exit status is the spec's: it fails when an interaction's step failed or
 an interaction never showed its result in any run. Timeouts in some runs are
@@ -73,9 +76,9 @@ order:
 
 | Interaction | Input | The result it waits for |
 | --- | --- | --- |
-| Switch to another environment | click `timing-other` in the sidebar | that environment's terminal rendered |
-| Switch back | click `timing-local` | its terminal rendered |
-| Switch tab within a pane | click the second terminal tab | the second terminal rendered and no longer transparent |
+| Switch to another environment | click `timing-other` in the sidebar | that environment's terminal marker rendered |
+| Switch back | click `timing-local` | its terminal marker rendered |
+| Switch tab within a pane | click the second terminal tab | the second terminal marker rendered in the active tab |
 | Cmd+K palette (twice) | Ctrl+K (Cmd+K on macOS) | the palette's search box rendered |
 | Settings (twice) | click Global settings | the settings dialog's section navigation rendered |
 | New environment dialog | click New environment on the project | the Create Ork (environment) dialog |
@@ -83,7 +86,7 @@ order:
 | Open the board | click the Kanban tab | the board's Backlog column |
 | Open the files panel | click Show file panel | the panel's All files tab |
 | Open a file from the tree | click `server.ts` | a line of the Monaco editor rendered |
-| Send prompt: row appears | Enter in the composer | the sent message's row in the transcript |
+| Send prompt: row appears | Enter in the composer | the matching user-authored row in the transcript |
 | Send prompt: composer usable again | the same Enter | the composer editable and empty |
 | Stop: first acknowledgement | click Stop | "Stopping…" or the Stop button gone, whichever shows first |
 | Type in the composer, idle | 20 key presses, each timed | the composer ending with the typed text |
@@ -109,16 +112,16 @@ in each page; nothing is added to the application.
 - **Start:** the `timeStamp` of the trusted `pointerdown` or `keydown` that
   starts the interaction (a chord's modifier is skipped). Time the event
   waited behind other main-thread work therefore counts.
-- **Result:** a `MutationObserver` on the document, backed by a check on
-  every animation frame for changes that come from style alone, waits until
-  the result's element is rendered (connected, with a layout box, and visible
-  by `checkVisibility`). The probe then waits for the next animation frame and
-  a message-channel task, which runs once that frame has been rendered. That
-  is the end time: the frame that shows the result.
+- **Result:** a mutation observer and animation-frame checks look for the
+  visible result. A
+  message-channel task after the frame verifies that the result still holds
+  and records its timestamp. A result after the deadline is a timeout. The
+  deadline starts at the input event's timestamp.
 - **Event Timing:** alongside, the report keeps each input's Event Timing
   duration (input to the first paint after its handlers) and input delay.
   Chromium reports an entry only for events of 16 ms and longer, rounded to
-  8 ms, so many are `null`. For a view that renders synchronously the duration
+  8 ms, so many are `null`. The probe allows up to 64 ms for late delivery
+  without extending the measured duration. For a view that renders synchronously the duration
   is the result; for a lazy one it is the loading state's paint, which is why
   the mutation timing is the primary figure.
 
@@ -163,7 +166,7 @@ lost chunk shows as a failed or timed-out interaction.
 It contains no prompts, terminal contents, file contents or tokens. Prompts
 are fixed marker strings held in memory, conditions are selectors, and error
 messages are reduced to their class because a Playwright message can quote
-page markup. The Playwright artifacts go to
+page markup. The Playwright reporter emits only status and counts. Its artifacts go to
 `output/agent-testing/<profile>/interaction-timing/` with traces, videos and
 screenshots off, and pass through the artifact sanitizer.
 
@@ -174,9 +177,10 @@ screenshots off, and pass through the artifact sanitizer.
   chunk, so cold figures (and slow-link cold figures above all) are larger
   than a packaged build's. Compare runs with each other, not with production.
 - "Rendered" means the result's element has a layout box and is visible. The
-  terminal switches wait for xterm.js's screen element, not for its rows to
-  be repainted, and "Open a file" waits for the editor's first line, not the
-  whole file.
+  terminal switches require a fixture marker in the active xterm.js rows.
+  Opening a file waits for the editor's first line. Streaming typing samples
+  enter the report only when visible assistant deltas bracket the batch and
+  the fixture stream stays active.
 - The Stop acknowledgement depends on the backend: the turn's `cancelling`
   phase can be short or skipped, in which case the Stop button disappearing
   is the first sign.
@@ -184,6 +188,10 @@ screenshots off, and pass through the artifact sanitizer.
   load averages are recorded).
 
 ## Baseline
+
+These historical runs used the original measurement predicates. Rerun the
+harness for a baseline with terminal markers, user-row matching and
+renderer-confirmed streaming windows.
 
 Taken on 2026-12-07 on `beelink2` (Linux x64, Intel Core Ultra 9 285H, 16
 threads, 62 GiB; kernel 7.2.15), headless Chromium 159.0.8154.6, the

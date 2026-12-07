@@ -1,3 +1,4 @@
+import { collectStreamTyping, displayedDelta, timingSamples } from "./interaction-timing-samples";
 import { describe, expect, test } from "bun:test";
 import {
   formatTable,
@@ -113,4 +114,71 @@ describe("interaction timing reducer", () => {
       "Stop         first use          —         —        0         1",
     ]);
   });
+});
+
+test("records split rows, counts occurrences per name, and reduces competing acknowledgements", () => {
+  const { record, samples, details } = timingSamples(7);
+  const event = { eventDurationMs: 24, inputDelayMs: 4 };
+  record(["send row", "composer"], { ...event, durationsMs: [12, null] });
+  record(["send row"], { ...event, durationsMs: [20] });
+  record(["stop"], { ...event, durationsMs: [null, 8, 3] }, true);
+  expect(samples).toEqual([
+    { interaction: "send row", run: 7, occurrence: 1, durationMs: 12 },
+    { interaction: "composer", run: 7, occurrence: 1, durationMs: null },
+    { interaction: "send row", run: 7, occurrence: 2, durationMs: 20 },
+    { interaction: "stop", run: 7, occurrence: 1, durationMs: 3 },
+  ]);
+  expect(details).toEqual(samples.map(({ interaction, run }) => ({ interaction, run, ...event })));
+});
+
+test("waits for the first renderer delta and discards typing if the stream aborts", async () => {
+  expect(displayedDelta("partial assistant echo", 600)).toBe(0);
+  expect(displayedDelta("step 3 of 600: data\nstep 4 of 600: data", 600)).toBe(4);
+  const firstDelta = Promise.withResolvers<void>();
+  let delta = 0;
+  let active = true;
+  let typed = false;
+  const timing = { durationsMs: [15], eventDurationMs: null, inputDelayMs: null };
+  const pending = collectStreamTyping({
+    total: 600,
+    readDelta: async () => delta,
+    isActive: async () => active,
+    waitForDeltaAfter: () => firstDelta.promise,
+    type: async () => {
+      typed = true;
+      active = false;
+      return [timing];
+    },
+  });
+  await Promise.resolve();
+  expect(typed).toBe(false);
+  delta = 1;
+  firstDelta.resolve();
+  expect(await pending).toEqual([]);
+  expect(typed).toBe(true);
+});
+
+test("keeps typing only when the renderer advances after the keys and stays active", async () => {
+  const timing = { durationsMs: [15], eventDurationMs: null, inputDelayMs: null };
+  for (const [lastDelta, expected] of [
+    [2, []],
+    [3, [timing]],
+    [4, []],
+  ] as const) {
+    let delta = 0;
+    expect(
+      await collectStreamTyping({
+        total: 4,
+        readDelta: async () => delta,
+        isActive: async () => true,
+        waitForDeltaAfter: async (previous) => {
+          delta = previous === 0 ? 1 : lastDelta;
+        },
+        type: async () => {
+          delta = 2;
+          return [timing];
+        },
+      }),
+    ).toEqual([...expected]);
+  }
 });

@@ -63,9 +63,9 @@ The dedicated Playwright config also runs fixture regressions for transient
 results, trusted input and deadlines, Event Timing delivery, terminal output,
 user rows and authenticated reporter errors.
 
-The exit status is the spec's: it fails when an interaction's step failed or
-an interaction never showed its result in any run. Timeouts in some runs are
-counted in the table rather than failing the run.
+The command fails if a fixture regression fails, an interaction step fails,
+or an interaction never shows its result in any run. The table counts
+timeouts for interactions that succeed in at least one run.
 
 ## What it times
 

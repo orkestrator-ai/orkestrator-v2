@@ -12,6 +12,7 @@ import {
 } from "@dnd-kit/core";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -93,12 +94,15 @@ const SKELETON_CARDS: Record<KanbanStatus, number> = {
 function KanbanCardSkeleton({ index }: { index: number }) {
   return (
     <div className="relative overflow-hidden rounded-lg border border-border/60 bg-card p-3 pl-4">
+      {/* Lighter than the default: a card is already the muted colour. */}
       <div className="min-w-0 pb-8">
-        <Skeleton className={index % 2 === 0 ? "h-3.5 w-3/4" : "h-3.5 w-1/2"} />
-        <Skeleton className="mt-2.5 h-2.5 w-full" />
-        <Skeleton className="mt-1.5 h-2.5 w-2/3" />
+        <Skeleton
+          className={cn("bg-foreground/10", index % 2 === 0 ? "h-3.5 w-3/4" : "h-3.5 w-1/2")}
+        />
+        <Skeleton className="mt-2.5 h-2.5 w-full bg-foreground/10" />
+        <Skeleton className="mt-1.5 h-2.5 w-2/3 bg-foreground/10" />
       </div>
-      <Skeleton className="absolute bottom-3 left-4 h-2.5 w-16" />
+      <Skeleton className="absolute bottom-3 left-4 h-2.5 w-16 bg-foreground/10" />
     </div>
   );
 }

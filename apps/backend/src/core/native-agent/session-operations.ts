@@ -867,7 +867,7 @@ export class NativeAgentSessionOperations {
     );
     // The session's own window, not a short tail: both renderer callers
     // replace the visible messages with this answer's (`applyMutationProjection`
-    // keeps only paged-in history, `AgentInfoButton` stores it whole), so a
+    // keeps only paged-in history, `AgentInfoPopover` stores it whole), so a
     // tail would shrink the transcript on every control change.
     return this.host.projections.refreshProjection(input, true);
   }

@@ -30,6 +30,8 @@ import {
   GATEWAY_STREAM_SILENCE_LIMIT_MS,
   GatewayEventStreamState,
   type GatewayRelayedEventsMode,
+  SET_TERMINAL_STREAM_EVENTS_COMMAND,
+  type SetTerminalStreamEventsResult,
   NATIVE_EVENT_STREAM_CONNECTED_EVENT,
   TERMINAL_EVENT_STREAM_CONNECTED_EVENT,
   readSseStream,
@@ -705,6 +707,14 @@ export class BackendHttpClient {
           ...options.terminalOutput,
           socket,
           openStream: (events, handlers) => this.openTerminalOutputConnection(events, handlers),
+          // With the credential that opened the stream: the leaf accepts the
+          // change from no other. A retarget reopens the stream anyway.
+          updateStream: (streamId, revision, events, signal) =>
+            this.request<SetTerminalStreamEventsResult>(
+              SET_TERMINAL_STREAM_EVENTS_COMMAND,
+              { streamId, revision, events: [...events] },
+              signal,
+            ),
           deliver: (event, payload) => this.listener?.onEvent(event, payload),
         })
       : null;

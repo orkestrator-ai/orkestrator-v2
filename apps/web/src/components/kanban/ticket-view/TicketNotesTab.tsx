@@ -25,7 +25,7 @@ import {
   prTargetMismatch,
   pullRequestLabel,
 } from "@/lib/pr-target-mismatch";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 import { TicketActionBar } from "./TicketActionBar";
 import { ticketChecksLabel, ticketPrState, type TicketPrTone } from "./ticket-view-model";

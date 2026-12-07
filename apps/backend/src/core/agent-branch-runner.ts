@@ -84,6 +84,7 @@ import {
   PassTranscriptReader,
   recordEfficiency,
 } from "./review/index.js";
+import { observeUnattendedSession } from "./build-pipeline/index.js";
 import { recoveredDispatchAcceptance } from "./provider-dispatch-recovery.js";
 import { retainProvider } from "./provider-retirement.js";
 import {
@@ -130,21 +131,11 @@ export async function attachAgentBeforeDispatch(
  * which journals through a single `pendingInteractionResolution` slot on the
  * pipeline. That slot has one owner; N concurrent branches would contend for
  * it and the guard would reject every session but one.
+ *
+ * Returns how many requests it answered: a status read made beside it
+ * (efficiency items 2005 and 2011) is stale once it answered one.
  */
 export async function resolveUnattendedReviewerInteractions(
-  provider: BuildPipelineProvider,
-  providerSessionId: string,
-  assertFence: () => Promise<void>,
-): Promise<void> {
-  await answerUnattendedReviewerInteractions(provider, providerSessionId, assertFence);
-}
-
-/**
- * {@link resolveUnattendedReviewerInteractions}, returning how many requests
- * it answered: a status read made beside it (efficiency item 2005, L-1) is
- * stale once it answered one.
- */
-export async function answerUnattendedReviewerInteractions(
   provider: BuildPipelineProvider,
   providerSessionId: string,
   assertFence: () => Promise<void>,
@@ -665,8 +656,12 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     const statusStarted = Date.now();
     let observation: Awaited<ReturnType<typeof readProviderStatus>>;
     try {
-      await host.resolveUnattendedInteractions(provider, providerSessionId);
-      observation = await readProviderStatus(provider, providerSessionId, requestId);
+      observation = await observeUnattendedSession({
+        provider,
+        sessionId: providerSessionId,
+        requestId,
+        answerInteractions: () => host.resolveUnattendedInteractions(provider, providerSessionId),
+      });
     } catch (error) {
       if (!(error instanceof ProviderUnreachableError)) throw error;
       // A bridge that cannot be reached is an observation fault, not the

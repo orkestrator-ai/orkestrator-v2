@@ -1032,7 +1032,10 @@ test("the worker reads successful and mixed changed-runner totals without counti
       root: import.meta.dir,
       env: { ORKESTRATOR_TEST_AFFECTED: "1", ORKESTRATOR_TEST_GROUPS: "root" },
       changedTests: () => ({ baseRef: "main", base: "main", files: [], slowSkipped: [] }),
-      runGroup: async () => {
+      runGroup: async (group) => {
+        // The root group's node set runs in a second invocation (efficiency
+        // 3004); this fixture's one file belongs to the DOM set's.
+        if (group.name !== "root and agent-support tests") return { status: 0, output: "" };
         const child = Bun.spawnSync([process.execPath, "test", "./one.test.ts", "--parallel=1"], {
           cwd: import.meta.dir,
           stdout: "pipe",

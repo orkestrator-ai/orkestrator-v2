@@ -9,10 +9,11 @@
  */
 import { describe, expect, mock, test } from "bun:test";
 import {
-  bridgeTranscriptPage,
   bridgeTranscriptPageCursorFor,
+  bridgeTranscriptPageWithEarlier,
   bridgeTranscriptSummaryUpdate,
   readBridgeTranscriptDetail,
+  type BridgeEarlierHistory,
 } from "@orkestrator/protocol/node/bridge-transcript-summary";
 import type {
   ProviderTranscriptDetail,
@@ -59,9 +60,15 @@ function summaryProvider(
    * `pages: false` is a bridge without page routes; `nameCursors: false` a
    * pageable source that can name no position in its window (only its own
    * `historyCursor`). `generation` sets the bridge generation, whose length
-   * sets the length of every cursor.
+   * sets the length of every cursor. `earlier` is history the bridge holds
+   * before its messages (the Claude bridge, before a compaction).
    */
-  bridge: { pages?: boolean; nameCursors?: boolean; generation?: string } = {},
+  bridge: {
+    pages?: boolean;
+    nameCursors?: boolean;
+    generation?: string;
+    earlier?: BridgeEarlierHistory;
+  } = {},
 ) {
   const generation = bridge.generation ?? "g1";
   // As `historyEpoch` in `http-bridge/transcript-v2.ts` forms it.
@@ -79,6 +86,7 @@ function summaryProvider(
       targetBytes: options.targetBytes,
       complete: true,
       pages: bridge.pages ?? true,
+      earlierHistory: bridge.earlier?.available === true,
       ...(history.revised ? { revisedMessageIds: history.revised } : {}),
       ...(options.knownSourceToken ? { knownToken: options.knownSourceToken } : {}),
     });
@@ -129,11 +137,12 @@ function summaryProvider(
     _sessionId: string,
     options: { cursor: string; limit: number; targetBytes: number },
   ): Promise<ProviderTranscriptPage | undefined> => {
-    const page = bridgeTranscriptPage(history.messages, {
+    const page = await bridgeTranscriptPageWithEarlier(history.messages, {
       generation,
       contentEpoch: history.epoch,
       complete: true,
       ...options,
+      ...(bridge.earlier ? { earlier: bridge.earlier } : {}),
     });
     if (page.status !== "page") return { status: "expired" };
     return {
@@ -305,6 +314,100 @@ describe("summary transcripts", () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
         expect(legacyMessages).not.toHaveBeenCalled();
         expect(interactiveSnapshot).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  test("a window holding every message of a bridge with earlier blocks pages on to the start", async () => {
+    // What a Claude session looks like after a compaction: the bridge's
+    // messages begin at the compaction and the rollout holds the rest.
+    const history = {
+      messages: Array.from({ length: 3 }, (_, index) => message(`live${index}`)),
+      epoch: 1,
+      revision: 1,
+    };
+    const blocks = [
+      { messages: [message("recent0"), message("recent1")], hasEarlier: true },
+      { messages: [message("oldest0")], hasEarlier: false },
+    ];
+    const { stub, legacyMessages, interactiveSnapshot } = summaryProvider(history, {
+      earlier: { available: true, read: async (ordinal) => blocks[ordinal - 1] },
+    });
+    await withService(
+      { prefix: "orkestrator-summary-earlier-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        const update = await service.getTranscriptUpdate({
+          ...identity,
+          viewVersion: 1,
+          liveWindow,
+          forceSnapshot: true,
+        });
+        if (update.status !== "snapshot") throw new Error("expected a snapshot");
+        expect(update.value.messages.map((entry) => (entry as TestMessage).id)).toEqual([
+          "live0",
+          "live1",
+          "live2",
+        ]);
+        expect(update.value.historyComplete).toBe(false);
+        expect(update.value.messageWindow).toMatchObject({ truncated: true, canLoadEarlier: true });
+        // Nothing was cut for size, so nothing may say so.
+        expect(update.value.messageWindow?.truncationReason).not.toBe("bytes");
+        const seen: string[] = [];
+        let cursor = update.value.historyCursor;
+        let last;
+        while (cursor) {
+          last = await service.getMessagePage({
+            ...identity,
+            syncVersion: 1,
+            before: cursor,
+            limit: 60,
+          });
+          expect(last.historyEpoch).toBe(update.value.historyEpoch);
+          seen.unshift(...last.messages.map((entry) => (entry as TestMessage).id));
+          cursor = last.nextCursor;
+        }
+        expect(seen).toEqual(["oldest0", "recent0", "recent1"]);
+        expect(last).toMatchObject({ complete: true, truncated: false });
+        // None of these reads took the legacy or the joined path.
+        expect(legacyMessages).not.toHaveBeenCalled();
+        expect(interactiveSnapshot).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  test("retrying a terminal incomplete archive page reads the provider within the cache TTL", async () => {
+    const history = { messages: [message("live")], epoch: 1, revision: 1 };
+    const read = mock(
+      async () => undefined as { messages: TestMessage[]; hasEarlier: boolean } | undefined,
+    );
+    const { stub } = summaryProvider(history, { earlier: { available: true, read } });
+    await withService(
+      { prefix: "orkestrator-summary-archive-retry-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        const update = await service.getTranscriptUpdate({
+          ...identity,
+          viewVersion: 1,
+          liveWindow,
+          forceSnapshot: true,
+        });
+        if (update.status !== "snapshot" || !update.value.historyCursor) {
+          throw new Error("expected a compacted snapshot");
+        }
+        const input = { ...identity, syncVersion: 1 as const, before: update.value.historyCursor };
+        expect(await service.getMessagePage(input)).toMatchObject({
+          messages: [],
+          complete: false,
+        });
+        read.mockImplementation(async () => ({
+          messages: [message("restored")],
+          hasEarlier: false,
+        }));
+        const retried = await service.getMessagePage(input);
+        expect(retried).toMatchObject({ messages: [{ id: "restored" }], complete: true });
+        expect(await service.getMessagePage(input)).toEqual(retried);
+        expect(read).toHaveBeenCalledTimes(2);
       },
     );
   });

@@ -37,7 +37,7 @@ import { destroyBrowserPreview } from "@/lib/native/browser-preview";
 import { forgetAgentHandoff } from "@/lib/agent-handoff";
 import { reportNativeTabTeardownFailure } from "@/lib/tab-teardown-notice";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { hasRoomForTab, MAX_TABS_PER_ENVIRONMENT } from "@orkestrator/protocol/pane-layout";
 import { canHostEmbeddedTabs, findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { withEmbeddedTabs, type EmbeddedTabActions } from "@/lib/pane-layout-embedded-actions";

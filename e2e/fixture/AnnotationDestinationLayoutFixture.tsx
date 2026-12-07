@@ -50,6 +50,8 @@ const context: AnnotationPanelContextValue = {
   navigateToPage: () => ({ ok: true }),
   showOnPage: async () => ({ status: "unavailable", reason: "Layout fixture" }),
   pinResults: new Map(),
+  componentFilter: {},
+  openComponentGroup: () => {},
 };
 
 export function AnnotationDestinationLayoutFixture() {

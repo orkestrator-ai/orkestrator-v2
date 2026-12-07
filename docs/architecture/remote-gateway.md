@@ -459,7 +459,18 @@ its round trip is a loopback one.
   authoritative replay cursor. Older leaves ignore `includeEventsExact`
   and keep their existing prefix filter. Each open of the stream asks its terminals
   to reconcile, because terminal output is never replayed. The terminal moves
-  back to its channel when the socket offers one.
+  back to its channel when the socket offers one. Once the leaf has named the
+  stream (its first frame, `gateway.terminal-stream`), a terminal joining or
+  leaving it changes its filter in place (`set_terminal_stream_events`, sent
+  by `BackendHttpClient` with the credential that opened the stream; efficiency
+  item 2011). Once the leaf applies the change, any terminal entering or
+  returning to SSE reconciles, including a terminal still in the filter after
+  a socket outage. Terminals that stayed on SSE continue without a snapshot
+  read. One change is in
+  flight at a time, with a 4 s deadline; a change within 1 s of the open waits
+  for the id. A leaf that names no stream (one before the command), or a
+  change that is refused, stale, failed or unanswered, reopens the stream with
+  the new filter, as before.
 - **Routes.** Direct and SSH-loopback routes authenticate the grant in band
   (the leaf refuses an origin-less upgrade authenticated by header). The relay
   route (`/__orkestrator/nodes/<id>/__orkestrator/terminal/workspace`) sends the

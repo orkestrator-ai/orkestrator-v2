@@ -1,6 +1,6 @@
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import { RevisionRanges, approximateJsonBytes } from "./bounded-hydration-primitives";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { reconnectDelayMs } from "@orkestrator/protocol/reconnect-backoff";
 
 const log = createLogger("web.resource-sync");

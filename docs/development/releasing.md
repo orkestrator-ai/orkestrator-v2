@@ -78,7 +78,7 @@ Updates → Channel**, then updates as usual.
    target to repeat the install and verification steps. A same-target retry
    requires every manifest to already match.
 2. **On the Mac** (Apple Silicon), check out `main` at the merge commit.
-   For an agent release, verify the [unattended builder route](#linux-build-from-the-mac)
+   For an agent release, check the [builder route](#linux-build-from-the-mac)
    with `mise run release:linux -- check --unattended` before starting either
    desktop build:
 
@@ -98,17 +98,17 @@ Updates → Channel**, then updates as usual.
    build itself with `--unattended` after the preflight passes.
 
 4. From either machine, once both builds have finished, publish from the tagged
-   checkout while npm trusted publishing is deferred:
+   checkout:
 
    ```bash
-   mise run release:publish -- --npm-local
+   mise run release:publish
    ```
 
-   This publishes the npm package from that machine before making the release
-   public. An agent runs it with the saved npm credential, so the maintainer
-   approves one card; see
-   [Running `release:publish` as an agent](#running-releasepublish-as-an-agent)
-   and [npm authentication](#npm-authentication-from-this-machine).
+   This publishes the npm package through the GitHub workflow before making the
+   release public; the maintainer approves the `npm-publish` deployment on
+   GitHub. See
+   [Publishing the npm package from GitHub](#publishing-the-npm-package-from-github)
+   and [Running `release:publish` as an agent](#running-releasepublish-as-an-agent).
 
 5. After a **Stable** release only, pin the installer to it and merge the change
    through a pull request:
@@ -168,10 +168,9 @@ dependency of `packages/cli`, or to take a transitive security fix;
 
 ### Publishing the npm package from GitHub
 
-The maintainer deferred trusted publishing on 2026-11-26. Use
-`mise run release:publish -- --npm-local` while it is deferred and keep tokens
-allowed. The GitHub procedure below applies once the maintainer resumes
-trusted publishing and completes both setup steps.
+This is how releases publish the npm package. Trusted publishing was deferred
+on 2026-11-26 and is back in use: v2.40.1-beta (2026-12-07) published this way.
+`--npm-local` (below) is a fallback for when GitHub Actions is down.
 
 The desktop builds stay on the maintainer's machines. Only the npm package is
 published by GitHub Actions, through
@@ -211,8 +210,9 @@ lose. Anyone who can push a branch can dispatch the workflow from it; the
 workflow runs only from `main`, and the `npm-publish` environment may deploy
 only from `main`, which is what stops another branch's copy publishing.
 
-When the maintainer resumes trusted publishing, complete this one-time setup
-before the first workflow run. See task 5021 in the
+The one-time setup below is needed before the first workflow run; the
+`npm-publish` environment on GitHub already has its required reviewer and
+`main` branch policy. See task 5021 in the
 [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 
 - **GitHub:** create the `npm-publish` environment (Settings → Environments)
@@ -247,9 +247,9 @@ from GitHub-hosted runners.
 
 `mise run release:publish -- --npm-local` (or `mise run publish:cli` for the
 npm step alone) publishes with `bun publish` from the machine that runs it.
-This is the active path while trusted publishing is deferred. It carries no
-provenance. The script never reads an npm token from disk (a token file is no
-longer read). It authenticates in one of two ways.
+It is a fallback for when GitHub Actions is down, used only when the
+maintainer asks for it. It carries no provenance. The script never reads an
+npm token from disk (a token file is no longer read). It authenticates in one of two ways.
 
 **A token in the environment.** `NPM_CONFIG_TOKEN` (or `BUN_CONFIG_TOKEN`) is
 passed to `bun publish`, which uses it without a browser step. Use a granular
@@ -293,61 +293,30 @@ token once as an Orkestrator credential ([agent-credentials.md](../architecture/
 3. When it expires, replace its value there. Saving a new value ends grants
    made from the old one.
 
-The [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md)
-item for task 5021 tracks this setup while trusted publishing is deferred.
+The saved credential is only for the `--npm-local` fallback; a normal release
+does not use it.
 
 ### Running `release:publish` as an agent
 
 An agent runs both desktop builds and publishes from the tagged checkout on
-the Mac. The one-approval workflow requires the [unattended Linux builder
-route](#linux-build-from-the-mac) and the saved npm credential. While trusted
-publishing is deferred:
+the Mac:
 
-1. Call `request_credential` with:
-
-   ```json
-   {
-     "label": "npm publish token",
-     "purpose": "Publish the tagged Orkestrator release from this Mac",
-     "use": "command",
-     "envVar": "NPM_CONFIG_TOKEN",
-     "suggestedConnection": "npm publish token",
-     "command": "mise run release:publish -- --npm-local"
-   }
-   ```
-
-   The request lights the "needs your input" badge and alerts the maintainer
-   through the enabled question sound and desktop notification, including when
-   the environment is already unread or the card is on a hidden tab. The
-   maintainer selects the saved credential and approves it.
-2. If the tool returns `pending` after its bounded wait (45 seconds by
-   default), call `get_credential_request` with the returned `requestId`.
-   Continue waiting on that ID while it is pending. If the card expires after
-   ten minutes, a new request can be made. On `declined` or `cancelled`, stop.
-3. On `granted`, pass the returned `grant.grantId` as `grantId` to
-   `run_with_credential` with the exact same command, `timeoutSeconds: 3600`
-   and an `idempotencyKey` such as `release-publish-<version>`. If it
-   returns `running`, follow its `operationId` with
-   `get_credential_operation`. The exit code gives the outcome.
-4. Use the browser fallback only when the saved credential is absent.
-   Report that it needs to be saved before the next release.
-
-The fallback without a token:
-
-- start `mise run release:publish -- --npm-local 2>&1; echo "EXIT=$?"` as a background task
+- start `mise run release:publish 2>&1; echo "EXIT=$?"` as a background task
   (the `EXIT=` line is the status: a background task reports success even when
   the publish failed);
-- use a bounded poll for `npmjs.com/auth|EXIT=`. If npm asks for browser
-  approval, give the sign-in URL to the user promptly and pass on each fresh
-  URL a retried attempt prints;
+- use a bounded poll for `workflow: waiting|EXIT=`, and send the workflow run
+  address to the user as soon as the deployment is waiting for approval. A
+  worker under an Orkestrator coordinator sends it to the coordinator and ends
+  its turn so the coordinator receives the mail promptly;
 - check `EXIT=` to confirm the outcome.
 
-Once trusted publishing resumes and both setup steps are complete, start
-`mise run release:publish 2>&1; echo "EXIT=$?"` as a background task and use a
-bounded poll for `workflow: waiting|EXIT=`. Send the workflow run address to
-the user promptly when the deployment is waiting for approval. A worker
-under an Orkestrator coordinator sends an approval URL to the coordinator and
-ends its turn so the coordinator receives the mail promptly.
+Do not request the `npm publish token` credential for a normal release. Only
+when the maintainer asks for the `--npm-local` fallback, follow
+[npm authentication from this machine](#npm-authentication-from-this-machine):
+with a saved credential, `request_credential` (`envVar: "NPM_CONFIG_TOKEN"`,
+command `mise run release:publish -- --npm-local`) and run it with
+`run_with_credential`; without one, pass npm's browser sign-in link to the user
+at once, because it expires in about five minutes.
 
 Do not pipe input into the command (such as `sleep 900 | mise run
 release:publish`). The pipeline outlives the publish, so `EXIT=` is not written
@@ -548,7 +517,7 @@ says nothing is running instead of suggesting `attach`.
 
 How it reaches things, so no one has to work them out again:
 
-- **SSH.** Before using the one-approval workflow, the maintainer must
+- **SSH.** For a release with no Tailscale prompt, the maintainer must
   provision and verify an unattended route from the release Mac's identity to
   the designated builder account. For Tailscale SSH, this means a narrowly scoped
   policy that permits that source, destination and account without a per-release
@@ -556,8 +525,9 @@ How it reaches things, so no one has to work them out again:
   cold SSH authentication state, with any cached Tailscale check expired.
   At release time run `mise run release:linux -- check --unattended`, then
   use `--unattended` for `build` and any `attach`. This uses SSH batch mode
-  without connection reuse and stops if Tailscale asks for approval. If the
-  route fails, stop the agent release before requesting the npm credential.
+  without connection reuse and stops if Tailscale asks for approval. If it
+  does, pass the Tailscale link to the user and retry once they approve it; an
+  approved check lets the following connections through.
   For interactive maintenance, the helper without `--unattended` can notify
   and wait for a Tailscale browser check. SSH exits 255 both when it cannot
   connect and when an established session drops. If the builder already

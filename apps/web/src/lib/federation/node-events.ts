@@ -34,7 +34,7 @@ import {
 import { portalNodesApi } from "@/lib/node-scope/domains/nodes";
 import { portalStore } from "@/lib/portal/portal-store";
 import { commandScopeListen, commandScopeListenAuthoritative } from "@/lib/portal/command-scope";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.federation");
 

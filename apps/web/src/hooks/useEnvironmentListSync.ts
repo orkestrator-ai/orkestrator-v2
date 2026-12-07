@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { onResourceChanged, onResourceResync } from "@/lib/resource-sync";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.environment");
 

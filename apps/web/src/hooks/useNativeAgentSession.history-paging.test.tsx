@@ -669,7 +669,7 @@ describe("useNativeAgentSession history paging", () => {
 });
 
 describe("useNativeAgentSession history client budgets", () => {
-  test("a partially accepted page leaves its omitted range reachable", async () => {
+  test("a partially accepted final page reports the budget limit and keeps its cursor", async () => {
     const { result } = await renderConnectedSession(tail("transcript-1", [message("m9")]));
 
     // Both page messages encode to the same size, so a ceiling of one of them
@@ -697,10 +697,20 @@ describe("useNativeAgentSession history client budgets", () => {
     });
 
     expect(ids(result.current.projection)).toEqual(["m2", "m9"]);
-    expect(result.current.projection?.messageWindow?.canLoadEarlier).toBe(true);
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+    expect(syncCache()).toMatchObject({
+      historyComplete: false,
+      historyCursor: "cursor-before-m9",
+    });
 
-    // The rejected older half is still behind the cursor the page was fetched
-    // with, so asking again requests exactly that range rather than skipping it.
+    // Free the shared budget. The same cursor can still recover the older row.
+    act(() => {
+      appCommandStore(nativeAgentProjectionStore).getState().setProjection("other-session", null);
+    });
     messagePages = [() => page([older, newer])];
     await act(async () => {
       await result.current.loadEarlierMessages();
@@ -709,6 +719,193 @@ describe("useNativeAgentSession history client budgets", () => {
       "cursor-before-m9",
       "cursor-before-m9",
     ]);
+  });
+
+  const byteCutWindow = {
+    limit: 2,
+    truncated: true,
+    truncationReason: "bytes" as const,
+    omittedMessages: 2,
+    canLoadEarlier: true,
+  };
+
+  test("a byte-cut tail paged back to its first message reports nothing omitted", async () => {
+    // What a long conversation looks like on open: the live tail was cut for
+    // size, and the rest is behind the cursor.
+    const { result } = await renderConnectedSession(
+      tail("transcript-1", liveTail, { messageWindow: byteCutWindow }),
+    );
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncationReason: "bytes",
+      canLoadEarlier: true,
+    });
+
+    messagePages = [() => page([message("m1"), message("m2")])];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    // The server's window still reports its cut, and every row it cut is on
+    // screen: a window here would keep the 16 MiB notice above a conversation
+    // that is all there.
+    expect(result.current.projection?.messageWindow).toBeUndefined();
+
+    // A later poll of the same tail must not bring the notice back.
+    transcriptUpdates = [() => tail("transcript-2", liveTail, { messageWindow: byteCutWindow })];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(result.current.projection?.messageWindow).toBeUndefined();
+  });
+
+  test("a trimmed archive row retains its byte notice when the next tail poll lands", async () => {
+    const { result } = await renderConnectedSession(tail("transcript-1", liveTail));
+    messagePages = [() => page([message("m1")], { rowsTrimmed: true, truncated: true })];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "bytes",
+      canLoadEarlier: false,
+    });
+    transcriptUpdates = [() => tail("transcript-2", liveTail)];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(ids(result.current.projection)).toEqual(["m1", "m3", "m4"]);
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "bytes",
+      canLoadEarlier: false,
+    });
+  });
+
+  test("an unavailable archive after restoring the live gap replaces the stale byte notice", async () => {
+    const { result } = await renderConnectedSession(
+      tail("transcript-1", liveTail, { messageWindow: byteCutWindow }),
+    );
+    messagePages = [
+      () => page([message("m1"), message("m2")], { complete: false, nextCursor: "archive" }),
+      () => page([], { complete: false, truncated: true }),
+    ];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    expect(result.current.projection?.messageWindow?.truncationReason).toBe("count");
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+    transcriptUpdates = [() => tail("transcript-2", liveTail, { messageWindow: byteCutWindow })];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+  });
+
+  test("a whole row that exceeds the remaining budget leaves earlier pages on screen", async () => {
+    const { result } = await renderConnectedSession(tail("transcript-1", liveTail));
+    const held = message("m2", "a".repeat(4 * 1024 * 1024 - 100));
+    const alsoHeld = message("m1", "b".repeat(3 * 1024 * 1024));
+    const oversized = message("m0", "c".repeat(2 * 1024 * 1024));
+    messagePages = [
+      () => page([held], { complete: false, nextCursor: "older" }),
+      () => page([alsoHeld], { complete: false, nextCursor: "archive" }),
+      () => page([oversized]),
+    ];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
+    expect(syncCache()).toMatchObject({ historyComplete: false, historyCursor: "archive" });
+    transcriptUpdates = [() => tail("transcript-2", liveTail)];
+    await act(async () => {
+      await result.current.refresh();
+    });
+    expect(result.current.projection?.messageWindow?.canLoadEarlier).toBe(false);
+    expect(ids(result.current.projection)).toEqual(["m1", "m2", "m3", "m4"]);
+  });
+
+  test("parts cut from a row are still reported after paging to the first message", async () => {
+    const { result } = await renderConnectedSession(
+      tail("transcript-1", liveTail, {
+        messageWindow: { ...byteCutWindow, omittedParts: 3 },
+      }),
+    );
+    messagePages = [() => page([message("m1"), message("m2")])];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    // No page restores parts cut from a row the live tail owns.
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "bytes",
+      omittedParts: 3,
+      canLoadEarlier: false,
+    });
+  });
+
+  test("history this tab has no room for is not reported as the server's byte cut", async () => {
+    const { result } = await renderConnectedSession(
+      tail("transcript-1", liveTail, { messageWindow: byteCutWindow }),
+    );
+    const older = message("m2", "b".repeat(256));
+    const messageBytes = new TextEncoder().encode(JSON.stringify(older)).byteLength;
+    act(() => {
+      // Another conversation holds nearly the whole shared history budget.
+      appCommandStore(nativeAgentProjectionStore)
+        .getState()
+        .setProjection("other-session", projection([]), {
+          token: "other-token",
+          liveProjection: projection([]),
+          historyEpoch: "epoch-other",
+          historyComplete: true,
+          historyMessages: [],
+          // Exactly one more row fits: retained history is measured as the
+          // encoded array, so the row plus its two brackets.
+          historyBytes: CLIENT_HISTORY_TOTAL_MAX_BYTES - messageBytes - 2,
+        });
+    });
+
+    messagePages = [() => page([older], { nextCursor: "cursor-before-m2", complete: false })];
+    await act(async () => {
+      await result.current.loadEarlierMessages();
+    });
+
+    expect(ids(result.current.projection)).toEqual(["m2", "m3", "m4"]);
+    // Older messages exist and this tab cannot hold them. That is said as
+    // "not available here", never as a 16 MiB cut the server did not make.
+    expect(result.current.projection?.messageWindow).toMatchObject({
+      truncated: true,
+      truncationReason: "count",
+      canLoadEarlier: false,
+    });
   });
 
   test("a global history eviction releases the pages this hook still held", async () => {

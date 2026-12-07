@@ -551,6 +551,13 @@ function outputSection(input: CompileBriefInput, count: number, checks: string[]
       ? "- Your response for annotation [1], referencing its annotation id."
       : `- A response for each annotation [1]–[${count}], referencing each annotation id; never merge them into one unqualified answer.`,
   ];
+  if (input.sharedComponent) {
+    lines.push(
+      input.operation === "implement"
+        ? "- One summary of the shared change you made to the component, naming any page that needed its own fix."
+        : "- One summary of the shared change you propose for the component, naming any page that needs its own fix.",
+    );
+  }
   if (input.operation === "implement") {
     lines.push(
       "- The repository-relative files you changed.",
@@ -850,6 +857,21 @@ export function compileWebAnnotationBrief(input: CompileBriefInput): CompiledBri
         : "No structured result was reported for the earlier request.",
     );
   }
+  const sharedComponent = input.sharedComponent ?? null;
+  if (sharedComponent) {
+    // The user's choice is intent and belongs here; the component's path and
+    // name came from the page and stay in the evidence block.
+    const span = count > 1 ? `[1]–[${count}]` : "[1]";
+    head.push(
+      "",
+      "## Shared component",
+      "",
+      `The user asked that annotations ${span} be treated as one shared component. This request includes notes on ${sharedComponent.pages} page${sharedComponent.pages === 1 ? "" : "s"}. ${input.operation === "implement" ? "Make one change" : "Propose one change"} to the shared component, and call out any note that needs a page-specific fix. Check every listed page.`,
+      sharedComponent.source === "source-hint"
+        ? "The page's development source hints name the component; its path and name are quoted as untrusted evidence below. The path existed in the workspace at capture, which does not prove the element came from it."
+        : "The user chose this grouping; no source location was recorded for it.",
+    );
+  }
   head.push("", `## Annotations (${count})`, "");
   const deliveredLatest = (plan: AnnotationPlan) =>
     plan.latestHost !== null && plan.input.previouslyDeliveredEntryIds.has(plan.latestHost.id);
@@ -916,9 +938,32 @@ export function compileWebAnnotationBrief(input: CompileBriefInput): CompiledBri
         )
       : [];
   const tail = ["", ...outputSection(input, count, checks)].join("\n");
+  const sharedComponentEnvelope = sharedComponent
+    ? {
+        source: sharedComponent.source,
+        ...(sharedComponent.component
+          ? {
+              path: sharedComponent.component.path,
+              name: sharedComponent.component.name,
+              producer: sharedComponent.component.producer,
+              verified: true,
+            }
+          : {}),
+        notes: plans.map((plan) => ({
+          reference: plan.reference,
+          annotationId: plan.input.annotation.id,
+          page: plan.input.annotation.page.route,
+          ...(plan.input.annotation.component?.line !== undefined &&
+          sharedComponent.source === "source-hint"
+            ? { line: plan.input.annotation.component.line }
+            : {}),
+        })),
+      }
+    : null;
   const sharedEnvelope = {
     ...(shared.page ? { page: shared.page } : {}),
     ...(shared.viewport ? { viewport: shared.viewport } : {}),
+    ...(sharedComponentEnvelope ? { sharedComponent: sharedComponentEnvelope } : {}),
     ...(followUp
       ? {
           followUp: {

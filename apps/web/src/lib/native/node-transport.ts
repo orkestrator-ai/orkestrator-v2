@@ -54,7 +54,7 @@ import {
   type RelayedEventConnectionHandlers,
 } from "@orkestrator/protocol/relayed-event-stream";
 import { ReconnectBackoff } from "@orkestrator/protocol/reconnect-backoff";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.gateway");
 

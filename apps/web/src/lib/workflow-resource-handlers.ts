@@ -11,7 +11,7 @@
  * `store-resource-sync.ts` can import it back without a cycle.
  */
 import type { ResourceManifestKind } from "@orkestrator/protocol/resource-events";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import {
   buildPipelineChangeReadOptions,
   hydrateBuildPipeline,

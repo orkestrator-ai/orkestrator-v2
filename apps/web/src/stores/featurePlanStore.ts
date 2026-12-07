@@ -14,7 +14,7 @@ import type {
   FeaturePlanningKind,
   FeaturePlanningRecord,
 } from "@orkestrator/protocol/feature-planning";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.feature-plan");
 

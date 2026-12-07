@@ -21,7 +21,7 @@ import {
 import { useConfigStore } from "@/stores/configStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useAgentModelCatalogStore } from "@/stores/agentModelCatalogStore";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import type { DeclaredAptPackages } from "@orkestrator/protocol/apt-packages";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { hydrateAgentModelCatalogCache } from "@/lib/agent-model-catalog-cache";

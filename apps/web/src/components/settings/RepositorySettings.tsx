@@ -53,7 +53,7 @@ import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import { SettingsPageLayout } from "./SettingsPageLayout";
 import { repositorySettingsPatch } from "./repository-settings-patch";
 import { COORDINATOR_OTHER_ENVIRONMENTS_SETTING_LABEL } from "@orkestrator/protocol/coordinator";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.settings");
 

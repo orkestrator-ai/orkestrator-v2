@@ -16,11 +16,11 @@ import { EnvironmentLifecycleTaskTracker } from "./environments/lifecycle-tasks.
 import { gitHubCli } from "./git/index.js";
 import { GraphSystemActionMemory } from "./graph/system-action.js";
 import { applyGhChannel } from "./host-maintenance-tasks.js";
-import type { HostCatalog } from "./host-model-catalog-refresh.js";
+import type { HostCatalog } from "./host-model-catalog/refresh.js";
 import {
   resetHostModelCatalogSeedCooldown,
   seedHostModelCatalogIfMissing,
-} from "./host-model-catalog-seed.js";
+} from "./host-model-catalog/seed.js";
 import type { Environment, Project } from "./models.js";
 import {
   ensureProjectHomeEnvironment,

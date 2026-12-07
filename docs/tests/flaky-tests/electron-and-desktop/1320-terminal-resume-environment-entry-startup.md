@@ -1,7 +1,7 @@
 # Terminal resume environment entry misses its startup deadline
 
 - **ID:** 1320
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-10-30
 - **Test:** `Electron keeps a lost terminal write fenced until Resume, without restarting the PTY`
 - **File:** `e2e/agent-testing/terminal-input-resume-electron.spec.ts:100`
@@ -125,3 +125,15 @@ pattern is at about 50 other call sites under `e2e/` (`local-gateway-transport-e
 `terminal-mobile-panes.spec.ts`, `native-draft-attachments.spec.ts`,
 `container-wiring-support.ts` and others); they were not changed here. A
 Kanban ticket tracks them.
+
+## Linux/Xvfb recurrence on 2026-12-06
+
+The branch was based on `587da8f8c1a14cf50136c84078608b4549d1e415`.
+`mise run flaky:recurrence -- 1320 --base 587da8f8c1a14cf50136c84078608b4549d1e415 --registry-ref origin/main`
+confirmed that the base contains the prior fix (`0d2439d6d3`).
+
+- **Test** `Electron keeps a lost terminal write fenced until Resume, without restarting the PTY` in `e2e/agent-testing/terminal-input-resume-electron.spec.ts:153`.
+- **Run** `XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 ORKESTRATOR_AGENT_TEST_RUN_ID=findings-2011-85ab3b mise run test:logged -- --name findings-electron -- env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT xvfb-run -a mise run test:agent:electron` (one worker, 81 passed, six skipped, seven not run and two failed in 700.0 s).
+- **Failure** At line 356, `locator.evaluate: Timeout 60000ms exceeded` while looking for `Expand project origin`. The test had passed its sidebar readiness check but had yet to install the stand-in startup dialog. The diagnostics reported a missing GitHub CLI. A real startup dialog could have hidden the locator in that interval. The cause of this occurrence remains unconfirmed.
+- **Owning-file rerun** `XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 ORKESTRATOR_AGENT_TEST_RUN_ID=findings-2011-terminal-recheck-85ab3b mise run test:logged -- --name findings-electron-terminal-recheck -- env -u WAYLAND_DISPLAY -u ELECTRON_OZONE_PLATFORM_HINT xvfb-run -a mise run test:agent:electron -- terminal-input-resume-electron.spec.ts` (one worker, one passed in 19.4 s).
+- **Evidence** `output/agent-testing/findings-2011-85ab3b/electron/results.json` and the owning rerun's `output/agent-testing/findings-2011-terminal-recheck-85ab3b/electron/results.json`.

@@ -6,7 +6,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { GlobalSettingsSection } from "@/lib/settings-navigation";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import { waitForSettingField, revealSettingField } from "./field-navigation";
 import type { PendingOpen } from "./SettingsSearch";
 

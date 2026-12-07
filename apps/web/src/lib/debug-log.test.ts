@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import {
   applyRendererLogLevel,

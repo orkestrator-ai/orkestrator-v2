@@ -1,5 +1,5 @@
 import { isDesktopStartupMessage } from "@orkestrator/protocol/debug-logging";
-import { resetLogger } from "@orkestrator/protocol/logger";
+import { resetLogger } from "@/lib/logger";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";

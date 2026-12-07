@@ -42,7 +42,7 @@
 
 import { isProvisionalBackendId, type BackendId } from "@orkestrator/protocol/federation";
 import type { NodeClient, ReadableSignal } from "@orkestrator/protocol/node-client";
-import { createLogger, logErrorKind } from "@orkestrator/protocol/logger";
+import { createLogger, logErrorKind } from "@/lib/logger";
 import { registerProtectedRichCache } from "@/lib/chat/rich-content-reset";
 import { commandNodeIdFromPage } from "@/lib/node-scope/app-window-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";

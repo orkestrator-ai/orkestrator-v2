@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import { linearFilePathSegment, linearFileUrl } from "@orkestrator/protocol/linear-files";
 import {

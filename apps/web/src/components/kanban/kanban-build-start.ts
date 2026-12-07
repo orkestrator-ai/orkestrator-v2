@@ -4,7 +4,7 @@ import {
   type BuildPhase,
   type BuildPipeline,
 } from "@orkestrator/protocol/build-pipeline";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import type { BuildLaunchSelection } from "@/components/build/BuildLaunchDialog";
 import type { BuildLaunchMachineChoice } from "@/components/build/build-machines";
 import type { useBuildPipeline } from "@/hooks/useBuildPipeline";

@@ -60,6 +60,7 @@ export {
   pipelineWorkerTabForResultKey,
   workerMailTurnFor,
 } from "./pipeline-worker-identity.js";
+export { observeUnattendedSession } from "./pass-observation.js";
 export {
   addressFindingsPrompt,
   addressFindingsReportPrompt,

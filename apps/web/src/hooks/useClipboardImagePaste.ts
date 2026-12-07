@@ -3,7 +3,7 @@ import { readImage, readText } from "@/lib/native/clipboard";
 import type { ScopeBackend } from "@/lib/backend/scope-backend";
 import { resizeCanvasIfNeeded } from "@/lib/canvas-utils";
 import { getPastedImageBlob } from "@/lib/clipboard-event";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("terminal");

@@ -10,6 +10,10 @@
  * older root, which has no such function, the case reproduces the order the
  * supervisor used then, call for call: the interaction snapshot, then
  * `readProviderStatus`. Nothing touches a profile, a provider or the network.
+ *
+ * The `reviewer` cases are an unattended reviewer's poll (efficiency item
+ * 2011): `observeUnattendedSession` where it exists, else the order reviewer
+ * polls used before it, which the `sequential` case keeps as a reference.
  */
 import type { CaseDefinition, WorkloadContext, WorkloadDefinition } from "./harness.js";
 
@@ -28,7 +32,16 @@ interface PassModule {
     requestId?: string;
     enforcePendingInteraction: () => Promise<boolean>;
   }): Promise<{ handled: boolean; status?: { status: string } }>;
+  observeUnattendedSession?(input: {
+    provider: unknown;
+    sessionId: string;
+    requestId?: string;
+    answerInteractions: () => Promise<number>;
+  }): Promise<{ status: string }>;
 }
+
+/** How a pass reads: the pipeline's, the earlier order, or a reviewer poll's. */
+type PassOrder = "pipeline" | "sequential" | "reviewer";
 
 const SESSION = "s1";
 const PASSES = 20;
@@ -91,14 +104,24 @@ export async function pipelinePassWorkload(context: WorkloadContext): Promise<Wo
     "apps/backend/src/core/build-pipeline/pass-observation.ts",
   );
 
-  const onePass = async (provider: PassProvider, sequential = false): Promise<string> => {
+  const onePass = async (provider: PassProvider, order: PassOrder): Promise<string> => {
     // Pending interactions with nothing to apply: `enforcePendingInteraction`
     // reads the provider's snapshot and returns false.
     const enforce = async () => {
       await provider.interactions.listPendingInteractions(SESSION);
       return false;
     };
-    if (pass && !sequential) {
+    if (order === "reviewer" && pass?.observeUnattendedSession) {
+      // An unattended reviewer answers what it lists; here there is nothing.
+      const status = await pass.observeUnattendedSession({
+        provider,
+        sessionId: SESSION,
+        answerInteractions: async () =>
+          (await provider.interactions.listPendingInteractions(SESSION)).requests.length,
+      });
+      return status.status;
+    }
+    if (pass && order === "pipeline") {
       const result = await pass.observePipelinePass({
         provider,
         sessionId: SESSION,
@@ -114,7 +137,7 @@ export async function pipelinePassWorkload(context: WorkloadContext): Promise<Wo
     id: string,
     description: string,
     agent: "claude" | "codex",
-    options: { revisions: boolean; moves: boolean; sequential?: boolean },
+    options: { revisions: boolean; moves: boolean; order?: PassOrder },
   ): CaseDefinition => ({
     id,
     description,
@@ -126,8 +149,8 @@ export async function pipelinePassWorkload(context: WorkloadContext): Promise<Wo
       );
       // The first pass after a provider is created has nothing to be
       // conditional on; the counters are the steady state after it.
-      await onePass(provider, options.sequential);
-      await onePass(provider, options.sequential);
+      await onePass(provider, options.order ?? "pipeline");
+      await onePass(provider, options.order ?? "pipeline");
       for (const key of Object.keys(bridge.counters)) delete bridge.counters[key];
       let running = 0;
       const started = performance.now();
@@ -136,7 +159,7 @@ export async function pipelinePassWorkload(context: WorkloadContext): Promise<Wo
           bridge.state.revision += 1;
           bridge.state.body = { ...bridge.state.body, title: `Pipeline stage ${index}` };
         }
-        if ((await onePass(provider, options.sequential)) === "running") running += 1;
+        if ((await onePass(provider, options.order ?? "pipeline")) === "running") running += 1;
       }
       const measuredMs = performance.now() - started;
       return {
@@ -159,10 +182,10 @@ export async function pipelinePassWorkload(context: WorkloadContext): Promise<Wo
   return {
     id: "p-pipeline-pass-reads",
     title: "Build-pipeline pass: bridge requests per pass over a running session",
-    findings: ["2005 L-1"],
+    findings: ["2005 L-1", "2011"],
     fixture: { passes: PASSES, session: "one running session, no pending interaction" },
     method:
-      "Real HttpBridgeProvider over a counting stub bridge. Each pass lists pending interactions and reads the status, through observePipelinePass where it exists, else (and in the `sequential` case, which is a reviewer poll's order) the interaction snapshot, then readProviderStatus. Warm-up discovers revision support and primes the side cache before counting passes. `moving` cases advance the state revision before every pass.",
+      "Real HttpBridgeProvider over a counting stub bridge. Each pass lists pending interactions and reads the status, through observePipelinePass where it exists, else (and in the `sequential` case, the order reviewer polls used before item 2011) the interaction snapshot, then readProviderStatus. `reviewer` cases go through observeUnattendedSession where it exists, else that earlier order. Warm-up discovers revision support and primes the side cache before counting passes. `moving` cases advance the state revision before every pass.",
     cases: [
       caseFor("claude-revisions-unchanged", "Claude bridge with revisions, unchanged", "claude", {
         revisions: true,
@@ -184,8 +207,31 @@ export async function pipelinePassWorkload(context: WorkloadContext): Promise<Wo
         "claude-revisions-unchanged-sequential",
         "Claude bridge with revisions, unchanged, read in the earlier order (a reviewer poll's order)",
         "claude",
-        { revisions: true, moves: false, sequential: true },
+        { revisions: true, moves: false, order: "sequential" },
       ),
+      caseFor(
+        "claude-reviewer-revisions-unchanged",
+        "Claude reviewer poll with revisions, unchanged",
+        "claude",
+        { revisions: true, moves: false, order: "reviewer" },
+      ),
+      caseFor(
+        "codex-reviewer-revisions-unchanged",
+        "Codex reviewer poll with revisions, unchanged",
+        "codex",
+        { revisions: true, moves: false, order: "reviewer" },
+      ),
+      caseFor(
+        "claude-reviewer-revisions-moving",
+        "Claude reviewer poll with revisions, state moves",
+        "claude",
+        { revisions: true, moves: true, order: "reviewer" },
+      ),
+      caseFor("claude-reviewer-no-revisions", "Claude reviewer poll without revisions", "claude", {
+        revisions: false,
+        moves: false,
+        order: "reviewer",
+      }),
       caseFor("claude-no-revisions", "Claude bridge without revisions", "claude", {
         revisions: false,
         moves: false,

@@ -28,6 +28,7 @@ const restore = query.has("restore");
 // does: a direct cursor at the first kept row of a bytes-truncated window
 // (0232).
 const bounded = query.has("bounded");
+const archive = query.get("archive");
 // `churn` moves the reconciliation token on every read, as a held row too large
 // to travel as a revision does while its subagents run.
 let churn = query.has("churn");
@@ -167,16 +168,37 @@ const loadTranscript = async () => {
 };
 /** One page of `earlier` ending before `cursor` (`before-N`, N a source row). */
 function pageBefore(cursor: string | undefined) {
+  if (archive && cursor === "before-compaction") {
+    const trimmed = archive !== "unavailable";
+    return {
+      messages: trimmed
+        ? [
+            {
+              id: "archived-row",
+              role: "assistant",
+              content: "Recovered archived row",
+              createdAt: "2026-10-18T01:30:00.000Z",
+              parts: [{ type: "text", content: "Recovered archived row" }],
+            },
+          ]
+        : [],
+      historyEpoch: "epoch-1",
+      complete: archive === "trimmed",
+      truncated: true,
+      ...(trimmed ? { rowsTrimmed: true } : {}),
+    };
+  }
   const end = Math.min(Number(cursor?.replace("before-", "") ?? tailStart), tailStart);
   const start = pageSize ? Math.max(0, end - pageSize) : 0;
   // `earlier` holds the short fixture's prose rows ahead of the trail rows.
   const offset = earlier.length - tailStart;
-  const complete = start === 0;
+  const reachedFirst = start === 0;
+  const nextCursor = reachedFirst ? (archive ? "before-compaction" : undefined) : `before-${start}`;
   return {
-    messages: earlier.slice(complete ? 0 : start + offset, end + offset),
+    messages: earlier.slice(reachedFirst ? 0 : start + offset, end + offset),
     historyEpoch: "epoch-1",
-    ...(complete ? {} : { nextCursor: `before-${start}` }),
-    complete,
+    ...(nextCursor ? { nextCursor } : {}),
+    complete: !nextCursor,
     truncated: false,
   };
 }

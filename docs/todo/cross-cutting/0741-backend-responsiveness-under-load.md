@@ -224,7 +224,7 @@ is held.
 symptom on Linux with `dialog.showErrorBox`. The desktop shows windowless
 `dialog.showMessageBox(options)` in `showNonBlockingError` and the toolchain
 prompt (`main.ts`), and in the updater prompts when no window is focused
-(`auto-update.ts`). Renderer `window.confirm` calls (`AgentInfoButton.tsx`)
+(`auto-update.ts`). Renderer `window.confirm` calls (`AgentInfoPopover.tsx`)
 are user-initiated.
 
 **Investigation (2026-10-29, logs read only).**

@@ -28,10 +28,13 @@ import {
   type GitRunner,
 } from "../../scripts/test-files";
 
+import { isRootNodeTestFile, NODE_ONLY_TEST_ENV } from "../../scripts/root-test-sets";
+
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
 const BACKEND_TEST = "apps/backend/src/core/build-pipeline/skip.test.ts";
 const ROOT_TEST = "tests/unit/inheritance-chains.test.ts";
 const ROOT_GROUP = "root and agent-support tests";
+const ROOT_NODE_GROUP = "root node-only tests";
 const WORKSPACE_GROUP = "workspace (web, backend, desktop, web-public, cli, protocol, toolchain)";
 
 function junit(cases: { file: string; body?: string }[]): string {
@@ -108,6 +111,20 @@ describe("planning focused runs", () => {
         ],
       ],
       [".", ["./tests/unit/inheritance-chains.test.ts", "--only-failures", "--parallel=1"]],
+    ]);
+    // inheritance-chains is in the root node set (V-7): it runs without the DOM.
+    expect(runs[1]!.env).toEqual({ [NODE_ONLY_TEST_ENV]: "1" });
+    expect(runs[0]!.env).toBeUndefined();
+  });
+
+  test("root files of the DOM set and the node set run in separate invocations", () => {
+    const domFile = "tests/unit/components/AddProjectDialog.test.tsx";
+    expect(isRootNodeTestFile(ROOT_TEST)).toBe(true);
+    expect(isRootNodeTestFile(domFile)).toBe(false);
+    const runs = planFocusedRuns([domFile, ROOT_TEST], [], rootSuiteOwner());
+    expect(runs.map(({ files, env }) => ({ files, env }))).toEqual([
+      { files: [domFile], env: undefined },
+      { files: [ROOT_TEST], env: { [NODE_ONLY_TEST_ENV]: "1" } },
     ]);
   });
 
@@ -408,7 +425,11 @@ describe("test:changed runs the branch's own test files by path", () => {
     expect(logs).toContain(
       `Changed test files, run by path (each must run at least one test):\n  ${ROOT_TEST}`,
     );
-    expect(started.map((group) => group.name)).toEqual([CHANGED_TEST_FILES_GROUP, ROOT_GROUP]);
+    expect(started.map((group) => group.name)).toEqual([
+      CHANGED_TEST_FILES_GROUP,
+      ROOT_GROUP,
+      ROOT_NODE_GROUP,
+    ]);
     // Its headers are relative to several package directories, so no lone rerun.
     expect(logs).toContain(
       `Not rerunning ${CHANGED_TEST_FILES_GROUP} alone: its files also run in their own suites.`,
@@ -484,10 +505,16 @@ async function withFocusedFixture(run: (root: string) => Promise<void>): Promise
   const root = await mkdtemp(path.join(tmpdir(), "focused-runner-fixture-"));
   try {
     await mkdir(path.join(root, "scripts"));
+    await mkdir(path.join(root, "tests"));
     await Promise.all(
-      ["test-files.ts", "test-tiers.ts"].map((name) =>
-        cp(path.join(repositoryRoot, "scripts", name), path.join(root, "scripts", name)),
-      ),
+      [
+        "scripts/test-files.ts",
+        "scripts/test-tiers.ts",
+        // The root node set (V-7) the focused runner splits root files by.
+        "scripts/root-test-sets.ts",
+        "scripts/root-node-test-files.ts",
+        "tests/node-only.ts",
+      ].map((name) => cp(path.join(repositoryRoot, name), path.join(root, name))),
     );
     await run(root);
   } finally {

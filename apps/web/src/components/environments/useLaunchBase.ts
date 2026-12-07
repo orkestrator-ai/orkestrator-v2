@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import {
   classifyLaunchBaseTip,
   type LaunchBaseState,

@@ -1,6 +1,6 @@
 import { armPullRequestFallback } from "@/lib/pull-request-load-fallback";
 import { useNodeScope } from "@/lib/node-scope/providers";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import {
   Children,
   Fragment,

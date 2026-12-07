@@ -107,7 +107,7 @@ import {
   PANE_LAYOUT_VERSION,
   type TabInfo,
 } from "@/types/paneLayout";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { resolveWorkspaceRelativeFilePath } from "@/lib/workspace-file-path";
 import {
   fileTabChangeDiffTarget,

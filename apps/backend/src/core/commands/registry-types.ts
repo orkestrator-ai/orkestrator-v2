@@ -10,7 +10,7 @@ import type { StorageService } from "../storage/index.js";
 import type { AnyCommandDef, ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
 import type { CommandContext, CommandHandler, CommandInvocation } from "./context.js";
 import type { LocalServerKind } from "./helpers.js";
-import type { refreshHostModelCatalog } from "../host-model-catalog-refresh.js";
+import type { refreshHostModelCatalog } from "../host-model-catalog/index.js";
 import type { PlanUsageRead } from "../plan-usage/index.js";
 
 /** The handler of a command registered with its definition: its arguments are already decoded. */

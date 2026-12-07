@@ -15,6 +15,7 @@ import {
   WEB_ANNOTATION_TERMINAL_REQUEST_STATES,
   canTransitionWebAnnotationRequest,
   isWebAnnotationRequestActive,
+  isWebAnnotationSharedComponent,
   type WebAnnotation,
   type WebAnnotationBlockedReason,
   type WebAnnotationCancelRefusal,
@@ -31,6 +32,7 @@ import {
   type WebAnnotationResponseExcerpt,
   type WebAnnotationSendInput,
   type WebAnnotationTurnOutcome,
+  type WebAnnotationSharedComponent,
 } from "@orkestrator/protocol/web-annotations";
 import {
   isWebAnnotationDestination,
@@ -46,6 +48,7 @@ import type {
   WebAnnotationThreadSummary,
 } from "./contracts.js";
 import { retainedRequestCount } from "./assets.js";
+import { assertSharedComponentSelection } from "./component-groups.js";
 import type { WebAnnotationContext } from "./context.js";
 import type { WebAnnotationResults } from "./service-results.js";
 import type { WebAnnotationStoreOperations } from "./service-store.js";
@@ -89,6 +92,7 @@ interface PreparationCandidate {
   assetIds: string[];
   followUpOf: string | null;
   retargetOf: string | null;
+  sharedComponent: WebAnnotationSharedComponent | null;
 }
 
 interface StateUpdate {
@@ -311,6 +315,10 @@ export class WebAnnotationRequests {
       throw new WebAnnotationServiceError("request reference is invalid");
     }
     const defaultsSelection = followUpOf !== null || retargetOf !== null;
+    const sharedComponent = input.sharedComponent ?? null;
+    if (sharedComponent !== null && !isWebAnnotationSharedComponent(sharedComponent)) {
+      throw new WebAnnotationServiceError("sharedComponent is invalid");
+    }
     if (
       !Array.isArray(input.annotations) ||
       (input.annotations.length === 0 && !defaultsSelection) ||
@@ -431,6 +439,12 @@ export class WebAnnotationRequests {
       if (new Set(annotations.map((item) => item.annotationId)).size !== annotations.length) {
         throw new WebAnnotationServiceError("Each annotation may be selected once");
       }
+      // Checked against the final selection, defaults included: a follow-up
+      // or retarget never inherits automatic framing without revalidation.
+      const framing =
+        sharedComponent === null
+          ? null
+          : assertSharedComponentSelection(manifest, sharedComponent, annotations);
 
       let capabilities: BriefDestinationCapabilities = {
         images: false,
@@ -541,6 +555,7 @@ export class WebAnnotationRequests {
         textOnly: input.textOnly === true,
         capabilities,
         followUp,
+        sharedComponent: framing,
       });
       const allIssues = [...issues, ...compiled.issues];
       const blockers = allIssues
@@ -563,6 +578,7 @@ export class WebAnnotationRequests {
         assetIds,
         followUpOf,
         retargetOf,
+        sharedComponent,
       });
       this.ctx.holdAssets(assetIds);
       return {
@@ -587,6 +603,7 @@ export class WebAnnotationRequests {
         sendable: blockers.length === 0,
         ...(followUpOf ? { followUpOf } : {}),
         ...(retargetOf ? { retargetOf } : {}),
+        ...(sharedComponent ? { sharedComponent } : {}),
       };
     } finally {
       this.preparing--;
@@ -738,6 +755,7 @@ export class WebAnnotationRequests {
         updatedAt: tx.now,
         ...(candidate.followUpOf ? { followUpOf: candidate.followUpOf } : {}),
         ...(candidate.retargetOf ? { retargetOf: candidate.retargetOf } : {}),
+        ...(candidate.sharedComponent ? { sharedComponent: candidate.sharedComponent } : {}),
       };
       tx.writeRecord("brief", request.id, 1, {
         body: candidate.compiled.body,
@@ -763,7 +781,15 @@ export class WebAnnotationRequests {
       tx.touch({ requestIds: [request.id] });
       return { request, deduplicated: false };
     });
-    if (!result.value.deduplicated) this.dropCandidate(candidate.preparationId);
+    if (!result.value.deduplicated) {
+      this.dropCandidate(candidate.preparationId);
+      if (candidate.sharedComponent) {
+        this.ctx.metrics.recordSharedComponentRequest(
+          candidate.sharedComponent.source,
+          candidate.compiled.selections.length,
+        );
+      }
+    }
     await this.drive(input.environmentId, input.requestId).catch((error: unknown) => {
       log.warn("request.handoff-deferred", { error: formatLogError(error, { message: false }) });
     });

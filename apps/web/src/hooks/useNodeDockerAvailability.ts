@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { DockerAvailability } from "@orkestrator/protocol/docker-availability";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createDockerSkillsApi } from "@/lib/backend/docker-skills";

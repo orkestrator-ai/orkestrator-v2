@@ -1,5 +1,5 @@
 import type { BackendId } from "@orkestrator/protocol/federation";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { loadProjectsFromBackend } from "@/hooks/useProjects";
 import { hydrateAgentModelCatalogCache } from "@/lib/agent-model-catalog-cache";
 import * as backend from "@/lib/backend";

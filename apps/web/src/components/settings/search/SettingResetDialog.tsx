@@ -30,7 +30,7 @@ import {
 import { SETTING_TIMING_LABELS, isInheritedSettingKey } from "@/lib/settings-catalog/scope";
 import type { SettingDescriptor } from "@/lib/settings-catalog/types";
 import type { GlobalConfig } from "@/types";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { isWindowMachine } from "../account-machine";
 import { useSettingsConfig } from "../settings-config";
 import {

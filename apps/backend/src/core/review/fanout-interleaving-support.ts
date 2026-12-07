@@ -1116,7 +1116,7 @@ export class InterleavingWorld {
           "prompt",
           () => `Review the package. Reviewer ${index + 1}/${count}.`,
         ),
-      resolveUnattendedInteractions: async () => {},
+      resolveUnattendedInteractions: async () => 0,
       abandonSession: (selection, sessionId) =>
         this.abort(owner, reviewerIdOf(selection), sessionId),
       progress: owner.tracker,

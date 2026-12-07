@@ -5,6 +5,10 @@ import {
   bridgeTranscriptSummaryUpdate,
   readBridgeTranscriptDetail,
 } from "@orkestrator/protocol/node/bridge-transcript-summary";
+import {
+  bridgeTranscriptPageRouteBodyWithEarlier,
+  bridgeTranscriptRouteBody,
+} from "@orkestrator/protocol/node/bridge-transcript-routes";
 import { bridgeTranscriptUpdate } from "@orkestrator/protocol/node/progressive-transcript";
 import { codexConnection, httpProvider } from "../agent-provider-test-support.js";
 import { HttpBridgeTranscriptCapabilities, positionedCursorBefore } from "./transcript-v2.js";
@@ -292,6 +296,83 @@ describe("bridge transcript v2 negotiation", () => {
     fail = false;
     const snapshot = await runtime(provider).transcriptSnapshot!("session-1", summaryRead);
     expect("unchanged" in snapshot ? undefined : snapshot.representation).toBe("summary");
+  });
+
+  test("a bridge with history before its messages is paged past its first message", async () => {
+    const row = (id: string) => ({
+      id,
+      role: "assistant",
+      content: id,
+      parts: [],
+      createdAt: "2026-09-27T00:00:00Z",
+    });
+    const blocks = [
+      { messages: [row("b1-0"), row("b1-1")], hasEarlier: true },
+      { messages: [row("b2-0")], hasEarlier: false },
+    ];
+    const source = {
+      ...readOptions,
+      messages: [row("live-0"), row("live-1")],
+      earlier: { available: true, read: async (ordinal: number) => blocks[ordinal - 1] },
+    };
+    const { provider } = httpProvider(async (url) => {
+      const parsed = new URL(url);
+      const query = (name: string) => parsed.searchParams.get(name);
+      return Response.json(
+        parsed.pathname.endsWith("/transcript/page")
+          ? await bridgeTranscriptPageRouteBodyWithEarlier(source, query)
+          : bridgeTranscriptRouteBody(source, query),
+      );
+    }, codexConnection);
+    const snapshot = await runtime(provider).transcriptSnapshot!("session-1", {
+      ...summaryRead,
+      limit: 100,
+    });
+    if ("unchanged" in snapshot) throw new Error("expected a snapshot");
+    // The window holds every message the bridge has, and is still not all of it.
+    expect(snapshot.historyStartIndex).toBe(0);
+    expect(snapshot.complete).toBe(false);
+    const seen: string[] = [];
+    let cursor = snapshot.historyCursor;
+    let last;
+    while (cursor) {
+      last = await runtime(provider).transcriptPage!("session-1", {
+        cursor,
+        limit: 10,
+        targetBytes: 512 * 1024,
+      });
+      if (last?.status !== "page") throw new Error("expected a page");
+      expect(last.historyEpoch).toBe(snapshot.historyEpoch!);
+      seen.unshift(...last.messages.map((message) => (message as { id: string }).id));
+      cursor = last.historyCursor;
+    }
+    expect(seen).toEqual(["b2-0", "b1-0", "b1-1"]);
+    expect(last).toMatchObject({ status: "page", historyStartIndex: 0, complete: true });
+  });
+
+  test("a page that names the cursor it was asked with is malformed, not a loop", async () => {
+    const { provider } = httpProvider(
+      (url) =>
+        Response.json({
+          version: 1,
+          status: "page",
+          messages: [],
+          startIndex: 0,
+          nextCursor: new URL(url).searchParams.get("cursor"),
+          complete: false,
+          truncated: false,
+          generation: "g",
+          contentEpoch: 1,
+        }),
+      codexConnection,
+    );
+    await expect(
+      runtime(provider).transcriptPage!("session-1", {
+        cursor: "cursor",
+        limit: 10,
+        targetBytes: 512 * 1024,
+      }),
+    ).rejects.toThrow("malformed transcript page");
   });
 
   test("a malformed v2 envelope is an error, not a silent v1 fallback", async () => {

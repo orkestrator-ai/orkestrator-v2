@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { writeText } from "@/lib/native/clipboard";
 import { toast } from "sonner";
 

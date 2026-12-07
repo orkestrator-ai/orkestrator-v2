@@ -71,7 +71,9 @@ function harness(
     },
     async save() {},
     async assertFence() {},
-    async resolveUnattendedInteractions() {},
+    async resolveUnattendedInteractions() {
+      return 0;
+    },
     async abandonSession() {},
     progress: new MultiReviewProgressTracker(),
     projectResult: async () => "preparing",

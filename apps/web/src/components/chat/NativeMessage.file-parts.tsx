@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Image as ImageIcon, Quote } from "lucide-react";
 import { FRONTEND_RENDER_POLICY } from "@orkestrator/protocol/rich-content-policy";

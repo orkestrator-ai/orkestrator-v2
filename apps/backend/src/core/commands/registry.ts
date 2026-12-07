@@ -108,7 +108,7 @@ import { registerTerminalCommands } from "./registry-terminal.js";
 import { registerUserCommandCommands } from "./registry-user-commands.js";
 import { registerToolingCommands } from "./registry-tools.js";
 import { registerBugReportCommands } from "./registry-bug-reports.js";
-import { refreshHostModelCatalog } from "../host-model-catalog-refresh.js";
+import { refreshHostModelCatalog } from "../host-model-catalog/index.js";
 import { commandTimings } from "../command-timing.js";
 
 export type { CommandRegistryOptions } from "./registry-types.js";

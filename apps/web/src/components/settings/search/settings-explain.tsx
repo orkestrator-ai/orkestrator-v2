@@ -25,7 +25,7 @@ import { onResourceChanged, onResourceResync } from "@/lib/resource-sync";
 import type { SettingSourcesLayers } from "@/lib/portal/command-node-config";
 import type { SourceNames, SourcesState } from "@/lib/settings-catalog/provenance";
 import type { SettingDescriptor } from "@/lib/settings-catalog/types";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.settings");
 

@@ -1,4 +1,4 @@
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import {
   useCallback,
   useEffect,

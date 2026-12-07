@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { ProviderSessionObservation } from "../agent-provider-contract.js";
-import { answerUnattendedReviewerInteractions } from "../agent-branch-runner.js";
+import { resolveUnattendedReviewerInteractions } from "../agent-branch-runner.js";
 import type { BuildPipelineProvider } from "./provider.js";
-import { observePipelinePass, startSessionObservation } from "./pass-observation.js";
+import {
+  observePipelinePass,
+  observeUnattendedSession,
+  startSessionObservation,
+} from "./pass-observation.js";
 
 describe("observePipelinePass", () => {
   test("starts the status read before the interaction snapshot and uses it", async () => {
@@ -112,7 +116,100 @@ describe("observePipelinePass", () => {
   });
 });
 
-describe("answerUnattendedReviewerInteractions", () => {
+describe("observeUnattendedSession", () => {
+  test("starts the status read before answering and uses it when nothing was answered", async () => {
+    const order: string[] = [];
+    const provider = {
+      status: async () => "idle" as const,
+      canJoinInteractionObservation: () => true,
+      observeSession: async (
+        _sessionId: string,
+        options?: { fresh?: boolean },
+      ): Promise<ProviderSessionObservation> => {
+        order.push(options?.fresh ? "fresh status" : "status");
+        return { status: "running" };
+      },
+    };
+    const status = await observeUnattendedSession({
+      provider,
+      sessionId: "s1",
+      answerInteractions: async () => {
+        order.push("answers");
+        return 0;
+      },
+    });
+    expect(order).toEqual(["status", "answers"]);
+    expect(status).toEqual({ status: "running" });
+  });
+
+  test("a poll that answered something reads the status again, fresh, after the answers", async () => {
+    const order: string[] = [];
+    const provider = {
+      status: async () => "idle" as const,
+      canJoinInteractionObservation: () => true,
+      observeSession: async (
+        _sessionId: string,
+        options?: { fresh?: boolean },
+      ): Promise<ProviderSessionObservation> => {
+        order.push(options?.fresh ? "fresh status" : "status");
+        return { status: options?.fresh ? "idle" : "running" };
+      },
+    };
+    const status = await observeUnattendedSession({
+      provider,
+      sessionId: "s1",
+      answerInteractions: async () => {
+        order.push("answers");
+        return 2;
+      },
+    });
+    expect(order).toEqual(["status", "answers", "fresh status"]);
+    expect(status).toEqual({ status: "idle" });
+  });
+
+  test("a provider that cannot join keeps its status read after the answers", async () => {
+    const order: string[] = [];
+    const provider = {
+      status: async () => "idle" as const,
+      canJoinInteractionObservation: () => false,
+      observeSession: async (): Promise<ProviderSessionObservation> => {
+        order.push("status");
+        return { status: "running" };
+      },
+    };
+    await observeUnattendedSession({
+      provider,
+      sessionId: "s1",
+      answerInteractions: async () => {
+        order.push("answers");
+        return 1;
+      },
+    });
+    expect(order).toEqual(["answers", "status"]);
+  });
+
+  test("a failed answer drops the started read without an unhandled rejection", async () => {
+    const provider = {
+      status: async () => "idle" as const,
+      canJoinInteractionObservation: () => true,
+      observeSession: async (): Promise<ProviderSessionObservation> => {
+        throw new Error("bridge reset");
+      },
+    };
+    await expect(
+      observeUnattendedSession({
+        provider,
+        sessionId: "s1",
+        answerInteractions: async () => {
+          throw new Error("fence lost");
+        },
+      }),
+    ).rejects.toThrow("fence lost");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+});
+
+describe("resolveUnattendedReviewerInteractions", () => {
   test("reports how many requests it answered, so a caller knows a status read beside it is stale", async () => {
     const resolved: string[] = [];
     const provider = {
@@ -126,10 +223,14 @@ describe("answerUnattendedReviewerInteractions", () => {
         },
       },
     } as unknown as BuildPipelineProvider;
-    expect(await answerUnattendedReviewerInteractions(provider, "s1", async () => {})).toBe(1);
+    expect(await resolveUnattendedReviewerInteractions(provider, "s1", async () => {})).toBe(1);
     expect(resolved).toEqual(["a"]);
     expect(
-      await answerUnattendedReviewerInteractions({} as BuildPipelineProvider, "s1", async () => {}),
+      await resolveUnattendedReviewerInteractions(
+        {} as BuildPipelineProvider,
+        "s1",
+        async () => {},
+      ),
     ).toBe(0);
   });
 });

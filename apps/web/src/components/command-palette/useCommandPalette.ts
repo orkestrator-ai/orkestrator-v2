@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { hasRoomForTab } from "@orkestrator/protocol/pane-layout";
 import { toast } from "sonner";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import type { BackendId } from "@orkestrator/protocol/federation";

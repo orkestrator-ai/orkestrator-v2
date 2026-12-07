@@ -44,7 +44,7 @@ printf '%s' "$PATH"
       preload,
       `
       import { mock } from "bun:test";
-      import { refreshHostModelCatalog } from ${JSON.stringify(path.join(source, "core/host-model-catalog-refresh.ts"))};
+      import { refreshHostModelCatalog } from ${JSON.stringify(path.join(source, "core/host-model-catalog/refresh.ts"))};
       import { BackendRuntime } from ${JSON.stringify(path.join(source, "core/backend-runtime.ts"))};
       mock.module(${JSON.stringify(path.join(source, "core/index.ts"))}, () => ({
         OrkestratorBackend: class {

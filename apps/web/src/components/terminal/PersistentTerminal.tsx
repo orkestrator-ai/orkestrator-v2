@@ -75,7 +75,7 @@ import { isKeyboardShortcutsShortcut } from "@/lib/keyboard-shortcuts";
 import { MobileTerminalKeyBar, resolveTerminalKeyData } from "./MobileTerminalKeyBar";
 import { TerminalHistoryPanel } from "./TerminalHistoryPanel";
 import { TerminalCornerToolbar, useTerminalCornerHover } from "./TerminalCornerToolbar";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("terminal");
 const setupLog = createLogger("terminal.setup");

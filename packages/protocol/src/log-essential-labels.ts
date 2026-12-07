@@ -1,6 +1,6 @@
 import { AUTO_SWITCH_REASONS } from "./agent-account-auto-switch.js";
 import { isBackendExitCause } from "./backend-exit.js";
-import { LOG_VOCABULARY, type LogAreaSpec } from "./log-vocabulary/index.js";
+import { shippedLogArea } from "./log-vocabulary/index.js";
 import {
   isRendererErrorBoundary,
   isRendererErrorClass,
@@ -288,7 +288,6 @@ const STORAGE_TABLES = new Set([
 ]);
 const LEDGER_TABLE = /^change_[a-z]{1,32}(?:_[a-z]{1,32}){0,4}$/;
 const isStorageTable = (value: string) => STORAGE_TABLES.has(value) || LEDGER_TABLE.test(value);
-const vocabulary = LOG_VOCABULARY as Readonly<Record<string, LogAreaSpec>>;
 
 export function isEssentialLabel(
   area: string,
@@ -316,7 +315,8 @@ export function isEssentialLabel(
   if (leaf === "code") return ERROR_CODES.has(value);
   if (leaf === "syscall") return SYSCALLS.has(value);
   if (leaf === "signal") return SIGNALS.has(value);
-  if (field === "site") return Object.hasOwn(vocabulary[area]?.events ?? {}, value);
+  // A throttled site is an event of its own area, as declared in the shipped vocabulary.
+  if (field === "site") return Object.hasOwn(shippedLogArea(area)?.events ?? {}, value);
   if (field === "source" || (area === "local-server" && field === "key")) return SOURCE.test(value);
   if (area === "backend" && event === "starting" && field === "version") return VERSION.test(value);
   if (area === "backend" && event === "previous-run" && field === "outcome")
@@ -357,7 +357,7 @@ export function isEssentialLabel(
   }
   if (area === "logging" && field === "owner") return value === "desktop" || value === "backend";
   if (area === "logging" && event === "entries.dropped" && field === "reason")
-    return ["queue-full", "write-failed", "rate-limited"].includes(value);
+    return ["queue-full", "write-failed", "rate-limited", "vocabulary-pending"].includes(value);
   if (area === "process" && field === "origin")
     return value === "uncaughtException" || value === "unhandledRejection";
   if (area === "storage" && event === "operation.slow") {

@@ -121,6 +121,75 @@ that a verified path existed at capture and that the agent still checks the
 code. The thread lists the same hints as "Source candidates", marking each
 "path found in workspace at capture" or "path not confirmed".
 
+### Shared-component groups
+
+Notes on different pages that were captured on the same component form a
+group, so one request can change the component once. Grouping only reads
+source hints; a group is a view and a preselection, never an action on a
+note.
+
+- **Placement.** The anchor script records each hint's `placement`:
+  `target` when the selected element itself carries the stamp, `ancestor`
+  otherwise (`sourceHintsFor`). Main keeps a valid placement
+  (`parseSourceHints`); hints from older clients have none.
+- **Component key.** At commit the backend sets `annotation.component`
+  (`deriveWebAnnotationComponent` in `web-annotations/component-groups.ts`)
+  from the note's nearest hint only, and only when that hint is `target`,
+  `verified` and named (`data-orkestrator-component`). The key is
+  `component-` plus the first 32 hex digits of the SHA-256 of
+  `[path, name]` (name NFC-normalised). A note without such a hint (text,
+  region and page captures, path-only hints, a widget whose nearest stamp is
+  a layout's) never groups: a shared layout or two components in one file
+  must not pull unrelated notes together. A reselection re-derives the key;
+  a rejected reselection keeps the old one. Existing notes are not
+  backfilled, since their hints carry no placement.
+- **Groups.** A key forms a group when at least two matching notes are on at
+  least two pages (`WEB_ANNOTATION_COMPONENT_LIMITS`), counted under the
+  same state, destination, hidden, imported and archived filters as the
+  list; deleted notes never count. `web_annotation_component_groups`
+  (`operations.componentGroups`, a read) lists groups latest activity first,
+  200 a page, with a cursor bound to the environment, generation, revision
+  and filter (a stale one is a conflict; another filter's is refused). With
+  `key` it looks one group up without paging, and with `select` it also
+  returns the request preselection: eligible members (not deleted, archived
+  or unavailable) ranked by latest activity, one per page first, then the
+  rest, up to the request limit, with the eligible note and page totals.
+  The list's `componentKey` filter returns a group's members.
+- **Panel.** Clients that read show a Components scope in the Pages menu
+  (groups, then one group's notes with line, state, archived and
+  "page outside this request" marks) and a chip on each grouped note, in the
+  list and in its thread, that opens its group. "Select group" (or "Replace
+  selection with group" when the tray holds notes) fills the batch tray with
+  the preselection. The tray says how many of the group's eligible pages the
+  selection covers; once the user adds a note from elsewhere the automatic
+  framing stops. An older backend hides the scope and chips, and a stored
+  Components scope falls back to This page.
+- **Request framing.** The composer offers "Treat these notes as one shared
+  component" for two or more notes, ticked by default only for a group
+  selection. The request's `sharedComponent` is `{source: "source-hint",
+  key}` (automatic) or `{source: "user"}` (the user's own grouping of any
+  batch); it is a critical prepare field. Prepare checks a source-hint
+  framing against the final selection, after follow-up or retarget defaults:
+  every note on that key at its current revision and capture, at least two
+  pages (`conflict` when a note changed, `invalid` otherwise). The brief adds
+  a "Shared component" section asking for one change to the component and a
+  note of any page needing its own fix, and the path, name and each note's
+  page and line go inside the evidence envelope as untrusted page data. A
+  retarget keeps the old request's framing. Changing the included notes,
+  desired outcomes or framing requires a fresh preview before sending.
+- **Review.** The card uses each selection's original capture for its page
+  and for "Open page". It credits an after-capture only when it is on that
+  logical page, and calls out selections whose original page is unavailable.
+  Each note is still accepted and resolved in its own thread. A
+  shared-component request reserves one result revision per selected note
+  for its first capture, in addition to the ordinary 20 revisions.
+- **Metrics.** `shared_component_requests|source=…|notes=…` with notes bucketed
+  (2, 3-5, 6-10, 11-20). No path, name or note text is recorded anywhere.
+
+The design and its decisions were to-do 8339, retired on 2026-12-06; read it
+with
+`git show f1f5cf1ef:docs/todo/previews-and-annotations/8339-annotation-component-grouping.md`.
+
 Page identity comes from the real view URL in main, never from the page:
 `{kind: "service"}` for registered services, and a route sanitized by
 `sanitizeWebAnnotationUrl`. Notes are taken only in service tabs; `{kind: "port"}`
@@ -514,6 +583,8 @@ issues. It holds no reservation and expires after 15 minutes. Send carries a
 client-generated request id reused on retry: the same id and body return the
 existing request, a different body conflicts. Implementation reservations for
 all selected annotations (up to 20) are taken in one commit, or none are.
+A batch may be framed as one shared component (`sharedComponent`; see
+[Shared-component groups](#shared-component-groups)).
 
 The brief starts with `Orkestrator web annotation request <id> (...)`, so a
 slash-leading note can never become a slash command and chat can link the turn
@@ -840,9 +911,9 @@ and copies them as JSON; counts reset when the backend or app restarts.
 
 | Client | Behavior |
 | --- | --- |
-| Desktop + current backend | Capture, author, discuss, request, review, compare, advisory result diffs; development source hints when the page emits them. |
+| Desktop + current backend | Capture, author, discuss, request, review, compare, advisory result diffs; development source hints when the page emits them; shared-component groups and requests. |
 | Desktop + older backend | Capabilities unavailable; no annotation writes. |
-| Web / iOS + current backend | List, reply, discuss, request and review, advisory result diffs of desktop captures; capture shown as unavailable. |
+| Web / iOS + current backend | List, reply, discuss, request and review, advisory result diffs of desktop captures, shared-component groups and requests; capture shown as unavailable. |
 | Backend disconnected | Cached content with connection status; unsaved text retained. |
 | Storage degraded | Read-only for affected items with the reason. |
 
@@ -855,6 +926,7 @@ What has actually been exercised on a real stack (sign-off and history under
 | Pins and Show on page | Reorder, hot reload, duplication, offscreen, closed and open modal, late-font shift (blocking and script-loaded), expired sign-in redirect (macOS; Linux headless) | — |
 | Open shadow roots | An element note and a quote inside an open root captured in the desktop's preview view (isolated world, main-side parse), stored, then pinned and shown on page again after a reload (Linux headless, 2026-11-11) | Closed roots (unsupported); a Linux Wayland or X11 window; macOS |
 | Same-origin iframes | Element notes inside a same-origin frame, a nested `srcdoc` frame and an open root inside a frame picked with real pointer input in headless Chromium, with the page scripts in a CDP isolated world (`browser-preview-frame-targets.integration.test.ts`, Linux, 2026-11-17): rectangles through border, padding and scale, resolution after a frame navigation and a reload, masking inside the frame; cross-origin and sandboxed frames captured as the frame only | The desktop's own preview view (Electron); macOS; a stored note's brief on a real agent turn |
+| Shared-component groups | A real Vite 8 dev server with the documented emitter on two routes, read by the desktop's anchor script and capture parser in headless Chromium, then saved, grouped, reloaded and prepared by the real backend service with no agent turn (`source-hint-component-groups.integration.test.ts`, macOS, 2026-12-06); two native desktop Vite captures on separate routes followed by a renderer reload, keyed lookup and unsent preparation over the desktop gateway (`web-annotations-electron.spec.ts`, hidden macOS windows, 2026-12-06); the real panel and short tray at desktop and phone widths (`AnnotationComponentGroups.spec.ts`) | A live shared-component implement request on a provider (manual-test checklist); the standalone browser and iOS clients against a real backend |
 | Development source hints | Fixture HTML and a real Vite 8 dev server with the documented emitter, captured from the desktop in a local worktree and in a container (Linux, 2026-11-06); fixture HTML in a container (macOS desktop); the container path check through the gateway (Linux) | webpack, Next.js and other Babel setups (unqualified) |
 | Result captures | Stable, unstable (animation, loading font), route, viewport and target differences, expired sign-in (macOS) | The turn-end capture prompt after a real agent turn (unit-tested only) |
 | Advisory result diffs | Linux headless, 2026-11-18: native Electron capture and recapture of a fixture with controlled motion, manual redaction in the renderer editor, and a diff computed from the resulting stored image; decoder limits and agent tool rollout in the backend suite; retry and image overlay in the renderer harness | macOS; the capture prompt following a live model turn |

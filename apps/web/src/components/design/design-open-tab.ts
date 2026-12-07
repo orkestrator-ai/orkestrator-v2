@@ -3,7 +3,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { createUniqueTabId } from "@/components/terminal/TerminalContainer.helpers";
 import { decideDesignOpen, type DesignPlacement, type DesignTabLike } from "./design-open";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 
 const log = createLogger("web.design");
 

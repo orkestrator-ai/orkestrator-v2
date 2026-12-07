@@ -5,9 +5,9 @@ import { reapProcessGroup, terminateProcessTree } from "./process-tree.js";
 import { forgetBridgeAuthorityKey, retainHostBridgeAuthorityKey } from "./bridge-authority-keys.js";
 import { CursorSdkLoginSlot } from "./cursor-sdk-login.js";
 import { GitHubCliLoginSlot } from "./git/index.js";
-import { HostCatalogSeeds } from "./host-catalog-seeds.js";
+import { HostCatalogSeeds } from "./host-model-catalog/seeds.js";
+import { PiCatalogProbes, type PiCatalogProbesOptions } from "./host-model-catalog/pi-probes.js";
 import { OpenCodeProviderLoginSlot, OpenCode2HostServerState } from "./opencode2/index.js";
-import { PiCatalogProbes, type PiCatalogProbesOptions } from "./pi-catalog-probes.js";
 import { redactSecrets } from "@orkestrator/protocol/secret-redaction";
 import { bridgeRestarts, type BridgeRestartCounter } from "./bridge-restarts.js";
 import { createLogger } from "@orkestrator/protocol/logger";
@@ -140,9 +140,9 @@ export type LocalServerRuntimeOptions = {
 export class LocalServerRuntime {
   /** Launches bridge and probe processes. */
   readonly spawn: typeof spawnCommand;
-  /** Pi's host catalogue probes (`pi-model-catalog-seeding.ts`). */
+  /** Pi's host catalogue probes (`host-model-catalog/pi-seeding.ts`). */
   readonly piCatalog: PiCatalogProbes;
-  /** Host model catalogue seeds and their failure cooldown (`host-model-catalog-seed.ts`). */
+  /** Host model catalogue seeds and their failure cooldown (`host-model-catalog/seed.ts`). */
   readonly catalogSeeds = new HostCatalogSeeds();
   /** The single in-flight Cursor SDK sign-in (`cursor-sdk-bridge.ts`). */
   readonly cursorSdkLogin = new CursorSdkLoginSlot();

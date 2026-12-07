@@ -42,7 +42,7 @@ import { checkRetiredTodoCitations } from "../tests/source-guards/retired-todo-c
 import { RepositoryIndex } from "../tests/source-guards/repository-index";
 import { SOURCE_GUARDS, listProductionSources, scanRepository } from "../tests/source-guards/scan";
 import { OwnershipModel } from "../tests/source-guards/test-suite-ownership";
-import { GUARD_STAGE_TEST_FILES } from "./test-all";
+import { registerTestInvocations } from "./root-test-sets";
 import { indexedModules } from "../tests/source-guards/web-modules";
 import {
   WINDOW_ORKESTRATOR_ROOTS,
@@ -227,25 +227,43 @@ export interface RegisterTestsCommand {
   command?: string;
   args?: readonly string[];
   timeoutMs?: number;
+  files?: readonly string[];
 }
 
-/** Runs the documentation register test files as one Bun child, bounded by a deadline. */
-export function runRegisterTests(
+/** Runs the documentation registers with their classified preloads. */
+export async function runRegisterTests(
   root: string,
   options: RegisterTestsCommand = {},
 ): Promise<GuardOutcome> {
+  const invocations = options.args
+    ? [{ args: options.args, env: {} }]
+    : registerTestInvocations(options.files);
+  const problems: string[] = [];
+  for (const { args, env } of invocations) {
+    const problem = await runRegisterInvocation(root, options, args, env);
+    if (problem !== undefined) problems.push(problem);
+  }
+  return {
+    id: "doc-registers",
+    problems,
+    advice:
+      "Fix the index rows or renumber as the failure says. Rerun with `mise run guards -- --only doc-registers`.",
+  };
+}
+
+function runRegisterInvocation(
+  root: string,
+  options: RegisterTestsCommand,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
   const timeoutMs = options.timeoutMs ?? REGISTER_TESTS_TIMEOUT_MS;
   return new Promise((resolve) => {
-    const child = spawn(
-      options.command ?? process.execPath,
-      options.args ?? [
-        "test",
-        ...GUARD_STAGE_TEST_FILES.map((file) => `./${file}`),
-        `--parallel=${GUARD_STAGE_TEST_FILES.length}`,
-        "--only-failures",
-      ],
-      { cwd: root, env: process.env, stdio: ["ignore", "pipe", "pipe"] },
-    );
+    const child = spawn(options.command ?? process.execPath, args, {
+      cwd: root,
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let output = "";
     const append = (chunk: Buffer) => {
       // Bounded: a passing run prints a few lines, a failing one its reports.
@@ -264,21 +282,13 @@ export function runRegisterTests(
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
-      const failed = status !== 0 || error !== undefined;
-      resolve({
-        id: "doc-registers",
-        problems: failed
-          ? [
-              timedOut
-                ? `bun test did not finish within ${timeoutMs} ms`
-                : (error?.message ?? output.trim()),
-            ]
-          : [],
-        advice:
-          "The flaky-test, to-do and number-claim registers (docs/tests/flaky-tests, docs/todo, " +
-          "docs/number-claims): fix the index rows or renumber as the failure says. Rerun alone with " +
-          `\`bun test ${GUARD_STAGE_TEST_FILES.map((file) => `./${file}`).join(" ")} --parallel=1\`.`,
-      });
+      resolve(
+        status === 0 && error === undefined
+          ? undefined
+          : timedOut
+            ? `bun test did not finish within ${timeoutMs} ms`
+            : (error?.message ?? output.trim()),
+      );
     };
     child.once("error", (error) => finish(null, error));
     child.once("close", (status) => finish(status));

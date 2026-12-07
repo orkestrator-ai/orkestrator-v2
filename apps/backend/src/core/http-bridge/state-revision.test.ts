@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { BridgeConnection } from "../agent-provider-contract.js";
-import { observePipelinePass } from "../build-pipeline/pass-observation.js";
+import { resolveUnattendedReviewerInteractions } from "../agent-branch-runner.js";
+import {
+  observePipelinePass,
+  observeUnattendedSession,
+} from "../build-pipeline/pass-observation.js";
 import { HttpBridgeProvider } from "./provider.js";
 import {
   HttpBridgeStateReads,
@@ -128,7 +132,22 @@ function fakeBridge(agent: "codex" | "claude" | "pi", options: { revisions: bool
     });
     return { result, seen, requests: requests.filter((path) => !path.endsWith("/runtime-health")) };
   };
-  return { provider, state, round, pass, composer, requests };
+  /**
+   * One unattended reviewer poll (`observeUnattendedSession`, efficiency item
+   * 2011): the reviewer's own answering of what the session is parked on,
+   * then the status.
+   */
+  const reviewerPoll = async () => {
+    requests.length = 0;
+    const status = await observeUnattendedSession({
+      provider,
+      sessionId: "s1",
+      answerInteractions: () =>
+        resolveUnattendedReviewerInteractions(provider, "s1", async () => {}),
+    });
+    return { status, requests: requests.filter((path) => !path.endsWith("/runtime-health")) };
+  };
+  return { provider, state, round, pass, reviewerPoll, composer, requests };
 }
 
 function approval(id: string) {
@@ -487,6 +506,89 @@ describe("HttpBridgeStateReads: build-pipeline passes (efficiency item 2005, L-1
       throw new TypeError("connection reset");
     };
     await expect(bridge.pass()).rejects.toThrow();
+  });
+});
+
+describe("HttpBridgeStateReads: unattended reviewer polls (efficiency item 2011)", () => {
+  test.each(["claude", "codex"] as const)(
+    "a %s reviewer poll over an unchanged session is one conditional request and no side route",
+    async (agent) => {
+      const bridge = fakeBridge(agent, { revisions: true });
+      bridge.state.status = { status: "running", phase: "running", title: "One" };
+      await bridge.reviewerPoll(); // Discover revision support.
+      await bridge.reviewerPoll(); // Establish the side cache.
+      const statePath = agent === "claude" ? "/session/s1" : "/session/s1/status";
+      for (let index = 0; index < 3; index += 1) {
+        const quiet = await bridge.reviewerPoll();
+        expect(quiet.requests).toEqual([`${statePath}?knownStateRevision=gen%3A1`]);
+        expect(quiet.status).toMatchObject({ status: "running" });
+      }
+    },
+  );
+
+  test.each(["claude", "codex"] as const)(
+    "a %s bridge without revisions keeps the full read every poll",
+    async (agent) => {
+      const bridge = fakeBridge(agent, { revisions: false });
+      await bridge.reviewerPoll();
+      const again = await bridge.reviewerPoll();
+      expect(again.requests.sort()).toEqual(
+        agent === "claude"
+          ? [
+              "/session/s1",
+              "/session/s1/interactions",
+              "/session/s1/plan-approvals",
+              "/session/s1/questions",
+            ]
+          : ["/session/s1/approvals", "/session/s1/interactions", "/session/s1/status"],
+      );
+      expect(again.requests.some((path) => path.includes("knownStateRevision"))).toBe(false);
+    },
+  );
+
+  test("an approval raised between polls is denied, and the status is read again after the answer", async () => {
+    const bridge = fakeBridge("codex", { revisions: true });
+    bridge.state.status = { status: "running", phase: "running", title: "One" };
+    await bridge.reviewerPoll();
+    await bridge.reviewerPoll();
+
+    bridge.state.approvals = [approval("approval-1")];
+    bridge.state.revision += 1;
+    const started = performance.now();
+    const raised = await bridge.reviewerPoll();
+    const elapsed = performance.now() - started;
+    expect(bridge.state.decisions).toEqual([
+      { id: "approval-1", body: expect.stringContaining('"decision":"deny"') },
+    ]);
+    const answeredAt = raised.requests.indexOf("POST /session/s1/approvals/approval-1");
+    const lastStatus = raised.requests.findLastIndex((path) =>
+      path.startsWith("/session/s1/status"),
+    );
+    expect(answeredAt).toBeGreaterThanOrEqual(0);
+    // The status the poll decides on was sampled after its answer.
+    expect(lastStatus).toBeGreaterThan(answeredAt);
+    expect(raised.requests[lastStatus]).toBe("/session/s1/status");
+    expect(raised.status).toMatchObject({ status: "running" });
+    // The same budget as a pipeline pass: well inside the 2 s approval window.
+    expect(elapsed).toBeLessThan(2_000);
+
+    await bridge.reviewerPoll();
+    expect((await bridge.reviewerPoll()).requests).toEqual([
+      `/session/s1/status?knownStateRevision=gen%3A${bridge.state.revision}`,
+    ]);
+  });
+
+  test("interaction-only reads after reviewer polls never hit the tab-facing state route", async () => {
+    const bridge = fakeBridge("claude", { revisions: true });
+    await bridge.reviewerPoll();
+    await bridge.reviewerPoll();
+    bridge.requests.length = 0;
+    await bridge.provider.interactions.listPendingInteractions("s1");
+    expect(bridge.requests.sort()).toEqual([
+      "/session/s1/interactions",
+      "/session/s1/plan-approvals",
+      "/session/s1/questions",
+    ]);
   });
 });
 

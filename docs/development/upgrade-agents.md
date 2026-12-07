@@ -731,7 +731,7 @@ Claude Code binary, because nothing that runs `dist/` uses them. The SDK looks
 for its own binary only when `pathToClaudeCodeExecutable` is unset, and every
 host path sets it: both backend launches of a host bridge (`startLocalServerAttempt` in
 `apps/backend/src/core/commands/servers.ts` and the model-catalogue refresh in
-`host-model-catalog-refresh.ts`) set `CLAUDE_CLI_PATH` from
+`host-model-catalog/refresh.ts`) set `CLAUDE_CLI_PATH` from
 `resolveClaudeBinary`, which returns the managed toolchain binary or, outside
 agent-test profiles, the bare name `claude` (never empty), and every SDK call
 in the bridge passes it through `claudeExecutableOptions()`. A bare `claude`

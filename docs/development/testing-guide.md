@@ -534,7 +534,8 @@ process, in about four seconds: the source-guard ratchet against
 `tests/source-guards/baseline.json` and the checks that each production-source
 guard still reaches its files, the DOM absence scan, project-class inheritance
 chains, test suite ownership, the raw-console directive scan, the retired to-do
-citation scan, and the flaky-test, to-do and number-claim register tests (one `bun test` child alongside). They
+citation scan, and the flaky-test, to-do and number-claim register tests
+(run alongside the scans in Bun children grouped by preload). The scans
 share one `git ls-files -co --exclude-standard` listing, one read per file and,
 for the source guards, one parse per file. On failure each guard prints its
 problems and what to do, and the command exits non-zero. `--only <id>`
@@ -565,12 +566,35 @@ package's preload and is typechecked by that package's configuration:
 | `apps/web/src` | Beside the source; older renderer suites remain under `tests/unit/` | Happy DOM and renderer mocks |
 | Repository scripts, release configuration, documentation and cross-package contracts | `tests/unit/` | Happy DOM and renderer mocks |
 
-The root `tests/` tree loads Happy DOM for every file. Happy DOM replaces
-`fetch`, `Response`, `AbortController` and the timer and microtask queues,
-and it reports errors thrown from its queues instead of letting them become
-uncaught exceptions. A server-side test there is not exercising the runtime the
-code ships in. `tests/unit/test-suite-ownership.test.ts` therefore rejects
-root tests that import backend or desktop sources.
+The root group runs in two invocations (efficiency item 3004, V-7). The
+**node set**, the checked-in list in `scripts/root-node-test-files.ts`, runs
+with `ORKESTRATOR_TEST_NODE_ONLY=1`: the root preload (`tests/root-preload.ts`)
+then loads only `tests/setup-node.ts`, with no Happy DOM and no renderer mocks.
+Every other root file is in the **DOM set** and loads Happy DOM and
+`tests/setup.ts`, as the whole tree used to. A file is in the node set only
+because it ran green that way (`bun scripts/classify-root-test-files.ts`),
+never by reading its source. A new file runs in the DOM set until the
+classifier moves it, so it cannot land in the wrong set by default; rerun the
+classifier with `--write` now and then to move new node-only files over.
+
+Reading a guarded global such as `document`, `Node`, `localStorage`,
+`KeyboardEvent` or `FileReader` in a node-set file raises
+`NodeOnlyDomAccessError`. Remove the file from the list or run
+`bun scripts/classify-root-test-files.ts --write <test-file>`. Dependency
+probes such as `typeof document` inside `node_modules` still read
+`undefined`. The aggregate, its documentation register guard stage,
+`mise run test:files` and the rerun of a failing file use the same
+classification. A plain `bun test <file>` from the repository root loads
+the DOM preload. Set `ORKESTRATOR_TEST_NODE_ONLY=1` to select the node
+preload. When root has one worker, the aggregate holds one admission
+ticket across both invocations.
+
+Happy DOM replaces `fetch`, `Response`, `AbortController` and the timer and
+microtask queues, and it reports errors thrown from its queues instead of
+letting them become uncaught exceptions. A server-side test in the DOM set is
+not exercising the runtime the code ships in.
+`tests/unit/test-suite-ownership.test.ts` therefore rejects root tests that
+import backend or desktop sources.
 
 The same guard gives every test file exactly one owner. It derives the owners
 from what actually runs: the aggregate's groups (`buildConcurrentGroups` in
@@ -2398,7 +2422,11 @@ ports, drive happy-dom) rather than CPU, so it parallelizes well:
   protocol groups concurrently, with bounded worker pools (`planWorkers`) so
   the three worker-consuming groups cannot oversubscribe a small CI runner.
   Larger hosts give each package task a second worker while keeping at most
-  two package tasks active; the root group takes the remainder. iOS is opt-in through `test:all` and runs
+  two package tasks active; the root group takes the remainder. The root
+  group's DOM and node invocations share its workers: side by side when it
+  has two or more, one after the other in a single lane when it has one (every
+  host of eight cores or more), so the split never raises the aggregate
+  ceiling. iOS is opt-in through `test:all` and runs
   last and alone because the simulator is a single shared resource.
 
 Group output streams to private bounded files while only the head and tail of

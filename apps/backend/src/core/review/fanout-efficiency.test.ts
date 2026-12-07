@@ -216,7 +216,7 @@ function harness(
       if (admissionError) throw admissionError;
     },
     reviewerPrompt: async (index, count) => `Review the package. Reviewer ${index + 1}/${count}.`,
-    resolveUnattendedInteractions: async () => {},
+    resolveUnattendedInteractions: async () => 0,
     abandonSession: async (_selection, sessionId) => {
       abandoned.push(sessionId);
     },
@@ -759,6 +759,7 @@ describe("evidence admission and workflow-fatal faults", () => {
     const h = harness(reviewers);
     h.host.resolveUnattendedInteractions = async (_provider, sessionId) => {
       if (sessionId === "running-session-1") throw new ReviewSnapshotChangedError("drift");
+      return 0;
     };
 
     await expect(h.runner().advanceReviewers(reviewers)).rejects.toThrow("drift");

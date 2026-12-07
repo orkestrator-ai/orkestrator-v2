@@ -8,7 +8,7 @@ import {
   MAX_DEBUG_BUILD_PROBLEM_LENGTH,
   type CreateDebugBuildInput,
 } from "@orkestrator/protocol/debug-build";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {

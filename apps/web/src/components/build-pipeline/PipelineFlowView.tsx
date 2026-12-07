@@ -121,6 +121,7 @@ export interface PipelineNodeAction {
   label: string;
   icon: LucideIcon;
   onSelect: () => void;
+  retry?: () => Promise<string | null>;
   disabled?: boolean;
   /** Pipeline-wide controls sit after the node's own actions. */
   pipelineWide?: boolean;
@@ -441,7 +442,8 @@ export function PipelineFlowView({
         label: "Retry reviewer",
         icon: RefreshCw,
         disabled,
-        onSelect: () => controls.retryReviewer(node.reviewer!.id),
+        onSelect: () => void controls.retryReviewer(node.reviewer!.id),
+        retry: () => controls.retryReviewer(node.reviewer!.id),
       });
     } else if (
       canRetryStage &&
@@ -455,7 +457,8 @@ export function PipelineFlowView({
         label: "Retry failed step",
         icon: RefreshCw,
         disabled,
-        onSelect: () => controls.retryStage(),
+        onSelect: () => void controls.retryStage(),
+        retry: controls.retryStage,
       });
     }
     const stoppableReviewer = pipelineStoppableReviewerId(pipeline, node);
@@ -678,6 +681,14 @@ export function PipelineFlowView({
     selected.session === currentSession &&
     pipelineAcceptsMessages(pipeline);
   const showTranscript = selected.session !== undefined && !selected.placeholder;
+  // A step that failed for want of a login is retried from its sign-in card,
+  // with the same control its context menu offers.
+  const selectedRetry = (nodeActions.get(selected.id) ?? actionsFor(selected)).find(
+    (action) => action.key === "retry-stage" || action.key === "retry-reviewer",
+  );
+  const retryAfterSignIn = selectedRetry?.retry
+    ? { label: selectedRetry.label, disabled: selectedRetry.disabled, run: selectedRetry.retry }
+    : undefined;
   const graphToggleProps = {
     type: "button",
     "aria-expanded": !collapsed,
@@ -868,6 +879,10 @@ export function PipelineFlowView({
                 environmentId={environmentId}
                 containerId={containerId}
                 composer={composer}
+                retryAfterSignIn={retryAfterSignIn}
+                reviewerFailure={
+                  selected.reviewer?.status === "failed" ? selected.reviewer : undefined
+                }
               />
             </FlowInspectorPanel>
           </div>

@@ -275,6 +275,15 @@ once newer rows push it out of the live tail.
 - **Pages never cut a row.** A page sends a row larger than its target whole,
   up to `BRIDGE_PAGE_OVERSIZED_ROW_MAX_BYTES`, because the next cursor starts
   before that row, never inside it.
+- **History before the messages is a set of earlier blocks.** A bridge whose
+  messages start after the conversation does (Claude, after a compaction)
+  sets `BridgeTranscriptSource.earlier` and serves its detail, output and page
+  routes with the `...WithEarlier` helpers
+  (`bridge-transcript-routes.ts`). Reading a block never changes the session:
+  no liveness touch, no hydration, no change to its messages, epoch or
+  revision. A block that cannot be read ends paging with `complete: false`,
+  never with `complete: true`. See
+  [Earlier blocks](../docs/architecture/native-transcripts.md#history-pages-and-cursors).
 
 ## Tab close and conversation retention
 

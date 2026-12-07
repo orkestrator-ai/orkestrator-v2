@@ -167,7 +167,9 @@ bytes as follows; none of these could be cut inside this item:
 
 A follow-up item for the log vocabulary and the `AgentInfoButton` panels is
 proposed in the pull request rather than added here: the ticket allowed this
-item to edit only its own row of the index.
+item to edit only its own row of the index. That item is
+[2011](2011-efficiency-follow-ups.md) (2026-12-06), which took both out of
+first paint and lowered the budget; its Notes have the figures.
 
 ### Drift from the report (re-opened 2026-12-06)
 

@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { isWindowMachine } from "./account-machine";
 import { errorText } from "./machines/machine-ui";
 import { SettingsPageLayout } from "./SettingsPageLayout";
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.settings");
 

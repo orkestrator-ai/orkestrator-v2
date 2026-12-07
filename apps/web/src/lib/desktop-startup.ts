@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError, startRendererLogVocabulary } from "@/lib/logger";
 import { emitDesktopStartupMarker } from "./desktop-startup-marker";
 
 const log = createLogger("web.startup");
@@ -160,6 +160,7 @@ export async function startDesktopRenderer({
       if (result !== "ready") {
         showStartupScreen(target.document, true, () => target.location.reload());
         emitDesktopStartupMarker(result);
+        startRendererLogVocabulary();
         return;
       }
       emitDesktopStartupMarker("ready");
@@ -174,5 +175,6 @@ export async function startDesktopRenderer({
     emitDesktopStartupMarker("renderer-load-failed");
     log.error("renderer.load-failed", { error: formatLogError(error) });
     showStartupScreen(target.document, true, () => target.location.reload());
+    startRendererLogVocabulary();
   }
 }

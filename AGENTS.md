@@ -138,26 +138,19 @@ upstream configuration instead of pushing.
 ## Releases
 
 An agent cutting a release runs both desktop builds itself and does not hand
-either to the maintainer: `mise run release:desktop` on the Mac, and the Linux
-half from the same Mac with `mise run release:linux -- build --unattended`.
-It reaches the Linux builder (`omarchy-hp`) over SSH and fetches from GitHub
-over HTTPS through the builder's `gh`. The one-approval workflow requires a
-maintainer-approved unattended route. Run `mise run release:linux -- check --unattended`
-first. If it fails, stop before requesting the npm credential. While trusted
-publishing is deferred, publish with
-`mise run release:publish -- --npm-local` run through `run_with_credential`:
-first `request_credential` for the saved `npm publish token` credential
-(`envVar: "NPM_CONFIG_TOKEN"`, that exact command). Its card notifies the
-maintainer, and approving it is the release's one approval. Wait on the
-returned request ID while it is pending, and stop if the maintainer declines
-or cancels. Never race npm's five-minute browser sign-in link while that
-credential exists. Fall back to the browser link (pass it to the user at
-once) only when no credential is saved,
-and report that the credential should be saved before the next release. After
-trusted publishing is set up,
-`mise run release:publish` uses the GitHub workflow, whose `npm-publish`
-deployment needs reviewer approval. Pass its run address to the user at once.
-Details: [`docs/development/releasing.md`](docs/development/releasing.md).
+either to the maintainer: `mise run release:desktop` on a Mac, and the Linux
+build from the same Mac with `mise run release:linux -- build`, which runs it
+on the configured Linux builder over SSH. Check the builder first with
+`mise run release:linux -- check`, and pass any sign-in link it prints to the
+user at once.
+
+The npm package is published by GitHub, not from a workstation: run
+`mise run release:publish` (no `--npm-local`). It dispatches the "Publish npm
+package" workflow, whose `npm-publish` deployment needs a maintainer's
+approval on GitHub; pass the run address to the user as soon as it reports
+`waiting`. `--npm-local` is a fallback for when GitHub Actions is down, used
+only when the user asks for it. Details:
+[`docs/development/releasing.md`](docs/development/releasing.md).
 
 ## Background Work and Transport Invariants
 

@@ -36,7 +36,7 @@
       "error",
       {
         "name": "console",
-        "message": "Use createLogger from @orkestrator/protocol/logger (docs/architecture/logging.md)."
+        "message": "Use createLogger from @orkestrator/protocol/logger, or @/lib/logger in the renderer (docs/architecture/logging.md)."
       }
     ],
     "no-restricted-imports": [
@@ -636,12 +636,12 @@
               },
               {
                 "group": [
-                  "**/linear-files/*",
-                  "!**/linear-files/index.js",
-                  "!**/linear-files/authorization.js",
-                  "!**/linear-files/tool.js"
+                  "**/linear/*",
+                  "!**/linear/index.js",
+                  "!**/linear/files-authorization.js",
+                  "!**/linear/files-tool.js"
                 ],
-                "message": "Import the linear-files domain through linear-files/index.js."
+                "message": "Import the linear domain through linear/index.js."
               },
               {
                 "group": ["**/push/*", "!**/push/index.js"],
@@ -663,6 +663,15 @@
                   "!**/graph/template-signing.js"
                 ],
                 "message": "Import the graph domain through graph/index.js."
+              },
+              {
+                "group": [
+                  "**/host-model-catalog/*",
+                  "!**/host-model-catalog/index.js",
+                  "!**/host-model-catalog/pi-probes.js",
+                  "!**/host-model-catalog/seeds.js"
+                ],
+                "message": "Import the host-model-catalog domain through host-model-catalog/index.js."
               }
             ]
           }
@@ -926,11 +935,8 @@
                 "message": "Import the credentials domain through credentials/index.js."
               },
               {
-                "group": [
-                  "**/backend/src/core/linear-files/*",
-                  "!**/backend/src/core/linear-files/index.js"
-                ],
-                "message": "Import the linear-files domain through linear-files/index.js."
+                "group": ["**/backend/src/core/linear/*", "!**/backend/src/core/linear/index.js"],
+                "message": "Import the linear domain through linear/index.js."
               },
               {
                 "group": ["**/backend/src/core/push/*", "!**/backend/src/core/push/index.js"],
@@ -946,6 +952,13 @@
               {
                 "group": ["**/backend/src/core/graph/*", "!**/backend/src/core/graph/index.js"],
                 "message": "Import the graph domain through graph/index.js."
+              },
+              {
+                "group": [
+                  "**/backend/src/core/host-model-catalog/*",
+                  "!**/backend/src/core/host-model-catalog/index.js"
+                ],
+                "message": "Import the host-model-catalog domain through host-model-catalog/index.js."
               }
             ]
           }
@@ -1021,7 +1034,7 @@
         "**/*.live-probe.ts",
         "packages/cli/**",
         "docker/**",
-        "packages/protocol/src/logger.ts",
+        "packages/protocol/src/logger-core.ts",
         "packages/protocol/src/node/application-logging.ts",
         "packages/protocol/src/fatal-rejections.ts",
         "apps/backend/src/bounded-console.ts",

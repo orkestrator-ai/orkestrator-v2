@@ -1,7 +1,7 @@
 /**
  * A 2.x server on the host OpenCode 2.x database, for work that has no
  * session: provider sign-in (`provider-login.ts`) and the host model
- * catalogue (`host-model-catalog-refresh.ts`).
+ * catalogue (`host-model-catalog/refresh.ts`).
  *
  * Every host 2.x server shares one database under `<data>/opencode2/`
  * (`openCode2HostPaths`), so:

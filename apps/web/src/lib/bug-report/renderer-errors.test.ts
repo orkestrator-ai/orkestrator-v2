@@ -3,7 +3,7 @@ import {
   MAX_BUG_REPORT_RENDERER_ERROR_CHARS,
   MAX_BUG_REPORT_RENDERER_ERRORS,
 } from "@orkestrator/protocol/bug-report";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger } from "@/lib/logger";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import {
   recentRendererErrors,

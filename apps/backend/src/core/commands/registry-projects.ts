@@ -91,7 +91,7 @@ import type {
   Project,
 } from "../models.js";
 import type { AgentModel, AgentReasoningOption } from "@orkestrator/protocol/native-agent";
-import { discoverHostPiModelCatalog } from "../pi-model-catalog-seeding.js";
+import { discoverHostPiModelCatalog } from "../host-model-catalog/index.js";
 import { removeProjectGitMirror } from "../project-git-mirror.js";
 import {
   claudeModelParameters,
@@ -138,7 +138,7 @@ import {
   seedHostModelCatalogIfMissing,
   refreshStaleHostModelCatalogs,
   refreshStaleHostModelCatalogsInBackground,
-} from "../host-model-catalog-seed.js";
+} from "../host-model-catalog/index.js";
 import {
   CODEX_LIVE_MODEL_FETCH_TIMEOUT_MS,
   fetchCodexBridgeModels,

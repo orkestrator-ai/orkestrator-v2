@@ -95,14 +95,12 @@ import {
 import {
   AmbiguousPromptDispatchError,
   ProviderDispatchPreparationError,
-  readProviderStatus,
   type BuildPipelineProvider,
 } from "./provider.js";
 import { CONSOLIDATED_REVIEW_SUBMISSION_JSON_SCHEMA } from "../review/consolidation-scope.js";
 import { structuredReportRepairPrompt } from "./prompts.js";
 import type { BuildStepSelection } from "./service-helpers.js";
-import { startSessionObservation } from "./pass-observation.js";
-import { answerUnattendedReviewerInteractions } from "../agent-branch-runner.js";
+import { observeUnattendedSession } from "./pass-observation.js";
 import {
   clearReviewerAdmission,
   compactReviewerAdmissionQueue,
@@ -1434,21 +1432,8 @@ export class BuildPipelineReviewFanout {
       await this.save(pipeline);
     }
 
-    // The status read starts beside the interaction snapshot, so a bridge
-    // that reports state revisions answers both with one conditional request
-    // (efficiency item 2005, L-1). A pass that answered an interaction reads
-    // the status again, after the answer, as before.
-    const statusRead = startSessionObservation(provider, consolidation.providerSessionId);
-    const answered = await answerUnattendedReviewerInteractions(
-      provider,
-      consolidation.providerSessionId,
-      async () => {},
-    );
-    // An answer supersedes the earlier observation even if it is still pending.
-    const currentStatus =
-      answered > 0 && statusRead
-        ? provider.observeSession?.(consolidation.providerSessionId, { fresh: true })
-        : statusRead;
+    // One conditional request for both reads on a bridge that reports state
+    // revisions (efficiency item 2005, L-1); see observeUnattendedSession.
     const {
       status,
       error: statusDetail,
@@ -1460,12 +1445,17 @@ export class BuildPipelineReviewFanout {
       contextUsage,
       usagePending,
       activity,
-    } = await readProviderStatus(
+    } = await observeUnattendedSession({
       provider,
-      consolidation.providerSessionId,
-      consolidation.requestId,
-      currentStatus,
-    );
+      sessionId: consolidation.providerSessionId,
+      requestId: consolidation.requestId,
+      answerInteractions: () =>
+        resolveUnattendedReviewerInteractions(
+          provider,
+          consolidation.providerSessionId,
+          async () => {},
+        ),
+    });
     if ((status === "idle" || status === "error") && turnSettled === false)
       return { kind: "working" };
     // A running session's transcript is looked at only at the persist

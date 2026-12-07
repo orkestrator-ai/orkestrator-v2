@@ -19,7 +19,7 @@
 //   the composition root (`core/index.ts`) and `commands/registry-projects.ts` import
 //   `openCode2EnvironmentServer`, and `commands/registry-servers.ts` the
 //   container server start, stop and status, from
-//   `container-server-lifecycle.js`; `host-model-catalog-refresh.ts` imports
+//   `container-server-lifecycle.js`; `host-model-catalog/refresh.ts` imports
 //   `host-database-server.js`; `commands/registry-accounts.ts` imports
 //   `provider-login.js`.
 export { OpenCode2Client, OpenCode2RequestError } from "./client.js";

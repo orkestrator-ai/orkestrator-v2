@@ -1,4 +1,4 @@
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { useCallback, useMemo, useState } from "react";
 import { Check, Circle, X } from "lucide-react";
 import { toast } from "sonner";

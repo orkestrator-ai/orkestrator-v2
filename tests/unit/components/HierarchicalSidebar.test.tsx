@@ -395,6 +395,9 @@ describe("HierarchicalSidebar", () => {
     });
     appCommandStore(uiStore).setState({
       projectBoardTab: "coordinator",
+      // A project's remembered tab outlives the test that left it, and a later
+      // project click opens on it rather than the landing tab (flaky case 10122).
+      projectBoardTabs: [],
       selectedProjectId: null,
       selectedEnvironmentId: null,
       recentProjectIds: [],

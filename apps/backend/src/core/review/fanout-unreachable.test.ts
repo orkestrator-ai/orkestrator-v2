@@ -93,6 +93,7 @@ function harness(options: { interactionsUnreachable?: boolean; interactionFailur
       if (options.interactionsUnreachable && bridge.down) {
         throw new ProviderUnreachableError("claude bridge is unavailable");
       }
+      return 0;
     },
     async abandonSession(_selection, providerSessionId) {
       abandoned.push(providerSessionId);

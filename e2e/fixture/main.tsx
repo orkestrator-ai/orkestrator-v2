@@ -49,6 +49,10 @@ import { NativeMessageSpacingFixture } from "./NativeMessageSpacingFixture";
 import { ChangeTrackingFixture, installChangeTrackingFixture } from "./changeTracking";
 import { StructuredReviewLayoutFixture } from "./StructuredReviewLayoutFixture";
 import { AnnotationDestinationLayoutFixture } from "./AnnotationDestinationLayoutFixture";
+import {
+  AnnotationComponentGroupsFixture,
+  installAnnotationComponentGroupsFixture,
+} from "./AnnotationComponentGroupsFixture";
 import { RichInteractionReviewFixture } from "./RichInteractionReviewFixture";
 import { ClaudeInteractionsFixture } from "./ClaudeInteractionsFixture";
 import { RememberRulePanelFixture } from "./RememberRulePanelFixture";
@@ -2132,6 +2136,8 @@ function fixtureForPath() {
   if (window.location.pathname === "/html-preview") return <HtmlPreviewFixture />;
   if (window.location.pathname === "/annotation-destination-layout")
     return <AnnotationDestinationLayoutFixture />;
+  if (window.location.pathname === "/annotation-component-groups")
+    return <AnnotationComponentGroupsFixture />;
   if (window.location.pathname === "/structured-review-layout")
     return <StructuredReviewLayoutFixture />;
   if (window.location.pathname === "/setup-recovery") {
@@ -2290,6 +2296,8 @@ function fixtureForPath() {
     return <BuildPipelineHeaderFixture />;
   }
   if (window.location.pathname === "/diff-base") installDiffBaseFixture();
+  if (window.location.pathname === "/annotation-component-groups")
+    installAnnotationComponentGroupsFixture();
   if (window.location.pathname === "/change-tracking") return <ChangeTrackingFixture />;
   if (window.location.pathname === "/diff-viewer") {
     installDiffViewerFixture();
@@ -2554,6 +2562,8 @@ if (
 }
 
 if (window.location.pathname === "/diff-base") installDiffBaseFixture();
+if (window.location.pathname === "/annotation-component-groups")
+  installAnnotationComponentGroupsFixture();
 if (window.location.pathname === "/files-empty-space") installFilesEmptySpaceFixture();
 if (window.location.pathname === "/change-tracking") installChangeTrackingFixture();
 if (window.location.pathname === "/status-readability") installStatusReadabilityFixture();

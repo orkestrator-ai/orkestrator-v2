@@ -256,6 +256,12 @@ export function registerWebAnnotationCommands(registerCommand: CommandRegistrar)
     return annotations.list(input);
   });
 
+  register(wa.webAnnotationComponentGroupsCommand, async (input, context) => {
+    const annotations = service(context);
+    await requireEnvironment(context, input.environmentId);
+    return annotations.componentGroups(input);
+  });
+
   register(wa.webAnnotationsChangesCommand, async (input, context) => {
     const annotations = service(context);
     await requireEnvironment(context, input.environmentId);

@@ -1,9 +1,9 @@
 import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import { LOG_LEVELS, type LogLevel } from "@orkestrator/protocol/logger";
+import { LOG_LEVELS, type LogLevel } from "@/lib/logger";
+import { logDetailAreas } from "@orkestrator/protocol/log-detail-areas";
 import {
-  logDetailAreas,
   logDetailIsRaised,
   parseLogDetail,
   parseLogDetailExpiresAt,

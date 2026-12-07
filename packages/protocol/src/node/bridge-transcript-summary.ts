@@ -69,6 +69,13 @@ export const BRIDGE_PAGE_OVERSIZED_ROW_MAX_BYTES = 4 * 1024 * 1024;
  * still land on it; without these a reader holding the row keeps its stale
  * copy until a reload.
  */
+/**
+ * Most earlier blocks a cursor or locator may name (see
+ * {@link BridgeEarlierHistory}); a larger ordinal is malformed.
+ */
+export const BRIDGE_EARLIER_BLOCKS_MAX = 4096;
+/** Empty earlier blocks one page read steps over before it answers. */
+const BRIDGE_EARLIER_EMPTY_BLOCK_SKIPS = 16;
 export const BRIDGE_REVISED_MESSAGES_MAX = 32;
 export const BRIDGE_REVISED_MESSAGES_MAX_BYTES = 256 * 1024;
 /** Nesting the summarizer follows; deeper structures are passed through as-is. */
@@ -101,7 +108,11 @@ export type BridgeTranscriptPageResponse =
       version: 1;
       status: "page";
       messages: unknown[];
-      /** Absolute position of `messages[0]` within the cursor's content epoch. */
+      /**
+       * Absolute position of `messages[0]` within the cursor's content epoch,
+       * or within its earlier block for a page of one (see
+       * {@link BridgeEarlierHistory}).
+       */
       startIndex: number;
       /** Cursor for the page before this one; absent when this page starts history. */
       nextCursor?: string;
@@ -120,7 +131,52 @@ export interface BridgeTranscriptCapabilities {
 }
 
 // ---------------------------------------------------------------------------
+// Earlier history
+
+/** One block of history from before a bridge's messages. */
+export interface BridgeEarlierBlock {
+  /** The block's rows, oldest first, in the normalized message shape. */
+  messages: readonly unknown[];
+  /** Whether another block exists before this one. */
+  hasEarlier: boolean;
+}
+
+/**
+ * History a bridge holds before `messages[0]` and reads on demand.
+ *
+ * A bridge's `messages` are not always the whole conversation: the Claude
+ * bridge hydrates only what follows the last compaction, while the rollout
+ * still holds everything before it. Such a bridge serves the rest as numbered
+ * blocks, 1 immediately before `messages` and each next one before the last.
+ * A page cursor and a detail locator name the block they belong to, so both
+ * stay exact without the bridge keeping the blocks in memory.
+ */
+export interface BridgeEarlierHistory {
+  /** Whether a block before `messages` may exist. Answered without I/O. */
+  available: boolean;
+  /**
+   * Block `ordinal`. `undefined` when it cannot be read; an empty block with
+   * `hasEarlier: false` when there turned out to be nothing before.
+   */
+  read(ordinal: number): Promise<BridgeEarlierBlock | undefined>;
+}
+
+function earlierBlockOrdinal(value: unknown): number | undefined {
+  return Number.isSafeInteger(value) &&
+    (value as number) >= 1 &&
+    (value as number) <= BRIDGE_EARLIER_BLOCKS_MAX
+    ? (value as number)
+    : undefined;
+}
+
+// ---------------------------------------------------------------------------
 // Locators
+
+interface ArchivedLocatorScope {
+  s: number;
+  g: string;
+  e: string;
+}
 
 interface LocatorBody {
   /** Message id. */
@@ -129,6 +185,10 @@ interface LocatorBody {
   p: string[];
   /** Digest of the exact detail payload the summary described. */
   d: string;
+  /** Earlier block holding the message; absent for the bridge's own messages. */
+  s?: number;
+  g?: string;
+  e?: string;
 }
 
 const LOCATOR_PREFIX = "bd1.";
@@ -151,14 +211,24 @@ function decodeLocator(locator: string): LocatorBody | undefined {
       Buffer.from(locator.slice(LOCATOR_PREFIX.length), "base64url").toString("utf8"),
     ) as unknown;
     if (!isRecord(body)) return undefined;
-    const { m, p, d } = body;
+    const { m, p, d, s, g, e } = body;
     if (typeof m !== "string" || typeof d !== "string" || !Array.isArray(p)) return undefined;
     if (p.length === 0 || p.length > MAX_SUMMARY_DEPTH * 2 + 1) return undefined;
     if (!p.every((segment) => typeof segment === "string")) return undefined;
-    return { m, p: p as string[], d };
+    if (s === undefined) return { m, p: p as string[], d };
+    const block = earlierBlockOrdinal(s);
+    if (block === undefined || typeof g !== "string" || typeof e !== "string") return undefined;
+    return { m, p: p as string[], d, s: block, g, e };
   } catch {
     return undefined;
   }
+}
+
+/** An archived locator's ordinal and source version. */
+export function bridgeDetailLocatorArchive(locator: string): ArchivedLocatorScope | undefined {
+  const body = decodeLocator(locator);
+  if (body?.s === undefined || body.g === undefined || body.e === undefined) return undefined;
+  return { s: body.s, g: body.g, e: body.e };
 }
 
 /** Whether a string is shaped like a locator this module mints. */
@@ -312,7 +382,13 @@ function topLevelKey(part: unknown, index: number): string {
   return `i:${index}`;
 }
 
-function summarizePart(raw: unknown, messageId: string, path: string[], depth: number): unknown {
+function summarizePart(
+  raw: unknown,
+  messageId: string,
+  path: string[],
+  depth: number,
+  archive: ArchivedLocatorScope | undefined,
+): unknown {
   if (!isRecord(raw) || depth > MAX_SUMMARY_DEPTH) return raw;
   const part = raw;
   let summary: Record<string, unknown> | undefined;
@@ -323,7 +399,12 @@ function summarizePart(raw: unknown, messageId: string, path: string[], depth: n
     const measured = measureDetail(part, payload);
     const locator =
       measured.bytes > BRIDGE_SUMMARY_INLINE_DETAIL_BYTES
-        ? encodeLocator({ m: messageId, p: path, d: measured.digest })
+        ? encodeLocator({
+            m: messageId,
+            p: path,
+            d: measured.digest,
+            ...archive,
+          })
         : undefined;
     if (locator) {
       const next = writable();
@@ -370,6 +451,7 @@ function summarizePart(raw: unknown, messageId: string, path: string[], depth: n
         messageId,
         [...path, field, String(index)],
         depth + 1,
+        archive,
       );
       if (summarized !== child) changed = true;
       return summarized;
@@ -377,7 +459,7 @@ function summarizePart(raw: unknown, messageId: string, path: string[], depth: n
     if (changed) writable()[field] = next;
   }
   if (isRecord(part.task)) {
-    const task = summarizePart(part.task, messageId, [...path, "task"], depth + 1);
+    const task = summarizePart(part.task, messageId, [...path, "task"], depth + 1, archive);
     if (task !== part.task) writable().task = task;
   }
   return summary ?? part;
@@ -397,8 +479,10 @@ function isSummarizable(
 /**
  * The lightweight form of one normalized message. Returns the message itself
  * when nothing needed replacing, so an unchanged light message costs no copy.
+ * `archive` identifies the earlier block and source version, which its locators
+ * then name (see {@link BridgeEarlierHistory}).
  */
-export function summarizeBridgeMessage<T>(message: T): T {
+export function summarizeBridgeMessage<T>(message: T, archive?: ArchivedLocatorScope): T {
   if (!isSummarizable(message)) return message;
   let changed = false;
   const keys = message.parts.map(topLevelKey);
@@ -411,6 +495,7 @@ export function summarizeBridgeMessage<T>(message: T): T {
       message.id,
       [counts.get(key)! > 1 ? `i:${index}` : key],
       0,
+      archive,
     );
     if (summarized !== part) changed = true;
     return summarized;
@@ -543,6 +628,8 @@ export type BridgeTranscriptSummaryUpdate =
 export interface BridgeTranscriptSummaryOptions extends BridgeTranscriptReadOptions {
   /** Whether this bridge serves `/transcript/page`. */
   pages?: boolean;
+  /** Whether an earlier block may exist before `messages[0]`. */
+  earlierHistory?: boolean;
   /** Ids of rows this bridge changed recently, newest first; see `revisedMessages`. */
   revisedMessageIds?: readonly string[];
   revisedRowsOverflowVersion?: number;
@@ -612,7 +699,9 @@ export function bridgeTranscriptSummaryUpdate(
   );
   // The representation is part of the token: a v1 token must never answer a
   // v2 read as unchanged, or the reader would keep raw bodies it never asked for.
-  const token = `s2${bridgeTranscriptToken({ ...options, limit, targetBytes }, messages as unknown[])}`;
+  // So is earlier history: it changes the cursor and completeness sent.
+  const earlierHistory = options.pages === true && options.earlierHistory === true;
+  const token = `s2${earlierHistory ? "e" : ""}${bridgeTranscriptToken({ ...options, limit, targetBytes }, messages as unknown[])}`;
   if (options.knownToken === token) return { version: 2, status: "unchanged", token };
 
   const candidates = messages.slice(-limit).map((message) => summarizeBridgeMessage(message));
@@ -631,15 +720,16 @@ export function bridgeTranscriptSummaryUpdate(
     revised.omitted,
   );
   // Pages serve whole messages before `startIndex`. A part-trimmed head is
-  // reported by `omittedParts` and is not something a page can restore.
-  const historyCursor =
-    options.pages && startIndex > 0
-      ? encodePageCursor({
-          g: String(options.generation),
-          e: String(options.contentEpoch),
-          b: startIndex,
-        })
-      : undefined;
+  // reported by `omittedParts` and is not something a page can restore. A
+  // window at the first message still pages when an earlier block exists.
+  const cursorIdentity = { g: String(options.generation), e: String(options.contentEpoch) };
+  const historyCursor = !options.pages
+    ? undefined
+    : startIndex > 0
+      ? encodePageCursor({ ...cursorIdentity, b: startIndex })
+      : earlierHistory
+        ? encodePageCursor({ ...cursorIdentity, s: 1 })
+        : undefined;
   return {
     version: 2,
     status: "snapshot",
@@ -647,9 +737,9 @@ export function bridgeTranscriptSummaryUpdate(
     value: {
       messages: bounded.messages,
       startIndex,
-      complete: options.complete && !windowTruncated,
+      complete: options.complete && !windowTruncated && !earlierHistory,
       messageWindow: {
-        truncated: !options.complete || windowTruncated,
+        truncated: !options.complete || windowTruncated || earlierHistory,
         ...(windowTruncated
           ? {
               truncationReason:
@@ -684,8 +774,13 @@ interface PageCursorBody {
   g: string;
   /** Content epoch the positions belong to. */
   e: string;
-  /** Exclusive end position of the requested page. */
-  b: number;
+  /**
+   * Exclusive end position of the requested page. Absent only with `s`, where
+   * it means the end of that block.
+   */
+  b?: number;
+  /** Earlier block the position is in; absent for the bridge's own messages. */
+  s?: number;
 }
 
 const PAGE_CURSOR_PREFIX = "bp1.";
@@ -708,10 +803,13 @@ function decodePageCursor(cursor: string): PageCursorBody | undefined {
       Buffer.from(cursor.slice(PAGE_CURSOR_PREFIX.length), "base64url").toString("utf8"),
     ) as unknown;
     if (!isRecord(body)) return undefined;
-    const { g, e, b } = body;
+    const { g, e, b, s } = body;
     if (typeof g !== "string" || typeof e !== "string") return undefined;
-    if (!Number.isSafeInteger(b) || (b as number) <= 0) return undefined;
-    return { g, e, b: b as number };
+    const end = Number.isSafeInteger(b) && (b as number) > 0 ? (b as number) : undefined;
+    if (s === undefined) return end === undefined ? undefined : { g, e, b: end };
+    const block = earlierBlockOrdinal(s);
+    if (block === undefined || (b !== undefined && end === undefined)) return undefined;
+    return { g, e, s: block, ...(end === undefined ? {} : { b: end }) };
   } catch {
     return undefined;
   }
@@ -730,7 +828,8 @@ function decodePageCursor(cursor: string): PageCursorBody | undefined {
  */
 export function bridgeTranscriptPageCursorAt(cursor: string, position: number): string | undefined {
   const body = decodePageCursor(cursor);
-  if (!body || !Number.isSafeInteger(position) || position < body.b) return undefined;
+  if (!body || body.s !== undefined || body.b === undefined) return undefined;
+  if (!Number.isSafeInteger(position) || position < body.b) return undefined;
   return encodePageCursor({ ...body, b: position });
 }
 
@@ -762,34 +861,28 @@ export interface BridgeTranscriptPageOptions {
   cursor: string;
   limit: number;
   targetBytes: number;
+  /**
+   * Whether an earlier block may exist before `messages[0]`. The page that
+   * reaches the first message then names block 1 instead of ending history.
+   * Only a bridge that serves its pages through
+   * {@link bridgeTranscriptPageWithEarlier} may set it.
+   */
+  earlierHistory?: boolean;
 }
 
-/**
- * The summaries immediately before a cursor's position.
- *
- * A cursor names a position within one generation and content epoch; any
- * other epoch answers `expired` rather than guessing where that position went.
- * Every page either advances the cursor or ends history, including a page cut
- * to its byte target, so a reader can never loop.
- */
-export function bridgeTranscriptPage(
+/** The rows of one page: the summaries of `messages` that end at `end`. */
+function cutPage(
   messages: readonly unknown[],
-  options: BridgeTranscriptPageOptions,
-): BridgeTranscriptPageResponse {
-  const cursor = decodePageCursor(options.cursor);
-  if (!cursor) return { version: 1, status: "invalid" };
-  if (
-    cursor.g !== String(options.generation) ||
-    cursor.e !== String(options.contentEpoch) ||
-    cursor.b > messages.length
-  ) {
-    return { version: 1, status: "expired" };
-  }
+  end: number,
+  options: Pick<BridgeTranscriptPageOptions, "limit" | "targetBytes">,
+  archive?: ArchivedLocatorScope,
+): { messages: unknown[]; firstIndex: number; truncated: boolean } {
   const limit = boundedInteger(options.limit, BRIDGE_PAGE_MAX_MESSAGES, 100);
   const targetBytes = boundedInteger(options.targetBytes, BRIDGE_PAGE_TARGET_BYTES, 512 * 1024);
-  const end = cursor.b;
   const start = Math.max(0, end - limit);
-  const candidates = messages.slice(start, end).map((message) => summarizeBridgeMessage(message));
+  const candidates = messages
+    .slice(start, end)
+    .map((message) => summarizeBridgeMessage(message, archive));
   const boundOptions = { envelopeReserveBytes: 0, contentFallbackBytes: 64 * 1024 };
   let bounded = boundTranscriptResponse(
     candidates as Array<{ content: string; parts: unknown[] }>,
@@ -808,20 +901,148 @@ export function bridgeTranscriptPage(
       boundOptions,
     );
   }
-  const firstIndex = end - bounded.messages.length;
+  return {
+    messages: bounded.messages,
+    firstIndex: end - bounded.messages.length,
+    truncated: Boolean(bounded.messageWindow.omittedParts) || bounded.overflowed,
+  };
+}
+
+/**
+ * The summaries immediately before a cursor's position.
+ *
+ * A cursor names a position within one generation and content epoch; any
+ * other epoch answers `expired` rather than guessing where that position went.
+ * Every page either advances the cursor or ends history, including a page cut
+ * to its byte target, so a reader can never loop.
+ *
+ * A cursor into an earlier block answers `expired` here: this function reads
+ * only `messages`. {@link bridgeTranscriptPageWithEarlier} serves those.
+ */
+export function bridgeTranscriptPage(
+  messages: readonly unknown[],
+  options: BridgeTranscriptPageOptions,
+): BridgeTranscriptPageResponse {
+  const cursor = decodePageCursor(options.cursor);
+  if (!cursor) return { version: 1, status: "invalid" };
+  if (
+    cursor.g !== String(options.generation) ||
+    cursor.e !== String(options.contentEpoch) ||
+    cursor.s !== undefined ||
+    cursor.b === undefined ||
+    cursor.b > messages.length
+  ) {
+    return { version: 1, status: "expired" };
+  }
+  const page = cutPage(messages, cursor.b, options);
+  const earlierHistory = options.earlierHistory === true;
   const nextCursor =
-    firstIndex > 0 ? encodePageCursor({ g: cursor.g, e: cursor.e, b: firstIndex }) : undefined;
+    page.firstIndex > 0
+      ? encodePageCursor({ g: cursor.g, e: cursor.e, b: page.firstIndex })
+      : earlierHistory
+        ? encodePageCursor({ g: cursor.g, e: cursor.e, s: 1 })
+        : undefined;
   return {
     version: 1,
     status: "page",
-    messages: bounded.messages,
-    startIndex: firstIndex,
+    messages: page.messages,
+    startIndex: page.firstIndex,
     ...(nextCursor ? { nextCursor } : {}),
-    complete: firstIndex === 0 && options.complete,
-    truncated: Boolean(bounded.messageWindow.omittedParts) || bounded.overflowed,
+    complete: page.firstIndex === 0 && options.complete && !earlierHistory,
+    truncated: page.truncated,
     generation: options.generation,
     contentEpoch: options.contentEpoch,
   };
+}
+
+/**
+ * {@link bridgeTranscriptPage} for a bridge with history before its messages
+ * (see {@link BridgeEarlierHistory}).
+ *
+ * A cursor into the messages is served as usual, except that the page reaching
+ * the first message names block 1. A cursor into a block is served from that
+ * block, read on demand: its pages walk the block from its end, and the page
+ * reaching the block's first row names the next block, or ends history when
+ * there is none. Every cursor therefore still advances: to an earlier
+ * position in the same block, or to the next block.
+ *
+ * A block that cannot be read ends paging with an empty page that is not
+ * `complete`: the history is there, and nothing here can serve it. A block
+ * with no rows of its own is stepped over up to a work limit. A continuation
+ * lets the next request resume the walk when that limit is reached.
+ */
+export async function bridgeTranscriptPageWithEarlier(
+  messages: readonly unknown[],
+  options: Omit<BridgeTranscriptPageOptions, "earlierHistory"> & {
+    earlier?: BridgeEarlierHistory;
+  },
+): Promise<BridgeTranscriptPageResponse> {
+  const cursor = decodePageCursor(options.cursor);
+  if (!cursor) return { version: 1, status: "invalid" };
+  const earlier = options.earlier?.available === true ? options.earlier : undefined;
+  if (cursor.s === undefined) {
+    return bridgeTranscriptPage(messages, { ...options, earlierHistory: earlier !== undefined });
+  }
+  if (
+    cursor.g !== String(options.generation) ||
+    cursor.e !== String(options.contentEpoch) ||
+    !earlier
+  ) {
+    return { version: 1, status: "expired" };
+  }
+  const answer = (
+    page: { messages: unknown[]; firstIndex: number; truncated: boolean },
+    nextCursor: string | undefined,
+    complete: boolean,
+  ): BridgeTranscriptPageResponse => ({
+    version: 1,
+    status: "page",
+    messages: page.messages,
+    startIndex: page.firstIndex,
+    ...(nextCursor ? { nextCursor } : {}),
+    complete,
+    truncated: page.truncated,
+    generation: options.generation,
+    contentEpoch: options.contentEpoch,
+  });
+  const unreadable = () =>
+    answer({ messages: [], firstIndex: 0, truncated: false }, undefined, false);
+  let ordinal = cursor.s;
+  let end = cursor.b;
+  for (let read = 0; read < BRIDGE_EARLIER_EMPTY_BLOCK_SKIPS; read += 1) {
+    const block = await earlier.read(ordinal);
+    if (!block) return unreadable();
+    if (end !== undefined && end > block.messages.length) return { version: 1, status: "expired" };
+    if (block.messages.length === 0 && block.hasEarlier) {
+      if (ordinal >= BRIDGE_EARLIER_BLOCKS_MAX) return unreadable();
+      ordinal += 1;
+      end = undefined;
+      continue;
+    }
+    const page = cutPage(block.messages, end ?? block.messages.length, options, {
+      s: ordinal,
+      g: cursor.g,
+      e: cursor.e,
+    });
+    const olderBlock = block.hasEarlier && ordinal < BRIDGE_EARLIER_BLOCKS_MAX;
+    const nextCursor =
+      page.firstIndex > 0
+        ? encodePageCursor({ g: cursor.g, e: cursor.e, s: ordinal, b: page.firstIndex })
+        : olderBlock
+          ? encodePageCursor({ g: cursor.g, e: cursor.e, s: ordinal + 1 })
+          : undefined;
+    return answer(
+      page,
+      nextCursor,
+      // A block past the ordinal ceiling is history this route cannot name.
+      page.firstIndex === 0 && !block.hasEarlier && options.complete,
+    );
+  }
+  return answer(
+    { messages: [], firstIndex: 0, truncated: false },
+    encodePageCursor({ g: cursor.g, e: cursor.e, s: ordinal }),
+    false,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -939,6 +1160,8 @@ export function parseBridgeTranscriptDetailResponse(
 
 export function parseBridgeTranscriptPageResponse(
   body: unknown,
+  /** The cursor the page was requested with, when the caller has it. */
+  requestedCursor?: string,
 ): BridgeTranscriptPageResponse | undefined {
   if (!isRecord(body) || body.version !== BRIDGE_TRANSCRIPT_PAGE_VERSION) return undefined;
   if (body.status === "expired" || body.status === "invalid") {
@@ -957,9 +1180,11 @@ export function parseBridgeTranscriptPageResponse(
     typeof body.nextCursor === "string" && body.nextCursor.length <= BRIDGE_PAGE_CURSOR_MAX_LENGTH
       ? body.nextCursor
       : undefined;
-  // A page that claims more history but starts at zero, or that neither
-  // advances nor ends, would loop a reader forever.
-  if (nextCursor !== undefined && (body.startIndex as number) === 0) return undefined;
+  // A page that names the cursor it was asked with, or that neither advances
+  // nor ends, would loop a reader forever. A page that starts at zero may
+  // still name a cursor: the one for the block before it (see
+  // `BridgeEarlierHistory`).
+  if (nextCursor !== undefined && nextCursor === requestedCursor) return undefined;
   if (nextCursor === undefined && (body.startIndex as number) > 0) return undefined;
   return {
     version: 1,

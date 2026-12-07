@@ -529,6 +529,35 @@ describe("forks started from a subagent (to-do 8303, retired)", () => {
     return messages.flatMap((message) => message.parts);
   }
 
+  test("archived reads open only subagent transcripts owned by rows in the block", async () => {
+    const reads: string[] = [];
+    const reader = {
+      listSubagents: async () => {
+        throw new Error("archive must use the sidecar index");
+      },
+      getSubagentMessages: async (_session: string, id: string) => {
+        reads.push(id);
+        return transcripts[id] ?? [];
+      },
+    };
+    const parents = new Map([
+      [WORKER, ["worker"]],
+      [FORKS[2], ["fork-c"]],
+      ["unrelated-parent", ["unrelated-agent"]],
+    ]);
+    const archiveWithoutLaunches = rootWithWorker().map((row) => ({ ...row, parts: [] }));
+    await rehydrateSubagentParts(reader, "sdk-1", "/workspace", archiveWithoutLaunches, parents);
+    expect(reads).toEqual([]);
+    const archiveWithWorker = rootWithWorker();
+    await rehydrateSubagentParts(reader, "sdk-1", "/workspace", archiveWithWorker, parents);
+    expect(reads).toEqual(["worker", "fork-c"]);
+    expect(
+      archiveWithWorker
+        .flatMap((row) => row.parts)
+        .some((part) => part.content === `${FORKS[2]} done`),
+    ).toBe(true);
+  });
+
   test("every fork launch is one settled card, not a pending copy per later sibling", async () => {
     const parts = await rehydrated();
     for (const fork of FORKS) {

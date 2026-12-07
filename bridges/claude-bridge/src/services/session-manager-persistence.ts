@@ -41,6 +41,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { commandChangeJournal, overlayCommandChanges } from "./command-changes.js";
+import { noteHydratedTranscriptStart } from "./earlier-history.js";
 import {
   IDLE_TRANSCRIPT_EVICTION_MS,
   IDLE_TRANSCRIPT_SWEEP_INTERVAL_MS,
@@ -306,6 +307,8 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
       messages: NormalizedMessage[];
       taskRegistry: TaskRegistry;
       backgroundTasks?: Record<string, BackgroundTaskSnapshot>;
+      /** The first record the SDK returned; see `noteHydratedTranscriptStart`. */
+      firstRecord?: { type: string; uuid: string };
     }
   | undefined
 > {
@@ -315,7 +318,9 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
     // No `limit`/`offset`: the SDK parses the whole JSONL and rebuilds the
     // message chain before it slices (offset counts from the start), and the
     // task registry needs every launch the tail's reports fold onto. Its own
-    // bound is skipping pre-compaction bytes once a file passes 5 MiB.
+    // bound is skipping pre-compaction bytes once a file passes 5 MiB. The
+    // chain it returns begins at the last compaction; `earlier-history.ts`
+    // pages what the rollout holds before that.
     sdk.getSessionMessages(session.sdkSessionId, {
       dir: currentWorkingDirectory(),
       includeSystemMessages: true,
@@ -357,17 +362,15 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
     task.outputTail ??= fields.outputTail;
     task.error ??= fields.error;
   }
-  return normalized;
+  const first = persisted[0];
+  return first
+    ? { ...normalized, firstRecord: { type: first.type, uuid: first.uuid } }
+    : normalized;
 }
 
-export function readPersistedSessionMessagesOnce(session: SessionState): Promise<
-  | {
-      messages: NormalizedMessage[];
-      taskRegistry: TaskRegistry;
-      backgroundTasks?: Record<string, BackgroundTaskSnapshot>;
-    }
-  | undefined
-> {
+export function readPersistedSessionMessagesOnce(
+  session: SessionState,
+): ReturnType<typeof readPersistedSessionMessages> {
   if (session.persistedHydration) return session.persistedHydration;
   const hydration = readPersistedSessionMessages(session);
   session.persistedHydration = hydration;
@@ -418,6 +421,7 @@ export async function hydratePersistedSessionMessages(
     // not correspond to positions in the hydrated rollout. Installed only after
     // the ownership check above, so a stale read cannot move a newer epoch.
     resetTranscriptEpoch(session);
+    noteHydratedTranscriptStart(session, hydrated?.firstRecord);
     touchSession(session);
   }
   return session.messages;

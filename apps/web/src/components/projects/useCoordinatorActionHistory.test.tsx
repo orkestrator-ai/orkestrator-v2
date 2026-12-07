@@ -26,8 +26,16 @@ const old: NativeMessage = {
     },
   ],
 };
-function Probe({ enabled = true, session = "session" }: { enabled?: boolean; session?: string }) {
-  const evidence = useCoordinatorActionHistory(enabled, "environment", "tab", "codex", session);
+function Probe({
+  enabled = true,
+  session = "session",
+  agent = "codex",
+}: {
+  enabled?: boolean;
+  session?: string;
+  agent?: "claude" | "codex";
+}) {
+  const evidence = useCoordinatorActionHistory(enabled, "environment", "tab", agent, session);
   return (
     <output>
       {coordinatorActionCards(evidence ?? [])
@@ -97,6 +105,37 @@ test("two node-scoped clients reload a bounded transcript and independently disc
     cleanupNodeScopes();
   }
 });
+test("opening a compacted Claude conversation recovers action evidence from before compaction", async () => {
+  const snapshot = transcriptSnapshot();
+  const node = client()
+    .respond("get_native_agent_transcript_update", {
+      ...snapshot,
+      value: {
+        ...snapshot.value,
+        identity: { ...snapshot.value.identity, platform: "claude" },
+        historyCursor: "before-live-tail",
+      },
+    })
+    .respond("get_native_agent_message_page", (input: Readonly<Record<string, unknown>>) => {
+      const before = input.before;
+      const acrossCompaction = before === "before-compaction";
+      return {
+        syncVersion: 1,
+        historyEpoch: "epoch",
+        messages: acrossCompaction ? [old] : [],
+        ...(acrossCompaction ? {} : { nextCursor: "before-compaction" }),
+        complete: acrossCompaction,
+        truncated: !acrossCompaction,
+      };
+    });
+  const view = renderInNodeScope(<Probe agent="claude" />, { client: node });
+  await waitFor(() => expect(view.container.textContent).toBe("Historical question"));
+  expect(node.calls("get_native_agent_message_page").map(({ args }) => args)).toMatchObject([
+    { agent: "claude", before: "before-live-tail" },
+    { agent: "claude", before: "before-compaction" },
+  ]);
+});
+
 test("worker conversations do not scan action history", () => {
   const node = client();
   renderInNodeScope(<Probe enabled={false} />, { client: node });

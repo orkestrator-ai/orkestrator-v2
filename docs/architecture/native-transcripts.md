@@ -91,6 +91,42 @@ target is sent whole up to `BRIDGE_PAGE_OVERSIZED_ROW_MAX_BYTES` (4 MiB),
 because the next cursor starts before a row, never inside it. Bridge cursors
 are at most `BRIDGE_PAGE_CURSOR_MAX_LENGTH` (1,024) characters.
 
+**Earlier blocks.** A bridge's messages are not always the whole
+conversation. The Claude bridge hydrates through the Agent SDK's
+`getSessionMessages`, which returns only the chain after the last compaction,
+so a long session's messages begin at its newest compaction. A bridge that
+can read what came before sets `BridgeTranscriptSource.earlier`
+(`BridgeEarlierHistory`): block 1 is the history that ended where the
+messages begin, block 2 the history before that, and so on, up to
+`BRIDGE_EARLIER_BLOCKS_MAX` (4,096). Only the Claude bridge has one
+(`bridges/claude-bridge/src/services/earlier-history.ts`); a session that was
+never compacted has none.
+
+- A summary whose window starts at the first message then names a cursor for
+  block 1 and reports `complete: false`, and so does the page that reaches the
+  first message. A block's pages run from its end to its start, and the page
+  that reaches a block's start names the next block or, at the start of the
+  conversation, no cursor and `complete: true`. An empty block is stepped over
+  (up to `BRIDGE_EARLIER_EMPTY_BLOCK_SKIPS`, 16, in one read). A longer
+  empty run returns a continuation. At the ordinal ceiling, known older
+  history keeps the page incomplete.
+- A block cursor and a block locator carry the block's ordinal, so a detail or
+  tool-output read of an archived row is served from the recorded block.
+  Both carry the generation and content epoch and expire with them.
+- A block that cannot be read answers an empty page with `complete: false`
+  and no cursor: paging stops there and is never reported as the start of the
+  conversation. The backend does not cache this answer, so the same request
+  can retry within the same epoch.
+- `parseBridgeTranscriptPageResponse` therefore accepts a next cursor on a
+  page that starts at index 0. It rejects a page with no cursor that does not
+  start at 0, and a page whose next cursor is the cursor it was asked with,
+  which would otherwise page forever. A backend from before this change
+  reads a block boundary as a malformed page.
+- Rows a compaction preserved can appear in multiple chains. Each block
+  leaves out rows already held by the live tail or the next newer block.
+- An earlier block shows tool and task rows as they stood when the compaction
+  was written. A result that arrived afterwards belongs to the newer chain.
+
 The backend has one cursor namespace, direct (v2,
 `native-agent/direct-history.ts`). A backend cursor wraps the provider's
 cursor with digests of the logical session and provider session and the

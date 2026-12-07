@@ -1,4 +1,5 @@
 import type { NormalizedMessage, PromptOptions, SessionState } from "../types/index.js";
+import { noteHydratedTranscriptStart } from "./earlier-history.js";
 import { eventEmitter } from "./event-emitter.js";
 import {
   applySessionPlanMode,
@@ -297,6 +298,7 @@ export function installPromptTranscript(
     // The rollout cannot hold the report that it lost lines.
     applyLostWriteAdvisory(session);
     resetTranscriptEpoch(session);
+    noteHydratedTranscriptStart(session, read.firstRecord);
   }
   return false;
 }

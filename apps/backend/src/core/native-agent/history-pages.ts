@@ -231,6 +231,8 @@ export class NativeAgentHistoryPages {
         const providerCursor = providerPage.historyCursor;
         return {
           value: { page, details, ...(providerCursor ? { providerCursor } : {}) },
+          // A terminal empty incomplete answer can recover within the same epoch.
+          cacheable: page.complete || Boolean(nextCursor) || pageMessages.length > 0,
           bytes:
             encodedArrayBytes(page.messages) +
             detailBytes +

@@ -1,12 +1,13 @@
 import type { Context, Hono } from "hono";
 import { compress } from "hono/compress";
 import {
-  bridgeTranscriptDetailRouteBody,
-  bridgeTranscriptOutputRouteBody,
-  bridgeTranscriptPageRouteBody,
+  bridgeTranscriptDetailRouteBodyWithEarlier,
+  bridgeTranscriptOutputRouteBodyWithEarlier,
+  bridgeTranscriptPageRouteBodyWithEarlier,
   bridgeTranscriptRouteBody,
   type BridgeTranscriptSource,
 } from "@orkestrator/protocol/node/bridge-transcript-routes";
+import { earlierHistoryFor } from "../services/earlier-history.js";
 import {
   getSessionMessages,
   hydratePersistedSessionMessages,
@@ -31,12 +32,17 @@ const log = createLogger("bridge.claude");
  * `peekSession` only: building a source never materializes a persisted session
  * or probes the catalogue. The summary route materializes one first (see
  * {@link registerSessionTranscriptRoutes}); detail and page never do.
- * `getSessionMessages` refreshes the idle clock, as a user-driven tab read
- * should.
+ * Only the summary refreshes the idle clock.
+ *
+ * A hydrated transcript begins at the session's last compaction. The source
+ * names what the rollout holds before that as `earlier`
+ * (`services/earlier-history.ts`), which the page, detail and output routes
+ * read on demand; the summary only says that it is there.
  */
 export function claudeTranscriptSource(
   id: string,
   generation: string,
+  touch = false,
 ): { source: BridgeTranscriptSource<NormalizedMessage>; needsHydration: boolean } | undefined {
   const sessionData = peekSession(id);
   if (!sessionData) return undefined;
@@ -46,8 +52,9 @@ export function claudeTranscriptSource(
   // flight `messages` is still the preview and must not read as a complete,
   // current (and possibly empty) conversation.
   const loaded = !needsHydration && sessionData.persistedHydration === undefined;
-  const messages = getSessionMessages(id);
+  const messages = touch ? getSessionMessages(id) : sessionData.messages;
   const version = readTranscriptVersion(sessionData);
+  const earlier = loaded ? earlierHistoryFor(sessionData, version.epoch) : undefined;
   return {
     needsHydration,
     source: {
@@ -69,6 +76,7 @@ export function claudeTranscriptSource(
             revisedRowsOverflowVersion: sessionData.revisedRows.overflowVersion,
           }
         : {}),
+      ...(earlier ? { earlier } : {}),
     },
   };
 }
@@ -101,6 +109,8 @@ function query(c: Context) {
  * they answer an unknown session in band (`missing` / `expired`) instead.
  * Neither of them hydrates: they serve exactly what the summary route serves,
  * preview or hydrated, and it is the summary route that starts hydration.
+ * A cursor or locator that names an earlier block is served from the rollout
+ * instead, without changing the session.
  *
  * The summary route first materializes a session that exists on disk but is
  * not resident yet (after a bridge restart), exactly as `/messages` does, so
@@ -128,7 +138,7 @@ export function registerSessionTranscriptRoutes(
       const resolved = await materialize(id);
       if (!resolved.ok) return c.json(resolved.body, resolved.status);
     }
-    const read = claudeTranscriptSource(id, generation);
+    const read = claudeTranscriptSource(id, generation, true);
     if (!read) return c.json({ error: "Session not found" }, 404);
     const response = c.json(bridgeTranscriptRouteBody(read.source, query(c)));
     if (read.needsHydration) {
@@ -141,27 +151,27 @@ export function registerSessionTranscriptRoutes(
     return response;
   });
 
-  app.get("/:id/transcript/detail", (c) =>
+  app.get("/:id/transcript/detail", async (c) =>
     c.json(
-      bridgeTranscriptDetailRouteBody(
+      await bridgeTranscriptDetailRouteBodyWithEarlier(
         claudeTranscriptSource(c.req.param("id"), generation)?.source,
         query(c),
       ),
     ),
   );
 
-  app.get("/:id/transcript/output", (c) =>
+  app.get("/:id/transcript/output", async (c) =>
     c.json(
-      bridgeTranscriptOutputRouteBody(
+      await bridgeTranscriptOutputRouteBodyWithEarlier(
         claudeTranscriptSource(c.req.param("id"), generation)?.source,
         query(c),
       ),
     ),
   );
 
-  app.get("/:id/transcript/page", (c) =>
+  app.get("/:id/transcript/page", async (c) =>
     c.json(
-      bridgeTranscriptPageRouteBody(
+      await bridgeTranscriptPageRouteBodyWithEarlier(
         claudeTranscriptSource(c.req.param("id"), generation)?.source,
         query(c),
       ),

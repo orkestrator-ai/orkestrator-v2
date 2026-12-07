@@ -383,7 +383,7 @@ export class DirectHistoryPageCache<V> {
    */
   load(
     input: { sessionKey: string; providerSessionId: string; epoch: string; key: string },
-    read: () => Promise<{ value: V; bytes: number }>,
+    read: () => Promise<{ value: V; bytes: number; cacheable?: boolean }>,
     now: () => number,
   ): Promise<V> {
     const existing = this.reads.get(input.key);
@@ -396,11 +396,11 @@ export class DirectHistoryPageCache<V> {
     };
     this.reads.set(input.key, flight);
     const promise = (async () => {
-      const { value, bytes } = await read();
+      const { value, bytes, cacheable = true } = await read();
       if (!flight.stale) {
         // The provider has just confirmed this epoch for the session.
         this.observeEpoch(input.sessionKey, input.providerSessionId, input.epoch);
-        this.store(input.sessionKey, input.key, value, bytes, now());
+        if (cacheable) this.store(input.sessionKey, input.key, value, bytes, now());
       }
       return value;
     })().finally(() => {

@@ -155,21 +155,44 @@ export async function rehydrateSubagentParts(
   sdkSessionId: string,
   dir: string,
   messages: readonly NormalizedMessage[],
+  archivedParents?: ReadonlyMap<string, readonly string[]>,
 ): Promise<void> {
-  const agentIds = (await sdk.listSubagents(sdkSessionId, { dir }).catch(() => [])).slice(
-    0,
-    MAX_REHYDRATED_SUBAGENTS,
-  );
-  if (agentIds.length === 0) return;
+  if (archivedParents?.size === 0) return;
+  const read = async (ids: readonly string[]) => {
+    const found: Array<{ parent: string; records: readonly SubagentRecord[] }> = [];
+    for (const agentId of ids) {
+      const records = await sdk.getSubagentMessages(sdkSessionId, agentId, { dir }).catch(() => []);
+      const parent = records.find((record) => record.parent_tool_use_id)?.parent_tool_use_id;
+      if (parent) found.push({ parent, records: ownSubagentRecords(records) });
+    }
+    return found;
+  };
+  // Normal hydration lists all subagents. Archived reads already have the
+  // sidecar index, and discover nested launches as their parents are placed.
+  const loaded = new Set<string>();
+  let pending = archivedParents
+    ? []
+    : await read(
+        (await sdk.listSubagents(sdkSessionId, { dir }).catch(() => [])).slice(
+          0,
+          MAX_REHYDRATED_SUBAGENTS,
+        ),
+      );
+  if (!archivedParents && pending.length === 0) return;
   const rows = rowsByToolUse(messages);
-  let pending: Array<{ parent: string; records: SubagentRecord[] }> = [];
-  for (const agentId of agentIds) {
-    const records = await sdk.getSubagentMessages(sdkSessionId, agentId, { dir }).catch(() => []);
-    const parent = records.find((record) => record.parent_tool_use_id)?.parent_tool_use_id;
-    if (parent) pending.push({ parent, records: [...ownSubagentRecords(records)] });
-  }
-  // A nested subagent's call lives in its parent's parts, so place parents first.
-  for (let depth = 0; depth < MAX_SUBAGENT_DEPTH && pending.length > 0; depth += 1) {
+  for (let depth = 0; depth < MAX_SUBAGENT_DEPTH; depth += 1) {
+    if (archivedParents) {
+      const ids: string[] = [];
+      for (const parent of rows.keys()) {
+        for (const id of archivedParents.get(parent) ?? []) {
+          if (loaded.has(id)) continue;
+          loaded.add(id);
+          ids.push(id);
+        }
+      }
+      pending.push(...(await read(ids)));
+    }
+    if (pending.length === 0) break;
     const unplaced: typeof pending = [];
     for (const entry of pending) {
       const row = rows.get(entry.parent);

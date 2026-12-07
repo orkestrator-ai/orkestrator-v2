@@ -68,6 +68,17 @@ export function claudeUserSettingsPath(): string {
   return join(configDir || join(claudeHome(), ".claude"), "settings.json");
 }
 
+/**
+ * Where the CLI and the SDK keep session rollouts:
+ * `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`. The environment
+ * wins even over a test home, because the SDK reads it directly and this path
+ * has to name the file the SDK hydrated a session from (`earlier-history.ts`).
+ */
+export function claudeProjectsDir(): string {
+  const configDir = process.env.CLAUDE_CONFIG_DIR?.trim();
+  return join(configDir || join(claudeHome(), ".claude"), "projects");
+}
+
 /** Directory the Claude CLI installs marketplace plugins into. */
 export function claudePluginsDir(): string {
   return join(claudeHome(), ".claude", "plugins");

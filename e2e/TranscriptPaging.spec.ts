@@ -22,6 +22,50 @@ test.afterEach(async ({ page }) => {
   await expect(page.locator("[data-transcript-scroller]")).toHaveCount(0);
 });
 
+for (const outcome of ["unavailable", "trimmed", "both"]) {
+  test(`Claude archive header survives paging and remount when history is ${outcome}`, async ({
+    page,
+  }, testInfo) => {
+    const bytes = page.getByText(
+      "Earlier messages or tool activity were omitted to stay within the 16 MiB transcript limit.",
+      { exact: true },
+    );
+    const unavailable = page.getByText(
+      "Earlier messages in this conversation are not available here. The conversation itself is kept.",
+      { exact: true },
+    );
+    const load = page.getByRole("button", { name: "Load earlier messages" });
+    const capture = async (state: string, header: Locator) => {
+      if (process.env.ORKESTRATOR_HISTORY_REVIEW_PREVIEWS !== "1") return;
+      await header.locator("..").screenshot({
+        path: `output/visual-previews/claude-archive-${state}-${testInfo.project.name}.png`,
+        animations: "disabled",
+      });
+    };
+    await page.goto(`/transcript-paging?bounded=1&restore=1&archive=${outcome}`);
+    await expect(bytes).toBeVisible();
+    if (outcome === "unavailable") await capture("before-paging", bytes);
+    await load.press("Enter");
+    await expect(bytes).toHaveCount(0);
+    await load.press("Enter");
+    const checkHeader = async () => {
+      await expect(load).toHaveCount(0);
+      if (outcome === "unavailable") await expect(bytes).toHaveCount(0);
+      else await expect(bytes).toBeVisible();
+      if (outcome === "trimmed") await expect(unavailable).toHaveCount(0);
+      else await expect(unavailable).toBeVisible();
+    };
+    await checkHeader();
+    await capture(outcome, outcome === "unavailable" ? unavailable : bytes);
+    await page.getByRole("button", { name: "Switch environment" }).click();
+    await page.getByRole("button", { name: "Return to transcript" }).click();
+    await checkHeader();
+    await page.reload();
+    await expect(bytes).toBeVisible();
+    await expect(load).toBeVisible();
+  });
+}
+
 async function toolPosition(list: Locator, id: string) {
   return list.evaluate((el, partId) => {
     const tool = el.querySelector<HTMLElement>(`[data-transcript-part-id="${partId}"]`);

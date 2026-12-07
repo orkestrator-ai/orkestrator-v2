@@ -339,6 +339,7 @@ export async function readHttpBridgeTranscriptPage(
     await boundedJson(response, `${input.agent} transcript page read`, {
       remaining: PAGE_RESPONSE_MAX_BYTES,
     }),
+    input.cursor,
   );
   if (!parsed) {
     throw new ProviderUnavailableError(`${input.agent} returned a malformed transcript page`);

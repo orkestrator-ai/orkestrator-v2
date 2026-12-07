@@ -3657,14 +3657,11 @@ describe("AgentNativeTab", () => {
         <AgentNativeTab tabId="tab-byte-window" data={identity("cursor")} isActive />,
       );
 
+      const bytesNotice =
+        "Earlier messages or tool activity were omitted to stay within the 16 MiB transcript limit.";
       const loadEarlierButton = await screen.findByRole("button", {
         name: "Load earlier messages",
       });
-      expect(
-        await screen.findByText(
-          "Earlier messages or tool activity were omitted to stay within the 16 MiB transcript limit.",
-        ),
-      ).toBeTruthy();
       expect(screen.queryByText("Earlier messages are not shown.") === null).toBe(true);
       fireEvent.click(loadEarlierButton);
       await waitFor(() =>
@@ -3672,6 +3669,12 @@ describe("AgentNativeTab", () => {
           expect.objectContaining({ before: "fake-history:1" }),
         ),
       );
+      // The page reached the first message, so nothing is omitted any more:
+      // neither the control nor the notice may stay at the top. (The notice
+      // used to stay, claiming a 16 MiB cut above a conversation that was
+      // all on screen.)
+      await waitFor(() => expect(screen.queryByText(bytesNotice) === null).toBe(true));
+      expect(screen.queryByRole("button", { name: "Load earlier messages" }) === null).toBe(true);
     });
 
     test("does not offer to load earlier messages past a hard transcript byte cap", async () => {

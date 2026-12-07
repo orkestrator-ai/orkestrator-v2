@@ -32,6 +32,7 @@ import { TitleBarConnectionSwitcher } from "./TitleBarConnectionSwitcher";
 import { HostPark, HostSlot } from "./HostSlot";
 import { AppDialogHost } from "./AppDialogHost";
 import { GlobalSettingsHost } from "./GlobalSettingsHost";
+import { useStartupIdlePreloads } from "./startup-preloads";
 import { BugReportSheetHost } from "@/components/bug-report/BugReportSheet";
 import { DebugBuildDialogHost } from "@/components/debug-build/DebugBuildDialog";
 import { RemoteWorkspaceRegion } from "@/components/federation/RemoteWorkspaceRegion";
@@ -163,6 +164,8 @@ export function AppShell({ children }: AppShellProps) {
 
   // App shortcuts work wherever focus is in this document (`app-shortcuts.ts`).
   useEffect(() => retainAppShortcutRouter(), []);
+  // The features a first ⌘K, ⌘, or New environment opens, fetched while idle.
+  useStartupIdlePreloads();
   // One key router for every node the window shows in its tree: a workspace's
   // shortcut (⌘T) goes to the workspace on show (plan item 5003).
   const { windowScope } = useScopesWithCommandFallback();

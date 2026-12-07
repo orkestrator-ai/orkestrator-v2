@@ -11,6 +11,7 @@
     "vite.config.ts",
     "vite.fixture.config.ts",
     "vite-plugin-renderer-security.ts",
+    "vite-plugin-renderer-preload.ts",
     "react-compiler-experiment.ts",
     "scripts/react-compiler-experiment/dev-costs.ts",
     "scripts/react-compiler-experiment/run.ts",

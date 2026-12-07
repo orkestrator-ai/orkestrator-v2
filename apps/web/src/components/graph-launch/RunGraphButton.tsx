@@ -1,4 +1,6 @@
-import { lazy, useState } from "react";
+import { intentPreloadHandlers } from "@/lib/idle-preload";
+import { useState } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { GraphPlayIcon } from "@/components/icons/GraphPlayIcon";
 import { Button } from "@/components/ui/button";
 import { LazyDialogSlot } from "@/components/LazyDialogSlot";
@@ -6,9 +8,11 @@ import { openLaunchedGraphRun } from "./open-launched-run";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 
 // Plan item 2003: the dialog loads on first open, not with the toolbar.
-const GraphLaunchDialog = lazy(async () => ({
-  default: (await import("./GraphLaunchDialog")).GraphLaunchDialog,
-}));
+const GraphLaunchDialog = lazyWithPreload(
+  async () => (await import("./GraphLaunchDialog")).GraphLaunchDialog,
+);
+
+const launchIntent = intentPreloadHandlers(GraphLaunchDialog.preload);
 
 /**
  * "Run graph…" in the environment action bar (item 214, D17): opens the
@@ -37,13 +41,19 @@ export function RunGraphButton({
         aria-label="Run graph…"
         title="Run graph…"
         disabled={!environmentId || !projectId}
+        {...launchIntent}
         onClick={() => setOpen(true)}
       >
         <GraphPlayIcon className="size-4" />
         {showLabel && <span className="truncate text-xs">Run graph…</span>}
       </Button>
       {environmentId && projectId && (
-        <LazyDialogSlot onCancel={() => setOpen(false)} open={open} label="Loading graph launch…">
+        <LazyDialogSlot
+          isLoading={GraphLaunchDialog.isLoading}
+          onCancel={() => setOpen(false)}
+          open={open}
+          label="Loading graph launch…"
+        >
           <GraphLaunchDialog
             open={open}
             onOpenChange={setOpen}

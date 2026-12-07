@@ -5,7 +5,6 @@ import { useSelectedEnvironmentActions } from "./useSelectedEnvironmentActions";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { startsOnSelection } from "@/lib/environment-auto-start";
 import {
-  lazy,
   useId,
   useState,
   useEffect,
@@ -15,6 +14,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import {
   DndContext,
   KeyboardSensor,
@@ -138,9 +138,9 @@ const log = createLogger("web.sidebar");
 
 const NO_ENVIRONMENTS: Environment[] = [];
 const NO_MACHINES: MachineView[] = [];
-const LazyRepositorySettings = lazy(async () => ({
-  default: (await import("@/components/settings/RepositorySettings")).RepositorySettings,
-}));
+const LazyRepositorySettings = lazyWithPreload(
+  async () => (await import("@/components/settings/RepositorySettings")).RepositorySettings,
+);
 
 /**
  * What kind of row a drag started on. Projects and folders both resolve
@@ -1562,7 +1562,12 @@ export function HierarchicalSidebar() {
       {/* Repository Settings Dialog */}
       {settingsProject && showSettingsDialog && (
         <LazyLoadBoundary
-          loadingFallback={<LazyDialogLoadingFallback label="Loading repository settings…" />}
+          loadingFallback={
+            <LazyDialogLoadingFallback
+              label="Loading repository settings…"
+              isLoading={LazyRepositorySettings.isLoading}
+            />
+          }
         >
           <LazyRepositorySettings
             project={settingsProject}

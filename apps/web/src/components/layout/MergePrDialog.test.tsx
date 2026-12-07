@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { MergePrDialog, prMergeability, type MergePrDialogProps } from "./MergePrDialog";
+import { MergePrDialog, type MergePrDialogProps } from "./MergePrDialog";
+
+import { prMergeability } from "@/lib/pr-target-mismatch";
 
 afterEach(cleanup);
 

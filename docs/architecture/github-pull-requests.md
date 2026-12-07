@@ -221,8 +221,8 @@ beside the separate **Auto-merge** toggle. Its label never changes (except
   (`hasMergeConflicts` is `null`). The button stays clickable.
 - **Red**: the PR has merge conflicts.
 
-A click opens the Merge PR dialog (`MergePrDialog`), which holds every way to
-end the PR:
+Hovering, focusing or pressing the Merge PR button warms the dialog's code.
+A click opens the Merge PR dialog (`MergePrDialog`), which offers these actions:
 
 - **Merge PR** and **Merge & Cleanup** merge now. Both are disabled, with the
   reason shown, while GitHub is still checking, when the PR has conflicts, while

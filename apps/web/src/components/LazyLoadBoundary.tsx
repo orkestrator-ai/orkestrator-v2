@@ -1,9 +1,11 @@
 import {
   Component,
   Suspense,
+  useEffect,
   useEffectEvent,
   useLayoutEffect,
   useRef,
+  useState,
   type ErrorInfo,
   type ReactNode,
 } from "react";
@@ -242,20 +244,35 @@ export function LazyLoadBoundary({
   );
 }
 
+/**
+ * How long a lazy dialog's loading overlay holds back (plan item 1001): a
+ * chunk that arrives sooner, as a cached or preloaded one does, opens its
+ * dialog with no overlay at all.
+ */
+export const LAZY_DIALOG_OVERLAY_DELAY_MS = 150;
+
+/** Focuses a temporary control until the lazy dialog commits. */
 export function LazyDialogLoadingFallback({
   label = "Loading…",
   onCancel,
   getReturnFocus,
+  onTypeAhead,
+  isLoading,
+  delayMs = LAZY_DIALOG_OVERLAY_DELAY_MS,
 }: {
   label?: string;
   onCancel?: () => void;
   getReturnFocus?: () => HTMLElement | null;
+  onTypeAhead?: (value: string) => void;
+  isLoading?: () => boolean;
+  delayMs?: number;
 }) {
+  const [visible, setVisible] = useState(delayMs <= 0);
+  const focusSink = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const cancel = () => {
-    // Remove the focused loading control before moving focus back. Escape
-    // arrives through a native listener, where React can batch the close.
     flushSync(() => onCancel?.());
     const previous = previousFocus.current;
     if (previous?.isConnected && previous !== document.body && previous.getClientRects().length) {
@@ -265,39 +282,94 @@ export function LazyDialogLoadingFallback({
     }
   };
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key === "Escape" || event.key === "Tab") {
+    if (
+      !(event.target instanceof Node) ||
+      !focusSink.current?.contains(event.target) ||
+      event.isComposing ||
+      event.keyCode === 229
+    )
+      return;
+
+    const stop = () => {
       event.preventDefault();
       event.stopPropagation();
-      if (event.key === "Escape") cancel();
+    };
+    if (event.key === "Escape") {
+      stop();
+      cancel();
+    } else if (event.key === "Tab") {
+      stop();
+      const next =
+        event.target === cancelButton.current
+          ? (input.current ?? focusSink.current)
+          : cancelButton.current;
+      next?.focus();
+    } else if (
+      event.target !== cancelButton.current &&
+      (event.key === "Enter" || (event.key === " " && event.target !== input.current))
+    ) {
+      stop();
     }
   });
   const cancellable = onCancel !== undefined;
   useLayoutEffect(() => {
     if (!cancellable) return;
     const active = document.activeElement;
-    // Strict Mode can run this effect again with Cancel already focused.
-    if (active !== cancelButton.current) {
+    if (!focusSink.current?.contains(active)) {
       previousFocus.current = active instanceof HTMLElement ? active : null;
-      cancelButton.current?.focus();
+      (input.current ?? focusSink.current)?.focus({ preventScroll: true });
     }
+    // Escape must reach this surface before a containing drawer's listener.
+    // The handler only owns events from within the fallback.
     const keyDown = (event: KeyboardEvent) => onKeyDown(event);
     window.addEventListener("keydown", keyDown, true);
     return () => window.removeEventListener("keydown", keyDown, true);
   }, [cancellable]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      // Suspense can retain the fallback after the import has settled.
+      if (isLoading?.() !== false) setVisible(true);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [delayMs, isLoading]);
 
   return (
-    <div className="fixed inset-0 z-[100] grid place-items-center bg-background/70 backdrop-blur-sm">
-      <div className="flex items-center gap-3 rounded-md border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-        <div role="status" aria-label={label} className="flex items-center gap-2">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-          <span>{label}</span>
+    <div
+      ref={focusSink}
+      tabIndex={-1}
+      data-testid="lazy-dialog-loading"
+      data-state={visible ? "visible" : "pending"}
+      className={cn(
+        "fixed inset-0 z-[100] grid place-items-center outline-none",
+        visible ? "bg-background/70 backdrop-blur-sm" : "pointer-events-none",
+      )}
+    >
+      {onTypeAhead && (
+        <input
+          ref={input}
+          className="sr-only"
+          tabIndex={-1}
+          aria-label={label}
+          onInput={(event) => {
+            if (!(event.nativeEvent as InputEvent).isComposing)
+              onTypeAhead(event.currentTarget.value);
+          }}
+          onCompositionEnd={(event) => onTypeAhead(event.currentTarget.value)}
+        />
+      )}
+      {visible && (
+        <div className="flex items-center gap-3 rounded-md border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+          <div role="status" aria-label={label} className="flex items-center gap-2">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            <span>{label}</span>
+          </div>
+          {cancellable && (
+            <Button ref={cancelButton} type="button" variant="outline" size="sm" onClick={cancel}>
+              Cancel
+            </Button>
+          )}
         </div>
-        {cancellable && (
-          <Button ref={cancelButton} type="button" variant="outline" size="sm" onClick={cancel}>
-            Cancel
-          </Button>
-        )}
-      </div>
+      )}
     </div>
   );
 }

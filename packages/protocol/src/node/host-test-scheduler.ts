@@ -48,6 +48,12 @@ export function createHostTestScheduler(
     directory?: string;
     workers?: number;
     memoryMiB?: number;
+    /**
+     * Tests: the hardware the default budget and its ceilings derive from, in
+     * place of this host's logical cores and physical memory. A test that
+     * expects a particular budget must not inherit the build host's.
+     */
+    hardware?: { cores: number; memoryMiB: number };
   } = {},
   runtimeRequire: NodeJS.Require = require,
 ) {
@@ -86,8 +92,11 @@ export function createHostTestScheduler(
   // Slots are admission estimates of average CPU use, not OS limits, so the
   // default ceiling is every logical core. Hosts may oversubscribe further
   // (up to four slots per core) when their workloads are mostly waiting.
-  const cores = Math.max(1, os.availableParallelism());
-  const hardwareMemory = Math.max(512, Math.floor((os.totalmem() / 1048576) * 0.65));
+  const cores = Math.max(1, options.hardware?.cores ?? os.availableParallelism());
+  const hardwareMemory = Math.max(
+    512,
+    Math.floor((options.hardware?.memoryMiB ?? os.totalmem() / 1048576) * 0.65),
+  );
   const workers = positive(
     options.workers ?? process.env.ORKESTRATOR_TEST_HOST_WORKERS,
     Math.min(256, cores),

@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createDefaultAppConfig } from "@orkestrator/protocol/app-config-defaults";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { cleanup, render, screen } from "@testing-library/react";
 import { act } from "react";
 import {
@@ -199,6 +200,96 @@ describe("nothing changes without a snapshot to paint", () => {
       expect(projectNames(scope)).toEqual([]);
     } finally {
       withSlow();
+    }
+  });
+});
+
+describe("the read the first render waits for (UI-performance item 1003)", () => {
+  /** A store whose reads answer only when the test says so. */
+  function heldStore() {
+    const answers: Array<() => void> = [];
+    const held = {
+      ...store,
+      read: (nodeId: string) =>
+        new Promise<NodeSnapshot | null>((resolve, reject) => {
+          answers.push(() => void store.read(nodeId).then(resolve, reject));
+        }),
+    } as NodeSnapshotStore;
+    return { held, answer: () => answers.shift()?.() };
+  }
+
+  test("the prime settles with the read, and a read that settled before the services start is used", async () => {
+    await storedSnapshot();
+    const { held, answer } = heldStore();
+    const withHeld = configureNodeSnapshots(held);
+    try {
+      const { scope } = openCommand(COMMAND);
+      let settled = false;
+      const read = primeCommandScopeSnapshot(COMMAND).then(() => {
+        settled = true;
+      });
+      await flush();
+      expect(settled).toBe(false);
+      // A second prime shares the read rather than starting another.
+      const again = primeCommandScopeSnapshot(COMMAND);
+      answer();
+      await read;
+      await again;
+      expect(hydrateCommandScopeFromSnapshot(scope)).toBe(true);
+      expect(projectNames(scope)).toEqual(["Checkout"]);
+    } finally {
+      withHeld();
+    }
+  });
+
+  test("a read that answers after the scope's read budget is still used before the services start", async () => {
+    await storedSnapshot();
+    const { held, answer } = heldStore();
+    const withHeld = configureNodeSnapshots(held);
+    // The scope read budget's timer, if the prime still used one.
+    const budget = installControlledTimeout(1_000, { label: "snapshot read budget" });
+    timers.push(budget);
+    try {
+      const { scope } = openCommand(COMMAND);
+      const read = primeCommandScopeSnapshot(COMMAND);
+      expect(budget.pendingCount()).toBe(0);
+      answer();
+      await read;
+      expect(hydrateCommandScopeFromSnapshot(scope)).toBe(true);
+    } finally {
+      withHeld();
+    }
+  });
+
+  test("a failed read settles the prime and hydrates nothing", async () => {
+    const failing = {
+      ...store,
+      read: () => Promise.reject(new Error("indexeddb closed")),
+    } as NodeSnapshotStore;
+    const withFailing = configureNodeSnapshots(failing);
+    const logs = captureLogs();
+    try {
+      const { scope } = openCommand(COMMAND);
+      await primeCommandScopeSnapshot(COMMAND);
+      expect(hydrateCommandScopeFromSnapshot(scope)).toBe(false);
+      expect(scopeSnapshotSync(scope).get()).toEqual({ state: "live" });
+      expect(logs.records().map(({ level, event }) => [level, event])).toEqual([
+        ["warn", "read-failed"],
+      ]);
+    } finally {
+      logs.restore();
+      withFailing();
+    }
+  });
+
+  test("nothing to read settles at once", async () => {
+    await primeCommandScopeSnapshot(COMMAND_SCOPE_PROVISIONAL_NODE_ID);
+    const withoutStore = configureNodeSnapshots(null);
+    try {
+      resetCommandScopeSnapshotForTests();
+      await primeCommandScopeSnapshot(COMMAND);
+    } finally {
+      withoutStore();
     }
   });
 });

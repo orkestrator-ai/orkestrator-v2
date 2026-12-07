@@ -198,6 +198,31 @@ default-view commit has marked the visible frames live, and a native tab
 starts restoring a reader's place only once a commit shows their part
 dropped, `useRestorePlaceAfterHistoryDrop`).
 
+These seven rules are **lint-only**. The linter enforces them as errors, and
+the default web build uses `react()`, `tailwindcss()` and the renderer
+security plugin with React Compiler off for Orkestrator's application sources.
+The maintainer decided on 2026-12-07 to keep this setup because the rules catch
+refs read or written during render, state set in effects, impure renders and
+mutated props. The measurement behind the decision is in
+[efficiency item 3002](../../plans/efficiency/3002-react-compiler-decision.md)
+(Notes): in annotation mode on the native chat shell and compose bar the
+compiler reduced component renders on the transcript paths by 3–4% with the
+same commit count. Production builds took 20% longer, hot updates to
+`NativeComposeBar.tsx` took 66% longer, and the first transform of the three
+target modules (`AgentNativeTab.controller.tsx`, `NativeChatShell.tsx` and
+`NativeComposeBar.tsx`) took 81% longer. The controller hit constructs
+unsupported by React Compiler 1.0 and was skipped.
+
+The experiment stays in the tree, off by default. Setting
+`ORKESTRATOR_REACT_COMPILER=annotation` makes `apps/web`'s Vite configs add
+the compiler for the measured components; the item's "How to repeat" section
+lists the packages to install outside the workspace, the web-test preload and
+the driver (`bun scripts/react-compiler-experiment/run.ts all --repeat 3`,
+from `apps/web`). Revisit the decision after the native agent controller is split into smaller components,
+since it is the component that would gain most and the compiler cannot
+compile it as written; repeat the measurement then rather than reusing these
+figures.
+
 The `jsx-a11y` plugin is not enabled. Its interaction rules reported 58
 findings that are real accessibility gaps, but fixing them means adding keyboard
 handlers, roles and focus targets to live UI — behaviour changes that belong in

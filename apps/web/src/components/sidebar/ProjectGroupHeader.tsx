@@ -18,6 +18,8 @@ import {
   coordinatorActivityLabel,
 } from "@/components/projects/CoordinatorActivityIcon";
 import { Button } from "@/components/ui/button";
+import { preloadCreateEnvironmentDialog } from "@/components/environments/LazyCreateEnvironmentFlowDialog";
+import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   ContextMenu,
@@ -29,6 +31,8 @@ import {
 import { HoverTooltipContent, useHoverTooltip } from "@/components/ui/hover-tooltip";
 import { RepositoryMemberContext } from "@/contexts/RepositoryMemberContext";
 import { cn } from "@/lib/utils";
+
+const newEnvironmentIntent = intentPreloadHandlers(preloadCreateEnvironmentDialog);
 
 /** What a project's context menu can do. Optional entries appear only where they apply. */
 export interface ProjectMenuActions {
@@ -225,7 +229,11 @@ export function ProjectGroupHeader({
             Repository settings
           </ContextMenuItem>
           <ContextMenuSeparator />
-          <ContextMenuItem disabled={!writable} onClick={menu.newEnvironment}>
+          <ContextMenuItem
+            disabled={!writable}
+            onClick={menu.newEnvironment}
+            {...newEnvironmentIntent}
+          >
             <Plus className="h-4 w-4 mr-2" />
             New environment
           </ContextMenuItem>
@@ -277,6 +285,7 @@ export function ProjectGroupHeader({
           event.currentTarget.blur();
           menu.newEnvironment();
         }}
+        {...newEnvironmentIntent}
         aria-label={newEnvironment.label}
         title={newEnvironment.title}
       >

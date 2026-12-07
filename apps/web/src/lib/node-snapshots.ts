@@ -726,6 +726,8 @@ interface CommandSnapshotRead {
   readonly nodeId: BackendId;
   settled: boolean;
   snapshot: NodeSnapshot | null;
+  /** Resolves (never rejects) once the read has answered or failed. */
+  readonly done: Promise<void>;
 }
 
 let commandRead: CommandSnapshotRead | null = null;
@@ -736,19 +738,45 @@ let commandRead: CommandSnapshotRead | null = null;
  * starts the command scope's services. Called once before the first render
  * (`renderer-entry.tsx`); nothing happens without a snapshot store, or on
  * a first-ever start (no id to read).
+ *
+ * Returns a promise that resolves once the read has settled, at once when
+ * there is nothing to read; startup holds the first render on it for a short
+ * budget (UI-performance item 1003). The read has no budget of its own: an
+ * answer is used whenever it lands before the services start
+ * (`hydrateCommandScopeFromSnapshot`), however long it took.
  */
-export function primeCommandScopeSnapshot(pageNodeId: BackendId = commandNodeIdFromPage()): void {
-  if (commandRead) return;
+export function primeCommandScopeSnapshot(
+  pageNodeId: BackendId = commandNodeIdFromPage(),
+): Promise<void> {
+  if (commandRead) return commandRead.done;
   const store = nodeSnapshotStore();
-  if (!store) return;
+  if (!store) return Promise.resolve();
   const nodeId = isProvisionalBackendId(pageNodeId) ? rememberedCommandNodeId() : pageNodeId;
-  if (!nodeId) return;
-  const read: CommandSnapshotRead = { nodeId, settled: false, snapshot: null };
+  if (!nodeId) return Promise.resolve();
+  let pending: Promise<NodeSnapshot | null>;
+  try {
+    // Started now, before the first render's own work.
+    pending = sharedRead(store, nodeId);
+  } catch (error) {
+    pending = Promise.reject(error);
+  }
+  const read: CommandSnapshotRead = {
+    nodeId,
+    settled: false,
+    snapshot: null,
+    done: pending.then(
+      (snapshot) => {
+        read.settled = true;
+        read.snapshot = snapshot;
+      },
+      (error: unknown) => {
+        log.warn("read-failed", { error: logErrorKind(error) });
+        read.settled = true;
+      },
+    ),
+  };
   commandRead = read;
-  void readNodeSnapshot(nodeId, NODE_SNAPSHOT_READ_BUDGET_MS, store).then((snapshot) => {
-    read.settled = true;
-    read.snapshot = snapshot;
-  });
+  return read.done;
 }
 
 /** Forgets the primed read. For tests. */

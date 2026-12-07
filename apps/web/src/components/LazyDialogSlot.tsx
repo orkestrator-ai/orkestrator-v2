@@ -30,6 +30,8 @@ export function LazyDialogSlot({
   label,
   onCancel,
   getReturnFocus,
+  onTypeAhead,
+  isLoading,
   children,
 }: {
   open: boolean;
@@ -37,6 +39,8 @@ export function LazyDialogSlot({
   label: string;
   onCancel: () => void;
   getReturnFocus?: () => HTMLElement | null;
+  isLoading: () => boolean;
+  onTypeAhead?: (value: string) => void;
   children: ReactNode;
 }) {
   const [mounted, setMounted] = useState(false);
@@ -49,6 +53,8 @@ export function LazyDialogSlot({
         open ? (
           <LazyDialogLoadingFallback
             label={label}
+            isLoading={isLoading}
+            onTypeAhead={onTypeAhead}
             onCancel={onCancel}
             getReturnFocus={getReturnFocus}
           />

@@ -101,43 +101,28 @@ export function AgentLaunchDialog({
   onConfirm,
 }: AgentLaunchDialogProps) {
   const { favorites, toggleFavorite, reorderFavorites } = useAgentModelFavorites();
-  const initialModel = firstModelFor(defaultAgent, catalog, preferredModels);
-  const [agent, setAgent] = useState<LaunchAgent>(defaultAgent);
-  const [model, setModel] = useState(initialModel);
-  const [reasoningEffort, setReasoningEffort] = useState(() =>
-    defaultEffortFor(defaultAgent, initialModel, catalog, preferredReasoningEfforts),
-  );
-  const [fastMode, setFastMode] = useState(() =>
-    defaultFastModeFor(defaultAgent, initialModel, catalog, preferredFastModes),
-  );
+  const [selection, setSelection] = useState<Omit<AgentLaunchSelection, "targetBranch">>();
   const [branch, setBranch] = useState(targetBranch ?? "");
   const wasOpenRef = useRef(false);
 
-  // Only the closed -> open edge reconfigures the dialog: a parent re-render
-  // that hands down a refreshed catalog must not discard a selection the user
-  // is in the middle of making. Layout so the first paint is already the
-  // Settings default rather than whatever the previous mount last showed.
+  // Reopening resets the form. While it is open, the picker follows catalogue
+  // defaults until the user changes a picker field; branch edits are independent.
   useLayoutEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
-    const nextModel = firstModelFor(defaultAgent, catalog, preferredModels);
-    setAgent(defaultAgent);
-    setModel(nextModel);
-    setReasoningEffort(
-      defaultEffortFor(defaultAgent, nextModel, catalog, preferredReasoningEfforts),
-    );
-    setFastMode(defaultFastModeFor(defaultAgent, nextModel, catalog, preferredFastModes));
+    setSelection(undefined);
     setBranch(targetBranch ?? "");
-  }, [
-    catalog,
-    defaultAgent,
-    open,
-    preferredFastModes,
-    preferredModels,
-    preferredReasoningEfforts,
-    targetBranch,
-  ]);
+  }, [open, targetBranch]);
+
+  const agent = selection?.agent ?? defaultAgent;
+  const model = selection?.model ?? firstModelFor(agent, catalog, preferredModels);
+  const reasoningEffort = selection
+    ? (selection.reasoningEffort ?? "default")
+    : defaultEffortFor(agent, model, catalog, preferredReasoningEfforts);
+  const fastMode = selection
+    ? selection.fastMode
+    : defaultFastModeFor(agent, model, catalog, preferredFastModes);
 
   const chosenBranch = editableTargetBranch ? branch.trim() : targetBranch;
   // The branch is interpolated into the agent's prompt and shell commands.
@@ -181,28 +166,33 @@ export function AgentLaunchDialog({
   // the new model id against the previously selected provider's catalog.
   const selectAgentModel = (nextModel: AgentModel) => {
     const previousFastMode = nextModel.platform === agent ? fastMode : undefined;
-    setAgent(nextModel.platform);
-    setModel(nextModel.id);
-    setReasoningEffort(
-      defaultEffortFor(nextModel.platform, nextModel.id, catalog, preferredReasoningEfforts),
-    );
-    setFastMode(
-      defaultFastModeFor(nextModel.platform, nextModel.id, catalog, {
+    setSelection({
+      agent: nextModel.platform,
+      model: nextModel.id,
+      reasoningEffort: defaultEffortFor(
+        nextModel.platform,
+        nextModel.id,
+        catalog,
+        preferredReasoningEfforts,
+      ),
+      fastMode: defaultFastModeFor(nextModel.platform, nextModel.id, catalog, {
         ...preferredFastModes,
         ...(typeof previousFastMode === "boolean"
           ? { [nextModel.platform]: previousFastMode }
           : {}),
       }),
-    );
+    });
   };
 
   const selectAgent = (nextAgent: LaunchAgent) => {
     if (nextAgent === agent) return;
     const nextModel = firstModelFor(nextAgent, catalog, preferredModels);
-    setAgent(nextAgent);
-    setModel(nextModel);
-    setReasoningEffort(defaultEffortFor(nextAgent, nextModel, catalog, preferredReasoningEfforts));
-    setFastMode(defaultFastModeFor(nextAgent, nextModel, catalog, preferredFastModes));
+    setSelection({
+      agent: nextAgent,
+      model: nextModel,
+      reasoningEffort: defaultEffortFor(nextAgent, nextModel, catalog, preferredReasoningEfforts),
+      fastMode: defaultFastModeFor(nextAgent, nextModel, catalog, preferredFastModes),
+    });
   };
 
   const isResolve = kind === "resolve-conflicts";
@@ -335,11 +325,28 @@ export function AgentLaunchDialog({
                 selectedReasoningLabel={
                   reasoningOptions.find((option) => option.id === effectiveEffort)?.label
                 }
-                onReasoningChange={setReasoningEffort}
+                onReasoningChange={(reasoningEffort) =>
+                  setSelection({
+                    agent,
+                    model: selectedModel?.id ?? model,
+                    reasoningEffort,
+                    fastMode,
+                  })
+                }
                 speedCapable={speedCapable}
                 fastModeAvailable={speedAvailable}
                 fastModeEnabled={speedAvailable ? (fastMode ?? false) : false}
-                onFastModeChange={speedAvailable ? setFastMode : undefined}
+                onFastModeChange={
+                  speedAvailable
+                    ? (fastMode) =>
+                        setSelection({
+                          agent,
+                          model: selectedModel?.id ?? model,
+                          reasoningEffort,
+                          fastMode,
+                        })
+                    : undefined
+                }
                 title="Choose agent, model, and reasoning"
                 className="min-h-11 w-full max-w-none justify-start border border-zinc-700/80 bg-zinc-900 py-2.5 text-sm text-zinc-100 md:max-w-none md:flex-1"
               />

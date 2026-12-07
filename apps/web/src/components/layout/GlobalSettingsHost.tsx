@@ -1,13 +1,10 @@
-import { lazy, useCallback, useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { LazyDialogLoadingFallback, LazyLoadBoundary } from "@/components/LazyLoadBoundary";
 import { useAccountMachineStore } from "@/components/settings/account-machine";
 import { onAppShortcut } from "@/lib/app-shortcuts";
 import { onGlobalSettingsCloseRequest, onGlobalSettingsRequest } from "@/lib/settings-navigation";
 import { useGlobalSettingsStore } from "@/stores/globalSettingsStore";
-
-const LazySettingsPage = lazy(async () => ({
-  default: (await import("@/components/settings/SettingsPage")).SettingsPage,
-}));
+import { LazySettingsPage } from "./lazy-settings-page";
 
 /**
  * Close Settings. The next visit follows the machine on screen again, rather
@@ -52,7 +49,12 @@ export function GlobalSettingsHost() {
   if (!open) return null;
   return (
     <LazyLoadBoundary
-      loadingFallback={<LazyDialogLoadingFallback label="Loading global settings…" />}
+      loadingFallback={
+        <LazyDialogLoadingFallback
+          label="Loading global settings…"
+          isLoading={LazySettingsPage.isLoading}
+        />
+      }
     >
       <LazySettingsPage
         open

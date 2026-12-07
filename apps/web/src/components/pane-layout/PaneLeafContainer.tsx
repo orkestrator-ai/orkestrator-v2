@@ -1,5 +1,4 @@
 import {
-  lazy,
   memo,
   useCallback,
   useEffect,
@@ -8,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { useDroppable } from "@dnd-kit/core";
 import { useShallow } from "zustand/react/shallow";
 import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
@@ -26,7 +26,12 @@ import { clearPersistedVirtuosoState } from "@/hooks/virtuoso-persisted-state";
 import { cancelTabLaunchFocus } from "@/lib/tab-launch";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { DraggableTabBar } from "./DraggableTabBar";
-import { TabLaunchShimmer, useEnvironmentTabLaunches } from "./TabLaunchShimmer";
+import {
+  TabLaunchShimmer,
+  useEnvironmentTabLaunches,
+  type TabShimmerSurface,
+} from "./TabLaunchShimmer";
+import { whenIdle } from "@/lib/idle-preload";
 import { DropZoneOverlay } from "./DropZoneOverlay";
 import { AgentMailBanner } from "@/components/agent-mail/AgentMailBanner";
 import {
@@ -45,42 +50,45 @@ import {
 } from "@/components/native-agent/LazyAgentNativeTab";
 import { DesignCanvasPaneTab, type EmbeddedAgentView } from "./DesignCanvasPaneTab";
 
-const LazyFileViewerTab = lazy(async () => ({
-  default: (await import("@/components/terminal/FileViewerTab")).FileViewerTab,
-}));
-const LazyClaudeTmuxChatTab = lazy(async () => ({
-  default: (await import("@/components/claude/ClaudeTmuxChatTab")).ClaudeTmuxChatTab,
-}));
-const LazyBuildChatTab = lazy(async () => ({
-  default: (await import("@/components/build-pipeline/BuildChatTab")).BuildChatTab,
-}));
-const LazyPipelineKeyInformationTab = lazy(async () => ({
-  default: (await import("@/components/build-pipeline/PipelineKeyInformationTab"))
-    .PipelineKeyInformationTab,
-}));
-const LazyMultiReviewTab = lazy(async () => ({
-  default: (await import("@/components/review/MultiReviewTab")).MultiReviewTab,
-}));
-const LazyPullRequestPaneTab = lazy(async () => ({
-  default: (await import("./PullRequestPaneTab")).PullRequestPaneTab,
-}));
-const LazyGraphDesignerTab = lazy(async () => ({
-  default: (await import("@/components/graph-designer/GraphDesignerTab")).GraphDesignerTab,
-}));
-const LazyGraphRunTab = lazy(async () => ({
-  default: (await import("@/components/graph-run/GraphRunTab")).GraphRunTab,
-}));
-const LazyAutoPipelineTab = lazy(async () => ({
-  default: (await import("@/components/review/AutoPipelineTab")).AutoPipelineTab,
-}));
-const LazyBrowserTab = lazy(async () => ({
-  default: (await import("@/components/browser/BrowserTab")).BrowserTab,
-}));
+const LazyFileViewerTab = lazyWithPreload(
+  async () => (await import("@/components/terminal/FileViewerTab")).FileViewerTab,
+);
+const LazyClaudeTmuxChatTab = lazyWithPreload(
+  async () => (await import("@/components/claude/ClaudeTmuxChatTab")).ClaudeTmuxChatTab,
+);
+const LazyBuildChatTab = lazyWithPreload(
+  async () => (await import("@/components/build-pipeline/BuildChatTab")).BuildChatTab,
+);
+const LazyPipelineKeyInformationTab = lazyWithPreload(
+  async () =>
+    (await import("@/components/build-pipeline/PipelineKeyInformationTab"))
+      .PipelineKeyInformationTab,
+);
+const LazyMultiReviewTab = lazyWithPreload(
+  async () => (await import("@/components/review/MultiReviewTab")).MultiReviewTab,
+);
+const LazyPullRequestPaneTab = lazyWithPreload(
+  async () => (await import("./PullRequestPaneTab")).PullRequestPaneTab,
+);
+const LazyGraphDesignerTab = lazyWithPreload(
+  async () => (await import("@/components/graph-designer/GraphDesignerTab")).GraphDesignerTab,
+);
+const LazyGraphRunTab = lazyWithPreload(
+  async () => (await import("@/components/graph-run/GraphRunTab")).GraphRunTab,
+);
+const LazyAutoPipelineTab = lazyWithPreload(
+  async () => (await import("@/components/review/AutoPipelineTab")).AutoPipelineTab,
+);
+const LazyBrowserTab = lazyWithPreload(
+  async () => (await import("@/components/browser/BrowserTab")).BrowserTab,
+);
 
-/** Fetch the agent tab's chunk while idle, so its first open waits for nothing. */
-function preloadAgentNativeTab(): void {
-  if (typeof requestIdleCallback !== "function") return;
-  requestIdleCallback(() => void loadAgentNativeTab().catch(() => undefined));
+/**
+ * Fetch the agent tab's chunk while idle, so its first open waits for nothing.
+ * Hosts without `requestIdleCallback` use the timer fallback. Returns a cancel.
+ */
+function preloadAgentNativeTab(): () => void {
+  return whenIdle(() => void loadAgentNativeTab().catch(() => undefined));
 }
 
 /**
@@ -249,10 +257,12 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
 
   // Check if this pane is focused (active in the layout)
   const isPaneFocused = activePaneId === pane.id;
+  // Each tab's placeholder takes the shape of the tab it stands for (plan
+  // item 1001): only an agent tab shows the composer outline.
   const renderTabFallback = useCallback(
-    (isVisible: boolean) => (
+    (isVisible: boolean, surface: TabShimmerSurface = "agent") => (
       <div className={cn("absolute inset-0", isVisible ? "z-10 pointer-events-auto" : "hidden")}>
-        <TabLaunchShimmer />
+        <TabLaunchShimmer surface={surface} />
       </div>
     ),
     [],
@@ -372,7 +382,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
             return (
               <LazyLoadBoundary
                 key={tab.id}
-                loadingFallback={renderTabFallback(isTabActive && isActive)}
+                loadingFallback={renderTabFallback(isTabActive && isActive, "file")}
                 renderError={renderTabError(isTabActive && isActive)}
               >
                 <LazyFileViewerTab
@@ -409,7 +419,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
                 isActive={isActive}
                 hiddenByLayout={hiddenByLayout}
                 ownsGlobalShortcuts={isTabActive && isActive && isPaneFocused}
-                loadingFallback={renderTabFallback(isTabActive && isActive)}
+                loadingFallback={renderTabFallback(isTabActive && isActive, "page")}
                 renderError={renderTabError(isTabActive && isActive)}
                 renderAgent={(embedded, data, view) =>
                   renderNativeAgentTab(embedded, data, { ...view, laidOut: true })
@@ -422,7 +432,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
             return (
               <LazyLoadBoundary
                 key={tab.id}
-                loadingFallback={renderTabFallback(isTabActive && isActive)}
+                loadingFallback={renderTabFallback(isTabActive && isActive, "graph")}
                 renderError={renderTabError(isTabActive && isActive)}
               >
                 <LazyGraphDesignerTab
@@ -439,7 +449,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
             return (
               <LazyLoadBoundary
                 key={tab.id}
-                loadingFallback={renderTabFallback(isTabActive && isActive)}
+                loadingFallback={renderTabFallback(isTabActive && isActive, "graph")}
                 renderError={renderTabError(isTabActive && isActive)}
               >
                 <LazyGraphRunTab
@@ -455,7 +465,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
             return (
               <LazyLoadBoundary
                 key={tab.id}
-                loadingFallback={renderTabFallback(isTabActive && isActive)}
+                loadingFallback={renderTabFallback(isTabActive && isActive, "page")}
                 renderError={renderTabError(isTabActive && isActive)}
               >
                 <LazyAutoPipelineTab
@@ -472,7 +482,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
             return (
               <LazyLoadBoundary
                 key={tab.id}
-                loadingFallback={renderTabFallback(isTabActive && isActive)}
+                loadingFallback={renderTabFallback(isTabActive && isActive, "page")}
                 renderError={renderTabError(isTabActive && isActive)}
               >
                 <LazyPullRequestPaneTab
@@ -490,7 +500,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
             return (
               <LazyLoadBoundary
                 key={tab.id}
-                loadingFallback={renderTabFallback(isTabActive && isActive)}
+                loadingFallback={renderTabFallback(isTabActive && isActive, "browser")}
                 renderError={renderTabError(isTabActive && isActive)}
               >
                 <LazyBrowserTab
@@ -587,7 +597,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
                 )}
               >
                 <LazyLoadBoundary
-                  loadingFallback={renderTabFallback(isTabActive && isActive)}
+                  loadingFallback={renderTabFallback(isTabActive && isActive, "page")}
                   renderError={renderTabError(isTabActive && isActive)}
                 >
                   <LazyPipelineKeyInformationTab data={tab.keyInformationTabData} />
@@ -610,7 +620,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
                   isVisible={isTabActive && isActive}
                   ownsGlobalShortcuts={isTabActive && isActive && isPaneFocused}
                   refreshRequestId={tabRefreshRequestIds.get(tab.id) ?? 0}
-                  loadingFallback={renderTabFallback(isTabActive && isActive)}
+                  loadingFallback={renderTabFallback(isTabActive && isActive, "page")}
                   renderError={renderTabError(isTabActive && isActive)}
                 />
               </div>

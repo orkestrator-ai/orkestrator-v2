@@ -1,9 +1,15 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, mock, test } from "bun:test";
 import type { BrowserWindowConstructorOptions, MenuItemConstructorOptions } from "electron";
 import { PRODUCT_NAME } from "../../backend/src/core/constants";
-import { createMainWindow, isTrustedRendererUrl, loadMainWindowRenderer } from "../electron/window";
+import {
+  createMainWindow,
+  isTrustedRendererUrl,
+  loadMainWindowRenderer,
+  MAIN_WINDOW_BACKGROUND_COLOR,
+} from "../electron/window";
 import {
   applyDesktopTitleBarInset,
   DARWIN_TITLE_BAR_INSET,
@@ -115,6 +121,7 @@ describe("createMainWindow", () => {
       height: 900,
       minWidth: 800,
       minHeight: 600,
+      backgroundColor: MAIN_WINDOW_BACKGROUND_COLOR,
       webPreferences: {
         preload: path.join("/app/apps/desktop/dist/electron", "preload.js"),
         contextIsolation: true,
@@ -137,6 +144,15 @@ describe("createMainWindow", () => {
         "console-message",
       ]),
     );
+  });
+
+  test("paints the app's own background colour before the first document does", () => {
+    // UI-performance item 1003 (LA-3): the colour the renderer paints, so the
+    // window shows no white frame between creation and the document's paint.
+    const css = readFileSync(path.join(import.meta.dir, "../../web/src/index.css"), "utf8");
+    const background = /--color-background:\s*(#[0-9a-f]{6})\s*;/i.exec(css)?.[1];
+    expect(background).toBeDefined();
+    expect(MAIN_WINDOW_BACKGROUND_COLOR.toLowerCase()).toBe(background!.toLowerCase());
   });
 
   test("uses hiddenInset and a traffic-light gutter only on darwin", async () => {

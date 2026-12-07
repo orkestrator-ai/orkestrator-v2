@@ -424,8 +424,11 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   [PDF attachment previews](transcript-artifacts-runtime.md#pdf-attachment-previews)),
   or metadata only over 100 pages / 20 MiB, without a worker, or for
   inline-only bytes; Download original always remains.
-  Markdown images reserve a bounded 4:3 box until bytes load, then their
-  header dimensions (PNG/GIF/JPEG) as `width`/`height`; states are distinct
+  Markdown images can declare placeholder dimensions in the optional title,
+  for example `![Diagram](diagram.png "size=640x360")`. The placeholder uses
+  declared or previously observed dimensions when available and a bounded
+  4:3 box otherwise. Once bytes arrive, the viewer uses the image header
+  dimensions (PNG/GIF/JPEG) as `width`/`height`. States are distinct
   (pending, blocked, denied, unavailable with Retry, too large, unsupported
   or over the 40-megapixel decode ceiling, decode failed) and failures keep
   the alt text and permitted actions. File-preview video and audio read no

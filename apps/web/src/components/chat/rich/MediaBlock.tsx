@@ -15,8 +15,11 @@ import { artifactFilename, downloadBase64 } from "@/lib/chat/artifact-download";
 import {
   checkLoadedImage,
   IMAGE_DECODE_MAX_MEGAPIXELS,
-  MEDIA_PLACEHOLDER_ASPECT_RATIO,
+  knownMediaDimensions,
+  mediaDimensionsFromAttributes,
   mediaLoadFailure,
+  mediaPlaceholderBox,
+  rememberMediaDimensions,
   type MediaDimensions,
 } from "@/lib/chat/media-presentation";
 import { dataUrlBase64, dataUrlMime, fileExtension } from "@/lib/chat/rich-markdown/media-types";
@@ -160,22 +163,40 @@ function useNearViewport(ref: RefObject<HTMLElement | null>, enabled: boolean): 
  * message keeps the version it first showed, with a corner label when that
  * may not be the version it was written against.
  *
- * Layout: a bounded aspect-ratio placeholder until bytes arrive, then the
- * intrinsic size from the image header (width/height attributes) so the box
- * is right before the browser decodes. Pending, blocked, denied, unavailable,
+ * Layout: until bytes arrive, a placeholder with the image's own aspect ratio
+ * when its size is known (its width/height attributes, or the size this window
+ * saw the last time it showed the image), within the transcript's maximum
+ * image height; a bounded 4:3 box otherwise. Then the intrinsic size from the
+ * image header so the box is right before the browser decodes. Pending, blocked, denied, unavailable,
  * too large, unsupported and failed decoding each have their own visible
  * text; a failed image keeps its alt text and the file actions that remain
  * permitted (download bytes already held, open a remote original, retry).
  */
-export function MarkdownImage(props: { src?: string; alt?: string; title?: string }) {
+export function MarkdownImage(props: MarkdownImageProps) {
   const { containerId } = useContext(MediaScopeContext);
   const identity = useRichMessageIdentity();
   const scope = useRichTranscriptScope();
   const key = JSON.stringify([props.src, containerId, identity, scope]);
-  return <MarkdownImageSource key={key} {...props} />;
+  return <MarkdownImageSource key={key} sizeKey={key} {...props} />;
 }
 
-function MarkdownImageSource({ src, alt, title }: { src?: string; alt?: string; title?: string }) {
+interface MarkdownImageProps {
+  src?: string;
+  alt?: string;
+  title?: string;
+  /** Declared size, when the source gives one; sizes the placeholder. */
+  width?: number | string;
+  height?: number | string;
+}
+
+function MarkdownImageSource({
+  src,
+  alt,
+  title,
+  width,
+  height,
+  sizeKey,
+}: MarkdownImageProps & { sizeKey: string }) {
   const { containerId } = useContext(MediaScopeContext);
   const loadToolDetails = useContext(ToolDetailLoaderContext);
   const messageId = useRichMessageIdentity()?.messageId;
@@ -323,8 +344,12 @@ function MarkdownImageSource({ src, alt, title }: { src?: string; alt?: string; 
   }
 
   const dimensions = state.status === "ready" ? state.dimensions : null;
-  // Until the browser has the image, an unknown size keeps a bounded box.
+  // Until the browser has the image, the box takes the size the image is
+  // known to have, or a bounded 4:3 box.
   const placeholder = !dimensions && !(state.status === "ready" && state.decoded);
+  const placeholderDimensions = placeholder
+    ? (mediaDimensionsFromAttributes(width, height) ?? knownMediaDimensions(sizeKey))
+    : null;
 
   return (
     <>
@@ -340,9 +365,7 @@ function MarkdownImageSource({ src, alt, title }: { src?: string; alt?: string; 
           const index = items.findIndex((item) => item.element() === buttonRef.current);
           if (index >= 0) setGalleryOpen({ items, index });
         }}
-        style={
-          placeholder ? { aspectRatio: MEDIA_PLACEHOLDER_ASPECT_RATIO, width: "10rem" } : undefined
-        }
+        style={placeholder ? mediaPlaceholderBox(placeholderDimensions) : undefined}
         className={cn(
           "relative my-1 inline-block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-border align-top focus-hairline",
           !url && "animate-pulse bg-muted/50 motion-reduce:animate-none",
@@ -361,13 +384,15 @@ function MarkdownImageSource({ src, alt, title }: { src?: string; alt?: string; 
             style={
               dimensions ? { aspectRatio: `${dimensions.width} / ${dimensions.height}` } : undefined
             }
-            onLoad={() =>
+            onLoad={(event) => {
+              const { naturalWidth, naturalHeight } = event.currentTarget;
+              rememberMediaDimensions(sizeKey, naturalWidth, naturalHeight);
               setState((current) =>
                 current.status === "ready" && current.url === url
                   ? { ...current, decoded: true }
                   : current,
-              )
-            }
+              );
+            }}
             onError={() =>
               setState(
                 remote

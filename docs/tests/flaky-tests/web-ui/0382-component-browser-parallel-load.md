@@ -820,3 +820,32 @@ Against the 150 failures of the 2026-11-15 omarchy-hp run (30 s budget, six work
   empty-anchor assertion. Its cause remains unconfirmed.
 - **Recurrence check.** `mise run flaky:recurrence -- 0382 --base a6acb1ed3664794fd129b2cb9006abc9b0c806b4 --registry-ref origin/main`
   reported `open`.
+
+## Observation 2026-12-07 (loading primitives review)
+
+Review preparation at `a03b68546864101ed982f7963636c2c22dc67393`, base
+`8c206a56f3e1489958ed343f6a007d7662edd3c0`, ran
+`mise run test:logged -- --name browser -- mise run test:browser` with eight
+workers. Playwright reported 2,064 passed, four failed, two flaky and 166
+skipped in 17.8 minutes. The following cases passed the runner's retry:
+
+- Mobile `e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the Machine
+  list inside Tools and returns focus on dismissal”. The Machine combobox
+  remained unfocused at the 30-second assertion deadline.
+- Desktop `e2e/TranscriptArrival.spec.ts:288`, “content updates and another
+  append preserve an active entrance and following”. Four samples showed the
+  entrance animating, and the test expected more than four.
+
+Each complete owner then exited successfully with one worker and no retries.
+The commands used the repository's free-port launcher:
+
+```sh
+mise run test:logged -- --name findings-machine-owner -- env PLAYWRIGHT_HTML_OPEN=never bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/ProjectMachineSwitcher.spec.ts --workers=1 --retries=0 --reporter=line --output=output/playwright/findings-machine
+mise run test:logged -- --name findings-arrival-owner -- env PLAYWRIGHT_HTML_OPEN=never bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/TranscriptArrival.spec.ts --workers=1 --retries=0 --reporter=line --output=output/playwright/findings-arrival
+```
+
+The owner runs took 13.0 seconds and 50.3 seconds respectively. The initial
+diagnostics are in `validation-07.stderr.txt` in review package directory
+`review-validation-c71c7d45-ad8a-4917-91fd-92d75fa274ef`. The recurrence check
+reported case 0382 open. The cause of either intermittent assertion remains
+unconfirmed.

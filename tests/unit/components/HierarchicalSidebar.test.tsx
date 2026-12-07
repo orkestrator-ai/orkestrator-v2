@@ -99,6 +99,10 @@ const getContainerGitHubCredentialStatusMock = mock(async () => ({
 const renameEnvironmentFromPromptMock = mock(async () => {});
 const updateEnvironmentMock = mock(() => {});
 const startEnvironmentMock = mock(async (): Promise<void> => undefined);
+const loadProjectsMock = mock(async () => {
+  appCommandStore(projectStore).getState().setProjects([]);
+  appCommandStore(projectStore).setState({ error: null });
+});
 const loadEnvironmentsMock = mock(async () => {});
 const deleteEnvironmentMock = mock(async (_environmentId: string) => {});
 const stopEnvironmentMock = mock(async () => {});
@@ -135,6 +139,7 @@ mock.module("@/hooks/useProjects", () => ({
     arrangeProjectsByIntent: arrangeProjectsMock,
     validateGitUrl: mock(async () => true),
     isLoading: projectsLoadingValue,
+    loadProjects: loadProjectsMock,
   }),
 }));
 
@@ -369,6 +374,7 @@ describe("HierarchicalSidebar", () => {
     appCommandStore(environmentStore).setState({
       environments: [],
       deletingEnvironments: new Set(),
+      failedInitialProjectIds: new Set(),
     });
     appCommandStore(projectStore).setState({
       projects: [],
@@ -692,7 +698,7 @@ describe("HierarchicalSidebar", () => {
     projectsLoadingValue = true;
     view.rerender(<HierarchicalSidebar />);
     expect(screen.getByTestId("sidebar-list-content").className).toBe("py-2");
-    expect(screen.getByText("Loading projects...")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading projects" })).toBeTruthy();
   });
 
   test("shows ordered project creation, environment count, and waiting count in the activity bar", async () => {
@@ -1466,7 +1472,7 @@ describe("HierarchicalSidebar", () => {
     projectsValue = [];
     projectsLoadingValue = true;
     const loadingView = renderInAppCommandScope(<HierarchicalSidebar />);
-    expect(screen.getByText("Loading projects...")).toBeTruthy();
+    expect(screen.getByRole("status", { name: "Loading projects" })).toBeTruthy();
     expect(screen.queryByText("No projects yet") === null).toBe(true);
 
     loadingView.unmount();
@@ -1474,6 +1480,71 @@ describe("HierarchicalSidebar", () => {
     renderInAppCommandScope(<HierarchicalSidebar />);
     expect(screen.getByText("No projects yet")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add your first project" })).toBeTruthy();
+  });
+
+  test("shows skeleton rows, not the first-project prompt, before the first project read answers", () => {
+    projectsValue = [];
+    projectsLoadingValue = false;
+    appCommandStore(projectStore).setState({ hasLoaded: false, error: null });
+    const view = renderInAppCommandScope(<HierarchicalSidebar />);
+    expect(screen.getByRole("status", { name: "Loading projects" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add your first project" }) === null).toBe(true);
+    expect(screen.queryByText("No projects yet") === null).toBe(true);
+
+    act(() => appCommandStore(projectStore).setState({ hasLoaded: true }));
+    view.rerender(<HierarchicalSidebar />);
+    expect(screen.queryByRole("status", { name: "Loading projects" }) === null).toBe(true);
+    expect(screen.getByRole("button", { name: "Add your first project" })).toBeTruthy();
+  });
+
+  test("a failed first project read offers retry before showing an empty list", async () => {
+    projectsValue = [];
+    appCommandStore(projectStore).setState({ hasLoaded: false, error: "offline" });
+    renderInAppCommandScope(<HierarchicalSidebar />);
+    expect(screen.queryByRole("status", { name: "Loading projects" }) === null).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain("Could not load projects");
+    expect(screen.queryByText("No projects yet") === null).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No projects yet")).toBeTruthy();
+  });
+
+  for (const recovered of [[], [createdEnvironment]]) {
+    test(`retries a failed initial environment read with ${recovered.length} rows`, async () => {
+      environmentsValue = [];
+      useUIChromeStore.getState().setEnvironmentSortMode("activity");
+      const store = appCommandStore(environmentStore);
+      store.setState({ authoritativeProjectIds: new Set() });
+      const view = renderInAppCommandScope(<HierarchicalSidebar />);
+      await waitFor(() => expect(loadEnvironmentsMock).toHaveBeenCalled());
+      act(() => store.getState().markInitialProjectReadFailed(project.id));
+      loadEnvironmentsMock.mockImplementationOnce(async () => {
+        environmentsValue = recovered;
+        store.getState().mergeEnvironmentsForProject(project.id, recovered, true);
+      });
+      expect(screen.getByRole("alert").textContent).toContain("Could not load environments");
+      expect(screen.queryByText("No environments yet") === null).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      view.rerender(<HierarchicalSidebar />);
+      expect(await screen.findByText(recovered[0]?.name ?? "No environments yet")).toBeTruthy();
+    });
+  }
+
+  test("the activity list shows skeleton rows until every project's environments are read", () => {
+    environmentsValue = [];
+    act(() => useUIChromeStore.getState().setEnvironmentSortMode("activity"));
+    appCommandStore(environmentStore).setState({ authoritativeProjectIds: new Set() });
+    const view = renderInAppCommandScope(<HierarchicalSidebar />);
+    expect(screen.getByRole("status", { name: "Loading environments" })).toBeTruthy();
+    expect(screen.queryByText("No environments yet") === null).toBe(true);
+
+    act(() =>
+      appCommandStore(environmentStore).setState({
+        authoritativeProjectIds: new Set([project.id]),
+      }),
+    );
+    view.rerender(<HierarchicalSidebar />);
+    expect(screen.queryByRole("status", { name: "Loading environments" }) === null).toBe(true);
+    expect(screen.getByText("No environments yet")).toBeTruthy();
   });
 
   test("clears multi-selection only when Escape is pressed", () => {

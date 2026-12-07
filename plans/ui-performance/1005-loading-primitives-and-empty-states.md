@@ -3,11 +3,11 @@ id: 1005
 title: "Loading primitives, empty states and the Kanban board"
 phase: 1
 plan: "LZ-6, LZ-7, LZ-8b, NV-7, FB-7"
-status: not-started
+status: done
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline"
+branch: "20261207-203111-2f61a2394808"
 pr: ""
 updated: 2026-12-07
 ---
@@ -40,23 +40,23 @@ appears when it is created.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **LZ-7.** Add `components/ui/skeleton.tsx` (check shadcn/ui's current skeleton first) and a hook `useDelayedFlag(active, { delayMs, minVisibleMs })` that turns true only after the delay and stays true for the minimum time. Move the private helper in `CreateEnvironmentDialog.tsx` onto it.
-- [ ] **LZ-7.** Write the rule into [`docs/development/agent-testing.md`](../../docs/development/agent-testing.md) or the UI section of `AGENTS.md`, whichever the maintainer prefers (Decision 2): last known content first; else a skeleton shaped like the content; a spinner only for an action in progress, and only after the delay.
-- [ ] **LZ-6.** Gate the sidebar's and the activity list's first-run empty states on `hasLoaded`. Before that, show skeleton rows, unless the snapshot has already supplied rows.
-- [ ] **NV-7.** Keep tasks per project for a small number of recent projects and revalidate on mount. Render a column skeleton when a project has nothing cached, and the empty column state only once the load has finished.
-- [ ] **FB-7.** Insert a new ticket at once under a temporary id and replace it with the backend's record. Remove a deleted ticket at once. Append a comment at once. On failure roll back and toast, as drag and drop already does.
-- [ ] **LZ-8b.** Size the image placeholder from the width and height the row already carries, within the existing maximum height.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] **LZ-7.** Add `components/ui/skeleton.tsx` (check shadcn/ui's current skeleton first) and a hook `useDelayedFlag(active, { delayMs, minVisibleMs })` that turns true only after the delay and stays true for the minimum time. Move the private helper in `CreateEnvironmentDialog.tsx` onto it.
+- [x] **LZ-7.** Write the rule into [`docs/development/agent-testing.md`](../../docs/development/agent-testing.md) or the UI section of `AGENTS.md`, whichever the maintainer prefers (Decision 2): last known content first; else a skeleton shaped like the content; a spinner only for an action in progress, and only after the delay.
+- [x] **LZ-6.** Gate the sidebar's and the activity list's first-run empty states on `hasLoaded`. Before that, show skeleton rows, unless the snapshot has already supplied rows.
+- [x] **NV-7.** Keep tasks per project for a small number of recent projects and revalidate on mount. Render a column skeleton when a project has nothing cached, and the empty column state only once the load has finished.
+- [x] **FB-7.** Insert a new ticket at once under a temporary id and replace it with the backend's record. Remove a deleted ticket at once. Append a comment at once. On failure roll back and toast, as drag and drop already does.
+- [x] **LZ-8b.** Size the image placeholder from the width and height the row already carries, within the existing maximum height.
 
 ## Tests
 
-- [ ] `useDelayedFlag` stays false for a load shorter than the delay and stays true for the minimum time once shown.
-- [ ] The sidebar renders no "add your first project" before `hasLoaded`, and renders it after a load that returns nothing.
-- [ ] Returning to a project's board renders its cached cards before the read resolves.
-- [ ] A board with nothing cached renders the skeleton, not "Drop tasks here", while loading.
-- [ ] A created ticket is in the board before `addKanbanTask` resolves and is removed, with a toast, when it rejects.
-- [ ] A late answer for a project the user has left does not replace the current board (the store's existing `currentProjectId` guard).
-- [ ] The image placeholder has the image's aspect ratio before the bytes arrive.
+- [x] `useDelayedFlag` stays false for a load shorter than the delay and stays true for the minimum time once shown.
+- [x] The sidebar renders no "add your first project" before `hasLoaded`, and renders it after a load that returns nothing.
+- [x] Returning to a project's board renders its cached cards before the read resolves.
+- [x] A board with nothing cached renders the skeleton, not "Drop tasks here", while loading.
+- [x] A created ticket is in the board before `addKanbanTask` resolves and is removed, with a toast, when it rejects.
+- [x] A late answer for a project the user has left does not replace the current board (the store's existing `currentProjectId` guard).
+- [x] The image placeholder has the image's aspect ratio before the bytes arrive.
 
 ## Invariants to keep
 
@@ -77,8 +77,8 @@ appears when it is created.
 
 ## Done when
 
-- [ ] The two primitives exist and the views this item touches use them.
-- [ ] The images listed above are in the pull request.
+- [x] The two primitives exist and the views this item touches use them.
+- [x] The images listed above are in the pull request.
 
 ## Validation
 
@@ -89,4 +89,47 @@ desktop and narrow viewport. Review preparation runs `mise run test`.
 
 ## Notes
 
-None yet.
+Built on 2026-12-07 against `main` at `8c206a56f`.
+
+**Drift found when re-opening the cited sites.** None of the cited code had
+moved. Two facts differed from the plan's wording:
+
+- LZ-6: the sidebar showed "Loading projects..." text only while
+  `isLoading` was true, so the window before the first read starts (store
+  `isLoading: false`, `hasLoaded: false`) showed "No projects yet" with
+  "Add your first project", as the report says. The environment store has no
+  `hasLoaded`; its per-project `authoritativeProjectIds` (already used by
+  `useBoundMachineView`) is the equivalent, so the activity list waits for
+  every project's list to be read.
+- LZ-8b: Markdown images can declare dimensions in the optional title, for
+  example `![Diagram](diagram.png "size=640x360")`. The transcript reserves space
+  for those dimensions on the first render. Undeclared images use the last
+  measured dimensions when available (up to 512 images), then fall back to a
+  bounded 4:3 box.
+
+**Decisions taken** (the plan's recommended options):
+
+1. NV-7: four boards are kept (`MAX_CACHED_KANBAN_BOARDS`), the open one
+   included, least recently opened dropped first. A late answer for a board
+   the user left refreshes only that board's existing cache entry.
+2. LZ-7: the rule is in `AGENTS.md`, "UI Components" → "Loading states".
+
+**How the rest was built.**
+
+- Skeletons appear at once rather than through `useDelayedFlag`: they stand
+  in for blank space, not content, and delaying them would only leave the
+  space blank for longer. The hook is for spinners and progress labels; the
+  create-environment dialog's "Connecting to …" label uses it.
+- FB-7: a new ticket is shown under a `pending-ticket:` id as a
+  non-interactive card (no open, drag, menu or link) until the backend
+  answers. Pending cards live outside the shared ticket list. Graph launch and
+  schedules also reject a temporary ID in a draft. A deleted ticket leaves at once and a refresh during the
+  delete does not bring it back; a failed delete puts it back with a toast. A
+  comment shows at once marked "Saving…" (no delete button while its id is
+  temporary); a failure removes it, toasts and puts the text back in the
+  submitting ticket’s comment box. A failed create toasts once from the store; the dialog's own
+  "Failed to create task" toast was removed so it is not doubled, and its
+  draft keeps what was typed.
+- The board shows column skeletons only while it has nothing for the project
+  (`tasksSource: "none"`); a failed read with cached cards keeps them and says
+  they are from the last visit.

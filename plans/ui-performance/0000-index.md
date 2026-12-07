@@ -133,7 +133,7 @@ second.
 | 1002 | [1002-acknowledge-actions.md](1002-acknowledge-actions.md) | not-started | — | FB-3, FB-4, FB-8, FB-9, FB-10d, FB-10f | Stop shows "Stopping…" at once; the model and mode pickers are optimistic; the pipeline composer stops wiping typed text; tooltips share one provider; mail banner buttons get a busy state; approval cards stop waiting on a refresh. |
 | 1003 | [1003-launch-polish.md](1003-launch-polish.md) | done | — | LA-3, LA-4, LA-5 | Give the main window a background colour; render before the model catalogue arrives; preload the renderer chunk during the startup round trips. |
 | 1004 | [1004-terminal-drag-find-and-paint.md](1004-terminal-drag-find-and-paint.md) | not-started | — | IN-2, IN-4, IN-6c | Send a terminal resize only when the size changed; build the find index when idle; drop the full-window blur under modal overlays and cheapen two always-on animations. |
-| 1005 | [1005-loading-primitives-and-empty-states.md](1005-loading-primitives-and-empty-states.md) | not-started | — | LZ-6, LZ-7, LZ-8b, NV-7, FB-7 | Add a shared skeleton and a delayed-loading hook; gate first-run empty states on "loaded"; keep Kanban tasks per project and add tickets optimistically; size the image placeholder. |
+| 1005 | [1005-loading-primitives-and-empty-states.md](1005-loading-primitives-and-empty-states.md) | done | — | LZ-6, LZ-7, LZ-8b, NV-7, FB-7 | Add a shared skeleton and a delayed-loading hook; gate first-run empty states on "loaded"; keep Kanban tasks per project and add tickets optimistically; size the image placeholder. |
 
 ## Phase 2: medium projects
 

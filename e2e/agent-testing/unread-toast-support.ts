@@ -20,56 +20,62 @@ import { expect, type BrowserContext, type Locator, type Page } from "@playwrigh
  */
 
 const TOAST_SELECTOR = "[data-sonner-toast]";
+const TITLE_SELECTOR = "[data-title]";
+const DESCRIPTION_SELECTOR = "[data-description]";
+const UNREAD_TITLE =
+  /^(Agent finished|Agent stopped with an error|Agent ready for input|Agent needs your input|Agent asked a question|Terminal agent finished|Marked unread|Setup needs your approval|New activity)$/;
+
+type RecordedToast = { title: string; description: string };
 
 declare global {
   interface Window {
-    __orkestratorToastTexts?: string[];
+    __orkestratorToasts?: RecordedToast[];
   }
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function unreadToastDescription(environmentName: string): RegExp {
+  const escaped = environmentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped}: `);
 }
 
-/**
- * Matches the toast's description, `<environment>: <reason copy>`. The title
- * comes straight before it in the toast's text, with no space between.
- */
-export function unreadToastDescription(environmentName: string): RegExp {
-  return new RegExp(`${escapeRegExp(environmentName)}: `);
-}
-
-/** The unread toast for `environmentName`, wherever the Toaster renders it. */
-export function unreadToast(page: Page, environmentName: string): Locator {
-  return page.locator(TOAST_SELECTOR).filter({ hasText: unreadToastDescription(environmentName) });
-}
-
-/**
- * Records the text of every toast each page of `context` shows, from the
- * start of each load. Call before the first page loads the app.
- */
-export async function recordToasts(context: BrowserContext): Promise<void> {
-  await context.addInitScript((selector: string) => {
-    if (window.__orkestratorToastTexts) return;
-    const texts: string[] = [];
-    window.__orkestratorToastTexts = texts;
-    const recorded = new WeakSet<Element>();
-    const scan = () => {
-      for (const element of document.querySelectorAll(selector)) {
-        if (recorded.has(element)) continue;
-        const text = element.textContent ?? "";
-        // Sonner may insert the element before its content.
-        if (!text.trim()) continue;
-        recorded.add(element);
-        texts.push(text);
-      }
-    };
-    new MutationObserver(scan).observe(document, {
-      childList: true,
-      subtree: true,
-      characterData: true,
+function unreadToast(page: Page, environmentName: string): Locator {
+  return page
+    .locator(TOAST_SELECTOR)
+    .filter({ has: page.locator(TITLE_SELECTOR).filter({ hasText: UNREAD_TITLE }) })
+    .filter({
+      has: page.locator(DESCRIPTION_SELECTOR).filter({
+        hasText: unreadToastDescription(environmentName),
+      }),
     });
-  }, TOAST_SELECTOR);
+}
+
+/** Records toast titles and descriptions from the start of each document. */
+export async function recordToasts(context: BrowserContext): Promise<void> {
+  await context.addInitScript(
+    ({ toast, title: titleSelector, description: descriptionSelector }) => {
+      if (window.__orkestratorToasts) return;
+      const toasts: RecordedToast[] = [];
+      window.__orkestratorToasts = toasts;
+      const recorded = new WeakSet<Element>();
+      const scan = () => {
+        for (const element of document.querySelectorAll(toast)) {
+          if (recorded.has(element)) continue;
+          const title = element.querySelector(titleSelector)?.textContent?.trim();
+          const description = element.querySelector(descriptionSelector)?.textContent?.trim();
+          // Sonner may insert the element before its content.
+          if (!title || !description) continue;
+          recorded.add(element);
+          toasts.push({ title, description });
+        }
+      };
+      new MutationObserver(scan).observe(document, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    },
+    { toast: TOAST_SELECTOR, title: TITLE_SELECTOR, description: DESCRIPTION_SELECTOR },
+  );
 }
 
 /**
@@ -77,41 +83,36 @@ export async function recordToasts(context: BrowserContext): Promise<void> {
  * loaded. Needs {@link recordToasts}.
  */
 export async function unreadToastsShown(page: Page, environmentName: string): Promise<number> {
-  const texts = await page.evaluate(() => window.__orkestratorToastTexts);
-  if (!texts) throw new Error("recordToasts was not installed before the page loaded");
+  const toasts = await page.evaluate(() => window.__orkestratorToasts);
+  if (!toasts) throw new Error("recordToasts was not installed before the page loaded");
   const description = unreadToastDescription(environmentName);
-  return texts.filter((text) => description.test(text)).length;
+  return toasts.filter(
+    (toast) => UNREAD_TITLE.test(toast.title) && description.test(toast.description),
+  ).length;
 }
 
 /**
  * Dismisses the unread toast for `environmentName` after it was selected.
  *
- * - `expected`: whether the environment was unread before the selection, as
- *   the backend reported it (`get_environment`) before selecting, or before
- *   loading a page that restores the selection. The toast is then waited for.
- * - `shownBefore`: {@link unreadToastsShown} just before the selection, or 0
- *   when the page loaded since, so a toast shown on that load counts.
- *
- * A toast still on screen is dismissed by clicking its body, which the app's
- * Toaster (`apps/web/src/components/ui/sonner.tsx`) maps to `toast.dismiss`.
- * The call returns once no unread toast for the environment remains, with
- * how many it saw shown since `shownBefore` and whether one was still on
- * screen to click away.
+ * Waits until the selected renderer sees a read environment or has recorded
+ * a matching toast since `shownBefore` (0 for a page that just loaded). An
+ * earlier backend snapshot can become stale when another window marks it read.
+ * Clicks the toast body through the app's dismiss handler if it is still visible.
  */
 export async function dismissUnreadToast(
   page: Page,
   environmentName: string,
-  options: { expected: boolean; shownBefore: number; timeoutMs?: number },
+  options: { activationIsRead: () => Promise<boolean>; shownBefore: number },
 ): Promise<{ shown: number; clicked: boolean }> {
-  const timeout = options.timeoutMs ?? 30_000;
-  if (options.expected) {
-    await expect
-      .poll(() => unreadToastsShown(page, environmentName), {
-        timeout,
-        message: `the unread toast for ${environmentName}`,
-      })
-      .toBeGreaterThan(options.shownBefore);
-  }
+  const timeout = 30_000;
+  await expect
+    .poll(
+      async () =>
+        (await unreadToastsShown(page, environmentName)) > options.shownBefore ||
+        (await options.activationIsRead()),
+      { timeout, message: `the unread state or toast for ${environmentName}` },
+    )
+    .toBe(true);
   const toast = unreadToast(page, environmentName);
   let clicked = false;
   if (await toast.first().isVisible()) {

@@ -593,27 +593,35 @@ panel header, and Sonner keeps a toast open while the pointer is on it, so a
 retried click on the Changes tab never got through (to-do 8348, retired
 2026-12-07). The spec now uses `e2e/agent-testing/unread-toast-support.ts`:
 
-- `recordToasts` keeps a per-page list of every toast shown since the page
-  loaded. A load that restores the selected environment shows its toast
-  before the spec clicks anything, and the toast can expire before the spec
-  looks for it.
-- Before each selection the spec reads whether the backend holds the
-  environment unread (`get_environment`), before the page load when the
-  selection follows one.
-- `dismissUnreadToast` then waits for the toast when one is due, clicks it
-  away if it is still on screen and checks none is left. Each selection is
-  annotated `unread-toast` with what it saw.
+- `recordToasts` records unread notification titles and descriptions from
+  document start. A load that restores the selection can show a toast that
+  expires before the spec inspects it.
+- The spec reads the environment's unread revision before selection or
+  navigation. `dismissUnreadToast` waits for a matching toast in that page
+  or for the selected renderer to see a read row at that revision or later.
+  Another window can acknowledge unread work between the sample and activation.
+- The helper clicks any matching live toast and checks that it is gone. Each
+  selection records what it saw in an `unread-toast` annotation.
 
-Another spec that clicks near the top right after an environment switch should
-use the same helpers rather than a forced click or a longer timeout. To check
-the order dependence, run the fake-engine cells and the Files spec on one
-fresh profile (`--fixture-environments local,container --agent-platforms
-cursor,pi`, no credentials):
+To check the order dependence, start a fresh disposable profile. Substitute
+a unique profile name if this name is already in use.
 
 ```bash
-ORKESTRATOR_AGENT_TEST_PROFILE=<profile> mise run test:agent:docker -- \
+mise run dev:test --profile files-toast-8348 --fixture --fixture-environments local,container \
+  --no-agent-credentials --no-host-seed --agent-platforms cursor,pi --headless
+```
+
+Once the profile is ready, run the fake-engine cells and Files spec together
+from another terminal.
+
+```bash
+ORKESTRATOR_AGENT_TEST_PROFILE=files-toast-8348 mise run test:agent:docker -- \
   container-fake-engines.spec.ts container-files-wiring.spec.ts --workers=1
 ```
+
+For the Files spec alone, omit `container-fake-engines.spec.ts` and use a
+fresh profile. Follow the [profile cleanup instructions](#stop-and-reset)
+after each run.
 
 `e2e/agent-testing/container-app-wiring.spec.ts` covers the rest of the
 container UI on the same profile:

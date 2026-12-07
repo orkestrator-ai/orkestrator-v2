@@ -98,42 +98,129 @@ function recordFilesPanelPolls(page: Page) {
   return polls;
 }
 
-/** Whether the backend holds `environmentId` unread, before a page opens it. */
-async function hasUnreadWork(environmentId: string): Promise<boolean> {
-  const environment = await invoke<{ hasUnreadWork?: boolean }>("get_environment", {
-    environmentId,
-  });
-  return environment.hasUnreadWork === true;
+type UnreadSnapshot = { hasUnreadWork?: boolean; unreadRevision?: number };
+
+function unreadSnapshot(environmentId: string): Promise<UnreadSnapshot> {
+  return invoke<UnreadSnapshot>("get_environment", { environmentId });
+}
+
+async function rendererHasRead(
+  page: Page,
+  environmentId: string,
+  minimumRevision: number,
+): Promise<boolean> {
+  return page.evaluate(
+    async ({ id, revision }) => {
+      const { getWindowScope } = await import(
+        /* @vite-ignore */ "/src/lib/node-scope/app-window-scope.ts" as string
+      );
+      const { scopeSnapshotSync } = await import(
+        /* @vite-ignore */ "/src/lib/node-scope/snapshot-sync.ts" as string
+      );
+      const { environmentStore } = await import(
+        /* @vite-ignore */ "/src/stores/environmentStore.ts" as string
+      );
+      const scope = getWindowScope().commandScope();
+      const environment = scope.store(environmentStore).getState().getEnvironmentById(id);
+      if (
+        scopeSnapshotSync(scope).get().state !== "live" ||
+        !environment ||
+        environment.hasUnreadWork ||
+        (environment.unreadRevision ?? 0) < revision
+      ) {
+        return false;
+      }
+      // The unread hook queues Sonner's render before its optimistic read.
+      // Cross that queued task before the caller inspects the toast DOM.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      return true;
+    },
+    { id: environmentId, revision: minimumRevision },
+  );
 }
 
 /**
- * Selects an environment and dismisses the unread toast that opening it may
- * show (to-do 8348, retired). An earlier spec on the same profile can leave
- * the container unread, and the toast then covers the Files panel header.
- * `unread` is read before anything that could open the environment, because
- * a selection the page restores on load opens it before this runs. Pass
- * `loaded` for the first selection after a page load, so a toast that load
- * already showed counts.
+ * Selects an environment and dismisses the unread toast that can cover the
+ * Files panel header (to-do 8348, retired). Sample before a reload or new page
+ * and pass `loaded` so a toast shown during restored selection still counts.
  */
 async function openEnvironment(
   target: Page,
-  name: string,
-  unread: boolean,
+  environment: { id: string; name: string },
+  sampled: UnreadSnapshot,
   { loaded = false }: { loaded?: boolean } = {},
 ) {
+  const { id, name } = environment;
   const shownBefore = loaded ? 0 : await unreadToastsShown(target, name);
   await selectEnvironment(target, name);
-  const toast = await dismissUnreadToast(target, name, { expected: unread, shownBefore });
+  await expect(target.locator(`[data-environment-selection-id="${id}"]`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  const toast = await dismissUnreadToast(target, name, {
+    activationIsRead: () => rendererHasRead(target, id, sampled.unreadRevision ?? 0),
+    shownBefore,
+  });
   test.info().annotations.push({
     type: "unread-toast",
-    description: `${name}: unread ${unread}, toasts shown ${toast.shown}, clicked away ${toast.clicked}`,
+    description: `${name}: unread ${sampled.hasUnreadWork === true}, toasts shown ${toast.shown}, clicked away ${toast.clicked}`,
   });
+  return toast;
 }
 
 /** A changed-file row; both the projection and the legacy list title it by path. */
 function changeRow(page: Page, file: string) {
   return page.getByTitle(file, { exact: false }).first();
 }
+
+test("Docker fixture unread toast support handles startup expiry and matching", async ({
+  page,
+}) => {
+  await recordToasts(page.context());
+  const html = `
+    <ul>
+      <li data-sonner-toast id="expired">
+        <div data-title>Agent finished</div>
+        <div data-description>fixture-container: Finished on startup.</div>
+      </li>
+      <li data-sonner-toast id="other">
+        <div data-title>Agent finished</div>
+        <div data-description>other-fixture-container: Finished.</div>
+      </li>
+      <li data-sonner-toast id="different-kind">
+        <div data-title>Preview ready</div>
+        <div data-description>fixture-container: Preview available.</div>
+      </li>
+    </ul>
+    <script>setTimeout(() => document.querySelector("#expired").remove(), 0)</script>`;
+  await page.goto(`data:text/html,${encodeURIComponent(html)}`);
+
+  await expect(page.locator("#expired")).toHaveCount(0);
+  expect(
+    await dismissUnreadToast(page, "fixture-container", {
+      activationIsRead: async () => false,
+      shownBefore: 0,
+    }),
+  ).toEqual({ shown: 1, clicked: false });
+
+  await page.locator("ul").evaluate((list) => {
+    const toast = document.createElement("li");
+    toast.id = "current";
+    toast.setAttribute("data-sonner-toast", "");
+    toast.innerHTML =
+      "<div data-title>Agent finished</div><div data-description>fixture-container: Finished again.</div>";
+    toast.addEventListener("click", () => toast.remove());
+    list.append(toast);
+  });
+  expect(
+    await dismissUnreadToast(page, "fixture-container", {
+      activationIsRead: async () => false,
+      shownBefore: 1,
+    }),
+  ).toEqual({ shown: 1, clicked: true });
+  await expect(page.locator("#other")).toBeVisible();
+  await expect(page.locator("#different-kind")).toBeVisible();
+});
 
 test("Docker fixture container Files panel follows changes across switch, hidden document, reload and two windows", async ({
   page,
@@ -171,20 +258,20 @@ test("Docker fixture container Files panel follows changes across switch, hidden
 
   await page.setViewportSize({ width: 1400, height: 900 });
   await recordToasts(page.context());
-  const unreadAtLogin = await hasUnreadWork(container.id);
+  const unreadAtLogin = await unreadSnapshot(container.id);
   await login(page, testInfo);
   const polls = recordFilesPanelPolls(page);
   const backend = setBackendTiming(dataDir, { containerTreeMaxAgeMs: 3_000 });
   try {
     await test.step("the Files panel on a container shows a change made in it", async () => {
-      await openEnvironment(page, containerName, unreadAtLogin, { loaded: true });
+      await openEnvironment(page, container, unreadAtLogin, { loaded: true });
       await openFilesPanel(page);
       inContainer(containerId, `echo visible > ${visibleFile}`);
       await expect(changeRow(page, visibleFile)).toBeVisible({ timeout: POLL_BUDGET_MS });
     });
 
     await test.step("a change made while another environment is open shows on return", async () => {
-      await openEnvironment(page, localName, await hasUnreadWork(local.id));
+      await openEnvironment(page, local, await unreadSnapshot(local.id));
       await expect(changeRow(page, visibleFile)).toBeHidden({ timeout: 15_000 });
       const written = Date.now();
       inContainer(containerId, `echo inactive > ${inactiveFile}`);
@@ -202,7 +289,7 @@ test("Docker fixture container Files panel follows changes across switch, hidden
         type: "inactive-projection",
         description: `change in the backend projection ${Date.now() - written} ms after it was written, while inactive`,
       });
-      await openEnvironment(page, containerName, await hasUnreadWork(container.id));
+      await openEnvironment(page, container, await unreadSnapshot(container.id));
       await openFilesPanel(page);
       await expect(changeRow(page, inactiveFile)).toBeVisible({ timeout: POLL_BUDGET_MS });
       await expect(changeRow(page, visibleFile)).toBeVisible();
@@ -285,9 +372,9 @@ test("Docker fixture container Files panel follows changes across switch, hidden
     });
 
     await test.step("a reload shows the same changes", async () => {
-      const unread = await hasUnreadWork(container.id);
+      const unread = await unreadSnapshot(container.id);
       await reloadApp(page, testInfo);
-      await openEnvironment(page, containerName, unread, { loaded: true });
+      await openEnvironment(page, container, unread, { loaded: true });
       await openFilesPanel(page);
       for (const file of [visibleFile, inactiveFile, hiddenFile, hiddenTreeFile]) {
         await expect(changeRow(page, file)).toBeVisible({ timeout: POLL_BUDGET_MS });
@@ -295,9 +382,9 @@ test("Docker fixture container Files panel follows changes across switch, hidden
     });
 
     await test.step("two windows on the same container both follow it", async () => {
-      const unread = await hasUnreadWork(container.id);
+      const unread = await unreadSnapshot(container.id);
       const second = await openSecondWindow(page.context(), testInfo);
-      await openEnvironment(second, containerName, unread, { loaded: true });
+      await openEnvironment(second, container, unread, { loaded: true });
       await openFilesPanel(second);
       await expect(changeRow(second, visibleFile)).toBeVisible({ timeout: POLL_BUDGET_MS });
       inContainer(containerId, `echo second > ${secondWindowFile}`);
@@ -346,10 +433,10 @@ test("Docker fixture local Files panel shows a file whose announcement arrived w
 
   await page.setViewportSize({ width: 1400, height: 900 });
   await recordToasts(page.context());
-  const unreadAtLogin = await hasUnreadWork(local.id);
+  const unreadAtLogin = await unreadSnapshot(local.id);
   await login(page, testInfo);
   try {
-    await openEnvironment(page, localName, unreadAtLogin, { loaded: true });
+    await openEnvironment(page, local, unreadAtLogin, { loaded: true });
     await openFilesPanel(page);
     // The Changes tab is the event-driven change projection, which applies
     // events while hidden. The tree re-reads on announced revisions, and
@@ -384,12 +471,33 @@ test("Docker fixture local Files panel shows a file whose announcement arrived w
       .poll(observedTreeRevision, { timeout: POLL_BUDGET_MS })
       .toBeGreaterThan(beforeRevision);
     await expect(treeEntry()).toHaveCount(0);
+    // The hidden original window cannot acknowledge the mark before the
+    // snapshot is taken. Returning to it clears the backend state before the
+    // second window activates, while the test still holds the unread sample.
+    await invoke("set_environment_unread", { environmentId: local.id, unread: false });
+    await invoke("set_environment_unread", { environmentId: local.id, unread: true });
+    const unread = await unreadSnapshot(local.id);
+    expect(unread.hasUnreadWork).toBe(true);
     const returned = Date.now();
     await setDocumentHidden(page, false);
     await expect(treeEntry()).toBeVisible({ timeout: POLL_BUDGET_MS });
     testInfo.annotations.push({
       type: "missed-final-invalidation",
       description: `tree entry shown ${Date.now() - returned} ms after the document became visible`,
+    });
+    await test.step("another window opens Files after the original acknowledges unread work", async () => {
+      await expect.poll(async () => (await unreadSnapshot(local.id)).hasUnreadWork).toBe(false);
+      const second = await openSecondWindow(page.context(), testInfo);
+      try {
+        expect(await openEnvironment(second, local, unread, { loaded: true })).toEqual({
+          shown: 0,
+          clicked: false,
+        });
+        await openFilesPanel(second);
+        await expect(changeRow(second, file)).toBeVisible({ timeout: POLL_BUDGET_MS });
+      } finally {
+        await second.close();
+      }
     });
   } finally {
     rmSync(filePath, { force: true });

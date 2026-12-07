@@ -3862,10 +3862,13 @@ at `main` `5124c9a58`, without credentials and with fake engines only:
   - Cause: the fake-engine cells leave the fixture container unread. When
     the Files spec opens that container, its unread toast appears over the
     Files panel's Changes tab, and the pointer hovering it keeps it open.
-    Fixed by to-do 8348 (retired 2026-12-07; read it with
-    `git show bc115145a:docs/todo/containers-and-environments/8348-docker-fixture-files-panel-unread-toast-order.md`):
-    the spec now dismisses the toast after each selection, and the suite
-    exited 0 on beelink with 27 passed, 8 skipped and 0 failed.
+    To-do 8348 (retired 2026-12-07) tracked the fix. The spec dismisses the
+    toast after each selection. On beelink, the ordered pair passed 6 of 6
+    and the Files spec alone passed 2 of 2. The isolated Docker suite exited
+    0 with 11 passed and 3 skipped in shard 1 and 16 passed and 5 skipped in
+    shard 2. See [Container app wiring qualification](agent-testing.md#container-app-wiring-qualification)
+    for the reproduction. The original to-do is available with
+    `git show 8ea4e42d2:docs/todo/containers-and-environments/8348-docker-fixture-files-panel-unread-toast-order.md`.
 
 The images, profiles, containers, volumes and networks these runs created
 were removed afterwards.

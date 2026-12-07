@@ -9,7 +9,12 @@ const runId = process.env.ORKESTRATOR_AGENT_TEST_RUN_ID ?? profile;
 
 /** The agent-testing suites whose artifacts live under `output/agent-testing/<run>/<suite>`. */
 export type ArtifactSuite =
-  "browser" | "coordinator" | "goals" | "auto-pipeline" | "coordinator-slow-remote";
+  | "browser"
+  | "coordinator"
+  | "goals"
+  | "auto-pipeline"
+  | "coordinator-slow-remote"
+  | "interaction-timing";
 
 /** Redacts one suite's artifacts under `output/agent-testing/<run>/<suite>`. */
 export async function sanitizeRunArtifacts(suite: ArtifactSuite): Promise<void> {

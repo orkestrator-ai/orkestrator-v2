@@ -23,7 +23,7 @@ import {
   selectEnvironment,
   setDocumentHidden,
 } from "./container-wiring-support";
-import { dismissUnreadToast } from "./unread-toast-support";
+import { dismissUnreadToast, recordToasts, unreadToastsShown } from "./unread-toast-support";
 
 /**
  * Container app wiring in a real browser (todo 0048, task 4), against a
@@ -108,14 +108,26 @@ async function hasUnreadWork(environmentId: string): Promise<boolean> {
 
 /**
  * Selects an environment and dismisses the unread toast that opening it may
- * show (to-do 8348). An earlier spec on the same profile can leave the
- * container unread, and the toast then covers the Files panel header.
- * `unread` is read before anything that could open the environment: a
- * selection the page restores on load acknowledges it before this runs.
+ * show (to-do 8348, retired). An earlier spec on the same profile can leave
+ * the container unread, and the toast then covers the Files panel header.
+ * `unread` is read before anything that could open the environment, because
+ * a selection the page restores on load opens it before this runs. Pass
+ * `loaded` for the first selection after a page load, so a toast that load
+ * already showed counts.
  */
-async function openEnvironment(target: Page, name: string, unread: boolean) {
+async function openEnvironment(
+  target: Page,
+  name: string,
+  unread: boolean,
+  { loaded = false }: { loaded?: boolean } = {},
+) {
+  const shownBefore = loaded ? 0 : await unreadToastsShown(target, name);
   await selectEnvironment(target, name);
-  await dismissUnreadToast(target, name, { expected: unread });
+  const toast = await dismissUnreadToast(target, name, { expected: unread, shownBefore });
+  test.info().annotations.push({
+    type: "unread-toast",
+    description: `${name}: unread ${unread}, toasts shown ${toast.shown}, clicked away ${toast.clicked}`,
+  });
 }
 
 /** A changed-file row; both the projection and the legacy list title it by path. */
@@ -158,13 +170,14 @@ test("Docker fixture container Files panel follows changes across switch, hidden
   await setRendererTiming(page.context(), { filesPanelPollMs: 1_000 });
 
   await page.setViewportSize({ width: 1400, height: 900 });
+  await recordToasts(page.context());
   const unreadAtLogin = await hasUnreadWork(container.id);
   await login(page, testInfo);
   const polls = recordFilesPanelPolls(page);
   const backend = setBackendTiming(dataDir, { containerTreeMaxAgeMs: 3_000 });
   try {
     await test.step("the Files panel on a container shows a change made in it", async () => {
-      await openEnvironment(page, containerName, unreadAtLogin);
+      await openEnvironment(page, containerName, unreadAtLogin, { loaded: true });
       await openFilesPanel(page);
       inContainer(containerId, `echo visible > ${visibleFile}`);
       await expect(changeRow(page, visibleFile)).toBeVisible({ timeout: POLL_BUDGET_MS });
@@ -274,7 +287,7 @@ test("Docker fixture container Files panel follows changes across switch, hidden
     await test.step("a reload shows the same changes", async () => {
       const unread = await hasUnreadWork(container.id);
       await reloadApp(page, testInfo);
-      await openEnvironment(page, containerName, unread);
+      await openEnvironment(page, containerName, unread, { loaded: true });
       await openFilesPanel(page);
       for (const file of [visibleFile, inactiveFile, hiddenFile, hiddenTreeFile]) {
         await expect(changeRow(page, file)).toBeVisible({ timeout: POLL_BUDGET_MS });
@@ -284,7 +297,7 @@ test("Docker fixture container Files panel follows changes across switch, hidden
     await test.step("two windows on the same container both follow it", async () => {
       const unread = await hasUnreadWork(container.id);
       const second = await openSecondWindow(page.context(), testInfo);
-      await openEnvironment(second, containerName, unread);
+      await openEnvironment(second, containerName, unread, { loaded: true });
       await openFilesPanel(second);
       await expect(changeRow(second, visibleFile)).toBeVisible({ timeout: POLL_BUDGET_MS });
       inContainer(containerId, `echo second > ${secondWindowFile}`);
@@ -332,10 +345,11 @@ test("Docker fixture local Files panel shows a file whose announcement arrived w
   const treeEntry = () => page.getByText(file, { exact: true });
 
   await page.setViewportSize({ width: 1400, height: 900 });
+  await recordToasts(page.context());
   const unreadAtLogin = await hasUnreadWork(local.id);
   await login(page, testInfo);
   try {
-    await openEnvironment(page, localName, unreadAtLogin);
+    await openEnvironment(page, localName, unreadAtLogin, { loaded: true });
     await openFilesPanel(page);
     // The Changes tab is the event-driven change projection, which applies
     // events while hidden. The tree re-reads on announced revisions, and

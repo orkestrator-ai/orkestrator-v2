@@ -3863,11 +3863,14 @@ at `main` `5124c9a58`, without credentials and with fake engines only:
     the Files spec opens that container, its unread toast appears over the
     Files panel's Changes tab, and the pointer hovering it keeps it open.
     To-do 8348 (retired 2026-12-07) tracked the fix. The spec dismisses the
-    toast after each selection. On beelink, the ordered pair passed 6 of 6
-    and the Files spec alone passed 2 of 2. The isolated Docker suite exited
-    0 with 11 passed and 3 skipped in shard 1 and 16 passed and 5 skipped in
-    shard 2. See [Container app wiring qualification](agent-testing.md#container-app-wiring-qualification)
-    for the reproduction. The original to-do is available with
+    toast after each selection. On beelink at `5bdc0b951` (2026-12-07), the
+    ordered pair passed 7 of 7 and the Files spec alone passed 3 of 3. The
+    isolated Docker suite exited 1. Shard 1 had 11 passed, 3 skipped and
+    1 failed, plus 1 teardown error. Shard 2 had 16 passed and 5 skipped. The
+    Files spec passed in shard 1. The failure was the narrow
+    `container-settings.spec.ts` case, blocked by the same unread toast
+    (details and reproduction under
+    [Container app wiring qualification](agent-testing.md#container-app-wiring-qualification)). The original to-do is available with
     `git show 8ea4e42d2:docs/todo/containers-and-environments/8348-docker-fixture-files-panel-unread-toast-order.md`.
 
 The images, profiles, containers, volumes and networks these runs created

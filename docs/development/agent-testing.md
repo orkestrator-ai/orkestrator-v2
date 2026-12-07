@@ -623,6 +623,28 @@ For the Files spec alone, omit `container-fake-engines.spec.ts` and use a
 fresh profile. Follow the [profile cleanup instructions](#stop-and-reset)
 after each run.
 
+Results on beelink at `5bdc0b951` (2026-12-07), each on a fresh profile that
+was stopped and reset afterwards, with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`:
+
+| Run | Exit | Result |
+| --- | --- | --- |
+| Fake-engine cells, then the Files spec (`--workers=1`) | 0 | 7 passed |
+| Files spec alone | 0 | 3 passed |
+| `mise run test:agent:docker:isolated` | 1 | Shard 1 (7 files): 11 passed, 3 skipped, 1 failed, plus 1 error outside any test. Shard 2 (12 files): 16 passed, 5 skipped. |
+
+In the isolated run, the Files spec's three cases passed in shard 1 after the
+fake-engine cells. The failure was a different case,
+`container-settings.spec.ts:89` "Docker fixture container settings show
+backend state and rehydrate (narrow)". It hit the 120 s test timeout in
+`openContainerSettings` (line 62). After selecting `fixture-container` from
+the drawer, its click on "Open projects and environments" kept landing on the
+unread toast "Agent finished — fixture-container: The agent completed its
+work.", which on a 390 px viewport covers the top of the window. That spec does
+not use `unread-toast-support.ts`. The error outside any test was global
+teardown refusing that case's trace (`ArtifactBoundError`: more than the
+67 108 864-byte sanitization limit), so no trace was kept. This case was not
+rerun alone.
+
 `e2e/agent-testing/container-app-wiring.spec.ts` covers the rest of the
 container UI on the same profile:
 

@@ -72,9 +72,13 @@ export interface BackgroundTaskTranscript {
 export function useBackgroundTaskRows(
   messages: NativeMessage[],
   tasks: readonly NativeAgentBackgroundTaskSummary[] | undefined,
+  keepUnanchoredSettled = false,
 ): BackgroundTaskTranscript {
   const list = tasks ?? NO_TASKS;
-  const taskRows = useMemo(() => rowlessBackgroundTaskMessages(list, messages), [list, messages]);
+  const taskRows = useMemo(
+    () => rowlessBackgroundTaskMessages(list, messages, keepUnanchoredSettled),
+    [list, messages, keepUnanchoredSettled],
+  );
   const childBackgroundTasks = useMemo(
     () => childBackgroundTasksByParent(list, messages),
     [list, messages],

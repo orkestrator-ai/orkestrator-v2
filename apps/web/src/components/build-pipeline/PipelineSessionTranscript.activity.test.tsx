@@ -3,8 +3,8 @@
  * same background-task cards and status line an interactive tab shows, drawn
  * from the task snapshot the supervisor keeps on the stage's session.
  */
-import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, screen } from "@testing-library/react";
+import { afterAll, afterEach, describe, expect, mock, setSystemTime, test } from "bun:test";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { PipelineSessionActivity } from "@orkestrator/protocol/build-pipeline-session-activity";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -35,7 +35,10 @@ mock.module("@/components/chat/VirtualizedMessageList", () => ({
 
 const { PipelineSessionTranscript } = await import("./PipelineSessionTranscript");
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setSystemTime();
+});
 afterAll(() => {
   mock.module("@/components/chat/VirtualizedMessageList", () => realVirtualizedMessageListSnapshot);
 });
@@ -61,6 +64,7 @@ const agentLaunch = {
 function renderStage(
   overrides: Partial<PipelineSession> & { activity?: PipelineSessionActivity },
   messages: unknown[] = [],
+  phase?: BuildPipeline["phase"],
 ) {
   const session: PipelineSession = {
     phase: "build",
@@ -78,7 +82,7 @@ function renderStage(
     id: "pipeline-1",
     environmentId: "env-1",
     agentType: "claude",
-    phase: session.status === "running" ? "building" : "complete",
+    phase: phase ?? (session.status === "running" ? "building" : "complete"),
     sessions: [session],
     currentSessionIndex: 0,
   } as unknown as BuildPipeline;
@@ -138,6 +142,79 @@ describe("pipeline stage background tasks", () => {
     expect(screen.getByText("Running")).toBeTruthy();
     expect(screen.queryByText("Finished") === null).toBe(true);
     expect(screen.queryByRole("button", { name: /Task Review the bridge/ }) === null).toBe(true);
+  });
+
+  test("joins a launch by background task ID when the launch tool-use ID is unavailable", () => {
+    renderStage(
+      {
+        activity: {
+          backgroundTasks: [
+            { id: "child-task", status: "running", description: "Review the bridge" },
+          ],
+        },
+      },
+      [agentLaunch],
+    );
+    expect(screen.getAllByText("Running")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Task Review the bridge/ }) === null).toBe(true);
+  });
+
+  test("shows the command and restores a settled shell task with no transcript", () => {
+    const shell = {
+      id: "shell",
+      kind: "shell" as const,
+      status: "running" as const,
+      description: "Compare snapshots",
+      command: "bun run compare",
+    };
+    const running = renderStage({ activity: { backgroundTasks: [shell] } });
+    const card = screen.getByRole("button", { name: /Shell Compare snapshots Running/ });
+    fireEvent.click(card);
+    expect(screen.getAllByText("bun run compare").length).toBeGreaterThan(0);
+    running.unmount();
+    renderStage({
+      status: "idle",
+      activity: {
+        backgroundTasks: [{ ...shell, status: "completed", settledAt: "2026-12-06T21:00:00.000Z" }],
+      },
+    });
+    expect(screen.getByRole("button", { name: /Shell Compare snapshots Completed/ })).toBeTruthy();
+  });
+
+  test.each(["paused", "failed", "complete"] as const)(
+    "shows retained outcomes and suppresses stale running cards on a %s pipeline",
+    (phase) => {
+      renderStage(
+        {
+          activity: {
+            backgroundTasks: [
+              { id: "child-task", status: "running", description: "Review the bridge" },
+              { id: "leftover", status: "running", description: "Unconfirmed task" },
+              { id: "done", status: "completed", description: "Comparison finished" },
+            ],
+          },
+        },
+        [agentLaunch],
+        phase,
+      );
+      expect(screen.queryByText("Running") === null).toBe(true);
+      expect(screen.queryByText("Unconfirmed task") === null).toBe(true);
+      expect(
+        screen.getByRole("button", { name: /Task Comparison finished Completed/ }),
+      ).toBeTruthy();
+    },
+  );
+
+  test("shows thinking tokens and elapsed time from the turn clock only while thinking", () => {
+    setSystemTime(new Date("2026-12-06T21:00:30.000Z"));
+    const activity = { turn: { thinkingTokens: 1_200 } };
+    const running = renderStage({ activity });
+    expect(screen.getByText("~1.2k tokens")).toBeTruthy();
+    expect(screen.getByText("1m 30s")).toBeTruthy();
+    running.unmount();
+    renderStage({ activity, awaitingBackgroundWork: true });
+    expect(screen.getByText("Claude is waiting on background work…")).toBeTruthy();
+    expect(screen.queryByText("1m 30s") === null).toBe(true);
   });
 
   test("a foreground launch ends with the model turn, not with the stage", () => {

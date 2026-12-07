@@ -7,7 +7,10 @@ import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failu
  */
 import { randomUUID } from "node:crypto";
 import { dispatchWorkerMailTurn } from "./worker-mail.js";
-import { recordPipelineSessionActivity } from "./session-activity.js";
+import {
+  recordPipelineSessionActivity,
+  settlePipelineSessionActivity,
+} from "./session-activity.js";
 import {
   dispatchUserMessageDuringBackgroundWork,
   userMessageDueDuringBackgroundWork,
@@ -754,6 +757,7 @@ export class BuildPipelineSupervisor {
       throw new Error(`The ${session.label.toLowerCase()} is no longer available`);
     }
     if (status === "error") {
+      settlePipelineSessionActivity(session, activity);
       // Usage must survive failure handling, including when the transcript is
       // unreadable. Meter the observation independently of that best-effort read.
       await recordPipelineSessionUsage(session, provider, contextUsage, undefined);
@@ -907,10 +911,11 @@ export class BuildPipelineSupervisor {
       // bounded probe shows it moved since that committed copy.
       const persistDue = this.shouldPersistTranscript(session);
       const transcript = sharedTranscriptRead(provider, session.sdkSessionId);
-      const transcriptChanged =
-        statusChanged || waitChanged || persistDue || pipeline.stallWarning !== undefined
-          ? await this.refreshMovedTranscript(session, provider, { read: transcript.read })
-          : false;
+      const transcriptLook =
+        statusChanged || waitChanged || persistDue || pipeline.stallWarning !== undefined;
+      const transcriptChanged = transcriptLook
+        ? await this.refreshMovedTranscript(session, provider, { read: transcript.read })
+        : false;
       // Live usage, so a running node shows what the turn has cost so far.
       // Like a transcript delta it waits for the persist boundary below.
       const usageChanged = await recordPipelineSessionUsage(
@@ -949,7 +954,7 @@ export class BuildPipelineSupervisor {
         activityChange.transition ||
         ((transcriptChanged || usageChanged || activityChange.changed) && persistDue)
       ) {
-        session.messagesPersistedAt = new Date().toISOString();
+        if (transcriptLook) session.messagesPersistedAt = new Date().toISOString();
         await this.ctx.save(pipeline, record.revision);
       }
       return;
@@ -957,9 +962,7 @@ export class BuildPipelineSupervisor {
 
     const wasRunning = session.status === "running";
     session.status = "idle";
-    clearBackgroundWait(session);
-    // The last task states stay, so the finished stage shows how each ended.
-    const activityChanged = recordPipelineSessionActivity(session, activity, false).changed;
+    const activityChanged = settlePipelineSessionActivity(session, activity).changed;
     const completionChanged = session.completedAt === undefined;
     session.completedAt ??= new Date().toISOString();
     delete pipeline.stallWarning;

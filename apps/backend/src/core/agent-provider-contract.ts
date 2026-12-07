@@ -285,6 +285,7 @@ export class ProviderSessionFailedError extends Error {
    * provider said the plan allowance is used up. Older bridges never send it.
    */
   readonly failureKind?: TurnFailureKind;
+  readonly activity?: ProviderSessionActivity;
 
   constructor(
     agent: ProviderAgent,
@@ -293,6 +294,7 @@ export class ProviderSessionFailedError extends Error {
       interruption?: ProviderTurnInterruption;
       interruptedRequestId?: string;
       failureKind?: TurnFailureKind;
+      activity?: ProviderSessionActivity;
     } = {},
   ) {
     super(`The ${agent} session failed: ${detail}`);
@@ -300,6 +302,7 @@ export class ProviderSessionFailedError extends Error {
     this.agent = agent;
     this.detail = detail;
     if (options.failureKind) this.failureKind = options.failureKind;
+    if (options.activity) this.activity = options.activity;
     if (options.interruption) this.interruption = options.interruption;
     if (options.interruption && options.interruptedRequestId) {
       this.interruptedRequestId = options.interruptedRequestId;
@@ -403,6 +406,7 @@ export async function readProviderStatus(
     if (error instanceof ProviderSessionFailedError) {
       const failed: ProviderSessionObservation = {
         status: "error",
+        ...(error.activity ? { activity: error.activity } : {}),
         ...(error.interruption ? { interruption: error.interruption } : {}),
         ...(error.interruptedRequestId ? { interruptedRequestId: error.interruptedRequestId } : {}),
       };

@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import type { NativeAgentBackgroundTaskSummary } from "@orkestrator/protocol/native-agent";
+import { sessionObservationFromSnapshot } from "../http-bridge/session-observation.js";
 import type { ProviderSessionObservation } from "../agent-provider-contract.js";
+import { rewritePipeline } from "./review-fanout-test-support.js";
 import { recordPipelineSessionActivity } from "./session-activity.js";
 import { pipeline, startBuilding, withService } from "./service-test-support.js";
 
@@ -108,6 +110,103 @@ describe("recordPipelineSessionActivity", () => {
 });
 
 describe("build stage activity", () => {
+  test("saves task transitions without shifting the transcript checkpoint", async () => {
+    await withService(async (service, storage, provider) => {
+      const { started } = await startBuilding(service, storage);
+      let tasks = [comparison];
+      Object.assign(provider, {
+        observeSession: async () => ({ status: "running", activity: { backgroundTasks: tasks } }),
+      });
+      let content = "First transcript";
+      provider.messages = async () => [
+        { id: "streaming", role: "assistant", parts: [{ type: "text", content }] },
+      ];
+      // Treat the initial copy as due, then keep the next polls inside the interval.
+      await rewritePipeline(storage, started.id, (snapshot) => {
+        delete snapshot.sessions[0]!.messagesPersistedAt;
+      });
+      const read = async () => (await pipeline(storage, started.id)).sessions[0]!;
+      await service.advanceNow(started.id);
+      const clock = (await read()).messagesPersistedAt;
+      expect(clock).toBeDefined();
+
+      tasks = [{ ...comparison, outputTail: "Output delta" }];
+      content = "New transcript";
+      await service.advanceNow(started.id);
+      expect((await read()).activity?.backgroundTasks?.[0]?.outputTail).toBe(comparison.outputTail);
+
+      for (const status of ["pending", "running"] as const) {
+        tasks = [{ ...comparison, status }];
+        await service.advanceNow(started.id);
+        expect((await read()).activity?.backgroundTasks?.[0]?.status).toBe(status);
+        expect((await read()).messagesPersistedAt).toBe(clock);
+      }
+
+      await rewritePipeline(storage, started.id, (snapshot) => {
+        snapshot.sessions[0]!.messagesPersistedAt = new Date(Date.now() - 60_000).toISOString();
+      });
+      tasks = [{ ...comparison, outputTail: "Output at checkpoint" }];
+      await service.advanceNow(started.id);
+      const checkpoint = await read();
+      const transcript = await storage.readBuildPipelineTranscript(started.id, checkpoint);
+      expect(transcript.status).toBe("found");
+      if (transcript.status === "found")
+        expect(JSON.stringify(transcript.messages)).toContain(content);
+      expect((await read()).activity?.backgroundTasks?.[0]?.outputTail).toBe(
+        "Output at checkpoint",
+      );
+    });
+  });
+
+  test("checkpoints the final task outcome from an explained bridge error", async () => {
+    await withService(async (service, storage, provider) => {
+      const { started } = await startBuilding(service, storage);
+      let observe = (): ProviderSessionObservation => ({
+        status: "running",
+        activity: { backgroundTasks: [comparison], turn: { compacting: true } },
+      });
+      Object.assign(provider, { observeSession: async () => observe() });
+      await service.advanceNow(started.id);
+      observe = () =>
+        sessionObservationFromSnapshot(
+          "claude",
+          {
+            status: "error",
+            error: "The comparison failed",
+            backgroundTasks: { [comparison.id]: { status: "failed", summary: "Exited" } },
+          },
+          undefined,
+        );
+      await service.advanceNow(started.id);
+      const snapshot = await pipeline(storage, started.id);
+      expect(snapshot.phase).toBe("failed");
+      expect(snapshot.error).toContain("The comparison failed");
+      expect(snapshot.sessions[0]?.activity).toEqual({
+        backgroundTasks: [
+          { id: comparison.id, status: "failed", summary: "Exited", cancellable: false },
+        ],
+      });
+    });
+  });
+
+  test.each(["pause", "cancel"] as const)("retains only settled tasks on %s", async (action) => {
+    await withService(async (service, storage, provider) => {
+      const { started } = await startBuilding(service, storage);
+      const completed = { id: "previous", status: "completed" as const };
+      Object.assign(provider, {
+        observeSession: async () => ({
+          status: "running",
+          activity: { backgroundTasks: [completed, comparison], turn: { compacting: true } },
+        }),
+      });
+      await service.advanceNow(started.id);
+      await service[action](started.id);
+      expect((await pipeline(storage, started.id)).sessions[0]?.activity).toEqual({
+        backgroundTasks: [completed],
+      });
+    });
+  });
+
   test("keeps the stage's tasks through its background wait and after it ends", async () => {
     await withService(async (service, storage, provider) => {
       const { started } = await startBuilding(service, storage);

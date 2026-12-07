@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { recordPipelineSessionActivity } from "../build-pipeline/session-activity.js";
+import type { PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import { sessionObservationFromSnapshot } from "./session-observation.js";
 
 describe("sessionObservationFromSnapshot activity", () => {
@@ -42,6 +44,54 @@ describe("sessionObservationFromSnapshot activity", () => {
         undefined,
       ),
     ).not.toHaveProperty("activity");
+  });
+
+  test("only an empty task record clears an existing snapshot", () => {
+    const session: PipelineSession = {
+      phase: "build",
+      iteration: 0,
+      sessionKey: "build",
+      sdkSessionId: "sdk-build",
+      status: "running",
+      startedAt: "2026-12-06T20:00:00.000Z",
+      label: "Build",
+      activity: { backgroundTasks: [{ id: "task", status: "running" }] },
+    };
+    const initial = session.activity;
+    for (const fields of [
+      {},
+      { backgroundTasks: null },
+      { backgroundTasks: [] },
+      { backgroundTasks: "bad" },
+      { backgroundTasks: { task: { status: "unknown" } } },
+    ]) {
+      const observation = sessionObservationFromSnapshot(
+        "claude",
+        { status: "running", ...fields },
+        undefined,
+      );
+      expect(recordPipelineSessionActivity(session, observation.activity, true).changed).toBe(
+        false,
+      );
+      expect(session.activity).toBe(initial);
+    }
+    const empty = sessionObservationFromSnapshot(
+      "claude",
+      { status: "running", backgroundTasks: {} },
+      undefined,
+    );
+    expect(recordPipelineSessionActivity(session, empty.activity, true).transition).toBe(true);
+    expect(session.activity).toBeUndefined();
+  });
+
+  test("passes an intact long output path from the bridge to the stage snapshot", () => {
+    const outputFile = `/tmp/${"a".repeat(1_020)}`;
+    const observation = sessionObservationFromSnapshot(
+      "claude",
+      { status: "idle", backgroundTasks: { shell: { status: "completed", outputFile } } },
+      undefined,
+    );
+    expect(observation.activity?.backgroundTasks?.[0]?.outputFile).toBe(outputFile);
   });
 
   test("an empty task record reports that there are no tasks", () => {

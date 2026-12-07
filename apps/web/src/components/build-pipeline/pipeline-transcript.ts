@@ -516,21 +516,16 @@ export function toPipelineTranscriptRows(
   let transcript: NativeMessage[] = [];
   /** Claude rows awaiting the task join and grouping, by their place in `transcript`. */
   const claudeRows: Array<{ at: number; message: ClaudeMessage }> = [];
-  let lastCreatedAt: string | undefined;
+  const skewNotices = new Set<NativeMessage>();
   let hasSeenProviderEntry = false;
   const shownMailIds = new Set<string>();
   /** The current run of entries this renderer cannot show, awaiting its notice. */
   let skipped: { kind: TranscriptSkewKind; count: number; anchor: string } | null = null;
   const flushSkipped = () => {
     if (!skipped) return;
-    transcript.push(
-      transcriptSkewNoticeMessage({
-        ...skipped,
-        // The time of the row it follows, so the merge with interaction
-        // entries below leaves it where the skipped entries were.
-        createdAt: lastCreatedAt ?? fallbackCreatedAt,
-      }),
-    );
+    const notice = transcriptSkewNoticeMessage({ ...skipped, createdAt: fallbackCreatedAt });
+    transcript.push(notice);
+    skewNotices.add(notice);
     skipped = null;
   };
 
@@ -571,7 +566,6 @@ export function toPipelineTranscriptRows(
           if (shownMailIds.has(row.id)) continue;
           shownMailIds.add(row.id);
           transcript.push(row);
-          lastCreatedAt = row.createdAt ?? lastCreatedAt;
         }
         return;
       }
@@ -589,7 +583,6 @@ export function toPipelineTranscriptRows(
         ...(modelId ? { modelId } : {}),
       };
       claudeRows.push({ at: transcript.length, message: claudeMessage });
-      lastCreatedAt = createdAt;
       return;
     }
 
@@ -604,10 +597,19 @@ export function toPipelineTranscriptRows(
     };
     const rows = normalizeNativeMessages([message]).filter(hasRenderableContent);
     transcript.push(...rows);
-    lastCreatedAt = rows.at(-1)?.createdAt ?? lastCreatedAt;
   });
   flushSkipped();
   if (claudeRows.length > 0) transcript = withClaudeRows(transcript, claudeRows, options);
+  if (skewNotices.size > 0) {
+    // Claude's display blocks can have later clocks than their raw message.
+    // Anchor notices after display splitting so the interaction merge keeps them in place.
+    let lastCreatedAt = fallbackCreatedAt;
+    transcript = transcript.map((row) => {
+      if (skewNotices.has(row)) return { ...row, createdAt: lastCreatedAt };
+      lastCreatedAt = row.createdAt ?? lastCreatedAt;
+      return row;
+    });
+  }
 
   if (interactions.length === 0) return transcript;
 

@@ -26,12 +26,14 @@ const UNCHANGED: PipelineSessionActivityChange = { changed: false, transition: f
  * the read did not report stay as they were; an empty report clears them.
  * Turn activity is kept only while a model turn runs (`turnRunning`): a turn
  * that ended while background work goes on is no longer compacting or
- * thinking.
+ * thinking. Set `recordDetails` only at a checkpoint when unrelated callers
+ * can also save this session; lifecycle changes are recorded either way.
  */
 export function recordPipelineSessionActivity(
   session: PipelineSession,
   observed: ProviderSessionActivity | undefined,
   turnRunning: boolean,
+  recordDetails = true,
 ): PipelineSessionActivityChange {
   const previous = session.activity;
   const next = pipelineSessionActivity({
@@ -39,7 +41,29 @@ export function recordPipelineSessionActivity(
     turn: turnRunning ? observed?.turn : undefined,
   });
   if (isDeepStrictEqual(next, previous)) return UNCHANGED;
+  const transition = isPipelineSessionActivityTransition(previous, next);
+  if (!recordDetails && !transition) return UNCHANGED;
   if (next) session.activity = next;
   else delete session.activity;
-  return { changed: true, transition: isPipelineSessionActivityTransition(previous, next) };
+  return { changed: true, transition };
+}
+
+/** Keep reported outcomes when a stage stops, without guessing how live tasks ended. */
+export function settlePipelineSessionActivity(
+  session: PipelineSession,
+  observed?: ProviderSessionActivity,
+): PipelineSessionActivityChange {
+  const waitCleared = session.awaitingBackgroundWork !== undefined;
+  delete session.awaitingBackgroundWork;
+  const tasks = observed?.backgroundTasks ?? session.activity?.backgroundTasks;
+  const change = recordPipelineSessionActivity(
+    session,
+    {
+      backgroundTasks: tasks?.filter(
+        ({ status }) => status === "completed" || status === "failed" || status === "killed",
+      ),
+    },
+    false,
+  );
+  return { ...change, changed: change.changed || waitCleared };
 }

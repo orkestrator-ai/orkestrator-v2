@@ -1793,6 +1793,46 @@ describe("toPipelineTranscript across backend versions", () => {
     expect(grown[0]!.content).toStartWith("2 transcript entries not shown: ");
   });
 
+  test("anchors a skew notice after the last rendered block of a Claude message", () => {
+    const late = "2026-07-29T00:03:00.000Z";
+    const rows = toPipelineTranscript(
+      [
+        {
+          id: "claude-row",
+          role: "assistant",
+          content: "",
+          createdAt: "2026-07-29T00:01:00.000Z",
+          parts: [
+            { type: "text", content: "Started" },
+            { type: "tool-invocation", toolName: "Bash", content: "Bash" },
+            { type: "text", content: "Finished", createdAt: late },
+          ],
+        },
+        unreadableEntry("raw", "lost"),
+      ],
+      "claude",
+      FALLBACK,
+      [
+        {
+          id: "mid-stage",
+          provider: "claude",
+          kind: "question",
+          phase: "build",
+          requestedAt: Date.parse("2026-07-29T00:01:30.000Z"),
+          resolvedAt: Date.parse("2026-07-29T00:02:00.000Z"),
+          outcome: "auto-declined-headless",
+          title: "Choose an implementation",
+          questions: [],
+        },
+      ],
+    );
+    expect(rows.at(-2)?.content).toBe("Finished");
+    expect(rows.at(-1)).toMatchObject({
+      id: "transcript-skew:unrecognized:raw",
+      createdAt: late,
+    });
+  });
+
   test("keeps the notice in place when interactions are merged by time", () => {
     const transcript = toPipelineTranscript(
       [

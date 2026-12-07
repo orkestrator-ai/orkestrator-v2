@@ -11,7 +11,7 @@
  *
  * The copy lives in the pipeline's control record, which is rewritten on every
  * save, so it is bounded far more tightly than the projection: a fixed number
- * of tasks, shorter text, and a byte budget that drops settled tasks first.
+ * of tasks, shorter text, and a byte budget that sheds detail before dropping tasks.
  * `pipelineSessionActivity` produces exactly what `isPipelineSessionActivity`
  * accepts. That matters: a save refuses a record that fails validation, and a
  * refused save fails the supervisor pass.
@@ -97,7 +97,7 @@ const TASK_TEXT_LIMITS: Record<TaskTextField, number> = {
   settledAt: 64,
   error: 1_000,
   summary: 1_000,
-  outputFile: 1_024,
+  outputFile: 4_096,
   agentRole: 256,
   parentTaskId: 512,
   prompt: 1_000,
@@ -223,7 +223,10 @@ function sanitizedTask(value: unknown): NativeAgentBackgroundTaskSummary | undef
   const task: Record<string, unknown> = { id: value.id, status: value.status };
   for (const field of TASK_TEXT_FIELDS) {
     const text = value[field];
-    if (typeof text === "string") task[field] = clampText(field, text, TASK_TEXT_LIMITS[field]);
+    if (typeof text !== "string") continue;
+    // File actions require the exact path.
+    if (field === "outputFile" && text.length > TASK_TEXT_LIMITS[field]) continue;
+    task[field] = clampText(field, text, TASK_TEXT_LIMITS[field]);
   }
   for (const field of TASK_NUMBER_FIELDS) {
     if (isCount(value[field])) task[field] = value[field];
@@ -251,6 +254,11 @@ function sanitizedTask(value: unknown): NativeAgentBackgroundTaskSummary | undef
       .slice(0, MAX_PIPELINE_SESSION_WORKFLOW_AGENTS)
       .flatMap((agent) => sanitizedWorkflowAgent(agent) ?? []);
     if (agents.length > 0) task.workflowAgents = agents;
+    const dropped = value.workflowAgents.length - agents.length;
+    if (dropped > 0) {
+      task.workflowAgentsOmitted =
+        (isCount(value.workflowAgentsOmitted) ? value.workflowAgentsOmitted : 0) + dropped;
+    }
   }
   const counts = sanitizedWorkflowCounts(value.workflowAgentCounts);
   if (counts) task.workflowAgentCounts = counts;
@@ -327,39 +335,68 @@ function keptTasks(tasks: NativeAgentBackgroundTaskSummary[]): NativeAgentBackgr
   return ranked.sort((left, right) => left.index - right.index).map(({ task }) => task);
 }
 
+function omitWorkflowAgents(task: NativeAgentBackgroundTaskSummary): void {
+  if (!task.workflowAgents) return;
+  task.workflowAgentsOmitted = (task.workflowAgentsOmitted ?? 0) + task.workflowAgents.length;
+  delete task.workflowAgents;
+}
+
+function compactTask(task: NativeAgentBackgroundTaskSummary): NativeAgentBackgroundTaskSummary {
+  const compact = { ...task };
+  omitWorkflowAgents(compact);
+  for (const field of TASK_TEXT_FIELDS) {
+    switch (field) {
+      case "description":
+      case "agentRole":
+      case "workflowName":
+        if (compact[field] !== undefined) compact[field] = compact[field].slice(0, 80);
+        break;
+      case "toolUseId":
+      case "parentTaskId":
+      case "startedAt":
+      case "settledAt":
+        break;
+      default:
+        delete compact[field];
+    }
+  }
+  return compact;
+}
+
 /**
- * Shrinks the record to the byte budget, cheapest loss first: the long text of
- * settled tasks, then settled tasks themselves (oldest first), then the long
- * text of live ones, then live tasks from the end.
+ * Shed details before membership. Growing output can change which details fit
+ * but should not add or remove cards or create a lifecycle transition.
  */
 function withinBudget(activity: PipelineSessionActivity): PipelineSessionActivity {
   if (utf8Length(activity) <= MAX_PIPELINE_SESSION_ACTIVITY_BYTES) return activity;
-  let tasks = [...(activity.backgroundTasks ?? [])];
-  const current = (): PipelineSessionActivity => ({
-    ...(tasks.length > 0 ? { backgroundTasks: tasks } : {}),
-    ...(activity.turn ? { turn: activity.turn } : {}),
-  });
+  let tasks = activity.backgroundTasks ?? [];
+  const current = (): PipelineSessionActivity => ({ ...activity, backgroundTasks: tasks });
   const fits = () => utf8Length(current()) <= MAX_PIPELINE_SESSION_ACTIVITY_BYTES;
-  const strip = (live: boolean) => {
-    tasks = tasks.map((task) => {
-      if (isLive(task) !== live) return task;
-      const rest = { ...task };
-      delete rest.prompt;
-      delete rest.outputTail;
-      delete rest.workflowAgents;
-      return rest;
-    });
-  };
-  strip(false);
+
+  tasks = tasks.map((task) => (isLive(task) ? task : compactTask(task)));
+  if (fits()) return current();
+  tasks = tasks.map((task) => (isLive(task) ? compactTask(task) : task));
+  if (fits()) return current();
+
+  // Unusually large identifiers can crowd out even compact cards. Keep their
+  // exact identities and outcomes, and prefer live cards if only some fit.
+  tasks = tasks.map(({ id, status, kind, workflowAgentsOmitted }) => ({
+    id,
+    status,
+    kind,
+    workflowAgentsOmitted,
+  }));
   while (!fits()) {
-    const settled = tasks
+    const oldest = tasks
       .filter((task) => !isLive(task))
-      .sort((left, right) => (left.settledAt ?? "").localeCompare(right.settledAt ?? ""))[0];
-    if (!settled) break;
-    tasks = tasks.filter((task) => task !== settled);
+      .sort((left, right) => {
+        const source = activity.backgroundTasks ?? [];
+        const leftTime = source.find((task) => task.id === left.id)?.settledAt ?? "";
+        const rightTime = source.find((task) => task.id === right.id)?.settledAt ?? "";
+        return leftTime.localeCompare(rightTime);
+      })[0];
+    tasks = oldest ? tasks.filter((task) => task !== oldest) : tasks.slice(0, -1);
   }
-  if (!fits()) strip(true);
-  while (!fits() && tasks.length > 0) tasks = tasks.slice(0, -1);
   return current();
 }
 

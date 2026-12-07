@@ -87,6 +87,86 @@ describe("pipelineSessionActivity", () => {
     expect(isPipelineSessionActivity(activity)).toBe(true);
   });
 
+  test("keeps full output paths or omits them", () => {
+    const outputFile = `/tmp/${"a".repeat(1_020)}`;
+    const activity = pipelineSessionActivity({
+      backgroundTasks: [
+        task("long", { outputFile }),
+        task("over-limit", { outputFile: outputFile.repeat(5) }),
+      ],
+    });
+    expect(activity?.backgroundTasks?.[0]?.outputFile).toBe(outputFile);
+    expect(activity?.backgroundTasks?.[1]?.outputFile).toBeUndefined();
+    expect(isPipelineSessionActivity(activity)).toBe(true);
+  });
+
+  test("compacts long multibyte fields without losing live card identities or outcomes", () => {
+    const detail = "界".repeat(1_000);
+    const tasks = Array.from({ length: MAX_PIPELINE_SESSION_BACKGROUND_TASKS }, (_, index) =>
+      task(`live-${index}`, {
+        kind: "shell",
+        description: detail,
+        command: detail,
+        progressSummary: detail,
+        status: index % 2 === 0 ? "running" : "pending",
+      }),
+    );
+    const activity = pipelineSessionActivity({ backgroundTasks: tasks });
+    expect(isPipelineSessionActivity(activity)).toBe(true);
+    expect(activity?.backgroundTasks?.map(({ id, status }) => ({ id, status }))).toEqual(
+      tasks.map(({ id, status }) => ({ id, status })),
+    );
+  });
+
+  test("counts the agents removed by both the row cap and the byte budget", () => {
+    const workflowAgents = Array.from({ length: 30 }, (_, index) => ({
+      index,
+      label: `Agent ${index}`,
+      status: "running" as const,
+    }));
+    for (const count of [17, 30]) {
+      const activity = pipelineSessionActivity({
+        backgroundTasks: [
+          task("workflow", {
+            workflowAgents: workflowAgents.slice(0, count),
+            workflowAgentsOmitted: 2,
+          }),
+        ],
+      });
+      expect(activity?.backgroundTasks?.[0]?.workflowAgents).toHaveLength(16);
+      expect(activity?.backgroundTasks?.[0]?.workflowAgentsOmitted).toBe(2 + count - 16);
+    }
+    const verboseAgents = workflowAgents.map((agent) => ({ ...agent, activity: "界".repeat(500) }));
+    const pressured = pipelineSessionActivity({
+      backgroundTasks: Array.from({ length: 5 }, (_, index) =>
+        task(`workflow-${index}`, { workflowAgents: verboseAgents, workflowAgentsOmitted: 2 }),
+      ),
+    });
+    expect(pressured?.backgroundTasks).toHaveLength(5);
+    for (const task of pressured!.backgroundTasks!) {
+      expect(task.workflowAgents).toBeUndefined();
+      expect(task.workflowAgentsOmitted).toBe(32);
+    }
+    expect(isPipelineSessionActivity(pressured)).toBe(true);
+  });
+
+  test("a settled card survives an output tail crossing the byte budget", () => {
+    const tasks = Array.from({ length: 20 }, (_, index) =>
+      task(`task-${index}`, {
+        status: index === 19 ? "completed" : "running",
+        description: "界".repeat(1_000),
+      }),
+    );
+    const before = pipelineSessionActivity({ backgroundTasks: tasks });
+    const after = pipelineSessionActivity({
+      backgroundTasks: tasks.map((entry) => ({ ...entry, outputTail: "界".repeat(1_000) })),
+    });
+    expect(before).not.toEqual(after);
+    expect(after?.backgroundTasks).toHaveLength(tasks.length);
+    expect(isPipelineSessionActivityTransition(before, after)).toBe(false);
+    expect(isPipelineSessionActivityTransition(after, before)).toBe(false);
+  });
+
   test("keeps live tasks and the most recently settled ones, in snapshot order", () => {
     const settled = Array.from({ length: 40 }, (_, index) =>
       task(`s${index}`, {

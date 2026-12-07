@@ -1,5 +1,6 @@
 import type { NativeAgentContextUsage } from "@orkestrator/protocol/native-agent";
 import type { ProviderSessionObservation } from "../agent-provider-contract.js";
+import { asRecord } from "../agent-provider-runtime.js";
 import type { HttpBridgeAgent } from "./catalog.js";
 import { bridgeBackgroundTasks } from "./acp-session-state.js";
 import {
@@ -20,7 +21,8 @@ export function sessionObservationFromSnapshot(
   body: Record<string, unknown>,
   contextUsage: NativeAgentContextUsage | undefined,
 ): ProviderSessionObservation {
-  const failure = throwExplainedTurnFailure(agent, body);
+  const activity = sessionActivityFromSnapshot(agent, body);
+  const failure = throwExplainedTurnFailure(agent, body, activity.activity);
   const status =
     body.status === "running" || body.status === "idle" || body.status === "error"
       ? body.status
@@ -39,7 +41,7 @@ export function sessionObservationFromSnapshot(
       : {}),
     ...claudeBackgroundObservation(body, status),
     ...claudeReadOnlySandboxObservation(body),
-    ...sessionActivityFromSnapshot(agent, body),
+    ...activity,
   };
 }
 
@@ -54,13 +56,14 @@ function sessionActivityFromSnapshot(
   body: Record<string, unknown>,
 ): Pick<ProviderSessionObservation, "activity"> {
   const turn = claudeTurnActivityFromPayload(body);
-  const reportsTasks = body.backgroundTasks !== undefined && body.backgroundTasks !== null;
+  const taskRecord = asRecord(body.backgroundTasks);
+  const tasks = taskRecord ? bridgeBackgroundTasks(agent, taskRecord) : undefined;
+  const reportsTasks =
+    taskRecord && (Boolean(tasks?.length) || Object.keys(taskRecord).length === 0);
   if (!reportsTasks && !turn) return {};
   return {
     activity: {
-      ...(reportsTasks
-        ? { backgroundTasks: bridgeBackgroundTasks(agent, body.backgroundTasks) ?? [] }
-        : {}),
+      ...(reportsTasks ? { backgroundTasks: tasks ?? [] } : {}),
       ...(turn ? { turn } : {}),
     },
   };

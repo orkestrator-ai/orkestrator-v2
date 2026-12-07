@@ -36,6 +36,7 @@ import {
   type CoalescedRowAliases,
   findPreviousNativeMessage,
 } from "@/lib/chat/native-message-adapters";
+import { isLiveBackgroundTask } from "@/lib/chat/background-task-records";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
 import { StructuredReviewReportView } from "@/components/review/StructuredReviewReportView";
 import { INSPECTOR_SPLIT_MIN_WIDTH_PX } from "@/components/review/MultiReviewInspectorViews";
@@ -283,10 +284,20 @@ export function PipelineSessionTranscript({
    * provider's task snapshot on the session. A turn that ended while its
    * background work runs on is settled, as the tab's snapshot would say.
    */
-  const backgroundTasks = session?.activity?.backgroundTasks;
+  const pipelineActive = !["paused", "complete", "failed"].includes(pipeline.phase);
+  const sessionLive = pipelineActive && session?.status === "running";
+  const recordedTasks = session?.activity?.backgroundTasks;
+  // Older snapshots and unconfirmed aborts can still carry live task states.
+  const backgroundTasks = useMemo(
+    () =>
+      sessionLive
+        ? recordedTasks
+        : recordedTasks?.filter((task) => !isLiveBackgroundTask(task.status)),
+    [recordedTasks, sessionLive],
+  );
   const turnStartedAt = session?.turnStartedAt ? Date.parse(session.turnStartedAt) : NaN;
   const decorateClaude = useClaudeBackgroundTaskDecorator(agentType, backgroundTasks, {
-    turnSettled: session?.status !== "running" || session?.awaitingBackgroundWork === true,
+    turnSettled: !sessionLive || session?.awaitingBackgroundWork === true,
     turnStartedAt: Number.isFinite(turnStartedAt) ? turnStartedAt : undefined,
   });
   const transcript = useMemo(
@@ -353,6 +364,7 @@ export function PipelineSessionTranscript({
   const { messages: stageTranscript, childBackgroundTasks } = useBackgroundTaskRows(
     coalescedRows,
     backgroundTasks,
+    true,
   );
   /*
    * The stage session's own key owns what its agent publishes, in the
@@ -376,10 +388,7 @@ export function PipelineSessionTranscript({
 
   const displayedAgent = session?.agent ?? pipeline.agentType;
   const agentLabel = findNativeAgentAdapter(displayedAgent)?.label ?? displayedAgent;
-  const pipelineActive = !["paused", "complete", "failed"].includes(pipeline.phase);
-  // Pause/cancel abort errors can leave a session at "running" after the
-  // pipeline itself has stopped, so the footer only shimmers while it runs.
-  const showThinking = visible && pipelineActive && session?.status === "running";
+  const showThinking = visible && sessionLive;
   const composerState = usePipelineMessageComposer({
     pipeline,
     session,

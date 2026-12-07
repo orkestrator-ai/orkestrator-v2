@@ -53,7 +53,9 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  *
  * `&stageActivity=waiting` gives the current session a turn that ended while
  * an agent and a shell task it launched still run; `&stageActivity=compacting`
- * a running turn that is compacting.
+ * a running turn that is compacting. `&stageActivity=settled` shows a completed
+ * shell task with no transcript. `&stageActivity=stopped` rehydrates an older
+ * failed stage snapshot with stale live task entries.
  *
  * `&longTranscript` gives the current session a transcript that overflows its
  * inspector; `&longTranscript=report` also files a review report in its footer;
@@ -985,6 +987,33 @@ function withStageActivity(pipeline: BuildPipeline, kind: string) {
       outputTail: "Compared 390 of 644 sessions",
     },
   ];
+  if (kind === "settled") {
+    session.messages = [];
+    session.status = "idle";
+    session.activity = {
+      backgroundTasks: [
+        { ...backgroundTasks[1]!, status: "completed", settledAt: new Date().toISOString() },
+      ],
+    };
+    return;
+  }
+  if (kind === "stopped") {
+    pipeline.phase = "failed";
+    pipeline.error = "The stage was stopped";
+    session.activity = {
+      backgroundTasks: [
+        ...backgroundTasks,
+        {
+          id: "setup-check",
+          kind: "shell",
+          status: "completed",
+          description: "Check the transcript fixture",
+          settledAt: new Date().toISOString(),
+        },
+      ],
+    };
+    return;
+  }
   if (kind === "compacting") {
     session.activity = { backgroundTasks, turn: { compacting: true } };
     return;

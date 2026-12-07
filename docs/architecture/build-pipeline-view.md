@@ -711,7 +711,8 @@ use the same code. `useClaudeBackgroundTaskDecorator` and `useBackgroundTaskRows
 rows that launched each task, add a card for each task with no row, and list an
 agent's child tasks under its card. `AgentTurnStatusRow` draws the line under the
 transcript: "Compacting conversation…", the thinking indicator with its token
-estimate, or "is waiting on background work", with the turn's elapsed time.
+estimate, or "is waiting on background work". The elapsed clock is shown while
+a model turn is running.
 
 A stage has no session projection, so the supervisor keeps that snapshot. Each
 pass already reads the bridge's `/session/:id` for status; the observation now
@@ -720,14 +721,14 @@ also carries the body's background tasks and running-turn activity
 on the stage's session as `activity`
 (`packages/protocol/src/build-pipeline-session-activity.ts`). The copy lives in
 the pipeline's control record, which is rewritten on every save, so it holds at
-most 24 tasks with shorter text in 64 KiB, dropping settled tasks before live
-ones. A task starting or settling, or compaction starting or ending, is saved at
+most 24 tasks in 64 KiB. The byte budget sheds details before dropping cards,
+and favors live tasks when only some identities fit. A task starting or settling, or compaction starting or ending, is saved at
 once; output movement waits for the transcript's five-second persist boundary.
-A read that does not report tasks leaves the stored ones alone, while an empty
-report clears them. Turn activity is dropped when the model turn ends, and the
-settled tasks stay on the session after the stage, so a finished stage still
-shows how its work ended. Multi Review's consolidation session is kept the same
-way.
+A missing or malformed task record leaves the stored tasks alone. An empty
+record clears them. When the model turn ends, the stage clears turn activity.
+When the stage stops, it keeps reported task outcomes and drops tasks whose
+outcomes are unknown. Finished stages can show these outcomes even without
+transcript rows. Multi Review's consolidation session is kept the same way.
 
 Not covered yet:
 

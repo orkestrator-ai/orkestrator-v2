@@ -556,6 +556,52 @@ describe("PaneLeafContainer", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Hide agent panel" })[0]!);
   });
 
+  // Plan item 1001 (LZ-5). The first file and browser tabs this file renders:
+  // later tests find their chunks loaded and never see a fallback.
+  test("a loading file or browser tab shows its own placeholder, not the agent composer", async () => {
+    const pane: PaneLeaf = {
+      kind: "leaf",
+      id: "shaped-pane",
+      activeTabId: "file-tab",
+      tabs: [
+        { id: "file-tab", type: "file", fileData: { filePath: "shaped.txt" } },
+        {
+          id: "browser-tab",
+          type: "browser",
+          browserData: { url: "http://localhost:3000" } as never,
+        },
+      ],
+    };
+    renderInAppCommandScope(
+      <PaneLeafContainer
+        pane={pane}
+        containerId="container-hidden"
+        environmentId="env-hidden"
+        isActive
+      />,
+    );
+    const surfaces = screen
+      .getAllByTestId("tab-launch-shimmer")
+      .map((shimmer) => shimmer.dataset.surface);
+    expect(surfaces.toSorted()).toEqual(["browser", "file"]);
+    await waitFor(() => expect(screen.getByTestId("file-viewer-tab")).toBeTruthy());
+  });
+
+  test.each([
+    { id: "designer", type: "graph-designer" },
+    { id: "run", type: "graph-run", graphRunData: { runId: "run-1" } },
+  ] satisfies PaneLeaf["tabs"])("shows a graph outline while $type loads", (tab) => {
+    renderInAppCommandScope(
+      <PaneLeafContainer
+        pane={{ kind: "leaf", id: "graph-pane", activeTabId: tab.id, tabs: [tab] }}
+        containerId="container-hidden"
+        environmentId="env-hidden"
+        isActive
+      />,
+    );
+    expect(screen.getByTestId("tab-launch-shimmer").dataset.surface).toBe("graph");
+  });
+
   test("routes diff tabs by their change target; legacy diff tabs show the environment's current file", async () => {
     const historical: ChangeDiffTarget = {
       kind: "historical",

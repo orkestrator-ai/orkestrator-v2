@@ -45,12 +45,13 @@ afterEach(() => {
 const requestText = () => screen.getByText(/Settings section request:/).textContent;
 
 describe("GlobalSettingsHost", () => {
-  test("renders nothing until Settings are asked for, then shows them while loading", async () => {
+  test("renders nothing until Settings are asked for, then shows them without a flash of the overlay", async () => {
     render(<GlobalSettingsHost />);
     expect(screen.queryByText("Global settings dialog") === null).toBe(true);
 
     act(() => requestGlobalSettings("general"));
-    expect(screen.getByRole("status", { name: "Loading global settings…" })).toBeTruthy();
+    // A quick load never shows the loading overlay (plan item 1001).
+    expect(screen.queryByRole("status", { name: "Loading global settings…" }) === null).toBe(true);
     expect(
       await screen.findByText("Global settings dialog", undefined, { timeout: 10_000 }),
     ).toBeTruthy();

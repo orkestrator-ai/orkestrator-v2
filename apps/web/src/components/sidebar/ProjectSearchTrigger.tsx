@@ -22,10 +22,17 @@ export function projectSearchBarClassName(iconOnly: boolean): string {
 export function ProjectSearchTrigger({
   iconOnly,
   onClick,
+  onPointerEnter,
+  onFocus,
+  onPointerDown,
   ref,
 }: {
   iconOnly: boolean;
   onClick: () => void;
+  /** Intent handlers: the light launcher starts fetching the palette's code. */
+  onPointerEnter?: () => void;
+  onFocus?: () => void;
+  onPointerDown?: () => void;
   ref?: Ref<HTMLButtonElement>;
 }) {
   const shortcutLabel = useMemo(() => searchShortcutLabel(), []);
@@ -37,6 +44,9 @@ export function ProjectSearchTrigger({
       aria-label="Search projects and environments"
       aria-keyshortcuts="Meta+K Control+K"
       onClick={onClick}
+      onPointerEnter={onPointerEnter}
+      onFocus={onFocus}
+      onPointerDown={onPointerDown}
       className={cn(
         "flex h-8 w-full min-w-0 items-center rounded-lg text-muted-foreground transition-colors hover:bg-elevated hover:text-foreground md:h-7",
         iconOnly ? "justify-center" : "gap-2 bg-input-surface px-2 text-left text-sm",

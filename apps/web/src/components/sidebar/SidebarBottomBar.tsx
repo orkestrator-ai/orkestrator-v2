@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { Bug, BugPlay, Container, FolderGit2, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { preloadGlobalSettings } from "@/components/layout/lazy-settings-page";
 import { useHostMaintenance } from "@/components/settings/useHostMaintenance";
 import { openBugReport, ownBugReportMachineId } from "@/lib/bug-report/open-bug-report";
 import { startDebugCapture } from "@/lib/debug-build/start-debug-capture";
@@ -14,6 +15,7 @@ import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
+import { intentPreloadHandlers } from "@/lib/idle-preload";
 import { cn } from "@/lib/utils";
 
 const SETTINGS_LABEL = "Global settings";
@@ -23,6 +25,7 @@ const UPDATE_AVAILABLE = "Update available";
 const BUG_REPORT_LABEL = "Report a bug";
 const DRAFT_IN_PROGRESS = "Draft in progress";
 const DEBUG_LABEL = "Debug: start a pipeline environment for this environment";
+const settingsIntent = intentPreloadHandlers(preloadGlobalSettings);
 
 /** The dot on a bar button that has something waiting behind it. */
 function IndicatorDot({ testId }: { testId: string }) {
@@ -131,6 +134,7 @@ export function SidebarBottomBar({ stacked = false }: { stacked?: boolean }) {
           size="icon"
           className="relative h-7 w-7"
           onClick={() => requestGlobalSettings("general")}
+          {...settingsIntent}
           title={updateAvailable ? `${SETTINGS_LABEL} · ${UPDATE_AVAILABLE}` : SETTINGS_LABEL}
           aria-label={SETTINGS_LABEL}
           aria-describedby={updateAvailable ? settingsDescriptionId : undefined}

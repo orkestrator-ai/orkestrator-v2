@@ -1,4 +1,5 @@
-import { lazy, useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { AGENT_PLATFORM_LABELS, isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type { DesignSessionLink } from "@orkestrator/protocol/design-operations";
 import { LazyLoadBoundary, type LazyLoadErrorDetails } from "@/components/LazyLoadBoundary";
@@ -14,9 +15,9 @@ import {
   type TabInfo,
 } from "@/types/paneLayout";
 
-const LazyDesignCanvasTab = lazy(async () => ({
-  default: (await import("@/components/design/DesignCanvasTab")).DesignCanvasTab,
-}));
+const LazyDesignCanvasTab = lazyWithPreload(
+  async () => (await import("@/components/design/DesignCanvasTab")).DesignCanvasTab,
+);
 
 const NO_LINKS: readonly DesignSessionLink[] = [];
 

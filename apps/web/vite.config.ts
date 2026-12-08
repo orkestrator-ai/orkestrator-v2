@@ -4,6 +4,7 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import { rendererPreloadPlugin } from "./vite-plugin-renderer-preload";
 import { rendererSecurityPlugin } from "./vite-plugin-renderer-security";
+import { startupChunksPlugin } from "./vite-plugin-startup-chunks";
 import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
 const host = process.env.VITE_DEV_HOST;
@@ -26,6 +27,9 @@ export default defineConfig(async () => ({
     rendererSecurityPlugin(),
     // UI-performance item 1003: preload the renderer entry's chunks.
     rendererPreloadPlugin(),
+    // UI-performance item 3003: the startup closure as a few grouped chunks,
+    // derived from the module graph and guarded against on-demand code.
+    startupChunksPlugin(),
   ],
 
   resolve: {

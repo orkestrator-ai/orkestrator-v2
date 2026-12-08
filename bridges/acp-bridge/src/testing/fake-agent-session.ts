@@ -488,6 +488,13 @@ export function handleSessionMessage(message: JsonObject): boolean {
         rawOutput: "late result during replay",
       });
     }
+    // Arbitrary updates from a JSON array file, as the vendor would replay them.
+    const replayUpdatesFile = process.env.FAKE_ACP_REPLAY_UPDATES_FILE;
+    if (replayUpdatesFile) {
+      for (const update of JSON.parse(readFileSync(replayUpdatesFile, "utf8")) as JsonObject[]) {
+        replay(update);
+      }
+    }
     // The `SHELLCHANGE` turn as the vendor replays it: the command, with none
     // of the measurement the bridge took around it.
     if (process.env.FAKE_ACP_REPLAY_SHELL_CHANGE === "1") {

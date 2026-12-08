@@ -16,3 +16,13 @@
 ## Triage note (2026-11-15)
 
 Left `open` by the Playwright default-deadline triage. Besides the 5 s `expect.poll` on `hold.heldAt`, the case records a Codex approval left `incomplete` after it was answered, a wrong state with an unestablished cause. The 2026-11-15 `expect: { timeout: 30_000 }` change inherited from `e2e/agent-testing/playwright.browser.config.ts` is not claimed as a fix.
+
+## Sweep note (2026-12-08): not rerun, stays open
+
+Not rerun in the native-agents flake sweep: every case runs real Codex,
+Claude and OpenCode turns, and the sweep was limited to fake or loopback
+models. The spec changed since the observation only in `5e04db61d` (#2421,
+sentence-case labels), which is not a fix. Needed to close: with the user's
+approval for paid turns, a run with two Codex cases in one combined run (as
+the hypothesis above says) that keeps the Codex bridge log and the
+`hold.heldAt` reads around the failing `Resume countdown`.

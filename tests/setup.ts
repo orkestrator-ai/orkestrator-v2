@@ -1,8 +1,11 @@
 // Test setup file for Bun. tests/register-dom.ts runs first.
+// First: Bun fixes a hook's budget when the hook is registered, so the
+// isolation modules' cleanup hooks below get the suite's floor only if it is
+// set before they load (flaky case 10010).
+import "./default-test-timeout";
 import "./isolate-git-config";
 import "./isolate-worktree-dir";
 import "./isolate-tmpdir";
-import "./default-test-timeout";
 import { installBoundedTestDiagnostics } from "./bounded-test-diagnostics";
 // Every log area, registered before any test runs. The renderer registers its
 // areas after first paint (`apps/web/src/lib/logger.ts`); here a test that

@@ -1,7 +1,7 @@
 # Project navigation fixture misses its visibility deadline
 
 - **ID:** 0234
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-15
 - **Test:** `project navigation matches the search row and contains Kanban notes`
 - **File:** `e2e/WorkspaceBarHeight.spec.ts:54`, mobile Chromium
@@ -56,3 +56,38 @@ Class A candidate (Playwright's default 5 s assertion / 30 s test deadline expir
 ## Triage note (2026-11-15, after the config change)
 
 Follow-up: the hang-watchdog defaults this note deferred have now landed (`e2e/playwright.config.ts`: `timeout: 120_000`, `expect: { timeout: 30_000 }`), but this case stays `open`: the 2026-10-18 observation was two matching navigation elements (a strict-mode wrong state), not an expired wait.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the 2026-10-18 duplicates were a second fixture tree in the
+  same document. That run's log recorded repeated `createRoot()` calls during
+  HMR while source edits arrived; the fixture page's only `createRoot` is in
+  `e2e/fixture/main.tsx`, so a repeated call mounts a second copy of the
+  project navigation fixture into `#root` and every navigation selector
+  matches twice. The suite then served the fixture from Vite's dev server and,
+  outside CI, reused one already running for the checkout. The 2026-10-15
+  misses were the then five-second visibility deadline expiring while the
+  lazily loaded fixture started on a dev server that fetched about 1,900
+  modules per page, under a nine-worker suite.
+- **Fix:** already on main. `ab25de23e` (#2551, 2026-11-23) builds the
+  fixture once per run and serves the build with `vite preview`, never
+  reusing another server and checking the listener is this run's preview
+  (`e2e/playwright.config.ts`, `e2e/fixture-server-mode.ts`,
+  `e2e/fixture-server-setup.ts`). A build has no HMR client, so the entry
+  runs once per document and cannot mount a second tree, and a page loads a
+  few hundred chunks. The startup variant is otherwise covered only by
+  `6302f96c6` (30 s assertion watchdog, 120 s test budget), a raised budget
+  and weaker evidence. The case's test is now
+  `project navigation sits below the sidebar header and contains the Notes tab`
+  (renamed by `27ae371ff`, which moved the search into the sidebar header; the
+  `toBeVisible` wait on `project-navigation-bar` is unchanged).
+- **Reproduced:** no. Simulated hot updates and real, reverted edits of
+  `e2e/fixture/main.tsx` and a fixture module on today's dev server (recorded
+  in [0237](0237-terminal-toolbar-reload-duplicate-ready.md#resolution-2026-12-08))
+  each gave a fast refresh or a full reload, not a second tree, so the
+  HMR trigger in the 2026-10-18 log was not shown again. The resolution rests
+  on that log and on the build removing module re-execution.
+- **Stress:** `mise run test:logged -- --name flaky-0234-contention -- bun scripts/test-under-contention.ts --core 9 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0234 e2e/WorkspaceBarHeight.spec.ts --repeat-each=5`
+  passed (exit 0, 799.1 s, 110 cases scheduled: the file's 22 entries across
+  both projects, five times, including the navigation, tab-scrollbar and
+  focus-ring cases).

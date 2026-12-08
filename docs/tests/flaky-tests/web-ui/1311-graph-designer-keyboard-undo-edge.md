@@ -107,3 +107,62 @@ Not changed. The owner is an `e2e/agent-testing` spec run through `playwright.br
 ## Triage note (2026-11-15, after the config change)
 
 Follow-up: `playwright.browser.config.ts` now sets `expect: { timeout: 30_000 }` (its `timeout: 120_000` was already in place), but this case stays `open`: the failure is a value mismatch (edge count 2 instead of 1 after Control+Z), not an expired wait.
+
+## Investigation (2026-12-08)
+
+Stays `open`. A test race was found and a spec fix is made, but it has not
+been run in a browser.
+
+- **No fix on `main`.** The spec changed since the last observation only in
+  `a2609f28b` (dependency upgrade) and `5e04db61d` (label casing). Neither
+  touches the undo step. The undo logic is unchanged, synchronous and correct:
+  `graphDesignerStore.edit`, `undo` and `redo` replace the draft in one store
+  update. The connection edit (`useGraphDesignerEditing.connect`) passes no
+  `coalesce` key. The preceding redo of the judge move is recorded with
+  `at: 0` (`redoGraphHistory`). So the connection cannot fold into another
+  undo step, and there is no undo race to unit-test.
+- **What the numbers say.** "Expected 1, received 2" means `withBriefs` was
+  read as 2. The edges before this connect are two (`$inputs.ticket` and
+  `$inputs.target` into `design`), so the count was taken before the new
+  `design → judge` edge was in the DOM. Control+Z then removed that edge, and
+  the count stayed at 2.
+- **Why the edge is late.** Connecting to `judge|in:+` creates judge's
+  `in:brief` port in the same edit. React Flow 13 draws an edge only once both
+  handles are measured: `getEdgePosition` in `@xyflow/system` 1.0.0 returns
+  `null` (error 008) for an unmeasured handle, and the edge wrapper renders
+  nothing while its coordinates are null. `GraphCanvas` re-measures in a
+  `useEffect` (`updateNodeInternals`) after the draft changes. The new edge
+  therefore appears a frame or more after the dialog closes. Under host load
+  that gap was wider than the gap between `toBeHidden()` and the count.
+- **Fix:** `graph-designer-editing.spec.ts`
+  takes the count before connecting, waits for exactly one more edge, then
+  expects undo to return to the earlier count and redo to add the edge back.
+  It now also asserts that the connection draws exactly one edge. No
+  timeout or retry changed. `bun fmt --check` and `bunx oxlint` pass on the
+  file. `mise run test:files` refuses Playwright specs.
+- **Sweep browser attempt.** Fixture profile `flaky9dd-webui`
+  (`NODE_ENV= ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run dev:test --profile flaky9dd-webui --fixture --headless --no-agent-credentials --agent-platforms claude`)
+  started. But this session's user cannot reach the Docker daemon
+  (`docker info` exit 1), so the app opened its modal "Docker permission
+  required" dialog, which hides the sidebar. Every graph test in
+  `ORKESTRATOR_AGENT_TEST_PROFILE=flaky9dd-webui ORKESTRATOR_AGENT_TEST_RUN_ID=flaky9dd-webui-a mise run test:logged -- --name flaky9dd-agent-specs -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/cli-ui.spec.ts e2e/agent-testing/graph-designer-editing.spec.ts e2e/agent-testing/graph-designer-mock.spec.ts e2e/agent-testing/graph-run-view.spec.ts --workers=1 --retries=0`
+  failed at that dialog before reaching any graph step (7 failed, 4 skipped in all; the two `cli-ui` tests failed on `orkestrator project list printed no envelope (1)`, not investigated).
+  The profile was stopped and reset with `dev:stop`/`dev:reset`.
+- **Remaining failure:** The 2026-11-13 recurrence was a dialog connection
+  that never reached the draft (compile reported
+  `input-unbound describe-pr.brief`). It keeps this case open.
+
+## Browser verification (2026-12-08)
+
+The first credential-free run in profile `findings-9dd57a63-graph` stopped
+before the graph steps at the Docker permission dialog. The spec now chooses
+“Continue without Docker” if startup presents that dialog, since the journey
+uses a local worktree. The focused rerun passed (1 test, 23.6 s), including
+the connection and keyboard undo/redo assertions.
+
+```bash
+env -u NODE_ENV ORKESTRATOR_AGENT_TEST_PROFILE=findings-9dd57a63-graph \
+  ORKESTRATOR_AGENT_TEST_RUN_ID=findings-9dd57a63-graph-rerun \
+  mise run test:logged -- --name graph-designer-editing -- bunx playwright test \
+  --config e2e/agent-testing/playwright.browser.config.ts graph-designer-editing.spec.ts
+```

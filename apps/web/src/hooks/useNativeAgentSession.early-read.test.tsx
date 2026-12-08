@@ -5,6 +5,7 @@
  * none of that read's rows on screen.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { useEffect } from "react";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import type {
@@ -56,6 +57,7 @@ const getNativeAgentTranscriptUpdateMock = mock(
   async (): Promise<NativeAgentTranscriptUpdate<TestMessage>> => {
     events.push("transcript-read");
     if (transcriptGate) await transcriptGate;
+    events.push("transcript-answered");
     return transcriptSnapshot();
   },
 );
@@ -75,13 +77,14 @@ const getNativeAgentSessionStateUpdateMock = mock(
     },
   }),
 );
+const dispatchNativeAgentIntentMock = mock(async () => ({ outcome: "rejected", error: "fixture" }));
 const adoptNativeAgentSessionMock = mock(() => {
   events.push("adopt-started");
   return new Promise<unknown>((resolve, reject) => {
     settleAdopt = {
       resolve: () => {
         events.push("adopt-resolved");
-        resolve({});
+        resolve({ providerSessionId: identity.providerSessionId });
       },
       reject,
     };
@@ -109,6 +112,7 @@ mock.module("@/lib/backend", () => ({
     agent: "codex",
   }),
   adoptNativeAgentSession: adoptNativeAgentSessionMock,
+  dispatchNativeAgentIntent: dispatchNativeAgentIntentMock,
 }));
 
 const { useNativeAgentSession, resetNativeAgentSyncCapabilityForTests } =
@@ -121,17 +125,25 @@ afterAll(() => {
   mock.module("@/lib/backend", () => realBackendSnapshot);
 });
 
-function renderSavedSessionTab() {
-  return renderHookInAppCommandScope(() =>
-    useNativeAgentSession<TestMessage>({
+function renderSavedSessionTab(heldPrompt?: string) {
+  return renderHookInAppCommandScope(() => {
+    const session = useNativeAgentSession<TestMessage>({
       platform: "codex",
       environmentId: "env-1",
       tabId: "tab-1",
       isActive: true,
       enabled: true,
       initialProviderSessionId: "session-1",
-    }),
-  );
+    });
+    const connection = session.projection?.connection;
+    const { sessionStateAvailability, send } = session;
+    useEffect(() => {
+      if (heldPrompt && connection === "connected" && sessionStateAvailability === "current") {
+        void send(heldPrompt);
+      }
+    }, [connection, send, sessionStateAvailability]);
+    return session;
+  });
 }
 
 beforeEach(() => {
@@ -142,6 +154,7 @@ beforeEach(() => {
   getNativeAgentTranscriptUpdateMock.mockClear();
   getNativeAgentSessionStateUpdateMock.mockClear();
   adoptNativeAgentSessionMock.mockClear();
+  dispatchNativeAgentIntentMock.mockClear();
   appCommandStore(paneLayoutStore).setState({
     environments: new Map(),
     hydration: new Map(),
@@ -173,18 +186,49 @@ describe("a saved session's first open with nothing cached", () => {
     expect(result.current.runtimeError).toBeNull();
   });
 
-  test("a failed adopt takes down the rows the early read installed", async () => {
-    const { result } = renderSavedSessionTab();
-    await waitFor(() =>
-      expect(result.current.projection?.messages).toEqual([{ id: "m1", text: "hello" }]),
-    );
+  test("adoption gates state reads and held sends even when the transcript has answered", async () => {
+    const { result } = renderSavedSessionTab("held prompt");
+    await waitFor(() => expect(events).toContain("transcript-answered"));
+    expect(result.current.projection).toBeNull();
+    await act(async () => {
+      await result.current.refresh({ manual: true });
+    });
+    expect(getNativeAgentSessionStateUpdateMock).not.toHaveBeenCalled();
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
+    await act(async () => settleAdopt!.resolve());
+    await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+  });
+
+  test("a failed adopt installs neither staged rows nor state and never sends a held prompt", async () => {
+    const { result } = renderSavedSessionTab("held prompt");
+    await waitFor(() => expect(events).toContain("transcript-answered"));
     expect(settleAdopt).not.toBeNull();
 
     await act(async () => settleAdopt!.reject(new Error("Bridge unavailable")));
     await waitFor(() => expect(result.current.runtimeError).toBe("Bridge unavailable"));
     expect(result.current.projection).toBeNull();
     expect(result.current.transcriptAvailability).toBe("unavailable");
+    expect(getNativeAgentSessionStateUpdateMock).not.toHaveBeenCalled();
+    expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
   });
+
+  for (const status of ["missing", "rejected"] as const) {
+    test(`retries a ${status} early transcript after adoption`, async () => {
+      getNativeAgentTranscriptUpdateMock.mockImplementationOnce(async () => {
+        events.push("transcript-answered");
+        if (status === "rejected") throw new Error("transcript unavailable");
+        return { viewVersion: 1, status: "missing" };
+      });
+      const { result } = renderSavedSessionTab();
+      await waitFor(() => expect(events).toContain("transcript-answered"));
+      await act(async () => settleAdopt!.resolve());
+      await waitFor(() =>
+        expect(result.current.projection?.messages).toEqual([{ id: "m1", text: "hello" }]),
+      );
+      expect(getNativeAgentTranscriptUpdateMock).toHaveBeenCalledTimes(2);
+      expect(getNativeAgentSessionStateUpdateMock).toHaveBeenCalledTimes(1);
+    });
+  }
 
   test("an early read that answers after a failed adopt installs nothing", async () => {
     let release!: () => void;
@@ -200,8 +244,7 @@ describe("a saved session's first open with nothing cached", () => {
       release();
       await Promise.resolve();
     });
-    // Give the late answer every chance to land.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(events).toContain("transcript-answered");
     expect(result.current.projection).toBeNull();
     expect(result.current.runtimeError).toBe("Bridge unavailable");
   });

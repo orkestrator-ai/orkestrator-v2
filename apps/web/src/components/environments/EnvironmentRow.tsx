@@ -535,6 +535,8 @@ export function EnvironmentRow({
     setDeleteOpenState(open);
     onDeleteOpenChange?.(open);
   };
+  const intentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(intentTimer.current), [facts.environmentId, onIntent]);
   const tooltipAnchorRef = useRef<HTMLDivElement>(null);
   // Touch devices have no right-click, so the actions live behind an explicit
   // button there. Gating on the query (rather than a `md:hidden` class) keeps
@@ -668,8 +670,21 @@ export function EnvironmentRow({
               tabIndex={0}
               // A range runs over the rows as drawn; a delete in flight has nothing to select.
               data-environment-selection-id={model.selectable ? multiSelect?.id : undefined}
-              onPointerEnter={onIntent}
+              onPointerEnter={(event) => {
+                if (!onIntent || event.pointerType === "touch") return;
+                clearTimeout(intentTimer.current);
+                intentTimer.current = setTimeout(onIntent, 120);
+              }}
+              onPointerLeave={() => {
+                clearTimeout(intentTimer.current);
+                press.reset();
+              }}
+              onPointerCancel={() => {
+                clearTimeout(intentTimer.current);
+                press.reset();
+              }}
               onPointerDown={(event) => {
+                clearTimeout(intentTimer.current);
                 onIntent?.();
                 press.onPointerDown(event);
               }}
@@ -678,6 +693,7 @@ export function EnvironmentRow({
                 if (!press.consumeClick(event)) activate(event);
               }}
               onKeyDown={(event) => {
+                press.reset();
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   activate(event);

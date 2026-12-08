@@ -6,6 +6,7 @@ import {
   discardComposeDraft,
   DraftRevisionConflictError,
   loadComposeDraft,
+  isComposeDraftCloseBlocked,
   persistComposeDraft,
   resolveComposeDraftDiscardConflict,
   resolveComposeDraftSaveConflict,
@@ -139,8 +140,10 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
   scope?: NodeScope,
   /** Seed launch choices after the saved draft has had a chance to restore. */
   applyDefaults?: () => void,
+  isDraftOwner?: () => boolean,
 ): number {
   const applyDefaultsAfterHydration = useEffectEvent(() => applyDefaults?.());
+  const ownsDraft = useEffectEvent(() => isDraftOwner?.() ?? true);
   const [restoreGeneration, setRestoreGeneration] = useState(0);
   useEffect(() => {
     const node = scope ?? appCommandScope();
@@ -157,7 +160,11 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
       ? composeDraftKey(fallbackNamespace, environmentId, sessionKey)
       : undefined;
 
+    const closeOwnsDraft = () =>
+      isComposeDraftCloseBlocked(key, node) ||
+      (fallbackKey !== undefined && isComposeDraftCloseBlocked(fallbackKey, node));
     const reportPersistenceError = (error: unknown): void => {
+      if (closeOwnsDraft()) return;
       if (!(error instanceof DraftRevisionConflictError)) {
         const typed = webAnnotationErrorDetail(error).detail;
         if (typed?.code === "upgrade-required" || typed?.code === "conflict") {
@@ -192,6 +199,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     };
 
     const showConflictToast = (): void => {
+      if (closeOwnsDraft()) return;
       const discarding = isEmptyDraft(readDraft(store.getState(), sessionKey));
       toast.error("Draft changed in another window", {
         id: `compose-draft-conflict:${key}`,
@@ -201,6 +209,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
         action: {
           label: discarding ? "Discard saved draft" : "Save mine",
           onClick: () => {
+            if (closeOwnsDraft()) return;
             const current = readDraft(store.getState(), sessionKey);
             const operation = isEmptyDraft(current)
               ? resolveComposeDraftDiscardConflict(key, undefined, node)
@@ -262,6 +271,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     };
 
     const persist = (state: NativeComposeDraftState<TMention, TAttachment>): Promise<void> => {
+      if (closeOwnsDraft()) return Promise.resolve();
       const draft = readDraft(state, sessionKey);
       return isEmptyDraft(draft)
         ? discardComposeDraft(key, undefined, node)
@@ -435,7 +445,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
       // Store cleanup happens synchronously before a native tab unmounts. An
       // immediate flush therefore deletes closed-tab drafts, while visibility
       // unmounts preserve their latest non-empty value.
-      if (hydrated || locallyChanged) {
+      if ((hydrated || locallyChanged) && ownsDraft()) {
         void persist(store.getState()).catch((error) => {
           reportPersistenceError(error);
         });

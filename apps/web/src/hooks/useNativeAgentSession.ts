@@ -2048,8 +2048,15 @@ export function useNativeAgentSession<TMessage = unknown>({
       reconcileAfterInFlight?: boolean;
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
+      earlyTranscript?: Promise<NativeAgentTranscriptUpdate<TMessage> | null>;
     }) => {
-      if (!enabled) return null;
+      if (
+        !enabled ||
+        (initialProviderSessionId &&
+          !projectionRef.current &&
+          (establishingSessionRef.current > 0 || establishmentFailureRef.current))
+      )
+        return null;
       const background = options?.manual === false;
       // Sample the badge before issuing any read. A response already in
       // flight when this event arrived cannot cover it.
@@ -2287,10 +2294,21 @@ export function useNativeAgentSession<TMessage = unknown>({
           ? liveUpdate.then(({ transcript }) =>
               transcript.status === "pending" ? requestTranscript(false) : transcript,
             )
-          : requestTranscript(false);
+          : options?.earlyTranscript && !readUnread
+            ? options.earlyTranscript.then((early) =>
+                early?.status === "snapshot" &&
+                early.value.freshness !== "cached" &&
+                stillCurrent() &&
+                identityBelongsToView(early.value.identity)
+                  ? early
+                  : stillCurrent()
+                    ? requestTranscript(false)
+                    : null,
+              )
+            : requestTranscript(false);
         const transcriptRead = firstTranscript
           .then(async (update) => {
-            if (!stillCurrent()) return;
+            if (!update || !stillCurrent()) return;
             let result = applyTranscriptUpdate(
               update,
               progressiveTranscriptTokenRef.current !== undefined && update.status !== "snapshot",
@@ -2537,6 +2555,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       sessionKey,
       flushPendingReconcile,
       identity,
+      identityBelongsToView,
+      initialProviderSessionId,
       markSessionStateAvailability,
       markTranscriptAvailability,
       resetSyncState,
@@ -2591,15 +2611,23 @@ export function useNativeAgentSession<TMessage = unknown>({
       cached?.platform === platform &&
       cached.sessionId === initialProviderSessionId,
     );
-    // On an environment remount the durable mapping has already been adopted.
-    // Start the transcript read alongside the liveness/adoption check so the
-    // common path pays the slower operation once, not both in series. A tab
-    // with a saved provider session and nothing cached (its first open this
-    // run) reads early too (ui-performance plan item 2004, NV-4): the backend
-    // usually still maps it. Nothing such a read installs survives a failed
-    // adopt (see the catch below).
-    const earlyReadWithoutCache = Boolean(initialProviderSessionId) && cached === null;
-    const cachedSessionRefresh = cachedSessionMatches || earlyReadWithoutCache ? refresh() : null;
+    // Read only the transcript on a cold open. Until adoption succeeds, the
+    // reply stays private to this attempt and cannot authorize composer actions.
+    const earlyTranscript =
+      initialProviderSessionId && cached === null
+        ? requireNativeAgentProgressiveSync(scope)
+            .then(() =>
+              backendForScope(scope).getNativeAgentTranscriptUpdate<TMessage>({
+                ...identity,
+                viewVersion: 1,
+                liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+                forceSnapshot: true,
+              }),
+            )
+            .catch(() => null)
+        : undefined;
+    const cachedSessionRefresh = cachedSessionMatches ? refresh() : null;
+    let adoptedOriginalSession = false;
     // The backend's session for this tab: the one it maps, or a new one.
     const ensureTabSession = () =>
       backendForScope(scope).ensureNativeAgentSession({
@@ -2623,7 +2651,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     try {
       if (initialProviderSessionId) {
         try {
-          await backendForScope(scope).adoptNativeAgentSession({
+          const adopted = await backendForScope(scope).adoptNativeAgentSession({
             ...identity,
             providerSessionId: initialProviderSessionId,
             ...(initialAgentModel ? { model: initialAgentModel } : {}),
@@ -2632,6 +2660,7 @@ export function useNativeAgentSession<TMessage = unknown>({
             ...(typeof initialFastMode === "boolean" ? { fastMode: initialFastMode } : {}),
             ...(initialExecutionProfileId ? { executionProfileId: initialExecutionProfileId } : {}),
           });
+          adoptedOriginalSession = adopted?.providerSessionId === initialProviderSessionId;
         } catch (error) {
           if (requireExistingResumeSession) throw error;
           if (isProviderSessionCollisionError(error)) {
@@ -2678,6 +2707,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       if (cachedSessionRefresh) {
         const hydrated = await cachedSessionRefresh;
         if (
+          adoptedOriginalSession &&
+          (transcriptAvailabilityRef.current === "current" ||
+            transcriptAvailabilityRef.current === "empty") &&
           hydrated?.connection === "connected" &&
           hydrated.platform === platform &&
           hydrated.sessionId === initialProviderSessionId
@@ -2685,7 +2717,9 @@ export function useNativeAgentSession<TMessage = unknown>({
           return hydrated;
         }
       }
-      return await refresh();
+      return await refresh({
+        earlyTranscript: adoptedOriginalSession ? earlyTranscript : undefined,
+      });
     } catch (error) {
       // A failed adopt/ensure is a real, reportable failure: close the window
       // first so this error actually reaches the connection surface, and mark it
@@ -2693,26 +2727,6 @@ export function useNativeAgentSession<TMessage = unknown>({
       // loop — report the same failure rather than overwriting it.
       settleEstablishing();
       establishmentFailureRef.current = true;
-      if (earlyReadWithoutCache) {
-        // The early read belongs to a session that was never established:
-        // retire it if it is still in flight, and take down any rows it
-        // already installed, so the tab shows only the failure.
-        refreshSequenceRef.current += 1;
-        historyPageSequenceRef.current += 1;
-        progressiveTranscriptTokenRef.current = undefined;
-        progressiveStateTokenRef.current = undefined;
-        lastTranscriptViewRef.current = null;
-        resetSyncState();
-        if (projectionRef.current) applyProjection(null);
-        markTranscriptAvailability("unavailable");
-        updateProgressiveCache({
-          transcriptToken: undefined,
-          transcriptAvailability: "unavailable",
-          transcriptRefreshing: false,
-          stateToken: undefined,
-          stateAvailability: "unavailable",
-        });
-      }
       // A coded error from desktop IPC leads with `[code] `; show its own text.
       setRuntimeError(ipcErrorText(error instanceof Error ? error.message : String(error)));
       setIsRefreshing(false);
@@ -2730,10 +2744,6 @@ export function useNativeAgentSession<TMessage = unknown>({
   }, [
     scope,
     acknowledgeInitialLaunchOptions,
-    applyProjection,
-    markTranscriptAvailability,
-    resetSyncState,
-    updateProgressiveCache,
     defaultAgentModel,
     defaultFastMode,
     defaultParameterValues,
@@ -3092,6 +3102,12 @@ export function useNativeAgentSession<TMessage = unknown>({
       prompt: string,
       options: NativeAgentSendOptions = {},
     ): Promise<NativeAgentDispatchOutcome> => {
+      if (
+        projectionRef.current === null &&
+        (establishingSessionRef.current > 0 || establishmentFailureRef.current)
+      ) {
+        return { outcome: "rejected", error: "The agent session is still connecting" };
+      }
       const text = nativeSubmissionText(prompt, options.command);
       if (!text.trim()) return { outcome: "rejected", error: "Prompt must not be blank" };
       const pending = pendingDispatchRef.current;

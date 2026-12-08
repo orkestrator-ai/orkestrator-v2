@@ -1,3 +1,5 @@
+import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
+import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { linkBrowserTarget, serviceLinkTarget } from "@/lib/preview-service-entry";
 import {
   useEffect,
@@ -1900,9 +1902,19 @@ export function TerminalContainer({
   // Handler for closing the active tab
   const handleCloseActiveTab = useCallback(async () => {
     const activePane = getActivePane(environmentId);
-    if (activePane && activePane.activeTabId) {
-      const activeTab = activePane.tabs.find((tab) => tab.id === activePane.activeTabId);
-      const reviewData = activeTab?.multiReviewTabData;
+    if (activePane) {
+      const activeTab = presentedActiveTab(activePane, environmentId, paneLayoutScope);
+      if (!activeTab) return;
+      const embedded = findEmbeddedTab(activePane.tabs, activeTab.id);
+      if (activeTab.type === "agent-native" || embedded?.type === "agent-native") {
+        await closeAgentTabGroup(
+          embedded ? [activeTab, embedded] : [activeTab],
+          environmentId,
+          paneLayoutScope,
+        );
+        return;
+      }
+      const reviewData = activeTab.multiReviewTabData;
       if (activeTab?.type === "multi-review" && reviewData && !reviewData.reviewerId) {
         const multiReviews = multiReviewScope.store(multiReviewStore);
         const phase = multiReviews.getState().workflows.get(reviewData.workflowId)?.phase;
@@ -1920,9 +1932,9 @@ export function TerminalContainer({
           }
         }
       }
-      removeTab(activePane.id, activePane.activeTabId, environmentId);
+      removeTab(activePane.id, activeTab.id, environmentId);
     }
-  }, [environmentId, getActivePane, multiReviewScope, removeTab]);
+  }, [environmentId, getActivePane, multiReviewScope, paneLayoutScope, removeTab]);
 
   // Electron owns Command+W as a native menu accelerator. Route its event to
   // the currently active environment and resolve the pane from live store

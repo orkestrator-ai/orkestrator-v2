@@ -414,7 +414,7 @@ export function DraggableTab({
         );
         return;
       }
-      if (event.key === "Enter" && !hasModifier) {
+      if ((event.key === "Enter" || (event.key === " " && !isActive)) && !hasModifier) {
         // A real click, so the pane's own click handling runs as it does for a pointer.
         event.preventDefault();
         event.currentTarget.click();
@@ -427,7 +427,7 @@ export function DraggableTab({
         return;
       }
     }
-    // Space stays with the sortable, which announces it as the way to pick a tab up.
+    // Space on the selected tab picks it up for keyboard sorting.
     listeners?.onKeyDown?.(event);
   };
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {

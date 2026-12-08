@@ -3,7 +3,7 @@
  * pane layout ahead of the open (ui-performance plan item 2004, NV-3/NV-6).
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
 import { appCommandScope } from "@/lib/node-scope-slots";
@@ -13,6 +13,8 @@ import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { prMonitorStore } from "@/stores/prMonitorStore";
 import type { Environment } from "@/types";
 import { EnvironmentItem } from "./EnvironmentItem";
+import { EnvironmentRowActivationContext } from "./EnvironmentRow";
+import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 
 function environment(): Environment {
   return {
@@ -43,9 +45,16 @@ const callbacks = {
   onRestart: mock(() => undefined),
 };
 
-function renderRow(isSelected = false) {
+function renderRow(isSelected = false, multiSelect = false, onOpened?: () => void) {
   renderInAppCommandScope(
-    <EnvironmentItem environment={environment()} isSelected={isSelected} {...callbacks} />,
+    <EnvironmentRowActivationContext.Provider value={onOpened ?? null}>
+      <EnvironmentItem
+        environment={environment()}
+        isSelected={isSelected}
+        isMultiSelectMode={multiSelect}
+        {...callbacks}
+      />
+    </EnvironmentRowActivationContext.Provider>,
   );
   return screen.getByRole("button", { name: /^press-me$/ });
 }
@@ -116,6 +125,34 @@ describe("sidebar row selection on press", () => {
     expect(callbacks.onSelect).toHaveBeenCalledTimes(1);
   });
 
+  test("leaving during a press does not consume a later click", () => {
+    const row = renderRow();
+    fireEvent.pointerDown(row, press);
+    fireEvent.pointerLeave(row, press);
+    fireEvent.pointerUp(document.body, press);
+    fireEvent.click(row, { detail: 1 });
+    expect(callbacks.onSelect).toHaveBeenCalledTimes(2);
+  });
+
+  test("opening a surface happens on click so the pressed row survives until release", () => {
+    const onOpened = mock(() => undefined);
+    const row = renderRow(false, false, onOpened);
+    fireEvent.pointerDown(row, press);
+    expect(onOpened).not.toHaveBeenCalled();
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+    fireEvent.click(row, { detail: 1 });
+    expect(onOpened).toHaveBeenCalledTimes(1);
+    expect(callbacks.onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  test("multi-select mode leaves activation on click", () => {
+    const row = renderRow(false, true);
+    fireEvent.pointerDown(row, press);
+    expect(callbacks.onSelect).not.toHaveBeenCalled();
+    fireEvent.click(row, { detail: 1 });
+    expect(callbacks.onSelect).toHaveBeenCalledTimes(1);
+  });
+
   test("Enter and Space still open the row", () => {
     const row = renderRow();
     fireEvent.keyDown(row, { key: "Enter" });
@@ -126,10 +163,23 @@ describe("sidebar row selection on press", () => {
 
 describe("sidebar row layout prefetch", () => {
   test("resting the pointer on a row reads its layout ahead of the open", () => {
-    const row = renderRow();
-    expect(prefetched()).toBe(false);
-    fireEvent.pointerEnter(row, press);
-    expect(prefetched()).toBe(true);
+    const dwell = installControlledTimeout(120);
+    try {
+      const row = renderRow();
+      fireEvent.pointerEnter(row, press);
+      expect(prefetched()).toBe(false);
+      expect(dwell.pendingCount()).toBe(1);
+      fireEvent.pointerLeave(row, press);
+      act(() => dwell.advance());
+      expect(prefetched()).toBe(false);
+
+      fireEvent.pointerEnter(row, press);
+      act(() => dwell.advance());
+      expect(prefetched()).toBe(true);
+      expect(dwell.pendingCount()).toBe(0);
+    } finally {
+      dwell.restore();
+    }
   });
 
   test("a press reads the layout too, before the row opens", () => {

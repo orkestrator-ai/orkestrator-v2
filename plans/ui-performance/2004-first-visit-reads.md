@@ -40,7 +40,7 @@ once.
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] **NV-3.** Remove the per-environment Multi Review list read from the hydration gate where boot hydration has already loaded it; keep it for an environment boot hydration did not cover.
-- [x] **NV-3.** Add a prefetch of the pane layout that fills the same cache hydration reads: on `pointerenter` and `pointerdown` of a sidebar row, and for the most recently used few environments when the window is idle after boot.
+- [x] **NV-3.** Add a prefetch of the pane layout that fills the same cache hydration reads: after a 120 ms pointer dwell or on pressing a sidebar row, and for the most recently used few environments when the window is idle after boot.
 - [x] **NV-4.** Start the transcript read beside the adopt for any tab with a persisted provider session id, not only when a cached projection matches. First check it against the establishment-failure handling at `hooks/useNativeAgentSession.ts:2500-2509`: a read that returns before a failed adopt must not leave rows on screen for a session that was not established.
 - [x] ~~**NV-4.** On `pointerenter` of an inactive tab that has never been read this session, start its read early. Confirm with `bridges/AGENTS.md` that the read used does not count as a liveness touch that would keep an idle session attached; if it does, drop this box and keep only the parallel read.~~ Dropped 2026-12-08: the tab's first read includes its session-state read, which on Claude is `GET /session/:id`, a liveness touch that also hydrates the transcript (`bridges/AGENTS.md`). Only the parallel read was built (see Notes).
 - [x] **NV-6.** Select on `pointerdown` for the primary button with no modifier held, for pane tabs and sidebar rows. Keep `onClick` for keyboard activation and assistive technology.
@@ -129,10 +129,10 @@ line numbers had moved:
   only for an environment boot hydration did not cover.
 - **NV-3, layout prefetch.** `lib/pane-layout-prefetch.ts` holds per node
   scope up to 16 layout reads, each answered at most once and only for 20 s.
-  - Sidebar rows call it on `pointerenter` and `pointerdown`, except the
-    selected row.
-  - `useRecentPaneLayoutPrefetch` reads ahead 3 environments once, at idle
-    after boot. It takes the window's recents for this node first, then the
+  - Sidebar rows start it after a 120 ms pointer dwell or immediately on
+    press, except the selected row.
+  - `useRecentPaneLayoutPrefetch` reads ahead 3 environments once per node
+    workspace, at idle after boot. It takes the window's recents for this node first, then the
     most recently active, skipping the selected environment and any whose
     panes would not hydrate yet. It is skipped under Save-Data.
   - The gate takes a held read instead of calling `get_pane_layout`.
@@ -144,34 +144,34 @@ line numbers had moved:
     liveness and no visible state, and CAS revisions and
     `finishHydration` are unchanged.
 - **NV-4.** A tab with a saved provider session id and no cached projection
-  starts its transcript read beside the adopt. If the adopt fails, the
-  sequences are bumped, the projection and progressive tokens are cleared and
-  the transcript is marked unavailable, so neither a returned nor a late read
-  leaves rows.
+  starts its transcript read beside the adopt. The read stays private until
+  adoption succeeds. A current snapshot for the adopted session can be used
+  immediately. An unavailable or mismatched result triggers a fresh read.
 - **NV-6.** `lib/select-on-press.ts` selects on `pointerdown` for a mouse's
   primary button with no modifier. It focuses the element first and suppresses
   the click that follows that press, so selection happens once.
   - Touch and pen keep the click, so scrolling a list does not select.
     Modifiers and other buttons also keep the click.
-  - Enter and Space still select, and a key resets any half-finished press.
+  - Enter activates the focused tab. Space selects an inactive tab and picks
+    up the selected tab for keyboard drag. Sidebar rows reset an unfinished
+    press on keydown, pointerleave or pointercancel.
   - Tabs use it except on their close button. A drag past the sensor's 8 px
     threshold still drags, after selecting the tab.
   - Sidebar rows use it too, because their drag starts only from the separate
     grip (`SortableEnvironmentRowFrame`). They are left out while
     multi-select is active and inside a surface that closes when a row opens
     (`onOpened`).
-- **FB-5.** `closeAgentTabsAtOnce` (`DraggableTabBar.tsx`, with
-  `close-agent-tab.ts`):
-  - It records each agent tab's position and unsent draft, starts its draft
-    discards, and removes it at once.
-  - If a discard is refused, the tab goes back where it was, with its draft,
-    and a toast says why. A revision conflict uses
-    `compose-draft-conflict:<key>`, the id the composer itself uses, with the
-    same "Discard saved draft" action. Any other failure says the tab could
-    not be closed.
-  - File tabs, the unsaved-file confirmation and Multi Review teardown keep
-    the awaited path unchanged. Closing still never deletes the conversation
-    (`teardown_tab` is the same retaining close).
+- **FB-5.** `closeAgentTabGroup` (`close-agent-tab.ts`) hides a tab while
+  its draft discard is pending. A design and its embedded agent close as a
+  group. Closing through the file confirmation uses the same scoped draft
+  keys as closing directly.
+  - The pane layout and the composer stay intact during the discard. A refused
+    discard shows the tab again in place and retains the user's selection.
+    The close conflict holds the saved revision until the user chooses
+    “Discard saved draft”. A failed close discard has no offline retry.
+  - A successful discard commits removal and the conversation-retaining
+    `teardown_tab`. File dirtiness confirmation and Multi Review cleanup
+    remain on their awaited paths.
 
 **Backend reads, click on an unvisited environment to its tabs.** These
 numbers come from the isolated `dev:test` profile `ui-perf-2004`:

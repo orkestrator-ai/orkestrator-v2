@@ -122,6 +122,19 @@ describe("pane tab selection on press", () => {
     expect(onTabSelect).toHaveBeenCalledWith("second");
   });
 
+  test("Space selects an inactive tab, and picks up the selected tab for keyboard drag", () => {
+    const { onTabSelect, second } = renderStrip();
+    second.focus();
+    fireEvent.keyDown(second, { key: " ", code: "Space" });
+    expect(onTabSelect).toHaveBeenCalledWith("second");
+    expect(onDragStart).not.toHaveBeenCalled();
+    const first = screen.getByRole("tab", { name: "Terminal 1" });
+    first.focus();
+    fireEvent.keyDown(first, { key: " ", code: "Space" });
+    expect(onDragStart).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(first, { key: "Escape", code: "Escape" });
+  });
+
   test("Enter still selects, and a later keyboard click is never swallowed", () => {
     const { onTabSelect, second } = renderStrip();
     // A press released off the tab never clicked.

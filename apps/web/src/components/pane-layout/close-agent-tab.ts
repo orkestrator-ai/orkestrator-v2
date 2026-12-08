@@ -1,103 +1,129 @@
-import { composeDraftKey } from "@/lib/compose-draft-persistence";
+import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
+import { toast } from "sonner";
+import {
+  composeDraftKey,
+  discardComposeDraftsForClose,
+  DraftRevisionConflictError,
+} from "@/lib/compose-draft-persistence";
+import { createLogger, formatLogError } from "@/lib/logger";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { defineScopedSlot } from "@/lib/node-scope-slots";
+import { visibleTabsOf } from "@/lib/pane-layout-embedded";
 import { createSessionKey } from "@/lib/utils";
-import { nativeComposeStore, type NativeComposeDraft } from "@/stores/nativeComposeStore";
-import { getAllLeaves, paneLayoutStore } from "@/stores/paneLayoutStore";
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { getNativeAgentData, type PaneLeaf, type TabInfo } from "@/types/paneLayout";
 
-/**
- * Closing an agent tab at once (ui-performance plan item 2004, FB-5): the tab
- * leaves the strip before its saved compose draft is discarded, and comes
- * back where it was if the discard is refused. Closing never deletes the
- * conversation; this changes only when the tab disappears.
- */
+const log = createLogger("web.pane-layout");
+const pendingCloses = defineScopedSlot("pending-agent-tab-closes", () =>
+  createStore<ReadonlySet<string>>(() => new Set()),
+);
 
-/**
- * The compose-draft keys an agent tab's close discards, empty for a tab that
- * is not an agent tab. The shared composer saves under `agent-native` whatever
- * the platform (`AgentNativeTab.controller.tsx`); a tab whose platform is
- * known may still hold a draft under that platform's own, older key.
- */
+export function usePendingAgentTabCloses(scope: NodeScope): ReadonlySet<string> {
+  return useStore(pendingCloses(scope));
+}
+
+export function presentedActiveTab(
+  pane: PaneLeaf,
+  environmentId: string,
+  scope: NodeScope,
+): TabInfo | undefined {
+  const { tabs, activeTabId } = presentedPaneTabs(
+    pane,
+    environmentId,
+    pendingCloses(scope).getState(),
+  );
+  return tabs.find((tab) => tab.id === activeTabId);
+}
+
+export function presentedPaneTabs(
+  pane: PaneLeaf,
+  environmentId: string,
+  pending: ReadonlySet<string>,
+): Pick<PaneLeaf, "tabs" | "activeTabId"> {
+  const tabs = visibleTabsOf(pane.tabs).filter(
+    (tab) => !pending.has(createSessionKey(environmentId, tab.id)),
+  );
+  const activeTabId =
+    pane.activeTabId && pending.has(createSessionKey(environmentId, pane.activeTabId))
+      ? (tabs.at(-1)?.id ?? null)
+      : pane.activeTabId;
+  return { tabs, activeTabId };
+}
+
+/** The assigned composer uses its platform key and falls back to agent-native. */
 export function agentTabDraftKeys(tab: TabInfo, environmentId: string): string[] {
   const data = getNativeAgentData(tab);
   if (!data) return [];
   const sessionKey = createSessionKey(environmentId, tab.id);
-  const keys = [composeDraftKey("agent-native", environmentId, sessionKey)];
-  const platform = data.platform;
-  if (
-    platform === "claude" ||
-    platform === "codex" ||
-    platform === "opencode" ||
-    platform === "pi"
-  ) {
-    keys.push(composeDraftKey(platform, environmentId, sessionKey));
-  }
-  return keys;
-}
-
-/** Where a closed agent tab was, and the unsent text it held, to put it back. */
-export interface ClosedAgentTab {
-  tab: TabInfo;
-  paneId: string;
-  index: number;
-  wasActive: boolean;
-  composerDraft: NativeComposeDraft | undefined;
-}
-
-export function captureClosedAgentTab(
-  pane: PaneLeaf,
-  tab: TabInfo,
-  environmentId: string,
-  scope: NodeScope,
-): ClosedAgentTab {
-  return {
-    tab,
-    paneId: pane.id,
-    index: pane.tabs.findIndex((candidate) => candidate.id === tab.id),
-    wasActive: pane.activeTabId === tab.id,
-    // Removing the tab clears its composer; a restored tab gets the text back.
-    composerDraft: scope
-      .store(nativeComposeStore)
-      .getState()
-      .drafts.get(createSessionKey(environmentId, tab.id)),
-  };
+  return [
+    composeDraftKey("agent-native", environmentId, sessionKey),
+    ...(data.platform ? [composeDraftKey(data.platform, environmentId, sessionKey)] : []),
+  ];
 }
 
 /**
- * Puts a closed agent tab back: its unsent text first, so the remounted
- * composer keeps it rather than loading a saved draft over it, then the tab in
- * its pane and position (the focused pane when its own pane has gone).
- * Returns whether the tab is in the layout afterwards.
+ * Hide the close group in the pane while keeping its authoritative layout
+ * and composer alive. A failed discard only releases the presentation state.
  */
-export function restoreClosedAgentTab(
-  closed: ClosedAgentTab,
+export async function closeAgentTabGroup(
+  tabs: readonly TabInfo[],
   environmentId: string,
   scope: NodeScope,
-): boolean {
-  const panes = scope.store(paneLayoutStore);
-  const environment = panes.getState().environments.get(environmentId);
-  if (!environment) return false;
-  if (getAllLeaves(environment.root).some((leaf) => leaf.tabs.some((t) => t.id === closed.tab.id)))
-    return true;
-  if (closed.composerDraft) {
-    const sessionKey = createSessionKey(environmentId, closed.tab.id);
-    const draft = closed.composerDraft;
-    scope.store(nativeComposeStore).setState((state) => {
-      if (state.drafts.has(sessionKey)) return state;
-      const drafts = new Map(state.drafts);
-      drafts.set(sessionKey, draft);
-      return { drafts };
-    });
-  }
-  const ownPane = getAllLeaves(environment.root).some((leaf) => leaf.id === closed.paneId);
-  const paneId = ownPane ? closed.paneId : environment.activePaneId;
-  const state = panes.getState();
-  if (!state.addTab(paneId, closed.tab, environmentId, { activate: closed.wasActive }))
+  resolution?: { draftKey: string; revision: number },
+): Promise<boolean> {
+  if (scope.disposed) return false;
+  const layout = scope.store(paneLayoutStore);
+  const root = tabs[0];
+  if (!root || !layout.getState().findPaneWithTab(root.id, environmentId)) return false;
+
+  const pending = pendingCloses(scope);
+  const keys = tabs.map((tab) => createSessionKey(environmentId, tab.id));
+  if (keys.some((key) => pending.getState().has(key))) return false;
+  pending.setState((current) => new Set([...current, ...keys]), true);
+  try {
+    await discardComposeDraftsForClose(
+      tabs.flatMap((tab) => agentTabDraftKeys(tab, environmentId)),
+      scope,
+      () => {
+        const state = layout.getState();
+        const pane = state.findPaneWithTab(root.id, environmentId);
+        if (pane) state.removeTab(pane.id, root.id, environmentId);
+      },
+      resolution,
+    );
+    return !scope.disposed;
+  } catch (error) {
+    if (scope.disposed) return false;
+    log.warn("draft.discard-failed", { environmentId, error: formatLogError(error) });
+    if (error instanceof DraftRevisionConflictError) {
+      toast.error("Draft changed in another window", {
+        id: `compose-draft-conflict:${error.draftKey}`,
+        description: "The tab was reopened. To close it, discard the newer saved draft explicitly.",
+        action: {
+          label: "Discard saved draft",
+          onClick: () => {
+            void closeAgentTabGroup(tabs, environmentId, scope, {
+              draftKey: error.draftKey,
+              revision: error.currentRevision,
+            });
+          },
+        },
+      });
+    } else {
+      toast.error("The tab could not be closed", {
+        id: `compose-draft-close-failed:${keys[0]}`,
+        description: "Its saved draft could not be discarded. Try closing the tab again.",
+      });
+    }
     return false;
-  const count = panes.getState().getPane(paneId, environmentId)?.tabs.length ?? 0;
-  if (ownPane && closed.index >= 0 && count > 0) {
-    const index = Math.min(closed.index, count - 1);
-    panes.getState().moveTab(paneId, paneId, closed.tab.id, index, environmentId);
+  } finally {
+    if (!scope.disposed) {
+      pending.setState((current) => {
+        const next = new Set(current);
+        for (const key of keys) next.delete(key);
+        return next;
+      }, true);
+    }
   }
-  return true;
 }

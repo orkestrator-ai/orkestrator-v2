@@ -66,9 +66,11 @@ export function recentPaneLayoutPrefetchCandidates(
  * gets the prefetch that pointer intent gets on a sidebar row. A bounded
  * number of backend store reads; nothing visible changes.
  */
+const prefetchedScopes = new WeakSet<NodeScope>();
+
 export function useRecentPaneLayoutPrefetch(scope: NodeScope): void {
   useEffect(() => {
-    if (prefersReducedDataUse()) return;
+    if (prefersReducedDataUse() || prefetchedScopes.has(scope)) return;
     const environments = scope.store(environmentStore);
     let cancelIdle: (() => void) | null = null;
     let unsubscribe: (() => void) | null = null;
@@ -77,6 +79,8 @@ export function useRecentPaneLayoutPrefetch(scope: NodeScope): void {
       unsubscribe?.();
       unsubscribe = null;
       cancelIdle = whenIdle(() => {
+        if (scope.disposed || prefetchedScopes.has(scope) || prefersReducedDataUse()) return;
+        prefetchedScopes.add(scope);
         const candidates = recentPaneLayoutPrefetchCandidates(
           environments.getState().environments,
           useMachineViewStore.getState().recentKeys,

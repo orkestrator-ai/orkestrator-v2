@@ -24,6 +24,8 @@ import { getNodeConnectivity, onNodeReconnected } from "@/lib/transport-connecti
 
 interface ComposeDraftWrites {
   readonly writeChains: Map<string, Promise<void>>;
+  readonly closing: Set<string>;
+  readonly closeConflicts: Set<string>;
   readonly defaultRevisionStates: Map<string, DraftRevisionState>;
   readonly api: Pick<
     ReturnType<typeof createWorkflowsApi>,
@@ -66,6 +68,8 @@ const composeDraftWrites = defineScopedSlot<ComposeDraftWrites>("compose-draft-w
   });
   return {
     writeChains,
+    closing: new Set(),
+    closeConflicts: new Set(),
     defaultRevisionStates: new Map(),
     api: backendApiForScope(scope, createWorkflowsApi, backend),
     retries,
@@ -210,8 +214,10 @@ export function loadComposeDraft<T>(
     await writes.retries.flushInline(draftKey).catch(() => undefined);
     const draft = await writes.api.getComposeDraft<T>(draftKey);
     const state = revisionStateFor(writes, draftKey, revisionState);
-    state.revision = draft?.revision ?? 0;
-    state.conflictRevision = null;
+    if (!writes.closeConflicts.has(draftKey)) {
+      state.revision = draft?.revision ?? 0;
+      state.conflictRevision = null;
+    }
     return draft;
   });
 }
@@ -225,6 +231,9 @@ export function persistComposeDraft<T>(
   scope: NodeScope = appCommandScope(),
 ): Promise<SavedComposeDraft<T> | undefined> {
   const writes = composeDraftWrites(scope);
+  if (writes.closing.has(draftKey) || writes.closeConflicts.has(draftKey)) {
+    return Promise.resolve(undefined);
+  }
   const state = revisionStateFor(writes, draftKey, revisionState);
   // Capture when the first attempt reaches the chain, after earlier hydration
   // or writes, and retain that CAS fence even if a later read moves the cursor.
@@ -261,6 +270,9 @@ export function discardComposeDraft(
   scope: NodeScope = appCommandScope(),
 ): Promise<void> {
   const writes = composeDraftWrites(scope);
+  if (writes.closing.has(draftKey) || writes.closeConflicts.has(draftKey)) {
+    return Promise.resolve(undefined);
+  }
   const state = revisionStateFor(writes, draftKey, revisionState);
   // Capture when the first attempt reaches the chain, after earlier hydration
   // or writes, and retain that CAS fence even if a later read moves the cursor.
@@ -277,6 +289,71 @@ export function discardComposeDraft(
       await recordComposeConflict(writes, draftKey, state, error);
     }
   });
+}
+
+/** A tab close owns persistence until it either commits or releases the draft. */
+export function isComposeDraftCloseBlocked(draftKey: string, scope: NodeScope): boolean {
+  if (scope.disposed) return true;
+  const writes = composeDraftWrites(scope);
+  return writes.closing.has(draftKey) || writes.closeConflicts.has(draftKey);
+}
+
+export async function discardComposeDraftsForClose(
+  draftKeys: readonly string[],
+  scope: NodeScope,
+  commit: () => void,
+  resolution?: { draftKey: string; revision: number },
+): Promise<void> {
+  const writes = composeDraftWrites(scope);
+  for (const key of draftKeys) writes.closing.add(key);
+  try {
+    // Check all observed revisions before deleting either namespace. Each
+    // deletion still uses CAS in case a writer races the check.
+    const revisions = await Promise.allSettled(
+      draftKeys.map((key) =>
+        enqueue(writes, key, async () => {
+          const state = revisionStateFor(writes, key);
+          const expected = resolution?.draftKey === key ? resolution.revision : state.revision;
+          const current = (await writes.api.getComposeDraft(key))?.revision ?? 0;
+          if (
+            current !== expected ||
+            (state.conflictRevision !== null && resolution?.draftKey !== key)
+          ) {
+            writes.closeConflicts.add(key);
+            state.conflictRevision = current;
+            throw new DraftRevisionConflictError(key, current);
+          }
+          return { key, expected };
+        }),
+      ),
+    );
+    for (const revision of revisions) {
+      if (revision.status === "rejected") throw revision.reason;
+    }
+    for (const revision of revisions) {
+      if (scope.disposed) return;
+      if (revision.status !== "fulfilled") continue;
+      const { key, expected } = revision.value;
+      await enqueue(writes, key, async () => {
+        if (scope.disposed) return;
+        const state = revisionStateFor(writes, key);
+        try {
+          await writes.api.deleteComposeDraft(key, expected);
+        } catch (error) {
+          if (isDraftRevisionConflict(error)) writes.closeConflicts.add(key);
+          await recordComposeConflict(writes, key, state, error);
+        }
+        state.revision = 0;
+        state.conflictRevision = null;
+        writes.closeConflicts.delete(key);
+        const sequence = writes.retries.begin(key);
+        writes.retries.settled(key, sequence, null, async () => undefined);
+      });
+    }
+    if (!scope.disposed) commit();
+  } finally {
+    for (const key of draftKeys) writes.closing.delete(key);
+  }
 }
 
 export function resolveComposeDraftSaveConflict<T>(

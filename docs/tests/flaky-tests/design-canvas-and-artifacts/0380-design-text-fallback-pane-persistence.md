@@ -182,7 +182,7 @@ answered "open".
 | --- | --- | --- |
 | 1 | unchanged | failed: `locator.click: Timeout 15000ms exceeded` waiting for `getByText(/^Design \d+$/)` (line 276), returning to the design after the text-fallback tabs |
 | 2 | unchanged | failed the same way |
-| 3 | design tab found by name | got past it; failed at the guided design's brief, `strict mode violation` for `Mock up the sidebar` ([10139](10139-design-brief-matches-agent-panel-title.md)) |
+| 3 | design tab found by name | got past it; failed at the guided design's brief, `strict mode violation` for `Mock up the sidebar` ([10213](10213-design-brief-matches-agent-panel-title.md)) |
 | 4 | both fixes | passed (all five tests, exit 0, 214.2 s) |
 | 5 | both fixes | passed; another test failed ([10142](10142-design-brief-sidebar-project-after-reload.md)) |
 | 6 | both fixes | failed: `Test timeout of 120000ms exceeded` while `getByText('Guided design', { exact: true })` was still waiting (line 304), right after Create design workspace; the run took 9.6 min against 3.6 min for run 4, with the host's load average at 18.9, 29.7 and 28.0 (1, 5, 15 min) when read just after it |
@@ -194,7 +194,7 @@ answered "open".
   `Environment tabs` strip, as the shortcut test in the same file does.
 - **Fixed here, a race:** the guided brief's page-wide strict `getByText` also
   matched the docked agent panel's title; recorded and resolved as
-  [10139](10139-design-brief-matches-agent-panel-title.md).
+  [10213](10213-design-brief-matches-agent-panel-title.md).
 - **Still open:** run 6's failure is at the guided design, where the
   2026-11-14 macOS miss also was (then `design-canvas.spec.ts:297`, failure
   text not kept). Run 6 used up the whole 120 s test budget on a loaded host,

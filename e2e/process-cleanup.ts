@@ -20,6 +20,10 @@ export async function withCleanup(work: () => Promise<void>, cleanups: Array<() 
   if (errors.length > 1) throw new AggregateError(errors, "Journey and cleanup failures");
 }
 
+function isLiveGroupMember(state: string | undefined): boolean {
+  return !!state && !state.startsWith("Z");
+}
+
 export function processAlive(pid: number): boolean {
   if (pid < 0) {
     // Group existence alone does not prove a live member remains. Enumerate
@@ -28,7 +32,7 @@ export function processAlive(pid: number): boolean {
     if (result.status !== 0) throw new Error("Could not enumerate owned process group");
     return result.stdout.split("\n").some((line) => {
       const [group, state] = line.trim().split(/\s+/);
-      return Number(group) === -pid && state && !state.startsWith("Z");
+      return Number(group) === -pid && isLiveGroupMember(state);
     });
   }
   try {
@@ -61,7 +65,10 @@ export function describeSurvivors(pids: number[]): string {
   const rows = result.stdout
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
-    .filter(([pid, , group]) => owned.has(Number(pid)) || groups.has(Number(group)))
+    .filter(
+      ([pid, , group, state]) =>
+        owned.has(Number(pid)) || (groups.has(Number(group)) && isLiveGroupMember(state)),
+    )
     .map(([pid, parent, , state, ...name]) => `${pid} ${parent} ${state} ${name.join(" ")}`);
   if (!rows.length) return "none found in the process table";
   const shown = rows.slice(0, MAX_SURVIVOR_ROWS);
@@ -69,15 +76,21 @@ export function describeSurvivors(pids: number[]): string {
   return shown.join("; ");
 }
 
-export async function waitForStopped(pids: number[], timeoutMs: number): Promise<void> {
+/** Poll through a grace period before escalation, without collecting diagnostics. */
+export async function waitForExit(pids: number[], timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (pids.some(processAlive)) {
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `Owned processes did not exit (pid ppid stat executable: ${describeSurvivors(pids)})`,
-      );
-    }
+    if (Date.now() >= deadline) return false;
     await delay(25);
+  }
+  return true;
+}
+
+export async function waitForStopped(pids: number[], timeoutMs: number): Promise<void> {
+  if (!(await waitForExit(pids, timeoutMs))) {
+    throw new Error(
+      `Owned processes did not exit (pid ppid stat executable: ${describeSurvivors(pids)})`,
+    );
   }
 }
 
@@ -145,11 +158,7 @@ export async function stopProcessGroup(child: ChildProcess, timeoutMs = 5_000): 
     // ignored SIGTERM; a group SIGTERM now would recreate the race above.
     if (leaderExited(child) && processAlive(group)) {
       signalProcess(group, "SIGTERM");
-      try {
-        await waitForStopped([group], timeoutMs);
-      } catch {
-        // Escalated below.
-      }
+      await waitForExit([group], timeoutMs).catch(() => undefined);
     }
     if (processAlive(group)) {
       signalProcess(group, "SIGKILL");

@@ -99,10 +99,14 @@ Not changed. The probe-off default for Electron specs (`electronSpecEnvironment`
   the weaker evidence: the condition this case set ("open until repeated
   probe-off runs pass") is now met.
 - **Stress:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=flaky-sweep-design-electron mise run test:logged -- --name design-electron-x5 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=5 --retries=0`
-  on Linux (omarchy-hp, 12 cores, no display), at `922113751`: exit 0 in
+  on Linux (omarchy-hp, 12 cores, no display): exit 0 in
   224.6 s; its `results.json` reports 5 expected, 0 unexpected, 0 flaky, with
   journeys of 53.6, 40.4, 38.7, 42.3 and 44.2 s. With the 48 s pass on 2026-11-09 that is 6 of 6 probe-off
   runs.
+
+## Validation evidence (2026-12-08)
+
+The five headless Electron journeys ran on base `922113751`.
 
 The 2026-11-06 run 3 failure with the probe off was in cleanup only
 (`Owned processes did not exit` after `app.quit()`); that is

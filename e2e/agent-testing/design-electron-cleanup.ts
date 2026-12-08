@@ -1,6 +1,12 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import type { ElectronApplication } from "playwright";
-import { processAlive, signalProcess, waitForStopped, withCleanup } from "../process-cleanup";
+import {
+  processAlive,
+  signalProcess,
+  waitForExit,
+  waitForStopped,
+  withCleanup,
+} from "../process-cleanup";
 
 /** Snapshot exact owned descendants before quitting, while parent links still exist. */
 export function electronProcessTree(
@@ -113,12 +119,12 @@ export async function closeElectron(
       const [root] = owned;
       if (root !== undefined && processAlive(root)) {
         signalProcess(root, "SIGTERM");
-        await waitForStopped([root], grace).catch(() => undefined);
+        await waitForExit([root], grace).catch(() => undefined);
       }
       const remaining = owned.filter(processAlive);
       if (root === undefined || !processAlive(root)) {
         for (const pid of remaining) signalProcess(pid, "SIGTERM");
-        await waitForStopped(remaining, grace).catch(() => undefined);
+        await waitForExit(remaining, grace).catch(() => undefined);
       }
       for (const pid of remaining.filter(processAlive)) signalProcess(pid, "SIGKILL");
       await waitForStopped(remaining, grace);
@@ -168,7 +174,7 @@ export async function closeElectronWithin(
   // them a bounded grace, only after a settled close; a timed-out close is
   // still killed at once, and a descendant that outlives the grace still is.
   if (settled) {
-    await waitForStopped(owned, CLOSED_HELPER_EXIT_GRACE_MS).catch(() => undefined);
+    await waitForExit(owned, CLOSED_HELPER_EXIT_GRACE_MS).catch(() => undefined);
   }
   if (!owned.some(processAlive)) return "closed";
   for (const pid of owned.filter(processAlive)) signalProcess(pid, "SIGKILL");

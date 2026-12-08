@@ -30,10 +30,14 @@ Not established. The failing step clicks the split-pane switcher tab straight af
   day, from a run that predated the fix). The spec installs Playwright's clock
   and `dragTo` runs it for `DND_KIT_CLICK_SUPPRESSION_MS` after each drop, so
   dnd-kit's cleanup timer fires before the next step. The product keeps
-  dnd-kit's stock sensor. The triage note's citation of `d5294b2029` was a
-  later, unrelated tab-strip change.
+  dnd-kit's stock sensor.
 - **Reproduced:** yes, by the fix's author — with the clock paused across the
   drop, the click was swallowed 5 of 5 times without the step and landed 5 of
   5 times with it (commit message of `3103cbc64`). Not repeated here.
 - **Stress:** `mise run test:logged -- --name s0279 -- bun scripts/test-under-contention.ts --core 5 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CoordinatorPaneTree.spec.ts --project desktop-chromium -g "drops in the mobile switcher" --repeat-each=15 --retries=0 --workers=1`
-  passed (exit 0 with `--retries=0`, 325.4 s; the logged runner deleted the passing output, so no per-run count was kept) on Linux at `922113751`.
+  passed (exit 0 with `--retries=0`, 325.4 s; the logged runner deleted the passing output, so no per-run count was kept) on Linux.
+
+## Validation evidence (2026-12-08)
+
+The contention run used base `922113751`. The triage note’s
+`d5294b2029` citation refers to a later, unrelated tab-strip change.

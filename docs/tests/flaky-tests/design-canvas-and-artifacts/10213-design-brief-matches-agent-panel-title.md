@@ -1,6 +1,6 @@
 # Design agent brief also matches the docked panel's title
 
-- **ID:** 10139
+- **ID:** 10213
 - **Status:** resolved
 - **Date observed:** 2026-12-08
 - **Tests:** `an image brief drains after enqueue acknowledgement and fallback failure while inactive`
@@ -25,16 +25,18 @@ All with
 Both violations name the same pair: the transcript's `<p>` and a
 `span.min-w-0.flex-1.truncate.text-xs.font-medium.text-muted-foreground`.
 
+The duplicate match became possible when `8548bad9e` (#2392, 2026-11-18)
+added `AgentPanelTitle` to the docked design agent.
+
 ## Resolution (2026-12-08)
 
 - **Root cause:** the span is `AgentPanelTitle` in
-  `apps/web/src/components/design/DesignAgentDock.tsx`, added by `8548bad9e`
-  (#2392, 2026-11-18), which heads the docked design agent with the
+  `apps/web/src/components/design/DesignAgentDock.tsx`, which heads the docked design agent with the
   conversation's title. A session titled from its first prompt shows the
   brief there too, once the backend sets the title. The spec looked the brief
   up page-wide with a strict `getByText`, so it passed when the transcript row
   rendered before the title arrived and failed when the title came first.
-- **Fix:** this change looks the briefs up inside the transcript
+- **Fix:** `36ec1b912` looks the briefs up inside the transcript
   (`getByTestId("transcript-region")`) at all three sites; what they assert is
   unchanged.
 - **Reproduced:** yes — runs 1 and 3 above failed with the violation before the

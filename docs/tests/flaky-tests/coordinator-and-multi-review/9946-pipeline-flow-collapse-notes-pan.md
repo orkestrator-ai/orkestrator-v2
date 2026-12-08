@@ -55,11 +55,14 @@ Changed, unverified. The hypothesis is refined from the code: `FlowViewport` sav
 - **Fix:** `6302f96c6` (#2306, 2026-11-16) makes each pan in
   `e2e/PipelineFlow.spec.ts` resolve only once that element's `scroll` event
   has fired, before the collapse. Assertions are unchanged.
-- **Reproduced:** yes — a temporary copy of the case (not committed) on base
-  `922113751` ran the old steps with the collapse in the same task as the pan,
+- **Reproduced:** yes — a temporary copy of the case (not committed) ran the old steps with the collapse in the same task as the pan,
   so it happens before the scroll event as on a loaded page:
   `bunx playwright test --config e2e/playwright.config.ts <copy> --project desktop-chromium --retries=0 --workers=1 --repeat-each=3`.
   The old order failed 3 of 3 with `Expected: 0, Received: 2503`, the recorded
   value; the fixed order passed 3 of 3 in the same run.
 - **Stress:** `mise run test:logged -- --name s9946 -- bun scripts/test-under-contention.ts --core 7 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/PipelineFlow.spec.ts --project desktop-chromium -g "collapsing finished Notes" --repeat-each=15 --retries=0 --workers=1`
-  passed (exit 0 with `--retries=0`, 275.0 s; the logged runner deleted the passing output, so no per-run count was kept) on Linux (12 cores) at `922113751`.
+  passed (exit 0 with `--retries=0`, 275.0 s; the logged runner deleted the passing output, so no per-run count was kept) on Linux (12 cores).
+
+## Validation evidence (2026-12-08)
+
+Both the temporary reproduction and the contention run used base `922113751`.

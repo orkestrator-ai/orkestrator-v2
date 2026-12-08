@@ -61,8 +61,11 @@ Later the same day `e2e/playwright.config.ts` raised its defaults to `timeout: 1
   since 2026-10-16, and the stress run below.
 - **Stress:** `mise run test:logged -- --name s0251 -- bun scripts/test-under-contention.ts --core 3 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/MultiReviewFlow.spec.ts -g "phase as a pipeline without overlapping" --repeat-each=4 --retries=0 --workers=2`
   (both projects, every phase) passed (exit 0, 780.4 s; the logged runner
-  deleted the passing output, so no per-run count was kept) on Linux at
-  `922113751`.
+  deleted the passing output, so no per-run count was kept) on Linux.
+
+## Validation evidence (2026-12-08)
+
+The contention run used base `922113751`.
 
 A recurrence that hangs until the new budgets (120 s test, 30 s assertion) is
 a real hang, not this deadline: reopen this case and record it.

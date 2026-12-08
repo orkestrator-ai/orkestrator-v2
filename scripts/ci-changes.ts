@@ -40,6 +40,7 @@ export const SHARED_PATHS = [
   "tests/temp-sweep.ts",
   "tests/test-temp-sweeps.ts",
   "tests/private-tmpdir.ts",
+  "tests/source-guards/patched-dependencies.ts",
   "package.json",
   "bun.lock",
   "bunfig.toml",

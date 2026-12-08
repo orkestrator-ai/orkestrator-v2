@@ -69,7 +69,11 @@ export function switchIds(key: SwitchEnvironmentKey): SwitchIds {
 }
 
 /** Two terminals | (two Claude tabs over a file tab). */
-export function switchLayout(environmentId: string, key: SwitchEnvironmentKey) {
+export function switchLayout(
+  environmentId: string,
+  key: SwitchEnvironmentKey,
+  activeAgent: "first" | "second" = "first",
+) {
   const ids = switchIds(key);
   const agent = (id: string, title: string) => ({
     id,
@@ -104,7 +108,7 @@ export function switchLayout(environmentId: string, key: SwitchEnvironmentKey) {
           {
             kind: "leaf",
             id: ids.agentsPane,
-            activeTabId: ids.firstAgent,
+            activeTabId: activeAgent === "first" ? ids.firstAgent : ids.secondAgent,
             tabs: [
               agent(ids.firstAgent, "Switch agent 1"),
               agent(ids.secondAgent, "Switch agent 2"),
@@ -139,7 +143,7 @@ const paneTab = (environmentId: string, paneId: string, tabId: string) =>
 
 export const CHAT_OPEN_MARKER = "TIMINGCHATOPENX";
 
-export const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
+const switchAgentTab = (environmentId: string, key: SwitchEnvironmentKey, tab: string) =>
   `[id="${paneTab(environmentId, switchIds(key).agentsPane, tab)}"]`;
 
 function agentPanel(environmentId: string, key: SwitchEnvironmentKey, tab: string) {
@@ -156,6 +160,7 @@ export const SWITCH_PARTS = ["sidebar highlight", "tab bar", "terminal", "agent"
 export function switchConditions(
   environmentId: string,
   key: SwitchEnvironmentKey,
+  agentTabId = switchIds(key).firstAgent,
 ): ResultCondition[] {
   const ids = switchIds(key);
   const panel = (pane: string, tab: string) =>
@@ -165,7 +170,7 @@ export function switchConditions(
     { selector: `[id="${paneTab(environmentId, ids.terminalsPane, ids.firstTerminal)}"]` },
     { selector: terminalRows(ids.firstTerminal), text: "SWFILL" },
     {
-      selector: `${panel(ids.agentsPane, ids.firstAgent)} [data-testid="shared-native-compose-bar"] [role="textbox"]`,
+      selector: `${panel(ids.agentsPane, agentTabId)} [data-testid="shared-native-compose-bar"] [role="textbox"]`,
     },
     { selector: `${panel(ids.filesPane, ids.file)} .monaco-editor .view-lines .view-line` },
   ];
@@ -176,12 +181,19 @@ export async function waitForSwitchEnvironment(
   page: Page,
   environmentId: string,
   key: SwitchEnvironmentKey,
+  agentTabId?: string,
 ) {
-  for (const condition of switchConditions(environmentId, key)) {
+  for (const [index, condition] of switchConditions(environmentId, key, agentTabId).entries()) {
     const locator = page.locator(condition.selector);
-    await expect(
-      condition.text ? locator.filter({ hasText: condition.text }).first() : locator.first(),
-    ).toBeVisible({ timeout: 180_000 });
+    try {
+      await expect(
+        condition.text ? locator.filter({ hasText: condition.text }).first() : locator.first(),
+      ).toBeVisible({ timeout: 180_000 });
+    } catch (cause) {
+      const error = new Error("Switch fixture did not become ready.", { cause });
+      error.name = `SwitchFixtureNotReady (${SWITCH_PARTS[index]})`;
+      throw error;
+    }
   }
 }
 

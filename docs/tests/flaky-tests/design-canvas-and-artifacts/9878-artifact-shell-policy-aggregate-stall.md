@@ -1,7 +1,7 @@
 # Chromium shell policy test stalls in the aggregate
 
 - **ID:** 9878
-- **Status:** environmental
+- **Status:** open
 - **Date observed:** 2026-10-22
 - **Test:** `executable document policy in chromium > through the shell, every self-navigation, popup, form and redirect reaches the sink zero times`
 - **Owning file:** `apps/backend/src/core/transcript-artifacts/content-server.engines.test.ts`
@@ -21,23 +21,27 @@
 - **Timed check removed:** the control phase waited for each attack's positive hit with a 5 s deadline and swallowed the timeout, so a starved host could fail `control.observed[attack] > 0`. That wait now has a 30 s hang watchdog and still ends on the hit itself. The negative `pause(2_000)` no-hit window before `shell.observed[attack] === 0` is unchanged. A late hit there can only make the test pass wrongly, never fail it.
 - **Check:** `mise run test:logged -- --name c9878 -- bun scripts/test-under-contention.ts --core 12 --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/transcript-artifacts/content-server.engines-chromium-3.test.ts -t "every self-navigation" --rerun-each=3` passed (102.8 s). The stall was not reproduced.
 
-## Reclassified as environmental (2026-12-08)
+## Investigation — 2026-12-08 (still open)
 
-- **Why:** the only recorded failure is a stall of the whole host, not of
-  this test. The 240 s timeout fired at 1,015 s, about 775 s late, so the test
-  process was not running its event loop; at the same time the workspace
-  group's 300 s no-progress watchdog fired and the independent root group
-  stalled in an unrelated case ([9874](../web-ui/9874-environment-item-tooltip-aggregate-stall.md)). No step in the test waits on anything
-  that could hold a timer back, and the one timed check it had (the control
-  phase's 5 s wait) became a 30 s hang watchdog on 2026-11-15.
+- **What was tried:** read the only recorded failure again. It is a stall of
+  the whole host, not of this test: the 240 s timeout fired at 1,015 s, about
+  775 s late, so the test process was not running its event loop; at the same
+  time the workspace group's 300 s no-progress watchdog fired and the
+  independent root group stalled in an unrelated case
+  ([9874](../web-ui/9874-environment-item-tooltip-aggregate-stall.md)). No
+  step in the test waits on anything that could hold a timer back, and the
+  one timed check it had (the control phase's 5 s wait) became a 30 s hang
+  watchdog on 2026-11-15. No test code changed in this pass.
 - **Owner:** the test now lives in
   `apps/backend/src/core/transcript-artifacts/content-server.engines-lane-3-test-support.ts`
   and runs from `content-server.engines-{chromium,firefox,webkit}-3.test.ts`
   (`dc90609bf`); the stale report lists the old file as missing.
 - **Check:** `mise run test:logged -- --name s9878 -- bun scripts/test-under-contention.ts --core 1 --burners 4 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/transcript-artifacts/content-server.engines-chromium-3.test.ts -t "every self-navigation" --rerun-each=3`
-  passed (exit 0, 106.8 s) on Linux at `922113751`.
-- **Guidance:** a failure of this test while other groups stall at the same
-  moment, with a timer firing far past its deadline, is this host condition;
-  do not record it as a flake. Reopen only for a failure on an otherwise
-  responsive host, such as an assertion on `control.observed` or
-  `shell.observed`, or a timeout that fires on time.
+  passed (exit 0, 106.8 s) on Linux at `922113751`. The stall was not
+  reproduced, so there is no root cause to fix and the case stays open.
+- **What is needed to close it:** a recurrence with host evidence (load,
+  scheduler or timer-lag figures for the moment the groups stalled) that
+  either shows a host-wide stall, so the case can be closed as a host
+  condition, or shows a failure on an otherwise responsive host, such as an
+  assertion on `control.observed` or `shell.observed`, or a timeout that
+  fires on time, which would point at the test or the policy and need a fix.

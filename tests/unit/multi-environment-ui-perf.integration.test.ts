@@ -241,7 +241,7 @@ describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
         Object.assign(window, { __uiLoadProbe: { longTasks: [], slowEvents: [] } });
         window.fetch = (async () => {
           throw new Error("network failed");
-        }) as typeof window.fetch;
+        }) as unknown as typeof window.fetch;
         const request = window.requestAnimationFrame.bind(window);
         let stalled = false;
         // watchWindow asks for its first frame right after taking its start.

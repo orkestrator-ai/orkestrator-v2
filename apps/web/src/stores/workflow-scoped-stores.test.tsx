@@ -21,6 +21,7 @@ import {
 } from "@/lib/build-pipeline-persistence";
 import { scheduleBuildPipelineTabActivation } from "@/lib/feature-build-activation";
 import type { ResourceChange } from "@orkestrator/protocol/resource-events";
+import type { KanbanTask } from "@/lib/backend/kanban";
 import { requestViewSafetyChecks } from "@/lib/resource-sync";
 import type { StoreResourceSyncContext } from "@/lib/store-resource-sync";
 import {
@@ -204,17 +205,32 @@ describe("each workflow store, per node scope", () => {
 
 describe("reads go to their own node", () => {
   test("Kanban and feature plans load from the scope's node", async () => {
-    const task = { id: "task-b", environmentId: "env-b" };
+    const projectId = "project-1";
+    const task: KanbanTask = {
+      id: "task-b",
+      projectId,
+      environmentId: "env-b",
+      title: "Leaf ticket",
+      description: "",
+      acceptanceCriteria: "",
+      kind: "feature",
+      sections: {},
+      status: "in-progress",
+      comments: [],
+      images: [],
+      createdAt: "2026-11-07T00:00:00Z",
+      order: 0,
+    };
     const { a, b, clientA, clientB } = twoScopes(
       {},
       { get_kanban_tasks: [task], get_feature_plans: [] },
     );
-    await b.store(kanbanStore).getState().loadTasks("project-1");
-    await b.store(featurePlanStore).getState().loadFeatures("project-1");
+    await b.store(kanbanStore).getState().loadTasks(projectId);
+    await b.store(featurePlanStore).getState().loadFeatures(projectId);
     expect(clientB.calls("get_kanban_tasks")).toHaveLength(1);
     expect(clientB.calls("get_feature_plans")).toHaveLength(1);
     expect(clientA.invocations).toHaveLength(0);
-    expect(b.store(kanbanStore).getState().tasks).toEqual([task] as never);
+    expect(b.store(kanbanStore).getState().tasks).toEqual([task]);
     expect(a.store(kanbanStore).getState().tasks).toEqual([]);
     expect(findTaskForEnvironment("env-b", b).taskId).toBe("task-b");
     expect(findTaskForEnvironment("env-b", a).taskId).toBeUndefined();

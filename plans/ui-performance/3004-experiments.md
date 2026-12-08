@@ -238,12 +238,24 @@ in a fresh page (five pages, "cold", which includes Effect building and
 caching the schema's parser), and 30 decodes after that ("warm"). It repeats
 with Chromium's 4x CPU slowdown as a stand-in for a slower machine.
 
-| Command (`hotPath`) | Fixture | Bytes | Cold median / max ms | Warm median / p95 ms | Cold / warm mean at 4x ms |
+| Command (`hotPath`) | Fixture | Bytes | Cold median / max ms | Warm median / p95 ms | 4x cold median / max ms; warm batch mean ms |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `get_local_file_tree` (no) | 5,000 nodes (the `MAX_FILE_TREE_NODES` cap), this checkout's tree, conditional form | 637,235 | 3.2 / 3.3 | 1.0 / 1.6 | 14.0 / 3.9 |
-| `list_build_pipelines` (no) | 50 completed pipelines, 1–3 rounds each | 2,874,391 | 1.1 / 1.3 | 0.0 / 0.1 | 4.9 / 0.1 |
-| `get_environments` (no) | 100 environments, mixed kinds | 175,609 | 2.9 / 3.1 | 0.5 / 0.6 | 11.2 / 1.7 |
-| `get_environment_snapshots` (no) | 100 environments, the frequent refresh | 180,684 | 3.0 / 3.2 | 0.4 / 0.5 | 11.3 / 2.0 |
+| `get_local_file_tree` (no) | 5,000 nodes (the `MAX_FILE_TREE_NODES` cap), historical checkout tree, conditional form | 637,235 | 3.2 / 3.3 | 1.0 / 1.6 | 14.0 / 14.8; 3.9 |
+| `list_build_pipelines` (no) | 50 completed pipelines, 1–3 rounds each | 2,874,391 | 1.1 / 1.3 | 0.0 / 0.1 | 4.9 / 5.0; 0.1 |
+| `get_environments` (no) | 100 environments, mixed kinds | 175,609 | 2.9 / 3.1 | 0.5 / 0.6 | 11.2 / 12.1; 1.7 |
+| `get_environment_snapshots` (no) | 100 environments, the frequent refresh | 180,684 | 3.0 / 3.2 | 0.4 / 0.5 | 11.3 / 12.9; 2.0 |
+
+These figures are from the original run. The retained benchmark now builds a
+fixed synthetic tree, asserts the 5,000-node count and records the tree
+digest. Two repeats at the default sample counts produced the same digest
+and the same 704,357-byte conditional result (reports
+`output/3004/pl4-decode-address-first.json` and
+`output/3004/pl4-decode-address-repeat.json`). Their 1x cold medians were
+4.1 and 3.8 ms. At 4x, cold medians were 15.9 and 15.8 ms and the sample
+maxima were 17.1 and 16.1 ms. The synthetic tree puts cold decode near
+one frame under emulation. Warm batch means remained under 4.6 ms and
+the unthrottled cold maximum was 4.2 ms, so the experiment keeps
+result validation.
 
 The smaller sizes (10 pipelines, 20 environments) and the tree's bare form are
 in the script's output; all are lower. `JSON.parse` of the same text took
@@ -252,7 +264,8 @@ in the script's output; all are lower. `JSON.parse` of the same text took
 **Threshold.** A decode would count as a visible pause at 16 ms (one 60 Hz
 frame) on this host, or close to it under the 4x slowdown. None reaches it:
 the worst is the 5,000-node tree, about 3.3 ms on its first decode in a page
-and about 1 ms after that, and 14 ms cold under 4x. A pipeline's `snapshot`
+and about 1 ms after that. At 4x the cold median was 14.0 ms and the
+maximum was 14.8 ms. A pipeline's `snapshot`
 is declared `Schema.Unknown` (`pipelines/schemas.ts`), so the 2.8 MB pipeline
 list decodes in about 0.02 ms warm; parsing it is the cost. No command was
 marked a hot path, so the test box for a hot-path list command does not
@@ -274,7 +287,8 @@ saving, so the check is left as it is.
 macOS 27.2, headless Chromium 159.0.8154.6) with `--production-renderer`, on
 `main` at `3b1c2dae2` (2004 merged). The environment-switch mode's first
 switch in each run, to an environment not yet visited in that page, is the
-first visit; its first Claude tab's composer is the first chat-tab open. The
+first visit. The agent milestone in that switch is the composer of the
+Claude tab already selected in its saved layout. The
 list mode adds "Switch to another environment" and "Open the Coordinator".
 The slow link is the harness's 150 ms latency, 1.6 Mbit/s down, 750 kbit/s
 up. Other work on the host put the one-minute load average at 5 to 10.
@@ -322,7 +336,42 @@ reports are `…16-16-58-329Z-…-e5f56cf7`, `…16-19-28-769Z-…-a927c887`,
 after run of the environment-switch mode exited 1 on two harness checks
 while its report recorded no errors: the paint-order check (the highlight
 painted with the body at 85.8 ms in run 3) and the probe's one-frame
-animation case. Neither was investigated.
+animation case. The slow-link after-run also exited 1 when the same
+paint-order check failed at 85.4 ms on a return visit. Both after-runs are
+exploratory evidence. The paint-order failure belongs to item
+[3001](3001-environment-keep-alive.md). The report's empty `errors` array
+covers interaction execution, while the Playwright exit also covers
+assertions made after the report is saved and the separate probe spec.
+
+In review, the same 3001 assertion reproduced at 85.1 ms on a return
+visit in the post-2004 normal-link run. Separately, delaying the probe's
+confirmation task until a later frame reproduced a missed one-frame
+result. The probe now retains observations from the completed frame when
+Chromium advances the animation timeline before the task. All nine tests
+in the standalone probe spec passed, including the delayed-task case.
+
+**First activation of an unvisited chat tab.** Each page first finished its
+environment switches and returned to loaded `switch-a`. A separate click
+selected the second chat for the first time in that page. A setup browser
+context had seeded its transcript with a fake-model turn. Times below are
+from that tab click to the editable composer and the first visible seeded
+user row. Both builds used the same timing harness and production renderer
+mode. Before is `5fb7941bf`. After includes 2004 and the review branch's
+startup-prefetch bookkeeping repair. The chat UI was already loaded in
+another tab in each page. One normal-before run and one slow-after run
+ended on a switch error before sampling the chat click.
+
+| Link | Build | Chat samples | Editable composer median / worst ms | Seeded transcript row median / worst ms |
+| --- | --- | ---: | ---: | ---: |
+| Normal | Before | 4 | 58.9 / 61.0 | 58.9 / 61.0 |
+| Normal | After | 5 | 58.4 / 61.5 | 60.7 / 75.8 |
+| Slow | Before | 3 | 804.3 / 804.6 | 823.3 / 824.0 |
+| Slow | After | 2 | 793.7 / 798.8 | 807.5 / 808.0 |
+
+The respective JSON reports in `output/interaction-timing/` end in
+`7ea0b4fa.json`, `e75127d5.json`, `8bad15b8.json` and `0bc2f59a.json`.
+The slow-link chat activation still took about 0.8 s. These small samples
+characterize the remaining wait and do not establish a speedup.
 
 **One side effect of 2004.** On a first visit the sidebar highlight now
 paints together with the tab bar: 30 ms before 2004 and 75 ms after on
@@ -358,51 +407,86 @@ trip, and the 512 KiB first window costs up to 2.6 s of transfer at
 **1. `open_environment` read.** An additive command in the environments
 domain, arriving in the domain's next version (`since: N+1`):
 
-- Arguments: `environmentId`; `focusedTabId` (the tab the client will show
-  first, from its held layout or the saved one); `since` (optional):
-  `{ layoutRevision, focused?: <the focused tab's own cursor> }`;
-  `firstWindow` (optional, agent tabs only, see 2).
-- Answer: `layout` (`{ unchanged: true }` when `since.layoutRevision` is
-  current, else the layout with its revision); `focused`: one of
+- Arguments: `environmentId`; optional `focusedTabId` as a hint from a
+  held layout; optional `since: { layoutRevision, focused?: { tabId,
+  cursor } }`; optional `firstWindow` for agent tabs (see 2). An empty
+  client starts with `environmentId` and the negotiated window.
+- The backend resolves focus from one saved layout revision. Use the hint
+  only when its revision matches and the tab is active in a visible pane
+  of that layout. Otherwise use the saved focused pane's active tab, then
+  the first visible pane with a valid active tab in layout order. A missing
+  layout or no valid active tab returns no focus. Only use a focused cursor
+  when its tab and projection identity match the resolved seed.
+- Answer: `layout` with its revision (or `{ unchanged: true, revision }`
+  when `since.layoutRevision` is current, or `null` when there is no saved
+  layout); `focusedTabId` or `null`;
+  `focused`: one of
   `{ kind: "terminal", snapshot }` (the `get_terminal_state_snapshot`
   answer with its generation and revision), `{ kind: "agent", state,
   transcript }` (the session state update and the transcript read with its
   existing `unchanged`, `delta`, `snapshot` or `cached` answer), `{ kind:
-  "file", file, draft }`, or `{ kind: "none" }`; and `others`: per other
-  mounted tab, only the cursor a later read would send, never content.
+  "file", file, draft }`, or `{ kind: "none" }` when focus or a bounded seed
+  is unavailable; and `others`: per other mounted tab, only the cursor a
+  later read would send, never content.
 - It is a read: no session is created or adopted, nothing is written, and
   only the focused tab's part may touch the bridge's liveness, exactly as
   that tab's own read does today. The other parts read backend stores only.
-- The backend builds the answer from the same handlers the separate reads
-  use, so it cannot answer differently from them.
+- Reuse the separate reads' projection and reconciliation rules. The
+  small transcript view uses a read-only path with checkpoint scheduling
+  disabled for all outcomes, including empty and cached tails. The ordinary
+  full-window read retains its checkpoint behavior.
 
 **2. A negotiated first window.** `firstWindow: { messages: 20, targetBytes:
 64 KiB }` (about one screen of rows). The backend accepts it only from a
-client that negotiated the domain version carrying it;
-`assertNativeAgentLiveWindow` keeps accepting exactly 100 messages and
-512 KiB on the existing reads, so an old client is unchanged. After the
-first paint the tab asks for the full window through the existing
-`get_native_agent_transcript_update` with the cursor the first window
-returned, which answers `delta`; everything older stays reachable through
-history paging (invariant 14).
+client that negotiated the domain version carrying it. Apply both caps to
+the newest rows from either a provider projection or a restored durable
+tail before serializing the seed. The 64 KiB budget includes encoded
+transcript rows and their metadata. Preserve message IDs, detail locators,
+and the history boundary and truncation markers when rows or details are
+omitted. Return no seed if a valid bounded projection cannot be represented.
+The existing reads keep their 100-message, 512 KiB window.
 
-**3. Client.** `TerminalContainer`'s hydration gate takes the layout from
-`open_environment` (or a held prefetch, as now) and hands the focused tab its
-part as a seed, the way 2004's early transcript read is handed to the adopt.
-Tabs other than the focused one keep their current reads, started after the
-first paint. A client facing an older backend (the domain's negotiated
-version below N+1) takes today's path unchanged.
+After the first paint, request the full window through
+`get_native_agent_transcript_update` with no small-window cursor. Cursors
+are scoped to the message and byte limits, so the follow-up is a full-width
+snapshot or cached result. Install it through the current reconciliation
+path if the session and generation still match. The first full response
+may repeat all bytes sent in the seed. Budget for up to 64 KiB of transcript
+payload plus the ordinary 512 KiB window across the two reads. Older rows
+and omitted details stay reachable through ordinary history and detail
+reads (invariant 14).
+
+**3. Client.** Paint a held prefetch immediately when available. With no
+held layout, start the ordinary layout read in parallel with
+`open_environment` and paint as soon as either supplies a valid layout.
+Visible panes can then start their ordinary reads without waiting for the
+focused seed. The combined request needs no preceding round trip to
+resolve focus. Its seed is usable only for the environment, layout
+revision, focused tab and session generation still on screen. A missing,
+failed or late seed falls back to the focused tab's current read, with
+a bounded seed wait and no duplicate adoption. Measure the extra layout
+request on uncached visits. Clients on a negotiated version below N+1
+take the existing path.
 
 **4. Tests it would need.** An old client asking for the 100-message window
 still gets it; a new client against an old backend falls back to the current
-reads; the four transcript answers survive the combined read; the non-focused
-parts never touch liveness; a revision gap in any part triggers that tab's
-normal reconcile.
+reads; the four transcript answers survive the combined read; non-focused
+parts never touch liveness; and a revision gap triggers that tab's normal
+reconcile. Use a restored 100-message tail above 64 KiB and an equivalent
+provider-backed tail to check both caps, history paging and detail reads.
+Request a seed, flush pending checkpoints and restart to check that the
+full recovery tail survived. Verify the follow-up starts without the
+small cursor, accounts for repeated bytes, and reconciles a generation
+change. Exercise missing layouts, deleted hints and uncached visits with a
+delayed or failing seed. Capture first tab-bar paint and progress of other
+visible panes in that last case.
 
 **Expected gain and what to measure first.** At best it turns the focused
 tab's dependent reads into one round trip plus the transfer of a 64 KiB
-window. The figures above do not show how many of the 52 reads are on the
-critical path; before building, capture the request waterfall of a
+window for first paint. Transfer and request savings depend on the full
+snapshot and the parallel layout fallback. The figures above do not show
+how many of the 52 reads are on the critical path. Before building,
+capture the request waterfall of a
 slow-link first visit (CDP network timing in the environment-switch mode) and
 build only if the focused tab's chain is at least three round trips long.
 

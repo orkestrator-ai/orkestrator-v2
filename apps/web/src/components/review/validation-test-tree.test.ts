@@ -131,6 +131,19 @@ describe("matchTestVerdict", () => {
     expect(file!.children[1]!.children[0]!.verdict).toBeUndefined();
   });
 
+  test("a longer describe path never supplies a suffix-only verdict to another row", () => {
+    const verdicts = [verdict("a.test.ts", "Outer > Inner > works")];
+    const [file] = buildTestTree(
+      [
+        testCase("a.test.ts", ["Inner", "works"], "failed"),
+        testCase("a.test.ts", ["Outer", "Inner", "works"], "failed"),
+      ],
+      verdicts,
+    );
+    expect(file!.children[0]!.children[0]!.verdict).toBeUndefined();
+    expect(file!.children[1]!.children[0]!.children[0]!.verdict).toBe(verdicts[0]);
+  });
+
   test("a report without a list falls back to the triage's failures", () => {
     const report = {
       resultId: "r",

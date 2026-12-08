@@ -72,19 +72,17 @@ export function matchTestVerdict(
     const file = fileRank(verdict.file, test.file);
     if (file === 0) continue;
     const title = normalize(verdict.name);
+    // A suffix can also be the full path of a different case in this file.
+    const unique = file === 3 ? uniqueFileLeaf : uniqueLeaf;
     const titleRank =
       title === full
         ? 3
-        : test.groups.length > 0 && title.endsWith(" > " + full)
+        : unique && test.groups.length > 0 && title.endsWith(" > " + full)
           ? 2
-          : uniqueLeaf && title === leaf
+          : unique && title === leaf
             ? 1
             : 0;
-    if (
-      titleRank === 0 ||
-      (test.groups.length === 0 && !(file === 3 ? uniqueFileLeaf : uniqueLeaf))
-    )
-      continue;
+    if (titleRank === 0 || (test.groups.length === 0 && !unique)) continue;
     // A missing file cannot distinguish equally plausible titles in two files.
     const rank = file === 1 ? 1 : titleRank * 4 + file;
     if (rank > best) {

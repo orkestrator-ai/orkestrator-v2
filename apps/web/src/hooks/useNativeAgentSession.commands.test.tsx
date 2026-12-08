@@ -51,7 +51,9 @@ const READY: NativeAgentCommandCatalogueState = { status: "ready", revision: 4, 
 let discoveryUpdates: Array<
   () => NativeAgentDiscoveryUpdate | Promise<NativeAgentDiscoveryUpdate>
 > = [];
-let transcriptUpdates: Array<() => NativeAgentTranscriptUpdate<TestMessage>> = [];
+let transcriptUpdates: Array<
+  () => NativeAgentTranscriptUpdate<TestMessage> | Promise<NativeAgentTranscriptUpdate<TestMessage>>
+> = [];
 let stateUpdates: Array<() => NativeAgentSessionStateUpdate> = [];
 
 const unchanged = (token: string) => ({
@@ -363,6 +365,39 @@ describe("useNativeAgentSession commands", () => {
     const plain = dispatchNativeAgentIntentMock.mock.calls.at(-1)?.[0] as Record<string, unknown>;
     expect(plain.prompt).toBe("plain text");
     expect("command" in plain).toBe(false);
+  });
+
+  test("an accepted dispatch answers before its trailing read, which still counts as dispatching", async () => {
+    transcriptUpdates = [() => transcriptSnapshot("t-1")];
+    stateUpdates = [() => stateSnapshot("s-1")];
+    const { result } = renderSession();
+    await waitFor(() => expect(result.current.projection).toBeTruthy());
+    await waitFor(() => expect(result.current.isRefreshing).toBe(false));
+    // The read that follows the dispatch answers only when released.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    transcriptUpdates = [
+      async () => {
+        await held;
+        return transcriptSnapshot("t-2");
+      },
+    ];
+
+    let outcome: Awaited<ReturnType<typeof result.current.send>> | undefined;
+    await act(async () => {
+      outcome = await result.current.send("Go", { requestId: "req-early" });
+    });
+    // UI-performance 2001, FB-1: the caller has its answer while the read runs.
+    expect(outcome).toMatchObject({ outcome: "accepted", requestId: "req-early" });
+    expect(result.current.isDispatching).toBe(true);
+
+    await act(async () => {
+      release();
+      await held;
+    });
+    await waitFor(() => expect(result.current.isDispatching).toBe(false));
   });
 
   test("literal text is trimmed like any ordinary prompt", () => {

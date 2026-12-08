@@ -29,6 +29,7 @@ import type {
 import { nativeAgentCapabilities } from "@orkestrator/protocol/native-agent";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import * as realVirtualizedMessageList from "@/components/chat/VirtualizedMessageList";
+import * as realNativeChatShell from "@/components/chat/NativeChatShell";
 import * as realBackend from "@/lib/backend";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import { configStore } from "@/stores/configStore";
@@ -46,6 +47,20 @@ import { useAsyncUtilHangWatchdog } from "@/test/async-util-hang-watchdog";
 
 const realBackendSnapshot = { ...realBackend };
 const realVirtualizedMessageListSnapshot = { ...realVirtualizedMessageList };
+const realNativeChatShellSnapshot = { ...realNativeChatShell };
+
+/** Renders of the chat shell and the message list, for the keystroke cases. */
+let shellRenders = 0;
+let listRenders = 0;
+// The real shell, counted: it renders exactly when the tab renders it.
+mock.module("@/components/chat/NativeChatShell", () => ({
+  ...realNativeChatShellSnapshot,
+  NativeChatShell: (props: Parameters<typeof realNativeChatShellSnapshot.NativeChatShell>[0]) => {
+    shellRenders += 1;
+    const Shell = realNativeChatShellSnapshot.NativeChatShell;
+    return <Shell {...props} />;
+  },
+}));
 
 // The virtualizer renders nothing in happy-dom, so the fixture transcript would
 // not be on screen. Render its rows directly instead.
@@ -61,23 +76,26 @@ mock.module("@/components/chat/VirtualizedMessageList", () => ({
       message: NativeMessage,
       previous: NativeMessage | null,
     ) => unknown;
-  }) => (
-    <div>
-      {props.header as never}
-      {props.messages.map((entry, index) => (
-        <div key={props.computeItemKey(index, entry)}>
-          {
-            props.renderMessage(
-              index,
-              entry,
-              index > 0 ? (props.messages[index - 1] ?? null) : null,
-            ) as never
-          }
-        </div>
-      ))}
-      {props.footer as never}
-    </div>
-  ),
+  }) => {
+    listRenders += 1;
+    return (
+      <div>
+        {props.header as never}
+        {props.messages.map((entry, index) => (
+          <div key={props.computeItemKey(index, entry)}>
+            {
+              props.renderMessage(
+                index,
+                entry,
+                index > 0 ? (props.messages[index - 1] ?? null) : null,
+              ) as never
+            }
+          </div>
+        ))}
+        {props.footer as never}
+      </div>
+    );
+  },
 }));
 
 const OWN_TAB = "tab-render-count";
@@ -153,6 +171,8 @@ const getLocalFileTreeSnapshotMock = mock<typeof realBackend.getLocalFileTreeSna
 );
 /** Queue items the session state carries; empty for every case but one. */
 let queuedItems: Array<{ id: string; text: string }> = [];
+/** The turn the session state reports; idle for every case but one. */
+let turnPhase: "idle" | "running" = "idle";
 const removeQueuedMock = mock(async (..._args: unknown[]) => {});
 const runUserCommandMock = mock(async (_input: Record<string, unknown>) => ({}));
 
@@ -187,7 +207,7 @@ mock.module("@/lib/backend", () => ({
   getNativeAgentSessionStateUpdate: async (input: ReadInput) =>
     unchangedOr(
       input,
-      `state-${identity.logicalSessionKey}-${JSON.stringify(queuedItems)}`,
+      `state-${identity.logicalSessionKey}-${JSON.stringify(queuedItems)}-${turnPhase}`,
       (token) => ({
         viewVersion: 1,
         status: "snapshot",
@@ -195,7 +215,7 @@ mock.module("@/lib/backend", () => ({
         value: {
           identity,
           connection: "connected",
-          turn: { phase: "idle" },
+          turn: { phase: turnPhase },
           interactions: [],
           composerControls: [],
           composer: {
@@ -250,6 +270,7 @@ afterAll(() => {
   resetNativeAgentSyncCapabilityForTests();
   mock.module("@/lib/backend", () => realBackendSnapshot);
   mock.module("@/components/chat/VirtualizedMessageList", () => realVirtualizedMessageListSnapshot);
+  mock.module("@/components/chat/NativeChatShell", () => realNativeChatShellSnapshot);
 });
 
 function environment(overrides: Partial<Environment> = {}): Environment {
@@ -317,6 +338,7 @@ beforeEach(() => {
   humanPrompts = [];
   ensureGate = undefined;
   queuedItems = [];
+  turnPhase = "idle";
   resetNativeAgentSyncCapabilityForTests();
   removeQueuedMock.mockReset();
   runUserCommandMock.mockReset();
@@ -944,6 +966,50 @@ test.each(["locked", "unassigned"] as const)(
     }
   },
 );
+
+/** Types `text` into the composer one character at a time. */
+async function typeIntoComposer(text: string): Promise<void> {
+  const input = screen.getByRole("textbox");
+  for (let length = 1; length <= text.length; length += 1) {
+    await act(async () => {
+      fireEvent.input(input, { target: { textContent: text.slice(0, length) } });
+    });
+  }
+}
+
+const TWENTY_CHARACTERS = "Twenty characters ok";
+
+test("typing renders the composer, never the chat shell or the message list", async () => {
+  await renderTab(OWN_TAB, lockedTab);
+  expect(screen.getByText("Fixture row 39")).toBeTruthy();
+  shellRenders = 0;
+  listRenders = 0;
+
+  await typeIntoComposer(TWENTY_CHARACTERS);
+
+  expect(
+    appCommandStore(nativeComposeStore).getState().drafts.get(createSessionKey("env-1", OWN_TAB))
+      ?.text,
+  ).toBe(TWENTY_CHARACTERS);
+  // The composer did render, once a keystroke at least.
+  expect(commits).toBeGreaterThanOrEqual(TWENTY_CHARACTERS.length);
+  expect(shellRenders).toBe(0);
+  expect(listRenders).toBe(0);
+});
+
+test("typing beside a running turn renders neither the shell nor the list", async () => {
+  turnPhase = "running";
+  await renderTab(OWN_TAB, lockedTab);
+  expect(await screen.findByTitle("Stop current query")).toBeTruthy();
+  await settle();
+  shellRenders = 0;
+  listRenders = 0;
+
+  await typeIntoComposer(TWENTY_CHARACTERS);
+
+  expect(shellRenders).toBe(0);
+  expect(listRenders).toBe(0);
+});
 
 test("anchor resize does not render the native controller", async () => {
   const originalObserver = globalThis.ResizeObserver;

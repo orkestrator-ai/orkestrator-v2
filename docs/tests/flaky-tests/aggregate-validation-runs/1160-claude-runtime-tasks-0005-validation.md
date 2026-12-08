@@ -148,3 +148,85 @@ The logged runner removed the passing isolated output. This repeats the
 missing watchdog event recorded above; delayed timer scheduling remains a
 hypothesis, not an established cause. No artifact-host source, assertion,
 timeout or skip changed in this review fix. Status remains open.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - Claude live-CLI qualification deadlines (`escape`, `network`,
+    `unavailable`, `default-sandbox-writes`, `coordinator-sandbox-refuses`;
+    `bridges/claude-bridge/src/conformance-execution-policy-live.test.ts`,
+    `conformance-coordinator-sandbox-live.test.ts`):
+    [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md)
+    and [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md)
+    (resolved).
+  - `acceptance-sharing.test.ts` case:
+    [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md)
+    (resolved).
+  - `project.init > initializes a local repository…`
+    (`apps/backend/src/core/public-api/public-api-project-init-cascade.test.ts`):
+    [1109](../environments-and-containers/1109-project-init-hook-aggregate-timeout.md)
+    (resolved).
+  - `escalates SIGTERM to SIGKILL after the grace period`
+    (`apps/backend/tests/standalone-ready.test.ts`):
+    [0491](../backend-services-and-tooling/0491-standalone-ready-sigkill-escalation-aggregate.md)
+    (resolved).
+  - `observes a real file write` and linked-index hints
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `commands-registry-environments.test.ts` lifecycle, fetched-base and
+    suffix-hook deadlines:
+    [0384](../environments-and-containers/0384-environment-lifecycle-aggregate-git-lock-and-timeout.md),
+    [0188](../environments-and-containers/0188-environment-worktree-aggregate-timeouts.md)
+    and [0130](../environments-and-containers/0130-electron-command-registry-fixture-shim-timeouts.md)
+    (resolved).
+  - `environments/move.test.ts` deadlines:
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (resolved).
+  - `real Git through the shared owner` (`snapshots-git.test.ts`):
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open) and
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved).
+  - Worktree-root cases (`environment-worktree-location.test.ts`):
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md)
+    (resolved).
+  - `commands-integration.test.ts` scan-cache deadline:
+    [9854](../environments-and-containers/9854-electron-diff-statistics-aggregate-timeout.md)
+    (resolved).
+  - `diff-stats-tracking.test.ts` deadlines:
+    [0962](../coordinator-and-multi-review/0962-diff-stats-in-flight-baseline-aggregate-timeout.md)
+    and [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md)
+    (resolved).
+  - Source-commit fork (`commands-environment-fork.test.ts`, 8,349 ms):
+    [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md)
+    (resolved).
+  - `docker-image.test.ts`, `staged-input-relay.test.ts` and
+    `migrate-copy.test.ts`: not a flake (failed alone on the branch and on
+    `origin/main`; see [1140](1140-direct-history-cursors-0232-validation.md),
+    environmental). `profile-cleanup.test.ts`:
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved; not a flake).
+- **Still uncovered:**
+  - `artifact host lifecycle > a hung artifact frame after readiness is
+    reported unresponsive and closing terminates it`
+    (`apps/desktop/tests/artifact-host-manager.test.ts`) - last observed
+    2026-10-31, no `unresponsive` event after its fixed 80 ms wall-clock wait
+    (118.56 ms; also 2026-10-27); no owning case. The test still uses the
+    fixed 80 ms wait at HEAD.
+  - Environment launch resolving the base branch's newest commit
+    (`apps/backend/src/core/public-api/public-api-schedules.test.ts`) - last
+    observed 2026-10-27, 64.9 s on the 5 s default, above even the new 60 s
+    watchdog; no owning case.
+- **Tried:** searched every group index for both tests and files; reran the
+  artifact-host owner alone on `922113751` with
+  `NODE_ENV=test mise run test:files -- apps/desktop/tests/artifact-host-manager.test.ts`:
+  48 pass, 0 fail (1.35 s).
+- **Needed:** an owning case in electron-and-desktop for the artifact-host
+  watchdog event (a deterministic wait for the event instead of the fixed
+  80 ms sleep would close it), and an owning case in
+  backend-services-and-tooling for the schedules launch, or a recurrence
+  after the 60 s watchdog.

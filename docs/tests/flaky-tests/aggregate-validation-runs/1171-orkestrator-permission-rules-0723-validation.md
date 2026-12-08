@@ -1,7 +1,7 @@
 # Orkestrator permission rules (todo 0723) branch validation
 
 - **ID:** 1171
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `feature-clarification-18cad6211bd8-r1`, uncommitted on
   `727f91c8f`. The change adds `packages/protocol/src/permission-rules.ts`,
@@ -148,3 +148,80 @@ Evidence: `orkestrator-test-run.QXGTmp` (inner logs and summary) and
 `orkestrator-test-run.hAHYt6` (outer runner) below the host temporary directory.
 No browser, Electron-only, Docker-live, or iOS scenario suite was needed for
 the test/index resolutions, corrected import, and bounded metric capacity.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the aggregate-only deadlines are flakes tracked by their
+  owning cases. The Claude session-manager failures were a test-file defect
+  (a missing `sessionManagerTestHome` import; neither file references it on
+  `922113751`), the relay, Docker image and profile-cleanup failures macOS
+  host dependence, migrate-copy deterministic on this host, and the
+  diagnostics rule and gateway command capacity defects fixed in the change.
+  None of those is a flake.
+- **Fix:** `beb1ec4c8` (#1365) made the host-dependent owners
+  host-independent; none in this change for the rest.
+- **Owning cases:**
+  - `a complete journal proves an unclaimed id absent…` and
+    `reconcilePersistedSessions > restores journal completeness…`
+    (`bridges/claude-bridge/src/services/session-manager-lifecycle.test.ts`,
+    `session-manager-persistence.test.ts`): not a flake (missing import).
+  - Environment move (`apps/backend/src/core/environments/move.test.ts`):
+    [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md),
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md),
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md),
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (all resolved).
+  - Real-Git snapshot cases (`apps/backend/src/core/worktrees/snapshots-git.test.ts`):
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved),
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open).
+  - Pinned-image and staged-relay mode cases
+    (`apps/backend/tests/docker-image.test.ts`,
+    `apps/backend/tests/staged-input-relay.test.ts`): not a flake (host
+    dependence), fixed by `beb1ec4c8`.
+  - Fetched-base cases (`apps/backend/tests/commands-registry-environments.test.ts`):
+    [0384](../environments-and-containers/0384-environment-lifecycle-aggregate-git-lock-and-timeout.md)
+    (resolved).
+  - Two `pruneProfiles` cases (`apps/desktop/scripts/dev/profile-cleanup.test.ts`):
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved).
+  - `verified copy helper > a missing listing/root completion times out as
+    extract-failed` (`tests/unit/migrate-copy.test.ts`): not a flake
+    (deterministic on this host).
+  - `authentication > reports an authenticated credential as ready`
+    (`bridges/cursor-bridge/src/http.test.ts`):
+    [0182](../agent-bridges/0182-cursor-auth-readiness-aggregate-timeout.md)
+    (resolved).
+  - `a worker that takes in newer target history is retargeted…`
+    (`apps/backend/src/core/diff-stats-tracking.test.ts`):
+    [1110](../coordinator-and-multi-review/1110-diff-stats-reset-baseline-deadline.md)
+    (resolved).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `apps/backend/tests/commands-integration.test.ts`:
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    (resolved).
+  - `apps/backend/src/core/commands/environment-worktree-location.test.ts`:
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md)
+    (resolved).
+  - Watcher setup timeout
+    (`apps/backend/src/core/change-tracking/acceptance-sharing.test.ts`):
+    [1185](../coordinator-and-multi-review/1185-acceptance-sharing-queued-write-aggregate-timeout.md)
+    (resolved).
+  - Environment fork (`apps/backend/tests/commands-environment-fork.test.ts`):
+    [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md)
+    (resolved).
+  - `never passes a DOM-producing query result directly to toBeNull`
+    (`tests/unit/test-diagnostic-bounds.test.ts`) and the merged gateway
+    command capacity (`apps/backend/tests/gateway-support-extra.test.ts`): not
+    a flake (defects fixed in the change).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

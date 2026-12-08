@@ -116,7 +116,12 @@ import { buildPipelineLauncherDefaults } from "@/lib/build-launch-options";
 import type { CreateFeatureBuildInput } from "@orkestrator/protocol/feature-build";
 import type { EnvironmentInteractionMode } from "@orkestrator/protocol/environment-interaction";
 import type { CachedOpenCodeModel } from "@/lib/backend";
-import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
+import { useDockerNotReadyState } from "@/contexts/DockerAvailabilityContext";
+import {
+  useStartupActionsAllowed,
+  warnStartupActionsBlocked,
+} from "@/contexts/StartupStatusContext";
+import { dockerReadinessHint, warnDockerNotReady } from "@/lib/docker-readiness";
 import {
   AGENT_PLATFORM_LABELS,
   firstEnabledAgentPlatform,
@@ -137,6 +142,16 @@ import {
 import { useAgentAccountsChanged } from "@/hooks/useAgentAccountsChanged";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { createLogger, formatLogError } from "@/lib/logger";
+import {
+  isBackgroundCreate,
+  type BackgroundCreate,
+  type CreateEnvironmentDraft,
+  type SubmittedEnvironmentDraft,
+} from "./create-environment-background";
+import {
+  noteEnvironmentCreateDialogOpen,
+  takeFailedEnvironmentCreate,
+} from "@/stores/environmentCreateStore";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { launchBaseForCreate, type EnvironmentLaunchBase } from "@/lib/launch-base";
 import { LaunchBaseRow } from "./LaunchBaseRow";
@@ -296,9 +311,10 @@ interface CreateEnvironmentDialogProps {
   onOpenChange: (open: boolean) => void;
   /**
    * Return false when creation has been deferred or cancelled by a preflight.
-   * Any other successful result completes the form submission normally.
+   * A `BackgroundCreate` closes the form at once while the create runs
+   * (ui-performance 2006, FB-6). Any other result completes the submission.
    */
-  onCreate: (options: ClaudeOptions) => Promise<void | boolean>;
+  onCreate: (options: ClaudeOptions) => Promise<void | boolean | BackgroundCreate>;
   isLoading?: boolean;
   /** Names the step in progress on the busy submit button. */
   loadingLabel?: string;
@@ -349,7 +365,7 @@ interface CarriedAgent {
 // Drafts are per project within a node scope, independent of transient open requests.
 const environmentDrafts = defineScopedSlot(
   "create-environment-drafts",
-  () => new Map<string, string>(),
+  () => new Map<string, { prompt: string }>(),
 );
 
 const pendingBuildIntents = defineScopedSlot(
@@ -392,7 +408,10 @@ export function CreateEnvironmentDialog({
     dialogScope.role === "command" ? null : dialogScope.nodeId,
   );
   const targetMachine = dialogScope.role === "command" ? federation.boundMachine : remoteMachine;
-  const dockerAvailable = useDockerAvailability();
+  const dockerState = useDockerNotReadyState();
+  const dockerAvailable = dockerState === null;
+  const dockerHint = dockerReadinessHint(dockerState, "Start Docker to use container environments");
+  const startupActionsAllowed = useStartupActionsAllowed();
   const config = useConfigStore((state) => state.config);
   const repoConfig = projectId ? config.repositories[projectId] : undefined;
 
@@ -422,7 +441,9 @@ export function CreateEnvironmentDialog({
   const configPiMode = resolved.piMode;
   const configEnvironmentType: EnvironmentType = repoConfig?.lastEnvironmentType ?? "containerized";
   const effectiveDefaultEnvironmentType: EnvironmentType =
-    !dockerAvailable && localEnvironmentAvailable && configEnvironmentType === "containerized"
+    dockerState === "unavailable" &&
+    localEnvironmentAvailable &&
+    configEnvironmentType === "containerized"
       ? "local"
       : !localEnvironmentAvailable && configEnvironmentType === "local" && dockerAvailable
         ? "containerized"
@@ -842,6 +863,8 @@ export function CreateEnvironmentDialog({
     InitialPromptImageAttachment[]
   >([]);
   const [isDraggingAttachments, setIsDraggingAttachments] = useState(false);
+  /** Why the last create failed, when the dialog reopened with its draft (FB-6). */
+  const [restoredError, setRestoredError] = useState<string | null>(null);
   const [pendingAttachmentOperations, setPendingAttachmentOperations] = useState(0);
   const [networkAccessMode, setNetworkAccessMode] = useState<NetworkAccessMode>("full");
   const aptNotice = aptPackagesNotice(
@@ -871,7 +894,7 @@ export function CreateEnvironmentDialog({
   useEffect(() => {
     if (
       open &&
-      !dockerAvailable &&
+      dockerState === "unavailable" &&
       localEnvironmentAvailable &&
       environmentType === "containerized"
     ) {
@@ -884,7 +907,7 @@ export function CreateEnvironmentDialog({
     ) {
       setEnvironmentType("containerized");
     }
-  }, [dockerAvailable, environmentType, localEnvironmentAvailable, open]);
+  }, [dockerAvailable, dockerState, environmentType, localEnvironmentAvailable, open]);
 
   useEffect(() => {
     if (!open) {
@@ -937,7 +960,7 @@ export function CreateEnvironmentDialog({
 
   useEffect(() => {
     if (!open || !draftKey) return;
-    const saved = drafts.get(draftKey);
+    const saved = drafts.get(draftKey)?.prompt;
     if (saved) setInitialPrompt(saved);
   }, [draftKey, drafts, open]);
 
@@ -971,6 +994,7 @@ export function CreateEnvironmentDialog({
   }, [pickHostPath, worktreeBaseDir, nodeBackend, setWorktreeLocation]);
 
   const resetForm = useCallback(() => {
+    setRestoredError(null);
     promptPasteRequestIdRef.current += 1;
     attachmentProcessingGenerationRef.current += 1;
     activeAttachmentOperationIdsRef.current.clear();
@@ -1569,6 +1593,68 @@ export function CreateEnvironmentDialog({
     if (open) restoreCarriedAgent();
   }, [dialogScope, enabledAgentPlatforms, modelCatalog, open, projectId]);
 
+  // A create that failed after this form closed reopens it with what was
+  // submitted and the error (ui-performance 2006, FB-6). Declared after the
+  // effects that apply an opening's defaults, so the draft wins over them.
+  const restoredOpeningRef = useRef(false);
+  const restoredPromptDraft = useRef<SubmittedEnvironmentDraft>(undefined);
+  const unregisterOpenDialog = useRef<() => void>(undefined);
+  const restoreFailedCreate = useEffectEvent(() => {
+    if (!projectId) return;
+    const failure = takeFailedEnvironmentCreate<CreateEnvironmentDraft>(
+      dialogScope.nodeId,
+      projectId,
+    );
+    if (!failure) return;
+    const { options: draft, promptDraft } = failure.draft;
+    restoredPromptDraft.current = promptDraft;
+    agentSelectionTouchedRef.current = true;
+    carriedAgentRef.current = null;
+    carriedTypeRef.current = draft.environmentType;
+    setEnvironmentType(draft.environmentType);
+    setEnvironmentName(draft.environmentName);
+    if (draft.worktreeBaseDir) setWorktreeLocation(draft.worktreeBaseDir);
+    setLaunchAgent(draft.launchAgent);
+    setAgentType(draft.agentType);
+    setClaudeMode(draft.claudeMode);
+    setOpencodeMode(draft.opencodeMode);
+    setCodexMode(draft.codexMode);
+    if (draft.grokMode) setGrokMode(draft.grokMode);
+    if (draft.piMode) setPiMode(draft.piMode);
+    setModel(draft.model ?? getInitialAgentSelection(draft.agentType).model);
+    setReasoningEffort(draft.reasoningEffort ?? "default");
+    setFastMode(draft.fastMode);
+    setInitialPrompt(draft.initialPrompt);
+    initialPromptAttachmentsRef.current = draft.initialPromptAttachments;
+    setInitialPromptAttachments(draft.initialPromptAttachments);
+    const intent = draft.interactionMode ?? DEFAULT_PROMPT_INTENT;
+    buildIntentRef.current = intent;
+    setBuildIntent(intent);
+    setNetworkAccessMode(draft.networkAccessMode);
+    if (draft.environmentType === "containerized") {
+      setEditedPorts(draft.portMappings);
+      setShowPortConfig(draft.portMappings.length > 0);
+    }
+    setRestoredError(failure.error);
+  });
+  useEffect(() => {
+    if (!open) {
+      restoredOpeningRef.current = false;
+      restoredPromptDraft.current = undefined;
+      return;
+    }
+    if (restoredOpeningRef.current) return;
+    restoredOpeningRef.current = true;
+    restoreFailedCreate();
+  }, [open]);
+  // Counted while open, so a failure elsewhere does not stack a second dialog.
+  useEffect(() => {
+    if (!open) return;
+    const unregister = noteEnvironmentCreateDialogOpen();
+    unregisterOpenDialog.current = unregister;
+    return unregister;
+  }, [open]);
+
   // The user's own choice replaces what a machine switch carries.
   const chooseEnvironmentType = useCallback((type: EnvironmentType) => {
     carriedTypeRef.current = type;
@@ -1703,8 +1789,8 @@ export function CreateEnvironmentDialog({
       if (!isOpen) {
         if (draftKey) {
           const prompt = initialPrompt.trim();
-          if (prompt) drafts.set(draftKey, prompt);
-          else drafts.delete(draftKey);
+          if (!prompt) drafts.delete(draftKey);
+          else if (drafts.get(draftKey)?.prompt !== prompt) drafts.set(draftKey, { prompt });
         }
         resetForm();
       }
@@ -1803,8 +1889,17 @@ export function CreateEnvironmentDialog({
       )
         return;
 
-      if (environmentType === "containerized" && !dockerAvailable) return;
-      if (environmentType === "local" && !localEnvironmentAvailable) return;
+      if (environmentType === "containerized" && dockerState) {
+        warnDockerNotReady(dockerState, "Choose a local worktree environment or start Docker.");
+        return;
+      }
+      if (environmentType === "local") {
+        if (!localEnvironmentAvailable) return;
+        if (!startupActionsAllowed) {
+          warnStartupActionsBlocked();
+          return;
+        }
+      }
 
       // Validate port mappings before submission
       if (environmentType === "containerized" && !validatePortMappings()) {
@@ -1873,6 +1968,7 @@ export function CreateEnvironmentDialog({
           onOpenChange(false);
           return;
         }
+        setRestoredError(null);
         const created = await onCreate({
           environmentType,
           environmentName: environmentName.trim(),
@@ -1900,6 +1996,32 @@ export function CreateEnvironmentDialog({
           portMappings: environmentType === "containerized" ? portMappings : [],
         });
         if (created === false) return;
+        if (isBackgroundCreate(created)) {
+          // The form closes now and the create carries on (FB-6). The prompt
+          // draft is kept until the create succeeds; a failure reopens the
+          // form with everything that was submitted.
+          const submittedPrompt = initialPrompt.trim();
+          const intent = buildIntent;
+          const restored = restoredPromptDraft.current;
+          const origin =
+            restored && restored.drafts.get(restored.key) === restored.entry ? restored : undefined;
+          const entry = { prompt: submittedPrompt };
+          const owner = origin ?? (draftKey ? { drafts, key: draftKey } : undefined);
+          const promptDraft = owner ? { ...owner, entry } : undefined;
+          if (promptDraft) promptDraft.drafts.set(promptDraft.key, entry);
+
+          resetForm();
+          unregisterOpenDialog.current?.();
+          onOpenChange(false);
+          void created.start(promptDraft).then((succeeded) => {
+            if (!succeeded) return;
+            recordBuildIntent(intent);
+            if (promptDraft?.drafts.get(promptDraft.key) === entry) {
+              promptDraft.drafts.delete(promptDraft.key);
+            }
+          });
+          return;
+        }
         recordBuildIntent(buildIntent);
         // Clear the draft on successful creation and close directly
         // (bypass handleOpenChange which would re-save the draft)
@@ -1917,7 +2039,8 @@ export function CreateEnvironmentDialog({
       constrainFeatureModels,
       featurePlatforms.length,
       startupAgentBlocked,
-      dockerAvailable,
+      dockerState,
+      startupActionsAllowed,
       grokTerminalConflict,
       environmentType,
       environmentName,
@@ -1964,7 +2087,8 @@ export function CreateEnvironmentDialog({
     isLoading ||
     switchingTo !== null ||
     pendingAttachmentOperations > 0 ||
-    (environmentType === "containerized" && (!dockerAvailable || !validatePortMappings())) ||
+    (environmentType === "containerized" &&
+      ((dockerState !== null && dockerState !== "pending") || !validatePortMappings())) ||
     (environmentType === "local" && !localEnvironmentAvailable) ||
     // A blank name is generated from the description by the backend.
     // At least one must be present so the ticket is identifiable.
@@ -2093,6 +2217,15 @@ export function CreateEnvironmentDialog({
           onKeyDown={handleFormKeyDown}
           className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
+          {restoredError && (
+            <p
+              role="alert"
+              data-testid="create-environment-error"
+              className="mx-4 mt-3 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-failure sm:mx-6"
+            >
+              <span className="font-medium">The environment was not created.</span> {restoredError}
+            </p>
+          )}
           <Tabs
             value={mobileSection}
             onValueChange={(value) => selectMobileSection(value as MobileSection)}
@@ -2149,11 +2282,10 @@ export function CreateEnvironmentDialog({
                     <button
                       type="button"
                       onClick={() => chooseEnvironmentType("containerized")}
+                      aria-pressed={environmentType === "containerized"}
                       disabled={isLoading || !dockerAvailable}
                       aria-describedby={!dockerAvailable ? "containerized-unavailable" : undefined}
-                      title={
-                        !dockerAvailable ? "Start Docker to use container environments" : undefined
-                      }
+                      title={dockerHint}
                       className={cn(
                         "h-8 rounded-md px-3 text-sm transition-[background-color,color,box-shadow] focus-hairline",
                         environmentType === "containerized"
@@ -2168,6 +2300,7 @@ export function CreateEnvironmentDialog({
                     <button
                       type="button"
                       onClick={() => chooseEnvironmentType("local")}
+                      aria-pressed={environmentType === "local"}
                       disabled={isLoading || !localEnvironmentAvailable}
                       aria-describedby={
                         !localEnvironmentAvailable ? "local-unavailable" : undefined
@@ -2202,7 +2335,9 @@ export function CreateEnvironmentDialog({
                   </p>
                   {!dockerAvailable && (
                     <p id="containerized-unavailable" className="text-xs text-amber-400">
-                      Containers unavailable while Docker stopped
+                      {dockerState === "unavailable"
+                        ? "Containers unavailable while Docker stopped"
+                        : dockerHint}
                     </p>
                   )}
                   {!localEnvironmentAvailable && (
@@ -2729,6 +2864,11 @@ export function CreateEnvironmentDialog({
             type="button"
             onClick={() => formRef.current?.requestSubmit()}
             disabled={submitDisabled}
+            aria-describedby={
+              environmentType === "containerized" && dockerHint
+                ? "containerized-unavailable"
+                : undefined
+            }
             className="h-9 px-5 font-bold shadow-[0_8px_24px_rgba(59,130,246,0.22)]"
           >
             {(isLoading || connectingTo) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

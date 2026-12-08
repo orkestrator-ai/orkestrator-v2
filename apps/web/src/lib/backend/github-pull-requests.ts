@@ -24,6 +24,42 @@ function refArgs(ref: GitHubPullRequestRef) {
   return { owner: ref.owner, repo: ref.repo, number: ref.number };
 }
 
+/**
+ * A fingerprinted pull request read (plan item 2005, PL-6a): `unchanged` when
+ * the caller's copy is current, otherwise the record and, from a backend that
+ * fingerprints, its fingerprint to send next time.
+ */
+export type GitHubPullRequestConditionalRead<T> =
+  { unchanged: true; fingerprint: string } | { unchanged: false; fingerprint?: string; value: T };
+
+type ConditionalAnswer<T> = T | { unchanged: boolean; fingerprint: string; value?: T };
+
+function isConditionalAnswer<T>(
+  answer: ConditionalAnswer<T>,
+): answer is { unchanged: boolean; fingerprint: string; value?: T } {
+  return (
+    typeof answer === "object" &&
+    answer !== null &&
+    typeof (answer as { unchanged?: unknown }).unchanged === "boolean" &&
+    typeof (answer as { fingerprint?: unknown }).fingerprint === "string"
+  );
+}
+
+/** A backend that predates `knownFingerprint` answers the bare record. */
+function conditionalRead<T>(answer: ConditionalAnswer<T>): GitHubPullRequestConditionalRead<T> {
+  if (!isConditionalAnswer(answer)) return { unchanged: false, value: answer };
+  if (answer.unchanged) return { unchanged: true, fingerprint: answer.fingerprint };
+  if (answer.value === undefined) throw new Error("GitHub returned no pull request data.");
+  return { unchanged: false, fingerprint: answer.fingerprint, value: answer.value };
+}
+
+/** A read sent without `knownFingerprint` is answered with the bare record. */
+function bareRead<T>(answer: ConditionalAnswer<T>): T {
+  const read = conditionalRead(answer);
+  if (read.unchanged) throw new Error("GitHub returned no pull request data.");
+  return read.value;
+}
+
 export type GitHubPullRequestStateAction =
   "close" | "reopen" | "ready-for-review" | "convert-to-draft";
 
@@ -46,15 +82,44 @@ export function createGithubPullRequestsApi(client: BackendClient) {
     filter: GitHubPullRequestListFilter,
     query?: string,
   ): Promise<GitHubPullRequestListResult> {
-    return api().list_github_pull_requests({
-      projectId,
-      filter,
-      ...(query?.trim() ? { query: query.trim() } : {}),
-    });
+    return bareRead(
+      await api().list_github_pull_requests({
+        projectId,
+        filter,
+        ...(query?.trim() ? { query: query.trim() } : {}),
+      }),
+    );
+  }
+
+  /** The list, or `unchanged` when `knownFingerprint` (`""`: none held) is current. */
+  async function readGitHubPullRequestList(
+    projectId: string,
+    filter: GitHubPullRequestListFilter,
+    query: string | undefined,
+    knownFingerprint: string,
+  ): Promise<GitHubPullRequestConditionalRead<GitHubPullRequestListResult>> {
+    return conditionalRead(
+      await api().list_github_pull_requests({
+        projectId,
+        filter,
+        ...(query?.trim() ? { query: query.trim() } : {}),
+        knownFingerprint,
+      }),
+    );
   }
 
   async function getGitHubPullRequest(ref: GitHubPullRequestRef): Promise<GitHubPullRequestDetail> {
-    return api().get_github_pull_request(refArgs(ref));
+    return bareRead(await api().get_github_pull_request(refArgs(ref)));
+  }
+
+  /** The detail, or `unchanged` when `knownFingerprint` (`""`: none held) is current. */
+  async function readGitHubPullRequest(
+    ref: GitHubPullRequestRef,
+    knownFingerprint: string,
+  ): Promise<GitHubPullRequestConditionalRead<GitHubPullRequestDetail>> {
+    return conditionalRead(
+      await api().get_github_pull_request({ ...refArgs(ref), knownFingerprint }),
+    );
   }
 
   async function getGitHubPullRequestTimeline(
@@ -241,7 +306,9 @@ export function createGithubPullRequestsApi(client: BackendClient) {
 
   return {
     listGitHubPullRequests,
+    readGitHubPullRequestList,
     getGitHubPullRequest,
+    readGitHubPullRequest,
     getGitHubPullRequestTimeline,
     getGitHubPullRequestFiles,
     getGitHubPullRequestFilePatch,
@@ -267,7 +334,9 @@ export type GithubPullRequestsApi = ReturnType<typeof createGithubPullRequestsAp
 /** The window's command-scope binding (the counted shim, plan item 3002). */
 export const {
   listGitHubPullRequests,
+  readGitHubPullRequestList,
   getGitHubPullRequest,
+  readGitHubPullRequest,
   getGitHubPullRequestTimeline,
   getGitHubPullRequestFiles,
   getGitHubPullRequestFilePatch,

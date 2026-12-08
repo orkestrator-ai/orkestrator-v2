@@ -794,6 +794,20 @@ export function useNativeAgentSession<TMessage = unknown>({
     [markSessionStateAvailability, setSessionStateRefreshing],
   );
   const [isDispatching, setIsDispatching] = useState(false);
+  /*
+   * Dispatching work in flight, counted: a send's trailing refresh can still be
+   * running when the next dispatch starts, and the earlier one ending must not
+   * clear the flag the later one raised.
+   */
+  const dispatchesInFlightRef = useRef(0);
+  const beginDispatching = useCallback(() => {
+    dispatchesInFlightRef.current += 1;
+    setIsDispatching(true);
+  }, []);
+  const endDispatching = useCallback(() => {
+    dispatchesInFlightRef.current = Math.max(0, dispatchesInFlightRef.current - 1);
+    if (dispatchesInFlightRef.current === 0) setIsDispatching(false);
+  }, []);
   /**
    * How much transcript this tab has asked for. Undefined keeps the backend
    * default; `loadEarlierMessages` raises it, and the raised value is resent on
@@ -2034,8 +2048,15 @@ export function useNativeAgentSession<TMessage = unknown>({
       reconcileAfterInFlight?: boolean;
       /** A shared background round: identical requests of sibling views join. */
       round?: NativeSessionReadRound;
+      earlyTranscript?: Promise<NativeAgentTranscriptUpdate<TMessage> | null>;
     }) => {
-      if (!enabled) return null;
+      if (
+        !enabled ||
+        (initialProviderSessionId &&
+          !projectionRef.current &&
+          (establishingSessionRef.current > 0 || establishmentFailureRef.current))
+      )
+        return null;
       const background = options?.manual === false;
       // Sample the badge before issuing any read. A response already in
       // flight when this event arrived cannot cover it.
@@ -2273,10 +2294,21 @@ export function useNativeAgentSession<TMessage = unknown>({
           ? liveUpdate.then(({ transcript }) =>
               transcript.status === "pending" ? requestTranscript(false) : transcript,
             )
-          : requestTranscript(false);
+          : options?.earlyTranscript && !readUnread
+            ? options.earlyTranscript.then((early) =>
+                early?.status === "snapshot" &&
+                early.value.freshness !== "cached" &&
+                stillCurrent() &&
+                identityBelongsToView(early.value.identity)
+                  ? early
+                  : stillCurrent()
+                    ? requestTranscript(false)
+                    : null,
+              )
+            : requestTranscript(false);
         const transcriptRead = firstTranscript
           .then(async (update) => {
-            if (!stillCurrent()) return;
+            if (!update || !stillCurrent()) return;
             let result = applyTranscriptUpdate(
               update,
               progressiveTranscriptTokenRef.current !== undefined && update.status !== "snapshot",
@@ -2523,6 +2555,8 @@ export function useNativeAgentSession<TMessage = unknown>({
       sessionKey,
       flushPendingReconcile,
       identity,
+      identityBelongsToView,
+      initialProviderSessionId,
       markSessionStateAvailability,
       markTranscriptAvailability,
       resetSyncState,
@@ -2577,10 +2611,23 @@ export function useNativeAgentSession<TMessage = unknown>({
       cached?.platform === platform &&
       cached.sessionId === initialProviderSessionId,
     );
-    // On an environment remount the durable mapping has already been adopted.
-    // Start the transcript read alongside the liveness/adoption check so the
-    // common path pays the slower operation once, not both in series.
+    // Read only the transcript on a cold open. Until adoption succeeds, the
+    // reply stays private to this attempt and cannot authorize composer actions.
+    const earlyTranscript =
+      initialProviderSessionId && cached === null
+        ? requireNativeAgentProgressiveSync(scope)
+            .then(() =>
+              backendForScope(scope).getNativeAgentTranscriptUpdate<TMessage>({
+                ...identity,
+                viewVersion: 1,
+                liveWindow: DEFAULT_NATIVE_AGENT_LIVE_WINDOW,
+                forceSnapshot: true,
+              }),
+            )
+            .catch(() => null)
+        : undefined;
     const cachedSessionRefresh = cachedSessionMatches ? refresh() : null;
+    let adoptedOriginalSession = false;
     // The backend's session for this tab: the one it maps, or a new one.
     const ensureTabSession = () =>
       backendForScope(scope).ensureNativeAgentSession({
@@ -2604,7 +2651,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     try {
       if (initialProviderSessionId) {
         try {
-          await backendForScope(scope).adoptNativeAgentSession({
+          const adopted = await backendForScope(scope).adoptNativeAgentSession({
             ...identity,
             providerSessionId: initialProviderSessionId,
             ...(initialAgentModel ? { model: initialAgentModel } : {}),
@@ -2613,6 +2660,7 @@ export function useNativeAgentSession<TMessage = unknown>({
             ...(typeof initialFastMode === "boolean" ? { fastMode: initialFastMode } : {}),
             ...(initialExecutionProfileId ? { executionProfileId: initialExecutionProfileId } : {}),
           });
+          adoptedOriginalSession = adopted?.providerSessionId === initialProviderSessionId;
         } catch (error) {
           if (requireExistingResumeSession) throw error;
           if (isProviderSessionCollisionError(error)) {
@@ -2659,6 +2707,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       if (cachedSessionRefresh) {
         const hydrated = await cachedSessionRefresh;
         if (
+          adoptedOriginalSession &&
+          (transcriptAvailabilityRef.current === "current" ||
+            transcriptAvailabilityRef.current === "empty") &&
           hydrated?.connection === "connected" &&
           hydrated.platform === platform &&
           hydrated.sessionId === initialProviderSessionId
@@ -2666,7 +2717,9 @@ export function useNativeAgentSession<TMessage = unknown>({
           return hydrated;
         }
       }
-      return await refresh();
+      return await refresh({
+        earlyTranscript: adoptedOriginalSession ? earlyTranscript : undefined,
+      });
     } catch (error) {
       // A failed adopt/ensure is a real, reportable failure: close the window
       // first so this error actually reaches the connection surface, and mark it
@@ -3049,6 +3102,12 @@ export function useNativeAgentSession<TMessage = unknown>({
       prompt: string,
       options: NativeAgentSendOptions = {},
     ): Promise<NativeAgentDispatchOutcome> => {
+      if (
+        projectionRef.current === null &&
+        (establishingSessionRef.current > 0 || establishmentFailureRef.current)
+      ) {
+        return { outcome: "rejected", error: "The agent session is still connecting" };
+      }
       const text = nativeSubmissionText(prompt, options.command);
       if (!text.trim()) return { outcome: "rejected", error: "Prompt must not be blank" };
       const pending = pendingDispatchRef.current;
@@ -3056,7 +3115,8 @@ export function useNativeAgentSession<TMessage = unknown>({
         options.requestId ?? (pending?.prompt === text ? pending.requestId : crypto.randomUUID());
       pendingDispatchRef.current = { prompt: text, requestId };
       beginProjectionMutation();
-      setIsDispatching(true);
+      beginDispatching();
+      let refreshingAfterOutcome = false;
       try {
         const outcome = await backendForScope(scope).dispatchNativeAgentIntent({
           ...identity,
@@ -3088,6 +3148,21 @@ export function useNativeAgentSession<TMessage = unknown>({
         if (outcome.outcome === "accepted") {
           projectionStore.getState().clearTurnStopped(sessionKey);
         }
+        /*
+         * An accepted prompt is the caller's answer, so it returns now
+         * (UI-performance item 2001, FB-1): the composer is released when the
+         * dispatch is known, not after the read that follows it. That read
+         * still counts as dispatching, so nothing else is sent before it shows
+         * the turn. Any other outcome is settled by that read (a parked
+         * dispatch's card, a failure), so it is awaited as before.
+         */
+        if (outcome.outcome === "accepted") {
+          refreshingAfterOutcome = true;
+          void refresh()
+            .catch(() => undefined)
+            .finally(endDispatching);
+          return outcome;
+        }
         await refresh();
         return outcome;
       } catch (error) {
@@ -3112,10 +3187,20 @@ export function useNativeAgentSession<TMessage = unknown>({
           error: error instanceof Error ? error.message : String(error),
         };
       } finally {
-        setIsDispatching(false);
+        if (!refreshingAfterOutcome) endDispatching();
       }
     },
-    [scope, beginProjectionMutation, identity, platform, refresh, sessionKey, projectionStore],
+    [
+      scope,
+      beginDispatching,
+      beginProjectionMutation,
+      endDispatching,
+      identity,
+      platform,
+      refresh,
+      sessionKey,
+      projectionStore,
+    ],
   );
 
   const stop = useCallback(async () => {
@@ -3406,7 +3491,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       return { outcome: "rejected" as const, error: "There is no recoverable dispatch" };
     }
     beginProjectionMutation();
-    setIsDispatching(true);
+    beginDispatching();
     try {
       const outcome = await backendForScope(scope).retryNativeAgentDispatch({
         ...identity,
@@ -3416,9 +3501,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       await refresh();
       return outcome;
     } finally {
-      setIsDispatching(false);
+      endDispatching();
     }
-  }, [scope, beginProjectionMutation, identity, refresh]);
+  }, [scope, beginDispatching, beginProjectionMutation, endDispatching, identity, refresh]);
   /**
    * Stop a parked dispatch from blocking the session without re-sending it.
    *
@@ -3429,7 +3514,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     const requestId = projectionRef.current?.recoverableDispatch?.requestId;
     if (!requestId) return { discarded: false };
     beginProjectionMutation();
-    setIsDispatching(true);
+    beginDispatching();
     try {
       const outcome = await backendForScope(scope).discardNativeAgentDispatch({
         ...identity,
@@ -3439,9 +3524,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       await refresh();
       return outcome;
     } finally {
-      setIsDispatching(false);
+      endDispatching();
     }
-  }, [scope, beginProjectionMutation, identity, refresh]);
+  }, [scope, beginDispatching, beginProjectionMutation, endDispatching, identity, refresh]);
   const listResumable = useCallback(
     (options?: { includeArchived?: boolean }) =>
       backendForScope(scope).listNativeAgentResumableSessions({ ...identity, ...options }),

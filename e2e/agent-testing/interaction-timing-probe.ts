@@ -104,6 +104,7 @@ function probeScript() {
     return condition.absent ? matches.length === 0 : matches.length > 0;
   };
 
+  type PendingFrame = { timestamp: number; candidates: Map<number, number> };
   let state: {
     conditions: Condition[];
     timeoutMs: number;
@@ -115,7 +116,7 @@ function probeScript() {
     resultAt: Array<number | null>;
     frame: number | null;
     observer: MutationObserver | null;
-    frameCandidates: Set<number> | null;
+    pendingFrame: PendingFrame | null;
     timer: ReturnType<typeof setTimeout> | null;
     resolve: () => void;
     done: Promise<void>;
@@ -136,45 +137,61 @@ function probeScript() {
       current.resultAt[index] === null && holds(condition) ? [index] : [],
     );
 
-  const poll = () => {
+  const observeFrame = (current: NonNullable<typeof state>, frame: PendingFrame) => {
+    const at = performance.now();
+    frame.candidates = new Map(candidatesFor(current).map((index) => [index, at]));
+  };
+
+  const confirmFrame = (
+    current: NonNullable<typeof state>,
+    frame: PendingFrame,
+    confirmedAt?: number,
+  ) => {
+    current.pendingFrame = null;
+    const stillVisible = confirmedAt === undefined ? null : new Set(candidatesFor(current));
+    for (const [index, observedAt] of frame.candidates) {
+      const at = confirmedAt ?? observedAt;
+      if (at > current.deadline || (stillVisible && !stillVisible.has(index))) continue;
+      current.resultAt[index] = at;
+      if (current.first) break;
+    }
+    if (
+      current.resultAt.every((value) => value !== null) ||
+      (current.first && current.resultAt.some((value) => value !== null))
+    )
+      finish();
+  };
+
+  const poll = (timestamp: number) => {
     const current = state;
     if (!current || current.finished) return;
     current.frame = null;
-    const candidates = new Set(candidatesFor(current));
-    current.frameCandidates = candidates;
-    // Every frame gets a confirmation task, even when our callback ran before
-    // the application's callback that exposes the result in this same frame.
+    if (current.pendingFrame) {
+      // The browser advanced to a new frame before the confirmation task.
+      // Mutations in the new frame must not erase the completed frame's result.
+      confirmFrame(current, current.pendingFrame);
+      if (current.finished) return;
+    }
+    const frame: PendingFrame = { timestamp, candidates: new Map() };
+    current.pendingFrame = frame;
+    observeFrame(current, frame);
+    current.frame = requestAnimationFrame(poll);
     const channel = new MessageChannel();
     channel.port1.onmessage = () => {
       channel.port1.close();
       channel.port2.close();
-      if (state !== current || current.finished) return;
-      current.frameCandidates = null;
-      const at = performance.now();
-      if (at > current.deadline) {
-        finish();
-        return;
-      }
-      for (const index of candidatesFor(current)) {
-        if (!candidates.has(index)) continue;
-        current.resultAt[index] = at;
-        if (current.first) break;
-      }
-      if (
-        current.resultAt.every((value) => value !== null) ||
-        (current.first && current.resultAt.some((value) => value !== null))
-      )
-        finish();
-      else current.frame = requestAnimationFrame(poll);
+      if (state !== current || current.finished || current.pendingFrame !== frame) return;
+      confirmFrame(current, frame, performance.now());
     };
     channel.port2.postMessage(null);
   };
 
   const onMutation = () => {
     const current = state;
-    if (!current?.frameCandidates || current.finished) return;
-    // A mutation from a later animation callback still belongs to this frame.
-    for (const index of candidatesFor(current)) current.frameCandidates.add(index);
+    const frame = current?.pendingFrame;
+    // The document timeline advances before animation callbacks. Only
+    // same-frame mutations can change what we observed in this frame.
+    if (frame && document.timeline.currentTime === frame.timestamp) observeFrame(current, frame);
   };
 
   const onInput = (event: Event) => {
@@ -221,7 +238,7 @@ function probeScript() {
         resultAt: conditions.map(() => null),
         frame: null,
         observer: null,
-        frameCandidates: null,
+        pendingFrame: null,
         timer: null,
         resolve,
         done,

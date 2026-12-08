@@ -11,7 +11,7 @@ import {
   onResourceResync,
   type ResourceResyncRequest,
 } from "@/lib/resource-sync";
-import { environmentSetupCompleteEvent } from "@orkestrator/protocol/contract/domains/events";
+import { environmentSetupCompleteEvent } from "@orkestrator/protocol/contract/domains/environments/events";
 import type { AnyEventDef, PayloadOf } from "@orkestrator/protocol/contract/event";
 import { listen, type UnlistenFn } from "@/lib/native/events";
 import { typedHandler } from "@/lib/node-scope/typed-listen";
@@ -25,6 +25,10 @@ import { createFilesSessionsApi } from "@/lib/backend/files-sessions";
 import { createWorkflowsApi } from "@/lib/backend/workflows";
 import { runConfigCommand } from "@/lib/portal/command-node-config";
 import { adoptPersistedPaneLayout, onPaneLayoutWriteSettled } from "@/lib/pane-layout-persistence";
+import {
+  clearPrefetchedPaneLayouts,
+  invalidatePrefetchedPaneLayout,
+} from "@/lib/pane-layout-prefetch";
 import {
   commitBuildPipelineSetupHandoff,
   commitStartupAgentSetupHandoff,
@@ -495,6 +499,7 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
     environmentSetupCompleteEvent,
     (payload) => {
       if (context.disposed()) return;
+      invalidatePrefetchedPaneLayout(payload.environment_id, scope);
       requestPaneLayoutRefresh(payload.environment_id);
     },
     (error) => {
@@ -540,6 +545,9 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
   // them, right after the collection phases.
   let layoutEnvironmentIds: string[] = [];
   context.onResync("dependents", (pass) => {
+    // A resync means announcements may have been missed: no held layout read
+    // can be trusted to be newer than them.
+    if (pass.includes("pane-layout")) clearPrefetchedPaneLayouts(scope);
     layoutEnvironmentIds = pass.includes("pane-layout")
       ? context.scope
           .store(environmentStore)
@@ -554,6 +562,9 @@ const paneLayoutHandlers = defineStoreResourceHandlers("pane-layout", "every-sco
   });
 
   context.onResourceChanged("pane-layout", ({ id: environmentId }) => {
+    // A layout read ahead of the first open may predate this change, and an
+    // environment that is not hydrated ignores it below.
+    invalidatePrefetchedPaneLayout(environmentId, scope);
     if (!context.scope.store(environmentStore).getState().getEnvironmentById(environmentId)) return;
     return refreshPaneLayout(environmentId).catch((error) => {
       log.warn("pane-layout.refresh-failed", { environmentId, error: formatLogError(error) });

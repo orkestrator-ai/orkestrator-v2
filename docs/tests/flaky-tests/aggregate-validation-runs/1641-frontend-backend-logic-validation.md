@@ -134,3 +134,88 @@ assertion follow-up in `ca3f384fb`). No disposable browser profile was retained;
 the isolated runner's runtime directory was checked absent before handoff.
 The broad checks are deliberately reported as failed/incomplete, not as an
 all-green qualification.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `node coordinator requests stay pending while held, until injection`
+    (`apps/backend/src/core/nodes/node-coordination.test.ts`):
+    [1526](../backend-services-and-tooling/1526-node-coordination-held-request-placement.md)
+    (resolved).
+  - `root-change approval handles over-limit and still permits rejection`
+    (`apps/web/src/components/federation/node-action-requests.test.tsx`):
+    [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved).
+  - Disk report (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - `NativeResumeSessionDialog > keeps archived history restorable after
+    reopening with %s live rows`:
+    [1653](../native-agents-and-transcripts/1653-resume-dialog-archived-restore-timeout.md)
+    (resolved).
+  - `AgentNativeTab commands > typing after the sigil filters a maximal list
+    without fetching, refreshing or scanning`:
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md)
+    (resolved).
+  - `each child keeps one card, its transcript and status across a fresh
+    backend and a cold restart` (`apps/backend/tests/codex-subagent-cards.test.ts`):
+    [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md)
+    (open).
+  - Browser: `a live group crossing the fold threshold folds into its line`
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved);
+    `a live group growing below a released reader preserves their place`
+    [0793](../web-ui/0793-live-tool-group-overscan.md) (open); byte-bounded
+    paging
+    [0483](../native-agents-and-transcripts/0483-transcript-paging-prepend-index-timing.md)
+    (resolved); `a waiting group that fits its cap follows appended calls`
+    [0747](../web-ui/0747-tool-group-overflow-follow.md) (open); mobile
+    Session titles mount
+    [1642](../web-ui/1642-session-title-setting-browser-mount.md) (resolved);
+    change-tracking owner
+    [6660](../web-ui/6660-change-tracking-image-reload.md) (resolved);
+    sidebar-drag owner [5361](../web-ui/5361-sidebar-drag-timeouts-under-load.md)
+    (resolved).
+  - Isolated browser: host pickers
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md)
+    (open); capped file tree
+    [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md)
+    (open); agent mail
+    [0162](../coordinator-and-multi-review/0162-agent-mail-rehydrate-tooltip-click.md)
+    (resolved); host maintenance
+    [0484](../previews-annotations-and-gateway/0484-gateway-late-suite-maintenance-and-diff.md)
+    (resolved); CLI UI visibility
+    [0511](../web-ui/0511-cli-ui-startup-connection-error.md) (open).
+  - Final rerun: loginless coordinator Codex bridge
+    [0930](../backend-services-and-tooling/0930-coordinator-codex-login-renewal-loginless.md)
+    (resolved); raw-socket downstream backpressure
+    [9834](../backend-services-and-tooling/9834-bandwidth-baseline-producer-not-yet-blocked.md)
+    (resolved).
+  - Not a flake: `selects a native branch suggestion with the keyboard and
+    confirms` and `package validation and transcript fit a 1408px container`
+    (failed on the base too); the bounded-DOM-diagnostics scan against
+    fourteen unchanged files (a deterministic source check); version-drift,
+    flake index, `CreateEnvironmentDialog`, `web-annotation-rollout`,
+    `commands-io-coverage.test.ts` and the mixed-source legacy-draft run
+    (branch defects, fixed on the branch).
+- **Still uncovered:**
+  - The ACP retained-child registry case (`bridges/acp-bridge`, exact test
+    not recorded) - last observed 2026-11-01, failed again in the final
+    rerun; no owning case.
+  - Three Claude model-catalog cases in the backend group (files and tests
+    not recorded) - last observed 2026-11-01; no owning case
+    ([2406](../agent-bridges/2406-claude-model-catalogue-ttl-boundary.md)
+    owns a claude-bridge catalogue test, not these).
+  - Account-picker interaction in the isolated browser run (owner and test
+    not recorded) - last observed 2026-11-01; no owning case.
+  - The background-outcome (`e2e/BackgroundTaskOutcome.spec.ts`) and
+    review-layout owners in the 2026-11-01 component rerun (tests not
+    recorded) - no owning case for either file.
+- **Tried:** searched every group index for `retained child`,
+  `model-catalog`, `account picker`, `BackgroundTaskOutcome`,
+  `StructuredReviewLayout` and `agent-accounts.spec`; no owning cases. No
+  rerun (the failing tests are not named).
+- **Needed:** the exact test names from a recurrence, then owning cases in
+  agent-bridges, backend-services-and-tooling and web-ui; or an explicit
+  decision to drop these unnamed observations.

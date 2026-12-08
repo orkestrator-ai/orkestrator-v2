@@ -28,6 +28,10 @@ test("file save conflicts preserve both versions through comparison, recovery an
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addLocatorHandler(
+    page.getByRole("button", { name: "Continue without Claude", exact: true }),
+    (button) => button.click(),
+  );
   const status = profileStatus(profile);
   const invoke = await authenticatedInvoke(page, status, profile);
   const fixture = (await invoke<Project[]>("get_projects")).find(
@@ -48,12 +52,13 @@ test("file save conflicts preserve both versions through comparison, recovery an
 
   const select = sidebarNavigator(page, fixture.name);
   async function openFile(file: string) {
-    const panel = page.getByRole("button", { name: "Show file panel", exact: true });
-    if (await panel.isVisible()) await panel.click();
+    const show = page.getByRole("button", { name: "Show file panel", exact: true });
+    const hide = page.getByRole("button", { name: "Hide file panel", exact: true });
+    await expect(show.or(hide)).toBeVisible();
+    if (await show.isVisible()) await show.click();
     await page.getByRole("tab", { name: "All files", exact: true }).click();
     await page.getByRole("button", { name: file, exact: true }).click();
-    const close = page.getByRole("button", { name: "Hide file panel", exact: true });
-    if (await close.isVisible()) await close.click();
+    if (await hide.isVisible()) await hide.click();
   }
   async function screenshot(name: string) {
     if (previews)
@@ -87,6 +92,7 @@ test("file save conflicts preserve both versions through comparison, recovery an
     await expect(comparison).toBeVisible();
     // The disk side changed only in indentation on the second line.
     await expect(comparison.locator(".char-delete").first()).toBeVisible();
+    const original = comparison.locator(".editor.original").getByRole("textbox");
     const modified = comparison.locator(".editor.modified").getByRole("textbox");
     await modified.press("ControlOrMeta+s");
     await expect(banner).toBeVisible();
@@ -98,7 +104,7 @@ test("file save conflicts preserve both versions through comparison, recovery an
 
     const binary = Buffer.from([0, 1, 2]);
     await fs.writeFile(python, binary);
-    await modified.press("ControlOrMeta+s");
+    await original.press("ControlOrMeta+s");
     await expect(banner.getByRole("button", { name: "Retry save" })).toBeVisible();
     await screenshot("unreadable-desktop");
     await banner.getByRole("button", { name: "Retry save" }).click();

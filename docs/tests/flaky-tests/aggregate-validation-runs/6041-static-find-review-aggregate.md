@@ -13,3 +13,30 @@ Two unchanged owners passed alone during address-findings:
 - `a main closed while its wake is on the way > a close during main reconciliation leaves report kind unselected until adoption`, `apps/backend/src/core/coordinator/delegation-wakes.test.ts`: aggregate expected `report`, received `notice`. `mise run test:logged -- --name recorded-wake-failure -- bun --cwd=apps/backend test ./src/core/coordinator-delegation-wakes.test.ts --parallel=1 --only-failures` passed, exit 0, 5.8 s.
 
 No root cause established. Neither owning implementation nor test was changed; keep the assertions. Passing runner logs were deleted by test:logged. This records aggregate-only behavior, not proof that the failures are unrelated to the branch.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:** none. The unnamed failures of the preparation run (six web,
+  six backend and the register metadata failure) cannot be attributed.
+- **Still uncovered:**
+  - `web gateway browser API > reassembles a direct fetch frame split across
+    chunk boundaries` (`apps/web/src/lib/native/web-gateway.test.ts`) - last
+    observed 2026-11-05, happy-dom `Invalid URL` at line 3304 (4.07 ms); no
+    owning case (5106 and 6382 own other tests in the file).
+  - `a main closed while its wake is on the way > a close during main
+    reconciliation leaves report kind unselected until adoption`
+    (`apps/backend/src/core/coordinator/delegation-wakes.test.ts`) - last
+    observed 2026-11-05, expected `report`, received `notice`; no owning case.
+- **Tried:** searched every group index and case file for both test names,
+  `Invalid URL` and `delegation-wakes`; no owning case. Reran each owner alone
+  on `922113751`: `mise run test:files -- apps/web/src/lib/native/web-gateway.test.ts`
+  42 pass, 0 fail (3.3 s);
+  `mise run test:files -- apps/backend/src/core/coordinator/delegation-wakes.test.ts`
+  33 pass, 0 fail (1.6 s).
+- **Needed:** owning cases in previews-annotations-and-gateway (gateway frame
+  reassembly) and coordinator-and-multi-review (wake adoption) with the
+  aggregate symptom, or a recurrence that shows the mechanism. Neither is a
+  timeout, so the 60 s floor does not cover them.

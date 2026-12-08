@@ -9,6 +9,7 @@ import { flushMicrotasks, installFakeReadCoordinator } from "@/lib/testing/read-
 import {
   IN_TREE_DOCKER_POLL_INTERVAL_MS,
   useNodeDockerAvailability,
+  useNodeDockerStatus,
 } from "./useNodeDockerAvailability";
 
 const windows: WindowScope[] = [];
@@ -39,6 +40,23 @@ test("one node's answer is never shown for another", async () => {
   expect(view.result.current).toBeNull();
   pending.resolve({ available: false, reason: null });
   await waitFor(() => expect(view.result.current).toBe(false));
+});
+
+test("a rejected first Docker read settles as failed on that node", async () => {
+  const windowScope = new WindowScope();
+  windows.push(windowScope);
+  const check = Promise.withResolvers<never>();
+  const scope = windowScope.open({
+    role: "leaf",
+    client: new FakeNodeClient({
+      nodeId: "bk_failed" as BackendId,
+      invoke: { check_docker: () => check.promise },
+    }),
+  });
+  const view = renderHook(() => useNodeDockerStatus(scope));
+  expect(view.result.current).toMatchObject({ available: null, checkFailed: false });
+  await act(async () => check.reject(new Error("Docker check failed")));
+  expect(view.result.current).toMatchObject({ available: null, checkFailed: true });
 });
 
 test("the probe reads nothing while the window is hidden, and once on its return", async () => {

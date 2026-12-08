@@ -80,6 +80,56 @@ export interface CoreFieldsSnapshot {
   addressFindingsRepairsPreExisting: boolean;
 }
 
+/**
+ * Fields edited by typing or dragging (text, numbers, lists, sliders and the
+ * nested blocks that hold such inputs). Their edits keep the auto-save
+ * debounce so a fast typist produces one write. Every other field is a switch
+ * or a select and is saved at once (ui-performance 2006, FB-10a).
+ */
+export const DEBOUNCED_CORE_FIELDS = [
+  "envFilePatterns",
+  "allowedDomains",
+  "sshAgentSocketPath",
+  "defaultProjectsDirectory",
+  "coordinatorResearchMcpServers",
+  "openCodeModelProviders",
+  "codexMaxConcurrentThreads",
+  "claudeBackgroundCommandLimitHours",
+  "terminalScrollback",
+  "terminalHistoryRetentionMb",
+  "terminalHistoryGlobalRetentionMb",
+  "terminalHistoryRetentionDays",
+  "debugLogRetentionDays",
+  "reviewInstruction",
+  "reviewLensPresets",
+] as const satisfies readonly (keyof CoreFieldsSnapshot)[];
+
+/** Changes only when a debounced (typed) field changes. */
+export function debouncedCoreFieldsSignature(fields: CoreFieldsSnapshot): string {
+  const { fontSize, backgroundColor } = fields.terminalAppearance;
+  return JSON.stringify([
+    fontSize,
+    backgroundColor,
+    ...DEBOUNCED_CORE_FIELDS.map((key) => fields[key]),
+  ]);
+}
+
+/** Keep unsaved typed input out of an immediate switch or select write. */
+export function immediateCoreFields(
+  local: CoreFieldsSnapshot,
+  baseline: CoreFieldsSnapshot,
+): CoreFieldsSnapshot {
+  const desired = { ...local };
+  for (const key of DEBOUNCED_CORE_FIELDS) {
+    Object.assign(desired, { [key]: baseline[key] });
+  }
+  desired.terminalAppearance = {
+    ...baseline.terminalAppearance,
+    fontFamily: local.terminalAppearance.fontFamily,
+  };
+  return desired;
+}
+
 /** Fields stored exactly as the form snapshot holds them. */
 const STORED_AS_IS = [
   "envFilePatterns",

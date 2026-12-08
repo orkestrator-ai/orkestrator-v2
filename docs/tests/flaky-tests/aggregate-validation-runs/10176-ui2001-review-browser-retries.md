@@ -1,0 +1,32 @@
+# Composer item 2001 browser review retries
+
+- **ID:** 10176
+- **Status:** open
+- **Date observed:** 2026-12-08
+
+Review of `bc43ee4cb` on base `922113751a` observed these failures on 2026-12-08.
+The recorded command was `cd '.' && mise run test:logged -- --name browser -- mise run test:browser`
+with eight Playwright workers. The component suite reported 1,295 passed, 12
+flaky, 10 failed, 139 skipped and 786 not run when the command hit its group
+deadline. The automatic Playwright retry passed for each case below. The review package
+`review-validation-c913780b-cf05-4f5c-8918-0a84f28ed906`, `validation-06.stderr.txt`, contains
+the original failure and retry. No separate owning-file rerun was recorded.
+
+| Project and owning file | Test | First failure |
+| --- | --- | --- |
+| Desktop, `e2e/DiffBase.spec.ts:3` | Changes keeps its selected style through comparison, reload and reset | Earlier base notice absent at the 30 s assertion deadline (10.2 min total). |
+| Desktop, `e2e/DiffViewerMobile.spec.ts:187` | the desktop diff keeps its mode controls and full-ref tooltip | Change hunks absent at 30 s (10.1 min total). |
+| Desktop, `e2e/DiffViewerMobile.spec.ts:215` | an inactive mounted diff cannot receive staging focus or keyboard activation | Stage change 1 control absent at 30 s (10.1 min total). |
+| Desktop, `e2e/ended-agent.spec.ts:5` | a historical launch stays ended through unrelated work and remount | Active indicator absent at 30 s (10.1 min total). |
+| Desktop, `e2e/EnvironmentAttention.spec.ts:4` | each waiting or unread row says what it needs, and only those rows | Zero of five attention rows present at 30 s (10.1 min total). |
+| Desktop, `e2e/EnvironmentAttention.spec.ts:24` | a finished agent tab opens from its unread row and clears after render | Selected tab region absent at 30 s (10.0 min total). |
+| Desktop, `e2e/EnvironmentAttention.spec.ts:24` | a finished terminal-keyed tab opens from its unread row and clears after render | Selected tab region absent at 30 s (10.0 min total). |
+| Desktop, `e2e/EnvironmentNetworkPolicy.spec.ts:5` | policy 2 explains the override instead of suggesting an image-only rebuild | Network override status absent at 30 s (9.6 min total). |
+| Desktop, `e2e/EnvironmentNetworkPolicy.spec.ts:31` | network state off retains its distinct explanation after reload | Network status absent after reload at 30 s (1.9 min total). |
+| Desktop, `e2e/EnvironmentNetworkPolicy.spec.ts:31` | network state missing retains its distinct explanation after reload | Network status absent after reload at 30 s (1.9 min total). |
+
+The first attempts span independent fixtures and several have elapsed times
+far longer than their assertion budgets. The successful retries establish
+intermittency for this run. The logs do not establish a common cause.
+The two other retries are tracked as [9947](../environments-and-containers/9947-github-cli-setup-poll-alert-under-load.md)
+and [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md).

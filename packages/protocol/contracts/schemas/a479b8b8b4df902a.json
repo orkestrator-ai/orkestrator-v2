@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:a479b8b8b4df902ab807c47c5b56c85158e65c18785c561f0b2d434c5adf1dae",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "directChildren": {
+          "type": "boolean"
+        },
+        "directory": {
+          "type": "string"
+        },
+        "knownDigest": {},
+        "worktreePath": {
+          "type": "string"
+        }
+      },
+      "required": ["directory", "worktreePath"],
+      "type": "object"
+    }
+  }
+}

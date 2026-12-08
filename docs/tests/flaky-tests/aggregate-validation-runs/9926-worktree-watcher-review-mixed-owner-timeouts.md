@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/native-agent/goal-check.test.ts`.
 
 - **ID:** 9926
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-10
 - **Observing base:** `08d3da4a23cfe2ecc34fba663ca27e765f7924a9`.
 - **Aggregate head:** `310f4fd7ae6d64395d5f5bc3e3548485489be2f0`.
@@ -102,3 +102,54 @@ Every owner ran once with `--parallel=1 --only-failures --reporter=junit`; backe
   browser's system libraries.
 - **Alone:** `mise run test:logged -- --name agent-mail-bench -- bun test --cwd apps/backend ./tests/agent-mail-store-size-bench.test.ts --parallel=1 --only-failures`
   passed (3.7 s), load average 0.35.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the recorded failures (2026-11-10 to 2026-11-14) were
+  starved deadlines of Bun's 5 s default budget on a loaded host, each owner
+  passing alone; none of the owning files set its own budget for these
+  tests. Two failures follow from a sibling's 5 s timeout: the closed
+  database in the second retention race, and the `SIGTERM` push in `rejects
+  a local HEAD…`, which awaits the per-file Git template that the timed-out
+  `preserves unusual Git paths…` test was building (`createGitWorktreeWithOrigin`
+  in `apps/backend/tests/command-fixtures.ts`; an inference, not
+  reproduced). The 60 s entrypoint boots and the render-count case are
+  tracked by owning cases. The thirteen owners that stayed non-green alone are
+  not classified as flakes by this case.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); none in this change
+  for the owning cases.
+- **Owning cases:**
+  - Every `Test deadline 5,000 ms exceeded` row in the table (in
+    `user-commands`, `agent-mail-store-size-bench`, `acceptance-storage`,
+    `commands-environment-image-download`, `acceptance-turns`,
+    `commands-environment`, `capture-orphan-fence`, `environment-cleanup`,
+    `gateway-events`, `files-delete-folder`, `gateway-proxy`,
+    `graph-run-rewind`, `portable-inputs-shared-skills`,
+    `native-agent-goal-check` and `coordinator-goals`), plus the
+    `agent mail store size benchmark > rejects malformed, empty, missing and
+    nonpositive sizes` recurrences of 2026-11-13 and 2026-11-14: fixed by
+    `6302f96c6`.
+  - `retention racing a capture > objects past the skip window: sweeps running
+    concurrently through a whole pass lose nothing`
+    (`apps/backend/src/core/change-tracking/capture-orphan-fence.test.ts`):
+    fixed by `6302f96c6` (follows the sibling race case's timeout).
+  - `Electron backend command registry > rejects a local HEAD that git did not
+    report as a commit sha` (`apps/backend/tests/commands-environment.test.ts`):
+    fixed by `6302f96c6` (follows the sibling's timeout, as above).
+  - Three `a restart with unchanged inputs` cases at the 60 s deadline
+    (`apps/backend/tests/portable-inputs-stamps.test.ts`):
+    [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md)
+    (environmental).
+  - `anchor resize does not render the native controller`
+    (`apps/web/src/components/native-agent/AgentNativeTab.render-count.test.tsx`):
+    [6561](../native-agents-and-transcripts/6561-native-tab-unrelated-field-render-count.md)
+    (open; records the cause and fix of this variant).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

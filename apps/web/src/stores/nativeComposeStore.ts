@@ -5,7 +5,10 @@ import { parseNativeAgentCommandIntent } from "@orkestrator/protocol/agent-comma
 import { parseCommandToken } from "@orkestrator/protocol/agent-slash-commands";
 import type { FileMention } from "@/types";
 import type { WorkspaceAttachment } from "@/components/chat/NativeAttachmentMenu";
-import type { TranscriptAnnotation } from "@/lib/chat/transcript-annotations";
+import {
+  isTranscriptAnnotation,
+  type TranscriptAnnotation,
+} from "@/lib/chat/transcript-annotations";
 import { getEnvironmentIdFromSessionKey } from "@/lib/utils";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { defineScopedStore } from "@/lib/node-scope/scoped-store";
@@ -28,6 +31,24 @@ export interface NativeCommandSelection {
   /** Provider session the selection was made against, when one was known. */
   sessionId?: string;
 }
+
+/**
+ * What the composer edits while the draft it last sent is in flight
+ * (UI-performance item 2001, FB-1). The sent draft keeps the top-level fields,
+ * its request id and its transcript confirmation until the dispatch settles;
+ * the user's next prompt lives here meanwhile, so typing it can never take
+ * ownership away from the prompt that is still on its way.
+ */
+export interface NativeComposeFollowUp {
+  text: string;
+  mentions: FileMention[];
+  attachments: WorkspaceAttachment[];
+  annotations: TranscriptAnnotation[];
+  commandSelection?: NativeCommandSelection;
+}
+
+/** The fields the composer shows and edits. */
+export type NativeComposerContentUpdate = Partial<NativeComposeFollowUp>;
 
 export interface NativeComposeDraft {
   text: string;
@@ -52,6 +73,11 @@ export interface NativeComposeDraft {
     heldAt: number;
     platform: AgentPlatform;
     sessionId?: string;
+    /**
+     * Held behind this tab's own send still in flight, not behind session
+     * readiness: one dispatch at a time, so a second Send waits its turn.
+     */
+    behindSend?: boolean;
   };
   /**
    * Renderer correlation for a dispatch whose acknowledgement may be lost.
@@ -76,6 +102,15 @@ export interface NativeComposeDraft {
   /** Launcher-only: the approval mode the first prompt creates its session with. */
   approvalMode?: string;
   commandSelection?: NativeCommandSelection;
+  /**
+   * The top-level content was sent and is drawn in the transcript (or as a
+   * queue chip), so the composer shows `followUp` instead. A view, never a
+   * delete: the sent content stays here until the dispatch settles. Runtime
+   * only, like `submissionPending`: a reload shows the unconfirmed draft again.
+   */
+  composerHidden?: boolean;
+  /** The next prompt, typed while the top-level one was in flight. Persisted. */
+  followUp?: NativeComposeFollowUp;
 }
 
 const EMPTY_DRAFT: NativeComposeDraft = {
@@ -90,6 +125,27 @@ const EMPTY_DRAFT: NativeComposeDraft = {
 export interface NativeComposeState {
   drafts: Map<string, NativeComposeDraft>;
   updateDraft: (sessionKey: string, update: Partial<NativeComposeDraft>) => void;
+  /**
+   * Edits what the composer shows: the follow-up while the sent draft is
+   * hidden, the draft itself otherwise.
+   */
+  editComposerDraft: (sessionKey: string, update: NativeComposerContentUpdate) => void;
+  /** Hides the draft that was just sent; edits go to the follow-up meanwhile. */
+  hideSentDraft: (sessionKey: string) => void;
+  /**
+   * Shows the sent draft again because its delivery was not confirmed. A
+   * follow-up typed meanwhile stays aside: the sent prompt keeps its request
+   * id, so a retry of it cannot run twice, and the follow-up returns once it
+   * is sent or emptied (or the user joins them, `joinFollowUp`).
+   */
+  uncoverSentDraft: (sessionKey: string) => void;
+  /** The user's choice: append a set-aside follow-up to the shown draft. */
+  joinFollowUp: (sessionKey: string) => void;
+  /**
+   * The sent draft was delivered: drop it and promote any follow-up to be the
+   * draft. Returns whether a follow-up took its place.
+   */
+  clearSentDraft: (sessionKey: string) => boolean;
   clearDraft: (sessionKey: string) => void;
   clearSession: (sessionKey: string) => void;
   consumeBrowserAnnotations: (environmentId: string, annotationIds: readonly string[]) => void;
@@ -211,6 +267,7 @@ function persistedDraftMetadata(draft: NativeComposeDraft): Readonly<Record<stri
     ...(draft.executionProfileId ? { executionProfileId: draft.executionProfileId } : {}),
     ...(draft.approvalMode ? { approvalMode: draft.approvalMode } : {}),
     ...(draft.commandSelection ? { commandSelection: draft.commandSelection } : {}),
+    ...(draft.followUp ? { followUp: draft.followUp } : {}),
   });
   DRAFT_METADATA_CACHE.set(draft, metadata);
   return metadata;
@@ -225,7 +282,8 @@ function hasPersistableDraftMetadata(draft: NativeComposeDraft): boolean {
     draft.pendingTranscriptConfirmation ||
     draft.executionProfileId ||
     draft.approvalMode ||
-    draft.commandSelection,
+    draft.commandSelection ||
+    draft.followUp,
   );
 }
 
@@ -287,6 +345,7 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
     metadata.pendingTranscriptConfirmation,
   );
   const commandSelection = restoreCommandSelection(metadata.commandSelection);
+  const followUp = restoreFollowUp(metadata.followUp);
   if (
     !platform &&
     !modelId &&
@@ -297,7 +356,8 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
     !mode &&
     !executionProfileId &&
     !approvalMode &&
-    !commandSelection
+    !commandSelection &&
+    !followUp
   )
     return undefined;
   return {
@@ -311,7 +371,170 @@ function restoreDraftMetadata(value: unknown): Partial<NativeComposeDraft> | und
     executionProfileId,
     approvalMode,
     ...(commandSelection ? { commandSelection } : {}),
+    ...(followUp ? { followUp } : {}),
   };
+}
+
+const MAX_FOLLOW_UP_TEXT_LENGTH = 1_000_000;
+const MAX_FOLLOW_UP_ITEMS = 200;
+
+function isRestorableMention(value: unknown): value is FileMention {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.id === "string" &&
+    typeof record.filename === "string" &&
+    typeof record.relativePath === "string"
+  );
+}
+
+function isRestorableAttachment(value: unknown): value is WorkspaceAttachment {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.id === "string" &&
+    (record.type === "file" || record.type === "image") &&
+    typeof record.path === "string" &&
+    record.path.length > 0 &&
+    typeof record.name === "string" &&
+    (record.previewUrl === undefined || typeof record.previewUrl === "string") &&
+    (record.annotationId === undefined || typeof record.annotationId === "string")
+  );
+}
+
+function restoreFollowUp(value: unknown): NativeComposeFollowUp | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.text !== "string" || record.text.length > MAX_FOLLOW_UP_TEXT_LENGTH) {
+    return undefined;
+  }
+  const list = <T>(candidate: unknown, accept: (item: unknown) => item is T): T[] =>
+    Array.isArray(candidate) ? candidate.filter(accept).slice(0, MAX_FOLLOW_UP_ITEMS) : [];
+  const followUp: NativeComposeFollowUp = {
+    text: record.text,
+    mentions: list(record.mentions, isRestorableMention),
+    attachments: list(record.attachments, isRestorableAttachment),
+    annotations: list(record.annotations, isTranscriptAnnotation),
+  };
+  const commandSelection = restoreCommandSelection(record.commandSelection);
+  if (commandSelection) followUp.commandSelection = commandSelection;
+  return composerContentIsEmpty(followUp) ? undefined : followUp;
+}
+
+/** Whether nothing would be sent from this content. */
+export function composerContentIsEmpty(
+  content: Pick<NativeComposeFollowUp, "text" | "mentions" | "attachments" | "annotations">,
+): boolean {
+  return (
+    content.text.trim().length === 0 &&
+    content.mentions.length === 0 &&
+    content.attachments.length === 0 &&
+    content.annotations.length === 0
+  );
+}
+
+const EMPTY_FOLLOW_UP: NativeComposeFollowUp = {
+  text: "",
+  mentions: [],
+  attachments: [],
+  annotations: [],
+};
+
+/** What the composer shows of `draft`: the follow-up while the sent draft is hidden. */
+export function nativeComposerContent(draft: NativeComposeDraft): NativeComposeFollowUp {
+  if (draft.composerHidden) return draft.followUp ?? EMPTY_FOLLOW_UP;
+  return draft;
+}
+
+function withoutDuplicateIds<T extends { id: string }>(first: T[], second: T[]): T[] {
+  if (second.length === 0) return first;
+  if (first.length === 0) return second;
+  const ids = new Set(first.map(({ id }) => id));
+  return [...first, ...second.filter(({ id }) => !ids.has(id))];
+}
+
+/** The undelivered draft with the follow-up joined after it; neither text is lost. */
+function mergedContent(
+  draft: NativeComposeDraft,
+  followUp: NativeComposeFollowUp,
+): NativeComposerContentUpdate {
+  const sentText = draft.text.replace(/\s+$/, "");
+  return {
+    text:
+      sentText && followUp.text.trim()
+        ? `${sentText}\n\n${followUp.text}`
+        : sentText || followUp.text,
+    mentions: withoutDuplicateIds(draft.mentions, followUp.mentions),
+    attachments: withoutDuplicateIds(draft.attachments, followUp.attachments),
+    annotations: withoutDuplicateIds(draft.annotations, followUp.annotations),
+  };
+}
+
+/**
+ * The draft after a top-level update. Content edits drop dispatch ownership so
+ * a late transcript echo cannot delete the next prompt. An in-flight first
+ * submission is the exception: clearing requestId there strands settlement
+ * and leaves submissionPending stuck after the backend answers.
+ */
+function applyDraftUpdate(
+  existing: NativeComposeDraft | undefined,
+  update: Partial<NativeComposeDraft>,
+): NativeComposeDraft {
+  const contentChanged =
+    update.text !== undefined || update.mentions !== undefined || update.attachments !== undefined;
+  const annotationContentChanged = update.annotations !== undefined;
+  const next = { ...EMPTY_DRAFT, ...existing, ...update };
+  if (
+    (contentChanged || annotationContentChanged) &&
+    update.requestId === undefined &&
+    !next.submissionPending
+  ) {
+    delete next.requestId;
+    delete next.pendingTranscriptConfirmation;
+  }
+  // A selection lasts exactly as long as its token: argument edits keep
+  // it, any edit to the token itself makes the text a different command.
+  if (
+    update.text !== undefined &&
+    !("commandSelection" in update) &&
+    next.commandSelection &&
+    !commandSelectionMatchesText(next.commandSelection, next.text)
+  ) {
+    delete next.commandSelection;
+  }
+  // A follow-up set aside behind an unconfirmed prompt returns once the user
+  // empties that prompt: there is nothing left for it to wait behind.
+  if (
+    (contentChanged || annotationContentChanged) &&
+    !next.composerHidden &&
+    next.followUp &&
+    composerContentIsEmpty(next)
+  ) {
+    const { followUp } = next;
+    delete next.followUp;
+    delete next.requestId;
+    delete next.pendingTranscriptConfirmation;
+    delete next.commandSelection;
+    Object.assign(next, followUp);
+  }
+  return next;
+}
+
+function applyFollowUpUpdate(
+  existing: NativeComposeFollowUp | undefined,
+  update: NativeComposerContentUpdate,
+): NativeComposeFollowUp | undefined {
+  const next: NativeComposeFollowUp = { ...EMPTY_FOLLOW_UP, ...existing, ...update };
+  if (
+    update.text !== undefined &&
+    !("commandSelection" in update) &&
+    next.commandSelection &&
+    !commandSelectionMatchesText(next.commandSelection, next.text)
+  ) {
+    delete next.commandSelection;
+  }
+  if (!next.commandSelection) delete next.commandSelection;
+  return composerContentIsEmpty(next) && !next.commandSelection ? undefined : next;
 }
 
 export function nativeComposeDraft(
@@ -332,38 +555,74 @@ export const nativeComposeStore = defineScopedStore<NativeComposeState>(
     updateDraft: (sessionKey, update) =>
       set((state) => {
         const drafts = new Map(state.drafts);
-        const existing = drafts.get(sessionKey);
-        const contentChanged =
-          update.text !== undefined ||
-          update.mentions !== undefined ||
-          update.attachments !== undefined;
-        const annotationContentChanged = update.annotations !== undefined;
-        const next = { ...EMPTY_DRAFT, ...existing, ...update };
-        // Content edits drop dispatch ownership so a late transcript echo cannot
-        // delete the next prompt. An in-flight first submission is the exception:
-        // clearing requestId there strands settlement and leaves submissionPending
-        // stuck after the backend answers.
-        if (
-          (contentChanged || annotationContentChanged) &&
-          update.requestId === undefined &&
-          !next.submissionPending
-        ) {
-          delete next.requestId;
-          delete next.pendingTranscriptConfirmation;
-        }
-        // A selection lasts exactly as long as its token: argument edits keep
-        // it, any edit to the token itself makes the text a different command.
-        if (
-          update.text !== undefined &&
-          !("commandSelection" in update) &&
-          next.commandSelection &&
-          !commandSelectionMatchesText(next.commandSelection, next.text)
-        ) {
-          delete next.commandSelection;
-        }
-        drafts.set(sessionKey, next);
+        drafts.set(sessionKey, applyDraftUpdate(drafts.get(sessionKey), update));
         return { drafts };
       }),
+    editComposerDraft: (sessionKey, update) =>
+      set((state) => {
+        const drafts = new Map(state.drafts);
+        const existing = drafts.get(sessionKey);
+        if (existing?.composerHidden) {
+          const followUp = applyFollowUpUpdate(existing.followUp, update);
+          const next = { ...existing };
+          if (followUp) next.followUp = followUp;
+          else delete next.followUp;
+          drafts.set(sessionKey, next);
+        } else {
+          drafts.set(sessionKey, applyDraftUpdate(existing, update));
+        }
+        return { drafts };
+      }),
+    hideSentDraft: (sessionKey) =>
+      set((state) => {
+        const existing = state.drafts.get(sessionKey);
+        if (!existing || existing.composerHidden) return state;
+        const drafts = new Map(state.drafts);
+        drafts.set(sessionKey, { ...existing, composerHidden: true });
+        return { drafts };
+      }),
+    uncoverSentDraft: (sessionKey) =>
+      set((state) => {
+        const existing = state.drafts.get(sessionKey);
+        if (!existing?.composerHidden) return state;
+        const drafts = new Map(state.drafts);
+        const shown: NativeComposeDraft = { ...existing };
+        delete shown.composerHidden;
+        drafts.set(sessionKey, shown);
+        return { drafts };
+      }),
+    joinFollowUp: (sessionKey) =>
+      set((state) => {
+        const existing = state.drafts.get(sessionKey);
+        if (!existing?.followUp || existing.composerHidden) return state;
+        const drafts = new Map(state.drafts);
+        const shown: NativeComposeDraft = { ...existing };
+        const followUp = existing.followUp;
+        delete shown.followUp;
+        // An edit like any other: the joined text is a new prompt, so it drops
+        // the shown draft's request id (`applyDraftUpdate`).
+        drafts.set(sessionKey, applyDraftUpdate(shown, mergedContent(shown, followUp)));
+        return { drafts };
+      }),
+    clearSentDraft: (sessionKey) => {
+      const existing = get().drafts.get(sessionKey);
+      const followUp = existing?.followUp;
+      if (!followUp) {
+        get().clearDraft(sessionKey);
+        return false;
+      }
+      set((state) => {
+        const drafts = new Map(state.drafts);
+        drafts.set(sessionKey, {
+          ...EMPTY_DRAFT,
+          ...followUp,
+          // A Send pressed for the follow-up while the first was in flight.
+          ...(existing.heldSubmit ? { heldSubmit: existing.heldSubmit } : {}),
+        });
+        return { drafts };
+      });
+      return true;
+    },
     clearDraft: (sessionKey) =>
       set((state) => {
         if (!state.drafts.has(sessionKey)) return state;
@@ -430,9 +689,25 @@ function applyRestoredDraftMetadata(
   if (restored) store.getState().updateDraft(sessionKey, restored);
 }
 
-function persistableDraftMetadataMap(state: NativeComposeState): Map<string, unknown> {
+/**
+ * The drafts a persistence view is built from: every draft, or only the one a
+ * listener follows. A mounted tab's listener reads its own key alone, so it
+ * must not rebuild the field maps over every tab's draft on each write.
+ */
+function viewedDrafts(
+  state: NativeComposeState,
+  sessionKey: string | undefined,
+): Array<[string, NativeComposeDraft]> {
+  if (sessionKey === undefined) return Array.from(state.drafts);
+  const draft = state.drafts.get(sessionKey);
+  return draft ? [[sessionKey, draft]] : [];
+}
+
+function persistableDraftMetadataMap(
+  drafts: Array<[string, NativeComposeDraft]>,
+): Map<string, unknown> {
   return new Map(
-    [...state.drafts]
+    drafts
       .filter(([, draft]) => hasPersistableDraftMetadata(draft))
       .map(([key, draft]) => [key, persistedDraftMetadata(draft)]),
   );
@@ -440,15 +715,15 @@ function persistableDraftMetadataMap(state: NativeComposeState): Map<string, unk
 
 function persistenceState(
   store: ComposeStoreApi,
-  state: NativeComposeState,
+  drafts: Array<[string, NativeComposeDraft]>,
 ): NativeComposePersistenceState {
   const updateDraft = (sessionKey: string, update: Partial<NativeComposeDraft>) =>
     store.getState().updateDraft(sessionKey, update);
   return {
-    draftText: new Map([...state.drafts].map(([key, draft]) => [key, draft.text])),
-    draftMentions: new Map([...state.drafts].map(([key, draft]) => [key, draft.mentions])),
-    attachments: new Map([...state.drafts].map(([key, draft]) => [key, draft.attachments])),
-    annotations: new Map([...state.drafts].map(([key, draft]) => [key, draft.annotations])),
+    draftText: new Map(drafts.map(([key, draft]) => [key, draft.text])),
+    draftMentions: new Map(drafts.map(([key, draft]) => [key, draft.mentions])),
+    attachments: new Map(drafts.map(([key, draft]) => [key, draft.attachments])),
+    annotations: new Map(drafts.map(([key, draft]) => [key, draft.annotations])),
     setDraftText: (sessionKey, text) => updateDraft(sessionKey, { text }),
     setDraftMentions: (sessionKey, mentions) => updateDraft(sessionKey, { mentions }),
     clearAttachments: (sessionKey) => updateDraft(sessionKey, { attachments: [] }),
@@ -462,11 +737,11 @@ function persistenceState(
 
 function lockedPersistenceState(
   store: ComposeStoreApi,
-  state: NativeComposeState,
+  drafts: Array<[string, NativeComposeDraft]>,
 ): NativeComposePersistenceState {
   return {
-    ...persistenceState(store, state),
-    draftMetadata: persistableDraftMetadataMap(state),
+    ...persistenceState(store, drafts),
+    draftMetadata: persistableDraftMetadataMap(drafts),
     setDraftMetadata: (sessionKey, metadata) =>
       applyRestoredDraftMetadata(store, sessionKey, metadata),
   };
@@ -474,13 +749,11 @@ function lockedPersistenceState(
 
 function unassignedPersistenceState(
   store: ComposeStoreApi,
-  state: NativeComposeState,
+  drafts: Array<[string, NativeComposeDraft]>,
 ): NativeComposePersistenceState {
   return {
-    ...persistenceState(store, state),
-    draftMetadata: new Map(
-      [...state.drafts].map(([key, draft]) => [key, persistedDraftMetadata(draft)]),
-    ),
+    ...persistenceState(store, drafts),
+    draftMetadata: new Map(drafts.map(([key, draft]) => [key, persistedDraftMetadata(draft)])),
     setDraftMetadata: (sessionKey, metadata) =>
       applyRestoredDraftMetadata(store, sessionKey, metadata),
   };
@@ -489,23 +762,42 @@ function unassignedPersistenceState(
 /** The persistence hook's view of one compose store: `getState` and `subscribe`. */
 export interface NativeComposePersistenceStore {
   getState: () => NativeComposePersistenceState;
+  /**
+   * With `sessionKey`, the listener runs only when that tab's draft changed,
+   * and the states it receives hold that draft alone.
+   */
   subscribe: (
     listener: (
       state: NativeComposePersistenceState,
       previous: NativeComposePersistenceState,
     ) => void,
+    sessionKey?: string,
   ) => () => void;
 }
 
 function persistenceView(
   store: ComposeStoreApi,
-  view: (store: ComposeStoreApi, state: NativeComposeState) => NativeComposePersistenceState,
+  view: (
+    store: ComposeStoreApi,
+    drafts: Array<[string, NativeComposeDraft]>,
+  ) => NativeComposePersistenceState,
 ): NativeComposePersistenceStore {
   return {
-    getState: () => view(store, store.getState()),
-    subscribe: (listener) =>
+    getState: () => view(store, viewedDrafts(store.getState(), undefined)),
+    subscribe: (listener, sessionKey) =>
       store.subscribe((state, previous) => {
-        listener(view(store, state), view(store, previous));
+        // Each draft is replaced, never mutated, so an unchanged object is an
+        // unchanged draft and its metadata (cached per object) is unchanged too.
+        if (
+          sessionKey !== undefined &&
+          state.drafts.get(sessionKey) === previous.drafts.get(sessionKey)
+        ) {
+          return;
+        }
+        listener(
+          view(store, viewedDrafts(state, sessionKey)),
+          view(store, viewedDrafts(previous, sessionKey)),
+        );
       }),
   };
 }
@@ -557,7 +849,8 @@ const commandComposeStore = () => appCommandScope().store(nativeComposeStore);
  */
 export const nativeComposePersistenceStore: NativeComposePersistenceStore = {
   getState: () => nativeComposePersistence(commandComposeStore()).getState(),
-  subscribe: (listener) => nativeComposePersistence(commandComposeStore()).subscribe(listener),
+  subscribe: (listener, sessionKey) =>
+    nativeComposePersistence(commandComposeStore()).subscribe(listener, sessionKey),
 };
 
 /**
@@ -566,6 +859,6 @@ export const nativeComposePersistenceStore: NativeComposePersistenceStore = {
  */
 export const unassignedNativeComposePersistenceStore: NativeComposePersistenceStore = {
   getState: () => unassignedNativeComposePersistence(commandComposeStore()).getState(),
-  subscribe: (listener) =>
-    unassignedNativeComposePersistence(commandComposeStore()).subscribe(listener),
+  subscribe: (listener, sessionKey) =>
+    unassignedNativeComposePersistence(commandComposeStore()).subscribe(listener, sessionKey),
 };

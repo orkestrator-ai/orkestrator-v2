@@ -1433,8 +1433,10 @@ Against the P1.10 criteria: per-node `ariaRole`, `ariaLabel` and
 scoped to `.react-flow*` with `--xy-*` variables; loop regions are `type:
 "group"` nodes with `parentId` and `extent: "parent"`.
 
-Integration notes: `@import "@xyflow/react/dist/style.css" layer(base);` after
-Tailwind in `apps/web/src/index.css`, tokens mapped on `.react-flow`,
+Integration notes: `@import "@xyflow/react/dist/style.css" layer(components);`
+in `apps/web/src/components/graph-designer/graph-canvas.css`, which the canvas
+imports, so the stylesheet loads with the graph chunk rather than with the
+shell (ui-performance item 3003); tokens mapped on `.react-flow`,
 `colorMode="dark"` with the app; `proOptions={{ hideAttribution: true }}`;
 handles `in:<port>` / `out:<port>` carrying the type family; parents before
 children; `edgesFocusable={false}` with edges listed in the inspector; our own

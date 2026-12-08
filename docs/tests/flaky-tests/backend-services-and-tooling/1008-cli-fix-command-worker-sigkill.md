@@ -14,3 +14,15 @@
 ## Triage (2026-11-15)
 
 - **Not changed:** the worker was SIGKILLed with no OOM evidence; no timed check is involved. The file's own deadlines were made hang watchdogs under 0746. Still open, pending kernel or OOM evidence.
+
+## Note (2026-12-08, flake sweep): still open
+
+- **CI:** The failed-job logs of 509 failed CI runs from 2026-11-16 to 2026-12-07 (`gh run view --log-failed`) were searched for this case's test names and owning file; it did not fail and no log reports a crashed worker. The
+  only occurrence is 2026-10-26 on omarchy-hp.
+- **Tried:** nothing new. The SIGKILL is unattributed. On the same host and
+  day the production backend was repeatedly SIGKILLed by a sender that was
+  never identified (see [1007](1007-cli-local-lifecycle-backend-stop-null.md)),
+  which fits but proves nothing.
+- **Needed:** the kernel log and an audit record of the next SIGKILL. With
+  them this is either an OOM or runner kill (then environmental, naming the
+  host condition) or a test bug.

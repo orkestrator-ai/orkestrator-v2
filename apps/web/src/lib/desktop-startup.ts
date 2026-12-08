@@ -116,9 +116,19 @@ export function isDesktopRenderer(target: Pick<Window, "location" | "navigator">
   return target.location.protocol === "file:" || /\bElectron\//.test(target.navigator.userAgent);
 }
 
+/**
+ * The static frame `index.html` paints before any script runs (UI-performance
+ * item 2002, LA-2). While it is there it is the starting screen; the failure
+ * screen replaces it, and React's first commit removes it.
+ */
+export const STARTUP_FRAME_SELECTOR = "[data-startup-frame]";
+
 function showStartupScreen(document: Document, failed: boolean, reload: () => void): void {
   const root = document.getElementById("root");
   if (!root) return;
+  // The frame already says "Starting…" in the shell's own shape; replacing it
+  // with a text panel would only flash a second starting screen.
+  if (!failed && root.querySelector(STARTUP_FRAME_SELECTOR)) return;
   const panel = document.createElement("main");
   panel.className =
     "flex min-h-screen flex-col items-center justify-center gap-4 bg-background px-8 text-center text-foreground";
@@ -145,17 +155,19 @@ function showStartupScreen(document: Document, failed: boolean, reload: () => vo
 }
 
 /**
- * Calls `onCommit` once, when something next changes `#root`'s children: the
- * workspace's first React commit, which replaces the startup screen. A
- * mutation observer rather than an animation frame, because a hidden window
- * (`dev:test`) never runs animation frames. Returns a function that stops
- * waiting.
+ * Calls `onCommit` once, when `#root` next holds the workspace's first React
+ * commit, which replaces the startup screen. The static startup frame does
+ * not count: a change that leaves it in place, or leaves `#root` empty, keeps
+ * waiting, so the marker fires only for a mounted app. A mutation observer
+ * rather than an animation frame, because a hidden window (`dev:test`) never
+ * runs animation frames. Returns a function that stops waiting.
  */
 export function onFirstRootCommit(document: Document, onCommit: () => void): () => void {
   const root = document.getElementById("root");
   const Observer = document.defaultView?.MutationObserver ?? globalThis.MutationObserver;
   if (!root || typeof Observer !== "function") return () => undefined;
   const observer = new Observer(() => {
+    if (!root.firstElementChild || root.querySelector(STARTUP_FRAME_SELECTOR)) return;
     observer.disconnect();
     onCommit();
   });

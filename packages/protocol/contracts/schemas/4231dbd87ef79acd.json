@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:4231dbd87ef79acd9d131c4dcab74ebbab56ad5eeaeab79b60b00a20ca459ba9",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "nodeId": {},
+        "path": {},
+        "source": {},
+        "sourceFingerprint": {},
+        "targetFingerprint": {}
+      },
+      "type": "object"
+    }
+  }
+}

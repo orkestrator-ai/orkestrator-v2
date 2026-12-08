@@ -23,7 +23,12 @@ export type TicketNotesAvailability =
 export function ticketNotesAvailability(
   task: Pick<KanbanTask, "sync">,
   pipeline: BuildPipeline | undefined,
+  /** The stored pipeline is a list row without its detail, read whole now. */
+  detailPending = false,
 ): TicketNotesAvailability {
+  if (pipeline && detailPending) {
+    return { available: false, reason: "Loading its build's Notes…" };
+  }
   if (pipeline) {
     return hasKeyInformation(pipeline.keyInformation)
       ? { available: true, pipeline }

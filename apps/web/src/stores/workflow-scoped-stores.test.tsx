@@ -205,25 +205,27 @@ describe("each workflow store, per node scope", () => {
 
 describe("reads go to their own node", () => {
   test("Kanban and feature plans load from the scope's node", async () => {
+    const projectId = "project-1";
     const task = kanbanTask({
       id: "task-b",
-      projectId: "project-1",
+      projectId,
       environmentId: "env-b",
-      title: "Node B task",
+      title: "Leaf ticket",
       description: "",
       acceptanceCriteria: "",
       status: "in-progress",
       comments: [],
       images: [],
-      createdAt: "2026-11-07T00:00:00.000Z",
       order: 0,
+      createdAt: "2026-11-07T00:00:00.000Z",
+      updatedAt: "2026-11-07T00:00:00.000Z",
     });
     const { a, b, clientA, clientB } = twoScopes(
       {},
       { get_kanban_tasks: [task], get_feature_plans: [] },
     );
-    await b.store(kanbanStore).getState().loadTasks("project-1");
-    await b.store(featurePlanStore).getState().loadFeatures("project-1");
+    await b.store(kanbanStore).getState().loadTasks(projectId);
+    await b.store(featurePlanStore).getState().loadFeatures(projectId);
     expect(clientB.calls("get_kanban_tasks")).toHaveLength(1);
     expect(clientB.calls("get_feature_plans")).toHaveLength(1);
     expect(clientA.invocations).toHaveLength(0);

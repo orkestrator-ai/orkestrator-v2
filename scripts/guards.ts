@@ -35,6 +35,7 @@ import {
 } from "../tests/source-guards/baseline";
 import type { GuardId, SourceGuard } from "../tests/source-guards/guard";
 import { checkInheritanceChains, findChains } from "../tests/source-guards/inheritance-chains";
+import { checkPatchedDependencies } from "../tests/source-guards/patched-dependencies";
 import { createLibBackendCommandDefaultGuard } from "../tests/source-guards/lib-backend-command-default";
 import { RAW_WEBREQUEST_LISTENER_ROOTS } from "../tests/source-guards/raw-webrequest-listener";
 import { checkRawConsole } from "../tests/source-guards/raw-console";
@@ -209,6 +210,15 @@ export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
       "data rather than a citation goes in DATA_FILES in tests/source-guards/retired-todo-citations.ts " +
       'with its reason (docs/development/linting.md, "Retired to-do citations").',
     run: ({ index }) => checkRetiredTodoCitations(index),
+  },
+  {
+    id: "patched-dependencies",
+    description: "Every patched dependency is installed with the patch file the checkout holds",
+    advice:
+      "Run `mise exec -- bun install` in this checkout. A patch file's content is not in " +
+      "bun.lock, so merging a branch that changed one leaves the old patched copy in place " +
+      "until the next install (tests/source-guards/patched-dependencies.ts, flake 10202).",
+    run: ({ root }) => checkPatchedDependencies(root),
   },
 ];
 

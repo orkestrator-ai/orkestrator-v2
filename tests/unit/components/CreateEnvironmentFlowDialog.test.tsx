@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { createContext, useContext, useState, type ComponentProps } from "react";
 import type { Environment } from "@/types";
@@ -15,7 +15,7 @@ import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
 import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext";
-import { mockToastError } from "../../mocks/sonner";
+import { mockToastError, mockToastWarning } from "../../mocks/sonner";
 import { consumeWindowStartupAgentActivation } from "@/lib/pane-selection-storage";
 
 // Snapshot the real module before replacing it, and restore it afterwards, so
@@ -88,6 +88,15 @@ const {
   resolveEnvironmentCreateRequest,
 } = await import("@/components/environments/CreateEnvironmentFlowDialog");
 import type { ClaudeOptions } from "@/components/environments/CreateEnvironmentDialog";
+import type { CreateEnvironmentLaunch } from "@/lib/backend/projects-environments";
+import {
+  isPendingEnvironmentId,
+  PENDING_ENVIRONMENT_ID_PREFIX,
+  resetEnvironmentCreateStoreForTests,
+  useEnvironmentCreateStore,
+} from "@/stores/environmentCreateStore";
+import { PendingEnvironmentRows } from "@/components/sidebar/PendingEnvironmentRows";
+import { useAppDialogStore } from "@/stores/appDialogStore";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
 
 function CreateEnvironmentFlowDialog({
@@ -133,21 +142,24 @@ const baseOptions: ClaudeOptions = {
 afterEach(cleanup);
 
 /**
- * Drive the real create dialog to submission and return the agent-settings call
- * the flow made, so the durable launch intent is asserted end to end rather than
- * only through the pure helpers.
+ * Drive the real create dialog to submission and return what the flow sent:
+ * the launch half of the agent settings goes with the create (ui-performance
+ * 2006, FB-6), and the interaction mode follows in one agent-settings call. So
+ * the durable launch intent is asserted end to end rather than only through
+ * the pure helpers.
  */
 async function submitCreateFlow(
   options: { turnOffLaunchAgent?: boolean; intent?: "Task" | "Interactive" } = {},
 ) {
   const created = { id: "env-created" } as Environment;
   const startEnvironment = mock(async () => {});
+  const createEnvironment = mock(async (..._args: unknown[]) => created);
   renderInAppCommandScope(
     <CreateEnvironmentFlowDialog
       open
       onOpenChange={() => {}}
       projectId="project-1"
-      createEnvironment={mock(async () => created)}
+      createEnvironment={createEnvironment}
       updateEnvironment={() => {}}
       startEnvironment={startEnvironment}
     />,
@@ -163,12 +175,24 @@ async function submitCreateFlow(
 
   await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
   await waitFor(() => expect(startEnvironment).toHaveBeenCalled());
-  return updateEnvironmentAgentSettingsMock.mock.calls[0]!;
+  const update = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
+  // Agent defaults are saved with the create. Launch waits for the mode and attachments.
+  expect(update[1]).toBeUndefined();
+  return {
+    environmentId: update[0],
+    launch: createEnvironment.mock.calls[0]![10] as CreateEnvironmentLaunch,
+    pendingAgentLaunch: update[2],
+    initialAgentModel: update[3],
+    initialReasoningEffort: update[4],
+    interactionMode: update[7],
+  };
 }
 
 describe("CreateEnvironmentFlowDialog", () => {
   beforeEach(() => {
     localStorage.clear();
+    resetEnvironmentCreateStoreForTests();
+    useAppDialogStore.setState({ request: null });
     updateEnvironmentAgentSettingsMock.mockClear();
     createFeatureBuildMock.mockClear();
     createFeatureBuildMock.mockResolvedValue({
@@ -213,6 +237,37 @@ describe("CreateEnvironmentFlowDialog", () => {
     });
   });
 
+  test("preserves a container default and reports a refused submit during the first Docker check", () => {
+    const createEnvironment = mock(async () => ({ id: "env-new" }) as Environment);
+    const flow = (ready: boolean) => (
+      <DockerAvailabilityProvider available={ready} ready={ready}>
+        <CreateEnvironmentFlowDialog
+          open
+          onOpenChange={() => {}}
+          projectId="project-1"
+          createEnvironment={createEnvironment}
+          updateEnvironment={() => {}}
+          startEnvironment={async () => {}}
+        />
+      </DockerAvailabilityProvider>
+    );
+    mockToastWarning.mockClear();
+    const view = renderInAppCommandScope(flow(false));
+    const container = () => screen.getByRole("button", { name: /Containerized/ });
+    expect(container().getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("Docker is still being checked")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    expect(mockToastWarning).toHaveBeenCalledWith(
+      "Docker is still being checked",
+      expect.anything(),
+    );
+    expect(createEnvironment).not.toHaveBeenCalled();
+
+    view.rerender(flow(true));
+    expect(container().getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText("Docker is still being checked") === null).toBe(true);
+  });
+
   test("does not submit a forced local fallback for a remote-only project", async () => {
     appCommandStore(projectStore).setState({
       projects: [
@@ -253,117 +308,260 @@ describe("CreateEnvironmentFlowDialog", () => {
     expect(createEnvironment).not.toHaveBeenCalled();
   });
 
-  test("warns before creating a container when host GitHub CLI credentials are unavailable", async () => {
-    getContainerGitHubCredentialStatusMock.mockResolvedValueOnce({
-      source: "host-cli",
-      available: false,
-    });
-    const createEnvironment = mock(async () => ({ id: "env-no-host-auth" }) as Environment);
+  /**
+   * A plain container create no longer holds the form for the credential
+   * check (ui-performance 2006, FB-6): the check runs beside the create, and
+   * what it would have warned about is shown on the new environment's row.
+   */
+  test.each([
+    {
+      source: "host-cli" as const,
+      title: "No GitHub CLI credentials found",
+      description: /sign in to GitHub/i,
+    },
+    {
+      source: "none" as const,
+      title: "This container will have no GitHub access",
+      description: /Containers get no GitHub credential unless you choose one/,
+    },
+    {
+      source: "pat" as const,
+      title: "No GitHub token configured",
+      description: /no token is stored/i,
+    },
+  ])(
+    "creates a container without $source access and warns on its row",
+    async ({ source, title, description }) => {
+      getContainerGitHubCredentialStatusMock.mockResolvedValueOnce({ source, available: false });
+      const createEnvironment = mock(async () => ({ id: `env-no-${source}` }) as Environment);
+      const onOpenChange = mock(() => {});
 
-    renderInAppCommandScope(
-      <CreateEnvironmentFlowDialog
-        open
-        onOpenChange={() => {}}
-        projectId="project-1"
-        createEnvironment={createEnvironment}
-        updateEnvironment={() => {}}
-        startEnvironment={async () => {}}
-      />,
-    );
+      renderInAppCommandScope(
+        <CreateEnvironmentFlowDialog
+          open
+          onOpenChange={onOpenChange}
+          projectId="project-1"
+          createEnvironment={createEnvironment}
+          updateEnvironment={() => {}}
+          startEnvironment={async () => {}}
+        />,
+      );
 
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+      fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
-    expect(await screen.findByText("No GitHub CLI credentials found")).toBeTruthy();
-    expect(screen.getByText(/sign in to GitHub/i)).toBeTruthy();
-    expect(createEnvironment).not.toHaveBeenCalled();
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      await waitFor(() =>
+        expect(useEnvironmentCreateStore.getState().notices.get(`env-no-${source}`)).toBeTruthy(),
+      );
+      const notice = useEnvironmentCreateStore.getState().notices.get(`env-no-${source}`)!;
+      expect(notice.title).toBe(title);
+      expect(notice.description).toMatch(description);
+      expect(createEnvironment).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: "Create anyway" }) === null).toBe(true);
+    },
+  );
 
-    fireEvent.click(screen.getByRole("button", { name: "Create anyway" }));
-    await waitFor(() => expect(createEnvironment).toHaveBeenCalledTimes(1));
-  });
-
-  test("explains a container with no GitHub credential before creating it", async () => {
-    getContainerGitHubCredentialStatusMock.mockResolvedValueOnce({
-      source: "none",
-      available: false,
-    });
-    const createEnvironment = mock(async () => ({ id: "env-no-github" }) as Environment);
-
-    renderInAppCommandScope(
-      <CreateEnvironmentFlowDialog
-        open
-        onOpenChange={() => {}}
-        projectId="project-1"
-        createEnvironment={createEnvironment}
-        updateEnvironment={() => {}}
-        startEnvironment={async () => {}}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-
-    expect(await screen.findByText("This container will have no GitHub access")).toBeTruthy();
-    expect(screen.getByText(/GitHub access for containers/)).toBeTruthy();
-    expect(createEnvironment).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Create anyway" }));
-    await waitFor(() => expect(createEnvironment).toHaveBeenCalledTimes(1));
-  });
-
-  test("warns when PAT mode is selected without a stored token", async () => {
-    getContainerGitHubCredentialStatusMock.mockResolvedValueOnce({
-      source: "pat",
-      available: false,
-    });
-    const createEnvironment = mock(async () => ({ id: "env-no-pat" }) as Environment);
-
-    renderInAppCommandScope(
-      <CreateEnvironmentFlowDialog
-        open
-        onOpenChange={() => {}}
-        projectId="project-1"
-        createEnvironment={createEnvironment}
-        updateEnvironment={() => {}}
-        startEnvironment={async () => {}}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-
-    expect(await screen.findByText("No GitHub token configured")).toBeTruthy();
-    expect(screen.getByText(/no token is stored/i)).toBeTruthy();
-    expect(createEnvironment).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
-    expect(createEnvironment).not.toHaveBeenCalled();
-    expect(screen.queryByText("No GitHub token configured") === null).toBe(true);
-  });
-
-  test("shows the generic warning when credential status cannot be checked", async () => {
+  test("warns on the row when credential status cannot be checked", async () => {
     getContainerGitHubCredentialStatusMock.mockRejectedValueOnce(
       new Error("credential service unavailable"),
     );
-    const createEnvironment = mock(async () => ({ id: "env-status-error" }) as Environment);
-
+    const startEnvironment = mock(async () => {});
     renderInAppCommandScope(
       <CreateEnvironmentFlowDialog
         open
         onOpenChange={() => {}}
         projectId="project-1"
-        createEnvironment={createEnvironment}
+        createEnvironment={mock(async () => ({ id: "env-status-error" }) as Environment)}
         updateEnvironment={() => {}}
-        startEnvironment={async () => {}}
+        startEnvironment={startEnvironment}
       />,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
-    expect(await screen.findByText("GitHub credentials could not be verified")).toBeTruthy();
-    expect(
-      screen.getByText(/could not confirm that GitHub credentials are available/i),
-    ).toBeTruthy();
-    expect(createEnvironment).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(useEnvironmentCreateStore.getState().notices.get("env-status-error")?.title).toBe(
+        "GitHub credentials could not be verified",
+      ),
+    );
+    expect(startEnvironment).toHaveBeenCalledTimes(1);
   });
 
+  test("leaves no notice when the container has GitHub access", async () => {
+    const startEnvironment = mock(async () => {});
+    renderInAppCommandScope(
+      <CreateEnvironmentFlowDialog
+        open
+        onOpenChange={() => {}}
+        projectId="project-1"
+        createEnvironment={mock(async () => ({ id: "env-with-access" }) as Environment)}
+        updateEnvironment={() => {}}
+        startEnvironment={startEnvironment}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+
+    await waitFor(() => expect(startEnvironment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getContainerGitHubCredentialStatusMock).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(useEnvironmentCreateStore.getState().notices.size).toBe(0);
+  });
+
+  test("closes on submit and shows a Creating… row until the environment exists (FB-6)", async () => {
+    let resolveCreate!: (environment: Environment) => void;
+    const createEnvironment = mock(
+      (..._args: unknown[]) =>
+        new Promise<Environment>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    const startEnvironment = mock(async (..._args: unknown[]) => {});
+    const onOpenChange = mock(() => {});
+    renderInAppCommandScope(
+      <CreateEnvironmentFlowDialog
+        open
+        onOpenChange={onOpenChange}
+        projectId="project-1"
+        createEnvironment={createEnvironment}
+        updateEnvironment={() => {}}
+        startEnvironment={startEnvironment}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/Environment name/i), {
+      target: { value: "dark-mode" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+
+    // The form is gone and the row is there before the backend answers.
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(createEnvironment).toHaveBeenCalledTimes(1);
+    const [pending] = useEnvironmentCreateStore.getState().pending;
+    expect(pending).toMatchObject({
+      projectId: "project-1",
+      name: "dark-mode",
+      environmentType: "containerized",
+    });
+    expect(isPendingEnvironmentId(pending!.id)).toBe(true);
+    expect(appCommandStore(uiStore).getState().collapsedProjects).not.toContain("project-1");
+    const rows = render(
+      <PendingEnvironmentRows targets={[{ nodeId: pending!.nodeId, projectId: "project-1" }]} />,
+    );
+    const row = rows.getByRole("status", { name: "Creating dark-mode" });
+    expect(row.textContent).toContain("Creating…");
+    // Not selectable: nothing in it can be clicked, focused or chosen.
+    expect(row.querySelector("button, [role='button'], [tabindex]") === null).toBe(true);
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-previous");
+
+    await act(async () => {
+      resolveCreate({ id: "env-real" } as Environment);
+    });
+    await waitFor(() => expect(startEnvironment).toHaveBeenCalledTimes(1));
+    expect(useEnvironmentCreateStore.getState().pending).toEqual([]);
+    expect(rows.queryByRole("status") === null).toBe(true);
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-real");
+    // The temporary id never left the window.
+    const sent = JSON.stringify([
+      createEnvironment.mock.calls,
+      startEnvironment.mock.calls,
+      updateEnvironmentAgentSettingsMock.mock.calls,
+    ]);
+    expect(sent).not.toContain(PENDING_ENVIRONMENT_ID_PREFIX);
+    rows.unmount();
+  });
+
+  test("a failed create removes its row and reopens the form with the draft and the error (FB-6)", async () => {
+    let rejectCreate!: (error: Error) => void;
+    const createEnvironment = mock(
+      () =>
+        new Promise<Environment>((_, reject) => {
+          rejectCreate = reject;
+        }),
+    );
+    const startEnvironment = mock(async () => {});
+    const props = {
+      onOpenChange: () => {},
+      projectId: "project-1",
+      createEnvironment,
+      updateEnvironment: () => {},
+      startEnvironment,
+    };
+    const view = renderInAppCommandScope(<CreateEnvironmentFlowDialog open {...props} />);
+    fireEvent.change(screen.getByLabelText(/Environment name/i), {
+      target: { value: "dark-mode" },
+    });
+    fireEvent.change(screen.getByLabelText(/Initial prompt/i), {
+      target: { value: "Add a dark mode toggle" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Interactive" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    await waitFor(() => expect(createEnvironment).toHaveBeenCalledTimes(1));
+    // The host closes the form on submit.
+    view.rerender(<CreateEnvironmentFlowDialog open={false} {...props} />);
+    expect(useEnvironmentCreateStore.getState().pending).toHaveLength(1);
+
+    await act(async () => {
+      rejectCreate(new Error("Docker could not create the container"));
+    });
+
+    await waitFor(() => expect(useEnvironmentCreateStore.getState().pending).toEqual([]));
+    const request = useAppDialogStore.getState().request;
+    expect(request).toMatchObject({ kind: "create-environment", projectId: "project-1" });
+    expect(useEnvironmentCreateStore.getState().failed).toHaveLength(1);
+    expect(startEnvironment).not.toHaveBeenCalled();
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-previous");
+
+    // The host opens the form again on the same node and project.
+    view.rerender(<CreateEnvironmentFlowDialog open {...props} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Docker could not create the container");
+    expect((screen.getByLabelText(/Environment name/i) as HTMLInputElement).value).toBe(
+      "dark-mode",
+    );
+    expect((screen.getByLabelText(/Initial prompt/i) as HTMLTextAreaElement).value).toBe(
+      "Add a dark mode toggle",
+    );
+    expect(screen.getByRole("button", { name: "Interactive" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    expect(useEnvironmentCreateStore.getState().failed).toEqual([]);
+  });
+
+  test("does not take the user away when they moved on during the create (FB-6)", async () => {
+    let resolveCreate!: (environment: Environment) => void;
+    const startEnvironment = mock(async () => {});
+    renderInAppCommandScope(
+      <CreateEnvironmentFlowDialog
+        open
+        onOpenChange={() => {}}
+        projectId="project-1"
+        createEnvironment={() =>
+          new Promise<Environment>((resolve) => {
+            resolveCreate = resolve;
+          })
+        }
+        updateEnvironment={() => {}}
+        startEnvironment={startEnvironment}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    await waitFor(() => expect(useEnvironmentCreateStore.getState().pending).toHaveLength(1));
+
+    act(() => {
+      appCommandStore(uiStore).getState().selectProjectAndEnvironment("project-1", "env-other");
+    });
+    await act(async () => {
+      resolveCreate({ id: "env-late" } as Environment);
+    });
+
+    await waitFor(() => expect(startEnvironment).toHaveBeenCalledTimes(1));
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-other");
+  });
+
+  // The preflight below still guards a feature build, whose one request
+  // writes the ticket and the pipeline as well as the environment.
   test("cancels a delayed credential preflight when the dialog closes", async () => {
     let resolveStatus: ((status: GitHubCredentialStatus) => void) | undefined;
     getContainerGitHubCredentialStatusMock.mockImplementationOnce(
@@ -372,17 +570,16 @@ describe("CreateEnvironmentFlowDialog", () => {
           resolveStatus = resolve;
         }),
     );
-    const createEnvironment = mock(async () => ({ id: "env-too-late" }) as Environment);
     const props = {
       onOpenChange: () => {},
       projectId: "project-1",
-      createEnvironment,
+      createEnvironment: mock(async () => ({ id: "env-too-late" }) as Environment),
       updateEnvironment: () => {},
       startEnvironment: async () => {},
     };
     const view = renderInAppCommandScope(<CreateEnvironmentFlowDialog open {...props} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    startFeatureBuild("Dark mode toggle");
     await waitFor(() => expect(getContainerGitHubCredentialStatusMock).toHaveBeenCalledTimes(1));
 
     view.rerender(<CreateEnvironmentFlowDialog open={false} {...props} />);
@@ -391,7 +588,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       await Promise.resolve();
     });
 
-    expect(createEnvironment).not.toHaveBeenCalled();
+    expect(createFeatureBuildMock).not.toHaveBeenCalled();
     expect(screen.queryByText("No GitHub CLI credentials found") === null).toBe(true);
   });
 
@@ -403,11 +600,10 @@ describe("CreateEnvironmentFlowDialog", () => {
           resolveStatus = resolve;
         }),
     );
-    const createEnvironment = mock(async () => ({ id: "env-project-2" }) as Environment);
     const sharedProps = {
       open: true,
       onOpenChange: () => {},
-      createEnvironment,
+      createEnvironment: mock(async () => ({ id: "env-project-2" }) as Environment),
       updateEnvironment: () => {},
       startEnvironment: async () => {},
     };
@@ -415,7 +611,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       <CreateEnvironmentFlowDialog projectId="project-1" {...sharedProps} />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    startFeatureBuild("Dark mode toggle");
     await waitFor(() => expect(getContainerGitHubCredentialStatusMock).toHaveBeenCalledTimes(1));
 
     view.rerender(<CreateEnvironmentFlowDialog projectId="project-2" {...sharedProps} />);
@@ -425,17 +621,16 @@ describe("CreateEnvironmentFlowDialog", () => {
     });
 
     expect(screen.queryByText("No GitHub CLI credentials found") === null).toBe(true);
+    expect(createFeatureBuildMock).not.toHaveBeenCalled();
+    const pipeline = screen.getByRole("button", { name: "Pipeline" });
+    if (pipeline.getAttribute("aria-pressed") !== "true") fireEvent.click(pipeline);
+    fireEvent.change(screen.getByLabelText(/Feature name/i), {
+      target: { value: "Dark mode toggle" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
-    await waitFor(() =>
-      expect(createEnvironment).toHaveBeenCalledWith(
-        "project-2",
-        undefined,
-        "full",
-        undefined,
-        undefined,
-        "containerized",
-        undefined,
-      ),
+    await waitFor(() => expect(createFeatureBuildMock).toHaveBeenCalledTimes(1));
+    expect((createFeatureBuildMock.mock.calls[0]![0] as Record<string, unknown>).projectId).toBe(
+      "project-2",
     );
   });
 
@@ -447,19 +642,18 @@ describe("CreateEnvironmentFlowDialog", () => {
           resolveStatus = resolve;
         }),
     );
-    const createEnvironment = mock(async () => ({ id: "env-unmounted" }) as Environment);
     const view = renderInAppCommandScope(
       <CreateEnvironmentFlowDialog
         open
         onOpenChange={() => {}}
         projectId="project-1"
-        createEnvironment={createEnvironment}
+        createEnvironment={mock(async () => ({ id: "env-unmounted" }) as Environment)}
         updateEnvironment={() => {}}
         startEnvironment={async () => {}}
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    startFeatureBuild("Dark mode toggle");
     await waitFor(() => expect(getContainerGitHubCredentialStatusMock).toHaveBeenCalledTimes(1));
     view.unmount();
 
@@ -467,7 +661,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       resolveStatus?.({ source: "host-cli", available: true });
       await Promise.resolve();
     });
-    expect(createEnvironment).not.toHaveBeenCalled();
+    expect(createFeatureBuildMock).not.toHaveBeenCalled();
   });
 
   test("cancels a delayed container credential preflight when Docker stops", async () => {
@@ -478,12 +672,11 @@ describe("CreateEnvironmentFlowDialog", () => {
           resolveStatus = resolve;
         }),
     );
-    const createEnvironment = mock(async () => ({ id: "env-after-outage" }) as Environment);
     const props = {
       open: true,
       onOpenChange: () => {},
       projectId: "project-1",
-      createEnvironment,
+      createEnvironment: mock(async () => ({ id: "env-after-outage" }) as Environment),
       updateEnvironment: () => {},
       startEnvironment: async () => {},
     };
@@ -493,7 +686,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       </DockerAvailabilityProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    startFeatureBuild("Dark mode toggle");
     await waitFor(() => expect(getContainerGitHubCredentialStatusMock).toHaveBeenCalledTimes(1));
 
     view.rerender(
@@ -506,7 +699,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       await Promise.resolve();
     });
 
-    expect(createEnvironment).not.toHaveBeenCalled();
+    expect(createFeatureBuildMock).not.toHaveBeenCalled();
   });
 
   test("does not create from an open credential warning after Docker stops", async () => {
@@ -514,12 +707,11 @@ describe("CreateEnvironmentFlowDialog", () => {
       source: "host-cli",
       available: false,
     });
-    const createEnvironment = mock(async () => ({ id: "env-after-warning-outage" }) as Environment);
     const props = {
       open: true,
       onOpenChange: () => {},
       projectId: "project-1",
-      createEnvironment,
+      createEnvironment: mock(async () => ({ id: "env-after-warning-outage" }) as Environment),
       updateEnvironment: () => {},
       startEnvironment: async () => {},
     };
@@ -529,7 +721,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       </DockerAvailabilityProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    startFeatureBuild("Dark mode toggle");
     expect(await screen.findByText("No GitHub CLI credentials found")).toBeTruthy();
 
     view.rerender(
@@ -540,7 +732,7 @@ describe("CreateEnvironmentFlowDialog", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Create anyway" }) === null).toBe(true);
     });
-    expect(createEnvironment).not.toHaveBeenCalled();
+    expect(createFeatureBuildMock).not.toHaveBeenCalled();
   });
 
   test("cleans up the warning when create-anyway fails", async () => {
@@ -548,25 +740,24 @@ describe("CreateEnvironmentFlowDialog", () => {
       source: "host-cli",
       available: false,
     });
-    const createEnvironment = mock(async () => ({ id: "env-retry" }) as Environment);
-    createEnvironment.mockRejectedValueOnce(new Error("container creation failed"));
+    createFeatureBuildMock.mockRejectedValueOnce(new Error("container creation failed"));
 
     renderInAppCommandScope(
       <CreateEnvironmentFlowDialog
         open
         onOpenChange={() => {}}
         projectId="project-1"
-        createEnvironment={createEnvironment}
+        createEnvironment={mock(async () => ({ id: "env-retry" }) as Environment)}
         updateEnvironment={() => {}}
         startEnvironment={async () => {}}
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    startFeatureBuild("Dark mode toggle");
     expect(await screen.findByText("No GitHub CLI credentials found")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Create anyway" }));
 
-    await waitFor(() => expect(createEnvironment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createFeatureBuildMock).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.queryByText("No GitHub CLI credentials found") === null).toBe(true),
     );
@@ -1012,7 +1203,7 @@ describe("CreateEnvironmentFlowDialog", () => {
       await screen.findByText(commit);
       fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
       await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
-      expect(create.mock.calls[0]).toHaveLength(10);
+      expect(create.mock.calls[0]).toHaveLength(11);
       expect(create.mock.calls[0]?.[9]).toEqual({ branch: "main", commit });
       expect(start.mock.calls[0]?.[0]).toBe("env-pinned");
     } finally {
@@ -1022,26 +1213,28 @@ describe("CreateEnvironmentFlowDialog", () => {
 
   test("persists the durable launch intent when the agent will be launched", async () => {
     const call = await submitCreateFlow();
-    expect(call[0]).toBe("env-created");
-    expect(call[2]).toBe(true);
-    expect(call[3]).toBe("sonnet");
-    expect(call[4]).toBeUndefined();
+    expect(call.environmentId).toBe("env-created");
+    expect(call.launch.agentSettings).toBeTruthy();
+    expect(call.launch.pendingAgentLaunch).toBe(false);
+    expect(call.pendingAgentLaunch).toBe(true);
+    expect(call.initialAgentModel).toBe("sonnet");
+    expect(call.initialReasoningEffort).toBeUndefined();
   });
 
   test("saves a prompt environment as a task by default", async () => {
     const call = await submitCreateFlow();
-    expect(call[7]).toBe("task");
+    expect(call.interactionMode).toBe("task");
   });
 
   test("saves the interactive mode the user chose", async () => {
     const call = await submitCreateFlow({ intent: "Interactive" });
-    expect(call[7]).toBe("interactive");
+    expect(call.interactionMode).toBe("interactive");
   });
 
   test("keeps the interaction mode when the agent is not launched now", async () => {
     const call = await submitCreateFlow({ turnOffLaunchAgent: true, intent: "Interactive" });
-    expect(call[2]).toBe(false);
-    expect(call[7]).toBe("interactive");
+    expect(call.launch.pendingAgentLaunch).toBe(false);
+    expect(call.interactionMode).toBe("interactive");
   });
 
   test("arms the creating Electron window for the post-setup agent handoff", async () => {
@@ -1210,14 +1403,16 @@ describe("CreateEnvironmentFlowDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: intent }));
       fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
       await waitFor(() =>
-        expect(mockToastError).toHaveBeenCalledWith("Could not create environment", {
+        expect(mockToastError).toHaveBeenCalledWith("The environment was created but not set up", {
           description: expect.stringContaining(
             "This node could not save the selected interaction mode",
           ),
         }),
       );
       expect(startEnvironment).not.toHaveBeenCalled();
-      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      // The environment exists, so the form is not reopened to create a second one.
+      expect(useEnvironmentCreateStore.getState().failed).toEqual([]);
+      expect(useAppDialogStore.getState().request).toBeNull();
     },
   );
 
@@ -1243,32 +1438,33 @@ describe("CreateEnvironmentFlowDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
     await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith("Could not create environment", {
+      expect(mockToastError).toHaveBeenCalledWith("The environment was created but not set up", {
         description: "Initial prompt attachments exceed the 32 MB limit",
       }),
     );
     expect(createEnvironment).toHaveBeenCalledTimes(1);
     expect(startEnvironment).not.toHaveBeenCalled();
-    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(useAppDialogStore.getState().request).toBeNull();
   });
 
   test("persists a cleared launch intent when the user turns the agent off", async () => {
     const call = await submitCreateFlow({ turnOffLaunchAgent: true });
     // Recording `false` explicitly is what stops an environment created with the
     // agent off from ever being treated as awaiting a launch.
-    expect(call[2]).toBe(false);
-    expect(call[3]).toBeUndefined();
-    expect(call[4]).toBeUndefined();
+    expect(call.launch.pendingAgentLaunch).toBe(false);
+    expect(call.launch.initialAgentModel).toBeUndefined();
+    expect(call.launch.initialReasoningEffort).toBeUndefined();
   });
 
   test("keeps the selected model and effort as one-shot launch state without changing defaults", async () => {
     const created = { id: "env-selected-options" } as Environment;
+    const createEnvironment = mock(async (..._args: unknown[]) => created);
     renderInAppCommandScope(
       <CreateEnvironmentFlowDialog
         open
         onOpenChange={() => {}}
         projectId="project-1"
-        createEnvironment={mock(async () => created)}
+        createEnvironment={createEnvironment}
         updateEnvironment={() => {}}
         startEnvironment={async () => {}}
       />,
@@ -1290,10 +1486,10 @@ describe("CreateEnvironmentFlowDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
     await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
-    const call = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
-    expect(call[2]).toBe(true);
-    expect(call[3]).toBe("gpt-6-luna");
-    expect(call[4]).toBe("high");
+    const launch = createEnvironment.mock.calls[0]![10] as CreateEnvironmentLaunch;
+    expect(launch.pendingAgentLaunch).toBe(false);
+    const launchWrite = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
+    expect(launchWrite.slice(2, 5)).toEqual([true, "gpt-6-luna", "high"]);
     expect(
       appCommandStore(claudeOptionsStore).getState().getOptions("env-selected-options"),
     ).toEqual(

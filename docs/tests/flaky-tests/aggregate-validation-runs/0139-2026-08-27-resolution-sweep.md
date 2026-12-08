@@ -1,7 +1,7 @@
 # 2026-08-27 resolution sweep
 
 - **ID:** 0139
-- **Status:** open
+- **Status:** resolved
 This sweep resolves only entries with an identified cause, a concrete fix, and
 focused verification. The unattributed NativeAgent and FeaturesView incidents
 remain open. Aggregate validation after the initial sweep exposed further
@@ -26,3 +26,34 @@ below.
 Focused validation and the passing complete concurrent suite are recorded in
 the rows above. NativeAgent and FeaturesView remain open because stress passes
 alone do not supply the root cause and fix required for resolution.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** each row of the sweep table above records its own cause and
+  fix, landed as "this change", which is `8eb6e23c4` (#507, 2026-08-27). The
+  two incidents left open here are tracked by their owning cases: the
+  unattributed NativeAgent incident is the parked-dispatch retry case and the
+  FeaturesView incident is the owning-file worker crash.
+- **Fix:** `8eb6e23c4` (#507), in `HEAD`, for every row of the sweep table;
+  none in this change for the two owning-case incidents.
+- **Owning cases:**
+  - Every row of the sweep table (Multi Review restart, OpenCode circular
+    payload, ACP harness children, Pi ACP re-adoption, gateway cases,
+    ActionBar, Electron command shims, tmux blocking hook, `test-all.ts`
+    concurrency, Virtuoso retry, Create Environment defaults): fixed by
+    `8eb6e23c4`.
+  - `NativeAgentService > retries once past a parked dispatch the provider can
+    now vouch for` (`apps/backend/src/core/native-agent-service-dispatch.test.ts`,
+    now `apps/backend/src/core/native-agent/service-dispatch.test.ts`):
+    [0032](../native-agents-and-transcripts/0032-nativeagentservice-retries-once-past-a-parked-di.md)
+    (resolved).
+  - `FeaturesView` owning-file worker crash
+    (`tests/unit/components/FeaturesView.test.tsx`):
+    [0137](../web-ui/0137-featuresview-owning-file-worker-crash.md) (open).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

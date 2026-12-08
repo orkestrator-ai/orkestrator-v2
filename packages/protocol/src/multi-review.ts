@@ -1486,3 +1486,54 @@ export function isMultiReviewStepTranscriptRequest(
         value.knownSourceToken.length <= MULTI_REVIEW_TRANSCRIPT_TOKEN_MAX_LENGTH))
   );
 }
+
+/**
+ * Workflow fields a list row leaves out with `omitDetail`
+ * (`list_multi_review_workflows`, `list_environment_hydration`): the heavy
+ * reports, evidence and timings only the review tab shows. The tab reads the
+ * whole workflow (`get_multi_review_workflow`) whenever it is shown.
+ * `consolidatedReport` stays: the workflow guard requires it once the review
+ * is ready.
+ */
+export const MULTI_REVIEW_LIST_DETAIL_FIELDS = [
+  "consolidationOverlap",
+  "addressFindingsResult",
+  "validationRun",
+  "reviewWorktreeSnapshot",
+  "stepRuntimes",
+  "reviewPackagePaths",
+] as const;
+
+/**
+ * Reviewer fields a list row leaves out with `omitDetail`. A reviewer's
+ * `report` stays: the reviewer list guard requires one on every completed
+ * reviewer.
+ */
+export const MULTI_REVIEW_LIST_REVIEWER_DETAIL_FIELDS = [
+  "schemaRepairPrompt",
+  "continuationPrompt",
+] as const;
+
+/**
+ * `workflow` as a list row without its detail (`MULTI_REVIEW_LIST_DETAIL_FIELDS`,
+ * `MULTI_REVIEW_LIST_REVIEWER_DETAIL_FIELDS`); a shallow copy that still
+ * passes `isMultiReviewWorkflow` whenever `workflow` does (none of the
+ * omitted fields is required by it). `workflow` is untouched.
+ */
+export function omitMultiReviewListDetail<T>(workflow: T): T {
+  if (!record(workflow)) return workflow;
+  const copy: Record<string, unknown> = { ...workflow };
+  for (const key of MULTI_REVIEW_LIST_DETAIL_FIELDS) delete copy[key];
+  if (Array.isArray(workflow.reviewers)) {
+    copy.reviewers = (workflow.reviewers as unknown[]).map((reviewer) => {
+      if (!record(reviewer)) return reviewer;
+      if (!MULTI_REVIEW_LIST_REVIEWER_DETAIL_FIELDS.some((key) => Object.hasOwn(reviewer, key))) {
+        return reviewer;
+      }
+      const bare: Record<string, unknown> = { ...reviewer };
+      for (const key of MULTI_REVIEW_LIST_REVIEWER_DETAIL_FIELDS) delete bare[key];
+      return bare;
+    });
+  }
+  return copy as T;
+}

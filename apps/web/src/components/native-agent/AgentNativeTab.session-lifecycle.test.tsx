@@ -3100,11 +3100,10 @@ describe("AgentNativeTab", () => {
     // The counterpart to the test above. `connecting` carries no retry control,
     // so the backend giving up on a session has to reach the user as a failure
     // they can act on — with the reason the backend gave, not a generic one.
-    let reads = 0;
+    let recovering = true;
     sessionProjectionMock.mockImplementation(async (input) => {
-      reads += 1;
       const base = await defaultProjection(input);
-      return reads === 1
+      return recovering
         ? { ...base, connection: "connecting" as const, turn: { phase: "recovering" as const } }
         : {
             ...base,
@@ -3124,7 +3123,9 @@ describe("AgentNativeTab", () => {
       <AgentNativeTab tabId="tab-pi-given-up" data={identity("pi")} isActive />,
     );
 
-    await waitFor(() => expect(reads).toBe(1));
+    await screen.findByTestId("shared-native-compose-bar");
+    expect(screen.queryByRole("button", { name: "Retry" }) === null).toBe(true);
+    recovering = false;
     await act(() => clock.advance(500));
     await waitFor(() => expect(screen.getByText("Connection failed")).toBeTruthy());
     expect(
@@ -3140,11 +3141,10 @@ describe("AgentNativeTab", () => {
     // `recovering` polls at the active cadence, so the tab has to pick the
     // recovery up on its own. A reconnect the user has to click through would
     // defeat the point of holding the overlay in the first place.
-    let reads = 0;
+    let recovering = true;
     sessionProjectionMock.mockImplementation(async (input) => {
-      reads += 1;
       const base = await defaultProjection(input);
-      return reads === 1
+      return recovering
         ? { ...base, connection: "connecting" as const, turn: { phase: "recovering" as const } }
         : base;
     });
@@ -3156,9 +3156,11 @@ describe("AgentNativeTab", () => {
       <AgentNativeTab tabId="tab-pi-recovered" data={identity("pi")} isActive />,
     );
 
-    await waitFor(() => expect(sessionProjectionMock).toHaveBeenCalledTimes(1));
+    await screen.findByTestId("shared-native-compose-bar");
+    const readsBeforePoll = sessionProjectionMock.mock.calls.length;
+    recovering = false;
     await act(() => clock.advance(500));
-    await waitFor(() => expect(sessionProjectionMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(sessionProjectionMock).toHaveBeenCalledTimes(readsBeforePoll + 1));
     expect(screen.queryByText("Refreshing Pi session…") === null).toBe(true);
     expect(screen.queryByTestId("session-refresh-shimmer-pinned") === null).toBe(true);
     expect(screen.queryByText("Connection failed") === null).toBe(true);

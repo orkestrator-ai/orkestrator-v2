@@ -1,10 +1,15 @@
 /**
- * The native composer's command surface: the `/` menu, the draft's selected
- * command identity, catalogue freshness, and intent classification.
+ * The native composer's command surface, in two halves.
  *
- * Kept out of the tab controller so the controller only asks two questions —
- * "is this key the menu's?" and "what is this submission?" — and the rules for
- * selection identity live next to the menu that creates it.
+ * `useNativeCommandClassifier` answers "what is this submission?" for the tab
+ * controller. It reads the draft's selected command identity, which changes
+ * only when a command is picked or its token edited, so it never follows the
+ * text a keystroke at a time.
+ *
+ * `useNativeCommandMenu` is the `/` menu itself, with catalogue freshness and
+ * the send-button hint. It reads the text, so it lives in the composer
+ * component (UI-performance item 2001, IN-1): a keystroke renders the
+ * composer, not the tab.
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
 import { withCommandIdentities } from "@orkestrator/protocol/agent-command-catalogue";
@@ -26,7 +31,11 @@ import {
   type SlashCommandMenuStatus,
 } from "@/components/chat/SlashCommandMenu";
 import { useSlashCommandMenu } from "@/hooks/useSlashCommandMenu";
-import type { NativeComposeDraft } from "@/stores/nativeComposeStore";
+import type {
+  NativeCommandSelection,
+  NativeComposeDraft,
+  NativeComposerContentUpdate,
+} from "@/stores/nativeComposeStore";
 import {
   classifyNativeCommandSubmission,
   literalEscapeAvailable,
@@ -94,7 +103,12 @@ export interface CommandRefreshResult {
   message?: string;
 }
 
-interface UseNativeCommandComposerOptions {
+export type NativeCommandClassificationInput = Pick<
+  NativeCommandSubmissionInput,
+  "text" | "literal" | "attachments" | "annotationCount" | "pendingHandoff" | "busy"
+>;
+
+interface UseNativeCommandClassifierOptions {
   platform: AgentPlatform;
   agentLabel: string;
   sessionKey: string;
@@ -103,43 +117,29 @@ interface UseNativeCommandComposerOptions {
   slashCommands: NativeAgentSlashCommand[] | undefined;
   /** Absent from a backend that predates the command contract. */
   catalogue: NativeAgentCommandCatalogueState | undefined;
-  draft: NativeComposeDraft;
+  /** The sent-or-shown draft's selection (the top-level draft's). */
+  selection: NativeCommandSelection | undefined;
   updateDraft: (sessionKey: string, update: Partial<NativeComposeDraft>) => void;
-  inputRef: RefObject<MentionableInputRef | null>;
-  refreshCommands: () => Promise<CommandRefreshResult>;
-  /** Submit the current draft as an ordinary message (literal intent). */
-  onSendAsText: () => void;
 }
 
-export type NativeCommandClassificationInput = Pick<
-  NativeCommandSubmissionInput,
-  "text" | "literal" | "attachments" | "annotationCount" | "pendingHandoff" | "busy"
->;
-
-export function useNativeCommandComposer({
+/** Commands with identities, classification, and the "send as text" offer. */
+export function useNativeCommandClassifier({
   platform,
   agentLabel,
   sessionKey,
   sessionId,
   slashCommands,
   catalogue,
-  draft,
+  selection,
   updateDraft,
-  inputRef,
-  refreshCommands,
-  onSendAsText,
-}: UseNativeCommandComposerOptions) {
+}: UseNativeCommandClassifierOptions) {
   const commands = useMemo(
     () => (slashCommands ? withCommandIdentities(slashCommands) : EMPTY_COMMANDS),
     [slashCommands],
   );
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshedHere, setRefreshedHere] = useState(false);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
   /** Draft text for which a refused send offered "send as text". */
   const [literalOfferText, setLiteralOfferText] = useState<string | null>(null);
 
-  const selection = draft.commandSelection;
   // A selection belongs to one provider session. Another provider, or a
   // resumed/forked session, is a different authority: drop the identity and
   // leave the text for the user to re-select or send.
@@ -155,11 +155,85 @@ export function useNativeCommandComposer({
     }
   }, [platform, selection, sessionId, sessionKey, updateDraft]);
 
+  const previewClassification = useCallback(
+    (
+      input: NativeCommandClassificationInput,
+      // The menu previews the text it shows, which may be a follow-up with its
+      // own selection while the sent draft is in flight.
+      selectionOverride?: NativeCommandSelection | null,
+    ): NativeCommandSubmission =>
+      classifyNativeCommandSubmission({
+        ...input,
+        platform,
+        agentLabel,
+        commands,
+        catalogue,
+        selection: selectionOverride === undefined ? selection : (selectionOverride ?? undefined),
+      }),
+    [agentLabel, catalogue, commands, platform, selection],
+  );
+
+  const classify = useCallback(
+    (input: NativeCommandClassificationInput) => {
+      const result = previewClassification(input);
+      setLiteralOfferText(result.kind === "rejected" && result.literalEscape ? input.text : null);
+      return result;
+    },
+    [previewClassification],
+  );
+
+  return {
+    commands,
+    classify,
+    previewClassification,
+    /** Show "Send as text" beside a refusal only while the refused text is unchanged. */
+    literalOfferText,
+  };
+}
+
+interface UseNativeCommandMenuOptions {
+  platform: AgentPlatform;
+  agentLabel: string;
+  /** Provider session the composer is attached to, when known. */
+  sessionId: string | undefined;
+  /** From `useNativeCommandClassifier`, so both halves read one list. */
+  commands: NativeAgentSlashCommand[];
+  /** Absent from a backend that predates the command contract. */
+  catalogue: NativeAgentCommandCatalogueState | undefined;
+  /** The text and selection the composer shows. */
+  text: string;
+  selection: NativeCommandSelection | undefined;
+  /** Writes to what the composer shows. */
+  editDraft: (update: NativeComposerContentUpdate) => void;
+  inputRef: RefObject<MentionableInputRef | null>;
+  refreshCommands: () => Promise<CommandRefreshResult>;
+  /** Submit the current draft as an ordinary message (literal intent). */
+  onSendAsText: () => void;
+}
+
+/** The `/` menu over the composer's text, and the command that text would run. */
+export function useNativeCommandMenu({
+  platform,
+  agentLabel,
+  sessionId,
+  commands,
+  catalogue,
+  text,
+  selection,
+  editDraft,
+  inputRef,
+  refreshCommands,
+  onSendAsText,
+}: UseNativeCommandMenuOptions) {
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshedHere, setRefreshedHere] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+
   const setTextFromMenu = useCallback(
-    (text: string, command: NativeAgentSlashCommand) => {
-      const token = parseCommandToken(text, ["/", "$"])?.token;
-      updateDraft(sessionKey, {
-        text,
+    (nextText: string, command: NativeAgentSlashCommand) => {
+      const token = parseCommandToken(nextText, ["/", "$"])?.token;
+      editDraft({
+        text: nextText,
         commandSelection:
           catalogue && command.id && token
             ? {
@@ -172,7 +246,7 @@ export function useNativeCommandComposer({
             : undefined,
       });
     },
-    [catalogue, platform, sessionId, sessionKey, updateDraft],
+    [catalogue, editDraft, platform, sessionId],
   );
   const focusInputAtEnd = useCallback(
     (expectedValue: string) => inputRef.current?.focusAtEnd(expectedValue),
@@ -180,7 +254,7 @@ export function useNativeCommandComposer({
   );
   const menu = useSlashCommandMenu({
     commands,
-    text: draft.text,
+    text,
     setText: setTextFromMenu,
     focusInputAtEnd,
     openWhenEmpty: Boolean(catalogue),
@@ -223,17 +297,16 @@ export function useNativeCommandComposer({
     // A backend without the contract has no literal intent to honour.
     if (!catalogue || !menu.isOpen || menu.query.length === 0) return null;
     const exact =
-      resolveCommandInvocation({ text: draft.text, intent: { kind: "typed" }, commands }).kind !==
-      "literal";
+      resolveCommandInvocation({ text, intent: { kind: "typed" }, commands }).kind !== "literal";
     if (menu.filteredCommands.length > 0 && !exact) return null;
-    return literalEscapeAvailable({ text: draft.text, platform, commands })
+    return literalEscapeAvailable({ text, platform, commands })
       ? { kind: "offer", onSendAsText }
       : { kind: "explain", message: literalEscapeRefusal(agentLabel) };
   }, [
     agentLabel,
     catalogue,
     commands,
-    draft.text,
+    text,
     menu.filteredCommands.length,
     menu.isOpen,
     menu.query.length,
@@ -249,42 +322,18 @@ export function useNativeCommandComposer({
       onClose={menu.closeMenu}
       listboxId={menu.listboxId}
       optionId={menu.optionId}
-      query={draft.text}
+      query={text}
       status={status}
       blockedMessage={menu.blockedMessage}
       literalEscape={menuLiteralEscape}
     />
   ) : null;
 
-  const previewClassification = useCallback(
-    (input: NativeCommandClassificationInput): NativeCommandSubmission => {
-      const result = classifyNativeCommandSubmission({
-        ...input,
-        platform,
-        agentLabel,
-        commands,
-        catalogue,
-        selection,
-      });
-      return result;
-    },
-    [agentLabel, catalogue, commands, platform, selection],
-  );
-
-  const classify = useCallback(
-    (input: NativeCommandClassificationInput) => {
-      const result = previewClassification(input);
-      setLiteralOfferText(result.kind === "rejected" && result.literalEscape ? input.text : null);
-      return result;
-    },
-    [previewClassification],
-  );
-
   /** The command the draft would run as typed, for send-button hints. */
   const draftCommand = useMemo(() => {
     if (!catalogue) return undefined;
     const resolution = resolveCommandInvocation({
-      text: draft.text,
+      text,
       intent: selection
         ? {
             kind: "selected",
@@ -295,11 +344,7 @@ export function useNativeCommandComposer({
       commands,
     });
     return resolution.kind === "command" ? resolution.command : undefined;
-  }, [catalogue, commands, draft.text, selection]);
-
-  const clearSelection = useCallback(() => {
-    if (selection) updateDraft(sessionKey, { commandSelection: undefined });
-  }, [selection, sessionKey, updateDraft]);
+  }, [catalogue, commands, text, selection]);
 
   return {
     menuOpen: menu.isOpen,
@@ -310,11 +355,6 @@ export function useNativeCommandComposer({
       controls: menu.isOpen && menu.filteredCommands.length > 0 ? menu.listboxId : undefined,
       activeDescendant: menu.activeOptionId,
     },
-    classify,
-    previewClassification,
     draftCommand,
-    clearSelection,
-    /** Show "Send as text" beside a refusal only while the refused text is unchanged. */
-    offerLiteralForDraft: literalOfferText !== null && literalOfferText === draft.text,
   };
 }

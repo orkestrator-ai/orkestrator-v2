@@ -1,7 +1,7 @@
 # Claude container login main-merge validation
 
 - **ID:** 9862
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-21
 - **Merge:** `origin/main` at `d4171748` into `d8a964dc` on
   `fix-claude-container-refresh-token-3b0191a06501`.
@@ -304,3 +304,102 @@ No assertions, timeouts or skips were changed. No additional component-browser,
 Electron, CLI-scenario or iOS suites were selected: this merge changes container
 credentials and protocol helpers, with Docker coverage above. Live provider
 refresh/expiry qualification remains outstanding as documented in the backlog.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases.
+
+- **Root cause:** each recorded failure is tracked by its owning case (several
+  of those failed alone too and stay open there). The runner per-group deadline
+  failure came from the diagnostic invocation's inherited environment, the
+  `@orkestrator/web#build` `ENOTEMPTY` from an overlapping build, and the
+  1800 s outer deadline from host admission; none is a flake.
+- **Fix:** none in this change.
+- **Owning cases:**
+  - Four `backend-owned diff statistics` deadlines
+    (`apps/backend/tests/commands-integration.test.ts`):
+    [9854](../environments-and-containers/9854-electron-diff-statistics-aggregate-timeout.md)
+    (resolved).
+  - `deletes an environment only after all three local server kinds exit`
+    (`apps/backend/tests/commands-integration.test.ts`):
+    [0220](../environments-and-containers/0220-local-server-deletion-aggregate-timeout.md)
+    (resolved).
+  - `adopts and removes an owned Serve route after an ungraceful backend
+    restart` (`apps/desktop/tests/backend-process.test.ts`, 30 s budget):
+    [0041](../electron-and-desktop/0041-electron-backend-process-supervisor-reports-back.md)
+    (resolved) and
+    [0673](../electron-and-desktop/0673-desktop-startup-validation-timing-gap.md)
+    (environmental), both on this file.
+  - Independent windows and remote nicknames
+    (`e2e/agent-testing/electron-main.spec.ts`):
+    [0470](../electron-and-desktop/0470-electron-launch-title-timeout-under-load.md)
+    (open),
+    [0515](../electron-and-desktop/0515-electron-nickname-reload-deadline.md)
+    (resolved) and
+    [9863](../electron-and-desktop/9863-electron-nickname-reload-timeout.md)
+    (resolved).
+  - `Expand project origin` / environment entry not visible
+    (`e2e/agent-testing/terminal-input-resume-electron.spec.ts`):
+    [1320](../electron-and-desktop/1320-terminal-resume-environment-entry-startup.md)
+    (open).
+  - Home preview Browser address textbox
+    (`e2e/agent-testing/web-annotations-electron.spec.ts`):
+    [0272](../previews-annotations-and-gateway/0272-annotation-home-reload-native-view.md)
+    (open).
+  - `Pi bridge runtime vendoring > loads Pi's supported SDK from the staged
+    runtime closure` (`tests/unit/pi-bridge-vendor.test.ts`):
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
+    (resolved).
+  - Codex runtime-env and deleted-session retry (`bridges/codex-bridge/`):
+    [0093](../agent-bridges/0093-runtime-environment-refresh-sources-configured-r.md)
+    (open) and
+    [0492](../agent-bridges/0492-codex-deleted-session-initial-retry-race.md)
+    (resolved).
+  - Tmux reactivation scroll:
+    [0482](../native-agents-and-transcripts/0482-claude-tmux-reactivation-scroll-timing.md)
+    (resolved).
+  - Disk-report checkout case (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - Mermaid watchdog (`apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts`):
+    [9858](../design-canvas-and-artifacts/9858-mermaid-watchdog-elapsed-under-load.md)
+    and [9866](../design-canvas-and-artifacts/9866-mermaid-watchdog-aggregate-deadline.md)
+    (resolved).
+  - Driven observation baseline (`apps/backend/tests/recurring-baseline.test.ts`):
+    [0177](../native-agents-and-transcripts/0177-driven-observation-baseline-timeout.md)
+    (resolved).
+  - Hanging-provider teardown elapsed bound
+    (`apps/backend/src/core/commands/state-sync.test.ts`):
+    [0460](../backend-services-and-tooling/0460-tab-teardown-hanging-delete-elapsed-bound.md)
+    (resolved).
+  - Component browser owners that passed alone (`e2e/`): PaneBreakpoint
+    [0342](../web-ui/0342-pane-breakpoint-terminal-startup.md) (resolved) and
+    [0351](../web-ui/0351-pane-breakpoint-parallel-startup.md) (open);
+    SetupRecovery, TranscriptPaging and GlobalSettings
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open), with
+    TranscriptPaging also
+    [0483](../native-agents-and-transcripts/0483-transcript-paging-prepend-index-timing.md)
+    and GlobalSettings [1642](../web-ui/1642-session-title-setting-browser-mount.md)
+    (resolved); AgentUsage [0749](../web-ui/0749-agent-usage-browser-startup-timeout.md)
+    (resolved); ClaudeInteractions
+    [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md)
+    (resolved); DesignCanvas
+    [0174](../design-canvas-and-artifacts/0174-design-canvas-parallel-browser-timeout.md)
+    (resolved); GlobalStyles [9856](../web-ui/9856-globalstyles-reduced-motion-page-crash.md)
+    and [0206](../web-ui/0206-globalstyles-touch-geometry-not-coarse-pointer.md)
+    (open); MonacoRuntime [9865](../web-ui/9865-monaco-runtime-browser-startup.md)
+    (resolved). The case records only the owning files for these 13 failures.
+  - Narrow SSH socket picker (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md)
+    (open).
+  - CLI-to-UI persistence (`e2e/agent-testing/cli-ui.spec.ts`):
+    [0511](../web-ui/0511-cli-ui-startup-connection-error.md) (open).
+  - `honours a per-group deadline and lets the environment override it`
+    (`tests/unit/test-all.test.ts`): not a flake (inherited
+    `ORKESTRATOR_TEST_GROUP_TIMEOUT_MS` from the diagnostic invocation).
+  - `@orkestrator/web#build` `ENOTEMPTY`: not a flake (overlapping builds).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

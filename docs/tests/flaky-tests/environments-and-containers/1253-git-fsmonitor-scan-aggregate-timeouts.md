@@ -1,7 +1,7 @@
 # Git fsmonitor scans exceed the aggregate test deadline
 
 - **ID:** 1253
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **File:** `apps/backend/src/core/git/fsmonitor.test.ts`
 - **Original command:** `mise run test` during review preparation at `05737aff0133f4d7a377ec30d1cfb37f514b71de`.
@@ -297,7 +297,7 @@ No assertion, timeout, skip, or unrelated implementation changed.
   a repository with a linked worktree and scan it with real Git, and the
   project-home cases also start or stop a real `git fsmonitor--daemon`. On
   macOS the owner took 8.3–18.0 s alone across the recurrences (about 0.3–0.6
-  s a case). The fsmonitor commit `cddc3e004` measured about 1.1 s added to
+  s a case). The original fsmonitor change measured about 1.1 s added to
   each fsmonitor-enabled Git call there. Each command already carries its own
   10–30 s deadline, but Bun's generic five-second test deadline cut the case
   off first ("killed 1 dangling process"). The killed `git status` then
@@ -544,7 +544,12 @@ reported `open`: record it as a recurrence.
 - **Fix:** `tests/default-test-timeout.ts`, imported by both shared preloads (`tests/setup-node.ts`, `tests/setup.ts`), makes 60 s the default per-test and hook budget, a hang watchdog only. The file's own `setDefaultTimeout(30_000)`, which undercut the preload, now sets `DEFAULT_TEST_TIMEOUT_MS` (60 s) explicitly, because in a run without `--parallel`/`--isolate` Bun applies a preload's `setDefaultTimeout` to the first test file only. The product Git commands keep their own 10–30 s timeouts, unchanged.
 - **Reproduced:** no — the recorded deadline was Bun's default budget on a loaded host; the failing body is fast alone, and a 5 s exhaustion was not re-created per case here.
 - **Stress:** `mise run test:logged -- --name ec-stress-b -- bash -c 'cd apps/backend && bun ../../scripts/test-under-contention.ts --core 13 --burners 6 -- bun test --preload ../../tests/setup-node.ts <seventeen container, pipeline, move, worktree and native-agent owners, this one included> --rerun-each=2 --parallel=1'` at host load about 80: 1,139 passed, 1 failed — `git fsmonitor > fixture repositories inherit fsmonitor off from the test preload` on its second rerun, which fails the same way without contention and with the unchanged file (`git-fsmonitor.test.ts` is not rerun-safe). Fresh processes instead: `mise run test:logged -- --name ec-fsmon-stress -- bash -c 'cd apps/backend && for i in 1 2 3; do bun ../../scripts/test-under-contention.ts --core 13 --burners 6 -- bun test --preload ../../tests/setup-node.ts ./src/core/git/fsmonitor.test.ts --parallel=1 || exit 1; done'` passed 3 of 3.
-- **Base:** `a8b89f154` (working tree; flake sweep of 2026-11-15).
+
+## Earlier fsmonitor measurements and verification base
+
+The original fsmonitor change (`cddc3e004`) measured the per-command cost noted above.
+
+The stress run used base `a8b89f154` (working tree; flake sweep of 2026-11-15).
 
 ## CI repair review preparation recurrence — 2026-11-17
 
@@ -601,3 +606,109 @@ returned `open`.
   attribution. The changed code records stage activity and does not alter
   the Git subprocess or its configuration. The daemon rejection's cause
   remains unconfirmed.
+
+## Validation test tree review preparation recurrence (2026-12-08)
+
+- **Branch and base**. `test-failure-details-b98a6d999980-r1`, validated commit
+  `34e54914d520578685a33a7569075cb369e7621b`, base
+  `5e0023186b520ba842cd39b9e884014b8a501fd7`. The recurrence check returned
+  `open`.
+- **Command**. `mise run test:logged -- --name review-default-tests -- mise run test`.
+  The workspace group reported 47,282 passes, 246 skips and one failure.
+- **Failure**. `git fsmonitor > project-home status auto-starts and preserves the configured daemon`
+  failed at 11,401.27 ms when the daemon status command rejected after
+  `ProjectGitService.status` returned.
+- **Isolated retry**. Preparation's automatic one-worker run of
+  `bun test ./src/core/git/fsmonitor.test.ts --preload ../../tests/setup-node.ts --only-failures --parallel=1`
+  from `apps/backend` passed in 5.5 s. The sealed package traced an import
+  to the validation service and recorded a named pass on the merge base.
+  The changes are to test evidence collection and the review UI. The
+  daemon rejection's cause remains unconfirmed.
+- **Evidence**. `validation-02.stderr.txt` under
+  `.orkestrator/review-artifacts/review-validation-e58462c3-0bb4-4474-b5f0-072a043dcd46/`.
+
+## Flaky sweep — 2026-12-08 (stays open; diagnostic added)
+
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5.
+- **Finding:** every recorded failure of
+  `project-home status auto-starts and preserves the configured daemon` took
+  11.3–11.9 s. `ProjectGitService.status` reads with
+  `runGitWithFsmonitorFallback` under a 10 s deadline. When that read times
+  out, `retryGitWithoutFsmonitorOnTimeout` reads again with fsmonitor off, which
+  starts no daemon. `status()` then answers normally, and the following
+  `git fsmonitor--daemon status` rejects. That matches the recorded
+  signature: the rejection comes after the service status returned, and it
+  is not Bun's deadline. When the first read runs out of time, the
+  `git fsmonitor--daemon start` it spawned can be killed with the read's
+  process group before the daemon detaches.
+- **Not reproduced on Linux:** the daemon starts well inside the deadline
+  here. Fresh processes of the single test under
+  `mise run test:contention -- --burners 8` passed 6 of 6 (22–26 s each,
+  including startup), and under `--burners 24` passed 4 of 4 (68–73 s each).
+  All recurrences were on the macOS hosts (`/var/folders/…` evidence paths).
+  There the daemon registers an FSEvents stream, and the same host's
+  `fseventsd` was saturated in [5061](5061-real-git-owner-saturated-fseventsd.md),
+  [6613](6613-worktree-watcher-real-control-delivery-deadline.md) and
+  [9821](9821-worktree-watcher-real-in-process-watch-saturated-fseventsd.md).
+- **Change:** the daemon assertion includes the deadline if the initial
+  porcelain status read timed out and retried with fsmonitor off. Auxiliary
+  Git lookups do not contribute to that diagnostic. During the original sweep,
+  forcing a 1 ms deadline on the initial status read exposed the fallback.
+  The complete owner passed alone (25 pass) before review.
+- **Needed:** on the next macOS recurrence, read that message. If it names a
+  timed-out read, the cause is the daemon's startup against the 10 s status
+  deadline. The fix is then a product decision: start the daemon outside the
+  status read, or give its first start its own budget. If the diagnostic is absent, capture the
+  daemon log to see what happened during or after startup.
+
+## Resolution (2026-12-08): the project-home daemon start
+
+This covers the variant every recurrence since 2026-11-11 has shown:
+`project-home status auto-starts and preserves the configured daemon`
+failing when `git fsmonitor--daemon status` rejects after the service's
+status returns. The earlier deadline timeouts were resolved on 2026-11-15.
+
+- **Root cause:** the test assumed git's daemon is already watching when
+  `ProjectGitService.status` returns, which holds only when the first
+  `git status` finishes. Every recorded failure took 11.3 to 11.9 s: the
+  service's 10 s deadline on that first read (`readStatus` in
+  `project-git-service.ts`), then a fast retry with `core.fsmonitor=false`
+  (`retryGitWithoutFsmonitorOnTimeout`). On a loaded host git's own start of
+  the daemon (`fsmonitor--daemon start`, which waits up to git's 60 s start
+  timeout for the daemon to listen) outlasted that deadline. The service then
+  correctly fell back, and the test checked the daemon at once, while it was
+  still starting. The daemon itself is not lost: it detaches into its own
+  session, and on Linux (git 2.56.0) a SIGTERM to the timed-out read's process
+  group 1 ms or more after `git status` starts left it running and then
+  watching (checked here by hand with `setsid git status` and
+  `kill -TERM -- -<pgid>`).
+- **Fix:** `apps/backend/src/core/git/fsmonitor.test.ts`. The case records
+  each working-tree status read the service makes. It asserts that the first
+  read consults fsmonitor (`fsmonitorDisabled: false`), which is the product's
+  part. It then waits up to 30 s for the daemon to report watching
+  (`daemonWatchingWithin`) instead of assuming it already does, and on failure
+  prints the status reads and whether each timed out. The service's deadlines
+  and the other assertions are unchanged.
+- **Merged with main's diagnostic:** merging `origin/main` brought the
+  2026-12-08 sweep's porcelain-timeout diagnostic (above) into the same case.
+  Both are kept: the wait failure message names whether the initial porcelain
+  read timed out and retried with fsmonitor off, followed by the recorded
+  status reads.
+
+## Verification (2026-12-08)
+
+- **Reproduced:** yes, by injection on Linux, where the case passes alone and
+  under 12-burner single-core contention (11.5 s). A copy whose first status
+  read threw a timed-out `CommandFailedError` while the daemon was started
+  1 s later failed with the old immediate check, in 120.60 ms with the
+  recorded signature (`expect(received).resolves.toContain(expected)` on
+  `fsmonitor--daemon status`), and passed with the new wait (4.48 s). The
+  recorded failures were all on loaded macOS hosts; no macOS run was made for
+  this change.
+- **Stress:** `mise run test:logged -- --name fsmonitor-1253-stress -- bash -c 'cd apps/backend && for i in 1 2 3 4 5; do bun ../../scripts/test-under-contention.ts --core 11 --burners 6 -- bun test --preload ../../tests/setup-node.ts ./src/core/git/fsmonitor.test.ts --parallel=1 || exit 1; done'`
+  passed 5 of 5 (exit 0, 62.0 s) on omarchy-hp (Linux x64), base
+  `922113751`. Fresh processes, because `--rerun-each` breaks
+  `fixture repositories inherit fsmonitor off from the test preload`.
+- **If it recurs:** the failure now says whether the first read timed out. A
+  daemon that never watches within 30 s after a timed-out read would mean git
+  lost the start, which is a different cause.

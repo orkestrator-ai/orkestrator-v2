@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { INNER_SEEK_EVENT, TranscriptScrollController } from "./transcript-scroll-controller";
+import {
+  INNER_SEEK_EVENT,
+  MIN_FRAMES_BEFORE_DEADLINE,
+  TranscriptScrollController,
+  type OperationBudget,
+} from "./transcript-scroll-controller";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 
 const disposals: Array<() => void> = [];
@@ -8,7 +13,7 @@ afterEach(() => {
 });
 
 /** One measured row with controllable reflow and native scroll movement. */
-function harness() {
+function harness(budget?: OperationBudget) {
   let top = 4400;
   let height = 5000;
   let rowTop = 2000;
@@ -32,13 +37,16 @@ function harness() {
     ({ top: rowTop - top, bottom: rowTop - top + 200, height: 200 }) as DOMRect;
   document.body.appendChild(scroller);
   const scrollToIndex = mock((_location: unknown) => {});
-  const controller = new TranscriptScrollController({
-    current: {
-      scrollToIndex,
-      scrollTo: mock(() => {}),
-      cancelPendingNavigation: mock(() => {}),
+  const controller = new TranscriptScrollController(
+    {
+      current: {
+        scrollToIndex,
+        scrollTo: mock(() => {}),
+        cancelPendingNavigation: mock(() => {}),
+      },
     },
-  });
+    { budget },
+  );
   controller.attachScroller(scroller);
   disposals.push(() => {
     controller.dispose();
@@ -758,6 +766,77 @@ describe("transcript reading ownership", () => {
     expect(view.controller.diagnostics().lastOutcome).toBe("unresolved");
   });
 
+  /** Frames 190 ms apart, as a starved renderer delivered them (flake 10128). */
+  function slowFrames() {
+    let clock = 1_000;
+    const nowSpy = spyOn(performance, "now").mockImplementation(() => clock);
+    disposals.push(() => nowSpy.mockRestore());
+    const frame = controlledFrames();
+    return (measure: (() => void) | null) => {
+      clock += 190;
+      measure?.();
+      frame();
+    };
+  }
+
+  test("slow frames do not end a navigation that is still converging", () => {
+    const slowFrame = slowFrames();
+    const view = harness();
+    const measure = () => {
+      // The rows above keep measuring, so the target has not held still yet.
+      view.changeHeightAbove(10);
+      view.controller.notifyLayout("resize");
+    };
+    expect(
+      view.controller.navigateTo({ kind: "row", index: 5, key: "k5", offsetPx: 80 }, "history"),
+    ).toBe(true);
+    // Six frames take 1,140 ms, past the 750 ms deadline.
+    for (let index = 0; index < 6; index += 1) slowFrame(measure);
+    expect(view.controller.currentOwner).toBe("history");
+    for (let index = 0; index < 4 && view.controller.currentOwner; index += 1) slowFrame(null);
+    expect(view.controller.currentOwner).toBeNull();
+    expect(view.controller.diagnostics().lastOutcome).toBe("converged");
+    expect(view.row.getBoundingClientRect().top).toBe(80);
+  });
+
+  test("slow frames still end a navigation that never settles once it has had its frames", () => {
+    const slowFrame = slowFrames();
+    const view = harness();
+    expect(
+      view.controller.navigateTo({ kind: "row", index: 5, key: "k5", offsetPx: 80 }, "history"),
+    ).toBe(true);
+    let frames = 0;
+    while (view.controller.currentOwner && frames < 30) {
+      slowFrame(() => {
+        view.changeHeightAbove(10);
+        view.controller.notifyLayout("resize");
+      });
+      frames += 1;
+    }
+    expect(frames).toBe(MIN_FRAMES_BEFORE_DEADLINE);
+    expect(view.controller.diagnostics().lastOutcome).toBe("expired");
+  });
+
+  test("slow frames respect a custom frame limit below the deadline minimum", () => {
+    const slowFrame = slowFrames();
+    const view = harness({ maxFrames: 3, maxMs: 100 });
+    const measure = () => {
+      view.changeHeightAbove(10);
+      view.controller.notifyLayout("resize");
+    };
+    expect(
+      view.controller.navigateTo({ kind: "row", index: 5, key: "k5", offsetPx: 80 }, "history"),
+    ).toBe(true);
+    // Each frame takes 190 ms, so the deadline has passed by the first frame.
+    slowFrame(measure);
+    expect(view.controller.currentOwner).toBe("history");
+    slowFrame(measure);
+    expect(view.controller.currentOwner).toBe("history");
+    slowFrame(measure);
+    expect(view.controller.currentOwner).toBeNull();
+    expect(view.controller.diagnostics().lastOutcome).toBe("expired");
+  });
+
   test("scrollbar movement after completed find invalidates late match refinement", async () => {
     const view = harness();
     expect(
@@ -871,9 +950,10 @@ function hideableHarness(initialTop: number) {
       top = value;
       deliverScroll();
     },
-    hide() {
+    /** Hide; `resize: false` stops before the resize delivery that reports it. */
+    hide(options: { resize?: boolean } = {}) {
       shown = false;
-      deliverResize();
+      if (options.resize !== false) deliverResize();
     },
     /** Show again; the engine either keeps the offset or clamps it and fires `scroll`. */
     show(clampTo?: number, options: { width?: number; scroll?: boolean } = {}) {
@@ -933,6 +1013,45 @@ describe("an offset across a hide", () => {
     expect(view.scroller.scrollTop).toBe(4070);
     expect(view.controller.currentOwner).toBeNull();
     expect(view.controller.diagnostics().operationsStarted).toBe(before.operationsStarted + 1);
+    expect(view.controller.wantsFollow).toBe(false);
+  });
+
+  // A scroll queued while shown is dispatched after the hide, before the
+  // resize delivery that reports it. Virtuoso's listener rendered the first
+  // rows for its zeroes, and the controller kept 0 as the offset to put back
+  // (flake 9981).
+  test("a scroll dispatched after the hide reaches no scroller listener", () => {
+    const view = hideableHarness(4400);
+    view.readTo(3800);
+    const virtualizer = mock(() => {});
+    view.scroller.addEventListener("scroll", virtualizer);
+    view.hide({ resize: false });
+    view.deliverScroll();
+    expect(virtualizer).not.toHaveBeenCalled();
+    view.deliverResize();
+    view.show(3334);
+    expect(virtualizer).toHaveBeenCalledTimes(1);
+    expect(view.scroller.scrollTop).toBe(3800);
+    expect(view.controller.diagnostics().writes).toBe(1);
+    expect(view.controller.wantsFollow).toBe(false);
+  });
+
+  // Virtuoso's listener on the scroller can run before the controller's. Read
+  // at the clamped offset, it rendered a row it had not measured there, and
+  // the list stayed short until that row was measured, so the offset put back
+  // was clamped again (flake 9981).
+  test("the virtualizer reads the offset put back, not the engine's clamp", () => {
+    const view = hideableHarness(4400);
+    const seen: number[] = [];
+    view.controller.attachScroller(null);
+    view.scroller.addEventListener("scroll", () => seen.push(view.scroller.scrollTop));
+    view.controller.attachScroller(view.scroller);
+    view.readTo(3800);
+    view.hide();
+    view.show(3334);
+    expect(seen).toEqual([3800, 3800]);
+    expect(view.scroller.scrollTop).toBe(3800);
+    expect(view.controller.diagnostics().writes).toBe(1);
     expect(view.controller.wantsFollow).toBe(false);
   });
 

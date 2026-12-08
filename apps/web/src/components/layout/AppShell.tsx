@@ -6,7 +6,7 @@ import { Sidebar } from "./Sidebar";
 import { ActionBar } from "./ActionBar";
 import { OpenFileDialog } from "./OpenFileDialog";
 import { KeyboardShortcutsDialog } from "./KeyboardShortcutsDialog";
-import { FilesPanel } from "@/components/files-panel";
+import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { useEnvironmentStore } from "@/stores/environmentStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -29,11 +29,12 @@ import { useRemoteMachineView } from "@/components/federation/useMachineViews";
 import { AgentInfoButton } from "./AgentInfoButton";
 import { SystemUsageIndicator } from "./SystemUsageIndicator";
 import { TitleBarConnectionSwitcher } from "./TitleBarConnectionSwitcher";
+import { TitleBarStartupStatus } from "./TitleBarStartupStatus";
 import { HostPark, HostSlot } from "./HostSlot";
 import { AppDialogHost } from "./AppDialogHost";
 import { GlobalSettingsHost } from "./GlobalSettingsHost";
 import { useStartupIdlePreloads } from "./startup-preloads";
-import { BugReportSheetHost } from "@/components/bug-report/BugReportSheet";
+import { LazyBugReportSheetHost } from "@/components/bug-report/LazyBugReportSheetHost";
 import { DebugBuildDialogHost } from "@/components/debug-build/DebugBuildDialog";
 import { RemoteWorkspaceRegion } from "@/components/federation/RemoteWorkspaceRegion";
 import { NodeTitleBarAgentInfo, NodeTitleBarUsage, useShownInTreeNode } from "./ShownNodeTitleBar";
@@ -201,7 +202,7 @@ export function AppShell({ children }: AppShellProps) {
       <AppDialogHost />
       <GlobalSettingsHost />
       {/* This node's sheet, and an in-tree node's on its scope (plan item 5003). */}
-      <BugReportSheetHost />
+      <LazyBugReportSheetHost />
       {/* The debug button's dialog, on the scope of the environment's node. */}
       <DebugBuildDialogHost />
       <HostPark parkRef={contentParkRef} />
@@ -218,7 +219,8 @@ export function AppShell({ children }: AppShellProps) {
           centralPanelStyle={centralPanelThemeVars}
           actionBar={<ActionBar presentation="grid" />}
           agentInfoButton={
-            <div className="flex items-center gap-1">
+            <div className="flex min-w-0 items-center gap-1">
+              <TitleBarStartupStatus compact />
               <TitleBarConnectionSwitcher compact />
               {shownInTree ? (
                 <NodeTitleBarAgentInfo scope={shownInTree.scope} mobile />
@@ -229,7 +231,7 @@ export function AppShell({ children }: AppShellProps) {
           }
           sidebar={<Sidebar />}
           filesPanel={
-            remoteShown ? <div ref={setMobileRemoteFiles} className="h-full" /> : <FilesPanel />
+            remoteShown ? <div ref={setMobileRemoteFiles} className="h-full" /> : <LazyFilesPanel />
           }
           initialSidebarOpen={!desktopShown}
           onTitleBarMouseDown={handleTitleBarMouseDown}
@@ -278,6 +280,8 @@ export function AppShell({ children }: AppShellProps) {
               style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               onMouseDown={(event) => event.stopPropagation()}
             >
+              {/* A startup check in progress (UI-performance item 2002). */}
+              <TitleBarStartupStatus />
               <TitleBarConnectionSwitcher />
               {/*
                 Another node's workspace reports its agent and machine, so
@@ -375,7 +379,7 @@ export function AppShell({ children }: AppShellProps) {
                   maxSize={FILES_PANEL_MAX_SIZE}
                   panelRef={filesPanelRef}
                 >
-                  <FilesPanel />
+                  <LazyFilesPanel />
                 </ResizablePanel>
               </>
             )}

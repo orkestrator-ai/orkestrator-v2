@@ -24,12 +24,22 @@
  * a Bun test, or runs no tests fails the command, even when Bun exited 0.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, type Dirent } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type Dirent,
+} from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { checkPatchedDependencies } from "../tests/source-guards/patched-dependencies";
 import { isRootNodeTestFile, ROOT_NODE_TEST_ENV } from "./root-test-sets";
-import { SLOW_TESTS } from "./test-tiers";
+import { junitReportPath } from "./test-report-dir";
+import { CONTENTION_SENSITIVE_TESTS, SLOW_TESTS } from "./test-tiers";
 
 const repositoryRoot = path.resolve(import.meta.dir, "..");
 
@@ -153,6 +163,20 @@ export function isSlowTestFile(file: string, owner: TestSuiteOwner): boolean {
   const relative = ownerRelative(file, owner);
   return (SLOW_TESTS[owner.directory] ?? []).some((pattern) =>
     new Bun.Glob(pattern).match(relative),
+  );
+}
+
+/**
+ * Whether a repository-relative file is contention-sensitive: in the slow tier
+ * or listed in `CONTENTION_SENSITIVE_TESTS` (`test-tiers.ts`).
+ */
+export function isContentionSensitiveTestFile(file: string, owner: TestSuiteOwner): boolean {
+  const relative = ownerRelative(file, owner);
+  return (
+    isSlowTestFile(file, owner) ||
+    (CONTENTION_SENSITIVE_TESTS[owner.directory] ?? []).some((pattern) =>
+      new Bun.Glob(pattern).match(relative),
+    )
   );
 }
 
@@ -514,6 +538,26 @@ export const rootSuiteOwner = (discoveryPaths: readonly string[] = ["."]): TestS
 });
 
 /** Runs the focused files; returns the process exit status. */
+/**
+ * In review validation, leaves a copy of a suite's JUnit report in the
+ * worker's report folder so the Tests table lists each test
+ * (`test-report-dir.ts`). Best effort: the copy never fails the run.
+ */
+function keepReviewReport(
+  env: NodeJS.ProcessEnv,
+  owner: string,
+  xml: string,
+  reporterCwd: string,
+): void {
+  const outfile = junitReportPath(env, `files-${owner === "." ? "root" : owner}`, reporterCwd);
+  if (!outfile) return;
+  try {
+    writeFileSync(outfile, xml, { flag: "wx", mode: 0o600 });
+  } catch {
+    // The worker then falls back to the test lines the command printed.
+  }
+}
+
 export async function runFocusedTests(
   argv: readonly string[],
   dependencies: FocusedRunnerDependencies,
@@ -534,6 +578,13 @@ export async function runFocusedTests(
   }
   const owners = loadTestSuiteOwners(dependencies.root);
   const runs = planFocusedRuns(selection.files, owners, rootSuiteOwner(), bunFlags);
+  const patchProblems = checkPatchedDependencies(dependencies.root, {
+    directories: [...new Set(runs.map(({ owner }) => owner.directory))],
+  });
+  if (patchProblems.length > 0) {
+    log(`FAIL: patched-dependencies\n${patchProblems.join("\n")}`);
+    return 1;
+  }
   const env: NodeJS.ProcessEnv = { ...dependencies.env };
   // Bun defaults NODE_ENV to "test" only when it is unset; an inherited
   // "production" loads React's production build, which has no `act`.
@@ -574,6 +625,7 @@ export async function runFocusedTests(
       // Stopped by a signal: report what ran and start nothing more.
       if (status > 128) interrupted = true;
       const xml = dependencies.readReport(report);
+      if (xml !== undefined) keepReviewReport(env, run.owner.directory, xml, cwd);
       const counts = xml === undefined ? undefined : parseJunitFileCounts(xml);
       if (counts === undefined)
         log(`Bun wrote no per-file report for ${run.owner.directory} (exit ${status}).`);

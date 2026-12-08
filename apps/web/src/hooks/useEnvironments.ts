@@ -1,4 +1,4 @@
-import { drainProjectHomeEnsures } from "@/hooks/useFilesPanel";
+import { drainProjectHomeEnsures } from "@/lib/project-home-ensures";
 // Hook for managing environment operations with Electron backend
 import { useCallback, useEffect, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -6,8 +6,8 @@ import {
   environmentRenamedEvent,
   environmentSetupCompleteEvent,
   environmentSetupStartedEvent,
-  nativeAgentAsyncQuestionEvent,
-} from "@orkestrator/protocol/contract/domains/events";
+} from "@orkestrator/protocol/contract/domains/environments/events";
+import { nativeAgentAsyncQuestionEvent } from "@orkestrator/protocol/contract/domains/native-sessions/events";
 import { NATIVE_EVENT_STREAM_CONNECTED_EVENT, type UnlistenFn } from "@/lib/native/events";
 import { toast } from "sonner";
 import type { StoreApi } from "zustand";
@@ -19,6 +19,8 @@ import { formatErrorContext, useErrorDialogStore } from "@/stores/errorDialogSto
 import { paneLayoutStore, getAllLeaves } from "@/stores/paneLayoutStore";
 import { createSessionKey as createNativeSessionKey } from "@/lib/utils";
 import type { EnvironmentLaunchBase } from "@/lib/launch-base";
+import { isEnvironmentCreateConfiguring } from "@/stores/environmentCreateStore";
+import type { CreateEnvironmentLaunch } from "@/lib/backend/projects-environments";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { getNativeAgentData } from "@/types/paneLayout";
 import { useSessionStore } from "@/stores/sessionStore";
@@ -26,7 +28,14 @@ import { uiStore } from "@/stores/uiStore";
 import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createFilesSessionsApi } from "@/lib/backend/files-sessions";
-import { createProjectsEnvironmentsApi } from "@/lib/backend/projects-environments";
+import {
+  createProjectsEnvironmentsApi,
+  UNKNOWN_LIST_REVISION,
+  type ConditionalListRead,
+  type ListRevisionKnowledge,
+} from "@/lib/backend/projects-environments";
+import { listCacheOpening } from "@/lib/list-cache-opening";
+import { listCacheClearEpoch, listPartRevisionFor, recordListPart } from "@/lib/list-revisions";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { appCommandScope, defineScopedSlot, listenInScope } from "@/lib/node-scope-slots";
@@ -217,13 +226,54 @@ function environmentsApi(scope: NodeScope) {
     | "getEnvironment"
     | "getEnvironmentSnapshot"
     | "getEnvironmentSnapshots"
+    | "getEnvironmentSnapshotsConditional"
     | "getEnvironments"
+    | "getEnvironmentsConditional"
     | "reorderEnvironments"
     | "startEnvironment"
     | "startEnvironmentInBackground"
     | "stopEnvironment"
     | "syncEnvironmentStatus"
   >(scope, createProjectsEnvironmentsApi, backend);
+}
+
+function sameRows(a: readonly Environment[], b: readonly Environment[]): boolean {
+  return a.length === b.length && a.every((row, index) => row === b[index]);
+}
+
+/**
+ * One project's environment list for `loadEnvironments`: conditionally on the
+ * revision its held rows were read at (plan item 2005, PL-1), so an unchanged
+ * project costs no body and keeps its rows; unknown, the read learns the
+ * revision. An `unchanged` answer whose rows were written locally during the
+ * read is not taken as theirs: the list is read again in full.
+ */
+async function readProjectEnvironments(
+  scope: NodeScope,
+  api: ReturnType<typeof environmentsApi>,
+  projectId: string,
+  reconcileStatus: boolean,
+): Promise<{ rows: Environment[]; knowledge: ListRevisionKnowledge | null }> {
+  const conditional: unknown = reconcileStatus
+    ? api.getEnvironmentsConditional
+    : api.getEnvironmentSnapshotsConditional;
+  const full = () =>
+    reconcileStatus ? api.getEnvironments(projectId) : api.getEnvironmentSnapshots(projectId);
+  // A suite's partial backend double may not have the conditional read.
+  if (typeof conditional !== "function") return { rows: await full(), knowledge: null };
+  const read = conditional as (
+    projectId: string,
+    known: ListRevisionKnowledge,
+  ) => Promise<ConditionalListRead<Environment>>;
+  const environments = scope.store(environmentStore);
+  const held = environments.getState().getEnvironmentsByProjectId(projectId);
+  const known = listPartRevisionFor(scope, "environment", projectId, held);
+  const answer = await read(projectId, known ?? UNKNOWN_LIST_REVISION);
+  if (answer.status === "changed") return { rows: answer.rows, knowledge: answer.knowledge };
+  if (sameRows(environments.getState().getEnvironmentsByProjectId(projectId), held)) {
+    return { rows: held, knowledge: { generation: answer.generation, revision: answer.revision } };
+  }
+  return { rows: await full(), knowledge: null };
 }
 
 function getEnvironmentCreationState(
@@ -928,6 +978,11 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
   const loadEnvironments = useCallback(
     async (pid: string, options: LoadEnvironmentsOptions = {}) => {
       const { silent = false, reconcileStatus = true } = options;
+      // A reload opening its sealed list cache fills the rows and revision
+      // this read names (bounded; at once when there is nothing to open).
+      const opening = listCacheOpening(scope);
+      if (opening) await opening;
+      if (scope.disposed) return;
       const node = environmentNode(scope);
       const api = environmentsApi(scope);
       const creationGeneration = getEnvironmentCreationState(node, pid).generation;
@@ -956,9 +1011,13 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       }
       try {
         const attemptRevisions = lifecycleAttemptRevisions(node);
-        const envs = reconcileStatus
-          ? await api.getEnvironments(pid)
-          : await api.getEnvironmentSnapshots(pid);
+        const clearEpoch = listCacheClearEpoch(scope.nodeId);
+        const { rows: envs, knowledge } = await readProjectEnvironments(
+          scope,
+          api,
+          pid,
+          reconcileStatus,
+        );
         const currentCreationState = getEnvironmentCreationState(node, pid);
         const snapshotIsCurrent =
           currentCreationState.activeCreations === 0 &&
@@ -1000,6 +1059,17 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
           );
           cleanupSubscriptionsRemovedByProjectSnapshot(pid, next, scope);
           mergeEnvironmentsForProject(pid, next, true);
+          // The revision describes the project's rows only when they are the
+          // answer exactly: nothing added locally during the read or dropped
+          // as deleted meanwhile (plan item 2005, PL-1).
+          recordListPart(
+            scope,
+            "environment",
+            pid,
+            addedDuringRead.length === 0 && surviving.length === envs.length ? knowledge : null,
+            node.environments.getState().getEnvironmentsByProjectId(pid),
+            clearEpoch,
+          );
           reconcileNodeLifecycleErrors(node);
         }
       } catch (err) {
@@ -1035,6 +1105,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       buildPipelineId?: string,
       worktreeBaseDir?: string,
       launchBase?: EnvironmentLaunchBase,
+      launch?: CreateEnvironmentLaunch,
     ) => {
       const node = environmentNode(scope);
       beginEnvironmentCreation(node, pid);
@@ -1042,7 +1113,7 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       setError(null);
       try {
         const api = environmentsApi(scope);
-        const environment = launchBase
+        const environment = launch
           ? await api.createEnvironment(
               pid,
               name,
@@ -1054,18 +1125,32 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
               buildPipelineId,
               worktreeBaseDir,
               launchBase,
+              launch,
             )
-          : await api.createEnvironment(
-              pid,
-              name,
-              networkAccessMode,
-              initialPrompt,
-              portMappings,
-              environmentType,
-              namingPrompt,
-              buildPipelineId,
-              ...(worktreeBaseDir ? [worktreeBaseDir] : []),
-            );
+          : launchBase
+            ? await api.createEnvironment(
+                pid,
+                name,
+                networkAccessMode,
+                initialPrompt,
+                portMappings,
+                environmentType,
+                namingPrompt,
+                buildPipelineId,
+                worktreeBaseDir,
+                launchBase,
+              )
+            : await api.createEnvironment(
+                pid,
+                name,
+                networkAccessMode,
+                initialPrompt,
+                portMappings,
+                environmentType,
+                namingPrompt,
+                buildPipelineId,
+                ...(worktreeBaseDir ? [worktreeBaseDir] : []),
+              );
         // The backend records lastEnvironmentType in the same command and
         // announces a config change, which store-resource-sync refetches.
         addEnvironmentToStore(environment);
@@ -1211,6 +1296,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       const existingEnv = node.environments
         .getState()
         .environments.find((env) => env.id === environmentId);
+      if (isEnvironmentCreateConfiguring(environmentId)) {
+        throw new Error("Environment setup is still saving its launch settings.");
+      }
       if (!existingEnv) {
         log.warn("start.unknown-environment", { environmentId });
       }

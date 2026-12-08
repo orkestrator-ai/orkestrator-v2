@@ -9,6 +9,10 @@ import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { FILES_PANEL_DEFAULT_WIDTH_PX, useFilesPanelChromeStore } from "./filesPanelChromeStore";
 import {
   filesPanelStore,
+  isOptimisticallyRemoved,
+  MAX_RETAINED_FILES_VIEWS,
+  optimisticallyRemovedPaths,
+  withoutRemovedNodes,
   mergePersistedFilesPanelState as merge,
   type FilesPanelState,
 } from "./filesPanelStore";
@@ -256,4 +260,120 @@ test("a stored value from before the split restores folders and leaves the width
   expect(restored.expandedFolders).toEqual(["src"]);
   expect("panelWidth" in restored).toBe(false);
   expect("collapsedFolders" in restored).toBe(false);
+});
+
+test("showing another key keeps the shown view and restores the other's (plan item 2003)", () => {
+  const treeA = [{ name: "a.txt", path: "a.txt", isDirectory: false }];
+  const changesA = [
+    { path: "a.txt", filename: "a.txt", directory: "", status: "M", additions: 1, deletions: 0 },
+  ];
+  const state = store.getState();
+  state.showFilesView("A");
+  state.setFileTree(treeA, "tree-a");
+  state.setChanges(changesA, "changes-a");
+  state.setFolderExpanded("dir", true);
+  const token = state.beginFolderLoad("A", "dir", false)!;
+  expect(state.finishFolderLoad("A", "dir", token, { children: [], truncated: false }, "d")).toBe(
+    true,
+  );
+
+  // B has nothing kept: nothing of A is shown for it.
+  state.showFilesView("B");
+  expect(store.getState()).toMatchObject({
+    fileSubtreeKey: "B",
+    fileTree: [],
+    hasFileTree: false,
+    changes: [],
+    hasChanges: false,
+    fileSubtrees: {},
+    fileTreeDigest: null,
+  });
+  // A read for A that lands now is fenced off.
+  expect(state.beginFolderLoad("A", "dir", true)).toBeNull();
+
+  state.showFilesView("A");
+  expect(store.getState()).toMatchObject({
+    fileSubtreeKey: "A",
+    fileTree: treeA,
+    hasFileTree: true,
+    changes: changesA,
+    fileSubtrees: { dir: { children: [], truncated: false } },
+    fileSubtreeDigests: { dir: "d" },
+  });
+  expect(store.getState().fileTreeDigest).toEqual({ value: "tree-a", of: treeA });
+  // Showing the key already shown changes nothing.
+  const before = store.getState();
+  state.showFilesView("A");
+  expect(store.getState()).toBe(before);
+});
+
+test("a digest is dropped by any write that does not carry one", () => {
+  const state = store.getState();
+  state.showFilesView("A");
+  state.setFileTree([], "empty");
+  expect(store.getState().fileTreeDigest?.value).toBe("empty");
+  state.setFileTree([]);
+  expect(store.getState().fileTreeDigest).toBeNull();
+  expect(store.getState().hasFileTree).toBe(true);
+});
+
+test("forgetting a key drops its shown and kept views", () => {
+  const state = store.getState();
+  state.showFilesView("A");
+  state.setFileTree([{ name: "a", path: "a", isDirectory: false }], "a");
+  state.showFilesView("B");
+  state.setFileTree([{ name: "b", path: "b", isDirectory: false }], "b");
+  state.forgetFilesView("A");
+  expect(store.getState().retainedViews.has("A")).toBe(false);
+  expect(store.getState().fileTree).toHaveLength(1);
+  state.forgetFilesView("B");
+  expect(store.getState()).toMatchObject({ fileSubtreeKey: "B", fileTree: [], hasFileTree: false });
+});
+
+test("the kept views are bounded, least recently shown dropped first", () => {
+  const state = store.getState();
+  const keys = Array.from({ length: MAX_RETAINED_FILES_VIEWS + 2 }, (_, index) => `K${index}`);
+  for (const id of keys) {
+    state.showFilesView(id);
+    state.setFileTree([], id);
+  }
+  // Showing K0 back would need it kept; K0 fell out, K1 is the oldest kept.
+  expect([...store.getState().retainedViews.keys()]).toEqual(keys.slice(1, -1));
+  state.showFilesView("K1");
+  expect(store.getState().hasFileTree).toBe(true);
+  state.showFilesView("K0");
+  expect(store.getState().hasFileTree).toBe(false);
+  expect(store.getState().retainedViews.size).toBe(MAX_RETAINED_FILES_VIEWS);
+});
+
+test("optimistic removals hide paths only from the target they were made on (FB-10c)", () => {
+  store.getState().resetFileSubtrees("env-a");
+  const revert = store
+    .getState()
+    .hideFilesOptimistically({ key: "env-a", paths: ["src/a.ts"], fromTree: false });
+  store.getState().hideFilesOptimistically({ key: "env-a", paths: ["docs"], fromTree: true });
+  store.getState().hideFilesOptimistically({ key: "env-b", paths: ["other.ts"], fromTree: true });
+
+  expect(optimisticallyRemovedPaths(store.getState(), "changes")).toEqual(["src/a.ts", "docs"]);
+  expect(optimisticallyRemovedPaths(store.getState(), "tree")).toEqual(["docs"]);
+  const removed = optimisticallyRemovedPaths(store.getState(), "tree");
+  expect(isOptimisticallyRemoved("docs/guide.md", removed)).toBe(true);
+  expect(isOptimisticallyRemoved("docs-old/guide.md", removed)).toBe(false);
+  expect(
+    withoutRemovedNodes(
+      [
+        { name: "docs", path: "docs", isDirectory: true, children: [] },
+        {
+          name: "src",
+          path: "src",
+          isDirectory: true,
+          children: [{ name: "a.ts", path: "src/a.ts", isDirectory: false }],
+        },
+      ],
+      removed,
+    ).map((node) => node.path),
+  ).toEqual(["src"]);
+
+  store.getState().releaseOptimisticRemoval(revert);
+  expect(optimisticallyRemovedPaths(store.getState(), "changes")).toEqual(["docs"]);
 });

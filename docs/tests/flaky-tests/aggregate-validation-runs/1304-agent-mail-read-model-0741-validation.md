@@ -1,7 +1,7 @@
 # Agent mail read model (todo 0741) branch validation
 
 - **ID:** 1304
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-29
 - **Branch:** `todo-0741-backend-responsiveness-bdd17f8d7880`, base
   `79f3bc97e`. The branch changes the agent mail store
@@ -90,3 +90,31 @@ The post-aggregate isolated terminal-owner rerun used the same
 logged). Evidence: `orkestrator-test-run.yg7qQY` under the host temporary
 directory. This owner remains non-green in this repair; no new cause or
 resolution is claimed.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** each failure is a flake already tracked by its owning case
+  (the Codex catalogue settling race, the Codex sub-agent cold-restart wait,
+  the preview setup terminal's 20 s wait and the rich-content sibling ledger),
+  and the control-MCP leaf-node drain was a starved deadline of Bun's 5 s
+  default. `apps/backend/tests/standalone.test.ts` failed in an accidental
+  package run because `apps/backend/dist/main.js` was not built, a setup
+  failure, not a flake.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`), which covers the
+  leaf-node drain; otherwise none in this change.
+- **Owning cases:**
+  - `a cold app-server child > two pre-plugin answers stay stale until late plugins are observed and confirmed` (`bridges/codex-bridge/src/commands/codex-command-catalogue.test.ts`): [9889](../agent-bridges/9889-codex-command-catalogue-stale-race.md) (resolved).
+  - `each child keeps one card, its transcript and status across a fresh backend and a cold restart` (`apps/backend/tests/codex-subagent-cards.test.ts`): [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md) (open).
+  - `the spawned local setup terminal is a managed root until it exits` (`apps/backend/src/core/previews/terminal-roots.test.ts`): [1306](../previews-annotations-and-gateway/1306-preview-setup-terminal-root-timeout.md) (resolved).
+  - `aggregate MCP regressions > legacy and voice lists drain over 200 leaf projects and environments` (`control-mcp-leaf-nodes.test.ts`, now `apps/backend/src/core/control-mcp/leaf-nodes.test.ts`): fixed by `6302f96c6`; also [9900](../backend-services-and-tooling/9900-control-mcp-pagination-fixture-commits.md) (resolved).
+  - The sibling-ledger case in `apps/web/src/lib/chat/rich-conversation-revocation.test.tsx`: [0626](../native-agents-and-transcripts/0626-rich-content-sibling-ledger-aggregate.md) (resolved).
+  - `apps/backend/tests/standalone.test.ts`: not a flake (unbuilt `dist/main.js`; the file is not in the default tier).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

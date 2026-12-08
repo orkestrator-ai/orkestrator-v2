@@ -8,6 +8,8 @@ import {
   uninstallDesktopFake,
 } from "@/test/federation-desktop-fake";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
+import { resetEnvironmentCreateStoreForTests } from "@/stores/environmentCreateStore";
+import { mockToastError } from "../../mocks/sonner";
 import { AppDialogHost } from "@/components/layout/AppDialogHost";
 import { portalStore } from "@/lib/portal/portal-store";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
@@ -348,6 +350,8 @@ describe("HierarchicalSidebar", () => {
     setMobileViewport(false);
     cleanup();
     createEnvironmentMock.mockClear();
+    resetEnvironmentCreateStoreForTests();
+    useAppDialogStore.getState().close();
     forkEnvironmentMock.mockClear();
     updateEnvironmentAgentSettingsMock.mockClear();
     getContainerGitHubCredentialStatusMock.mockClear();
@@ -1587,6 +1591,10 @@ describe("HierarchicalSidebar", () => {
         undefined,
         "containerized",
         "Use this screenshot",
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ pendingAgentLaunch: false }),
       );
       expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled();
       expect(renameEnvironmentFromPromptMock).not.toHaveBeenCalled();
@@ -1611,21 +1619,25 @@ describe("HierarchicalSidebar", () => {
     });
   });
 
-  test("requires confirmation before creating without container GitHub credentials", async () => {
+  test("shows missing container credentials on the new row without blocking create", async () => {
     getContainerGitHubCredentialStatusMock.mockResolvedValueOnce({
       source: "host-cli",
       available: false,
     });
-    renderInAppCommandScope(<HierarchicalSidebar />);
+    createEnvironmentMock.mockImplementationOnce(async () => {
+      environmentsValue = [createdEnvironment];
+      return createdEnvironment;
+    });
+    const view = renderInAppCommandScope(<HierarchicalSidebar />);
 
     fireEvent.click(screen.getByTitle("Create environment"));
     fireEvent.click(await screen.findByRole("button", { name: "Create environment" }));
-
-    expect(await screen.findByText("No GitHub CLI credentials found")).toBeTruthy();
-    expect(createEnvironmentMock).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "Create anyway" }));
     await waitFor(() => expect(createEnvironmentMock).toHaveBeenCalledTimes(1));
+    view.rerender(<HierarchicalSidebar />);
+    expect((await screen.findByTestId("environment-create-notice")).textContent).toBe(
+      "No GitHub CLI credentials found",
+    );
+    expect(screen.queryByRole("button", { name: "Create anyway" }) === null).toBe(true);
   });
 
   test("closes the create dialog before auto-start finishes", async () => {
@@ -1647,11 +1659,11 @@ describe("HierarchicalSidebar", () => {
     await waitFor(() => {
       expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalledWith(
         "env-created",
-        { defaultAgent: "claude", platforms: { claude: { mode: "terminal" } } },
+        undefined,
         true,
         "sonnet",
         undefined,
-        [],
+        undefined,
         // No speed was offered for this launch, so the platform tier decides
         // rather than a one-shot Normal being pinned here.
         undefined,
@@ -1668,7 +1680,7 @@ describe("HierarchicalSidebar", () => {
     resolveStart?.();
   });
 
-  test("disables create controls while environment creation is pending", async () => {
+  test("closes immediately and shows a non-selectable Creating row", async () => {
     let resolveCreate: ((environment: Environment) => void) | undefined;
     createEnvironmentMock.mockImplementationOnce(
       () =>
@@ -1682,18 +1694,23 @@ describe("HierarchicalSidebar", () => {
     const createButton = await screen.findByRole("button", { name: "Create environment" });
     fireEvent.click(createButton);
 
-    await waitFor(() => {
-      expect(createButton.hasAttribute("disabled")).toBe(true);
-      expect(screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled")).toBe(true);
-    });
+    const placeholder = await screen.findByRole("status", { name: "Creating New environment" });
+    expect(screen.queryByRole("dialog") === null).toBe(true);
+    expect(placeholder.hasAttribute("tabindex")).toBe(false);
+    fireEvent.click(placeholder);
+    expect(startEnvironmentMock).not.toHaveBeenCalled();
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBeNull();
 
     await act(async () => {
       resolveCreate?.(createdEnvironment);
       await Promise.resolve();
     });
     await waitFor(() =>
-      expect(screen.queryByText(/^Create Ork \(environment\)/) === null).toBe(true),
+      expect(screen.queryByRole("status", { name: "Creating New environment" }) === null).toBe(
+        true,
+      ),
     );
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe(createdEnvironment.id);
   });
 
   test("persists prompt naming intent before auto-starting", async () => {
@@ -1713,6 +1730,10 @@ describe("HierarchicalSidebar", () => {
         undefined,
         "containerized",
         "Implement billing exports",
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ pendingAgentLaunch: false }),
       );
       expect(startEnvironmentMock).toHaveBeenCalledWith(
         "env-created",
@@ -1724,35 +1745,28 @@ describe("HierarchicalSidebar", () => {
     });
   });
 
-  test("keeps the create dialog open when environment creation fails", async () => {
-    createEnvironmentMock.mockImplementationOnce(async () => {
-      throw new Error("create failed");
-    });
-    const logs = captureLogs();
+  test("reopens the failed draft through the app dialog host after an immediate rejection", async () => {
+    createEnvironmentMock.mockRejectedValueOnce(new Error("create failed"));
+    appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
+    renderInAppCommandScope(
+      <>
+        <HierarchicalSidebar />
+        <AppDialogHost />
+      </>,
+    );
+    fireEvent.click(screen.getByTitle("Create environment"));
+    const prompt = await screen.findByLabelText(/Initial prompt/i);
+    fireEvent.change(prompt, { target: { value: "Restore this prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
 
-    try {
-      renderInAppCommandScope(<HierarchicalSidebar />);
-      fireEvent.click(screen.getByTitle("Create environment"));
-      fireEvent.click(await screen.findByRole("button", { name: "Create environment" }));
-
-      await waitFor(() =>
-        expect(logs.records()).toContainEqual(
-          expect.objectContaining({
-            level: "error",
-            area: "web.environment",
-            event: "create.failed",
-            fields: expect.objectContaining({
-              error: expect.anything(),
-            }),
-          }),
-        ),
-      );
-      expect(screen.getByText(/^Create Ork \(environment\)/)).toBeTruthy();
-      expect(updateEnvironmentAgentSettingsMock).not.toHaveBeenCalled();
-      expect(startEnvironmentMock).not.toHaveBeenCalled();
-    } finally {
-      logs.restore();
-    }
+    expect(await screen.findByText(/The environment was not created/)).toBeTruthy();
+    expect((screen.getByLabelText(/Initial prompt/i) as HTMLTextAreaElement).value).toBe(
+      "Restore this prompt",
+    );
+    expect(updateEnvironmentAgentSettingsMock).not.toHaveBeenCalled();
+    expect(startEnvironmentMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+    await waitFor(() => expect(startEnvironmentMock).toHaveBeenCalledTimes(1));
   });
 
   test("clears and restores the create target when the dialog is cancelled and reopened", async () => {
@@ -1778,6 +1792,10 @@ describe("HierarchicalSidebar", () => {
         undefined,
         "containerized",
         undefined,
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ pendingAgentLaunch: false }),
       ),
     );
   });
@@ -1893,14 +1911,21 @@ describe("HierarchicalSidebar", () => {
               available ? ports : undefined,
               available ? "containerized" : "local",
               undefined,
+              undefined,
+              undefined,
+              undefined,
+              expect.objectContaining({
+                agentSettings: { defaultAgent: "codex", platforms: { codex: { mode: "native" } } },
+                pendingAgentLaunch: false,
+              }),
             );
             expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalledWith(
               createdEnvironment.id,
-              { defaultAgent: "codex", platforms: { codex: { mode: "native" } } },
+              undefined,
               true,
               "gpt-6.1-sol",
               "high",
-              [],
+              undefined,
               undefined,
               "task",
             );
@@ -1980,14 +2005,52 @@ describe("HierarchicalSidebar", () => {
     });
   });
 
+  test("selecting a new local row during setup does not start it", async () => {
+    const local = { ...createdEnvironment, environmentType: "local" as const, containerId: null };
+    createEnvironmentMock.mockImplementationOnce(async () => {
+      environmentsValue = [local];
+      return local;
+    });
+    let finish!: (environment: typeof local & { interactionMode: "task" }) => void;
+    updateEnvironmentAgentSettingsMock.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    const view = renderInAppCommandScope(<HierarchicalSidebar />);
+    fireEvent.click(screen.getByTitle("Create environment"));
+    const prompt = await screen.findByLabelText(/Initial prompt/i);
+    fireEvent.click(screen.getByRole("button", { name: "Local" }));
+    fireEvent.change(prompt, { target: { value: "Use the attached screenshot" } });
+    prompt.focus();
+    document.dispatchEvent(new Event("paste", { bubbles: true, cancelable: true }));
+    await screen.findByAltText(/initial-prompt-/);
+    fireEvent.click(screen.getByRole("button", { name: "Create environment" }));
+
+    await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
+    view.rerender(<HierarchicalSidebar />);
+    fireEvent.click(await screen.findByText(local.name));
+    expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe(local.id);
+    expect(startEnvironmentMock).not.toHaveBeenCalled();
+    await act(async () => finish({ ...local, interactionMode: "task" }));
+    expect(updateEnvironmentAgentSettingsMock.mock.calls[0]?.[5]).toHaveLength(1);
+    expect(startEnvironmentMock).toHaveBeenCalledTimes(1);
+  });
+
   test("does not select or start a partially configured environment", async () => {
     updateEnvironmentAgentSettingsMock.mockImplementationOnce(async () => {
       throw new Error("settings failed");
     });
+    getContainerGitHubCredentialStatusMock.mockResolvedValueOnce({
+      source: "host-cli",
+      available: false,
+    });
+    createEnvironmentMock.mockImplementationOnce(async () => {
+      environmentsValue = [createdEnvironment];
+      return createdEnvironment;
+    });
     const logs = captureLogs();
 
     try {
-      renderInAppCommandScope(<HierarchicalSidebar />);
+      const view = renderInAppCommandScope(<HierarchicalSidebar />);
       fireEvent.click(screen.getByTitle("Create environment"));
       fireEvent.click(await screen.findByRole("button", { name: "Create environment" }));
 
@@ -2003,11 +2066,18 @@ describe("HierarchicalSidebar", () => {
           }),
         ),
       );
+      view.rerender(<HierarchicalSidebar />);
+      expect((await screen.findByTestId("environment-create-notice")).textContent).toBe(
+        "No GitHub CLI credentials found",
+      );
       expect(createEnvironmentMock).toHaveBeenCalledTimes(1);
       expect(updateEnvironmentMock).not.toHaveBeenCalled();
       expect(startEnvironmentMock).not.toHaveBeenCalled();
       expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBeNull();
-      expect(screen.getByText(/^Create Ork \(environment\)/)).toBeTruthy();
+      expect(screen.queryByRole("dialog") === null).toBe(true);
+      expect(mockToastError).toHaveBeenCalledWith("The environment was created but not set up", {
+        description: "settings failed",
+      });
     } finally {
       logs.restore();
     }
@@ -2048,6 +2118,10 @@ describe("HierarchicalSidebar", () => {
         undefined,
         "containerized",
         "Rename after startup",
+        undefined,
+        undefined,
+        undefined,
+        expect.objectContaining({ pendingAgentLaunch: false }),
       );
       expect(renameEnvironmentFromPromptMock).not.toHaveBeenCalled();
       expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-created");

@@ -57,3 +57,44 @@ changed.
   12 pass.
 
 Stays open until a recurrence names its step, or enough clean runs pass.
+
+## Note (2026-12-08, flake sweep): bounds now fit the test timeout
+
+No recurrence of either test in CI failure logs since 2026-11-27. The same
+file's `retry-and-retention` recurred on 2026-12-07 without naming a stage,
+which showed that the bounds added here did not fit together: a 65 s ready
+wait or stage, cleanup commands of up to 65 s each and this 25 s stop could
+exceed the 120 s test timeout, so the named error was lost. Case
+[1001](1001-cli-retry-and-retention-empty-json.md) records the change: the
+scenario tests now give stages and cleanup commands deadlines measured from
+the test's start (65 s and 80 s), leaving room for this stop. The descriptor
+and sanitized-environment tests run no CLI stages, so their ready wait (65 s)
+and stop (25 s) already fit. Still open until a recurrence names its step or
+enough clean runs pass.
+
+## Note (2026-12-08, flake sweep): earlier CI hangs and what file capture does not cover
+
+- **Two earlier occurrences, found in the 2026-12-08 scan of failed CI
+  logs:** `packaged scenario backend receives the sanitized isolated
+  environment` also timed out at 120 s in run 44294184071 (2026-11-18, with
+  `scenario: setup-failure` in the same run) and run 44760117262
+  (2026-11-20). All three of its CI failures predate the 2026-12-03 bounds,
+  and none has occurred since. The full list of CLI scenario failures is in
+  [1001](1001-cli-retry-and-retention-empty-json.md#eof-hang-fix-2026-12-08-the-harness-now-reads-capture-files).
+- **What changed for the scenario stages:** 1001 traces the named CI hangs to
+  Bun losing a child's pipe end-of-file, and the CLI commands now write to
+  capture files, so a stage settles at its exit.
+- **What it does not change here:** this test runs no CLI command. Its waits
+  are `startIsolatedBackend`'s read of the ready line from the backend's
+  stdout pipe and `stop()`'s wait for `exited`. The ready read is still a pipe,
+  because it must see the line while the backend keeps running; a lost
+  readable event there would still stall it. Since 2026-12-03 that stall is
+  bounded (65 s) and named, and `stop()` is bounded (25 s), so a recurrence
+  now fails inside the 120 s timeout with its step. Moving the ready read to a
+  polled capture file would remove the pipe, at the cost of rewriting the
+  fake-clock watchdog tests in `packages/cli/tests/scenario-backend-watchdogs.test.ts`.
+  It was not done in this sweep, because there is no failure since the bounds
+  to show which step stalls.
+- **Status stays open:** close it when a recurrence names its step, or when
+  enough CI runs pass. If a recurrence names the ready read, move it to a
+  capture file.

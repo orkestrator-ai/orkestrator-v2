@@ -246,6 +246,15 @@ export interface ResourceChange {
    */
   cause?: string;
   /**
+   * The one record inside a collection-scoped resource that changed, when the
+   * change touched exactly one (a Kanban ticket's id for a `kanban` change).
+   * Omitted for a bulk change or when the writer does not know. A client may
+   * re-read that record alone; without it, or when coalescing two changes
+   * that name different records, it re-reads the collection. A hint only:
+   * the collection read stays authoritative.
+   */
+  recordId?: string;
+  /**
    * Monotonic per-backend sequence number. Strictly increasing across every
    * resource kind, so a client can order changes and detect that it missed a
    * window without needing per-resource bookkeeping.
@@ -386,6 +395,10 @@ export function isResourceChange(value: unknown): value is ResourceChange {
       (typeof candidate.cause === "string" &&
         candidate.cause.length > 0 &&
         candidate.cause.length <= 64)) &&
+    (candidate.recordId === undefined ||
+      (typeof candidate.recordId === "string" &&
+        candidate.recordId.length > 0 &&
+        candidate.recordId.length <= 4_096)) &&
     typeof candidate.revision === "number" &&
     Number.isSafeInteger(candidate.revision) &&
     candidate.revision > 0

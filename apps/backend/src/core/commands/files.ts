@@ -139,6 +139,36 @@ function sortFileTree(nodes: FileTreeNode[]): FileTreeNode[] {
 }
 
 /**
+ * The files panel's view of a bounded tree (`expandedPaths`, plan item 2005,
+ * PL-6c): the root level, and the contents of each directory in `expanded`
+ * whose ancestors are expanded too. Every other directory is listed with no
+ * children and `truncated`, as the walk lists one it never opened, so the
+ * panel reads it with `get_file_subtree` when it is expanded. A directory the
+ * walk itself left truncated stays truncated. Only the kept levels are
+ * visited and copied; the tree itself is not changed.
+ */
+export function pruneFileTreeToExpanded<
+  T extends { path: string; isDirectory: boolean; children?: readonly T[] },
+>(nodes: readonly T[], expanded: ReadonlySet<string>): T[] {
+  return nodes.map((node) => {
+    if (!node.isDirectory) return node;
+    if (expanded.has(node.path)) {
+      return node.children
+        ? { ...node, children: pruneFileTreeToExpanded(node.children, expanded) }
+        : node;
+    }
+    const {
+      children: _children,
+      truncated: _truncated,
+      ...rest
+    } = node as T & {
+      truncated?: boolean;
+    };
+    return { ...rest, children: [], truncated: true } as unknown as T;
+  });
+}
+
+/**
  * Enumerates one container workspace without giving filenames control over the
  * record framing. The container already ships Node for the safe base64 reader,
  * so using it here also makes the production traversal directly testable
@@ -156,6 +186,7 @@ const root = path.resolve(process.argv[1]);
 const limit = Number(process.argv[2]);
 const start = process.argv[3] || "";
 const recentRootFiles = new Set(JSON.parse(process.argv[4] || "[]"));
+const directChildren = process.argv[5] === "direct";
 const deferredNames = new Set(${JSON.stringify(DEFERRED_FILE_TREE_DIRECTORIES)});
 let startDirectory = root;
 for (const segment of start ? start.split("/") : []) {
@@ -210,7 +241,7 @@ while (level.length && count < limit) {
         added += 1;
         if (entry.isDirectory()) {
           truncated.add(relativePath);
-          if (!deferredNames.has(entry.name)) {
+          if (!directChildren && !deferredNames.has(entry.name)) {
             nextLevel.push([path.join(directory, entry.name), relativePath, 0]);
           }
         }
@@ -335,11 +366,12 @@ export async function buildFileSubtree(
   rootPath: string,
   directory: string,
   budget: { remaining: number } = { remaining: MAX_FILE_TREE_NODES },
+  directChildren = false,
 ): Promise<FileSubtree> {
   const target = validateFileTreeDirectory(directory);
   // A trailing slash makes the directory itself one of the checked ancestors.
   await assertNoLocalSymlinkAncestors(rootPath, `${target}/`);
-  return walkFileTree(rootPath, target, budget);
+  return walkFileTree(rootPath, target, budget, undefined, directChildren);
 }
 
 /** A relative workspace directory the tree may list (never Git metadata). */
@@ -356,6 +388,7 @@ async function walkFileTree(
   startDirectory: string,
   budget: { remaining: number },
   recentRootFiles?: ReadonlySet<string>,
+  directChildren = false,
 ): Promise<FileSubtree> {
   const roots: FileTreeNode[] = [];
   type Directory = {
@@ -431,7 +464,10 @@ async function walkFileTree(
               truncated: true,
             };
             nodes.push(child);
-            if (!(DEFERRED_FILE_TREE_DIRECTORIES as readonly string[]).includes(entry.name)) {
+            if (
+              !directChildren &&
+              !(DEFERRED_FILE_TREE_DIRECTORIES as readonly string[]).includes(entry.name)
+            ) {
               nextLevel.push({
                 relativePath: childRelativePath,
                 nodes: children,

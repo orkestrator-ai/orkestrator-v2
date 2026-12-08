@@ -934,7 +934,7 @@ export class KanbanSyncRepository {
         await this.context.saveJson(this.files.kanbanFile(), tasks);
         await this.context.saveJson(this.files.kanbanSyncFile(), store);
       });
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       return normalizeKanbanTask(task);
     });
   }

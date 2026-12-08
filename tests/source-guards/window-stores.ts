@@ -25,6 +25,7 @@ export const WINDOW_STORES: readonly WindowStore[] = [
   { store: "command-palette", module: "stores/commandPaletteStore" },
   { store: "conversation-scroll-target", module: "stores/conversationScrollTargetStore" },
   { store: "debug-build", module: "stores/debugBuildStore" },
+  { store: "environment-create", module: "stores/environmentCreateStore" },
   { store: "error-dialog", module: "stores/errorDialogStore" },
   { store: "files-panel-chrome", module: "stores/filesPanelChromeStore" },
   { store: "flow-graph-view", module: "stores/flowGraphViewStore" },

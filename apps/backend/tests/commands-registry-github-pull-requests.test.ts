@@ -84,6 +84,37 @@ describe("GitHub pull request commands", () => {
     expect(fake.requests[0]?.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
   });
 
+  test("answers unchanged for a current fingerprint and today's record without one (plan item 2005)", async () => {
+    const { fake, run } = setup();
+    routePullRequestDetail(fake);
+    const bare = (await run("get_github_pull_request", ref)) as Record<string, unknown>;
+    expect(bare).toMatchObject({ ref, title: "Add widgets" });
+    expect(bare).not.toHaveProperty("unchanged");
+    expect(bare).not.toHaveProperty("fingerprint");
+
+    const first = (await run("get_github_pull_request", { ...ref, knownFingerprint: "" })) as {
+      unchanged: boolean;
+      fingerprint: string;
+      value?: unknown;
+    };
+    expect(first.unchanged).toBe(false);
+    expect(first.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.value).toEqual(bare);
+
+    const again = await run("get_github_pull_request", {
+      ...ref,
+      knownFingerprint: first.fingerprint,
+    });
+    expect(again).toEqual({ unchanged: true, fingerprint: first.fingerprint });
+
+    const stale = (await run("get_github_pull_request", { ...ref, knownFingerprint: "old" })) as {
+      unchanged: boolean;
+      value?: unknown;
+    };
+    expect(stale.unchanged).toBe(false);
+    expect(stale.value).toEqual(bare);
+  });
+
   test("drops unknown argument keys (pull-requests definitions, plan item 7006)", async () => {
     const { fake, run } = setup();
     routePullRequestDetail(fake);
@@ -211,6 +242,23 @@ describe("GitHub pull request commands", () => {
       query: " fix ",
     });
     expect(result).toMatchObject({ filter: "closed", pullRequests: [], hasMore: false });
+    expect(result).not.toHaveProperty("fingerprint");
+
+    const read = (await run("list_github_pull_requests", {
+      projectId: "project-1",
+      filter: "closed",
+      query: " fix ",
+      knownFingerprint: "",
+    })) as { unchanged: boolean; fingerprint: string; value?: unknown };
+    expect(read).toEqual({ unchanged: false, fingerprint: read.fingerprint, value: result });
+    expect(
+      await run("list_github_pull_requests", {
+        projectId: "project-1",
+        filter: "closed",
+        query: " fix ",
+        knownFingerprint: read.fingerprint,
+      }),
+    ).toEqual({ unchanged: true, fingerprint: read.fingerprint });
   });
 
   test("merges through the REST API", async () => {

@@ -7,6 +7,7 @@ import {
 } from "../../../../tests/helpers/controlled-timeout";
 import { clearProtectedRichContent } from "@/lib/chat/rich-content-reset";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { snapshotLayoutReplica } from "@/lib/node-scope/snapshot-layout";
 import {
   createNodeSnapshotStore,
   memorySnapshotBackend,
@@ -25,10 +26,12 @@ import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores/uiStore";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
+import { listRevisionFor, recordListRevision } from "@/lib/list-revisions";
 import type { AppConfig, Environment, Project } from "@/types";
 import type { TabInfo } from "@/types/paneLayout";
 import {
   captureNodeSnapshot,
+  capturePaneShape,
   clearAllNodeSnapshots,
   clearNodeSnapshot,
   configureNodeSnapshots,
@@ -106,7 +109,9 @@ function loadAuthoritative(scope: NodeScope) {
             tabs: [
               {
                 id: "tab-1",
-                type: "native-agent",
+                type: "agent-native",
+                displayTitle: "SECRET-TAB-TITLE",
+                nativeAgentData: { platform: "claude", sessionId: "SECRET-SESSION" },
                 initialPrompt: "SECRET-TAB-PROMPT",
                 fileData: { path: "a.ts", content: "SECRET-FILE" },
               } as unknown as TabInfo,
@@ -161,13 +166,146 @@ describe("capture: list metadata only (invariant 12)", () => {
       environmentType: "local",
       projectHome: false,
     });
+    // The selected environment's layout also keeps its shape: tab types, never titles (3003).
     expect(snapshot.paneLayouts).toEqual([
-      { environmentId: "env-1", activePaneId: "pane-1", activeTabId: "tab-1", tabIds: ["tab-1"] },
+      {
+        environmentId: "env-1",
+        activePaneId: "pane-1",
+        activeTabId: "tab-1",
+        tabIds: ["tab-1"],
+        shape: [
+          {
+            kind: "leaf",
+            id: "pane-1",
+            active: 0,
+            tabs: [{ type: "agent-native", platform: "claude" }],
+          },
+        ],
+      },
     ]);
     expect(snapshot.config?.repositories).toEqual([
       { projectId: project.id, defaultBranch: "main", prBaseBranch: "develop" },
     ]);
     expect(snapshot.selection).toEqual({ projectId: project.id, environmentId: "env-1" });
+  });
+
+  test("only the selected environment's layout keeps a shape, splits included (3003)", () => {
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    const tab = (id: string, type: string) => ({ id, type }) as unknown as TabInfo;
+    const layouts = new Map(scope.store(paneLayoutStore).getState().environments);
+    layouts.set("env-1", {
+      root: {
+        kind: "split",
+        id: "split-1",
+        direction: "vertical",
+        depth: 1,
+        sizes: [70, 30],
+        children: [
+          {
+            kind: "leaf",
+            id: "top",
+            tabs: [tab("a", "plain"), tab("b", "file")],
+            activeTabId: "b",
+          },
+          { kind: "leaf", id: "bottom", tabs: [tab("c", "not-a-tab-type")], activeTabId: "c" },
+        ],
+      },
+      activePaneId: "top",
+      containerId: null,
+    });
+    layouts.set("env-2", {
+      root: { kind: "leaf", id: "other", tabs: [tab("d", "plain")], activeTabId: "d" },
+      activePaneId: "other",
+      containerId: null,
+    });
+    scope.store(paneLayoutStore).setState({ environments: layouts });
+    const snapshot = captureNodeSnapshot(scope, 5_000);
+    const selected = snapshot.paneLayouts.find((layout) => layout.environmentId === "env-1");
+    expect(selected?.shape).toEqual([
+      { kind: "split", direction: "vertical", sizes: [70, 30] },
+      { kind: "leaf", id: "top", active: 1, tabs: [{ type: "plain" }, { type: "file" }] },
+      { kind: "leaf", id: "bottom", active: null, tabs: [] },
+    ]);
+    const other = snapshot.paneLayouts.find((layout) => layout.environmentId === "env-2");
+    expect(other).toBeDefined();
+    expect("shape" in other!).toBe(false);
+  });
+
+  test("a pane tree past the shape bounds is captured without a shape", () => {
+    const tabs = Array.from({ length: 65 }, (_, index) => ({ id: `t${index}`, type: "plain" }));
+    expect(
+      capturePaneShape({
+        kind: "leaf",
+        id: "p",
+        tabs: tabs as unknown as TabInfo[],
+        activeTabId: null,
+      }),
+    ).toBeNull();
+  });
+
+  test("captures visible tabs and keeps embedded agents in tab ID metadata", () => {
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    const leaf = {
+      kind: "leaf" as const,
+      id: "pane-1",
+      tabs: [
+        { id: "design", type: "design-canvas" },
+        { id: "embedded", type: "agent-native", embeddedIn: "design" },
+        { id: "shell", type: "plain" },
+      ] as TabInfo[],
+      activeTabId: "shell",
+    };
+    scope.store(paneLayoutStore).setState({
+      environments: new Map([["env-1", { root: leaf, activePaneId: leaf.id, containerId: null }]]),
+    });
+    expect(captureNodeSnapshot(scope).paneLayouts[0]).toEqual({
+      environmentId: "env-1",
+      activePaneId: "pane-1",
+      activeTabId: "shell",
+      tabIds: ["design", "embedded", "shell"],
+      shape: [
+        {
+          kind: "leaf",
+          id: "pane-1",
+          active: 1,
+          tabs: [{ type: "design-canvas" }, { type: "plain" }],
+        },
+      ],
+    });
+    expect(capturePaneShape({ ...leaf, activeTabId: "embedded" })?.[0]).toMatchObject({
+      active: 0,
+    });
+  });
+
+  test("draws a project home's tabs only when Home was the visible project surface", async () => {
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    scope
+      .store(environmentStore)
+      .getState()
+      .setEnvironments([{ ...environment, projectHome: true }]);
+    const ui = scope.store(uiStore);
+    ui.setState({ projectBoardTab: "kanban" });
+    const board = captureNodeSnapshot(scope);
+    expect(board.paneLayouts[0]?.shape).toBeUndefined();
+    expect(board.paneLayouts[0]?.tabIds).toEqual(["tab-1"]);
+    expect(snapshotLayoutReplica(board)).toBeNull();
+
+    ui.setState({ projectBoardTab: "home" });
+    const home = captureNodeSnapshot(scope);
+    expect(home.selection.projectHomeVisible).toBe(true);
+    await store.write(home);
+    const saved = await store.read(LEAF);
+    expect(saved && snapshotLayoutReplica(saved)).not.toBeNull();
+    // A snapshot from before the visibility flag cannot prove the Home tabs were shown.
+    expect(
+      snapshotLayoutReplica({
+        ...home,
+        selection: { projectId: project.id, environmentId: "env-1" },
+      }),
+    ).toBeNull();
   });
 
   test("a config the node has not answered yet is not captured", () => {
@@ -261,6 +399,59 @@ describe("hydration", () => {
       stop();
       resetResourceSync(scope);
     }
+  });
+});
+
+describe("list revisions (UI-performance item 2005)", () => {
+  const knowledge = { generation: "a".repeat(32), revision: "b".repeat(32) };
+  const clean: Project = { ...project, gitUrl: "https://github.com/acme/checkout.git" };
+
+  test("a snapshot names the projects' revision only when it keeps every row whole", async () => {
+    const { scope } = openLeaf();
+    loadAuthoritative(scope);
+    // The fixture's remote carries a credential the capture strips: not whole.
+    recordListRevision(scope, "project", knowledge, scope.store(projectStore).getState().projects);
+    expect(captureNodeSnapshot(scope).listRevisions).toBeUndefined();
+
+    scope.store(projectStore).getState().setProjects([clean]);
+    // Rows written since the read: no revision describes them.
+    expect(captureNodeSnapshot(scope).listRevisions).toBeUndefined();
+    recordListRevision(scope, "project", knowledge, scope.store(projectStore).getState().projects);
+    const snapshot = captureNodeSnapshot(scope, 7_000);
+    expect(snapshot.listRevisions).toEqual({
+      generation: knowledge.generation,
+      project: knowledge.revision,
+    });
+    await store.write(snapshot);
+    expect((await readNodeSnapshot(LEAF))?.listRevisions).toEqual(snapshot.listRevisions);
+  });
+
+  test("hydration seeds the revision, so the first read can be answered unchanged", () => {
+    const { scope: source } = openLeaf();
+    loadAuthoritative(source);
+    source.store(projectStore).getState().setProjects([clean]);
+    recordListRevision(
+      source,
+      "project",
+      knowledge,
+      source.store(projectStore).getState().projects,
+    );
+    const snapshot = captureNodeSnapshot(source, 7_000);
+
+    const { scope } = openLeaf();
+    expect(hydrateScopeFromSnapshot(scope, snapshot)).toBe(true);
+    expect(
+      listRevisionFor(scope, "project", scope.store(projectStore).getState().projects),
+    ).toEqual(knowledge);
+  });
+
+  test("a snapshot from an older build names nothing, so the first read is in full", () => {
+    const { listRevisions: _none, ...older } = savedSnapshot();
+    const { scope } = openLeaf();
+    expect(hydrateScopeFromSnapshot(scope, older)).toBe(true);
+    expect(
+      listRevisionFor(scope, "project", scope.store(projectStore).getState().projects),
+    ).toBeNull();
   });
 });
 

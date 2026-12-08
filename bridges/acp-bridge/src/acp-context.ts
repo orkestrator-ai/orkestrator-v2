@@ -177,6 +177,8 @@ export interface BridgeToolPart {
   toolTitle?: string;
   toolOutput?: string;
   toolError?: string;
+  /** Wire-completed Antigravity command rendered as failed by its exit code. */
+  commandFailureCode?: number;
   toolDiff?: BridgeToolDiff;
   /**
    * What a shell call changed in the worktree, measured around the command by
@@ -200,6 +202,12 @@ export interface AcpToolSourceState {
   agentState?: BridgeToolPart["agentState"];
   contentOutput?: string;
   rawOutput?: string;
+  /**
+   * Antigravity only: the shell exit code its latest `rawOutput` reported
+   * (`exitCode` or `exit_code`). agy reports a command that exited non-zero
+   * as `completed`; `renderAcpToolSource` shows such a card as failed.
+   */
+  commandExitCode?: number;
   /** Bounded provider failure from a terminal child-lifecycle notification. */
   lifecycleError?: string;
   contentDiffs: BridgeToolDiff[];
@@ -371,6 +379,12 @@ export interface SessionState {
    * part rather than persisting a second copy.
    */
   cursorTodos: CursorTodoItem[];
+  /**
+   * Antigravity `update_steps` calls by bounded tool-call ID digest, with the
+   * absolute index of the first response row of each call's turn.
+   * Runtime-only: a restart starts a new agent, whose replay is ignored.
+   */
+  antigravityStepCalls?: Map<string, number>;
   /** Provider message IDs seen during the current process, bounded with the transcript. */
   historyMessageIds: Map<string, string>;
   child: AcpProcess | null;

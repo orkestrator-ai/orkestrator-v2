@@ -1,0 +1,12 @@
+/*
+ * React Flow's stylesheet, loaded with the graph canvas rather than with the
+ * shell's blocking CSS (plan item 3003, LA-8b). It still goes into the
+ * components layer, so utilities override it: React Flow's rules sit in their
+ * own `@layer xyflow`, which nests here as `components.xyflow`. `index.css`
+ * declares the layer order before this sheet arrives (Tailwind's
+ * `@layer theme, base, components, utilities`), so a sheet added later joins
+ * `components` in its place. Under `base` it would lose to Tailwind's
+ * preflight (margin reset, transparent buttons), which strips the panels'
+ * margin and the controls' buttons.
+ */
+@import "@xyflow/react/dist/style.css" layer(components);

@@ -2,6 +2,13 @@ import { expect, test, type Page, type TestInfo } from "./browser-test";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
+import {
+  containerName,
+  fixtureEnvironment,
+  localName,
+  invoke,
+  waitForContainerOperationToSettle,
+} from "./container-wiring-support";
 
 /**
  * A preserving rebuild driven from the real renderer against a profile started
@@ -53,7 +60,7 @@ async function environmentItem(page: Page, name: string) {
 }
 
 async function openContainerSection(page: Page) {
-  const item = await environmentItem(page, "fixture-container");
+  const item = await environmentItem(page, containerName);
   await item.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Settings" }).click();
   await page
@@ -133,8 +140,14 @@ test("Docker fixture rebuild keeps running while another environment is open and
 
   await openContainerSection(page);
   // Earlier runs may have left copies; this rebuild must add exactly one.
-  await page.waitForTimeout(2_000);
-  const copiesBefore = await page.getByText("Before a rebuild").count();
+  // Count them from the backend: the section shows none while it is still
+  // loading, so a count read from the page could start from zero.
+  const containerId = (await fixtureEnvironment(containerName)).id;
+  const copiesBefore = (
+    await invoke<{ copies: Array<{ reason: string }> }>("list_recovery_copies", {
+      environmentId: containerId,
+    })
+  ).copies.filter((copy) => copy.reason === "rebuild-source").length;
   await page.getByRole("button", { name: "Rebuild (keeps files)…" }).click();
   await expect(page.getByText("Rebuild container and keep its files?")).toBeVisible({
     timeout: 30_000,
@@ -153,7 +166,7 @@ test("Docker fixture rebuild keeps running while another environment is open and
   await page.getByRole("button", { name: "Rebuild", exact: true }).click();
 
   // Switch away at once: the initiating settings view is gone.
-  await (await environmentItem(page, "fixture-local")).click();
+  await (await environmentItem(page, localName)).click();
   await page.waitForTimeout(2_000);
 
   // Back: the section reads progress (or the finished result) from the
@@ -165,6 +178,10 @@ test("Docker fixture rebuild keeps running while another environment is open and
   await expect(page.getByRole("button", { name: "Rebuild (keeps files)…" })).toBeVisible({
     timeout: 60_000,
   });
+  // Both of those can show before the rebuild's operation has finished. Let it
+  // finish, so the reload reads its settled result and the next spec is not
+  // refused by an operation this one started.
+  await waitForContainerOperationToSettle(containerId, 4 * 60_000);
 
   // A reload rehydrates the same state from the backend.
   await loadAppWithDevRetry(page, testInfo, () => page.reload({ waitUntil: "domcontentloaded" }));

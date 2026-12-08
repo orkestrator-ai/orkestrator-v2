@@ -1,4 +1,4 @@
-import { changeProjectionChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { changeProjectionChangedEvent } from "@orkestrator/protocol/contract/domains/git/events";
 import type { AnyEventDef } from "@orkestrator/protocol/contract/event";
 import {
   isChangeProjection,

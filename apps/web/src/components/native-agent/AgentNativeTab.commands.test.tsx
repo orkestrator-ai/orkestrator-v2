@@ -823,7 +823,9 @@ test("an unaccepted prompt keeps the controller loading and Stop available", asy
     expect(projectionFor("codex").turn.phase).toBe("idle");
     expect(await screen.findByTitle("Stop current query")).toBeTruthy();
     expect(screen.getByTestId("compose-dock").className).toContain("top-1/2");
-    expect(screen.queryByTitle("Send") === null).toBe(true);
+    // The composer is released at Send (FB-1): Send is offered for the next
+    // message, which waits for this one rather than dispatching beside it.
+    expect(screen.getByTitle("Send")).toBeTruthy();
   } finally {
     await act(async () => {
       release();
@@ -955,7 +957,8 @@ describe("a prompt shown while its preflight runs", () => {
       expect(transcript().textContent).toContain("Codex is thinking...");
       expect(composerText()).toBe("");
       expect(dockCentered()).toBe(false);
-      expect(input.getAttribute("contenteditable")).toBe("false");
+      // The composer is released at Send (FB-1): empty and editable meanwhile.
+      expect(input.getAttribute("contenteditable")).not.toBe("false");
       // Only the view is empty: a reload or a stopped send finds the draft.
       expect(draftFor(tabId)?.text).toBe("Show me now");
       expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
@@ -1192,7 +1195,7 @@ describe("a prompt shown while its preflight runs", () => {
     expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
   });
 
-  test("a tab with no preflight still keeps its text in the composer until acceptance", async () => {
+  test("a tab with no preflight also clears the composer at Send and keeps the draft until acceptance", async () => {
     projectionOptions = { messages: [EARLIER] };
     let accept!: () => void;
     dispatchNativeAgentIntentMock.mockImplementationOnce(
@@ -1207,9 +1210,11 @@ describe("a prompt shown while its preflight runs", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
     expect(rowsWith("Ordinary")).toBe(1);
-    expect(composerText()).toBe("Ordinary");
+    expect(composerText()).toBe("");
+    expect(draftFor(tabId)?.text).toBe("Ordinary");
     await act(async () => accept());
-    await waitFor(() => expect(composerText()).toBe(""));
+    await waitFor(() => expect(draftFor(tabId)).toBeUndefined());
+    expect(composerText()).toBe("");
   });
 });
 

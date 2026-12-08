@@ -19,6 +19,7 @@ import type {
   ReviewValidationOutput,
   ReviewValidationOutputKnown,
   ReviewValidationRun,
+  ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import {
   isMultiReviewReviewerHistoryPage,
@@ -65,6 +66,19 @@ export function createMultiReviewsApi(client: BackendClient) {
       resultId,
       ...(known && (known.stdout || known.stderr) ? { known } : {}),
     });
+  }
+
+  /**
+   * One command's per-test results: what the worker collected after the
+   * command exited, with the failure triage's verdicts when a package was
+   * sealed for the run.
+   */
+  async function getReviewValidationTests(
+    environmentId: string,
+    runId: string,
+    resultId: string,
+  ): Promise<ReviewValidationTestReport> {
+    return domain().get_review_validation_tests({ environmentId, runId, resultId });
   }
 
   /**
@@ -253,13 +267,21 @@ export function createMultiReviewsApi(client: BackendClient) {
     return response as unknown as PersistedWorkflowRecord<T>;
   }
 
+  /**
+   * An environment's workflows. With `omitDetail` they are list rows without
+   * their detail (`detailOmitted`); an older backend ignores it.
+   */
   async function listMultiReviewWorkflows<T = unknown>(
     environmentId: string,
+    options: { omitDetail?: boolean } = {},
   ): Promise<Array<PersistedWorkflowRecord<T>>> {
     // Without a manifest generation the answer is the record list.
     return hydrationRequests.run(() =>
       asWebModel<Array<PersistedWorkflowRecord<T>>>(
-        domain().list_multi_review_workflows({ environmentId }),
+        domain().list_multi_review_workflows({
+          environmentId,
+          ...(options.omitDetail ? { omitDetail: true } : {}),
+        }),
       ),
     );
   }
@@ -363,6 +385,7 @@ export function createMultiReviewsApi(client: BackendClient) {
 
   return {
     getReviewValidationOutput,
+    getReviewValidationTests,
     stopReviewValidationCommand,
     runReviewValidationCommandNow,
     startMultiReview,
@@ -399,6 +422,7 @@ export type MultiReviewsApi = ReturnType<typeof createMultiReviewsApi>;
 /** The window's command-scope binding (the counted shim, plan item 3002). */
 export const {
   getReviewValidationOutput,
+  getReviewValidationTests,
   stopReviewValidationCommand,
   runReviewValidationCommandNow,
   startMultiReview,

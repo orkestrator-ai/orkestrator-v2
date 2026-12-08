@@ -28,3 +28,29 @@ Fake pids now come from `@orkestrator/protocol/testing/fake-pids`, above every
 closed. Nothing in `FeaturesView.test.tsx` can cause or prevent a signal from
 outside. If it recurs, record which process sent the signal before changing
 the test.
+
+## Investigation (2026-12-08)
+
+Stays `open`. No commit on `main` is a confirmed fix for this signal.
+`mise run flaky:stale -- --group web-ui` lists the owning file as unchanged
+since the last review, and the only cited commit is `ee2cc8423` (fake pids).
+Two commits after the observation remove plausible causes, but nothing ties
+this crash to either:
+
+- `22b097e6f` (#589, 2026-09-06) cut the aggregate worker ceiling from 12 to
+  8. Its note in `scripts/test-all.ts` says higher caps "repeatedly starved
+  subprocess fixtures and produced SIGTERM/SIGSEGV UI-worker crashes". This
+  observation ran the root group with six workers. Today's `planWorkers` gives
+  root one or two. The same sweep left "unattributed worker crashes" open.
+- `ee2cc8423` (2026-11-06) moved fake child pids above `pid_max`, as recorded
+  above.
+
+`FeaturesView.test.tsx` itself spawns and signals nothing. On this branch (base `922113751`):
+`mise run test:logged -- --name flaky-0137-rerun20 -- bun test tests/unit/components/FeaturesView.test.tsx --rerun-each=20 --isolate`
+passed (30.7 s), and
+`mise run test:logged -- --name flaky-0137-contention -- bun scripts/test-under-contention.ts -- bun test tests/unit/components/FeaturesView.test.tsx --rerun-each=3 --isolate`
+passed (80.1 s). A passing stress run cannot show where a stray signal came
+from. If this recurs, record which process sent `SIGTERM` (for example, the
+aggregate runner's own termination log, or `auditd`/`bpftrace` on
+`kill`). After almost four months without a recurrence, it could also be
+marked `environmental`.

@@ -294,3 +294,73 @@ owner passed alone with `mise run test:logged -- --name host-scheduler-owner --
 bun test ./tests/unit/host-test-scheduler.test.ts --parallel=1 --only-failures`
 (exit 0, 5.3 s). The original output is retained in the Git mirror review
 package's `validation-04.stdout.txt`. No scheduler code or test was changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `resource exclusion, queue bounds, cancellation and frozen budgets`
+    (`tests/unit/host-test-scheduler.test.ts`): fixed by `6302f96c6` (#2306);
+    5090 ms and 5593 ms against Bun's 5 s default (no explicit budget in the
+    file), both observations (2026-10-21, 2026-11-05) before 2026-11-16.
+  - `session lifecycle > a failed escalation restart keeps the guard and
+    re-arms the backstop` (`bridges/codex-bridge/src/app-server-runtime-lifecycle.test.ts`):
+    [0214](../agent-bridges/0214-codex-escalation-restart-backstop-timing.md)
+    (resolved).
+  - `authentication > reports an authenticated credential as ready`
+    (`bridges/cursor-bridge/src/http.test.ts`):
+    [0182](../agent-bridges/0182-cursor-auth-readiness-aggregate-timeout.md)
+    (resolved).
+  - `serves filesystem and bounded terminal requests from the fake agent`
+    (`bridges/acp-bridge/src/acp-generalization.test.ts`):
+    [0219](../agent-bridges/0219-acp-generalization-hook-timeout.md) (open).
+  - `fixture tree digest > names every class of change a coordinator could
+    make` (`apps/desktop/scripts/dev/coordinator-live.test.ts`):
+    [0258](../coordinator-and-multi-review/0258-coordinator-fixture-digest-aggregate-timeout.md)
+    (resolved).
+  - Long transcript fixture
+    (`apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx`):
+    [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+    (open).
+  - Disk report five-second timeout (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md)
+    (resolved).
+  - Receipt-fixture cleanup EPERM:
+    [0261](../backend-services-and-tooling/0261-public-api-restart-receipt-cleanup-eperm.md)
+    (resolved).
+  - Component-browser `long GitHub repository text ellipsizes inside the
+    add-project dialog` (`e2e/AddProjectDialog.spec.ts`) and the 49
+    unclassified component-browser failures:
+    [0382](../web-ui/0382-component-browser-parallel-load.md) (open), the
+    owning record for component-browser failures under parallel load.
+  - Service-preview Electron attachment count
+    (`e2e/agent-testing/service-preview-electron.spec.ts`, line 1965):
+    tracked by that file's previews-annotations-and-gateway rows (for example
+    [2398](../previews-annotations-and-gateway/2398-service-preview-paste-stray-character.md),
+    open).
+  - Annotation startup in the GitHub-CLI dialog handler
+    (`e2e/agent-testing/web-annotations-electron.spec.ts`):
+    [0272](../previews-annotations-and-gateway/0272-annotation-home-reload-native-view.md) (open; a startup
+    dialog reopening after reload).
+  - Not a flake (the case's own classification; each owner also failed alone
+    or the run was a host limit): the `firewall-refresh`, `firewall-policy`,
+    `pi-bridge-vendor`, `test-diagnostic-bounds` and `disk-report` owner
+    timeouts under "Other validation limitations"; the isolated browser,
+    gateway, Electron and Docker failures, trace-size sanitizer refusals and
+    the aggregate's 1800 s outer deadline listed in that section and under
+    "Remaining validation gaps".
+- **Still uncovered:**
+  - `AddProjectDialog > detects the Git remote for a directory selected by
+    the host picker` (`tests/unit/components/AddProjectDialog.test.tsx`) -
+    last observed 2026-10-21, received an empty string instead of the
+    fixture Git URL (171.20 ms); no owning case.
+- **Tried:** searched every group index for `AddProjectDialog` (no row) and
+  `host-test-scheduler` (no row). Reran the uncovered owner alone on
+  `922113751` with
+  `NODE_ENV=test mise run test:files -- tests/unit/components/AddProjectDialog.test.tsx`:
+  47 pass, 0 fail, 1.35 s.
+- **Needed:** a web-ui owning case for the AddProjectDialog Git-remote
+  assertion (it is an assertion, not a deadline, so the 60 s floor does not
+  cover it). Then this record can be resolved.

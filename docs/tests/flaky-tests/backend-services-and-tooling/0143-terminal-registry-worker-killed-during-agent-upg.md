@@ -70,3 +70,17 @@
 - **Covered:** every recorded assertion-free failure since 2026-09-19 is a 5,00x ms timeout on the default budget, which `tests/default-test-timeout.ts` (preloaded by `tests/setup-node.ts`) now makes a 60 s hang watchdog; the owner sets no smaller file-level budget (one test has its own `30_000`).
 - **Not covered:** the original worker SIGKILL and the killed fake-Docker / Git fixture processes. Nothing here identifies the sender, so the budget change cannot be claimed to fix them. Not reproduced on this host.
 - **Next step:** on recurrence, record whether the failure is a timeout (then reopen against the budget) or a killed process (record the signal and the process that received it).
+
+## Note (2026-12-08, flake sweep): still open
+
+- **CI:** The failed-job logs of 509 failed CI runs from 2026-11-16 to 2026-12-07 (`gh run view --log-failed`) were searched for this case's test names and owning file; none failed it (the file appears in the logs only as a
+  group header and in its own expected error log lines). The last recorded
+  failure is 2026-11-05.
+- **Tried:** nothing new. The timeout variants are covered by the 60 s hang
+  watchdog default (`6302f96c6`, #2306). The worker SIGKILL is unattributed;
+  every recorded occurrence was on a shared developer host.
+- **Needed:** on the next SIGKILL, the kernel log for that minute
+  (`journalctl -k`, readable without root on omarchy-hp when checked on
+  2026-12-08) and,
+  for the sender, an audit record (auditd `kill` syscall rule). Without them
+  the case cannot be resolved or marked environmental.

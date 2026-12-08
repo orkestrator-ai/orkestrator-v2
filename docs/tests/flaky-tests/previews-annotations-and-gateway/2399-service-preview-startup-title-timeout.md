@@ -27,3 +27,11 @@
 Not changed. Recorded failure: the window title not updating for 60 s after backend start, in Electron. Electron specs and their configs were not run or edited in this pass (shared with other groups, and unverifiable here); no spec-local explicit signal could be justified without a live reproduction. Stays `open`.
 
 Addendum (2026-11-15): the Electron config's new `expect: { timeout: 30_000 }` does not touch this failure, which was the spec's own 60 s title wait. Stays `open`.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed in four commits after the last observation (#2588 profile isolation, #2421 label casing, #2355 two mbp3 failures that recorded 9807, #2319 legacy retirement); none of them targets this symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** renderer start-up markers in a failing run (whether the renderer entry ran and when it set the title) to place the stall.

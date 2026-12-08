@@ -24,7 +24,12 @@ import { usePortalLayout } from "@/lib/portal/portal-layout";
 import { machineTextClass } from "@/lib/federation/machine-colors";
 import type { MachineView } from "@/lib/federation/aggregate";
 import { FederationProvider, useFederation } from "./FederationProvider";
-import { useMachineCpu, useMachineScopeLookup } from "./useMachineCpu";
+import { SYSTEM_USAGE_IDLE_STALE_AFTER_MS } from "@/hooks/useSystemUsage";
+import {
+  MACHINE_CPU_POLL_INTERVAL_MS,
+  useMachineCpu,
+  useMachineScopeLookup,
+} from "./useMachineCpu";
 import { useMachineViews } from "./useMachineViews";
 
 const invokeMock = nativeInvoke as ReturnType<typeof mock>;
@@ -194,7 +199,7 @@ test("a machine that stops answering ages out alone, without holding up the othe
   await waitFor(() => expect(labels()).toContain("bk_b CPU usage: 93%"));
   unreachable.add("bk_b");
   await act(async () => {
-    await reads.clock.advance(11_000);
+    await reads.clock.advance(SYSTEM_USAGE_IDLE_STALE_AFTER_MS + 1_000);
   });
   expect(labels()).toEqual([
     "Desk CPU usage: 42%",
@@ -229,7 +234,7 @@ test("a connected machine loses its figure and polling when it disconnects while
   expect(labels()).toContain("bk_b CPU usage: unavailable");
   const before = usageCalls.filter((id) => id === "bk_b").length;
   await act(async () => {
-    await reads.clock.advance(10_000);
+    await reads.clock.advance(MACHINE_CPU_POLL_INTERVAL_MS * 2);
   });
   expect(usageCalls.filter((id) => id === "bk_b")).toHaveLength(before);
   expect(labels()).toContain("Desk CPU usage: 42%");
@@ -281,7 +286,7 @@ test("a machine whose scope is hidden keeps its figure, read through the command
   await waitFor(() => expect(labels()).toContain("bk_b CPU usage: 93%"));
   // Still current past the staleness window: the command node keeps polling.
   await act(async () => {
-    await reads.clock.advance(11_000);
+    await reads.clock.advance(SYSTEM_USAGE_IDLE_STALE_AFTER_MS + 1_000);
   });
   expect(labels()).toContain("bk_b CPU usage: 93%");
   expect(usageCalls.filter((id) => id === "bk_b").length).toBeGreaterThan(1);
@@ -304,7 +309,7 @@ for (const tier of ["warm", "suspended"] as const) {
       }),
     );
     await act(async () => {
-      await reads.clock.advance(5_000);
+      await reads.clock.advance(MACHINE_CPU_POLL_INTERVAL_MS);
     });
     expect(usageCalls.filter((id) => id === "bk_b")).toHaveLength(2);
     expect(labels()).toContain("bk_b CPU usage: 93%");
@@ -325,10 +330,29 @@ for (const tier of ["warm", "suspended"] as const) {
     pendingRoutedSamples.delete("bk_b");
     const commandReads = usageCalls.filter((id) => id === "bk_self").length;
     await act(async () => {
-      await reads.clock.advance(11_000);
+      await reads.clock.advance(MACHINE_CPU_POLL_INTERVAL_MS + 1_000);
     });
     expect(usageCalls.filter((id) => id === "bk_b")).toHaveLength(2);
     expect(usageCalls.filter((id) => id === "bk_self").length).toBeGreaterThan(commandReads);
     expect(labels()).toContain("bk_b CPU usage: 55%");
   });
 }
+
+test("idle tiles read the shared host sample no faster than the closed title-bar meters", async () => {
+  renderReadings();
+  await waitFor(() => expect(labels()).toContain("bk_b CPU usage: 93%"));
+  const before = usageCalls.length;
+  // Under one idle cadence nothing reads again: a five-second tile would have
+  // held the shared read (and the title bar's) at five seconds (PL-6b).
+  await act(async () => {
+    await reads.clock.advance(MACHINE_CPU_POLL_INTERVAL_MS - 1);
+  });
+  expect(usageCalls.length).toBe(before);
+  expect(MACHINE_CPU_POLL_INTERVAL_MS).toBeGreaterThan(5_000);
+  // Still shown as current between idle reads.
+  expect(labels()).toContain("bk_b CPU usage: 93%");
+  await act(async () => {
+    await reads.clock.advance(1);
+  });
+  expect(usageCalls.length).toBeGreaterThan(before);
+});

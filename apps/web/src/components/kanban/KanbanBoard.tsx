@@ -197,7 +197,7 @@ function DroppableColumn({
               <KanbanCard
                 key={task.id}
                 task={task}
-                onClick={() => onClickTask(task)}
+                onClick={onClickTask}
                 buildPhase={buildPhase}
                 environmentId={environment?.id}
                 environmentName={environment?.name}
@@ -347,6 +347,8 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
   // A card's right-click Build… and Delete…: the ticket each is acting on.
   const [buildTaskId, setBuildTaskId] = useState<string | null>(null);
   const closeBuildLauncher = useCallback(() => setBuildTaskId(null), []);
+  // Stable, as every card handler is: cards are memoised (ui-performance 3002).
+  const openBuildLauncher = useCallback((task: KanbanTask) => setBuildTaskId(task.id), []);
   const [taskToDelete, setTaskToDelete] = useState<KanbanTask | null>(null);
 
   const projectTasks = useMemo(
@@ -569,7 +571,7 @@ export function KanbanBoard({ projectId }: KanbanBoardProps) {
                     syncedFromByControllerId={syncedFromByControllerId}
                     shareWith={leafSync?.unshared ? shareWith : undefined}
                     onShareTask={shareTask}
-                    onBuildTask={(task) => setBuildTaskId(task.id)}
+                    onBuildTask={openBuildLauncher}
                     onDeleteTask={setTaskToDelete}
                   />
                 ))}

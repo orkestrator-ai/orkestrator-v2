@@ -72,3 +72,54 @@ Compressed evidence is under
 - `orkestrator-test-run.SYc2Tv/merge-sidebar-alone.log.gz`.
 - `orkestrator-test-run.WfSLAK/merge-federation-alone.log.gz`.
 - `orkestrator-test-run.VQW97F/merge-install-alone.log.gz`.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `container firewall policy > GitHub ranges come from a fresh backend
+    seed, else live, else this container's cache`
+    (`tests/unit/firewall-policy.test.ts`) and the `import ownership failures`
+    stamp cases (`apps/backend/tests/portable-inputs-stamps.test.ts`): fixed
+    by `6302f96c6` (#2306; 5 s default deadlines on 2026-11-05); the stamp
+    cases also
+    [5063](../environments-and-containers/5063-portable-input-ownership-tests-default-timeout.md)
+    and
+    [5103](../environments-and-containers/5103-portable-input-stamps-import-ownership-deadline.md)
+    (resolved).
+  - `in-page deadlines > (unnamed)`
+    (`tests/unit/multi-environment-ui-perf.integration.test.ts`):
+    [2711](../web-ui/2711-ui-perf-chromium-startup-timeout.md) (resolved),
+    [2882](../web-ui/2882-multi-environment-ui-perf-chromium-launch-hook.md)
+    (open).
+  - `status timeout reports ETIMEDOUT and retries without fsmonitor` (bun,
+    node) (`apps/backend/src/core/review-validation-worker.test.ts`):
+    [2883](../coordinator-and-multi-review/2883-status-timeout-fake-git-startup.md)
+    (resolved).
+  - WebKit concurrent reader EINVAL
+    (`tests/unit/playwright-webkit-host-libs.test.ts`):
+    [6193](../backend-services-and-tooling/6193-webkit-generation-reader-einval.md)
+    (open).
+  - `tests/unit/components/HierarchicalSidebar.test.tsx`,
+    `apps/web/src/components/federation/federation-ui.test.tsx` and
+    `packages/protocol/src/node/standalone-service-install.test.ts` in the
+    merge validation, and the registry ID collisions: not a flake
+    (reproduced alone, matching `origin/main`; registry defects corrected).
+- **Still uncovered:**
+  - `executable document policy in webkit > network, image, font and
+    WebSocket attempts reach the sink zero times`
+    (`apps/backend/src/core/transcript-artifacts/content-server.engines.test.ts`,
+    split in `dc90609bf`; now run by `content-server.engines-webkit-1.test.ts`
+    from `content-server.engines-lane-1-test-support.ts`) - last observed
+    2026-11-05, a `toEqual` mismatch at 2.7 s (not a deadline); no owning
+    case. The file's cases 0505, 0507, 0697 and 9878 name Chromium and
+    Firefox tests only.
+- **Tried:** searched every group index for `content-server.engines`,
+  `webkit` and the test name. No rerun (the WebKit engine owner launches a
+  real browser; not run in this sweep).
+- **Needed:** the mismatch examined (the received sink entries) and an owning
+  case in design-canvas-and-artifacts with an isolated rerun of
+  `content-server.engines-webkit-1.test.ts`, or a fix; this case can then
+  close.

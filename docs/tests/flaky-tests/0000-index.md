@@ -32,7 +32,8 @@ files.
 1. Before a flake sweep, and periodically otherwise, run the stale report and
    close the cases that are already fixed first:
    `mise run flaky:stale` (`--days N`, default 21; `--group <folder>`). It
-   lists `open` cases whose newest date is older than N days, with their
+   lists `open` cases whose newest date outside `## Sweep note` sections is
+   older than N days, with their
    owning test files, whether those still exist, the commits that changed them
    after the last observation, and any commit the case cites that `HEAD`
    already contains. It never edits the registry; a case is closed only by a

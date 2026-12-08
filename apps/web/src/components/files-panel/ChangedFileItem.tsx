@@ -1,3 +1,5 @@
+import { memo } from "react";
+import { rowPropsEqual } from "@/lib/row-props-equal";
 import { cn } from "@/lib/utils";
 import { TruncatedPath } from "@/components/ui/truncated-path";
 import { FileIcon } from "./FileIcon";
@@ -13,13 +15,19 @@ import { copyFilePath } from "./copy-file-path";
 
 interface ChangedFileItemProps {
   change: GitFileChange;
-  onClick?: (path: string) => void;
+  /** Called with the path and its git status, so a list can pass one stable handler. */
+  onClick?: (path: string, status: string) => void;
   onReveal?: (path: string) => void;
   onRevert?: (path: string) => void;
   onDelete?: (path: string) => void;
 }
 
-export function ChangedFileItem({
+/**
+ * Memoised (ui-performance 3002, IN-6d): a status poll delivers every change
+ * as a fresh object, so the change is compared structurally and only a row
+ * whose file changed re-renders.
+ */
+export const ChangedFileItem = memo(function ChangedFileItem({
   change,
   onClick,
   onReveal,
@@ -29,7 +37,7 @@ export function ChangedFileItem({
   const reveal = change.status.startsWith("D") ? undefined : onReveal;
   const item = (
     <button
-      onClick={() => onClick?.(change.path)}
+      onClick={() => onClick?.(change.path, change.status)}
       title={change.path}
       className={cn(
         "grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors",
@@ -82,4 +90,4 @@ export function ChangedFileItem({
       </ContextMenuContent>
     </ContextMenu>
   );
-}
+}, rowPropsEqual<ChangedFileItemProps>("change"));

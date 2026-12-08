@@ -869,3 +869,48 @@ diagnostics are in `validation-07.stderr.txt` in review package directory
 `review-validation-c71c7d45-ad8a-4917-91fd-92d75fa274ef`. The recurrence check
 reported case 0382 open. The cause of either intermittent assertion remains
 unconfirmed.
+
+## 2026-12-08 environment switch review recurrence
+
+Review preparation at `10bc04616872acd09cf1b3ad109bd0539cab38c7`,
+base `e8b97dc8533103b86b954323d9b6ecabc2e952e6`, ran
+`mise run test:logged -- --name browser -- mise run test:browser`.
+Playwright used eight workers and reported 2,083 passed, two failed, one
+flaky and 166 skipped. Mobile `e2e/ProjectMachineSwitcher.spec.ts:25`, “touch opens the Machine
+list inside Tools and returns focus on dismissal”, failed after 33.3 s
+because the Machine combobox was still unfocused at the 30 s assertion.
+Retry 1 passed in 3.5 s.
+
+The complete owner exited 0 in 26.9 s with one worker and retries disabled
+during Address Findings. The test and its focus handling were left intact.
+`mise run flaky:recurrence -- 0382 --base e8b97dc8533103b86b954323d9b6ecabc2e952e6`
+classified it as an open recurrence.
+
+```sh
+mise run test:logged -- --name findings-machine-owner -- env PLAYWRIGHT_HTML_OPEN=never bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/ProjectMachineSwitcher.spec.ts --workers=1 --retries=0 --reporter=line --output=output/playwright/findings-machine
+```
+
+## Sweep note (2026-12-08, web-ui flake sweep)
+
+Stays `open`; not worked directly. This umbrella closes only as its owners
+do, and its recent recurrences (2026-12-06 and 2026-12-07) name owners with
+causes of their own rather than one shared lever:
+
+- `e2e/CoordinatorActions.spec.ts:4` (the `anchor` output stayed empty), the
+  most frequent owner since 2026-11-15. Not investigated: the Coordinator
+  panel is being changed by the in-flight ui-performance 2003 work, which this
+  sweep was told to leave alone. It needs its own case once that lands.
+- `e2e/ProjectMachineSwitcher.spec.ts:25` (Machine combobox not focused at
+  the deadline). The same sweep resolved
+  [10118](10118-project-search-machine-filter-focus.md), a Radix menu whose
+  focus moves in a timeout after the key, which a loop pressing keys faster
+  than that loses; this owner presses no ArrowDown loop, so that cause is
+  not assumed here.
+- `e2e/TranscriptArrival.spec.ts:288` (four entrance samples, more
+  expected). Not investigated.
+
+Owners resolved by this sweep that the umbrella's earlier runs listed:
+`ToolGroupFold.spec.ts` growing groups ([0793](0793-live-tool-group-overscan.md))
+and `InspectorTranscriptHide.spec.ts` ([9981](9981-inspector-reader-place-webkit-restore.md)).
+`mise run flaky:recurrence -- 0382 --base 922113751 --registry-ref origin/main`
+answered `open`. Needed: one case per remaining owner with its trace.

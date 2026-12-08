@@ -13,6 +13,8 @@ import { getGitHubRepositoryUrl } from "@/lib/gitUrl";
 import { SortableEnvironmentItem } from "./SortableEnvironmentItem";
 import { ProjectGroupHeader } from "./ProjectGroupHeader";
 import { useCoordinatorActivity } from "@/stores/coordinatorActivityStore";
+import type { BackendId } from "@orkestrator/protocol/federation";
+import { PendingEnvironmentRows } from "./PendingEnvironmentRows";
 
 interface SortableProjectGroupProps {
   project: Project;
@@ -58,6 +60,8 @@ interface SortableProjectGroupProps {
   labelClassName?: string;
   /** This window's machine, where the sidebar names machines. */
   machineName?: string;
+  /** The node this list is on, for the "Creating…" rows of its creates in flight. */
+  nodeId?: BackendId;
 }
 
 export function SortableProjectGroup({
@@ -89,6 +93,7 @@ export function SortableProjectGroup({
   label = project.name,
   labelClassName,
   machineName,
+  nodeId,
 }: SortableProjectGroupProps) {
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
 
@@ -186,6 +191,7 @@ export function SortableProjectGroup({
                 ))}
               </SortableContext>
             )}
+            {nodeId && <PendingEnvironmentRows targets={[{ nodeId, projectId: project.id }]} />}
           </CollapsibleContent>
         </Collapsible>
       </div>

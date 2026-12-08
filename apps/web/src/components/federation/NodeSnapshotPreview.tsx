@@ -1,12 +1,19 @@
 import { FolderGit2, GitBranch, Home } from "lucide-react";
 import { useEffect, useState } from "react";
+import { NodeWorkspaceFrame } from "@/components/layout/NodeWorkspaceLayout";
+import {
+  WORKSPACE_BAR_HEIGHT_CLASS,
+  WORKSPACE_TOOLBAR_CLASS,
+} from "@/components/pane-layout/TabShell";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useSignal } from "@/lib/node-scope/providers";
 import { constantSignal } from "@/lib/node-scope/signal";
 import type { NodeSnapshot, SnapshotEnvironment } from "@/lib/node-scope/snapshot-store";
 import { scopeSnapshotSync, type ScopeSnapshotSync } from "@/lib/node-scope/snapshot-sync";
+import { snapshotLayoutReplica } from "@/lib/node-scope/snapshot-layout";
 import { readNodeSnapshot } from "@/lib/node-snapshots";
 import { cn } from "@/lib/utils";
+import { SnapshotLayoutReplica } from "./SnapshotLayoutReplica";
 import { SnapshotStaleMarker } from "./SnapshotStaleMarker";
 
 const STATUS_DOT: Record<SnapshotEnvironment["status"], string> = {
@@ -23,18 +30,55 @@ const STATUS_DOT: Record<SnapshotEnvironment["status"], string> = {
  * projects and environments, with the last selection marked. It is read-only
  * (nothing here acts on the node) and carries the stale marker; the real
  * workspace replaces it once the node's first authoritative read has landed.
+ * When the snapshot holds the selected environment's pane shape (plan item
+ * 3003), it draws that environment's tab bar and panes instead
+ * (`SnapshotLayoutReplica`); a snapshot without one (an earlier build's)
+ * shows the project list.
  */
 export function NodeSnapshotPreview({
   snapshot,
   machine,
   phase,
   now,
+  remoteChrome,
 }: {
   snapshot: NodeSnapshot;
   machine: string;
   phase: "connecting" | "refreshing";
   now?: Date;
+  remoteChrome?: { showFiles: boolean };
 }) {
+  const replica = snapshotLayoutReplica(snapshot);
+  if (replica) {
+    const layout = (
+      <SnapshotLayoutReplica model={replica} savedAt={snapshot.savedAt} phase={phase} now={now} />
+    );
+    if (!remoteChrome) return layout;
+    const showProjectNav =
+      replica.environment.projectHome &&
+      snapshot.projects.some((project) => project.id === snapshot.selection.projectId);
+    return (
+      <NodeWorkspaceFrame
+        preview
+        main={layout}
+        toolbar={
+          <div inert aria-hidden="true">
+            <div className={WORKSPACE_TOOLBAR_CLASS} />
+            {showProjectNav && (
+              <div
+                className={cn(WORKSPACE_BAR_HEIGHT_CLASS, "border-b border-border/80 bg-chrome")}
+              />
+            )}
+          </div>
+        }
+        filesPanel={
+          remoteChrome.showFiles ? (
+            <div inert aria-hidden="true" className="h-full bg-background" />
+          ) : null
+        }
+      />
+    );
+  }
   const { selection } = snapshot;
   const byProject = new Map<string, SnapshotEnvironment[]>();
   for (const environment of snapshot.environments) {

@@ -12,6 +12,7 @@ import type {
 } from "../environments/index.js";
 import type { TerminalOutputBuffer, TerminalSessionConfig } from "../terminals/index.js";
 import { createLogger, type LogEventOf, type LogFields } from "@orkestrator/protocol/logger";
+import { omitMultiReviewListDetail } from "@orkestrator/protocol/multi-review";
 
 const log = createLogger("terminal");
 
@@ -76,6 +77,41 @@ export function toClientEnvironment(environment: Environment): ClientEnvironment
   };
 }
 
+/**
+ * Whether a launch may still read the environment's stored `initialPrompt`
+ * from its list row: one is pending or starting, or setup has not completed
+ * (a start then launches with the stored prompt).
+ */
+function launchMayReadInitialPrompt(environment: ClientEnvironment): boolean {
+  return (
+    environment.pendingAgentLaunch === true ||
+    environment.startupAgentSession?.status === "starting" ||
+    environment.setupScriptsComplete !== true
+  );
+}
+
+/**
+ * An environment list row. With `omitSettledInitialPrompt` (sent by a
+ * renderer that reads the prompt on demand) a prompt no launch can still read
+ * is left out and `hasInitialPrompt` says there is one; without it the row is
+ * `toClientEnvironment`'s, so an older renderer still receives the prompt.
+ */
+export function toEnvironmentListRow(
+  environment: Environment,
+  omitSettledInitialPrompt: boolean,
+): ClientEnvironment {
+  const client = toClientEnvironment(environment);
+  if (
+    !omitSettledInitialPrompt ||
+    client.initialPrompt === undefined ||
+    launchMayReadInitialPrompt(client)
+  ) {
+    return client;
+  }
+  const { initialPrompt, ...row } = client;
+  return initialPrompt.length > 0 ? { ...row, hasInitialPrompt: true } : row;
+}
+
 export function toClientEnvironmentSetupStartResult(
   result: EnvironmentSetupStartResult,
 ): ClientEnvironmentSetupStartResult {
@@ -121,6 +157,20 @@ export function stripWorkflowRendererSecrets(
   } = workflow;
   if (workflow.snapshot === undefined) return rendererWorkflow;
   return { ...rendererWorkflow, snapshot: stripWorkflowSnapshotSecrets(workflow.snapshot) };
+}
+
+/**
+ * A Multi Review list row: the renderer record, and with `omitDetail` its
+ * snapshot without the detail only the review tab shows
+ * (`omitMultiReviewListDetail`), marked `detailOmitted`.
+ */
+export function workflowListRow(
+  workflow: PersistedMultiReviewWorkflow,
+  omitDetail: boolean,
+): RendererWorkflowRecord & { detailOmitted?: true } {
+  const row = stripWorkflowRendererSecrets(workflow);
+  if (!omitDetail || row.snapshot === undefined) return row;
+  return { ...row, snapshot: omitMultiReviewListDetail(row.snapshot), detailOmitted: true };
 }
 
 /**

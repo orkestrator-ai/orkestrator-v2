@@ -28,3 +28,29 @@ Class A candidate (Playwright's default 5 s assertion / 30 s test deadline expir
 ## Triage note (2026-11-15, after the config change)
 
 Follow-up: the hang-watchdog defaults this note deferred have now landed (`e2e/playwright.config.ts`: `timeout: 120_000`, `expect: { timeout: 30_000 }`), but this case stays `open`: the tooltip never opened after focus, and the recorded hypothesis is a blur or mouse-leave cancelling its timer, which a longer wait does not fix; cause unclear.
+
+## Investigation (2026-12-08)
+
+Checked on base `922113751`. Of the commits that changed the owning spec since
+the last note, `705664c03` only added a failure-palette case, and `0237134fd5`
+(EL01) replaced the `/remote-machine-tree` fixture this case failed on with
+`/remote-environment-rows` over `RepositoryEnvironmentList`, and the disconnect
+step now expects the row to leave the list. The tooltip under test is still
+`useHoverTooltip` (`apps/web/src/components/ui/hover-tooltip.tsx`), wired to
+the row's `onFocus`/`onBlur` and `onMouseEnter`/`onMouseLeave` in
+`apps/web/src/components/environments/EnvironmentRow.tsx`; since the case was
+recorded the hook only gained a named delay constant (`7303e6010`). No fix for
+this symptom is on main.
+
+How it can fail, from the code: focus starts a 500 ms open timer, and any
+`hide` (a blur, or a mouse-leave from a pointer the layout moved under) before
+it fires cancels it with nothing to restart it; a remount of the row loses
+both the timer and the focus. Which of these happened is not known, and in the
+current fixture the pointer rests on the `Signal …` buttons above the list.
+
+- `mise run test:logged -- --name flaky-1655-contention -- bun scripts/test-under-contention.ts --core 10 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-1655 e2e/MergeReadyShimmer.spec.ts --repeat-each=10`
+  passed (exit 0, 888.8 s, 140 cases, this case ten times per project).
+
+Not reproduced; cause not established. Stays `open`. Needed: a failing trace
+on the current fixture showing whether the row blurred, was remounted or
+received a mouse-leave between `row.focus()` and the open delay.

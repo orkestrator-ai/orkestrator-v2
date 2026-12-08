@@ -1,7 +1,7 @@
 # Claude credential injection hangs in the aggregate root group
 
 - **ID:** 0163
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-09-25
 - **File:** `apps/backend/tests/claude-credential-injection.test.ts`
 - **Original command:** `mise run test` (four aggregate groups; root group with
@@ -41,3 +41,36 @@ script's early `exit 0` sourced Debian's default `~/.bash_logout`, whose
 `buildSyncContainerClaudeCredentialCommand` now guards the write instead of
 exiting early, and a test with a failing `~/.bash_logout` reproduces the old
 behaviour on any host.
+
+## Resolution (2026-12-08)
+
+- **Base:** `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. The stale report listed this case as last
+  observed 54 days earlier, with the owner changed since by `d3fb25328`
+  (a file move), `0194a0675` (Keychain reads moved to `runCommand`'s file
+  capture) and `d6ed0717d`. None of them changed `runSync`, which runs most
+  of this file's cases.
+- **Root cause (test):** `runSync` ran `bash -lc` through `spawnSync`
+  with the caller's environment and no deadline. A login shell sources
+  `~/.bash_profile` (or `~/.profile`), so every run executed the developer's
+  own login profile. `spawnSync` blocks the worker and Bun's test deadline
+  cannot interrupt synchronous code. A profile that is slow or waits on
+  something therefore leaves the file running with no output until the
+  aggregate's no-progress watchdog fires. That is the recorded
+  `INCOMPLETE` signature: no failed assertion, and the file still running
+  after 316–386 s.
+- **Fix:** `runSync` runs the login shell with an empty temporary `HOME`
+  (`LOGIN_HOME`), so the developer's profile is never sourced. It also has a
+  30 s `spawnSync` deadline with SIGKILL, so any other stuck child fails its
+  own test instead of stalling the group. A case that sets `HOME` itself, the
+  failing `~/.bash_logout` case, still wins. No assertion changed.
+- **Reproduced:** partly. With `HOME` pointing at a directory whose
+  `.bash_profile` runs `sleep 15`, the unchanged file's
+  `in-container Claude credential write` cases ran for 76 s. They produced
+  no failure and no output, because the synchronous spawns are never
+  pre-empted by the test deadline. A profile that blocks for longer stalls
+  the file past the 300 s watchdog in the same way. With the fix and the
+  same `HOME`, the whole file passed in 2 s (35 pass). Whether the macOS host's
+  own profile blocked during the recorded runs was not observed. On this host
+  `bash -lc true` takes 5–6 ms with either `HOME`.
+- **Stress:** `mise run test:logged -- --name cred-0163-stress -- bun scripts/test-under-contention.ts --burners 6 -- bun --cwd=apps/backend test --preload ../../tests/setup-node.ts tests/claude-credential-injection.test.ts --isolate --rerun-each=10`
+  passed (exit 0, 43.1 s).

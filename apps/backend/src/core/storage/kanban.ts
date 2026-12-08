@@ -294,7 +294,7 @@ export class KanbanRepository {
           : {}),
       };
       await this.board.commit([{ before: null, stored: task }]);
-      this.context.changes.announce("kanban", projectId);
+      this.context.changes.announceRecord("kanban", projectId, task.id);
       return task;
     });
   }
@@ -469,7 +469,7 @@ export class KanbanRepository {
         clearKanbanLifecycleOwnership(task);
       }
       await this.board.commit([{ before, stored: task }]);
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       const updated = normalizeKanbanTask(task);
       const deliveryPolicy = updated.sections?.delivery?.policy;
       if (deliveryPolicy !== oldDeliveryPolicy && options.notifyDeliveryPolicyChange !== false) {
@@ -512,7 +512,7 @@ export class KanbanRepository {
         sections: { ...task.sections, acceptanceCriteria: next },
       };
       await this.board.commit([{ before: task, stored: checked }]);
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       return checked;
     });
   }
@@ -591,8 +591,17 @@ export class KanbanRepository {
       }
       if (changes.length === 0) return [];
       await this.board.commit(changes);
-      for (const projectId of new Set(changes.map(({ stored }) => stored.projectId))) {
-        this.context.changes.announce("kanban", projectId);
+      // A project with one closed ticket names it; several are a board change.
+      const closedByProject = new Map<string, string[]>();
+      for (const { stored } of changes) {
+        closedByProject.set(stored.projectId, [
+          ...(closedByProject.get(stored.projectId) ?? []),
+          stored.id,
+        ]);
+      }
+      for (const [projectId, ids] of closedByProject) {
+        if (ids.length === 1) this.context.changes.announceRecord("kanban", projectId, ids[0]!);
+        else this.context.changes.announce("kanban", projectId);
       }
       return Array.from(moved.keys());
     });
@@ -645,7 +654,7 @@ export class KanbanRepository {
       task.lifecycleStatus = "backlog";
       if (task.sync?.replica) task.lifecycleEcho = true;
       await this.board.commit([{ before, stored: task }]);
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       return "moved";
     });
   }
@@ -686,7 +695,7 @@ export class KanbanRepository {
       if (next.length) task.labels = next;
       else delete task.labels;
       await this.board.commit([{ before, stored: task }]);
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       return normalizeKanbanTask(task);
     });
   }
@@ -784,7 +793,7 @@ export class KanbanRepository {
         policy: effectiveDeliveryPolicy(normalizeKanbanTask(task).sections?.delivery?.policy),
       });
       await this.board.commit([{ before: normalizeKanbanTask(task), stored: null }]);
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       await this.board.removeImageFilesBestEffort(task.images.map((image) => image.id));
     });
   }
@@ -975,7 +984,7 @@ export class KanbanRepository {
       const before = normalizeKanbanTask(structuredClone(task));
       task.comments.push({ id, text, createdAt: nowIso() });
       await this.board.commit([{ before, stored: task }]);
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       return normalizeKanbanTask(task);
     });
   }
@@ -987,7 +996,7 @@ export class KanbanRepository {
       const before = normalizeKanbanTask(structuredClone(task));
       task.comments = task.comments.filter((comment) => comment.id !== commentId);
       await this.board.commit([{ before, stored: task }]);
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       return normalizeKanbanTask(task);
     });
   }
@@ -1051,7 +1060,7 @@ export class KanbanRepository {
         await fs.rm(this.files.kanbanImageFile(image.id), { force: true });
         throw error;
       }
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       return { task: normalizeKanbanTask(task), image };
     });
   }
@@ -1069,7 +1078,7 @@ export class KanbanRepository {
       const before = normalizeKanbanTask(structuredClone(task));
       task.images = task.images.filter((image) => image.id !== imageId);
       await this.board.commit([{ before, stored: task }]);
-      this.context.changes.announce("kanban", task.projectId);
+      this.context.changes.announceRecord("kanban", task.projectId, task.id);
       await this.board.removeImageFilesBestEffort([imageId]);
       return normalizeKanbanTask(task);
     });

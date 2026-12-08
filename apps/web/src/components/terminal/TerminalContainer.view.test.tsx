@@ -63,6 +63,9 @@ import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events
 
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { appCommandStore } from "@/test/app-command-store";
+import { resetMultiReviewPersistenceForTests } from "@/lib/multi-review-persistence";
+import { clearPrefetchedPaneLayouts } from "@/lib/pane-layout-prefetch";
+import { appCommandScope } from "@/lib/node-scope-slots";
 import { LAST_TAB_INDEX } from "@/lib/keyboard-shortcuts";
 
 const LEGACY_SELECTION_STORAGE_KEY = "orkestrator.pane-selection.v1";
@@ -449,6 +452,9 @@ describe("TerminalContainer", () => {
 
   beforeEach(() => {
     cleanup();
+    // Each test starts with no remembered workflow-list read and no prefetch.
+    resetMultiReviewPersistenceForTests();
+    clearPrefetchedPaneLayouts(appCommandScope());
     window.orkestrator = originalOrkestrator;
     pointerWithinMock.mockReset();
     pointerWithinMock.mockReturnValue([]);

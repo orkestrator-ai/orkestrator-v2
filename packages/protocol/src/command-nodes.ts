@@ -593,6 +593,7 @@ export function deriveNodeMode(input: {
  * from what a command does) are listed so the classifier agrees with them.
  */
 const NAMED_NODE_READ_COMMANDS: ReadonlySet<string> = new Set([
+  "compare_file_across_machines",
   "graph_run_get",
   "graph_runs_list",
   // graphs domain (7007)

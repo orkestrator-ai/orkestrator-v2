@@ -34,6 +34,7 @@ import { ProjectHomeMessageApprovalFixture } from "./ProjectHomeMessageApprovalF
 import { WorkerQuestionApprovalFixture } from "./WorkerQuestionApprovalFixture";
 import { DiffBaseFixture, installDiffBaseFixture } from "./DiffBaseFixture";
 import { FilesEmptySpaceFixture, installFilesEmptySpaceFixture } from "./FilesEmptySpaceFixture";
+import { FileSyncFixture, installFileSyncFixture } from "./FileSyncFixture";
 import { NativeResumeSessionFixture } from "./NativeResumeSessionFixture";
 import { PiLaunchDefaultsFixture } from "./PiLaunchDefaultsFixture";
 import { AgentAccountStatusFixture } from "./AgentAccountStatusFixture";
@@ -91,12 +92,13 @@ import { AgentsMdApprovalFixture } from "./AgentsMdApprovalFixture";
 import { GraphRunFlowFixture } from "./GraphRunFlowFixture";
 import { KeyInformationTabFixture } from "./KeyInformationTabFixture";
 import { MultiReviewFlowFixture } from "./MultiReviewFlowFixture";
+import { ReviewValidationTestsFixture } from "./ReviewValidationTestsFixture";
 import { DeliveryPolicyFixture } from "./DeliveryPolicyFixture";
 import { TicketViewFixture } from "./TicketViewFixture";
 import { PipelineFlowFixture } from "./PipelineFlowFixture";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { StrictMode, Suspense, lazy, createRef, useEffect, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { renderFixtureRoot } from "./render-fixture-root";
 import {
   CommandNodeScopeProvider,
   WindowScopeProvider,
@@ -139,6 +141,7 @@ import {
   type DiffFixtureStatus,
 } from "./diffViewerBackend";
 import { TiptapMarkdownEditor } from "../../apps/web/src/components/markdown/TiptapMarkdownEditor";
+import { MonacoConflictFixture } from "./MonacoConflictFixture";
 import { MonacoFileEditor } from "../../apps/web/src/components/terminal/MonacoFileEditor";
 import { ChangedFileItem } from "../../apps/web/src/components/files-panel/ChangedFileItem";
 import { MobileAppShellLayout } from "../../apps/web/src/components/layout/MobileAppShellLayout";
@@ -288,6 +291,9 @@ const CloseRetentionFixture = lazy(async () => ({
 }));
 const PaneBreakpointFixture = lazy(async () => ({
   default: (await import("./PaneBreakpointFixture")).PaneBreakpointFixture,
+}));
+const StartupShapeFixture = lazy(async () => ({
+  default: (await import("./StartupShapeFixture")).StartupShapeFixture,
 }));
 const SetupRecoveryFixture = lazy(async () => ({
   default: (await import("./SetupRecoveryFixture")).SetupRecoveryFixture,
@@ -2214,6 +2220,13 @@ function fixtureForPath() {
       </Suspense>
     );
   }
+  if (window.location.pathname === "/startup-shape") {
+    return (
+      <Suspense fallback={null}>
+        <StartupShapeFixture />
+      </Suspense>
+    );
+  }
   if (window.location.pathname === "/terminal-links") {
     return (
       <Suspense fallback={null}>
@@ -2401,6 +2414,8 @@ function fixtureForPath() {
   if (window.location.pathname === "/review-validation-output") {
     return <ReviewValidationOutputFixture />;
   }
+  if (window.location.pathname === "/review-validation-tests")
+    return <ReviewValidationTestsFixture />;
   if (window.location.pathname === "/cursor-plan-card") return <CursorPlanCardFixture />;
   if (window.location.pathname === "/native-dock-notice") return <NativeDockNoticeFixture />;
   if (window.location.pathname === "/native-refresh-shimmer") {
@@ -2423,6 +2438,7 @@ function fixtureForPath() {
   }
   if (window.location.pathname === "/native-message-spacing")
     return <NativeMessageSpacingFixture />;
+  if (window.location.pathname === "/monaco-conflict") return <MonacoConflictFixture />;
   if (window.location.pathname === "/monaco-runtime") return <MonacoRuntimeFixture />;
   if (window.location.pathname === "/rich-interaction-review")
     return <RichInteractionReviewFixture />;
@@ -2537,6 +2553,7 @@ function fixtureForPath() {
   }
   if (window.location.pathname === "/diff-base") return <DiffBaseFixture />;
   if (window.location.pathname === "/files-empty-space") return <FilesEmptySpaceFixture />;
+  if (window.location.pathname === "/file-sync") return <FileSyncFixture />;
   if (window.location.pathname === "/coordinator-explanations")
     return <CoordinatorExplanationsFixture />;
   if (window.location.pathname === "/read-coordinator") return <ReadCoordinatorFixture />;
@@ -2567,6 +2584,7 @@ if (window.location.pathname === "/diff-base") installDiffBaseFixture();
 if (window.location.pathname === "/annotation-component-groups")
   installAnnotationComponentGroupsFixture();
 if (window.location.pathname === "/files-empty-space") installFilesEmptySpaceFixture();
+if (window.location.pathname === "/file-sync") installFileSyncFixture();
 if (window.location.pathname === "/change-tracking") installChangeTrackingFixture();
 if (window.location.pathname === "/status-readability") installStatusReadabilityFixture();
 if (window.location.pathname === "/tab-styles") installTabStylesFixture();
@@ -2575,7 +2593,7 @@ const launchBaseState = new URLSearchParams(window.location.search).get("launchB
 if (window.location.pathname === "/" && launchBaseState) installLaunchBaseFixture(launchBaseState);
 // The app's window scope and command scope, as `App.tsx` mounts them: a
 // per-node store hook outside a provider throws in a development renderer.
-createRoot(document.getElementById("root")!).render(
+renderFixtureRoot(
   <StrictMode>
     <WindowScopeProvider>
       <CommandNodeScopeProvider>{fixtureForPath()}</CommandNodeScopeProvider>

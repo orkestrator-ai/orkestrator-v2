@@ -1,7 +1,7 @@
 # Storage test splits and writer-guard scan (todo 0930) branch validation
 
 - **ID:** 1324
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-30
 - **Branch:** `todo-0930-storage-test-files-8ccf873101e6` on `main`
   `cd7bbe3e5`: first run at `dda88f007` (test splits and the writer-guard scan
@@ -182,3 +182,34 @@ import/cleanup checks, caller-count assertion and timeout are unchanged.
 After the repair the same owning-file command passed in 1.2 s (three tests).
 This repairs the MCP scan component of this multi-failure case; the other
 recorded failures remain open.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the MCP cleanup contract, the native sigil filter and the
+  root-change approval were starved deadlines of Bun's 5 s default budget
+  (5,036.06 to 7,249.42 ms in the aggregate; the cleanup scan's one failure
+  alone, 10,097.24 ms, was against the same default, and its scan was
+  narrowed on 2026-11-05 as recorded above). The cold-restart projection,
+  held-mail placement and standalone-ready failures are flakes tracked by
+  their owning cases. The flake-case number collision was a registry defect
+  between merged branches, not a flake.
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); for the rest, none in
+  this change.
+- **Owning cases:**
+  - `each child keeps one card, its transcript and status across a fresh backend and a cold restart` (`apps/backend/tests/codex-subagent-cards.test.ts`): [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md) (open).
+  - `MCP fixture cleanup contract > every test importing createFixture from MCP test-support awaits or returns cleanup` (`tests/unit/mcp-fixture-cleanup.test.ts`): fixed by `6302f96c6`.
+  - `UP-02/CO-05 collected leaf mail reaches the coordinator on the command node > an item for a known conversation lands in that coordinator's mailbox, then is acknowledged` (`apps/backend/src/core/nodes/node-coordination.test.ts`): [2541](../coordinator-and-multi-review/2541-collected-node-mail-placement.md) (resolved).
+  - `a command node's deliverNow on this leaf > node coordinator requests stay pending while held, until injection` (`apps/backend/src/core/nodes/node-coordination.test.ts:348`): [1420](../coordinator-and-multi-review/1420-node-deliver-now-held-injection-race.md) (resolved); later recurrences in [1511](../coordinator-and-multi-review/1511-held-coordinator-request-injected-placement.md) and [1526](../backend-services-and-tooling/1526-node-coordination-held-request-placement.md) (both resolved).
+  - `AgentNativeTab commands > typing after the sigil filters a maximal list without fetching, refreshing or scanning` (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`): fixed by `6302f96c6`; also [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md) (resolved).
+  - `root-change approval handles over-limit and still permits rejection` (`apps/web/src/components/federation/node-action-requests.test.tsx`): fixed by `6302f96c6`; also [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved).
+  - The standalone-ready signal assertion (`apps/backend/tests/standalone-ready.test.ts`): [0491](../backend-services-and-tooling/0491-standalone-ready-sigkill-escalation-aggregate.md) (resolved).
+  - The flake-case number collision (`tests/unit/flaky-tests-index.test.ts`): not a flake (repaired by renumbering the diff-base case to 1537).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

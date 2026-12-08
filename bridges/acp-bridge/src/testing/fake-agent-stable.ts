@@ -1,5 +1,11 @@
 import { appendFileSync } from "node:fs";
-import { isObject, write, type JsonObject } from "./fake-agent-context.js";
+import {
+  holdTurnFile,
+  isObject,
+  whenFileExists,
+  write,
+  type JsonObject,
+} from "./fake-agent-context.js";
 
 /** Request ids the fake agent uses for its own requests in these scenarios. */
 const ELICITATION_REQUEST_ID = 950;
@@ -24,6 +30,8 @@ function endTurn(text: string): void {
  * - `STABLE_UPDATES:<json array>` sends each element as a `session/update`:
  *   a bare update goes to the session, `{ sessionId, update }` to that child
  *   session (or `{ notification: { method, params } }` as a notification).
+ *   With a hold file configured, `{ waitForRelease: N }` waits for its
+ *   numbered stage file before emitting the next frame.
  * - `ELICIT:<json params>` sends `elicitation/create` and reports the answer.
  * - `CHILD_PERMISSION:<child session id>` announces the child and sends a
  *   permission request under its session id, then reports the answer.
@@ -45,16 +53,25 @@ export function handleStableScenario(message: JsonObject): boolean {
   const params = message.params as { prompt?: Array<{ text?: unknown }> } | undefined;
   const prompt = typeof params?.prompt?.[0]?.text === "string" ? params.prompt[0].text : "";
   if (prompt.startsWith("STABLE_UPDATES:")) {
-    for (const frame of JSON.parse(prompt.slice("STABLE_UPDATES:".length)) as JsonObject[]) {
-      if (isObject(frame.notification)) {
-        write({ jsonrpc: "2.0", ...frame.notification });
-      } else if (typeof frame.sessionId === "string" && isObject(frame.update)) {
-        update(frame.sessionId, frame.update);
-      } else {
-        update("fake-session", frame);
+    const frames = JSON.parse(prompt.slice("STABLE_UPDATES:".length)) as JsonObject[];
+    const emit = (start: number) => {
+      for (let index = start; index < frames.length; index += 1) {
+        const frame = frames[index]!;
+        if (holdTurnFile && typeof frame.waitForRelease === "number") {
+          whenFileExists(`${holdTurnFile}.${frame.waitForRelease}`, () => emit(index + 1));
+          return;
+        }
+        if (isObject(frame.notification)) {
+          write({ jsonrpc: "2.0", ...frame.notification });
+        } else if (typeof frame.sessionId === "string" && isObject(frame.update)) {
+          update(frame.sessionId, frame.update);
+        } else {
+          update("fake-session", frame);
+        }
       }
-    }
-    write({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+      write({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+    };
+    emit(0);
     return true;
   }
   if (prompt.startsWith("ELICIT:")) {

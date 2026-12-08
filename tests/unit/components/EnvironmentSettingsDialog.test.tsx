@@ -271,6 +271,44 @@ describe("EnvironmentSettingsDialog", () => {
     );
   });
 
+  test("switching to global defaults clears the environment allowed domains", async () => {
+    mockSection = "network";
+    renderInAppCommandScope(
+      <EnvironmentSettingsDialog
+        open
+        onOpenChange={() => {}}
+        environment={makeEnvironment({
+          networkAccessMode: "restricted",
+          allowedDomains: ["initial.example"],
+        })}
+        onUpdate={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(mockUpdateAllowedDomains).toHaveBeenCalledWith("env-1", []));
+  });
+
+  test("a rename issues no allowed-domains write (ui-performance 2006, FB-10g)", async () => {
+    mockSection = "general";
+    const onOpenChange = mock(() => {});
+    renderInAppCommandScope(
+      <EnvironmentSettingsDialog
+        open={true}
+        onOpenChange={onOpenChange}
+        environment={makeEnvironment({
+          networkAccessMode: "restricted",
+          allowedDomains: ["initial.example"],
+        })}
+        onUpdate={() => {}}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "renamed-env" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(mockUpdateAllowedDomains).not.toHaveBeenCalled();
+  });
+
   test("saves a Codex mode override from the Codex tab", async () => {
     mockSection = "codex";
     const onUpdate = mock(() => {});

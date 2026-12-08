@@ -1,7 +1,7 @@
 # Second backend on one host (todo 0244) branch validation
 
 - **ID:** 1323
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-30
 - **Branch:** `todo-0244-second-backend-one-host-1bf2521d817d`, base
   `cd7bbe3e5`. The branch changes the Control MCP port rule and bind retry
@@ -144,3 +144,52 @@ The wrapper successfully stopped and reset its exact disposable profile
 outside Git. No owning implementation, assertion, timeout, skip or sanitizer
 bound changed. Broad default and browser validation remain non-green despite
 the passing changed-area checks.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** the recorded failures (2026-10-30) are flakes tracked by
+  their owning cases, or starved deadlines of Bun's 5 s default budget on a
+  loaded host (`container-replacement-inputs` passed alone in 2.6 s and set
+  no budget of its own; disk-report also exceeded 5 s alone). Two failures
+  are not flakes: the branch's own new `control-mcp-port.test.ts` race,
+  fixed on the branch, and the native branch-suggestion cases, which failed
+  alone every time and were a spec defect (locked macOS session hides
+  Chrome's datalist popup) fixed by `ca85b9ce4` (#1530).
+- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
+  60 s hang watchdog (`tests/default-test-timeout.ts`); `ca85b9ce4` (#1530)
+  reworked the native branch-suggestion spec; otherwise none in this change.
+- **Owning cases:**
+  - `a cold app-server child > an explicit refresh cannot replace the
+    baseline for an already armed delay`
+    (`bridges/codex-bridge/src/commands/codex-command-catalogue.test.ts`):
+    [0800](../agent-bridges/0800-codex-command-catalogue-armed-delay-race.md) (resolved).
+  - `disk report > reports an isolated checkout and only fixes named legacy
+    Turbo artifacts` (`tests/unit/disk-report.test.ts`):
+    [0259](../environments-and-containers/0259-disk-report-aggregate-timeout.md) (resolved); fixed by `6302f96c6`.
+  - `migration binds fresh read-only Codex inputs and retains the source
+    revision` (`apps/backend/tests/container-replacement-inputs.test.ts`):
+    fixed by `6302f96c6`.
+  - Branch-own `control-mcp-port.test.ts` race: not a flake (defect of the
+    branch's new test, fixed before review).
+  - `dev:test bridge builds > a successful start records bridges before
+    launching the runtime` (`apps/desktop/scripts/dev/bridge-builds.test.ts`):
+    [1202](../electron-and-desktop/1202-bridge-build-startup-aggregate-timeout.md) (resolved).
+  - Native branch suggestion, both viewports
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (deterministic spec
+    defect); fixed by `ca85b9ce4`.
+  - Mobile data-saving reconnect (`e2e/DataSavingGateway.spec.ts`):
+    [1310](../previews-annotations-and-gateway/1310-data-saving-gateway-browser-timeout.md) (open).
+  - Desktop follow re-engagement (`e2e/VirtuosoFollow.spec.ts`):
+    [0153](../native-agents-and-transcripts/0153-virtuoso-follow-parallel-scroll-release.md) (open).
+  - `capped file tree loads subtrees, retries failures and refreshes across
+    inactive views and reload` (`e2e/agent-testing/browser-gateway.spec.ts`),
+    with its oversized-trace `ArtifactBoundError` at teardown:
+    [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md) (open).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

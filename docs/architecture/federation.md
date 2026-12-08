@@ -126,10 +126,10 @@ than GET gets `405`. The response (`parseBackendHello`) contains:
 - `capabilities`: name to version, at most 64 entries
   (`BACKEND_CAPABILITIES`). The backend sends `backend-profile` and
   `summary-reads`, `loopback-client-gateway` while that listener is serving,
-  and, in node mode, the nine node capabilities (`node-attachment`,
+  and, in node mode, the ten node capabilities (`node-attachment`,
   `public-action-relay`, `node-mail-steer`, `node-coordinator-mail`, `node-coordinator-build-origin`,
   `coordinator-notices`, `node-mail-attachments`, `node-mail-return`,
-  `ticket-sync`). Only backend-to-backend code (a command node about its
+  `ticket-sync`, `node-file-sync`). Only backend-to-backend code (a command node about its
   leaves) acts on them; the desktop only lists their names in its connection
   summaries, and the renderer parses the hello only to check a node's
   identity and `endpointRole` (`openLeafWorkspace`).
@@ -654,7 +654,9 @@ A node opened again after its scope was disposed, or after a restart,
 paints at once from a local snapshot (plan item 4003; `lib/node-snapshots.ts`,
 `lib/node-scope/snapshot-store.ts`). A warm scope writes its light-store
 snapshot (projects, environments, presentation config, pane layout ids, the
-last selection) to IndexedDB under its node id: 5 s after it opens, every
+last selection, and for the visible environment only the shape of its panes:
+splits, sizes, visible tab types and the active tab, never a title) to IndexedDB
+under its node id: 5 s after it opens, every
 30 s, when it turns `live` and when it stops, and only once it holds
 authoritative projects and environments. Records are bounded (256 KiB per
 node, 2 MiB in total, 32 nodes, least recently used evicted) and decoded
@@ -664,10 +666,39 @@ holds transcripts, terminal or file contents, prompts or credentials
 start and marked `resyncing` (`snapshot-sync.ts`); `NodeSnapshotPreview`
 shows the node read-only with a "Saved …" marker (`SnapshotStaleMarker`)
 until the authoritative reads land, and its mutations wait (at most 30 s,
-then `ScopeResyncingError`). The command scope does the same for the
-window's own node (`ScopeSnapshotGate`). A node removed from the registry
+then `ScopeResyncingError`). When the snapshot holds the selected
+environment's shape, the preview is `SnapshotLayoutReplica`: an inert picture
+of that environment's tab strips and panes, with generic labels ("Claude 1")
+and placeholders inside, drawn where the live layout will be (plan item 3003).
+It reserves the pane switcher on phones and the toolbar and open desktop
+files panel in another node's workspace. The project board, and an older
+snapshot whose saved Home visibility is unknown, get the project list.
+The command scope does the same for
+the window's own node (`ScopeSnapshotGate`). A node removed from the registry
 loses its snapshot, and every whole-window protected-content clear drops
 them all.
+
+Beside the snapshot, the same warm scope writes a **sealed list cache**
+(UI-performance item 2005; `lib/list-cache.ts`, loaded on demand, with its
+startup half in `lib/list-cache-opening.ts`): the environment rows and
+pipeline list rows (no detail, no transcripts) each project last read, with
+the manifest generation and revision they were read at. It is a separate
+IndexedDB database (`orkestrator-list-cache`), gzip-compressed and then
+sealed with AES-GCM under a key the node's backend process gives
+(`get_list_cache_key`, random per process and never stored), with the node
+id as additional data. Nothing on disk is readable without that live
+backend, so the snapshot's allow-list still describes everything stored in
+the clear; a restarted backend cannot open an older entry, which is then
+dropped. On open the cache fills only what no authoritative read has
+replaced (pipelines marked as list rows), for at most 2 s, and the boot
+reads name its revisions, so an unchanged node answers its project,
+environment and pipeline lists without a body. It is bounded (2 MiB per
+node, 8 MiB in total, 32 nodes, least recently used evicted), written only
+for a `live` scope under a proven node id, pruned with the registry and
+cleared with protected content. A protected clear fences in-flight opens and
+writes, and the writer waits for fresh list observations. After reconnect,
+a changed connection or manifest generation makes the writer fetch the key
+again.
 
 ### Summaries and scopes together
 
@@ -918,7 +949,13 @@ button):
   environments. The tile shows `repositoryIcon`: the command node's icon
   for its copy of the repository (none means the house, even when another
   machine has one), else, when the command node has no copy, the first icon in
-  machine order. Its members' project-home activity buttons follow the name.
+  machine order. The tile sits in `CoordinatorActivityIcon`, as a project
+  header's icon does: it spins while a coordinator of one of the repository's
+  projects on this window's own machine works and halos while one waits
+  (`repositoryCoordinatorActivity`; another machine's summary carries no
+  coordinator activity), and the heading's name and title add "Coordinator
+  working" or "Coordinator waiting for you". Its members' project-home
+  activity buttons follow the name.
   A **+** button labelled "New environment in <repository>" follows them,
   always visible, and opens the window's New Environment dialog aimed at the
   member the heading opens
@@ -1159,6 +1196,7 @@ component with two thin adapters:
 | Project header (single-machine list) | `ProjectGroupHeader` | `SortableProjectGroup` | none: the multi-machine list has repository headings only |
 | Repository heading and its rows | `SortableProjectFolder`, `RepositoryEnvironmentList` | `BoundEnvironmentRendering` (`HierarchicalSidebar`) | `RemoteSortableEnvironmentItem` |
 | Project home activity | `ProjectHomeActivityButton`, `projectHomeStatus` | `ProjectHomeActivity` | `RemoteProjectHomeActivity` |
+| "Creating…" rows of this window's creates in flight | `PendingEnvironmentRows` (`stores/environmentCreateStore.ts`) | `SortableProjectGroup` | `RepositoryEnvironmentList`, visible below collapsed repository headings |
 | Compact icon status | `compactRepositoryStatus`, `projectHomeStatus` | `useCompactStatuses` | `remoteMemberFacts` |
 | Compact popover rows | `RepositoryEnvironmentRows`, `SortableEnvironmentRowFrame` | `BoundEnvironmentRendering` (`HierarchicalSidebar`) | `RemoteSortableEnvironmentItem` |
 | Activity list | `ActivityEnvironmentList`, `compareActivity` | `HierarchicalSidebar` | `FederatedActivityList` |

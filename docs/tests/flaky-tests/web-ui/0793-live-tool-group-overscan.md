@@ -1,7 +1,7 @@
 # Live tool group missing from overscan during parallel browser validation
 
 - **ID:** 0793
-- **Status:** open
+- **Status:** resolved
 - **Date:** 2026-10-25
 - **Owner:** `e2e/ToolGroupFold.spec.ts:153`, `a live group growing above a released reader preserves their place with reduce motion`.
 
@@ -103,3 +103,84 @@ Branch `container-live-evidence-4156bad5e3b0-r1` at `eedd4f1ba`, base `17d28238c
 ## Triage note (2026-11-15)
 
 Not changed. The recorded failures are value mismatches in real scroll/layout measurements (scroll offsets, fold gaps, sampled frames), not expired waits, so a larger Playwright budget does not address them; each needs its own live reproduction (WebKit, CPU throttling) first. Stays `open`; nothing verified in this pass.
+
+## Resolution (2026-12-08)
+
+Branch `flaky-web-ui-9dd57a63722b-r1`, base `922113751` (`main`). The later
+spec change on `main`, `055d961ac` (painted-frame sampling for 1012 and
+10027), does not touch the post-wheel `bottomGap > 100` poll this case
+recorded, so it is not the fix.
+
+- **Root cause:** a product bug in Virtuoso's upward-scroll compensation, not
+  in the spec. The released reader's 250 px wheel mounts a text row above the
+  viewport, placed at the transcript's 320 px `defaultItemHeight`; it measures
+  89 px. Virtuoso measures a row in the animation frame after its resize
+  delivery (two frames after the scroll) and compensates the 231 px shrink with
+  `scrollBy(-231)` only while its `scrollDirection` is `"up"`, but a 50 ms
+  timer after the scroll sets the direction back to `"none"`. When those frames
+  arrive later than 50 ms (a loaded host or throttled CPU) the compensation is
+  skipped, the rows on screen move up by 231 px with no scroll event, and the
+  reader ends 250 − 231 = 19 px from the end on desktop (40 px on the phone
+  layout, the 2026-11-13 value), so the poll at line 262 never passes. A
+  per-frame probe of a failing run showed one scroll event to gap 250, then
+  row 69 mounting at 89 px, `scrollHeight` 22731 → 22500, no `scrollBy` and a
+  113 ms frame; passing runs showed `scrollBy({top: -231})` right after the
+  measurement. This is also the "residual" 17 px gap the 2026-11-11 Resolution
+  could not explain.
+- **Fix:** `patches/react-virtuoso@4.18.19.patch` (state-flags system, both
+  `dist/index.mjs` and `dist/index.cjs`). After an upward move that ends away
+  from the end, the direction is reset only once two animation frames have
+  also run (or a second without frames has passed), unless the list scrolled
+  again meanwhile. An upward move that ends at the end (the browser clamping a
+  shrinking list) still resets on the 50 ms timer: an earlier draft that
+  extended that case too made a following inner tool group compensate its own
+  appended calls 8 px off its end (case 0747's test failed 14 of 80 at 6x CPU
+  throttling against 0 of 80 unpatched). The patch was regenerated against the
+  pristine package and checked by `bun install` in a scratch project.
+  `docs/architecture/transcript-scroll.md` describes it. New regression test
+  `a reader scrolling up into unmeasured rows keeps their place across slow
+  frames` (`e2e/ToolGroupFold.spec.ts:332`) wheels up six times into
+  unmeasured rows with a 120 ms frame after each scroll.
+- **Reproduced:** yes.
+  - `mise run test:logged -- --name tgf-repeat1 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=8 --retries=0 --repeat-each=10 --output output/playwright/flaky-tgf-r1 --reporter=line e2e/ToolGroupFold.spec.ts -g "growing|survives nearby|waiting group"`:
+    4 of 140 failed before the fix, all desktop `below` at line 262 with gap 19;
+    after it (`--name tgf-repeat1-after`) 140 of 140 passed.
+  - With Chromium throttled 6x (`Emulation.setCPUThrottlingRate` from a
+    temporary `beforeEach` in the spec, removed afterwards), the same selection
+    with `--repeat-each=8` failed 7 of 112 before the fix: five mobile `above`
+    and `below` runs at line 262 with gap 40 or 41 (the recorded symptom), one
+    desktop `above` with an anchor error of 231.75 and one with 2.25.
+  - A temporary probe of the wheel alone (desktop, `--repeat-each=60` then 120)
+    failed 3 of 60 before and passed 120 of 120 after.
+  - The committed regression test failed 13 of 16 against the unpatched
+    library (wheel moves of 17 to 43 px instead of about 250) and passed
+    32 of 32 with the patch.
+- **Stress:** with the final patch:
+  - `mise run test:logged -- --name tgf-full-final -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=9 --retries=0 --repeat-each=5 --output output/playwright/flaky-tgf-final --reporter=list e2e/ToolGroupFold.spec.ts`:
+    204 passed, 5 skipped, 1 failed. The failure was `short and restored open
+    groups have no mount animation` (line 386, element not found after the
+    second remount), which also failed 4 of 160 with the unpatched library in
+    `--repeat-each=40 --workers=9 -g "short and restored"`, the same as with
+    the patch. It is not this case and has no registry row yet.
+  - At 6x CPU throttling (temporary hook), `--name tgf-thr6-final` with
+    `--workers=8 --repeat-each=16 -g "growing|survives nearby|waiting group"`:
+    223 of 224 passed. None failed the post-wheel poll; the one failure was the
+    painted-frame count during the fold (`activeCount` 1, line 315).
+  - `mise run test:files` over the 37 unit test files that render Virtuoso
+    (`virtuoso-cancellation.test.tsx`, the `VirtualizedMessageList*`,
+    `NativeMessage.tool-group-*` and `useVirtuosoScrollState*` tests and
+    others): 720 passed.
+  - `bun scripts/test-under-contention.ts --burners 16` with `--workers=6`
+    could not start: the pinned core starved the fixture build past
+    Playwright's 120 s `webServer` timeout. It is no evidence either way.
+- **Not covered:** two failure modes of this test seen only at 6x CPU
+  throttling, both independent of this fix. (1) Desktop `above`, an anchor
+  error of 195 to 231.75 px during the fold: the transcript's fold hold and
+  Virtuoso's compensation both correct the same shrink. It occurred with and
+  without the patch at similar rates (about 1 in 50 to 80 runs). (2) Fewer
+  than two painted frames inside the 500 ms fold animation (`activeCount`),
+  a sampling limit of a throttled renderer. Both runs also had another
+  agent's uncommitted change to `transcript-scroll-controller.ts` in the
+  working tree (a capture-phase listener for scroll events on a hidden
+  scroller); this scenario never hides the transcript.
+

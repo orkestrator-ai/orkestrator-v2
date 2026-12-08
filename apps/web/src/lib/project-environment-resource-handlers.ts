@@ -18,7 +18,13 @@ import { backendApiForScope } from "@/lib/backend/client";
 import { createProjectsEnvironmentsApi } from "@/lib/backend/projects-environments";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { noteAuthoritativeRead } from "@/lib/node-scope/snapshot-sync";
-import { listRevisionFor, readListRows, recordListRevision } from "@/lib/list-revisions";
+import {
+  listPartRevisionFor,
+  readListRows,
+  recordListPart,
+  recordListRevision,
+} from "@/lib/list-revisions";
+import { listCacheOpening } from "@/lib/list-cache-opening";
 import {
   UNKNOWN_LIST_REVISION,
   type ListRevisionKnowledge,
@@ -88,6 +94,11 @@ function registerEnvironments(context: StoreResourceSyncContext): void {
   }
   context.onResync("environments", async (pass) => {
     if (!pass.includes("environment")) return;
+    // A reload opening its sealed list cache fills the rows and revisions
+    // this read names (bounded; at once when there is nothing to open).
+    const opening = listCacheOpening(context.scope);
+    if (opening) await opening;
+    if (context.disposed()) return;
     const environmentsAtRequest = environments.getState().environments;
     // This phase runs after the project phase, so it sees projects added or
     // removed while the renderer was inactive. Install all project scopes
@@ -95,8 +106,8 @@ function registerEnvironments(context: StoreResourceSyncContext): void {
     const projectIds = projects.getState().projects.map(({ id }) => id);
     const api = listReads(context.scope);
     // An injected reader (tests) reads in full. The node's own reads name the
-    // collection's revision while the store still holds the rows read at it,
-    // so a project whose environments did not change costs no body.
+    // revision each project's rows were read at while the store still holds
+    // them, so a project whose environments did not change costs no body.
     const read = context.options.getEnvironmentSnapshots ?? api.getEnvironmentSnapshots;
     const conditional = context.options.getEnvironmentSnapshots
       ? undefined
@@ -105,13 +116,16 @@ function registerEnvironments(context: StoreResourceSyncContext): void {
       projectId: string,
     ): Promise<{ rows: Environment[]; knowledge: ListRevisionKnowledge | null }> => {
       if (!conditional) return { rows: await read(projectId), knowledge: null };
-      // Named only for a project the held rows were read for: an `unchanged`
-      // answer keeps that project's rows as they are.
-      const known = listRevisionFor(context.scope, "environment", environmentsAtRequest, projectId);
+      // Named only while the project's rows are the ones read at it: an
+      // `unchanged` answer keeps that project's rows as they are.
+      const held = environmentsAtRequest.filter(
+        (environment) => environment.projectId === projectId,
+      );
+      const known = listPartRevisionFor(context.scope, "environment", projectId, held);
       const answer = await conditional(projectId, known ?? UNKNOWN_LIST_REVISION);
       if (answer.status === "changed") return { rows: answer.rows, knowledge: answer.knowledge };
       return {
-        rows: environmentsAtRequest.filter((environment) => environment.projectId === projectId),
+        rows: held,
         knowledge: { generation: answer.generation, revision: answer.revision },
       };
     };
@@ -137,24 +151,18 @@ function registerEnvironments(context: StoreResourceSyncContext): void {
         results.flatMap(({ rows }) => rows),
         projectIds,
       );
-      // One revision covers the whole collection: recorded only when every
-      // project's read named the same one.
-      const first = results[0]?.knowledge ?? null;
-      const shared =
-        first &&
-        results.every(
-          ({ knowledge }) =>
-            knowledge?.generation === first.generation && knowledge.revision === first.revision,
-        )
-          ? first
-          : null;
-      recordListRevision(
-        context.scope,
-        "environment",
-        shared,
-        environments.getState().environments,
-        projectIds,
-      );
+      // Each project's rows as the store now holds them (an unchanged row
+      // keeps its object), at the revision its read was answered at.
+      const installed = environments.getState().environments;
+      projectIds.forEach((projectId, index) => {
+        recordListPart(
+          context.scope,
+          "environment",
+          projectId,
+          results[index]?.knowledge ?? null,
+          installed.filter((environment) => environment.projectId === projectId),
+        );
+      });
       // A scope painted from its local snapshot waits for this (plan item 4003).
       noteAuthoritativeRead(context.scope, "environment");
     } else if (!context.disposed()) {

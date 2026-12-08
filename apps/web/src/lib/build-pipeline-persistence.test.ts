@@ -503,6 +503,9 @@ describe("build pipeline read model", () => {
         deleted: 3,
       },
       omitDetail: true,
+      // Nothing held for the project yet: the read learns the revision (PL-1).
+      knownManifestGeneration: "0".repeat(32),
+      knownResourceRevision: "0".repeat(32),
     });
   });
 

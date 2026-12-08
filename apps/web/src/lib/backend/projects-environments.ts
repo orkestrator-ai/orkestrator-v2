@@ -284,8 +284,49 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
   /** Bounded with the other hydration reads (`hydration-request-limiter.ts`). */
   async function getEnvironments(projectId: string): Promise<Environment[]> {
     return environmentRequests.run(() =>
-      hydrationRequests.run(() => environments().getEnvironments({ projectId, ...LIST_ROW_ARGS })),
+      hydrationRequests.run(async () => {
+        const answer = await environments().getEnvironments({ projectId, ...LIST_ROW_ARGS });
+        // Without a known revision the backend always answers the list.
+        if (Array.isArray(answer)) return answer;
+        throw new Error("get_environments answered conditionally without a known revision");
+      }),
     );
+  }
+
+  /**
+   * `getEnvironments` (the container status reconciled first), conditionally
+   * on a known manifest generation and revision of the environment collection
+   * (plan item 2005, PL-1). An older backend ignores the knowledge and answers
+   * the list, which reads as `changed` with no knowledge.
+   */
+  async function getEnvironmentsConditional(
+    projectId: string,
+    known: ListRevisionKnowledge,
+  ): Promise<ConditionalListRead<Environment>> {
+    return environmentRequests.run(() =>
+      hydrationRequests.run(async () =>
+        conditionalListRead<Environment>(
+          await environments().getEnvironments({
+            projectId,
+            ...LIST_ROW_ARGS,
+            knownManifestGeneration: known.generation,
+            knownResourceRevision: known.revision,
+          }),
+          "get_environments",
+        ),
+      ),
+    );
+  }
+
+  /**
+   * The key this node's backend process gives for the renderer's sealed list
+   * cache (`list-cache.ts`), as raw bytes. An older backend refuses the
+   * command as unknown.
+   */
+  async function getListCacheKey(): Promise<string> {
+    const answer = await projects().get_list_cache_key({});
+    if (typeof answer?.key !== "string") throw new Error("Invalid get_list_cache_key response");
+    return answer.key;
   }
 
   /**
@@ -625,6 +666,8 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     getProjectSetupRequirements,
     arrangeProjectsByIntent,
     getEnvironments,
+    getEnvironmentsConditional,
+    getListCacheKey,
     getEnvironmentSnapshots,
     getEnvironmentSnapshotsConditional,
     getEnvironmentSnapshot,
@@ -679,6 +722,8 @@ export const {
   getProjectSetupRequirements,
   arrangeProjectsByIntent,
   getEnvironments,
+  getEnvironmentsConditional,
+  getListCacheKey,
   getEnvironmentSnapshots,
   getEnvironmentSnapshotsConditional,
   getEnvironmentSnapshot,

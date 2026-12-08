@@ -28,6 +28,7 @@ import type {
 import type { NativeAgentSessionProjection } from "@orkestrator/protocol/native-agent";
 import type { Environment, PersistedBuildPipeline } from "@/types";
 import type { KanbanTask } from "./kanban";
+import type { ListRevisionKnowledge } from "./projects-environments";
 import { isRecord } from "./shared";
 import { commandBackendClient, type BackendClient } from "./client";
 
@@ -35,6 +36,20 @@ import { commandBackendClient, type BackendClient } from "./client";
  * A `list_build_pipelines` row: a record, which with `omitDetail` may lack its
  * detail (`detailOmitted`) and name the fingerprint a point read would answer.
  */
+/**
+ * `listBuildPipelinesConditional`'s answer: the ids and the changed records,
+ * with the revision they were read at when one was asked for; or `unchanged`
+ * when the read named a revision that is still current.
+ */
+export type BuildPipelineListRead<T> =
+  | {
+      unchanged?: false;
+      ids: string[];
+      records: Array<BuildPipelineListRow<T>>;
+      knowledge?: ListRevisionKnowledge | null;
+    }
+  | { unchanged: true; knowledge: ListRevisionKnowledge };
+
 export type BuildPipelineListRow<T> = PersistedBuildPipeline<T> & {
   detailOmitted?: true;
   detailFingerprint?: string;
@@ -403,31 +418,57 @@ export function createBuildPipelinesApi(client: BackendClient) {
    * `knownRevisions`. With `omitDetail` the records are list rows without
    * their detail (`detailOmitted`, `detailFingerprint`); an older backend
    * ignores it and answers whole records.
+   *
+   * With `known` (plan item 2005, PL-1) the read is also conditional on the
+   * manifest generation and revision of the pipeline collection: a project
+   * whose list did not change since is answered `unchanged`, without ids or
+   * records, and a changed answer names the revision it was read at
+   * (`knowledge`; `null` from a backend that answered without it).
    */
   async function listBuildPipelinesConditional<T = unknown>(
     projectId: string,
     knownRevisions: Record<string, number>,
-    options: { omitDetail?: boolean } = {},
-  ): Promise<{ ids: string[]; records: Array<BuildPipelineListRow<T>> }> {
+    options: { omitDetail?: boolean; known?: ListRevisionKnowledge } = {},
+  ): Promise<BuildPipelineListRead<T>> {
     const response: unknown = await hydrationRequests.run(() =>
       domain().list_build_pipelines({
         projectId,
         knownRevisions,
         ...(options.omitDetail ? { omitDetail: true } : {}),
+        ...(options.known
+          ? {
+              knownManifestGeneration: options.known.generation,
+              knownResourceRevision: options.known.revision,
+            }
+          : {}),
       }),
     );
+    let delta: unknown = response;
+    let knowledge: ListRevisionKnowledge | null = null;
     if (
-      !isRecord(response) ||
-      !Array.isArray(response.ids) ||
-      !response.ids.every((id) => typeof id === "string") ||
-      !Array.isArray(response.records) ||
-      !response.records.every((entry) => isRecord(entry) && typeof entry.id === "string")
+      options.known &&
+      isRecord(response) &&
+      typeof response.generation === "string" &&
+      typeof response.revision === "string"
+    ) {
+      knowledge = { generation: response.generation, revision: response.revision };
+      if (response.status === "unchanged") return { unchanged: true, knowledge };
+      if (response.status !== "changed") throw new Error("Invalid list_build_pipelines response");
+      delta = response.snapshot;
+    }
+    if (
+      !isRecord(delta) ||
+      !Array.isArray(delta.ids) ||
+      !delta.ids.every((id) => typeof id === "string") ||
+      !Array.isArray(delta.records) ||
+      !delta.records.every((entry) => isRecord(entry) && typeof entry.id === "string")
     ) {
       throw new Error("Invalid list_build_pipelines response");
     }
-    return response as unknown as {
-      ids: string[];
-      records: Array<BuildPipelineListRow<T>>;
+    return {
+      ids: delta.ids as string[],
+      records: delta.records as unknown as Array<BuildPipelineListRow<T>>,
+      knowledge,
     };
   }
 

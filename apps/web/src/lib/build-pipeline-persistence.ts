@@ -9,6 +9,9 @@ import * as backend from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createWorkflowsApi } from "@/lib/backend/workflows";
 import { hydrationActivity } from "@/lib/hydration-activity";
+import { UNKNOWN_LIST_REVISION } from "@/lib/backend/projects-environments";
+import { listCacheOpening } from "@/lib/list-cache-opening";
+import { listPartRevisionFor, pipelineListTokens, recordListPart } from "@/lib/list-revisions";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
 import {
@@ -718,24 +721,55 @@ async function restoreBuildPipelinesForProject(
     generation,
     MAX_PROJECT_HYDRATION_MARKERS,
   );
-  const localBefore = Array.from(store.getState().pipelines.values()).filter(
-    (pipeline) => pipeline.projectId === projectId,
+  const projectPipelines = () =>
+    Array.from(store.getState().pipelines.values()).filter(
+      (pipeline) => pipeline.projectId === projectId,
+    );
+  // A reload opening its sealed list cache fills the pipelines and the
+  // revision this read names (bounded; at once when there is nothing to open).
+  const opening = list ? null : listCacheOpening(node.scope);
+  if (opening) await opening;
+  const localBefore = projectPipelines();
+  const knownRevisions = Object.fromEntries(
+    localBefore.map((pipeline) => [pipeline.id, pipeline.backendRevision]),
   );
-  const conditional = list
+  const tokensBefore = pipelineListTokens(localBefore);
+  const read = list
     ? null
     : await pipelineReadsApi(node.scope).listBuildPipelinesConditional<BuildPipeline>(
         projectId,
-        Object.fromEntries(localBefore.map((pipeline) => [pipeline.id, pipeline.backendRevision])),
-        // Lists show no detail; a view that does reads the pipeline itself.
-        { omitDetail: true },
+        knownRevisions,
+        {
+          // Lists show no detail; a view that does reads the pipeline itself.
+          omitDetail: true,
+          // The revision this project's pipelines were read at, while the
+          // store still holds them: an unchanged list answers without a body
+          // (plan item 2005, PL-1). Unknown, it learns the revision.
+          known:
+            listPartRevisionFor(node.scope, "pipeline", projectId, tokensBefore) ??
+            UNKNOWN_LIST_REVISION,
+        },
       );
+  if (projectHydrationGenerations.get(projectId) !== generation) {
+    return projectPipelines();
+  }
+  if (read?.unchanged) {
+    // Authoritative: the backend's list is the one these pipelines were read
+    // at. Kept as they are, and still tied to that revision.
+    const current = projectPipelines();
+    const tokens = pipelineListTokens(current);
+    const same =
+      tokens.length === tokensBefore.length && tokens.every((t, i) => t === tokensBefore[i]);
+    recordListPart(node.scope, "pipeline", projectId, same ? read.knowledge : null, tokens);
+    for (const pipeline of current) unavailablePipelines.delete(pipeline.id);
+    return current;
+  }
+  const conditional = read && !read.unchanged ? read : null;
   const persisted: Array<backend.BuildPipelineListRow<BuildPipeline>> = list
     ? await list(projectId)
     : conditional!.records;
-  if (projectHydrationGenerations.get(projectId) !== generation) {
-    return Array.from(store.getState().pipelines.values()).filter(
-      (pipeline) => pipeline.projectId === projectId,
-    );
+  if (list && projectHydrationGenerations.get(projectId) !== generation) {
+    return projectPipelines();
   }
   if (!Array.isArray(persisted)) return [];
   const restored: BuildPipeline[] = [];
@@ -777,6 +811,24 @@ async function restoreBuildPipelinesForProject(
         restored.push(local);
       }
     }
+    // The revision describes the store's pipelines only when they are exactly
+    // the answer: its ids, each at the revision it was answered or known at.
+    const answered = new Map(conditional.records.map((entry) => [entry.id, entry.revision]));
+    const expected = pipelineListTokens(
+      conditional.ids.map((id) => ({
+        id,
+        backendRevision: answered.get(id) ?? knownRevisions[id] ?? -1,
+      })),
+    );
+    const tokens = pipelineListTokens(projectPipelines());
+    const exact = tokens.length === expected.length && tokens.every((t, i) => t === expected[i]);
+    recordListPart(
+      node.scope,
+      "pipeline",
+      projectId,
+      exact ? (conditional.knowledge ?? null) : null,
+      tokens,
+    );
   }
   for (const pipelineId of refresh) {
     void hydrateBuildPipeline(

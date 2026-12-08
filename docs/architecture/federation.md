@@ -669,6 +669,25 @@ window's own node (`ScopeSnapshotGate`). A node removed from the registry
 loses its snapshot, and every whole-window protected-content clear drops
 them all.
 
+Beside the snapshot, the same warm scope writes a **sealed list cache**
+(UI-performance item 2005; `lib/list-cache.ts`, loaded on demand, with its
+startup half in `lib/list-cache-opening.ts`): the environment rows and
+pipeline list rows (no detail, no transcripts) each project last read, with
+the manifest generation and revision they were read at. It is a separate
+IndexedDB database (`orkestrator-list-cache`), gzip-compressed and then
+sealed with AES-GCM under a key the node's backend process gives
+(`get_list_cache_key`, random per process and never stored), with the node
+id as additional data. Nothing on disk is readable without that live
+backend, so the snapshot's allow-list still describes everything stored in
+the clear; a restarted backend cannot open an older entry, which is then
+dropped. On open the cache fills only what no authoritative read has
+replaced (pipelines marked as list rows), for at most 2 s, and the boot
+reads name its revisions, so an unchanged node answers its project,
+environment and pipeline lists without a body. It is bounded (2 MiB per
+node, 8 MiB in total, 32 nodes, least recently used evicted), written only
+for a `live` scope under a proven node id, pruned with the registry and
+cleared with protected content.
+
 ### Summaries and scopes together
 
 Summaries are the floor for every node, whatever its tier: the sidebar, the

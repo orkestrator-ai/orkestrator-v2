@@ -68,9 +68,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * Plan items 2003 and 2011 measured both (their Notes have the figures):
  * lower the budget when a change shrinks the graph, and never raise it to
  * admit a feature module that could load on demand. 2011 left 946 modules and
- * 8,096,561 source bytes.
+ * 8,096,561 source bytes. UI-performance 2005 raised the bytes by 15,000 for
+ * the boot reads' conditional list revisions, which run before anything could
+ * load (about 20 KB; its sealed list cache, `list-cache.ts`, loads on demand).
  */
-const STARTUP_BUDGET = { modules: 965, sourceBytes: 8_230_000 };
+const STARTUP_BUDGET = { modules: 965, sourceBytes: 8_245_000 };
 
 const tsTranspiler = new Bun.Transpiler({ loader: "ts" });
 const tsxTranspiler = new Bun.Transpiler({ loader: "tsx" });

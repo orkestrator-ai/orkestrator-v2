@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1104,
-    "defined": 1104,
+    "commands": 1105,
+    "defined": 1105,
     "untyped": 0,
     "events": 48
   },
@@ -3650,8 +3650,8 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:d797cbf658a20d53a700bcf306900413b0490acf15f50f50bd3192b2f0bcce4e",
-      "resultDigest": "sha256:b1deb8d2890b6ffb6facf1ece378d82d1d28f4d1a5b380ab5c557d6430e03e06"
+      "argsDigest": "sha256:5abf132ae2ca5c72da6379414b50f60b5389d85829ef8050bf07063e608a0fdc",
+      "resultDigest": "sha256:06142c8917fbca4189f02cf2ff9eabadfee84cfe5b90d127b11b43cdede9a88f"
     },
     "get_feature_plans": {
       "domain": "kanban",
@@ -3976,6 +3976,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:7805baf91872a82480e3b9e7d2b2d473dedb4c8d9fb9771a079aae66ba8ad153"
+    },
+    "get_list_cache_key": {
+      "domain": "projects",
+      "since": 1,
+      "access": "workspace",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
+      "resultDigest": "sha256:13f854a0086b94b79ab4fbf1807ef3ab429117e09b4b3925133266ef60aa8dc3"
     },
     "get_local_antigravity_server_status": {
       "domain": "agent-servers",

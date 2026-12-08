@@ -169,3 +169,80 @@ test("a Multi Review list row leaves out its detail only when asked", () => {
   expect("continuationPrompt" in row.snapshot.reviewers[0]!).toBe(false);
   expect(workflow.snapshot.reviewPackagePaths).toEqual(["a.ts"]);
 });
+
+test("get_environments with a known revision reconciles first, then answers conditionally", async () => {
+  const environment = createEnvironment({ environmentType: "local", setupScriptsComplete: true });
+  const { context } = createContext(environment);
+  const generation = "c".repeat(32);
+  const revision = "d".repeat(32);
+  const order: string[] = [];
+  const getEnvironmentsByProject = context.storage.getEnvironmentsByProject;
+  context.storage.getEnvironmentsByProject = mock(async (projectId: string) => {
+    order.push("read");
+    return getEnvironmentsByProject(projectId);
+  }) as never;
+  let answer: "changed" | "unchanged" = "unchanged";
+  context.storage.readConditionalResourceSnapshot = mock(
+    async (_resource: string, _generation: string, _revision: string, load: () => unknown) => {
+      order.push("revision");
+      return answer === "unchanged"
+        ? { status: "unchanged" as const, generation, revision }
+        : { status: "changed" as const, generation, revision, snapshot: await load() };
+    },
+  ) as never;
+  const commands = createCommandRegistry();
+  const args = {
+    projectId: environment.projectId,
+    omitSettledInitialPrompt: true,
+    knownManifestGeneration: generation,
+    knownResourceRevision: revision,
+  };
+
+  await expect(commands.get("get_environments")?.(args, context)).resolves.toEqual({
+    status: "unchanged",
+    generation,
+    revision,
+  });
+  // The reconciling read happens before the revision is taken.
+  expect(order).toEqual(["read", "revision"]);
+  expect(context.storage.readConditionalResourceSnapshot).toHaveBeenCalledWith(
+    "environment",
+    generation,
+    revision,
+    expect.any(Function),
+  );
+
+  answer = "changed";
+  order.length = 0;
+  const changed = (await commands.get("get_environments")?.(args, context)) as {
+    status: string;
+    snapshot: unknown[];
+  };
+  expect(changed.status).toBe("changed");
+  expect(changed.snapshot).toEqual([toEnvironmentListRow(environment, true)]);
+  // The rows a changed answer carries are read after the revision.
+  expect(order).toEqual(["read", "revision", "read"]);
+
+  // Without the known revision the answer is the row list, as before.
+  const plain = await commands.get("get_environments")?.(
+    { projectId: environment.projectId },
+    context,
+  );
+  expect(plain).toEqual([toEnvironmentListRow(environment, false)]);
+});
+
+test("get_list_cache_key answers one random key for the life of the backend", async () => {
+  const environment = createEnvironment();
+  const { context } = createContext(environment);
+  const commands = createCommandRegistry();
+  const first = (await commands.get("get_list_cache_key")?.({}, context)) as { key: string };
+  const again = (await commands.get("get_list_cache_key")?.({}, context)) as { key: string };
+  expect(first.key).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  expect(Buffer.from(first.key, "base64url")).toHaveLength(32);
+  expect(again.key).toBe(first.key);
+  // Another backend (registry) holds another key.
+  const other = (await createCommandRegistry().get("get_list_cache_key")?.({}, context)) as {
+    key: string;
+  };
+  expect(other.key).not.toBe(first.key);
+});

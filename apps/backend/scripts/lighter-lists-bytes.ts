@@ -1,6 +1,7 @@
 /**
  * UI-performance item 2005 (lighter lists and polls): request and byte figures
- * for a reload, one Kanban ticket edit and five idle minutes, before and after.
+ * for a reload (lists changed, and an unchanged node), one Kanban ticket edit
+ * and five idle minutes, before and after.
  *
  *   mise exec -- bun apps/backend/scripts/lighter-lists-bytes.ts [--projects 4] \
  *     [--environments 6] [--pipelines 5] [--tickets 761] [--json]
@@ -167,9 +168,9 @@ const sum = (figures: Figure[]): Figure => ({
   bytes: figures.reduce((total, { bytes }) => total + bytes, 0),
 });
 
-// A reload. Projects are confirmed from the snapshot's revision; environments
-// and pipelines are not in the snapshot, so they are read, as rows without
-// settled prompts and as pipeline summaries.
+// A reload whose lists changed since the window last read them (or a first
+// visit): projects, each project's environments (rows without settled
+// prompts) and pipelines (summaries) are read with their bodies.
 const reloadBefore = sum([
   { requests: 1, bytes: bytesOf(projects) },
   ...environmentsByProject.map((rows) => ({
@@ -214,6 +215,28 @@ const reloadAfter = sum([
   },
 ]);
 
+// A reload of an unchanged node. The snapshot names the projects' revision and
+// the sealed list cache the environments' and pipelines' (one key request
+// opens it), so those lists answer without a body. Multi Review workflows are
+// not cached, so they are still read as summaries.
+const listCacheKeyAnswer = { key: "k".repeat(43) };
+const reloadUnchanged = sum([
+  { requests: 1, bytes: bytesOf(listCacheKeyAnswer) },
+  { requests: 1, bytes: bytesOf(unchangedListAnswer) },
+  ...environmentsByProject.map(() => ({ requests: 1, bytes: bytesOf(unchangedListAnswer) })),
+  ...pipelinesByProject.map(() => ({ requests: 1, bytes: bytesOf(unchangedListAnswer) })),
+  {
+    requests: 1,
+    bytes: bytesOf(
+      workflows.map((row) => ({
+        ...row,
+        snapshot: omitMultiReviewListDetail(row.snapshot),
+        detailOmitted: true,
+      })),
+    ),
+  },
+]);
+
 // One ticket edit: the event names the ticket, so one ticket is read instead
 // of the board.
 const board = Array.from({ length: TICKETS }, (_, index) => ticket(index));
@@ -246,6 +269,7 @@ const result = {
     tickets: TICKETS,
   },
   reload: { before: reloadBefore, after: reloadAfter },
+  reloadUnchanged: { before: reloadBefore, after: reloadUnchanged },
   kanbanEdit: { before: kanbanBefore, after: kanbanAfter },
   idleFiveMinutes: { before: idleBefore, after: idleAfter, usageAnswerBytes: usageBytes },
   pullRequestPollsFiveMinutes: {
@@ -262,7 +286,8 @@ if (process.argv.includes("--json")) {
     `| ${name} | ${before.requests} / ${kib(before.bytes)} | ${after.requests} / ${kib(after.bytes)} |`;
   console.log("| Scenario | Before (requests / body bytes) | After (requests / body bytes) |");
   console.log("| --- | --- | --- |");
-  console.log(row("Reload", reloadBefore, reloadAfter));
+  console.log(row("Reload, lists changed", reloadBefore, reloadAfter));
+  console.log(row("Reload, unchanged node", reloadBefore, reloadUnchanged));
   console.log(row("One Kanban ticket edit", kanbanBefore, kanbanAfter));
   console.log(row("Five idle minutes", idleBefore, idleAfter));
 }

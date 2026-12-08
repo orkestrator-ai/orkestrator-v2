@@ -13,6 +13,15 @@
  * A scope hydrated from its local snapshot (`node-snapshots.ts`) seeds the
  * projects entry from the snapshot when the snapshot holds the rows whole, so
  * a reload of an unchanged node confirms them with no body.
+ *
+ * Lists read one project at a time (environments, build pipelines) hold their
+ * revision per project instead ("parts", `recordListPart`): each project's
+ * entry is tied to that project's rows, element by element, so a write to one
+ * project leaves the others' revisions usable. Environments are tied by row
+ * identity (the store reuses an unchanged row's object); pipelines by
+ * `id@revision` tokens (`pipelineListTokens`), since they are backend-owned and
+ * a point read that fills in a pipeline's detail does not change it. The
+ * sealed list cache (`list-cache.ts`) seeds these on a reload.
  */
 import {
   UNKNOWN_LIST_REVISION,
@@ -23,7 +32,7 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { defineScopedSlot } from "@/lib/node-scope-slots";
 
 /** The lists whose revisions are held. */
-export type ListRevisionKey = "project" | "environment";
+export type ListRevisionKey = "project";
 
 interface HeldListRevision extends ListRevisionKnowledge {
   /** The store's rows this revision describes, by identity. */
@@ -117,4 +126,95 @@ export async function readListRows<T>(
     rows: rowsAtRequest,
     knowledge: { generation: answer.generation, revision: answer.revision },
   };
+}
+
+// --- Per-project parts -----------------------------------------------------------
+
+/** The lists read and held one project at a time. */
+export type ListPartKey = "environment" | "pipeline";
+
+interface HeldListPart extends ListRevisionKnowledge {
+  /** The project's rows (or row tokens) this revision describes, element by element. */
+  readonly rows: readonly unknown[];
+}
+
+const heldParts = defineScopedSlot(
+  "list-revision-parts",
+  () => new Map<ListPartKey, Map<string, HeldListPart>>(),
+);
+
+function partsOf(scope: NodeScope, key: ListPartKey): Map<string, HeldListPart> {
+  const held = heldParts(scope);
+  let parts = held.get(key);
+  if (!parts) {
+    parts = new Map();
+    held.set(key, parts);
+  }
+  return parts;
+}
+
+function sameRows(a: readonly unknown[], b: readonly unknown[]): boolean {
+  return a.length === b.length && a.every((row, index) => row === b[index]);
+}
+
+/**
+ * Records that `rows` (one project's rows, or their tokens) are `part`'s list
+ * at `knowledge`; `null` forgets the part.
+ */
+export function recordListPart(
+  scope: NodeScope,
+  key: ListPartKey,
+  part: string,
+  knowledge: ListRevisionKnowledge | null,
+  rows: readonly unknown[],
+): void {
+  const parts = partsOf(scope, key);
+  if (!knowledge) {
+    parts.delete(part);
+    return;
+  }
+  parts.set(part, {
+    generation: knowledge.generation,
+    revision: knowledge.revision,
+    rows: Array.from(rows),
+  });
+}
+
+/**
+ * What a read of `part` may name while the store holds `rows` for it, or
+ * `null` when nothing is held or the rows have changed since.
+ */
+export function listPartRevisionFor(
+  scope: NodeScope,
+  key: ListPartKey,
+  part: string,
+  rows: readonly unknown[],
+): ListRevisionKnowledge | null {
+  const held = partsOf(scope, key).get(part);
+  if (!held || !sameRows(held.rows, rows)) return null;
+  return { generation: held.generation, revision: held.revision };
+}
+
+/** Every part held for `key`, for the sealed list cache's capture. */
+export function heldListParts(
+  scope: NodeScope,
+  key: ListPartKey,
+): Array<{ part: string; knowledge: ListRevisionKnowledge; rows: readonly unknown[] }> {
+  return Array.from(partsOf(scope, key), ([part, held]) => ({
+    part,
+    knowledge: { generation: held.generation, revision: held.revision },
+    rows: held.rows,
+  }));
+}
+
+/** Forgets every part of `key`. */
+export function forgetListParts(scope: NodeScope, key: ListPartKey): void {
+  heldParts(scope).delete(key);
+}
+
+/** A project's pipelines as part tokens: what a pipeline part's revision is tied to. */
+export function pipelineListTokens(
+  pipelines: Iterable<{ id: string; backendRevision: number }>,
+): string[] {
+  return Array.from(pipelines, (pipeline) => `${pipeline.id}@${pipeline.backendRevision}`).sort();
 }

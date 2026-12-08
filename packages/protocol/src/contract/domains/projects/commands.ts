@@ -444,6 +444,26 @@ export const getProjectSetupRequirementsCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * The key this backend process gives its clients for the list cache they keep
+ * on their own disk (plan item 2005, PL-1): 32 random bytes, base64url, made
+ * once per backend process and never stored by the backend or the client. A
+ * client seals its copy of the environment and pipeline lists with it, so the
+ * copy can be opened only by a client this process is answering, and only
+ * until the process ends (its revisions would be stale by then anyway). An
+ * older backend refuses the command as unknown, and its clients keep no copy.
+ */
+export const getListCacheKeyCommand = defineCommand({
+  domain: projectsDomain,
+  name: "get_list_cache_key",
+  since: 1,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({}),
+  result: Schema.Struct({ key: Schema.String }),
+  critical: [],
+});
+
 /** Every `projects` command definition. */
 export const PROJECTS_COMMANDS = [
   getProjectsCommand,
@@ -472,4 +492,5 @@ export const PROJECTS_COMMANDS = [
   openProjectAgentsMdPrCommand,
   useHttpsGitRemoteCommand,
   getProjectSetupRequirementsCommand,
+  getListCacheKeyCommand,
 ] as const;

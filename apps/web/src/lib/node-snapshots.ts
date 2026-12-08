@@ -71,6 +71,12 @@ import {
 } from "@/lib/node-scope/snapshot-sync";
 import { COMMAND_STORAGE_NODE, nodeStorageKey } from "@/lib/persistence-keys";
 import { forgetListRevision, listRevisionFor, recordListRevision } from "@/lib/list-revisions";
+import {
+  pruneListCachesOnDemand,
+  requestListCacheOpen,
+  startListCacheWriterOnDemand,
+  undoListCache,
+} from "@/lib/list-cache-opening";
 import { portalStore } from "@/lib/portal/portal-store";
 import type { PortalState } from "@/lib/portal/portal-store";
 import { configStore } from "@/stores/configStore";
@@ -523,6 +529,8 @@ export function hydrateScopeFromSnapshot(
   noteWhenLoaded(scope, "project", projects, (state) => state.hasLoaded);
   noteWhenLoaded(scope, "config", config, (state) => state.hasLoaded);
   markScopeResyncing(scope, snapshot.savedAt);
+  // The environment and pipeline lists, from their sealed cache (item 2005).
+  requestListCacheOpen(scope, snapshot.nodeId);
   return true;
 }
 
@@ -546,6 +554,7 @@ export function undoSnapshotHydration(scope: NodeScope): boolean {
   const hydration = hydrations.get(scope);
   if (!hydration) return false;
   hydrations.delete(scope);
+  undoListCache(scope);
   if (!scope.disposed) {
     // Until a store's authoritative read, what it holds stands on the snapshot.
     const projects = scope.store(projectStore);
@@ -727,6 +736,7 @@ export function startSnapshotRegistryWatch(
     if (key === lastKey) return;
     lastKey = key;
     void pruneNodeSnapshots(known, store);
+    pruneListCachesOnDemand(known);
   };
   check(source.getState());
   return source.subscribe(check);
@@ -896,6 +906,7 @@ export function startCommandScopeSnapshot(
     remember(proven.get());
   }
   stops.push(startNodeSnapshotWriter(scope, store, options));
+  stops.push(startListCacheWriterOnDemand(scope));
   stops.push(startSnapshotRegistryWatch(store, options.registry));
   return () => {
     for (const stop of stops.splice(0)) stop();
@@ -911,6 +922,9 @@ export function startCommandScopeSnapshot(
 export const nodeSnapshotService = defineScopedService("node-snapshot", (scope) => {
   const store = nodeSnapshotStore();
   if (!store) return { stop: () => undefined };
-  if (scope.role === "leaf") return { stop: startNodeSnapshotWriter(scope, store) };
+  if (scope.role === "leaf") {
+    const stops = [startNodeSnapshotWriter(scope, store), startListCacheWriterOnDemand(scope)];
+    return { stop: () => stops.forEach((stop) => stop()) };
+  }
   return { stop: startCommandScopeSnapshot(scope, store) };
 });

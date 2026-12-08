@@ -106,12 +106,18 @@ test("two node scopes with the same project and environment ids keep their own l
     expect(screen.getByTestId("node-a").textContent).toBe("project-a|env-1:env-a:running");
     expect(screen.getByTestId("node-b").textContent).toBe("project-b|env-1:env-b:running");
   });
-  expect(clientA.calls("get_environments")).toEqual([
-    { command: "get_environments", args: { projectId: "p-1", omitSettledInitialPrompt: true } },
-  ]);
-  expect(clientB.calls("get_environments")).toEqual([
-    { command: "get_environments", args: { projectId: "p-1", omitSettledInitialPrompt: true } },
-  ]);
+  // Nothing held yet: each read names no revision and learns one (PL-1).
+  const firstRead = {
+    command: "get_environments",
+    args: {
+      projectId: "p-1",
+      omitSettledInitialPrompt: true,
+      knownManifestGeneration: "0".repeat(32),
+      knownResourceRevision: "0".repeat(32),
+    },
+  };
+  expect(clientA.calls("get_environments")).toEqual([firstRead]);
+  expect(clientB.calls("get_environments")).toEqual([firstRead]);
 
   // Stopping B's env-1 asks B and changes only B's record.
   await act(async () => {

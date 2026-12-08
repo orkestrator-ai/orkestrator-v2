@@ -184,9 +184,11 @@ export function registerEnvironmentCommands(
     return cleanupLogStorage(storage.getLogDirectory());
   });
 
-  register(getEnvironmentsCommand, async ({ projectId, omitSettledInitialPrompt }, context) => {
+  register(getEnvironmentsCommand, async (args, context) => {
+    const { projectId, omitSettledInitialPrompt } = args;
     const { storage } = context;
-    const environments = await storage.getEnvironmentsByProject(asString(projectId, "projectId"));
+    const id = asString(projectId, "projectId");
+    const environments = await storage.getEnvironmentsByProject(id);
     // One shared `docker ps` snapshot for the whole batch instead of one
     // `docker inspect` per containerized environment.
     const knownContainerStates = environments.some(
@@ -216,8 +218,19 @@ export function registerEnvironmentCommands(
         });
       }
     }
-    return synced.map((environment) =>
-      toEnvironmentListRow(environment, omitSettledInitialPrompt === true),
+    if (args.knownManifestGeneration === undefined && args.knownResourceRevision === undefined) {
+      return synced.map((environment) =>
+        toEnvironmentListRow(environment, omitSettledInitialPrompt === true),
+      );
+    }
+    // Conditional (PL-1): every reconciliation above is already stored, so the
+    // collection's revision now covers it. The rows are read after the
+    // revision, as for `get_environment_snapshots`, so a write landing in
+    // between makes the next comparison miss rather than bless older rows.
+    return conditionalManifestSnapshot(args, storage, "environment", async () =>
+      (await storage.getEnvironmentsByProject(id)).map((environment) =>
+        toEnvironmentListRow(environment, omitSettledInitialPrompt === true),
+      ),
     );
   });
   register(getEnvironmentSnapshotsCommand, async (args, context) => {

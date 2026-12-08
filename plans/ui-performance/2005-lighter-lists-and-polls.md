@@ -3,7 +3,7 @@ id: 2005
 title: "Lighter lists and polls"
 phase: 2
 plan: "PL-1, PL-2, PL-3, PL-6a, PL-6b, PL-6c, PL-6d, PL-6e, PL-6g"
-status: in-progress
+status: done
 depends_on: [1005, 2003]
 blocked_by: ""
 owner: "build pipeline"
@@ -45,14 +45,14 @@ machine, where every request and every kilobyte is a visible wait.
 
 - [x] Re-open each cited site on the current tree and record drift in Notes.
 - [x] **Baseline.** With `mise run efficiency:baseline` and the method in [`remote-bandwidth.md`](../../docs/development/remote-bandwidth.md), record request count and bytes for: a reload of a profile with several projects and pipelines; one Kanban ticket edit; five idle minutes. Taken as a modelled measurement (`apps/backend/scripts/lighter-lists-bytes.ts`), not a live browser run; see Notes.
-- [ ] **PL-1.** Store each boot list's generation and revision in the node snapshot beside the data, and send them on the boot reads so an unchanged list answers without a body. Handle the `unchanged` answer by keeping the snapshot's rows and marking them authoritative. Done for the projects list, the only boot list the snapshot holds whole; see Notes and Decisions.
+- [x] **PL-1.** Store each boot list's generation and revision in the node snapshot beside the data, and send them on the boot reads so an unchanged list answers without a body. Handle the `unchanged` answer by keeping the snapshot's rows and marking them authoritative. The projects' revision is in the snapshot; the environment and pipeline rows with their revisions are in a sealed list cache beside it (`lib/list-cache.ts`), because the snapshot's allow-list forbids their content; see Notes and Decisions.
 - [x] **PL-1.** Decide (Decision 1) whether the boot reads go out as one `get_scoped_resource_snapshots` request. Kept one request per list (maintainer decision).
 - [x] **PL-2.** Add an optional `omitDetail` argument to the pipeline list. The renderer sends it at mount; a build tab keeps fetching detail by fingerprint through `get_build_pipeline`. Confirm every list consumer works on a record without detail.
 - [x] **PL-6g.** Give the Multi Review list the same summary option.
 - [x] **PL-3.** Put the ticket id on the Kanban change event, add a per-ticket read, and update one card on an event that names a ticket. Keep the whole-board read for events without a ticket id and for reconciliation of missed events and resets.
 - [x] **PL-3.** Decide (Decision 2) whether the board read also gets a summary shape, with the ticket body fetched on open. Per-ticket read only (maintainer decision).
 - [x] **PL-6a.** Add an optional `knownFingerprint` to the pull-request list and detail reads that answers `unchanged`.
-- [x] **PL-6b.** Slow the usage poll while its popover is closed, or move it to a push topic (Decision 3). A slower poll (maintainer decision).
+- [x] **PL-6b.** Slow the usage poll while its popover is closed, or move it to a push topic (Decision 3). A slower poll (maintainer decision), which the full sidebar's machine CPU tiles now share instead of holding it at 5 s.
 - [x] **PL-6c.** Send the root and the expanded directories, and fetch a directory when it is expanded through the existing `get_file_subtree`. Keep a full read available for callers that need the whole tree (file search, mentions).
 - [x] **PL-6d.** Skip the Changes first-page re-read when the event's revision equals the one held; a row delta is the larger alternative and is not in this item. Already done on this tree (drift); a test now pins it.
 - [x] **PL-6e.** Send `initialPrompt` in list rows only while a launch is pending; otherwise send `hasInitialPrompt` and read the prompt on "copy". Gate the omission on a capability so an older renderer still gets the field. Gated on a request argument rather than a capability; see Decisions.
@@ -60,9 +60,11 @@ machine, where every request and every kilobyte is a visible wait.
 
 ## Tests
 
-- [x] A boot read with a current generation and revision returns no body, and the renderer keeps and marks the snapshot's rows.
+- [x] A boot read with a current generation and revision returns no body, and the renderer keeps and marks the snapshot's rows. `list-cache.reload.test.ts` runs two page loads against one fake backend: on the second, projects, environments and pipelines are all answered `unchanged`, and the kept rows are whole and authoritative.
 - [x] A boot read with a stale revision returns the list.
-- [x] A snapshot written by an older build (no revisions) still boots with full reads.
+- [x] A snapshot written by an older build (no revisions) still boots with full reads, and so does a reload after the backend restarted (the sealed cache cannot open and is dropped).
+- [x] The sealed list cache: sealing and opening (another key, another node, a damaged body), its bounds and eviction, what capture keeps, the open budget, undo, and a writer that skips a resyncing scope or an unproved node id (`list-cache.test.ts`).
+- [x] Idle machine CPU tiles read the shared host sample no faster than the closed title-bar meter (`useMachineCpu.test.tsx`).
 - [x] The pipeline list with `omitDetail` returns records without detail; without the argument the answer is unchanged.
 - [x] A build tab opened after a summary-only list shows full detail. The read-model test checks that a summary cannot confirm a point read. Rendered tests cover failed reads and same-revision retries in Chat, Review, Key information and ticket Notes.
 - [x] A Kanban event naming a ticket issues one per-ticket read and updates one card; an event without a ticket id re-reads the board.
@@ -94,7 +96,7 @@ machine, where every request and every kilobyte is a visible wait.
 ## Done when
 
 - [x] The three baseline figures are recorded before and after in Notes.
-- [ ] A reload on an unchanged profile downloads no list bodies for the lists this item covers. Met for the projects list. Environment, pipeline and Multi Review rows are not in the snapshot (by its privacy allow-list, or not at all), so a reload still reads them, now without settled prompts and as summaries; see Notes, "What a reload still downloads".
+- [x] A reload on an unchanged profile downloads no list bodies for the lists this item covers: projects from the snapshot's revision, environments and pipelines from the sealed list cache. Multi Review workflows are still read, as summaries; see Notes, "What a reload still downloads".
 
 ## Validation
 
@@ -160,8 +162,26 @@ machine, where every request and every kilobyte is a visible wait.
   name it; an `unchanged` answer keeps the rows and marks the store loaded; a
   local write or an unknown revision reads in full. The node snapshot stores
   `listRevisions` (`generation`, `project`) only when every project row was
-  captured exactly, and hydration seeds it. The environment revision is held
-  in session and covers only the projects it was read for.
+  captured exactly, and hydration seeds it.
+- **PL-1, environments and pipelines (rework).** The revision of each
+  project's environments and pipelines is held per project ("parts" in
+  `list-revisions.ts`), tied to the store's rows by identity (environments)
+  or by `id@revision` tokens (pipelines). `get_environments` (reconciled
+  first, then conditional) and `list_build_pipelines` take the same
+  `knownManifestGeneration` and `knownResourceRevision` arguments and answer
+  `unchanged` or `{ status: "changed", generation, revision, snapshot }`;
+  without them they answer as before. The parts and their rows are kept
+  across reloads in a sealed list cache (`lib/list-cache.ts`): a separate
+  IndexedDB database, gzip-compressed and sealed with AES-GCM under a key
+  the backend process hands out (`get_list_cache_key`, 32 random bytes, held
+  in memory only), with the node id as additional data. Hydrating a scope
+  from its snapshot opens the cache (bounded to 2 s, which the boot reads
+  wait for), fills environments that no authoritative read has replaced and
+  pipelines the store lacks (marked as list rows), and seeds the parts. The
+  boot reads then name those revisions. The cache is bounded (2 MiB per
+  node, 8 MiB in total, 32 nodes, LRU), written by the warm scope's snapshot
+  service only while `live` under a proven node id, pruned with the
+  registry, and cleared with protected content.
 - **PL-2.** `list_build_pipelines` takes `omitDetail`: rows leave out the
   detail, carry `detailOmitted` and the fingerprint `get_build_pipeline`
   would answer. The renderer merges detail it already holds under that
@@ -183,7 +203,10 @@ machine, where every request and every kilobyte is a visible wait.
   `knownFingerprint` and answer `{ unchanged, fingerprint }` when it matches.
   An unchanged poll keeps the store's state object while it still holds the entry. If the entry was evicted during the poll, the confirmed body is restored.
 - **PL-6b.** The usage poll runs every 30 s while the popover is closed, reads
-  once on opening, and every 5 s while open.
+  once on opening, and every 5 s while open. The full sidebar's machine CPU
+  tiles (`useMachineCpu.ts`) read the same shared host sample at the same
+  idle 30 s (`SYSTEM_USAGE_IDLE_POLL_MS`), with a matching stale window; they
+  used to hold it at 5 s.
 - **PL-6c.** `get_file_tree` and `get_local_file_tree` take `expandedPaths`
   (at most 1,000 paths of 4,096 characters): the answer is the root level
   plus those directories' contents. Opening a collapsed directory uses the
@@ -213,9 +236,19 @@ compression and HTTP framing. Request counts follow the renderer's schedule.
 
 | Scenario | Before (requests / body bytes) | After (requests / body bytes) |
 | --- | --- | --- |
-| Reload | 10 / 3,637.9 KiB | 10 / 925.0 KiB |
+| Reload, lists changed (or a first visit) | 10 / 3,637.9 KiB | 10 / 925.0 KiB |
+| Reload, unchanged node (rework) | 10 / 3,637.9 KiB | 11 / 310.9 KiB |
 | One Kanban ticket edit | 1 / 5,480.6 KiB | 1 / 7.2 KiB |
-| Five idle minutes (usage popover closed) | 60 / 6.6 KiB | 10 / 1.1 KiB |
+| Five idle minutes (usage popover closed, either sidebar) | 60 / 6.6 KiB | 10 / 1.1 KiB |
+
+On an unchanged reload the projects, each project's environments and each
+project's pipelines are answered `unchanged` (116 bytes each); the extra
+request is the list cache key (53 bytes). What remains is the Multi Review
+summaries, which are not cached. The idle row holds for the full sidebar too
+since the rework; before it, the machine CPU tiles kept the shared read at
+60 requests in five minutes there. A rerun of the script on the rework gave
+6.4 KiB for the idle "before" bytes: one usage answer's size varies with the
+host.
 
 The idle bytes are bodies only (one usage answer is 112 bytes on this host);
 each request also carries its HTTP headers, so the request count is the larger
@@ -244,7 +277,9 @@ During 32-second windows with the compact sidebar, the host meter made
 one request (122 bytes) with the popover closed and six (730 bytes) with it
 open. With the full sidebar, the machine CPU tiles held the shared read at
 five seconds, and both windows recorded six requests. The 30-second
-reduction applies when no faster view shares the read.
+reduction then applied only when no faster view shared the read; the rework
+puts the tiles on the same 30 s, which `useMachineCpu.test.tsx` pins. The
+full-sidebar window has not been re-measured live since.
 
 These samples compare request shapes against one backend. The complete
 before-and-after workload on a second machine remains open.
@@ -260,12 +295,18 @@ folders load separately on expansion.
 
 ### What a reload still downloads
 
-Environment rows, pipelines and Multi Review workflows are not confirmed from
-the snapshot: the snapshot's environment rows are deliberately lossy and it
-holds no pipelines or reviews. A reload therefore reads them, lighter than
-before (no settled prompts, summaries without detail). Adding them to the
-snapshot would mean widening its privacy allow-list (item 4003), which is a
-maintainer decision.
+An unchanged node's projects, environments and pipelines are confirmed
+without a body. A reload still reads:
+
+- Multi Review workflows, as summaries (`omitWorkflowDetail`); they are not
+  in the list cache.
+- Any list whose revision moved, in full (lighter than before: no settled
+  prompts, pipeline summaries).
+- Everything, after the node's backend restarted (a new generation and a new
+  key, so the cache cannot open and is dropped), on a first visit, or when
+  the cache did not open within its 2 s budget.
+- A pipeline's detail, when a view that shows it opens (the cache keeps list
+  rows only).
 
 ### Decisions
 
@@ -285,11 +326,33 @@ maintainer decision.
   - Capability: the backend would have to know which renderer is asking,
     which it does not per request; con: more moving parts for the same
     result.
-- **What the environment revision may confirm.** In session only, and only
-  for projects it was read for.
-  - Chosen: no change to the snapshot's privacy allow-list.
-  - Storing environment rows whole in the snapshot: confirms them on reload;
-    con: puts prompts, agent settings and paths on disk (item 4003 forbids).
+- **Where the environment and pipeline revisions live across a reload
+  (rework).** A sealed list cache beside the snapshot.
+  - Sealed list cache (chosen): the rows an `unchanged` answer keeps are
+    whole, nothing readable is written to disk, and the snapshot's allow-list
+    is unchanged. Con: a backend restart drops it (the revisions would be
+    stale anyway), and one more request (the key) per reload.
+  - Widening the snapshot's allow-list to whole rows: no key. Con: puts
+    prompts, agent settings, paths and ticket text on disk in the clear,
+    which item 4003 forbids.
+  - Keeping the snapshot's lossy rows and confirming them: no new store. Con:
+    an `unchanged` answer would keep rows missing the fields views read
+    (worktree path, setup state), so it could not be authoritative.
+- **Where the key comes from.** A new read command, `get_list_cache_key`,
+  random per backend process. A key derived from the gateway token or kept
+  in the renderer's storage would outlive the process or sit beside the data
+  it protects.
+- **The renderer's startup graph.** The cache (`list-cache.ts`) loads on
+  demand; only its opening handshake, undo and clear registration
+  (`list-cache-opening.ts`) and the boot reads' revision handling are eager.
+  Those, about 20 KB of source, have to run before anything could load, so
+  `startup-closure.test.ts`'s byte budget was raised by 15,000 (to
+  8,245,000) with that reason beside it. Loading the whole cache eagerly
+  was the alternative; con: about 30 KB more in every startup.
+- **Machine CPU tiles.** They poll at the idle cadence (30 s) rather than
+  keeping their own 5 s, so the full sidebar's idle cost matches the compact
+  one. Con: a tile's reading can be up to 30 s old; the title bar's open
+  popover still reads every 5 s.
 - **Reviewer reports in Multi Review summaries.** Kept, because the
   workflow guard requires a report on every completed reviewer.
   - Relaxing the guard for summaries: smaller rows; con: every list

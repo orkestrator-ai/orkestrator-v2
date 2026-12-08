@@ -28,6 +28,7 @@ import {
   MAX_CURSOR_TODO_CANDIDATES,
 } from "./acp-tools.js";
 import type { BridgeToolPart } from "./acp-context.js";
+import { normalizeBridgePart } from "./acp-persistence.js";
 
 describe("waitFor", () => {
   test("retries ConnectionRefused until the read succeeds", async () => {
@@ -620,6 +621,8 @@ describe("Antigravity command exit codes on the card", () => {
     const part: BridgeToolPart = {
       type: "tool-invocation",
       content: "run_command",
+      sourcePartId: "tool:cmd-1",
+      sourceMessageId: "assistant-1",
       toolUseId: "cmd-1",
       toolState,
     };
@@ -642,6 +645,20 @@ describe("Antigravity command exit codes on the card", () => {
     expect(part.toolOutput).toContain("boom");
     // The wire status is kept, so a later frame re-derives the card.
     expect(source.toolState).toBe("success");
+  });
+
+  test("rerendering a saved command rebuilds its wire status and preserves the exit error", () => {
+    const { part } = commandCard("success", 7);
+    const restored = normalizeBridgePart(JSON.parse(JSON.stringify(part)), 0, "assistant-1");
+    if (restored?.type !== "tool-invocation") throw new Error("Expected a restored tool card");
+    const source = ensureAcpToolSource(restored);
+    expect(source).toMatchObject({ kind: "execute", commandExitCode: 7, toolState: "success" });
+    renderAcpToolSource(restored, source);
+    expect(restored).toMatchObject({
+      toolState: "failure",
+      toolError: "Command exited with code 7",
+      toolOutput: part.toolOutput,
+    });
   });
 
   test("zero, missing, running, failed and non-execute calls keep their state", () => {

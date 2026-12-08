@@ -245,41 +245,74 @@ describe("Antigravity update_steps", () => {
     expect(antigravityUpdateStepsEntries(undefined)).toBeUndefined();
   });
 
-  test("tracks the call so its id-only frames add nothing", () => {
-    const calls = new Set<string>();
-    const steps = [{ title: "One", status: "pending" }];
+  test("keeps the owning turn for late steps and consumes id-only tails", () => {
+    const calls = new Map<string, number>();
     expect(
-      antigravityUpdateStepsFrame(calls, {
-        toolCallId: "steps-1",
-        title: "Run update_steps",
-        kind: "other",
-        status: "in_progress",
-        rawInput: { steps },
-      }),
-    ).toEqual({ entries: [{ content: "One", status: "pending" }] });
+      antigravityUpdateStepsFrame(
+        calls,
+        {
+          toolCallId: "steps-1",
+          title: "Run update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { steps: [{ title: "One", status: "pending" }] },
+        },
+        true,
+        () => 1,
+      ),
+    ).toEqual({ turnStart: 1, entries: [{ content: "One", status: "pending" }] });
+    const tail = { toolCallId: "steps-1", status: "completed" };
+    expect(antigravityUpdateStepsFrame(calls, tail, false, () => 1)).toEqual({ turnStart: 1 });
     expect(
-      antigravityUpdateStepsFrame(calls, { toolCallId: "steps-1", status: "completed" }),
-    ).toEqual({});
-    // A tail after the completion is still the checklist's.
+      antigravityUpdateStepsFrame(
+        calls,
+        { ...tail, rawInput: { steps: [{ title: "One", status: "done" }] } },
+        false,
+        () => 8,
+      ),
+    ).toEqual({ turnStart: 1, entries: [{ content: "One", status: "completed" }] });
+    expect(antigravityUpdateStepsFrame(calls, tail, false, () => 8)).toEqual({ turnStart: 1 });
     expect(
-      antigravityUpdateStepsFrame(calls, { toolCallId: "steps-1", status: "completed" }),
-    ).toEqual({});
-    expect(
-      antigravityUpdateStepsFrame(calls, { toolCallId: "other-1", status: "completed" }),
+      antigravityUpdateStepsFrame(calls, { toolCallId: "other-1" }, false, () => 8),
     ).toBeUndefined();
-    expect(antigravityUpdateStepsFrame(calls, { title: "Run update_steps" })).toBeUndefined();
+    expect(
+      antigravityUpdateStepsFrame(calls, { title: "Run update_steps" }, true, () => 8),
+    ).toBeUndefined();
   });
 
-  test("remembers a bounded number of calls", () => {
-    const calls = new Set<string>();
+  test("a new ordinary call claims a checklist's ID", () => {
+    const calls = new Map<string, number>();
+    const toolCallId = "reused";
+    antigravityUpdateStepsFrame(calls, { toolCallId, title: "Run update_steps" }, true, () => 1);
+    expect(
+      antigravityUpdateStepsFrame(calls, { toolCallId, kind: "execute" }, true, () => 8),
+    ).toBeUndefined();
+    expect(
+      antigravityUpdateStepsFrame(calls, { toolCallId, status: "completed" }, false, () => 8),
+    ).toBeUndefined();
+    expect(calls.size).toBe(0);
+  });
+
+  test("bounds the count and size of keys while matching oversized IDs exactly", () => {
+    const calls = new Map<string, number>();
+    const prefix = "💡".repeat(1024);
     for (let index = 0; index <= MAX_ANTIGRAVITY_STEP_CALLS; index += 1) {
-      antigravityUpdateStepsFrame(calls, {
-        toolCallId: `steps-${index}`,
-        title: "Run update_steps",
-      });
+      antigravityUpdateStepsFrame(
+        calls,
+        { toolCallId: prefix + index, title: "Run update_steps" },
+        true,
+        () => index,
+      );
     }
     expect(calls.size).toBe(MAX_ANTIGRAVITY_STEP_CALLS);
-    expect(calls.has("steps-0")).toBe(false);
-    expect(calls.has(`steps-${MAX_ANTIGRAVITY_STEP_CALLS}`)).toBe(true);
+    for (const key of calls.keys()) expect(Buffer.byteLength(key)).toBe(64);
+    expect(
+      antigravityUpdateStepsFrame(calls, { toolCallId: prefix + 0 }, false, () => 999),
+    ).toBeUndefined();
+    for (const index of [1, MAX_ANTIGRAVITY_STEP_CALLS]) {
+      expect(
+        antigravityUpdateStepsFrame(calls, { toolCallId: prefix + index }, false, () => 999),
+      ).toEqual({ turnStart: index });
+    }
   });
 });

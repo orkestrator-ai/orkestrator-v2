@@ -1947,7 +1947,8 @@ The helpers live in `antigravity-acp.ts`; `acp-tools.ts` applies them.
   finished `execute` call with a non-zero code is rendered as a failed card
   whose error is `Command exited with code N`, with the command's output kept
   beside it. The bridge keeps the wire status, so a later frame re-derives
-  the card instead of inheriting it. A zero or missing code, a call still
+  the card instead of inheriting it. The derived exit code survives source
+  reconstruction from the saved card. A zero or missing code, a call still
   running and any other kind of tool keep their own state. Only the card
   fails: the turn ends however the agent ends it, so an agent that fixes the
   problem still finishes successfully.
@@ -1956,11 +1957,11 @@ The helpers live in `antigravity-acp.ts`; `acp-tools.ts` applies them.
   `rawInput.steps` (`title`, `status`). Each frame of such a call that carries
   steps goes through the same plan reducer as ACP `plan`
   (`applyAntigravityUpdateSteps`), so the turn's one plan card updates in
-  place, with agy's `done` shown as `completed`. The bridge remembers the
-  call's id (bounded, per session), because its later frames, the id-only
-  completion tail included, name it by id alone; those frames add nothing and
-  never become a generic `other` tool card. Ordinary ACP `plan` updates keep
-  their own route.
+  place, with agy's `done` shown as `completed`. The bridge remembers a
+  fixed-size digest of the call ID and its owning turn, up to 128 calls per
+  session. Late step updates revise the owning turn's retained plan when its
+  turn boundary is still known. ID-only tails add nothing. A new tool call
+  can claim the same ID. Ordinary ACP `plan` updates keep their own route.
 
 The fixtures are `bridges/acp-bridge/src/testing/antigravity-replay/`, driven
 live, across a restart and through `session/load` replay by

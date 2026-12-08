@@ -177,6 +177,8 @@ export interface BridgeToolPart {
   toolTitle?: string;
   toolOutput?: string;
   toolError?: string;
+  /** Wire-completed Antigravity command rendered as failed by its exit code. */
+  commandFailureCode?: number;
   toolDiff?: BridgeToolDiff;
   /**
    * What a shell call changed in the worktree, measured around the command by
@@ -378,12 +380,11 @@ export interface SessionState {
    */
   cursorTodos: CursorTodoItem[];
   /**
-   * Antigravity `update_steps` calls seen, by tool-call id (bounded). They are
-   * projected onto the plan card, so their later frames (an id-only
-   * completion tail included) must not become generic tool cards.
+   * Antigravity `update_steps` calls by bounded tool-call ID digest, with the
+   * absolute index of the first response row of each call's turn.
    * Runtime-only: a restart starts a new agent, whose replay is ignored.
    */
-  antigravityStepCalls?: Set<string>;
+  antigravityStepCalls?: Map<string, number>;
   /** Provider message IDs seen during the current process, bounded with the transcript. */
   historyMessageIds: Map<string, string>;
   child: AcpProcess | null;

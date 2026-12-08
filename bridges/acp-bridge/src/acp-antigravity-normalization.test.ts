@@ -31,8 +31,8 @@ type Bridge = Awaited<ReturnType<typeof spawnBridge>>;
 const FIXTURE = join(import.meta.dir, "testing", "antigravity-replay", "normalization-turn.json");
 const ANTIGRAVITY = { ACP_PROVIDER: "antigravity" };
 
-async function turnFrames(): Promise<unknown[]> {
-  return JSON.parse(await fs.readFile(FIXTURE, "utf8")) as unknown[];
+async function turnFrames(): Promise<Array<Record<string, unknown>>> {
+  return JSON.parse(await fs.readFile(FIXTURE, "utf8"));
 }
 
 function session(bridge: Bridge, id: string): Promise<Session> {
@@ -41,30 +41,46 @@ function session(bridge: Bridge, id: string): Promise<Session> {
   ) as Promise<Session>;
 }
 
-async function runTurn(bridge: Bridge, frames: unknown[]): Promise<{ id: string; value: Session }> {
+async function createSession(bridge: Bridge): Promise<string> {
   const created = await nativeFetch(`${bridge.base}/session/create`, {
     method: "POST",
     headers: bridge.headers,
   });
   expect(created.status).toBe(201);
-  const { id } = (await created.json()) as { id: string };
+  return ((await created.json()) as { id: string }).id;
+}
+
+async function sendFrames(bridge: Bridge, id: string, frames: unknown[]): Promise<void> {
   const sent = await nativeFetch(`${bridge.base}/session/${id}/prompt`, {
     method: "POST",
     headers: bridge.headers,
     body: JSON.stringify({ prompt: `STABLE_UPDATES:${JSON.stringify(frames)}` }),
   });
   expect(sent.status).toBe(202);
-  const value = await waitFor(
+}
+
+function settledTurn(bridge: Bridge, id: string): Promise<Session> {
+  return waitFor(
     () => session(bridge, id),
-    (current) =>
-      current.status !== "running" && JSON.stringify(current.messages).includes("Fixed the check"),
+    (current) => current.status !== "running",
   );
-  return { id, value };
+}
+
+async function runTurn(bridge: Bridge, frames: unknown[]): Promise<Session> {
+  const id = await createSession(bridge);
+  await sendFrames(bridge, id, frames);
+  return settledTurn(bridge, id);
 }
 
 const parts = (value: Session) => value.messages.flatMap((message) => message.parts);
 const card = (value: Session, toolUseId: string) =>
   parts(value).find((part) => part.toolUseId === toolUseId);
+const plans = (value: Session) => parts(value).filter((part) => part.toolName === "todo_list");
+
+function planProgress(value: Session): string[] | undefined {
+  const args = plans(value)[0]?.toolArgs as { todos?: Array<{ status: string }> } | undefined;
+  return args?.todos?.map((todo) => todo.status);
+}
 
 /** Everything the normalizations promise about one rendering of the turn. */
 function expectNormalizedTurn(value: Session): void {
@@ -86,9 +102,8 @@ function expectNormalizedTurn(value: Session): void {
   }
 
   // One plan card, updated in place; the native call has no card of its own.
-  const plans = parts(value).filter((part) => part.toolName === "todo_list");
-  expect(plans).toHaveLength(1);
-  expect(plans[0]).toMatchObject({
+  expect(plans(value)).toHaveLength(1);
+  expect(plans(value)[0]).toMatchObject({
     toolState: "success",
     toolArgs: {
       todos: [
@@ -108,6 +123,7 @@ describe("Antigravity tool-call normalization", () => {
     const directory = await temporaryDirectory();
     const stateDirectory = resolve(directory, "state");
     const replayFile = resolve(directory, "replay.json");
+    const holdFile = resolve(directory, "release");
     await fs.mkdir(stateDirectory, { recursive: true });
     // The agent replays the same turn, after its prompt, on `session/load`.
     await fs.writeFile(
@@ -123,9 +139,48 @@ describe("Antigravity tool-call normalization", () => {
     );
     const env = { ...ANTIGRAVITY, FAKE_ACP_REPLAY_UPDATES_FILE: replayFile };
 
-    const first = await spawnBridge({ stateDirectory, env });
-    const { id, value: live } = await runTurn(first, frames);
+    const first = await spawnBridge({
+      stateDirectory,
+      env: { ...env, FAKE_ACP_HOLD_TURN_FILE: holdFile },
+    });
+    const id = await createSession(first);
+    const checklistStart = frames.findIndex(
+      (frame) => frame.sessionUpdate === "tool_call" && frame.toolCallId === "steps-1",
+    );
+    expect(checklistStart).toBeGreaterThanOrEqual(0);
+    await sendFrames(first, id, [
+      ...frames.slice(0, checklistStart + 1),
+      { waitForRelease: 1 },
+      frames[checklistStart + 1],
+      { waitForRelease: 2 },
+      ...frames.slice(checklistStart + 2),
+    ]);
+    const initial = await waitFor(
+      () => session(first, id),
+      (value) => plans(value).length > 0,
+    );
+    expect(initial.status).toBe("running");
+    expect(planProgress(initial)).toEqual(["in_progress", "pending"]);
+    const plan = plans(initial)[0]!;
+    await fs.writeFile(`${holdFile}.1`, "");
+    const progress = await waitFor(
+      () => session(first, id),
+      (value) => planProgress(value)?.[0] === "completed",
+    );
+    expect(progress.status).toBe("running");
+    expect(planProgress(progress)).toEqual(["completed", "in_progress"]);
+    expect(plans(progress)).toHaveLength(1);
+    expect(plans(progress)[0]).toMatchObject({
+      sourceMessageId: plan.sourceMessageId,
+      sourcePartId: plan.sourcePartId,
+    });
+    await fs.writeFile(`${holdFile}.2`, "");
+    const live = await settledTurn(first, id);
     expectNormalizedTurn(live);
+    expect(plans(live)[0]).toMatchObject({
+      sourceMessageId: plan.sourceMessageId,
+      sourcePartId: plan.sourcePartId,
+    });
 
     // Restart: the state file is what the reader gets back.
     await waitFor(
@@ -162,9 +217,71 @@ describe("Antigravity tool-call normalization", () => {
     expectNormalizedTurn(reloaded);
   });
 
+  test("late steps revise their own plan and a new command can claim the checklist ID", async () => {
+    const bridge = await spawnBridge({ env: ANTIGRAVITY });
+    const id = await createSession(bridge);
+    await sendFrames(bridge, id, [
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "steps",
+        title: "Run update_steps",
+        rawInput: { steps: [{ title: "Earlier task", status: "in_progress" }] },
+      },
+      { sessionUpdate: "tool_call_update", toolCallId: "steps", status: "completed" },
+      { sessionUpdate: "tool_call_update", toolCallId: "steps" },
+    ]);
+    const first = await settledTurn(bridge, id);
+    expect(plans(first)).toHaveLength(1);
+    expect(planProgress(first)).toEqual(["in_progress"]);
+    expect(card(first, "steps")).toBeUndefined();
+
+    await sendFrames(bridge, id, [
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "new-steps",
+        title: "Run update_steps",
+        rawInput: { steps: [{ title: "Later task", status: "pending" }] },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "steps",
+        status: "completed",
+        rawInput: { steps: [{ title: "Earlier task", status: "done" }] },
+      },
+      { sessionUpdate: "tool_call_update", toolCallId: "steps" },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "steps",
+        title: "run_command",
+        kind: "execute",
+        status: "pending",
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "steps",
+        status: "completed",
+        rawOutput: { exitCode: 7, combinedOutput: "check failed" },
+      },
+    ]);
+    const second = await settledTurn(bridge, id);
+    expect(plans(second)).toHaveLength(2);
+    expect(plans(second)[0]).toMatchObject({
+      sourceMessageId: plans(first)[0]!.sourceMessageId,
+      toolArgs: { todos: [{ content: "Earlier task", status: "completed" }] },
+    });
+    expect(plans(second)[1]).toMatchObject({
+      toolArgs: { todos: [{ content: "Later task", status: "pending" }] },
+    });
+    expect(card(second, "steps")).toMatchObject({
+      toolState: "failure",
+      toolError: "Command exited with code 7",
+      toolOutput: expect.stringContaining("check failed"),
+    });
+  });
+
   test("an ordinary ACP plan keeps its route", async () => {
     const bridge = await spawnBridge({ env: ANTIGRAVITY });
-    const { value } = await runTurn(bridge, [
+    const value = await runTurn(bridge, [
       {
         sessionUpdate: "plan",
         entries: [
@@ -174,9 +291,8 @@ describe("Antigravity tool-call normalization", () => {
       },
       { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixed the check." } },
     ]);
-    const plans = parts(value).filter((part) => part.toolName === "todo_list");
-    expect(plans).toHaveLength(1);
-    expect(plans[0]).toMatchObject({
+    expect(plans(value)).toHaveLength(1);
+    expect(plans(value)[0]).toMatchObject({
       toolUseId: "acp-plan",
       toolArgs: {
         todos: [
@@ -189,7 +305,7 @@ describe("Antigravity tool-call normalization", () => {
 
   test("another ACP provider renders the same frames as before", async () => {
     const bridge = await spawnBridge();
-    const { value } = await runTurn(bridge, await turnFrames());
+    const value = await runTurn(bridge, await turnFrames());
     // agy's quirks are not read into anyone else's calls.
     for (const id of ["cmd-exit-camel", "cmd-exit-snake", "cmd-exit-zero", "read-exit"]) {
       expect(card(value, id)).toMatchObject({ toolState: "success" });

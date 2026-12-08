@@ -2191,13 +2191,14 @@ export function applySessionUpdate(state: SessionState, params: JsonObject): voi
   }
   if (state.outputTruncated) return;
   if (kind === "tool_call" || kind === "tool_call_update") {
-    if (applyAntigravityUpdateSteps(state, update)) return;
-    const part = applyToolCallUpdate(state, update, kind === "tool_call");
+    const isInitial = kind === "tool_call";
+    if (applyAntigravityUpdateSteps(state, update, isInitial)) return;
+    const part = applyToolCallUpdate(state, update, isInitial);
     if (part) {
       // Evidence first: a window this update closes reports its observation
       // against the call record the evidence adapter has just opened.
       recordAcpToolEvidence(state, part, update);
-      trackCommandChangeWindow(state, part, kind === "tool_call");
+      trackCommandChangeWindow(state, part, isInitial);
     }
     return;
   }

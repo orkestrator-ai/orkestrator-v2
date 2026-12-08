@@ -7,6 +7,8 @@
  * Standard ACP behaviour stays in the shared modules; only a quirk belongs
  * here. See docs/architecture/agent-engines.md, "Antigravity".
  */
+import { createHash } from "node:crypto";
+
 // Local copies rather than imports: `acp-context.ts` imports this module.
 type JsonObject = Record<string, unknown>;
 
@@ -218,6 +220,24 @@ export function antigravityCommandFailureCode(source: {
   return code === undefined || code === 0 ? undefined : code;
 }
 
+const COMMAND_EXIT_ERROR_PREFIX = "Command exited with code ";
+
+export function antigravityCommandExitError(code: number): string {
+  return `${COMMAND_EXIT_ERROR_PREFIX}${code}`;
+}
+
+/** Recover cards saved before the bridge persisted the derived exit code. */
+export function restoreAntigravityCommandFailureCode(
+  error: string | undefined,
+  output: string | undefined,
+): number | undefined {
+  if (!error?.startsWith(COMMAND_EXIT_ERROR_PREFIX) || error === output) return undefined;
+  const code = Number(error.slice(COMMAND_EXIT_ERROR_PREFIX.length));
+  return Number.isInteger(code) && code !== 0 && antigravityCommandExitError(code) === error
+    ? code
+    : undefined;
+}
+
 /** Titles agy gives its native checklist tool (`Run update_steps`). */
 const UPDATE_STEPS_TITLES: ReadonlySet<string> = new Set(["Run update_steps", "update_steps"]);
 /** `update_steps` calls remembered per session; the oldest is forgotten first. */
@@ -269,24 +289,33 @@ export function antigravityUpdateStepsEntries(rawInput: unknown): JsonObject[] |
  * the plan entries it carries, or no entries for a frame that only names the
  * call (its id-only completion tail), which adds nothing.
  *
- * `calls` remembers the calls recognised by title, because their later frames
- * carry only the id. A call stays remembered after it completes, since a tail
- * frame can still follow its completion; only the bound forgets one.
+ * A call stays remembered after completion for its id-only tail. A new
+ * initial frame claims the id, including when it starts an ordinary tool.
  */
 export function antigravityUpdateStepsFrame(
-  calls: Set<string>,
+  calls: Map<string, number>,
   update: JsonObject,
-): { entries?: JsonObject[] } | undefined {
+  isInitial: boolean,
+  currentTurnStart: () => number,
+): { turnStart: number; entries?: JsonObject[] } | undefined {
   const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
   if (!id) return undefined;
-  if (isAntigravityUpdateStepsCall(update) && !calls.has(id)) {
+  const isChecklist = isAntigravityUpdateStepsCall(update);
+  if (!isChecklist && calls.size === 0) return undefined;
+  // Hash the exact JS string, including lone surrogates. Truncating a key
+  // would alias calls whose oversized IDs share a prefix.
+  const key = createHash("sha256").update(id, "utf16le").digest("hex");
+  if (isInitial) calls.delete(key);
+  let owner = calls.get(key);
+  if (owner === undefined) {
+    if (!isChecklist) return undefined;
     if (calls.size >= MAX_ANTIGRAVITY_STEP_CALLS) {
-      const oldest = calls.values().next().value;
+      const oldest = calls.keys().next().value;
       if (oldest !== undefined) calls.delete(oldest);
     }
-    calls.add(id);
+    owner = currentTurnStart();
+    calls.set(key, owner);
   }
-  if (!calls.has(id)) return undefined;
   const entries = antigravityUpdateStepsEntries(update.rawInput);
-  return entries ? { entries } : {};
+  return { turnStart: owner, entries };
 }

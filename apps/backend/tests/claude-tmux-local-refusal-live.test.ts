@@ -14,7 +14,7 @@
  */
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -102,6 +102,9 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
     join(config, "settings.json"),
     JSON.stringify({ env, skipDangerousModePermissionPrompt: true }),
   );
+  // Seed trust for the physical cwd tmux hands to Claude. On macOS the
+  // temporary directory may be spelled through /var rather than /private/var.
+  const trustedWorkspace = realpathSync(workspace);
   // The first-run screens an interactive CLI would stop at, already answered.
   writeFileSync(
     join(config, ".claude.json"),
@@ -109,7 +112,7 @@ async function claudeTmuxFixture(origin: string, token: string | undefined) {
       hasCompletedOnboarding: true,
       bypassPermissionsModeAccepted: true,
       hasSeenAutoDefaultNudge: true,
-      projects: { [workspace]: { hasTrustDialogAccepted: true } },
+      projects: { [trustedWorkspace]: { hasTrustDialogAccepted: true } },
     }),
   );
 

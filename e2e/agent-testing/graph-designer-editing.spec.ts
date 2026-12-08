@@ -245,13 +245,17 @@ test("Graphs designer builds the design bake-off on the canvas, compiles it clea
     await expect.poll(() => position("judge")).toEqual(initialJudgePosition);
     await page.keyboard.press("Control+Shift+z");
     await expect.poll(() => position("judge")).toEqual(droppedJudgePosition);
-    // Undo and redo the next connection with the keyboard.
+    // Undo and redo the next connection with the keyboard. The count is taken
+    // before connecting: React Flow draws an edge only once its handles are
+    // measured, and "in:+" creates judge's port in this edit, so the new edge
+    // reaches the DOM a frame or more after the dialog closes (flake 1311).
+    const withoutBriefs = await draftEdgeCount();
     await connect("design|out:brief", "judge|in:+");
-    const withBriefs = await draftEdgeCount();
+    await expect.poll(draftEdgeCount).toBe(withoutBriefs + 1);
     await page.keyboard.press("Control+z");
-    await expect.poll(draftEdgeCount).toBe(withBriefs - 1);
+    await expect.poll(draftEdgeCount).toBe(withoutBriefs);
     await page.keyboard.press("Control+Shift+z");
-    await expect.poll(draftEdgeCount).toBe(withBriefs);
+    await expect.poll(draftEdgeCount).toBe(withoutBriefs + 1);
     await connect("$inputs|out:ticket", "judge|in:+");
     await tab("Inputs/outputs");
     await expect(portCard("in:brief").getByLabel("Shape")).toHaveValue("1");

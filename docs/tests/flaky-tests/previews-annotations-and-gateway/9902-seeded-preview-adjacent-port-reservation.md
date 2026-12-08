@@ -74,3 +74,11 @@ guard test, its fixture, a comment and the opt-in `--show-output` flag of
 ## Triage note (2026-11-15)
 
 Not changed. Recorded failure: `beforeAll` finding no adjacent ports, a host port-availability dependency. Electron specs and their configs were not run or edited in this pass (shared with other groups, and unverifiable here); no spec-local explicit signal could be justified without a live reproduction. Stays `open`.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The latest recurrence (2026-12-03, base `2dda27466a`) is on a base that contains every change to the owning spec; nothing since targets this symptom.
+- **Tried:** Not run in this sweep: it is a real-stack Electron case, which needs a disposable `dev:test` profile and many minutes of a shared host per whole-file run, and the sweep spent its runs on the cases it could reproduce at unit and component level (10081, 10123, 1310).
+- **Needed:** which of the two adjacent ports was taken and by what, or a fixture that asks the kernel for a pair it then holds until the check presses Run.

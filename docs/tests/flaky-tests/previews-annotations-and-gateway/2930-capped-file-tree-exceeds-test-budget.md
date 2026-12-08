@@ -46,3 +46,11 @@ command logs are in `/tmp/orkestrator-test-run.8N0BiR` and
 `/tmp/orkestrator-test-run.fwEKkl`. The branch changed no file-tree code.
 The failure moved between two steps of the same retry workflow, and the cause
 of the stall remains unconfirmed.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** The owning spec changed in seven commits after the 2026-11-02 observation; the latest recurrence (2026-12-03) is on a base that contains all of them.
+- **Tried:** Not run in this sweep: it needs a real-stack `dev:test` profile, and its last two runs exceeded the 240 s budget.
+- **Needed, from the 2026-12-03 note:** why the Retry button detached and why `hidden.o` stayed hidden after Enter, with a trace small enough to stay under the 64 MiB sanitization bound (for example tracing only this case).

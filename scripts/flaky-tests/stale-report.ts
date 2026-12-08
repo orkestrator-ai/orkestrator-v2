@@ -5,7 +5,7 @@
  *   bun scripts/flaky-tests/stale-report.ts [--days N] [--group G]
  *
  * A case is stale when its group index says `open` and the newest
- * `YYYY-MM-DD` in its case file is more than N days old (default 21). For each
+ * `YYYY-MM-DD` outside its sweep notes is more than N days old (default 21). For each
  * one the report shows the owning test files from the index row's File column,
  * whether they still exist, the commits on HEAD dated after that day that
  * changed them (a deletion included), and any commit the case file cites that
@@ -101,6 +101,15 @@ export interface StaleReport {
 
 const SIGNAL_ORDER: Signal[] = ["file-gone", "file-changed", "cited-in-head", "none"];
 
+/** Sweep notes record a triage pass rather than a failure observation. */
+export function lastObservationDate(text: string, today: string): string | undefined {
+  const withoutSweepNotes = text.replace(
+    /^## Sweep note\b[^\n]*(?:\n(?!#{1,2}[ \t])[^\n]*)*/gim,
+    "",
+  );
+  return newestDate(withoutSweepNotes, today);
+}
+
 function signalOf(entry: Omit<StaleCase, "signal">): Signal {
   if (entry.files.some((file) => !file.exists)) return "file-gone";
   if (entry.files.some((file) => file.changedBy.length > 0)) return "file-changed";
@@ -133,7 +142,7 @@ export async function staleReport(options: StaleOptions): Promise<StaleReport> {
   const stale = candidates
     .map((candidate, index) => {
       const text = texts[index]!;
-      const lastObserved = newestDate(text, options.today);
+      const lastObserved = lastObservationDate(text, options.today);
       const ageDays = lastObserved ? daysBetween(lastObserved, options.today) : undefined;
       return { ...candidate, text, lastObserved, ageDays };
     })

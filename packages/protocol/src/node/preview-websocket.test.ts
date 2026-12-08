@@ -27,10 +27,35 @@ afterEach(async () => {
   );
 });
 
-async function echoServer(
-  maxPayload = 1024,
-): Promise<{ port: number; accepted: PreviewWebSocket[] }> {
+/**
+ * Wakes its waiters whenever an event may have changed what they wait for.
+ * Tests wait on the socket and endpoint events themselves rather than on a
+ * fixed number of short sleeps, which a starved worker used up before the
+ * bytes arrived (flake 10123). The test's own timeout is the hang watchdog.
+ */
+function signal() {
+  let waiters: Array<() => void> = [];
+  return {
+    notify(): void {
+      const woken = waiters;
+      waiters = [];
+      for (const resolve of woken) resolve();
+    },
+    async until(condition: () => boolean): Promise<void> {
+      while (!condition()) await new Promise<void>((resolve) => waiters.push(resolve));
+    },
+  };
+}
+
+async function echoServer(maxPayload = 1024): Promise<{
+  port: number;
+  accepted: PreviewWebSocket[];
+  /** Resolves once the server has accepted its first WebSocket. */
+  firstAccepted: Promise<PreviewWebSocket>;
+}> {
   const accepted: PreviewWebSocket[] = [];
+  let onAccepted!: (ws: PreviewWebSocket) => void;
+  const firstAccepted = new Promise<PreviewWebSocket>((resolve) => (onAccepted = resolve));
   const server = createServer();
   server.on("upgrade", (request, socket, head) => {
     const ws = acceptPreviewWebSocket(request, socket, head, { protocol: "test.v1", maxPayload });
@@ -39,10 +64,11 @@ async function echoServer(
     endpoints.push(ws);
     ws.on("message", (data, binary) => ws.send(data, binary));
     ws.start();
+    onAccepted(ws);
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { port: (server.address() as AddressInfo).port, accepted };
+  return { port: (server.address() as AddressInfo).port, accepted, firstAccepted };
 }
 
 async function client(port: number, maxPayload = 1024): Promise<PreviewWebSocket> {
@@ -82,22 +108,39 @@ function frame(
   return Buffer.concat([header, key, masked]);
 }
 
-async function rawClient(port: number): Promise<{ socket: Socket; received: () => Buffer }> {
+async function rawClient(port: number): Promise<{
+  socket: Socket;
+  received: () => Buffer;
+  /** Resolves once `length` frame bytes have arrived or the socket has closed. */
+  receivedAtLeast: (length: number) => Promise<void>;
+}> {
   const socket = connect(port, "127.0.0.1");
+  const arrived = signal();
+  let ended = false;
   let received = Buffer.alloc(0);
-  socket.on("data", (chunk: Buffer) => (received = Buffer.concat([received, chunk])));
+  socket.on("data", (chunk: Buffer) => {
+    received = Buffer.concat([received, chunk]);
+    arrived.notify();
+  });
+  socket.on("close", () => {
+    ended = true;
+    arrived.notify();
+  });
   await new Promise((resolve) => socket.once("connect", resolve));
   socket.write(
     "GET / HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\nsec-websocket-protocol: test.v1\r\n\r\n",
   );
-  for (let attempt = 0; attempt < 100 && !received.includes("\r\n\r\n"); attempt += 1)
-    await Bun.sleep(2);
+  await arrived.until(() => ended || received.includes("\r\n\r\n"));
   const end = received.indexOf("\r\n\r\n") + 4;
   expect(received.subarray(0, end).toString()).toContain(
     `Sec-WebSocket-Accept: ${webSocketAccept("dGhlIHNhbXBsZSBub25jZQ==")}`,
   );
   received = received.subarray(end);
-  return { socket, received: () => received };
+  return {
+    socket,
+    received: () => received,
+    receivedAtLeast: (length) => arrived.until(() => ended || received.length >= length),
+  };
 }
 
 /** A server endpoint whose peer reads only when released, one write at a time. */
@@ -289,13 +332,15 @@ describe("preview websocket", () => {
     const { port } = await echoServer();
     const ws = await client(port);
     const messages: Array<[string, boolean]> = [];
-    ws.on("message", (data, binary) =>
-      messages.push([binary ? data.toString("hex") : data.toString(), binary]),
-    );
+    const arrived = signal();
+    ws.on("message", (data, binary) => {
+      messages.push([binary ? data.toString("hex") : data.toString(), binary]);
+      arrived.notify();
+    });
     ws.start();
     ws.send("hello");
     ws.send(Buffer.from([0xde, 0xad]));
-    for (let attempt = 0; attempt < 100 && messages.length < 2; attempt += 1) await Bun.sleep(2);
+    await arrived.until(() => messages.length >= 2);
     expect(messages).toEqual([
       ["hello", false],
       ["dead", true],
@@ -312,8 +357,7 @@ describe("preview websocket", () => {
         frame(0x0, Buffer.from("llo")),
       ]),
     );
-    for (let attempt = 0; attempt < 100 && raw.received().length < 10; attempt += 1)
-      await Bun.sleep(2);
+    await raw.receivedAtLeast(10);
     const bytes = raw.received();
     // pong first (control frames may interleave), then the reassembled echo.
     expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0x8a, 0x01, 0x70]));
@@ -325,13 +369,11 @@ describe("preview websocket", () => {
     const { port } = await echoServer(8);
     const unmasked = await rawClient(port);
     unmasked.socket.write(frame(0x1, Buffer.from("x"), { mask: false }));
-    for (let attempt = 0; attempt < 100 && unmasked.received().length < 4; attempt += 1)
-      await Bun.sleep(2);
+    await unmasked.receivedAtLeast(4);
     expect(unmasked.received().readUInt16BE(2)).toBe(1002);
     const big = await rawClient(port);
     big.socket.write(frame(0x2, Buffer.alloc(9)));
-    for (let attempt = 0; attempt < 100 && big.received().length < 4; attempt += 1)
-      await Bun.sleep(2);
+    await big.receivedAtLeast(4);
     expect(big.received().readUInt16BE(2)).toBe(1009);
     unmasked.socket.destroy();
     big.socket.destroy();
@@ -345,12 +387,7 @@ describe("preview websocket", () => {
     // encoded with the same form.
     const raw = await rawClient(port);
     raw.socket.write(frame(0x2, payload));
-    for (
-      let attempt = 0;
-      attempt < 500 && raw.received().length < 10 + payload.length;
-      attempt += 1
-    )
-      await Bun.sleep(2);
+    await raw.receivedAtLeast(10 + payload.length);
     const bytes = raw.received();
     expect(bytes[0]).toBe(0x82);
     expect(bytes[1]).toBe(127);
@@ -369,8 +406,7 @@ describe("preview websocket", () => {
     const { port } = await echoServer();
     const raw = await rawClient(port);
     raw.socket.write(frame(0x8, Buffer.from([0x03])));
-    for (let attempt = 0; attempt < 100 && raw.received().length < 4; attempt += 1)
-      await Bun.sleep(2);
+    await raw.receivedAtLeast(4);
     const bytes = raw.received();
     expect(bytes[0]).toBe(0x88);
     expect(bytes.readUInt16BE(2)).toBe(1002);
@@ -378,12 +414,11 @@ describe("preview websocket", () => {
   });
 
   test("close handshake reports the peer's code", async () => {
-    const { port, accepted } = await echoServer();
+    const { port, firstAccepted } = await echoServer();
     const ws = await client(port);
     const closed = new Promise<number>((resolve) => ws.on("close", (code) => resolve(code)));
     ws.start();
-    for (let attempt = 0; attempt < 100 && !accepted.length; attempt += 1) await Bun.sleep(2);
-    accepted[0]!.close(4410, "revoked");
+    (await firstAccepted).close(4410, "revoked");
     expect(await closed).toBe(4410);
   });
 

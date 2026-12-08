@@ -62,6 +62,9 @@
   the owner a private `fs.mkdtemp(path.join(os.tmpdir(), "ork-command-registry-data-"))`
   per run, removed in `afterAll`. No recurrence since 2026-10-21, and none in
   the failed CI runs checked for this sweep.
+
+## Verification (2026-12-08)
+
 - **Reproduced:** yes. A copy of the current owner that wrote a database with
   `PRAGMA user_version = 999` into its data directory before the tests failed
   `reports Docker maintenance state; unreviewed removal is refused` in

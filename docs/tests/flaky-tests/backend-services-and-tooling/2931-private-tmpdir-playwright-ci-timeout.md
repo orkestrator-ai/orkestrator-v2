@@ -64,8 +64,12 @@
 - **Fix:** already on `main`. `6302f96c6` (#2306, 2026-11-16) removed the
   nested budgets (`timeout: 0` in the generated config, `chromium.launch`
   `timeout: 0`, the poll waits for the file itself). The only bound left is
-  the outer 110 s `spawnSync` watchdog inside the 120 s test budget. The
-  `beforeAll` browser warm-up from `ee2cc8423` (#1951, 2026-11-06) stays.
+  the outer 110 s `spawnSync` watchdog inside the 120 s test budget.
+
+## Verification (2026-12-08)
+
+The earlier `beforeAll` browser warm-up from `ee2cc8423` (#1951, 2026-11-06) stays.
+
 - **Reproduced:** no. The failure needs a cold CI runner with concurrent
   groups, which this host cannot provide. The 2026-11-15 note records that
   extreme single-core starvation (seven owners, `--rerun-each=2`) can still

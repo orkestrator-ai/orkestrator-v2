@@ -1,7 +1,7 @@
 # CLI scenario retry-and-retention: empty JSON output
 
 - **ID:** 1001
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-10-26
 - **Test:** `packaged client against a real backend > scenario: retry-and-retention`
 - **File:** `packages/cli/tests/cli-client.test.ts`
@@ -83,7 +83,7 @@
   The original 2026-10-26 symptom (`project add` printing no stdout after
   2.6 s, long before any limit) is still unexplained.
 
-## Resolution (2026-12-08): Bun loses a child's pipe EOF; the harness now reads files
+## EOF hang fix (2026-12-08): the harness now reads capture files
 
 - **Every CI failure since 2026-11-16, by scenario.** The failed CI runs
   from 2026-11-16 to 2026-12-07 (509 logs, `gh run view --log-failed`) hold
@@ -124,6 +124,9 @@
   first progress line) still reads stderr from a pipe, because it has to see
   the line while the command runs. The 2026-12-08 deadlines above remain the
   backstop. Covered in `packages/cli/tests/scenario-harness.test.ts`.
+
+## EOF hang verification (2026-12-08)
+
 - **Reproduced:** in shape, not in mechanism. A new harness case runs a
   command that exits 3 while a background descendant keeps its stdout and
   stderr open. The `HEAD` (`922113751`) harness hung on it until the 60 s
@@ -138,4 +141,4 @@
   average about 30.
 - **Not explained:** the original 2026-10-26 failure (`project add` printing
   no stdout 2.6 s in) has not recurred in any CI failure log since
-  2026-11-16 and was not reproduced. A recurrence of it reopens this case.
+  2026-11-16 and was not reproduced. This case stays open for that symptom.

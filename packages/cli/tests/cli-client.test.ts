@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, jest, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isPublicActionResponse } from "@orkestrator/protocol/public-api";
@@ -219,48 +219,90 @@ describe("packaged client against a real backend", () => {
   );
 
   for (const name of ["read-only", "local-lifecycle", "retry-and-retention", "setup-failure"]) {
-    test.concurrent(`scenario: ${name}`, async () => {
-      const startedAt = Date.now();
-      const definition = SCENARIOS.find((scenario) => scenario.name === name)!;
-      const root = await newScenarioRoot(name);
-      const backend = await startIsolatedBackend({ root });
-      const readyAfterMs = Date.now() - startedAt;
-      const manifest = new RunManifest(null);
-      const context: ScenarioContext = {
-        name,
-        root,
-        backend,
-        cli: new CliDriver(
-          name,
-          {
-            ORKESTRATOR_CLI_CONFIG_DIR: path.join(root, "cli-config"),
-            ORKESTRATOR_DEV_ROOT: path.join(root, "dev-root"),
-            ORKESTRATOR_SCENARIO_CWD: root,
-          },
-          manifest,
-          // Below this file's test timeout, so a command that hangs fails as
-          // its own stage. Every stage takes well under a second.
-          60_000,
-        ),
-        manifest,
-        cleanup: [],
-        environmentType: "local",
-      };
-      context.cli.stopCommandsAt(startedAt + SCENARIO_STAGES_BUDGET_MS);
-      try {
-        await definition.run(context);
-      } catch (error) {
-        throw withStageTimeline(error, readyAfterMs, manifest);
-      } finally {
-        context.cli.stopCommandsAt(startedAt + SCENARIO_CLEANUP_BUDGET_MS);
-        for (const step of context.cleanup) await step.run().catch(() => undefined);
-        expect(await backend.stop()).toBe(0);
-        expect(await readdir(backend.worktreeDir).catch(() => [])).toEqual([]);
-        await removeTree(root);
-      }
-    });
+    test.concurrent(`scenario: ${name}`, () => runPackagedScenario(name));
   }
+
+  test.concurrent(
+    "a stalled fixture Git stage fails by name and leaves time for backend cleanup",
+    async () => {
+      const shims = await scratch();
+      const stalledGit = path.join(shims, "git");
+      const executable = "'" + process.execPath.replaceAll("'", "'\\''") + "'";
+      await Bun.write(
+        stalledGit,
+        `#!/bin/sh
+: > "$0.started"
+exec ${executable} -e 'setInterval(() => {}, 1000)'
+`,
+      );
+      await chmod(stalledGit, 0o700);
+      // Model a slow startup by spending most of the budget once the first
+      // packaged command has completed. Git itself still runs with a real timer.
+      const failure = await runPackagedScenario("retry-and-retention", {
+        env: { PATH: `${shims}${path.delimiter}${process.env.PATH ?? ""}` },
+        clock: (startedAt, manifest) => () =>
+          manifest.entries.some((entry) => entry.stage === "connection add")
+            ? startedAt + SCENARIO_STAGES_BUDGET_MS - 2_000
+            : Date.now(),
+      }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toContain(
+        "[fixture git init] killed at its 2000 ms limit",
+      );
+      expect(await readFile(`${stalledGit}.started`, "utf8")).toBe("");
+    },
+  );
 });
+
+async function runPackagedScenario(
+  name: string,
+  options: {
+    env?: Record<string, string>;
+    clock?: (startedAt: number, manifest: RunManifest) => () => number;
+  } = {},
+): Promise<void> {
+  const startedAt = Date.now();
+  const definition = SCENARIOS.find((scenario) => scenario.name === name)!;
+  const root = await newScenarioRoot(name);
+  directories.push(root);
+  const backend = await startIsolatedBackend({ root });
+  const readyAfterMs = Date.now() - startedAt;
+  const manifest = new RunManifest(null);
+  const context: ScenarioContext = {
+    name,
+    root,
+    backend,
+    cli: new CliDriver(
+      name,
+      {
+        ORKESTRATOR_CLI_CONFIG_DIR: path.join(root, "cli-config"),
+        ORKESTRATOR_DEV_ROOT: path.join(root, "dev-root"),
+        ORKESTRATOR_SCENARIO_CWD: root,
+        ...options.env,
+      },
+      manifest,
+      // Below this file's test timeout, so a command that hangs fails as
+      // its own stage. Every stage takes well under a second.
+      60_000,
+      options.clock?.(startedAt, manifest),
+    ),
+    manifest,
+    cleanup: [],
+    environmentType: "local",
+  };
+  context.cli.stopCommandsAt(startedAt + SCENARIO_STAGES_BUDGET_MS);
+  try {
+    await definition.run(context);
+  } catch (error) {
+    throw withStageTimeline(error, readyAfterMs, manifest);
+  } finally {
+    context.cli.stopCommandsAt(startedAt + SCENARIO_CLEANUP_BUDGET_MS);
+    for (const step of context.cleanup) await step.run().catch(() => undefined);
+    expect(await backend.stop()).toBe(0);
+    expect(await readdir(backend.worktreeDir).catch(() => [])).toEqual([]);
+    await removeTree(root);
+  }
+}
 
 test.concurrent(
   "packaged scenario backend receives the sanitized isolated environment",

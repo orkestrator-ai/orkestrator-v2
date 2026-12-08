@@ -512,7 +512,7 @@ describe("environment --wait through a lost submission response", () => {
       onSubmit?: () => void;
       readDelay?: "run.get" | "environment.get";
       /** Runs when the gateway starts the stalled `readDelay` read. */
-      onStalledRead?: () => void;
+      onStalledRead?: () => Promise<void>;
       environment?: PublicEnvironmentSummary | null;
       /** Cases whose subject is real elapsed time keep the real clock. */
       realClock?: boolean;
@@ -540,8 +540,7 @@ describe("environment --wait through a lost submission response", () => {
             );
       }
       if (called === options.readDelay && input.requestId === undefined) {
-        options.onStalledRead?.();
-        await Bun.sleep(1_500);
+        await options.onStalledRead?.();
       }
       if (called === "run.get") {
         const next = byId.length > 1 ? byId.shift()! : byId[0]!;
@@ -798,12 +797,13 @@ describe("environment --wait through a lost submission response", () => {
     async (readDelay) => {
       const running = startReceipt({ state: "running", stage: "setup", completedAt: undefined });
       // The submission spends 9.5 s of a 10 s budget on a virtual clock the
-      // gateway advances when it answers, leaving 500 ms for the stalled read
-      // (1.5 s real). A real 400 ms submission inside 600 ms let a loaded host
+      // gateway advances when it answers, leaving 500 ms for the stalled read.
+      // A real 400 ms submission inside 600 ms let a loaded host
       // spend the whole budget before recovery (flake 9880, exit 4 not 5).
       const start = 1_790_000_000_000;
       let time = start;
       let stalledReads = 0;
+      const responseGate = Promise.withResolvers<void>();
       const { box, submissions } = await lostEnvironmentMutation(
         "environment.start",
         [running],
@@ -816,6 +816,7 @@ describe("environment --wait through a lost submission response", () => {
           },
           onStalledRead: () => {
             stalledReads += 1;
+            return responseGate.promise;
           },
         },
       );
@@ -824,9 +825,21 @@ describe("environment --wait through a lost submission response", () => {
       io.sleep = async (ms) => {
         time += ms;
       };
-      const result = await box.run([...START, "--wait", "ready", "--timeout", "10s"], io);
-      // Had the stalled read been allowed to finish, it would report the
-      // environment ready (exit 0); exit 5 means the deadline cut it.
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      const run = box.run([...START, "--wait", "ready", "--timeout", "10s"], io);
+      const result = await Promise.race([
+        run,
+        new Promise<never>((_, reject) => {
+          watchdog = setTimeout(
+            () =>
+              reject(new Error(`CLI did not return while ${readDelay} was held by the gateway`)),
+            5_000,
+          );
+        }),
+      ]).finally(() => {
+        clearTimeout(watchdog);
+        responseGate.resolve();
+      });
       expect(stalledReads).toBe(1);
       expect(result.code).toBe(5);
       expect(JSON.parse(result.out)).toMatchObject({

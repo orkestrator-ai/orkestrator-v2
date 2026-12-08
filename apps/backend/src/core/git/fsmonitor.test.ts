@@ -59,8 +59,8 @@ afterEach(async () => {
   );
 });
 
-async function git(cwd: string, args: string[]): Promise<string> {
-  return (await runCommand("git", ["-C", cwd, ...args], { timeoutMs: 30_000 })).stdout.trim();
+async function git(cwd: string, args: string[], timeoutMs = 30_000): Promise<string> {
+  return (await runCommand("git", ["-C", cwd, ...args], { timeoutMs })).stdout.trim();
 }
 
 async function readConfig(file: string, key: string): Promise<string> {
@@ -72,12 +72,15 @@ async function readConfig(file: string, key: string): Promise<string> {
 
 /** Whether the checkout's fsmonitor daemon reports watching before `timeoutMs` passes. */
 async function daemonWatchingWithin(cwd: string, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   for (;;) {
-    const answer = await git(cwd, ["fsmonitor--daemon", "status"]).catch(() => "");
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) return false;
+    const answer = await git(cwd, ["fsmonitor--daemon", "status"], remaining).catch(() => "");
+    const afterProbe = Math.floor(deadline - performance.now());
+    if (afterProbe <= 0) return false;
     if (answer.includes("is watching")) return true;
-    if (Date.now() >= deadline) return false;
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await Bun.sleep(Math.min(100, afterProbe));
   }
 }
 
@@ -96,6 +99,22 @@ async function createRepositoryWithWorktree(): Promise<{ project: string; worktr
 }
 
 describe("git fsmonitor", () => {
+  test("a final daemon probe receives only the time left in the poll", async () => {
+    let now = 29_900;
+    spyOn(performance, "now")
+      .mockReturnValueOnce(0)
+      .mockImplementation(() => now);
+    const command = spyOn(shell, "runCommand").mockImplementation(async () => {
+      now = 30_000;
+      throw new CommandFailedError("probe timed out", { timedOut: true });
+    });
+    expect(await daemonWatchingWithin("/fixture", 30_000)).toBe(false);
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledWith("git", ["-C", "/fixture", "fsmonitor--daemon", "status"], {
+      timeoutMs: 100,
+    });
+  });
+
   test("fixture repositories inherit fsmonitor off from the test preload", async () => {
     const { worktree } = await createRepositoryWithWorktree();
 

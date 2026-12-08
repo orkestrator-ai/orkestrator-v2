@@ -116,6 +116,9 @@
   after `exec` has answered, so the start always sees a running command and
   the test still asserts the accepted start, the failed receipt, exit code 3
   and both streams. No assertion was removed and no product code changed.
+
+## Verification (2026-12-08)
+
 - **Reproduced:** yes. A temporary 300 ms block before the start control's
   `readState()` (an `Atomics.wait` in `exec-worker.ts`, removed again) made
   the unchanged test fail at once with the recorded response (`exec-failed`,

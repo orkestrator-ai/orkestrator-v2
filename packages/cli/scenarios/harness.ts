@@ -341,6 +341,7 @@ export async function createFixtureRepository(
   root: string,
   name: string,
   files: Record<string, string> = { "README.md": `# ${name}\n` },
+  runFixtureGit: typeof runGit = runGit,
 ): Promise<{ projectPath: string; originPath: string; head: string }> {
   const projectPath = path.join(root, "fixtures", name);
   const originPath = path.join(root, "fixtures", "origin.git");
@@ -354,7 +355,7 @@ export async function createFixtureRepository(
     GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
     GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
   };
-  const git = (args: string[], cwd?: string) => runGit(args, { cwd, env });
+  const git = (args: string[], cwd?: string) => runFixtureGit(args, { cwd, env });
   await git(["init", "--bare", "-b", "main", originPath]);
   await git(["init", "-b", "main"], projectPath);
   for (const [file, contents] of Object.entries(files)) {
@@ -374,19 +375,6 @@ export async function createFixtureRepository(
   };
 }
 
-/**
- * Runs a short helper command without blocking the event loop.
- *
- * Scenarios run concurrently in one test process (`cli-client.test.ts` uses
- * `test.concurrent`), so helpers must not call `spawnSync`. With Bun 1.4.4,
- * while one scenario ran `git` through `spawnSync`, another scenario's
- * `Bun.spawn` CLI child sometimes exited without Bun noticing: it stayed a
- * zombie, its `exited` and both pipes never settled, and the test hung until
- * its 120 s timeout (on CI, and locally in about half of the file's runs).
- * With every helper spawn asynchronous the hang no longer appeared. It was
- * not reproduced outside the test runner, so it is recorded as observed
- * behaviour, not as a confirmed Bun defect (flaky case 1001).
- */
 /**
  * One output stream of a child the harness waits on, captured in a private,
  * already unlinked file rather than a pipe. Bun 1.4.4 can drop a pipe's
@@ -422,13 +410,35 @@ class OutputCapture {
   }
 }
 
+interface HelperCommandOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  /** Report a timeout as a named scenario failure instead of returning its exit code. */
+  stage?: string;
+}
+
+/**
+ * Runs a short helper command without blocking the event loop.
+ *
+ * Scenarios run concurrently in one test process (`cli-client.test.ts` uses
+ * `test.concurrent`), so helpers must not call `spawnSync`. With Bun 1.4.4,
+ * while one scenario ran `git` through `spawnSync`, another scenario's
+ * `Bun.spawn` CLI child sometimes exited without Bun noticing: it stayed a
+ * zombie, its `exited` and both pipes never settled, and the test hung until
+ * its 120 s timeout (on CI, and locally in about half of the file's runs).
+ * With every helper spawn asynchronous the hang no longer appeared. It was
+ * not reproduced outside the test runner, so it is recorded as observed
+ * behaviour, not as a confirmed Bun defect (flaky case 1001).
+ */
 export async function runCommand(
   argv: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+  options: HelperCommandOptions = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const stdout = new OutputCapture();
-  const stderr = new OutputCapture();
+  let stderr: OutputCapture | undefined;
   try {
+    stderr = new OutputCapture();
     const child = Bun.spawn(argv, {
       ...(options.cwd ? { cwd: options.cwd } : {}),
       env: options.env ?? process.env,
@@ -436,28 +446,45 @@ export async function runCommand(
       stdout: stdout.fd,
       stderr: stderr.fd,
     });
-    const deadline = setTimeout(
-      () => child.kill("SIGKILL"),
-      options.timeoutMs ?? HELPER_TIMEOUT_MS,
-    );
+    const limitMs = options.timeoutMs ?? HELPER_TIMEOUT_MS;
+    const stage = options.stage ?? argv[0];
+    let killed = false;
+    const deadline = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.kill("SIGKILL");
+      killed = true;
+    }, limitMs);
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
-      const code = await child.exited;
+      const code = await Promise.race([
+        child.exited,
+        new Promise<never>((_, reject) => {
+          watchdog = setTimeout(
+            () =>
+              reject(
+                new ScenarioFailure(`[${stage}] did not settle after its ${limitMs} ms limit`),
+              ),
+            limitMs + UNSETTLED_GRACE_MS,
+          );
+        }),
+      ]);
+      if (killed && options.stage) {
+        throw new ScenarioFailure(`[${stage}] killed at its ${limitMs} ms limit (exit ${code})`);
+      }
       return { code, stdout: stdout.text(), stderr: stderr.text() };
     } finally {
       clearTimeout(deadline);
+      clearTimeout(watchdog);
     }
   } finally {
     stdout.close();
-    stderr.close();
+    stderr?.close();
   }
 }
 
 /** Runs `git` through {@link runCommand} and returns its trimmed stdout. */
-export async function runGit(
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
-): Promise<string> {
-  const result = await runCommand(["git", ...args], options);
+export async function runGit(args: string[], options: HelperCommandOptions = {}): Promise<string> {
+  const result = await runCommand(["git", ...args], { stage: `git ${args[0]}`, ...options });
   if (result.code !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -547,6 +574,20 @@ export class CliDriver {
     return Math.min(own, remaining);
   }
 
+  runFixtureGit(args: string[], options: HelperCommandOptions = {}): Promise<string> {
+    const stage = `fixture git ${args[0]}`;
+    return runGit(args, {
+      ...options,
+      env: {
+        ...process.env,
+        ...options.env,
+        PATH: this.env.PATH ?? options.env?.PATH ?? process.env.PATH,
+      },
+      stage,
+      timeoutMs: this.limitFor(stage, HELPER_TIMEOUT_MS),
+    });
+  }
+
   async run(
     argv: string[],
     options: {
@@ -568,8 +609,9 @@ export class CliDriver {
     // Files, not pipes (see OutputCapture). Only a run that must notice the
     // `observing` record while the client is still running reads stderr live.
     const stdoutCapture = new OutputCapture();
-    const stderrCapture = signal ? undefined : new OutputCapture();
+    let stderrCapture: OutputCapture | undefined;
     try {
+      stderrCapture = signal ? undefined : new OutputCapture();
       return await this.capture(argv, options, limitMs, stdoutCapture, stderrCapture);
     } finally {
       stdoutCapture.close();
@@ -664,13 +706,8 @@ export class CliDriver {
       stderr,
       durationMs: Date.now() - started,
     };
-    // Said first, or a killed JSON command reads as "printed 0 lines".
-    if (killed) {
-      throw new ScenarioFailure(
-        `[${options.stage}] killed at its ${limitMs} ms limit (exit ${code}, signal ${result.signal})\n${stderr.slice(-2_000)}`,
-      );
-    }
-    if (argv.includes("--json")) {
+    // A killed JSON command may have written nothing. Record its exit without parsing.
+    if (!killed && argv.includes("--json")) {
       const lines = stdout.trim().split("\n").filter(Boolean);
       expectThat(
         lines.length === 1,
@@ -693,6 +730,11 @@ export class CliDriver {
       ...(result.envelope && !result.envelope.ok ? { errorCode: result.envelope.error.code } : {}),
       ...(result.envelope?.receipt ? { operationId: result.envelope.receipt.operationId } : {}),
     });
+    if (killed) {
+      throw new ScenarioFailure(
+        `[${options.stage}] killed at its ${limitMs} ms limit (exit ${code}, signal ${result.signal})\n${stderr.slice(-2_000)}`,
+      );
+    }
     if (options.expectCode !== undefined && code !== options.expectCode) {
       throw new ScenarioFailure(
         `[${options.stage}] expected exit ${options.expectCode}, got ${code}${

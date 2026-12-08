@@ -34,9 +34,13 @@ Full failure names, counts, evidence paths and unresolved limitations are in [98
 
 - **Root cause:** the test measured real wall time: a 180 ms delayed submission inside a 300 ms `--timeout`, then asserted exactly one lookup and an elapsed bound. On a starved host the submission alone used the whole budget, so no lookup ran. `submitForWait` (`packages/cli/src/client/commands/common.ts`) also read `Date.now()` directly, so a test could not put the shared deadline on a controlled clock even though `observe` already accepted one.
 - **Fix:** `submitForWait` takes its clock from `observationClock(context.io)`: in the executable that is still `Date.now` (its IO has no `sleep`), so production behaviour is unchanged; a test IO that supplies `now`/`sleep` governs the submission, the lookups and the poll delays with one clock. The returned `deadline` is translated back to `Date.now()` for callers. The test (`packages/cli/tests/client-waits.test.ts`) now advances a virtual clock by 4.25 s when the fake gateway receives the submission (`onSubmit`), uses a 10 s `--timeout`, and asserts the exact poll schedule (250, 500, 1000, 2000, 2000 ms) and one lookup per poll. No wall-clock bound remains.
-- **Reproduced:** yes. The unchanged test under `bun scripts/test-under-contention.ts --core 10 --burners 6 -- bun --cwd=packages/cli test --preload ../../tests/setup-node.ts <copy of HEAD's test> -t "share one deadline" --rerun-each=10` failed 10 of 10 with zero lookups. The rewritten test passed 10 of 10 under the same command. Base `a8b89f1541e7abb6af36d45121593ae14640a3ca`.
+- **Reproduced:** yes. The unchanged test under `bun scripts/test-under-contention.ts --core 10 --burners 6 -- bun --cwd=packages/cli test --preload ../../tests/setup-node.ts <copy of HEAD's test> -t "share one deadline" --rerun-each=10` failed 10 of 10 with zero lookups. The rewritten test passed 10 of 10 under the same command.
 - **Stress:** `mise run test:logged -- --name f3-fix-new -- bun scripts/test-under-contention.ts --burners 6 -- bun --cwd=packages/cli test --preload ../../tests/setup-node.ts ./tests/client-waits.test.ts -t "share one deadline" --rerun-each=10` passed (10/10). The complete owner passed alone. Sibling cases in the same `describe` (`a stalled lookup is bounded…`, `recovery and final observation share…`) still assert real elapsed bounds; they are not part of this case.
 
+
+## Verification bases for the earlier fixes
+
+The 2026-11-15 run used base `a8b89f1541e7abb6af36d45121593ae14640a3ca`.
 
 ## OpenCode domain review validation — 2026-11-16
 
@@ -78,7 +82,7 @@ Full failure names, counts, evidence paths and unresolved limitations are in [98
   `bun scripts/test-under-contention.ts --burners 6 -- bun --cwd=packages/cli test --preload ../../tests/setup-node.ts <copy> -t "recovery and final observation" --rerun-each=10`
   (macOS, burners unpinned) failed 3 of 20: two `transport-uncertain` where
   `deadline-exceeded` was expected (both siblings) and one elapsed 553 ms
-  against the 450 ms bound. Base `fe9d1f5d6`.
+  against the 450 ms bound.
 - **Fix:** both siblings now use the virtual clock the 2026-11-15 repair
   introduced: the fake gateway advances it by 4.25 s when it receives the
   submission (`onSubmit`, now also accepted by `lostEnvironmentMutation`),
@@ -125,17 +129,21 @@ Full failure names, counts, evidence paths and unresolved limitations are in [98
   scheduling, used the remaining 200 ms, so the wait ended before recovery
   had a receipt and the CLI exited 4 (the lost response still uncertain) instead of 5
   (`deadline-exceeded` with the recovered receipt).
-- **Fix:** `packages/cli/tests/client-waits.test.ts`. The case keeps the real
-  clock for the stalled read (1.5 s real) but gives the CLI a virtual clock
+- **Fix:** `packages/cli/tests/client-waits.test.ts`. The case uses the real
+  transport timeout for a gateway read held behind a test-owned gate. The CLI uses a virtual clock
   (`io.now`, `io.sleep`) that the gateway advances by 9.5 s when it answers
   the submission, inside a 10 s `--timeout`. 500 ms of virtual budget remain
   for recovery, and the by-key lookup no longer races real time. The case
   now asserts that the stalled read was reached exactly once
-  (`onStalledRead`), that the CLI exits 5 with the recovered receipt, and that
+  (`onStalledRead`), that the CLI exits 5 with the recovered receipt while
+  the gateway still holds the response, and that
   the whole wait used no more than the original 10 s of virtual time (a fresh
   budget after recovery would run past 19.5 s). The real-elapsed `< 950 ms`
   bound is gone. Nothing was loosened: the deadline the client must honour
   is still the one given on the command line.
+
+## Verification (2026-12-08)
+
 - **Reproduced:** yes. The unchanged case (from `HEAD`, `922113751`) with a
   250 ms `Bun.sleep` injected into the gateway's by-key `run.get` lookup
   failed 10 of 10 with `Expected: 5 Received: 4`, the recorded failure. The

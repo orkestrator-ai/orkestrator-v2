@@ -80,7 +80,7 @@ enough clean runs pass.
   `scenario: setup-failure` in the same run) and run 44760117262
   (2026-11-20). All three of its CI failures predate the 2026-12-03 bounds,
   and none has occurred since. The full list of CLI scenario failures is in
-  [1001](1001-cli-retry-and-retention-empty-json.md#resolution-2026-12-08-bun-loses-a-childs-pipe-eof-the-harness-now-reads-files).
+  [1001](1001-cli-retry-and-retention-empty-json.md#eof-hang-fix-2026-12-08-the-harness-now-reads-capture-files).
 - **What changed for the scenario stages:** 1001 traces the named CI hangs to
   Bun losing a child's pipe end-of-file, and the CLI commands now write to
   capture files, so a stage settles at its exit.

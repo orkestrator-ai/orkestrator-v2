@@ -2,6 +2,8 @@ import { expect, spyOn, test } from "bun:test";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 import { installControlledTimeout } from "../../../tests/helpers/controlled-timeout";
+import * as captureFiles from "@orkestrator/protocol/node/command-capture";
+import { fstatSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -157,9 +159,10 @@ test("a scenario budget shorter than the command's limit kills the command at th
     },
   } as unknown as ReturnType<typeof Bun.spawn>);
   try {
-    const cli = new CliDriver("budget", {}, new RunManifest(null), 60_000, () => 1_000);
+    const manifest = new RunManifest(null);
+    const cli = new CliDriver("budget", {}, manifest, 60_000, () => 1_000);
     cli.stopCommandsAt(21_000);
-    const run = cli.run(["environment", "delete", "env-1"], {
+    const run = cli.run(["--json", "environment", "delete", "env-1"], {
       stage: "delete",
       expectCode: 0,
     });
@@ -171,6 +174,7 @@ test("a scenario budget shorter than the command's limit kills the command at th
     expect(await failure).toStartWith(
       "[delete] killed at its 20000 ms limit (exit 137, signal null)",
     );
+    expect(manifest.entries).toMatchObject([{ stage: "delete", code: 137 }]);
   } finally {
     spawn.mockRestore();
     unsettled.restore();
@@ -193,5 +197,75 @@ test("a helper command settles at its own exit while a descendant still holds it
     expect(result).toEqual({ code: 3, stdout: "out", stderr: "err" });
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each(["helper", "CLI"] as const)(
+  "a %s closes stdout if opening stderr fails",
+  async (kind) => {
+    const first = captureFiles.openCaptureFile();
+    const open = spyOn(captureFiles, "openCaptureFile")
+      .mockReturnValueOnce(first)
+      .mockImplementation(() => {
+        throw new Error("injected stderr capture failure");
+      });
+    const spawn = spyOn(Bun, "spawn");
+    try {
+      const cli = new CliDriver("capture failure", {}, new RunManifest(null));
+      const run =
+        kind === "helper"
+          ? runCommand(["true"])
+          : cli.run(["project", "list"], { stage: "list projects" });
+      const failure = await run.catch((error: unknown) => error);
+      expect(failure).toEqual(new Error("injected stderr capture failure"));
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(() => fstatSync(first)).toThrow("EBADF");
+    } finally {
+      spawn.mockRestore();
+      open.mockRestore();
+    }
+  },
+);
+
+test("helper output capture returns only the last 4 MiB", async () => {
+  const cap = 4 * 1024 * 1024;
+  const result = await runCommand([
+    process.execPath,
+    "--eval",
+    `const output = Buffer.alloc(${cap + 6}, 120);
+     output.write("prefix");
+     output.write("tail", output.length - 4);
+     require("node:fs").writeFileSync(1, output);`,
+  ]);
+  expect(result.code).toBe(0);
+  expect(result.stdout.length).toBe(cap);
+  expect(result.stdout).toStartWith("x");
+  expect(result.stdout).toEndWith("tail");
+});
+
+test("a fixture git helper that never reports exit is bounded after SIGKILL", async () => {
+  const deadline = installControlledTimeout(500, { label: "fixture git deadline" });
+  const watchdog = installControlledTimeout(5_500, { label: "fixture git settle deadline" });
+  const kills: string[] = [];
+  const spawn = spyOn(Bun, "spawn").mockReturnValue({
+    pid: fakePid(1),
+    exitCode: null,
+    signalCode: null,
+    exited: new Promise(() => undefined),
+    kill: (signal: string) => kills.push(signal),
+  } as unknown as ReturnType<typeof Bun.spawn>);
+  try {
+    const cli = new CliDriver("fixture budget", {}, new RunManifest(null), 60_000, () => 1_000);
+    cli.stopCommandsAt(1_500);
+    const failure = cli.runFixtureGit(["init"]).catch((error: Error) => error.message);
+    expect(deadline.advance()).toBe(1);
+    expect(kills).toEqual(["SIGKILL"]);
+    expect(watchdog.advance()).toBe(1);
+    expect(await failure).toBe("[fixture git init] did not settle after its 500 ms limit");
+  } finally {
+    spawn.mockRestore();
+    watchdog.restore();
+    deadline.restore();
   }
 });

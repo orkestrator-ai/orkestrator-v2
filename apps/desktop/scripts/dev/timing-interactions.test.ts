@@ -3,14 +3,27 @@ import { parseTimingArguments, timingProfileArgs } from "../timing-interactions.
 import { isolatedProfileArguments } from "./isolated-browser.js";
 
 test("interaction timing arguments keep every run isolated from the host installation", () => {
-  expect(parseTimingArguments([])).toEqual({ selfTest: false, slowLink: false, runs: 5 });
+  expect(parseTimingArguments([])).toEqual({
+    selfTest: false,
+    slowLink: false,
+    environmentSwitch: false,
+    runs: 5,
+  });
   expect(parseTimingArguments(["--self-test"]).runs).toBe(1);
   expect(parseTimingArguments(["--runs", "20", "--self-test"]).runs).toBe(20);
   expect(parseTimingArguments(["--slow-link", "--runs", "1"])).toEqual({
     selfTest: false,
     slowLink: true,
+    environmentSwitch: false,
     runs: 1,
   });
+  expect(parseTimingArguments(["--environment-switch", "--runs", "3"])).toMatchObject({
+    environmentSwitch: true,
+    runs: 3,
+  });
+  expect(() => parseTimingArguments(["--environment-switch", "--self-test"])).toThrow(
+    "separate modes",
+  );
   for (const value of ["0", "21", "1.5", "abc"]) {
     expect(() => parseTimingArguments(["--runs", value])).toThrow("--runs takes an integer");
   }

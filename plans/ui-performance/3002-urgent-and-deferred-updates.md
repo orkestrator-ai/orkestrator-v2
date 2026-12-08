@@ -3,13 +3,13 @@ id: 3002
 title: "Urgent and deferred updates: streaming, settle parse, long lists"
 phase: 3
 plan: "IN-5, IN-6a, IN-6d"
-status: not-started
+status: done
 depends_on: [2001, 2007]
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline (ui-performance 3002)"
+branch: "ui-performance-d04aad772082-r1"
 pr: ""
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 
 # 3002 · Urgent and deferred updates: streaming, settle parse, long lists
@@ -37,23 +37,23 @@ figures show the cost is still present after item 2001.
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] **Measure first.** After item 2001 has merged, re-run the terminal-latency browser harness's "agent visible" case and item 2007's "type beside a streaming turn" case. Record the echo percentiles and the long-task total. The 2026-11-20 figure predates efficiency item 2004 and item 2001, so it may no longer hold.
-- [ ] **Decide.** If the long tasks are gone (state the threshold used), strike IN-5's boxes with the figures and stop there for IN-5.
-- [ ] **IN-5.** Record what [efficiency item 3002](../efficiency/3002-react-compiler-decision.md) decided about the React Compiler; if it is applied, measure with it on before adding hand-written scheduling.
-- [ ] **IN-5.** Mark the projection's commit as a transition so input events interrupt it. Check what this does to the transcript's scroll-follow, which expects rows and scroll position to commit together.
-- [ ] **IN-5.** Try `content-visibility: auto` with a size hint on settled transcript rows and record whether the virtual list's measurements still hold. Drop it if they do not.
-- [ ] **IN-6a.** Profile the settle parse on a long answer. If it is a visible hitch, keep the incremental cache across a pause shorter than the settle, and run the final full parse in an idle callback with a deadline.
-- [ ] **IN-6d.** Memoise the row components of the four lists. Window a list only if a realistic count (state it) makes its render a long task in the harness.
+- [x] Re-open each cited site on the current tree and record drift in Notes. Done 2026-12-08 (Notes, "Drift").
+- [x] **Measure first.** After item 2001 has merged, re-run the terminal-latency browser harness's "agent visible" case and item 2007's "type beside a streaming turn" case. Record the echo percentiles and the long-task total. The 2026-11-20 figure predates efficiency item 2004 and item 2001, so it may no longer hold. Done 2026-12-08 (Notes, "Before").
+- [x] **Decide.** If the long tasks are gone (state the threshold used), strike IN-5's boxes with the figures and stop there for IN-5. Done 2026-12-08: IN-5 is struck (Notes, "Decision").
+- [x] **IN-5.** Record what [efficiency item 3002](../efficiency/3002-react-compiler-decision.md) decided about the React Compiler; if it is applied, measure with it on before adding hand-written scheduling. Done 2026-12-08: the compiler is not applied; its seven rules are lint-only (efficiency 3002, Decision 1), so there was nothing to measure with it on.
+- ~~**IN-5.** Mark the projection's commit as a transition so input events interrupt it. Check what this does to the transcript's scroll-follow, which expects rows and scroll position to commit together.~~ Struck 2026-12-08: under the threshold in Notes ("Decision"), and where long tasks did appear they were inside one component's render, which a transition cannot interrupt.
+- ~~**IN-5.** Try `content-visibility: auto` with a size hint on settled transcript rows and record whether the virtual list's measurements still hold. Drop it if they do not.~~ Struck 2026-12-08: the profiles put the streaming cost in script (the Markdown parse), not style, layout or paint, so skipping settled rows' rendering has nothing to save (Notes, "Decision").
+- ~~**IN-6a.** Profile the settle parse on a long answer. If it is a visible hitch, keep the incremental cache across a pause shorter than the settle, and run the final full parse in an idle callback with a deadline.~~ Struck 2026-12-08: profiled; at the 32,000-character cap the settle commit took 28 ms and the cold resume after it 36 ms, both under a 50 ms long task (Notes, "IN-6a profile").
+- [x] **IN-6d.** Memoise the row components of the four lists. Window a list only if a realistic count (state it) makes its render a long task in the harness. Done 2026-12-08: rows memoised; no list windowed (Notes, "IN-6d").
 
 ## Tests
 
-- [ ] With a stream in progress, a keystroke's handler runs before the pending stream commit (a scheduling test with fake timers, or the harness figure).
-- [ ] The transcript still follows the bottom during a stream and still stops following when the user scrolls up.
-- [ ] A settled answer's rendered output is identical to today's for the existing markdown fixtures.
-- [ ] A pause mid-answer does not reset the incremental parse.
-- [ ] Changing one Kanban card re-renders that card only.
-- [ ] The owning tests of every changed component still pass.
+- ~~With a stream in progress, a keystroke's handler runs before the pending stream commit (a scheduling test with fake timers, or the harness figure).~~ Struck 2026-12-08 with IN-5: no scheduling change was made. The harness figure is in Notes: typing beside a streaming turn p95 16.6 ms before, 16.7 ms after.
+- ~~The transcript still follows the bottom during a stream and still stops following when the user scrolls up.~~ Not applicable since 2026-12-08: IN-5 is struck, and no transcript, projection or scroll code changed. The existing transcript-scroll tests still own this.
+- ~~A settled answer's rendered output is identical to today's for the existing markdown fixtures.~~ Not applicable since 2026-12-08: IN-6a is struck and the Markdown code is unchanged.
+- ~~A pause mid-answer does not reset the incremental parse.~~ Struck 2026-12-08 with IN-6a.
+- [x] Changing one Kanban card re-renders that card only (`KanbanBoard.render-count.test.tsx`; the changes list, resume dialog and model picker have the same test beside them).
+- [x] The owning tests of every changed component still pass.
 
 ## Invariants to keep
 
@@ -75,7 +75,7 @@ figures show the cost is still present after item 2001.
 
 ## Done when
 
-- [ ] The before and after figures for the two harness cases are recorded in Notes, with a statement of which boxes the figures justified and which were struck.
+- [x] The before and after figures for the two harness cases are recorded in Notes, with a statement of which boxes the figures justified and which were struck.
 
 ## Validation
 
@@ -86,4 +86,169 @@ preparation runs `mise run test`.
 
 ## Notes
 
-None yet.
+All figures below were taken on 2026-12-08 on one Mac (Apple M5 Pro, 18
+cores, 64 GiB, macOS), headless Chromium and the `dev:test` Vite renderer,
+against `main` at `8bbb014b2` (after 2001, #2705) and this branch's
+implementation commit `6e21acf34`. The host was shared with other agent
+sessions: the one-minute load average ran from 6 to 22 during the runs, and
+each run records its own. Every profile was a credential-free `dev:test
+--fixture --no-agent-credentials --no-host-seed --headless --agent-platforms
+claude` with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off` and the loopback model;
+each was stopped and reset afterwards. No paid call was made.
+
+### Drift (cited sites on `8bbb014b2`)
+
+- `native-session-push-topic.ts`: `:40` still holds the 500 ms responsive
+  cadence; the bridge wake floor cited as `:56-63` is now the single line
+  `:63` (`PUSH_KEY_THROTTLE_MS`, 150 ms).
+- `terminal-latency.md:314-320`: unchanged.
+- Hooks: still no `startTransition` and no `content-visibility` in
+  `apps/web/src`. There are now two `useDeferredValue` calls, not one:
+  `OpenFileSearchDialog.tsx:45` and `AgentChatFind.tsx:210`.
+- `MessageMarkdown.tsx`: the cited lines moved to `:399` (component), `:427`
+  (the reset when `live` drops) and `:451` (the settled parse).
+  `streaming-text.ts:19` (`STREAMING_IDLE_MS`) is unchanged; the commit that
+  drops `live` is now `:90-101`. `rich-content-policy.ts:21` is unchanged.
+- Lists: `KanbanBoard.tsx:191` (was `:150`), `KanbanCard.tsx:232` (was
+  `:203`), `ChangesView.tsx:130` and `:181` (were `:128`, `:179`);
+  `NativeResumeSessionDialog.tsx:285` and `AgentModelPicker.tsx:514`, `:591`
+  are unchanged.
+- #2703 and #2706 changed transcript scrolling; nothing here touches it.
+  React Compiler: not applied, its rules are lint-only (efficiency 3002,
+  #2682).
+
+### Before
+
+Terminal echo, agent-visible and idle, three rounds of 200 keys at the busy
+load (three build and two tool terminals, four streaming agents), medians of
+the per-round figures, ms:
+
+| Run | Variant | p50 | p95 | p99 | Long tasks per run, ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `8bbb014b2`, load 12 → 7 | idle | 26.0 | 33.6 | 34.7 | 0 |
+| | agent-visible | 27.4 | 46.5 | 64.8 | 0 |
+
+No key timed out; every round's agents streamed throughout; the longest frame
+gap in the agent-visible cells was 33.4 ms. The 2026-11-20 figure was 81.6 /
+97.4 ms with 1,165 ms of long tasks.
+
+Interaction timing (`mise run timing:interactions`, five runs,
+`2026-12-08T09-46-07-586Z-normal-2941a597.json`, load 9.9 → 7.5), typing
+20 keys per run, percentiles over the 100 samples, ms:
+
+| Case | p50 | p95 | p99 | max |
+| --- | ---: | ---: | ---: | ---: |
+| Type in the composer, idle | 3.3 | 16.7 | 26.8 | 48.9 |
+| Type in the composer beside a streaming turn | 15.1 | 16.6 | 17.0 | 20.1 |
+
+The agent streamed through every batch. That harness records no long tasks;
+its Event Timing entries for the streaming batch show at most 5.1 ms of input
+delay.
+
+### Decision
+
+Threshold: IN-5 is needed if, in the before figures, (a) the agent-visible
+echo case records long tasks (a median above 0 ms per run), or (b) its p95
+echo exceeds the idle p95 by more than one 60 Hz frame (16.7 ms), or (c)
+typing beside a streaming turn has a p95 more than one frame above idle
+typing. Before: (a) 0 ms, (b) +12.9 ms, (c) −0.1 ms. IN-5 is struck.
+
+Two further pairs confirm the long tasks are not gone under every condition,
+and show why a transition would not remove them:
+
+- **Paired runs on one profile** (the two builds back to back), agent-visible
+  medians: base then branch, p95 61.0 / 72.4 ms, long tasks 0 / 369 ms (load
+  15–23); branch then base on a fresh profile, p95 75.1 / 46.4 ms, long tasks
+  912 / 0 ms (load 20, falling to 7 during the base run). Idle stayed at
+  33.4–34.4 ms p95 with no long tasks in every run.
+- **CPU profiles** of the measured page (one agent-visible round each,
+  `ORKESTRATOR_AGENT_TEST_ECHO_CPU_PROFILE=1`) on both builds: long tasks in
+  both (1,155 ms base, 2,602 ms branch), and the same hot spot in both:
+  `MessageMarkdown` → `IncrementalMarkdownCache.render` at 4.8 s (base) and
+  5.1 s (branch) of a 21–22 s page profile. The loopback answer is one
+  1,600-item list with no blank lines, so the incremental parser finds no safe
+  boundary and re-parses the whole answer, up to the 32,000-character cap, on
+  every commit. The modules this item changed recorded under 10 ms in either
+  profile, and `AgentModelPicker` 96 ms (base) and 105 ms (branch).
+
+The branch runs had long tasks in each pair while the base runs did not, but
+with the profiler on both builds did, the changed code is not on the
+streaming path (its rows mount only in an open menu or dialog), and the
+profiles agree. This is recorded as measured rather than explained away; a
+re-run on an idle host would settle it.
+
+A transition would not fix this cost in any case: it is one component's
+synchronous render, and React yields only between components. The fix
+belongs in the incremental parser (bounded tails for a long tight list),
+which is outside this item: Kanban ticket "Streaming Markdown re-parses a
+long list on every commit (no safe boundary)". `content-visibility` is struck
+for the same reason: the cost is script, not style, layout or paint.
+
+### IN-6a profile
+
+A Bun test with happy-dom drove the real `MessageMarkdown` and pipeline over
+a synthetic answer (headings, paragraphs, lists, a code fence and a table
+per section), on the same host; it was not committed. Medians, ms:
+
+| Answer | Full pipeline | Cold incremental | Warm tail | Settle commit (`live` → false) | Resume after settle | Warm live commit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8,000 chars | 8.3 | 9.3 | 0.4 | 12.1 | 15.5 | 1.4 |
+| 16,000 chars | 12.3 | 13.0 | 0.3 | 17.6 | 20.2 | 1.0 |
+| 32,000 chars (the cap) | 28.6 | 32.9 | 0.3 | 28.2 | 35.7 | 1.9 |
+
+The settle and the cold resume each stay under a 50 ms long task even at the
+cap, and each happens once per pause, so IN-6a is struck. A slower host
+could cross 50 ms at the cap; the follow-up ticket above is the larger cost.
+
+### IN-6d
+
+The rows of the four lists are memoised:
+`KanbanCard`, `ChangeFileRowItem` and `ChangedFileItem`, and new
+`ResumeSessionRow` (`NativeResumeSessionRow.tsx`) and `ModelRow` /
+`SortableModelRow` (`AgentModelPickerRows.tsx`), moved out of their lists so
+their render counts can be tested. A board read, a change-rows page, a
+status poll and a session list all deliver every row as a fresh object, so
+`lib/row-props-equal.ts` compares each row's data prop structurally
+(`deepEqualJson`, bounded) and its other props by reference. The lists pass
+stable handlers (`useCallback`, or `hooks/useStableCallback.ts` where a
+handler reads changing state such as the projection revision). A
+render-count test beside each list checks that one changed row re-renders
+alone; each fails with the comparison disabled.
+
+No list is windowed. Realistic counts are a few dozen cards per Kanban
+column, up to one page of change rows, tens of resumable sessions and tens
+of models per platform. In the timing harness the board opened in 26.5–29.8
+ms at the median and the files panel in 87 ms, neither a long task; nothing
+here measured a list render as one.
+
+No pixel changes: the row markup moved unchanged, so no screenshot was
+taken.
+
+### After
+
+Terminal echo on `6e21acf34` (separate profile restart, load 8.7 → 14.4):
+
+| Variant | p50 | p95 | p99 | Long tasks per run, ms |
+| --- | ---: | ---: | ---: | ---: |
+| idle | 26.0 | 33.7 | 34.6 | 0 |
+| agent-visible | 29.0 | 66.4 | 79.5 | 150 |
+
+See "Decision" for the paired runs and profiles that bear on the
+agent-visible difference.
+
+Interaction timing on `6e21acf34`
+(`2026-12-08T09-49-45-856Z-normal-733e27ed.json`, clean tree, load 14.5 →
+10.1):
+
+| Case | p50 | p95 | p99 | max |
+| --- | ---: | ---: | ---: | ---: |
+| Type in the composer, idle | 5.3 | 16.2 | 20.0 | 20.2 |
+| Type in the composer beside a streaming turn | 15.0 | 16.7 | 19.2 | 19.4 |
+
+### Boxes
+
+- Justified and done: IN-6d (row memoisation).
+- Struck by the figures: IN-5's transition and `content-visibility`, and
+  IN-6a.
+- Not run here: `mise run test:browser` from Validation; review preparation
+  runs the full validation.

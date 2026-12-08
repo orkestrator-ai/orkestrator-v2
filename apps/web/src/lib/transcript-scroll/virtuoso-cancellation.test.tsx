@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
 import { createRef, useCallback, useLayoutEffect, useState } from "react";
 import { Virtuoso, VirtuosoMockContext, type VirtuosoHandle } from "react-virtuoso";
 import { useVirtuosoScrollState } from "@/hooks/useVirtuosoScrollState";
 import { elapseFakeTime, trackPageTimers, type PageTimerTracker } from "@/test/fake-clock-frames";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import { checkPatchedDependencies } from "../../../../../tests/source-guards/patched-dependencies";
 
 /**
  * Exercises the pinned, patched react-virtuoso (patches/react-virtuoso@4.18.19.patch)
@@ -102,6 +104,19 @@ function Harness({
 }
 
 const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+// The focused runner checks before launching Bun. Apply the same check when
+// this file is invoked directly, so a stale install cannot reach the assertions.
+beforeAll(() => {
+  const problems = checkPatchedDependencies(
+    fileURLToPath(new URL("../../../../../", import.meta.url)),
+    {
+      directories: ["apps/web"],
+      packageName: "react-virtuoso",
+    },
+  );
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+});
 
 describe("patched Virtuoso upward compensation", () => {
   test.each(["within hold", "after fallback", "clamped to end"] as const)(

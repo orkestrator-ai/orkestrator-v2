@@ -36,6 +36,7 @@ import {
 import { constants as osConstants, tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { checkPatchedDependencies } from "../tests/source-guards/patched-dependencies";
 import { isRootNodeTestFile, ROOT_NODE_TEST_ENV } from "./root-test-sets";
 import { junitReportPath } from "./test-report-dir";
 import { CONTENTION_SENSITIVE_TESTS, SLOW_TESTS } from "./test-tiers";
@@ -577,6 +578,13 @@ export async function runFocusedTests(
   }
   const owners = loadTestSuiteOwners(dependencies.root);
   const runs = planFocusedRuns(selection.files, owners, rootSuiteOwner(), bunFlags);
+  const patchProblems = checkPatchedDependencies(dependencies.root, {
+    directories: [...new Set(runs.map(({ owner }) => owner.directory))],
+  });
+  if (patchProblems.length > 0) {
+    log(`FAIL: patched-dependencies\n${patchProblems.join("\n")}`);
+    return 1;
+  }
   const env: NodeJS.ProcessEnv = { ...dependencies.env };
   // Bun defaults NODE_ENV to "test" only when it is unset; an inherited
   // "production" loads React's production build, which has no `act`.

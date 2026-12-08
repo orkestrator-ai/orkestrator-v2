@@ -1410,24 +1410,45 @@ export function PersistentTerminal({
     // instead of the prop which might be stale
     let containerElement = storedContainerElement;
 
+    // xterm's own element is the authority on where it was opened. This effect
+    // can run again before the store's `isOpened` and container reach this
+    // render. Opening again then created a second, empty container (xterm
+    // ignores a second open), the store kept that one, and the next remount
+    // found no `.xterm` in it and replaced the terminal, losing its buffer,
+    // resume cursor and scroll position.
+    const openedContainer = terminal.element?.parentElement;
+    const adoptedContainer = openedContainer instanceof HTMLDivElement ? openedContainer : null;
+    if (terminalIsOpened && adoptedContainer && adoptedContainer !== containerElement) {
+      containerElement = adoptedContainer;
+      setTerminalContainer(terminalNodeId, environmentId, tabId, adoptedContainer);
+    }
+
     // If terminal hasn't been opened yet, create container and open to it
     if (!terminalIsOpened) {
       // Mark first mount complete (no pane change detection on initial open)
       isFirstMountRef.current = false;
       previousPaneIdRef.current = paneId;
 
-      // Create a new container element for the terminal
-      containerElement = document.createElement("div");
-      containerElement.style.width = "100%";
-      containerElement.style.height = "100%";
-      containerElement.style.position = "absolute";
-      containerElement.style.inset = "0";
+      if (adoptedContainer) {
+        // Already opened by an earlier run of this effect.
+        containerElement = adoptedContainer;
+        if (containerElement.parentNode !== terminalRef.current) {
+          terminalRef.current.appendChild(containerElement);
+        }
+      } else {
+        // Create a new container element for the terminal
+        containerElement = document.createElement("div");
+        containerElement.style.width = "100%";
+        containerElement.style.height = "100%";
+        containerElement.style.position = "absolute";
+        containerElement.style.inset = "0";
 
-      // Append to wrapper and open terminal
-      terminalRef.current.appendChild(containerElement);
+        // Append to wrapper and open terminal
+        terminalRef.current.appendChild(containerElement);
 
-      terminal.open(containerElement);
-      bindOsc52ClipboardGestures(terminal, containerElement);
+        terminal.open(containerElement);
+        bindOsc52ClipboardGestures(terminal, containerElement);
+      }
 
       markTerminalOpened(terminalNodeId, environmentId, tabId);
       setTerminalContainer(terminalNodeId, environmentId, tabId, containerElement);

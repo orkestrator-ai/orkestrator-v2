@@ -280,6 +280,27 @@ export interface SwitchMeasurement {
   reads: { total: number; byCommand: Record<string, number> };
   /** Switches back to A only: whether its first terminal showed the lines it was left on. */
   scrollKept: boolean | null;
+  /** Switches back to A only: whether its first terminal is the same xterm instance it left. */
+  sameXterm: boolean | null;
+}
+
+/** Tags the first terminal's xterm element, so a return can tell whether it was replaced. */
+async function tagXterm(page: Page, tabId: string, tag: string) {
+  await page.evaluate(
+    ({ selector, tag }) => {
+      const element = document.querySelector(selector);
+      if (element instanceof HTMLElement) element.dataset.switchProbe = tag;
+    },
+    { selector: `[data-terminal-tab-id="${tabId}"] .xterm`, tag },
+  );
+}
+
+async function hasXtermTag(page: Page, tabId: string, tag: string) {
+  return page.evaluate(
+    ({ selector, tag }) =>
+      (document.querySelector(selector) as HTMLElement | null)?.dataset.switchProbe === tag,
+    { selector: `[data-terminal-tab-id="${tabId}"] .xterm`, tag },
+  );
 }
 
 export interface SwitchRunContext {
@@ -321,7 +342,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
 
   await sidebar("a").click();
   await waitForSwitchEnvironment(page, environments.a.id, "a");
-  const leftAt = await scrollIntoFill(page, first);
+  let leftAt = await scrollIntoFill(page, first);
   await settle(page);
   if (context.framesDir) {
     await page
@@ -332,6 +353,12 @@ export async function performSwitchRun(context: SwitchRunContext) {
   heap.push(await readHeap(cdp, run, 1));
 
   for (const [index, step] of SWITCH_SEQUENCE.entries()) {
+    const tag = `run${run}-switch${index}`;
+    if (step.from === "a") {
+      // Every return is judged on its own: leave A scrolled back each time.
+      leftAt = await scrollIntoFill(page, first);
+      await tagXterm(page, first, tag);
+    }
     await settle(page);
     const start = Date.now();
     const timed = await timeInteraction(
@@ -346,10 +373,12 @@ export async function performSwitchRun(context: SwitchRunContext) {
       : Math.max(...(partsMs as number[]));
     const readCounts = await readsSince(page, reads, start);
     let scrollKept: boolean | null = null;
+    let sameXterm: boolean | null = null;
     if (step.to === "a") {
       await settle(page);
       const range = await visibleFillRange(page, first);
       scrollKept = range?.first === leftAt.first;
+      sameXterm = await hasXtermTag(page, first, `run${run}-switch${index - 1}`);
       if (context.framesDir) {
         await page.locator(`[data-terminal-tab-id="${first}"]`).screenshot({
           path: `${context.framesDir}/run${run}-a-after-switch-back-${index}.png`,
@@ -366,6 +395,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       eventDurationMs: timed.eventDurationMs,
       reads: readCounts,
       scrollKept,
+      sameXterm,
     });
     const occurrence = (occurrences.get(step.name) ?? 0) + 1;
     occurrences.set(step.name, occurrence);

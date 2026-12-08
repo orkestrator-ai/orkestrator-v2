@@ -3,13 +3,13 @@ id: 3001
 title: "Environment switching: cheap terminal re-attach and keep-alive"
 phase: 3
 plan: "NV-1 (steps 2, 3), NV-8"
-status: not-started
+status: in-progress
 depends_on: [1004, 2003, 2007]
 blocked_by: ""
-owner: ""
-branch: ""
+owner: "build pipeline (ui-performance 3001, step 2)"
+branch: "ui-performance-environment-bd0006f1756c-r1"
 pr: ""
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 
 # 3001 · Environment switching: cheap terminal re-attach and keep-alive

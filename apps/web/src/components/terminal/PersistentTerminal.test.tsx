@@ -4532,6 +4532,77 @@ describe("PersistentTerminal", () => {
     });
   });
 
+  it("adopts the container that holds the opened xterm instead of recreating it", async () => {
+    const terminalData = createTerminalData();
+    // A second open left the store pointing at an empty container while the
+    // xterm element stayed in the first one.
+    storedContainerElement.textContent = "";
+    const emptyStoredContainer = storedContainerElement;
+    const openedContainer = document.createElement("div");
+    const xtermElement = document.createElement("div");
+    xtermElement.className = "xterm";
+    openedContainer.appendChild(xtermElement);
+    (portalTerminal as unknown as { element: HTMLElement }).element = xtermElement;
+
+    const view = renderInAppCommandScope(
+      <PersistentTerminal
+        terminalData={terminalData}
+        tabId="tab-1"
+        tabType="plain"
+        containerId="container-1"
+        environmentId="env-1"
+        isEnvironmentVisible={true}
+        isActive={true}
+        isFocused={true}
+        isFirstTab={false}
+        paneId="pane-1"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(portalStoreActions.setTerminalContainer).toHaveBeenCalledWith(
+        "bk_persistent-terminal-node",
+        "env-1",
+        "tab-1",
+        openedContainer,
+      );
+    });
+    expect(portalStoreActions.recreateTerminal).not.toHaveBeenCalled();
+    expect(portalTerminal.open).not.toHaveBeenCalled();
+    expect(view.container.contains(xtermElement)).toBe(true);
+    expect(view.container.contains(emptyStoredContainer)).toBe(false);
+  });
+
+  it("does not open an xterm a second time before the store reports it opened", async () => {
+    portalTerminalIsOpened = false;
+    const terminalData = createTerminalData({ isOpened: false });
+    const openedContainer = storedContainerElement;
+    const xtermElement = openedContainer.querySelector<HTMLElement>(".xterm")!;
+    (portalTerminal as unknown as { element: HTMLElement }).element = xtermElement;
+
+    const view = renderInAppCommandScope(
+      <PersistentTerminal
+        terminalData={terminalData}
+        tabId="tab-1"
+        tabType="plain"
+        containerId="container-1"
+        environmentId="env-1"
+        isEnvironmentVisible={true}
+        isActive={true}
+        isFocused={true}
+        isFirstTab={false}
+        paneId="pane-1"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(portalStoreActions.markTerminalOpened).toHaveBeenCalled();
+    });
+    expect(portalTerminal.open).not.toHaveBeenCalled();
+    expect(portalStoreActions.recreateTerminal).not.toHaveBeenCalled();
+    expect(view.container.contains(xtermElement)).toBe(true);
+  });
+
   it("launches Codex terminal mode with one-shot model, effort, speed, and prompt", async () => {
     appCommandStore(paneLayoutStore).setState((state) => {
       const environments = new Map(state.environments);

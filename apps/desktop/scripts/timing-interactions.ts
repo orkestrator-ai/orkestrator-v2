@@ -88,13 +88,15 @@ async function main() {
       const id = randomUUID().slice(0, 8);
       const profile = `qa-interaction-timing-${id}`;
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const mode =
-        [
-          options.selfTest ? "self-test" : options.environmentSwitch ? "environment-switch" : null,
-          options.slowLink ? "slow-link" : null,
-        ]
-          .filter(Boolean)
-          .join("-") || "normal";
+      const mode = options.selfTest
+        ? "self-test"
+        : options.environmentSwitch
+          ? options.slowLink
+            ? "environment-switch-slow-link"
+            : "environment-switch"
+          : options.slowLink
+            ? "slow-link"
+            : "normal";
       const report = path.join(
         repositoryRoot,
         "output",

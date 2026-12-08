@@ -428,7 +428,9 @@ describe("test:changed runs the branch's own test files by path", () => {
     expect(started.map((group) => group.name)).toEqual([
       CHANGED_TEST_FILES_GROUP,
       ROOT_GROUP,
+      `${ROOT_GROUP} (contention-sensitive)`,
       ROOT_NODE_GROUP,
+      `${ROOT_NODE_GROUP} (contention-sensitive)`,
     ]);
     // Its headers are relative to several package directories, so no lone rerun.
     expect(logs).toContain(
@@ -496,8 +498,11 @@ describe("test:changed runs the branch's own test files by path", () => {
       workspaceFinished.resolve();
       expect(await result).toBe(0);
     }
-    expect(started).toHaveLength(2);
-    expect(started[1]).toBe(CHANGED_TEST_FILES_GROUP);
+    // The changed-files group and the contention-sensitive workspace group
+    // both start only after the tolerant workspace task finished.
+    expect(started.slice(1).sort()).toEqual(
+      [CHANGED_TEST_FILES_GROUP, `${started[0]} (contention-sensitive)`].sort(),
+    );
   });
 });
 

@@ -11,10 +11,13 @@ import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import type { CommandResult, TestGroup } from "./test-all";
 
 /**
- * Host resource held by every group of a complete aggregate run. Groups of one
- * run share it (same admission cohort); another worktree's complete run waits
- * until none of them is running. Overlapping full suites made each slower than
- * running them back to back and pushed subprocess tests into timeouts.
+ * Host resource held by every contention-sensitive group of a complete
+ * aggregate run. Groups of one run share it (same admission cohort); another
+ * worktree's sensitive groups wait until none of them is running. Overlapping
+ * full suites made each slower than running them back to back and pushed
+ * subprocess tests into timeouts. Contention-tolerant groups (`test-tiers.ts`)
+ * never take it: they are admitted at once, without waiting for free CPU
+ * slots, and a busy host only makes them slower.
  */
 export const AGGREGATE_SUITE_RESOURCE = "host:aggregate-test-suite";
 
@@ -349,6 +352,9 @@ export function createTestAdmission(
       try {
         if (cancelled) throw new Error("Validation was cancelled before admission");
         const planned = Math.min(capacity.workers, group.workers ?? 1);
+        // Contention-tolerant groups take no complete-run lock and need no
+        // free CPU slots (the scheduler's admit()); everything else waits.
+        const tolerant = group.contention === "tolerant" && !group.exclusive;
         // Opt-in: reserve what earlier undisturbed runs of this exact group
         // used, never more than the plan, with an elastic floor so a mostly
         // waiting group can start on a busy host. No history keeps the plan.
@@ -389,13 +395,16 @@ export function createTestAdmission(
                     ":" +
                     group.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 70),
                   ...resources,
-                  ...(ticketOverflow ? overflowResources : suiteResources),
+                  ...(tolerant ? [] : ticketOverflow ? overflowResources : suiteResources),
                 ],
+            ...(tolerant ? { tolerant: true } : {}),
           });
         id = submit();
         advanceClock();
         jobs.set(id, { state: "queued" });
-        log(`QUEUED ${group.name}: waiting for host capacity`);
+        log(
+          `QUEUED ${group.name}: ${tolerant ? "contention-tolerant, starts without free CPU slots" : "waiting for host capacity"}`,
+        );
         publish();
         const queuedAt = now();
         const { deadline } = group;
@@ -451,6 +460,7 @@ export function createTestAdmission(
           if (
             gateEnabled &&
             !group.exclusive &&
+            !tolerant &&
             suiteResources.length > 0 &&
             !ticketOverflow &&
             (overflow ||

@@ -34,12 +34,15 @@
           -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
         -webkit-font-smoothing: antialiased;
       }
+      /* Phone layout first: its own title bar over the projects drawer. A
+         min-width query keeps a less-than sign out of the built CSS, which non-browser HTML
+         parsers would read as a tag. */
       .ork-startup-title-bar {
         box-sizing: border-box;
         flex: none;
-        height: var(--desktop-title-bar-height, 37px);
-        border-bottom: 1px solid rgb(38 42 50 / 0.8);
-        background: #17191f;
+        height: 44px;
+        border-bottom: 1px solid rgb(38 42 50 / 0.6);
+        background: #000;
         app-region: drag;
         -webkit-app-region: drag;
       }
@@ -49,6 +52,7 @@
         min-height: 0;
       }
       .ork-startup-sidebar {
+        display: none;
         box-sizing: border-box;
         flex: none;
         /* The panel group's default, 28 of its 28 + 78 parts, within 280-400px. */
@@ -62,7 +66,7 @@
         align-items: center;
         justify-content: center;
         min-width: 0;
-        background: #0e1014;
+        background: #101319;
       }
       .ork-startup-status {
         margin: 0;
@@ -70,18 +74,17 @@
         font-size: 12px;
         line-height: 16px;
       }
-      /* The phone layout: its own title bar over the projects drawer. */
-      @media (max-width: 767px) {
+      @media (min-width: 768px) {
         .ork-startup-title-bar {
-          height: 44px;
-          border-bottom-color: rgb(38 42 50 / 0.6);
-          background: #000;
+          height: var(--desktop-title-bar-height, 37px);
+          border-bottom-color: rgb(38 42 50 / 0.8);
+          background: #17191f;
         }
         .ork-startup-sidebar {
-          display: none;
+          display: block;
         }
         .ork-startup-main {
-          background: #101319;
+          background: #0e1014;
         }
       }
     </style>

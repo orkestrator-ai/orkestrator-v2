@@ -45,4 +45,11 @@ describe("the static startup frame", () => {
     expect(css).toContain("--desktop-title-bar-height: 37px;");
     expect(frameCss).toContain("var(--desktop-title-bar-height, 37px)");
   });
+
+  test('keeps "<" out of its CSS, which the minifier would otherwise emit for max-width', () => {
+    // Lightning CSS rewrites `max-width: 767px` to `(width<=767px)`; browsers read
+    // that fine, but happy-dom's parser treats the "<" as a tag and drops #root.
+    expect(frameCss).not.toContain("<");
+    expect(frameCss).not.toMatch(/max-width/);
+  });
 });

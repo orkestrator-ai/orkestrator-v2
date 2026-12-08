@@ -124,9 +124,12 @@ rejected send, reload during a dispatch, and the inactive-environment path
   promotes the follow-up (`clearSentDraft`); a refusal uncovers the sent text
   and shows the follow-up under it with "Add it to this message" (`joinFollowUp`).
   A refused dispatch keeps its request id, so the user's retry reuses it.
+  An edit during a Coordinator pre-send check restores the combined draft
+  for review before dispatch. A declined check preserves both drafts.
   A second Send while one is in flight is held (`heldSubmit.behindSend`) and
-  replayed by the existing held-send effect once the first settles, with a
-  fresh 15 s deadline; only one dispatch runs per tab.
+  replayed after the first is delivered, with a fresh 15 s deadline.
+  If delivery is refused or uncertain, the composer explains that the second
+  message was kept as a follow-up. Only one dispatch runs per tab.
 - **FB-2.** A queued Send draws a chip ("Adding to queue…") under the
   client's id, passed to `enqueue` as its `requestId`; the chip goes once the
   backend's queue holds that id, and a refused enqueue restores the text. The

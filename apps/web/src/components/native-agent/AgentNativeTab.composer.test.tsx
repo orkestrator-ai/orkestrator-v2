@@ -165,10 +165,10 @@ const composerText = () => screen.getByRole("textbox").textContent;
 const transcript = () => screen.getByTestId("transcript-region");
 const rowsWith = (text: string) => (transcript().textContent ?? "").split(text).length - 1;
 
-async function renderTab(tabId: string) {
+async function renderTab(tabId: string, beforeSend?: () => Promise<boolean>) {
   const view = renderInAppCommandScope(
     <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 60 }}>
-      <AgentNativeTab tabId={tabId} data={identity("codex")} isActive />
+      <AgentNativeTab tabId={tabId} data={identity("codex")} isActive beforeSend={beforeSend} />
     </VirtuosoMockContext.Provider>,
   );
   const input = await screen.findByRole("textbox");
@@ -276,6 +276,108 @@ test("a second Send waits for the first and is sent once it has been accepted", 
   await waitFor(() => expect(draftFor(tabId)).toBeUndefined());
   expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(2);
 });
+
+test("an unchanged draft proceeds once the pre-send check finishes", async () => {
+  const check = Promise.withResolvers<boolean>();
+  const beforeSend = mock(() => check.promise);
+  const { input } = await renderTab("composer-preflight-proceeds", beforeSend);
+  await type(input, "First prompt");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(beforeSend).toHaveBeenCalledTimes(1);
+  expect(rowsWith("First prompt")).toBe(1);
+  expect(composerText()).toBe("");
+  expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(0);
+
+  await act(async () => check.resolve(true));
+  expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1);
+  expect(dispatchNativeAgentIntentMock.mock.calls[0]![0]).toMatchObject({ prompt: "First prompt" });
+});
+
+test("an edit and second Send during preflight cancel both sends and return the combined draft", async () => {
+  const check = Promise.withResolvers<boolean>();
+  const beforeSend = mock(() => check.promise);
+  const tabId = "composer-preflight-edited";
+  const { input } = await renderTab(tabId, beforeSend);
+  await type(input, "First prompt");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(beforeSend).toHaveBeenCalledTimes(1);
+  await type(input, "More context");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByText(/Your next message sends as soon as Codex has/)).toBeTruthy();
+
+  await act(async () => check.resolve(true));
+  expect(screen.getByText(/The draft changed while preparing to send/)).toBeTruthy();
+  expect(screen.queryByText(/Your next message sends as soon as Codex has/) === null).toBe(true);
+  expect(draftFor(tabId)?.text).toBe("First prompt\n\nMore context");
+  expect(draftFor(tabId)?.followUp).toBeUndefined();
+  expect(rowsWith("First prompt")).toBe(0);
+  expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(0);
+
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+  expect(dispatchNativeAgentIntentMock.mock.calls[0]![0]).toMatchObject({
+    prompt: "First prompt\n\nMore context",
+  });
+});
+
+test.each(["declines", "unmounts"] as const)(
+  "a preflight that %s preserves both drafts and releases the held send",
+  async (settlement) => {
+    const check = Promise.withResolvers<boolean>();
+    const beforeSend = mock(() => check.promise);
+    const tabId = "composer-preflight-abandoned";
+    const { input, unmount } = await renderTab(tabId, beforeSend);
+    await type(input, "First prompt");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(beforeSend).toHaveBeenCalledTimes(1);
+    await type(input, "Second prompt");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText(/Your next message sends as soon as Codex has/)).toBeTruthy();
+
+    if (settlement === "unmounts") {
+      unmount();
+      // A remount must recover the draft even before the abandoned check settles.
+      await renderTab(tabId, beforeSend);
+    }
+    await act(async () => check.resolve(settlement === "unmounts"));
+    expect(composerText()).toBe("First prompt");
+    expect(screen.getByTestId("composer-follow-up-notice")).toBeTruthy();
+    expect(draftFor(tabId)?.followUp?.text).toBe("Second prompt");
+    expect(draftFor(tabId)?.heldSubmit).toBeUndefined();
+    expect(rowsWith("First prompt")).toBe(0);
+    expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(0);
+  },
+);
+
+test.each([
+  { outcome: "rejected", error: "Not now" },
+  { outcome: "unknown", origin: "provider" },
+  { outcome: "unknown", origin: "transport" },
+] satisfies Partial<NativeAgentDispatchOutcome>[])(
+  "a held second send stays a visible follow-up after $outcome $origin",
+  async (outcome) => {
+    const answer = gateDispatch();
+    const tabId = "composer-second-send-unconfirmed";
+    const { input } = await renderTab(tabId);
+    await type(input, "First prompt");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1));
+    await type(input, "Second prompt");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText(/Your next message sends as soon as Codex has/)).toBeTruthy();
+
+    await act(async () => answer(outcome));
+    expect(
+      screen.getByText(/Your next message was kept as a follow-up because delivery/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Your next message sends as soon as Codex has/) === null).toBe(true);
+    expect(composerText()).toBe("First prompt");
+    expect(screen.getByTestId("composer-follow-up-notice")).toBeTruthy();
+    expect(draftFor(tabId)?.followUp?.text).toBe("Second prompt");
+    expect(draftFor(tabId)?.heldSubmit).toBeUndefined();
+    expect(dispatchNativeAgentIntentMock).toHaveBeenCalledTimes(1);
+  },
+);
 
 test("a refused prompt comes back without its row, keeps the follow-up and retries under its id", async () => {
   const answer = gateDispatch();

@@ -2148,9 +2148,16 @@ export function SharedNativeAgentController({
        * still in its pre-send check is abandoned and sends nothing; one
        * already dispatched keeps its request id and still settles the draft.
        */
+      const store = composeDrafts.getState();
+      if (
+        beforeSendPendingRef.current &&
+        nativeComposeDraft(store, sessionKey).heldSubmit?.behindSend
+      ) {
+        store.updateDraft(sessionKey, { heldSubmit: undefined });
+      }
       uncoverSentDraft(sessionKey);
     };
-  }, [sessionKey, uncoverSentDraft]);
+  }, [composeDrafts, sessionKey, uncoverSentDraft]);
 
   const [goalPanelOpen, setGoalPanelOpen] = useState(false);
   const selectedModelId = composer?.selectedModelId;
@@ -2354,6 +2361,12 @@ export function SharedNativeAgentController({
         setSendError(error);
         if (launchRequestId === undefined || currentDraft().requestId === launchRequestId)
           updateDraft(sessionKey, { submissionError: error ?? undefined });
+      };
+      const cancelHeldFollowUp = (message: string) => {
+        const { heldSubmit, submissionError } = currentDraft();
+        if (!ownsDraft || !heldSubmit?.behindSend) return;
+        settleHeldSubmit(submissionError ? `${submissionError} ${message}` : message);
+        setSendError(null);
       };
       const restoreComposerFocus = Boolean(
         inputContainerRef.current?.contains(document.activeElement),
@@ -2768,7 +2781,14 @@ export function SharedNativeAgentController({
         try {
           const proceed = await beforeSend();
           if (composerLifetimeRef.current !== lifetime || proceed === false) return false;
-          if (!sameSubmittedDraft(pendingDraft, currentDraft())) {
+          const checkedDraft = currentDraft();
+          const draftMatches = sameSubmittedDraft(pendingDraft, checkedDraft);
+          const followUpChanged = hidesDraft && pendingDraft.followUp !== checkedDraft.followUp;
+          if (!draftMatches || followUpChanged) {
+            if (draftMatches && followUpChanged) {
+              uncoverSentDraft(sessionKey);
+              composeDrafts.getState().joinFollowUp(sessionKey);
+            }
             reportSendError("The draft changed while preparing to send. Review it and send again.");
             return false;
           }
@@ -2780,11 +2800,17 @@ export function SharedNativeAgentController({
           return false;
         } finally {
           beforeSendPendingRef.current = false;
-          if (composerLifetimeRef.current === lifetime) setPreflight(null);
-          // The draft never left the store, so uncovering it restores all of it.
-          if (shownAsSent && !proceeding) {
-            removeSubmittedRow();
-            showInTranscript(false);
+          if (composerLifetimeRef.current === lifetime) {
+            setPreflight(null);
+            if (!proceeding) {
+              cancelHeldFollowUp(
+                "Your next message was kept in the draft. Review it and send again.",
+              );
+              if (shownAsSent) {
+                removeSubmittedRow();
+                showInTranscript(false);
+              }
+            }
           }
         }
       }
@@ -2897,6 +2923,7 @@ export function SharedNativeAgentController({
       // The queue item's id is chosen here, so its chip can be drawn before
       // the backend answers and handed over to the backend's row by id (FB-2).
       const queueItemId = canQueue ? (autoSteerId ?? crypto.randomUUID()) : undefined;
+      let delivered = false;
       try {
         if (queueItemId) {
           if (hidesDraft) hideSentDraft(sessionKey);
@@ -2913,6 +2940,7 @@ export function SharedNativeAgentController({
             );
           }
           clearSent();
+          delivered = true;
           consumeBrowserAnnotations(data.environmentId, submittedBrowserAnnotationIds);
           if (
             commandSubmission.kind === "command" &&
@@ -2929,12 +2957,14 @@ export function SharedNativeAgentController({
         const outcome = await send(prompt, options);
         if (openingFallback?.backendOwned) {
           removeSubmittedRow();
+          delivered = true;
           return true;
         }
         const transcriptConfirmed =
           dispatchRequestId !== undefined &&
           transcriptConfirmedRequestIdRef.current === dispatchRequestId;
         if (outcome.outcome === "accepted" || transcriptConfirmed) {
+          delivered = true;
           transcriptConfirmedRequestIdRef.current = null;
           // The transcript echo may already have cleared this prompt, and a
           // dispatch can take long enough for the next one to be typed since.
@@ -2972,7 +3002,10 @@ export function SharedNativeAgentController({
         }
       } catch (error) {
         removeSubmittedRow();
-        if (openingFallback?.backendOwned) return true;
+        if (openingFallback?.backendOwned) {
+          delivered = true;
+          return true;
+        }
         reportSendError(error instanceof Error ? error.message : String(error));
       } finally {
         openingFallback?.release();
@@ -2980,6 +3013,11 @@ export function SharedNativeAgentController({
         setIsSubmitting(false);
         // Delivered drafts are gone by now; anything else returns to the
         // composer, its follow-up still set aside.
+        if (!delivered) {
+          cancelHeldFollowUp(
+            "Your next message was kept as a follow-up because delivery of the previous message was not confirmed.",
+          );
+        }
         showInTranscript(false);
         restartHeldSendDeadline();
         if (restoreComposerFocus) {
@@ -3718,7 +3756,7 @@ export function SharedNativeAgentController({
     }
     // Behind this tab's own send, the wait is that send's: its deadline
     // starts once the send settles (`restartHeldSendDeadline`).
-    if (heldSubmit.behindSend && (isSubmitting || draft.composerHidden)) return;
+    if (heldSubmit.behindSend && (isSubmitting || preparingSend || draft.composerHidden)) return;
     let refusal: string | undefined;
     if (sendingHeldReason !== undefined) {
       refusal = sendingHeldReason;
@@ -3776,6 +3814,7 @@ export function SharedNativeAgentController({
     draft.heldSubmitStale,
     draft.composerHidden,
     isSubmitting,
+    preparingSend,
     platform,
     heldSessionId,
     label,

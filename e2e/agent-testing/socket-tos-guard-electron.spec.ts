@@ -10,8 +10,8 @@ type TosSocket = net.Socket & { setTypeOfService(tos: number): net.Socket };
 
 test("the Electron Playwright worker survives a reset during undici's socket TOS call", async () => {
   test.skip(
-    process.platform !== "darwin" || !process.versions.undici?.startsWith("7.29."),
-    "Requires macOS and a bundled undici that sets TOS on a default fetch",
+    process.platform !== "darwin" || !["7.29.1", "7.30.1"].includes(process.versions.undici ?? ""),
+    "Requires macOS and a bundled undici version known to set TOS on a default fetch",
   );
   const prototype = net.Socket.prototype as TosSocket;
   const configuredSetter = prototype.setTypeOfService;

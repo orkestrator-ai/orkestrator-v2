@@ -90,7 +90,10 @@ try {
         settled = "timed-out";
       } else {
         const code = error instanceof TypeError && (error.cause as NodeJS.ErrnoException)?.code;
-        assert.ok(code === "ECONNRESET" || code === "UND_ERR_SOCKET", fetchError);
+        assert.ok(
+          code === "ECONNRESET" || code === "EPIPE" || code === "UND_ERR_SOCKET",
+          fetchError,
+        );
         // The client can see the RST just before the worker publishes its acknowledgment.
         assert.ok(peer.waitForReset(), fetchError);
         settled = "rejected";

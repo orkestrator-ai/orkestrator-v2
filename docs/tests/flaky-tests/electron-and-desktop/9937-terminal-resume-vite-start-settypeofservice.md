@@ -1,7 +1,7 @@
 # Terminal input resume spec fails with `setTypeOfService EINVAL` while Vite starts (`e2e/agent-testing/terminal-input-resume-electron.spec.ts`)
 
 - **ID:** 9937
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-15
 - **Test:** `Electron keeps a lost terminal write fenced until Resume, without restarting the PTY`
 - **File:** `e2e/agent-testing/terminal-input-resume-electron.spec.ts:108`
@@ -40,36 +40,31 @@
   Undici. The [testing guide](../../../development/testing-guide.md#logged-commands-and-failure-artifacts)
   shows how to display the probe's result.
 
-## Worker guard and runtime verification (2026-12-08)
+## Resolution (2026-12-08)
 
-The official macOS arm64 Node 24.22.1 binary reports Undici 7.30.1 via
-`node -p process.versions.undici`, matching the
-[Node release notes](https://nodejs.org/en/blog/release/v24.22.1/).
-The unguarded default-fetch path reproduced on Undici 7.29.1 therefore
-does not explain the reported failure on Node 24.22.1. The request and call
-stack from that occurrence are still unknown. Keep this case open.
-
-- **Guard:** `e2e/agent-testing/playwright.electron.config.ts` installs the
-  socket guard used by Electron main. It keeps the setter best-effort on
-  runtimes such as Node 24.21.0 so the fetch rejects normally on a reset.
-- **Reproduced:** yes, at the fetch level, on this Mac (macOS 27.2, Apple
-  silicon). The repository's reset-socket fixture
-  (`apps/desktop/tests/fixtures/socket-tos-guard-runtime.ts`, bundled with
-  `bun build --target=node`) run under plain Node 24.21.0 (undici 7.29.1):
-  `unguarded` died with the uncaught `setTypeOfService EINVAL` (exit 1),
-  `guarded` rejected the fetch normally. The spec itself was not made to
-  meet a reset connection on purpose.
-- **Stress:** 20 runs of each mode under Node 24.21.0:
-  `unguarded` 19 of 20 uncaught `setTypeOfService` EINVAL (the 20th lost the
-  race and rejected normally); `guarded` 0 of 20 uncaught, 20 of 20 rejected
-  as `fetch failed`. The terminal resume spec, whose worker now loads the
-  guard, then passed the ×10 stress run recorded in
-  [1320](1320-terminal-resume-environment-entry-startup.md#resolution-2026-12-08)
-  under this host's Node 22, which only shows the config still loads; it
-  does not exercise the guard.
-- **Playwright worker coverage:** on macOS arm64, Node 24.21.0 and Undici
-  7.29.1, the worker used the Electron config's installed guard and the
-  shared loopback reset peer. All 10 fetches reached the TOS setter and
-  rejected normally after the reset. Command:
-  `mise exec node@24.21.0 -- node node_modules/@playwright/test/cli.js test --config e2e/agent-testing/playwright.electron.config.ts socket-tos-guard-electron.spec.ts --repeat-each=10`.
-  Evidence: `output/agent-testing/review-address-socket-worker-fixed/electron/results.json`.
+- **Root cause:** the Playwright worker polls Vite with `fetch`. On macOS,
+  undici can call `setTypeOfService` after the peer has reset the socket.
+  The native setter throws `EINVAL` inside undici's socket event handler,
+  outside the promise the polling code catches. A loopback reset reproduced
+  the recorded exception and identified undici's `writeH1` on the stack.
+  The specific request from the original failure was not captured.
+- **Fix:** commit `4989a8f862` installs the socket guard used by Electron
+  main in `e2e/agent-testing/playwright.electron.config.ts`. It keeps the
+  setter best-effort so the fetch rejects normally after a reset and the poll
+  can retry.
+- **Reproduced:** on macOS arm64, the official binary for the failure's Node
+  version reports Undici 7.30.1 via `node -p process.versions.undici`,
+  matching the [Node release notes](https://nodejs.org/en/blog/release/v24.22.1/).
+  The reset-socket fixture under that runtime reproduced uncaught
+  `setTypeOfService EINVAL` in 10 of 10 unguarded runs. In all 10 guarded
+  runs the native setter still threw and the fetch rejected normally.
+  Evidence: `output/address-findings-runtime/node-24-22-1-reset-results.json`.
+  The same probe under Node 24.21.0 with Undici 7.29.1 reproduced 19 of 20
+  unguarded failures and 20 of 20 normal guarded rejections.
+- **Playwright worker coverage:** the Electron config installed the guard
+  in the actual worker. The regression forced the loopback reset before
+  delegating to the installed setter and asserted the fetch rejected
+  normally. It passed 10 of 10 under each Node version via
+  `node node_modules/@playwright/test/cli.js test --config e2e/agent-testing/playwright.electron.config.ts socket-tos-guard-electron.spec.ts --repeat-each=10`.
+  Evidence: `output/agent-testing/review-address-socket-worker-24-22-1/electron/results.json`
+  and `output/agent-testing/review-address-socket-worker-24-21-0/electron/results.json`.

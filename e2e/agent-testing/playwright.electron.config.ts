@@ -9,7 +9,7 @@ import { enterPrivateTestTmpdir } from "../../tests/private-tmpdir";
 process.once("exit", enterPrivateTestTmpdir());
 
 // The specs poll servers they are still starting (Vite, fixtures) with `fetch`.
-// Older bundled undici versions (such as 7.29.1 in Node 24.21.0) can throw
+// Bundled undici 7.29.1 (Node 24.21.0) and 7.30.1 (Node 24.22.1) can throw
 // EINVAL from a socket handler when a macOS peer resets the connection.
 // Reuse Electron main's guard so the poll rejects normally and retries.
 installSocketTypeOfServiceGuard();

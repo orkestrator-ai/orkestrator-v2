@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   buildConcurrentGroups,
+  buildRunGroups,
   CHANGED_TEST_FILES_GROUP,
   focusedFileSummary,
   runAllTests,
@@ -28,6 +29,8 @@ import {
   type GitRunner,
 } from "../../scripts/test-files";
 
+import { createTestAdmission } from "../../scripts/test-admission";
+import { CONTENTION_SENSITIVE_SUFFIX } from "../../scripts/root-test-groups";
 import { isRootNodeTestFile, NODE_ONLY_TEST_ENV } from "../../scripts/root-test-sets";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
@@ -471,38 +474,134 @@ describe("test:changed runs the branch's own test files by path", () => {
     expect(started).toEqual([]);
   });
 
-  test("a changed CLI test waits for the workspace task to finish", async () => {
+  test("mixed changed root files run once, with tolerant files starting during sensitive admission", async () => {
+    const sensitive = "tests/unit/host-test-scheduler.test.ts";
     const { dependencies } = affectedDependencies(() => ({
       baseRef: "origin/main",
       base: "abc123",
-      files: ["packages/cli/tests/cli.test.ts"],
+      files: [sensitive, ROOT_TEST],
       slowSkipped: [],
     }));
-    dependencies.env.ORKESTRATOR_TEST_GROUPS = "workspace";
-    const workspaceStarted = Promise.withResolvers<void>();
-    const workspaceFinished = Promise.withResolvers<void>();
+    const { promise: gate, resolve: releaseSensitive } = Promise.withResolvers<void>();
+    const queued: TestGroup[] = [];
+    const started: TestGroup[] = [];
+    const directory = await mkdtemp(path.join(tmpdir(), "affected-classes-"));
+    dependencies.root = directory;
+    dependencies.env.ORKESTRATOR_TEST_SCHEDULER_DIR = directory;
+    // Pause sensitive tickets at admission without holding any tolerant ones.
+    dependencies.createAdmission = (root, env, log, options) => {
+      const admission = createTestAdmission(root, env, log, options);
+      return {
+        ...admission,
+        run: async (group, execute) => {
+          if (group.contention === "sensitive") {
+            queued.push(group);
+            await gate;
+          }
+          return execute(group);
+        },
+      };
+    };
+    dependencies.runGroup = async (group) => {
+      started.push(group);
+      return { status: 0 };
+    };
+    const run = runAllTests(dependencies);
+    try {
+      expect(queued.some((group) => group.args.includes(sensitive))).toBe(true);
+      expect(started.some((group) => group.name === CHANGED_TEST_FILES_GROUP)).toBe(true);
+      expect(started.filter((group) => group.contention === "sensitive")).toEqual([]);
+    } finally {
+      releaseSensitive();
+      try {
+        expect(await run).toBe(0);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+    const focused = started.filter((group) => group.args[0] === "scripts/test-files.ts");
+    expect(focused.map(({ contention, args }) => [contention, ...args.slice(1)])).toEqual([
+      ["tolerant", ROOT_TEST],
+      ["sensitive", sensitive],
+    ]);
+    const rootSweeps = started.filter((group) => group.args[0] === "test");
+    expect(new Set(rootSweeps.map((group) => group.contention))).toEqual(
+      new Set(["tolerant", "sensitive"]),
+    );
+    for (const group of rootSweeps) {
+      expect(group.args).toContain("--changed=abc123");
+      expect(group.args).toContain(`--path-ignore-patterns=${ROOT_TEST}`);
+      expect(group.args).toContain(`--path-ignore-patterns=${sensitive}`);
+    }
+  });
+
+  test("a changed CLI test waits for both workspace tasks to finish", async () => {
+    const cli = "packages/cli/tests/cli.test.ts";
+    const cliSensitive = "packages/cli/tests/fix-command.test.ts";
+    const files = [cli, cliSensitive, ROOT_TEST];
+    const { dependencies } = affectedDependencies(() => ({
+      baseRef: "origin/main",
+      base: "abc123",
+      files,
+      slowSkipped: [],
+    }));
+    dependencies.env.ORKESTRATOR_TEST_GROUPS = "workspace,root";
+    const workspaceGate = () => ({
+      started: Promise.withResolvers<void>(),
+      finished: Promise.withResolvers<void>(),
+    });
+    const tolerantWorkspace = workspaceGate();
+    const sensitiveWorkspace = workspaceGate();
+    const plan = buildRunGroups(
+      true,
+      8,
+      { base: "abc123", changedTestFiles: files },
+      undefined,
+      "default",
+      new Set(["workspace", "root"]),
+    );
+    const outputGroups = plan.filter((group) => group.workspaceBuild);
+    const workspace = outputGroups.filter((group) => group.args.includes("test:workspace"));
+    const cliLanes = outputGroups.filter((group) => group.args[0] === "scripts/test-files.ts");
+    expect(workspace).toHaveLength(2);
+    expect(cliLanes.map((group) => group.startsAfter)).toEqual([
+      workspace[1]!.name,
+      cliLanes[0]!.name,
+    ]);
     const started: string[] = [];
+    const rootStarted = Promise.withResolvers<void>();
     dependencies.runGroup = async (group) => {
       started.push(group.name);
       if (group.args.includes("test:workspace")) {
-        workspaceStarted.resolve();
-        await workspaceFinished.promise;
+        const gate = group.contention === "sensitive" ? sensitiveWorkspace : tolerantWorkspace;
+        gate.started.resolve();
+        await gate.finished.promise;
       }
+      if (group.args[0] === "scripts/test-files.ts" && group.args.includes(ROOT_TEST))
+        rootStarted.resolve();
       return { status: 0 };
     };
     const result = runAllTests(dependencies);
     try {
-      await workspaceStarted.promise;
-      expect(started).toHaveLength(1);
+      await Promise.all([tolerantWorkspace.started.promise, rootStarted.promise]);
+      expect(started.filter((name) => outputGroups.some((group) => group.name === name))).toEqual([
+        workspace[0]!.name,
+      ]);
+      tolerantWorkspace.finished.resolve();
+      await sensitiveWorkspace.started.promise;
+      expect(started.filter((name) => outputGroups.some((group) => group.name === name))).toEqual(
+        workspace.map((group) => group.name),
+      );
     } finally {
-      workspaceFinished.resolve();
+      tolerantWorkspace.finished.resolve();
+      sensitiveWorkspace.finished.resolve();
       expect(await result).toBe(0);
     }
-    // The changed-files group and the contention-sensitive workspace group
-    // both start only after the tolerant workspace task finished.
-    expect(started.slice(1).sort()).toEqual(
-      [CHANGED_TEST_FILES_GROUP, `${started[0]} (contention-sensitive)`].sort(),
-    );
+    expect(started.filter((name) => outputGroups.some((group) => group.name === name))).toEqual([
+      ...workspace.map((group) => group.name),
+      `${CHANGED_TEST_FILES_GROUP} (CLI)`,
+      `${CHANGED_TEST_FILES_GROUP}${CONTENTION_SENSITIVE_SUFFIX}`,
+    ]);
   });
 });
 

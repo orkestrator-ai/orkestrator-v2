@@ -124,14 +124,18 @@ Every aggregate run (`test`, `test:slow`, `test:full`, `test:all`,
   sensitive groups queue until the first finish; overlapping suites made every
   run slower and pushed subprocess tests into timeouts. A sensitive job that
   tolerant work keeps overtaking holds its turn after 32 bypasses, so it cannot
-  be starved. The sensitive workspace group queues only after the tolerant one
-  has finished, so their two Turbo builds never write the same outputs.
+  be starved. Within a run, the sensitive workspace group follows the tolerant
+  one, and focused CLI builds and tests follow both. Across runs, every group
+  that builds or tests against those outputs takes the same checkout-scoped
+  resource. A different checkout can still run alongside it.
 
 Package scripts select a class through `ORKESTRATOR_TEST_CONTENTION`
 (`tolerant` or `sensitive`; unset runs the whole tier). `test:changed` runs the
-branch's changed files in one group, sensitive when any of them is.
-`ORKESTRATOR_TEST_CONTENTION_SPLIT=0` runs a tier as one set of unmarked groups
-that all wait, as before the split. `test:changed` takes no complete-run lock,
+branch's changed files by contention class. Focused CLI files have their own
+group when needed so workspace builds cannot delay the other focused files.
+Both root sweeps exclude files assigned to a focused group.
+`ORKESTRATOR_TEST_CONTENTION_SPLIT=0` runs the whole tier as one set of unmarked
+groups that all wait. The aggregate runner sets its own package selectors. `test:changed` takes no complete-run lock,
 and `ORKESTRATOR_TEST_ALLOW_CONCURRENT=1` opts a run out of it (every group
 still queues for host capacity by its class). An experimental, default-off
 alternative that admits a second run's sensitive groups when the host is calm

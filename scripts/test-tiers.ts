@@ -248,6 +248,8 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
  */
 export const CONTENTION_SENSITIVE_TESTS: Readonly<Record<string, readonly string[]>> = {
   ".": [
+    // Real socket reset and delivery polling showed load-only failure (9999).
+    "e2e/agent-testing/remote-bandwidth-meter.test.ts",
     // Runs the real disk-report script; its child timed out under load (0259).
     "tests/unit/disk-report.test.ts",
     // Real scheduler subprocesses and timed admission waits (9891).
@@ -266,17 +268,17 @@ export const CONTENTION_SENSITIVE_TESTS: Readonly<Record<string, readonly string
     "tests/codex-subagent-cards.test.ts", // 0310
     "tests/commands-container-exec.test.ts", // 0154
     "tests/container-readiness.test.ts", // 0230
-    "tests/portable-inputs-user-extensions.test.ts",
-    "tests/portable-inputs-shared-skills.test.ts",
-    "src/core/previews/listener-ownership.test.ts",
+    "tests/portable-inputs-user-extensions.test.ts", // 6082
+    "tests/portable-inputs-shared-skills.test.ts", // 6082
+    "src/core/previews/listener-ownership.test.ts", // 4843
     "tests/shell.test.ts", // 4471, 7341
-    "src/core/diff-baseline.test.ts",
-    "src/core/commands/files-delete-folder.test.ts",
+    "src/core/diff-baseline.test.ts", // 6063
+    "src/core/commands/files-delete-folder.test.ts", // 9839
     "src/core/review/worktree-fingerprint.test.ts", // 1491
-    "src/core/coordinator/worker-turns.test.ts",
+    "src/core/coordinator/worker-turns.test.ts", // 6600
     "src/core/commands/environment-cleanup.test.ts", // 9879
-    "tests/commands-environment.test.ts",
     "tests/gateway-proxy.test.ts", // 9998
+    "src/core/agent-tools-peer-gate.test.ts", // 9959
     "tests/gateway-sse-gzip-routes.test.ts", // 9931
     "tests/standalone-ready.test.ts", // 0491, 4045
     "src/core/storage/backups.test.ts", // 1317
@@ -286,8 +288,8 @@ export const CONTENTION_SENSITIVE_TESTS: Readonly<Record<string, readonly string
     "tests/claude-credential-injection.test.ts", // 0163, 0748
     "tests/commands-files.test.ts", // 9852
     "src/core/command-failed-error-print.test.ts", // 4044
-    "src/preview-relay-supervisor.test.ts",
-    "src/core/design/cross-process.test.ts",
+    "src/preview-relay-supervisor.test.ts", // 6150
+    "src/core/design/cross-process.test.ts", // 0978
   ],
   "apps/desktop": [
     "tests/preview-external-forward.test.ts", // 10081

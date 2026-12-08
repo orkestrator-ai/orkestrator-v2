@@ -18,6 +18,7 @@ import {
 import {
   buildConcurrentGroups,
   buildRunGroups,
+  ROOT_TEST_PATHS,
   runAllTests,
   TEST_CONTENTION_SPLIT_ENV,
   TEST_TIMINGS_DIRECTORY_ENV,
@@ -70,6 +71,23 @@ describe("the contention-sensitive list", () => {
       }
       expect(contentionSensitiveTestFiles(repositoryRoot, directory).length).toBeGreaterThan(0);
     }
+  });
+
+  test("the root sweep keeps both deadline-driven owners out of the tolerant pool", () => {
+    const bandwidthMeter = "e2e/agent-testing/remote-bandwidth-meter.test.ts";
+    const uiPerf = "tests/unit/multi-environment-ui-perf.integration.test.ts";
+    const tolerant = tierArguments("all", repositoryRoot, ".", ROOT_TEST_PATHS, "tolerant");
+    expect(tolerant).toContain(`--path-ignore-patterns=${bandwidthMeter}`);
+    expect(tolerant).toContain("--path-ignore-patterns=**/*.integration.test.ts");
+    expect(tierArguments("default", repositoryRoot, ".", ROOT_TEST_PATHS, "sensitive")).toContain(
+      `./${bandwidthMeter}`,
+    );
+    expect(tierArguments("slow", repositoryRoot, ".", ROOT_TEST_PATHS, "sensitive")).toContain(
+      `./${uiPerf}`,
+    );
+    const sensitiveAll = tierArguments("all", repositoryRoot, ".", ROOT_TEST_PATHS, "sensitive");
+    expect(sensitiveAll).toContain(`./${bandwidthMeter}`);
+    expect(sensitiveAll).toContain(`./${uiPerf}`);
   });
 
   test("every slow-tier file is contention-sensitive", () => {
@@ -175,6 +193,30 @@ describe("a split aggregate run", () => {
     expect(unsplit).toEqual(buildConcurrentGroups(16));
     expect(unsplit.some((group) => group.contention !== undefined)).toBe(false);
   });
+
+  test.each(["tolerant", "sensitive"])(
+    "the unsplit runner clears an inherited %s selector from package groups",
+    async (selector) => {
+      const packageEnvs: NodeJS.ProcessEnv[] = [];
+      expect(
+        await runAllTests({
+          env: {
+            [TEST_CONTENTION_SPLIT_ENV]: "0",
+            [TEST_CONTENTION_ENV]: selector,
+            ORKESTRATOR_TEST_GROUPS: "workspace,bridges",
+          },
+          exists: () => false,
+          log: () => {},
+          runGroup: async (group, env) => {
+            if (group.args.includes("turbo")) packageEnvs.push(env);
+            return { status: 0 };
+          },
+        }),
+      ).toBe(0);
+      expect(packageEnvs).toHaveLength(2);
+      for (const env of packageEnvs) expect(env[TEST_CONTENTION_ENV]).toBeUndefined();
+    },
+  );
 
   test("the runner starts the sensitive workspace group only after the tolerant one", async () => {
     const events: string[] = [];

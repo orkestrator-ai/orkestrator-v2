@@ -394,6 +394,7 @@ export function createTestAdmission(
                     owner +
                     ":" +
                     group.name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 70),
+                  ...(group.workspaceBuild ? [`worktree:${owner}:workspace-build`] : []),
                   ...resources,
                   ...(tolerant ? [] : ticketOverflow ? overflowResources : suiteResources),
                 ],

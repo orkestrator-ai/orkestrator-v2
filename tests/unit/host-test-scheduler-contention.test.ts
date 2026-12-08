@@ -12,6 +12,7 @@ import {
   createHostTestScheduler,
   testSchedulingPolicy,
 } from "../../packages/protocol/src/node/host-test-scheduler";
+import { buildRunGroups } from "../../scripts/test-all";
 import { createTestAdmission } from "../../scripts/test-admission";
 
 const cleanups: Array<() => void> = [];
@@ -246,4 +247,59 @@ test("a tolerant group neither takes the complete-run lock nor waits for one", a
   expect(started).toContain("second:sensitive");
   first.close();
   second.close();
+});
+
+test("workspace and backend shards share build outputs only in the same checkout", async () => {
+  const { directory } = fixture(4, 4096);
+  const checkout = (name: string) => {
+    const root = mkdtempSync(path.join(tmpdir(), `test-build-${name}-`));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    return root;
+  };
+  const root = checkout("shared");
+  const otherRoot = checkout("separate");
+  const env = {
+    ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
+    ORKESTRATOR_TEST_HOST_WORKERS: "4",
+    ORKESTRATOR_TEST_HOST_MEMORY_MIB: "4096",
+  };
+  const options = {
+    exclusiveSuite: true,
+    hardware: { cores: 4, memoryMiB: 8192 },
+    queuePollMs: 5,
+  };
+  const group = (shard: "workspace" | "backend", contention: "tolerant" | "sensitive") =>
+    buildRunGroups(true, 2, false, undefined, "default", new Set([shard])).find(
+      (group) => group.workspaceBuild && group.contention === contention,
+    )!;
+  const first = createTestAdmission(root, env, () => {}, options);
+  const queue: string[] = [];
+  const second = createTestAdmission(root, env, (line) => queue.push(line), options);
+  const third = createTestAdmission(otherRoot, env, () => {}, options);
+  const gate = Promise.withResolvers<void>();
+  const started: string[] = [];
+  const hold = (name: string) => async () => {
+    started.push(name);
+    await gate.promise;
+    return { status: 0 };
+  };
+  const runs = [
+    first.run(group("backend", "sensitive"), hold("sensitive backend")),
+    second.run(group("workspace", "tolerant"), hold("tolerant workspace")),
+    third.run(group("workspace", "tolerant"), hold("different checkout")),
+  ];
+  try {
+    expect(started).toEqual(["sensitive backend", "different checkout"]);
+    expect(queue.some((line) => line.includes("exclusive resource"))).toBe(true);
+  } finally {
+    gate.resolve();
+    try {
+      for (const result of await Promise.all(runs)) expect(result.status).toBe(0);
+    } finally {
+      first.close();
+      second.close();
+      third.close();
+    }
+  }
+  expect(started).toEqual(["sensitive backend", "different checkout", "tolerant workspace"]);
 });

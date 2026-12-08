@@ -171,6 +171,8 @@ export interface TestGroup {
    * tolerant one so their two Turbo builds never write the same outputs.
    */
   startsAfter?: string;
+  /** Builds or reads the shared Turbo build outputs in this checkout. */
+  workspaceBuild?: true;
   /**
    * The group's contention class (`test-tiers.ts`). `tolerant` groups start
    * without waiting for free CPU slots or the complete-run lock; anything
@@ -1279,8 +1281,8 @@ export function buildConcurrentGroups(
   env: NodeJS.ProcessEnv = {}, // Its ORKESTRATOR_TEST_REPORT_DIR makes root runs write JUnit.
   /**
    * One contention class of the tier (`test-tiers.ts`), or the whole tier as
-   * unmarked groups. The tolerant class also carries the changed-files group
-   * and the protocol check; the sensitive class of a tier that has tolerant
+   * unmarked groups. The tolerant class also carries the protocol check;
+   * the sensitive class of a tier that has tolerant
    * files names its groups with {@link CONTENTION_SENSITIVE_SUFFIX}.
    */
   contention?: TestContention,
@@ -1320,8 +1322,7 @@ export function buildConcurrentGroups(
       : workers.workspace,
   );
   // A tier with tolerant files gives its sensitive groups distinct names, and
-  // the changed-files group and protocol check run once, with the tolerant
-  // groups (or with the slow tier's only, sensitive, set).
+  // protocol check runs once, with the tolerant groups.
   const sensitiveOfSplitTier = contention === "sensitive" && tier !== "slow";
   // Such a sensitive group runs only the packages that have sensitive files,
   // so a tier with few of them pays for no extra Turbo task or Bun start.
@@ -1359,16 +1360,15 @@ export function buildConcurrentGroups(
           ),
         }
       : {};
-  const changedFiles = sensitiveOfSplitTier
-    ? []
-    : (affectedRun === false || affectedRun === true ? [] : affectedRun.changedTestFiles).filter(
-        (file) =>
-          selection.has(changedFileGroupKey(ownerOf(file, owners, rootSuiteOwner()).directory)),
-      );
-  // Root-owned changed files already run by path in their own group.
-  const rootChangedFiles = changedFiles.filter(
-    (file) => ownerOf(file, owners, rootSuiteOwner()).directory === ".",
-  );
+  const changedFiles = (
+    affectedRun === false || affectedRun === true ? [] : affectedRun.changedTestFiles
+  )
+    .map((file) => ({ file, owner: ownerOf(file, owners, rootSuiteOwner()) }))
+    .filter(({ owner }) => selection.has(changedFileGroupKey(owner.directory)));
+  // Both root sweeps exclude every root file already assigned a focused run.
+  const rootChangedFiles = changedFiles
+    .filter(({ owner }) => owner.directory === ".")
+    .map(({ file }) => file);
   const changedArguments = base
     ? [
         `--changed=${base}`,
@@ -1406,14 +1406,26 @@ export function buildConcurrentGroups(
         contention,
       )
     : [];
-  // The branch's own files run in one group: sensitive when any of them is.
-  const changedFilesContention: TestContention | undefined = !contention
-    ? undefined
-    : changedFiles.some((file) =>
-          isContentionSensitiveTestFile(file, ownerOf(file, owners, rootSuiteOwner())),
-        )
-      ? "sensitive"
-      : "tolerant";
+  const focusedFiles = changedFiles.filter(
+    ({ file, owner }) =>
+      contention === undefined ||
+      isContentionSensitiveTestFile(file, owner) === (contention === "sensitive"),
+  );
+  const cliFiles = focusedFiles.filter(({ owner }) => owner.directory === CLI_TEST_OWNER);
+  const otherFiles = focusedFiles.filter(({ owner }) => owner.directory !== CLI_TEST_OWNER);
+  const focusedGroup = (files: typeof focusedFiles, workspaceBuild: boolean): TestGroup | false =>
+    files.length > 0 && {
+      // Every file runs explicitly from its own suite and must report tests.
+      // Only the CLI lane waits for workspace builds, even in a mixed class.
+      name:
+        CHANGED_TEST_FILES_GROUP + (workspaceBuild && otherFiles.length ? " (CLI)" : "") + suffix,
+      ...marked,
+      ...(workspaceBuild ? { workspaceBuild: true } : {}),
+      workers: Math.min(capacity, 4, files.length),
+      command: "bun",
+      args: ["scripts/test-files.ts", ...files.map(({ file }) => file)],
+      rerunFailingFiles: false,
+    };
   const workspaceName =
     (withBackend && withWorkspace
       ? "workspace (web, backend, desktop, web-public, cli, protocol, toolchain)"
@@ -1421,25 +1433,12 @@ export function buildConcurrentGroups(
         ? "backend"
         : "workspace (web, desktop, web-public, cli, protocol, toolchain)") + suffix;
   const groups: (TestGroup | false | undefined)[] = [
-    changedFiles.length > 0 && {
-      // The branch's own test files, by explicit path from their owning
-      // suites. Unlike the import-graph selection below, this group fails when
-      // a changed file runs no tests (scripts/test-files.ts).
-      name: CHANGED_TEST_FILES_GROUP,
-      workers: Math.min(capacity, 4, changedFiles.length),
-      command: "bun",
-      args: ["scripts/test-files.ts", ...changedFiles],
-      rerunFailingFiles: false,
-      ...(changedFilesContention ? { contention: changedFilesContention } : {}),
-    },
+    focusedGroup(otherFiles, false),
+    focusedGroup(cliFiles, true),
     workspacePackages.length > 0 && {
       name: workspaceName,
       ...marked,
-      // Two Turbo runs of one worktree must not build the same outputs at
-      // once, so the sensitive workspace group queues after the tolerant one.
-      ...(sensitiveOfSplitTier
-        ? { startsAfter: workspaceName.slice(0, -CONTENTION_SENSITIVE_SUFFIX.length) }
-        : {}),
+      workspaceBuild: true,
       workers: workspaceReservation,
       command: "bunx",
       args: [
@@ -1541,8 +1540,18 @@ export function buildRunGroups(
       env,
       contention,
     );
-  if (!split) return build();
-  return [...(tier === "slow" ? [] : build("tolerant")), ...build("sensitive")];
+  const groups = !split
+    ? build()
+    : [...(tier === "slow" ? [] : build("tolerant")), ...build("sensitive")];
+  // Admission shares resources within a cohort. Order all the output consumers
+  // in this run explicitly, with workspace builds before focused CLI builds.
+  const outputConsumers = groups.filter((group) => group.workspaceBuild);
+  const ordered = [
+    ...outputConsumers.filter((group) => group.rerunFailingFiles !== false),
+    ...outputConsumers.filter((group) => group.rerunFailingFiles === false),
+  ];
+  for (let i = 1; i < ordered.length; i++) ordered[i]!.startsAfter = ordered[i - 1]!.name;
+  return groups;
 }
 
 function formatDuration(ms: number): string {
@@ -1867,6 +1876,8 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
     // component test in groups that Turbo does not already filter.
     delete sanitizedEnvironment.NODE_ENV;
     delete sanitizedEnvironment[NODE_ONLY_TEST_ENV];
+    // Only the aggregate's package groups select a contention class.
+    delete sanitizedEnvironment[TEST_CONTENTION_ENV];
     // Test builds must stay unstamped and share their cache across commits,
     // even when the caller is running inside a stamped build environment.
     delete sanitizedEnvironment.ORKESTRATOR_BUILD_COMMIT;
@@ -1984,11 +1995,7 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       else firstResult = finishGroup({ group, result, elapsedMs: Date.now() - groupStartedAt });
       return nextResult ? [firstResult, nextResult] : [firstResult];
     };
-    // The first workspace group (the tolerant one, when the run is split).
-    const workspace = groups.find((group) => group.args.includes("test:workspace"));
-    const workspaceRun = workspace && runTestGroup(workspace);
     const runs = new Map<string, Promise<CompletedGroup[]>>();
-    if (workspace) runs.set(workspace.name, workspaceRun!);
     const startGroup = (group: TestGroup): Promise<CompletedGroup[]> => {
       let run = runs.get(group.name);
       if (!run) {
@@ -1996,14 +2003,6 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
           // A group that queues after another waits for it, whatever its result.
           const predecessor = group.startsAfter && groups.find((g) => g.name === group.startsAfter);
           if (predecessor) await startGroup(predecessor).catch(() => undefined);
-          // The workspace task can rebuild CLI output while its tests read it.
-          // Finish the entire task before the focused runner rebuilds that output.
-          if (
-            group.name === CHANGED_TEST_FILES_GROUP &&
-            group.args.some((arg) => arg.startsWith(`${CLI_TEST_OWNER}/`))
-          ) {
-            await workspaceRun;
-          }
           return runTestGroup(
             group,
             groups.find((candidate) => candidate.after === group.name),
@@ -2044,7 +2043,7 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       // The changed-files group's per-file counts print even when it passes, so
       // a reader sees that each of the branch's test files actually ran.
       const perFile =
-        status === 0 && group.name === CHANGED_TEST_FILES_GROUP
+        status === 0 && group.rerunFailingFiles === false
           ? focusedFileSummary(result.output)
           : undefined;
       if (perFile) dependencies.log(perFile);
@@ -2068,7 +2067,7 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
       let complete = true;
       for (const { group, result } of groupResults) {
         if (group.name === "codex protocol lockfile") continue;
-        const focused = group.name === CHANGED_TEST_FILES_GROUP;
+        const focused = group.rerunFailingFiles === false;
         const count = focused
           ? Number(
               /^Focused tests: (\d+) ran across /m.exec(

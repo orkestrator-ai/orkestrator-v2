@@ -528,8 +528,13 @@ export const rootSuiteOwner = (discoveryPaths: readonly string[] = ["."]): TestS
  * worker's report folder so the Tests table lists each test
  * (`test-report-dir.ts`). Best effort: the copy never fails the run.
  */
-function keepReviewReport(env: NodeJS.ProcessEnv, owner: string, xml: string): void {
-  const outfile = junitReportPath(env, `files-${owner === "." ? "root" : owner}`);
+function keepReviewReport(
+  env: NodeJS.ProcessEnv,
+  owner: string,
+  xml: string,
+  reporterCwd: string,
+): void {
+  const outfile = junitReportPath(env, `files-${owner === "." ? "root" : owner}`, reporterCwd);
   if (!outfile) return;
   try {
     writeFileSync(outfile, xml, { flag: "wx", mode: 0o600 });
@@ -598,7 +603,7 @@ export async function runFocusedTests(
       // Stopped by a signal: report what ran and start nothing more.
       if (status > 128) interrupted = true;
       const xml = dependencies.readReport(report);
-      if (xml !== undefined) keepReviewReport(env, run.owner.directory, xml);
+      if (xml !== undefined) keepReviewReport(env, run.owner.directory, xml, cwd);
       const counts = xml === undefined ? undefined : parseJunitFileCounts(xml);
       if (counts === undefined)
         log(`Bun wrote no per-file report for ${run.owner.directory} (exit ${status}).`);

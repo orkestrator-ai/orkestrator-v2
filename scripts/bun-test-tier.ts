@@ -31,7 +31,7 @@ const paths = rest.slice(0, separator);
 // table can list passing tests this reporter hides (test-report-dir.ts).
 const flags = [
   ...withProgressDots(rest.slice(separator + 1)),
-  ...junitReportFlags(process.env, packageDirectory),
+  ...junitReportFlags(process.env, packageDirectory, process.cwd()),
 ];
 const tier = testTier(process.env);
 const selection = tierArguments(tier, root, packageDirectory, paths);

@@ -30,56 +30,87 @@ export interface TestTreeNode {
 
 const emptyCounts = (): TestCounts => ({ passed: 0, failed: 0, skipped: 0 });
 
-/** Folds the separators runners use between titles into one, for matching. */
-function normalizeTitle(text: string): string {
+function titleParts(text: string): string[] {
+  const separator = text.includes(" › ") ? " › " : text.includes(" > ") ? " > " : "::";
   return text
-    .toLowerCase()
-    .replace(/\s*(?:›|>|::)\s*/g, " > ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .split(separator)
+    .map((part) => part.trim())
+    .filter(Boolean);
 }
 
-function sameFile(a: string | null, b: string | null): boolean {
-  if (a === null || b === null) return true;
-  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+function normalizedFile(file: string): string {
+  return file.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-/**
- * The failure triage's verdict on a failing test, matched on its file and its
- * title. The triage writes the runner's full title, which may carry more
- * context (a project, the file) than the list's, so its last titles are what
- * must agree.
- */
+function fileRank(a: string | null, b: string | null): number {
+  if (a === null || b === null) return a === b ? 2 : 1;
+  const left = normalizedFile(a);
+  const right = normalizedFile(b);
+  if (left === right) return 3;
+  return left.endsWith("/" + right) || right.endsWith("/" + left) ? 2 : 0;
+}
+
+function isFlaky(verdict: ReviewValidationTestVerdict): boolean {
+  return verdict.outcome === "flaky" || verdict.reasons.includes("passed-on-retry");
+}
+
+/** Match full titles before using an unqualified, unambiguous leaf title. */
 export function matchTestVerdict(
   test: ReviewValidationTestCase,
   verdicts: readonly ReviewValidationTestVerdict[] | undefined,
+  uniqueLeaf = true,
+  uniqueFileLeaf = uniqueLeaf,
 ): ReviewValidationTestVerdict | undefined {
-  if (!verdicts || test.status !== "failed") return undefined;
-  const leaf = normalizeTitle(test.name);
-  const full = normalizeTitle([...test.groups, test.name].join(" > "));
-  return verdicts.find((verdict) => {
-    if (!sameFile(verdict.file, test.file)) return false;
-    const name = normalizeTitle(verdict.name);
-    return (
-      name === full || name === leaf || name.endsWith(` > ${full}`) || name.endsWith(` > ${leaf}`)
-    );
-  });
+  if (!verdicts || test.status === "skipped" || test.count !== undefined) return undefined;
+  const normalize = (title: string) => titleParts(title).join(" > ");
+  const full = normalize([...test.groups, test.name].join(" > "));
+  const leaf = normalize(test.name);
+  let match: ReviewValidationTestVerdict | undefined;
+  let best = 0;
+  for (const verdict of verdicts) {
+    if (test.status === "passed" && !isFlaky(verdict)) continue;
+    const file = fileRank(verdict.file, test.file);
+    if (file === 0) continue;
+    const title = normalize(verdict.name);
+    const titleRank =
+      title === full
+        ? 3
+        : test.groups.length > 0 && title.endsWith(" > " + full)
+          ? 2
+          : uniqueLeaf && title === leaf
+            ? 1
+            : 0;
+    if (
+      titleRank === 0 ||
+      (test.groups.length === 0 && !(file === 3 ? uniqueFileLeaf : uniqueLeaf))
+    )
+      continue;
+    // A missing file cannot distinguish equally plausible titles in two files.
+    const rank = file === 1 ? 1 : titleRank * 4 + file;
+    if (rank > best) {
+      best = rank;
+      match = verdict;
+    } else if (rank === best) {
+      match = undefined;
+    }
+  }
+  return match;
 }
 
-/**
- * The tests to show. A report with no list of its own (an older run, a runner
- * whose output the worker could not read) still lists the failures the
- * triage named.
- */
+/** Use triage's named cases when the worker could not produce a list. */
 export function reportTests(report: ReviewValidationTestReport): ReviewValidationTestCase[] {
   if (report.tests.length > 0 || !report.verdicts?.length) return report.tests;
-  return report.verdicts.map((verdict) => ({
-    file: verdict.file,
-    groups: [],
-    name: verdict.name,
-    status: "failed",
-    runner: "triage",
-  }));
+  return report.verdicts.map((verdict) => {
+    const groups = titleParts(verdict.name);
+    const name = groups.pop() ?? verdict.name;
+    return {
+      file: verdict.file,
+      groups,
+      name,
+      status: isFlaky(verdict) ? "passed" : "failed",
+      runner: "triage",
+    };
+  });
 }
 
 export function buildTestTree(
@@ -98,6 +129,16 @@ export function buildTestTree(
     }
     return node;
   };
+  const leafCounts = new Map<string, number>();
+  const fileLeafCounts = new Map<string, number>();
+  const leafKey = (test: ReviewValidationTestCase) => JSON.stringify([test.file, test.name]);
+  if (verdicts?.length) {
+    for (const test of tests) {
+      const key = leafKey(test);
+      leafCounts.set(test.name, (leafCounts.get(test.name) ?? 0) + 1);
+      fileLeafCounts.set(key, (fileLeafCounts.get(key) ?? 0) + 1);
+    }
+  }
   tests.forEach((test, position) => {
     const path: TestTreeNode[] = [];
     let siblings = roots;
@@ -122,7 +163,9 @@ export function buildTestTree(
       test,
       ...(test.durationMs !== undefined ? { durationMs: test.durationMs } : {}),
     };
-    const verdict = matchTestVerdict(test, verdicts);
+    const uniqueLeaf = leafCounts.get(test.name) === 1;
+    const uniqueFileLeaf = fileLeafCounts.get(leafKey(test)) === 1;
+    const verdict = matchTestVerdict(test, verdicts, uniqueLeaf, uniqueFileLeaf);
     if (verdict) leaf.verdict = verdict;
     siblings.push(leaf);
     for (const node of path) {
@@ -176,15 +219,4 @@ export function formatTestDuration(ms: number): string {
   if (ms < 1_000) return `${Math.round(ms)}ms`;
   if (ms < 60_000) return `${(ms / 1_000).toFixed(1)}s`;
   return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1_000)}s`;
-}
-
-/** "2 failed · 46 passed · 1 skipped", in that order, omitting zeros. */
-export function testCountsLabel(counts: TestCounts): string {
-  return [
-    counts.failed ? `${counts.failed} failed` : "",
-    counts.passed ? `${counts.passed} passed` : "",
-    counts.skipped ? `${counts.skipped} skipped` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
 }

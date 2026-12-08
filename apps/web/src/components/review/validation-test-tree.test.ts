@@ -9,7 +9,6 @@ import {
   filterTestTree,
   matchTestVerdict,
   reportTests,
-  testCountsLabel,
   type TestTreeNode,
 } from "./validation-test-tree";
 
@@ -103,9 +102,33 @@ describe("matchTestVerdict", () => {
     ];
     expect(matchTestVerdict(failing, verdicts)).toBe(verdicts[1]);
     expect(matchTestVerdict({ ...failing, status: "passed" }, verdicts)).toBeUndefined();
-    expect(matchTestVerdict(testCase(null, ["Dashboard", "saves"], "failed"), verdicts)).toBe(
-      verdicts[0],
-    );
+    expect(
+      matchTestVerdict(testCase(null, ["Dashboard", "saves"], "failed"), verdicts),
+    ).toBeUndefined();
+  });
+
+  test("distinguishes matching leaf titles and badges a successful retry", () => {
+    const tests = [
+      testCase("a.test.ts", ["Outer", "works"], "failed"),
+      testCase("a.test.ts", ["Other", "works"], "failed"),
+      testCase("a.test.ts", ["Outer", "recovers"], "passed"),
+    ];
+    const verdicts = [
+      verdict("a.test.ts", "Other > works", { verdict: "unrelated" }),
+      verdict("a.test.ts", "Outer > works"),
+      verdict("a.test.ts", "Outer > recovers", { outcome: "flaky", verdict: "unrelated" }),
+    ];
+    for (const order of [verdicts, [...verdicts].reverse()]) {
+      const [file] = buildTestTree(tests, order);
+      expect(file!.children[0]!.children.map((row) => row.verdict)).toEqual([
+        verdicts[1],
+        verdicts[2],
+      ]);
+      expect(file!.children[1]!.children[0]!.verdict).toBe(verdicts[0]);
+    }
+    const [file] = buildTestTree(tests, [verdict("a.test.ts", "works")]);
+    expect(file!.children[0]!.children[0]!.verdict).toBeUndefined();
+    expect(file!.children[1]!.children[0]!.verdict).toBeUndefined();
   });
 
   test("a report without a list falls back to the triage's failures", () => {
@@ -114,17 +137,16 @@ describe("matchTestVerdict", () => {
       status: "failed" as const,
       tests: [],
       omitted: 0,
-      verdicts: [verdict("a.test.ts", "breaks")],
+      verdicts: [verdict("a.test.ts", "Outer > Inner > breaks")],
     };
     expect(reportTests(report)).toEqual([
-      { file: "a.test.ts", groups: [], name: "breaks", status: "failed", runner: "triage" },
+      {
+        file: "a.test.ts",
+        groups: ["Outer", "Inner"],
+        name: "breaks",
+        status: "failed",
+        runner: "triage",
+      },
     ]);
   });
-});
-
-test("testCountsLabel lists failures first and omits zeros", () => {
-  expect(testCountsLabel({ passed: 46, failed: 2, skipped: 1 })).toBe(
-    "2 failed · 46 passed · 1 skipped",
-  );
-  expect(testCountsLabel({ passed: 3, failed: 0, skipped: 0 })).toBe("3 passed");
 });

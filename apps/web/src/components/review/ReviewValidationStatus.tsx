@@ -402,6 +402,7 @@ export function changedTestsSummary(run: ReviewValidationRun): string | null {
 export function ReviewValidationStatus({
   environmentId,
   run,
+  reviewPackage,
   now: liveNow,
   loadOutput: loadOutputOverride,
   loadTests: loadTestsOverride,
@@ -412,6 +413,7 @@ export function ReviewValidationStatus({
 }: {
   environmentId: string;
   run: ReviewValidationRun;
+  reviewPackage?: { id: string; sha256?: string };
   /**
    * Parent-owned live time, so every running row advances on the same tick.
    * Without it the surrounding `RuntimeClockContext` is read, so the owner
@@ -831,6 +833,9 @@ export function ReviewValidationStatus({
                             run={run}
                             result={result}
                             loadTests={loadTests}
+                            packageRevision={
+                              reviewPackage?.id === run.id ? reviewPackage.sha256 : undefined
+                            }
                             onViewOutput={() => setSelectedResultId(result.id)}
                           />
                         </div>

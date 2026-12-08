@@ -70,6 +70,8 @@ export interface ReviewValidationTestSummary {
   failed: number;
   skipped: number;
   source: ReviewValidationTestSource;
+  /** A collection limit or unreadable report prevented complete counts. */
+  partial?: boolean;
 }
 
 /** What the worker saves as `validation-NN.tests.json`. */
@@ -116,6 +118,7 @@ export function isReviewValidationTestSummary(
     uint(value.passed) &&
     uint(value.failed) &&
     uint(value.skipped) &&
+    (value.partial === undefined || typeof value.partial === "boolean") &&
     REVIEW_VALIDATION_TEST_SOURCES.includes(value.source as ReviewValidationTestSource)
   );
 }

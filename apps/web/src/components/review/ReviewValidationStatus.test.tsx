@@ -586,18 +586,69 @@ describe("ReviewValidationStatus", () => {
     expect(screen.getByRole("dialog", { name: "Terminal output" })).toBeTruthy();
   });
 
-  test("an expanded row that is still running says when its tests appear", () => {
+  test("a sealed package refreshes an expanded row and a snippetless failure opens output", async () => {
     const run = runningValidation();
-    const loadTests = mock(async () => {
-      throw new Error("not read while running");
-    });
-    render(<ReviewValidationStatus environmentId="env-1" run={run} loadTests={loadTests} />);
-
+    run.status = "completed";
+    run.results[0] = { ...run.results[0]!, status: "failed", exitCode: 1 };
+    const report: ReviewValidationTestReport = {
+      resultId: "check",
+      status: "failed",
+      omitted: 0,
+      tests: [
+        { file: "a.test.ts", groups: ["Suite"], name: "breaks", status: "failed", runner: "bun" },
+      ],
+    };
+    const loadTests = mock(async () => report)
+      .mockResolvedValueOnce(report)
+      .mockResolvedValueOnce({
+        ...report,
+        verdicts: [
+          {
+            file: "a.test.ts",
+            name: "Suite > breaks",
+            outcome: "failed",
+            verdict: "related",
+            reasons: [],
+          },
+        ],
+      });
+    const view = render(
+      <ReviewValidationStatus environmentId="env-1" run={run} loadTests={loadTests} />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Show tests for bun run check" }));
-
-    expect(screen.getByText("Tests are listed when this command finishes.")).toBeTruthy();
-    expect(loadTests).not.toHaveBeenCalled();
+    expect(await screen.findByText("breaks")).toBeTruthy();
+    view.rerender(
+      <ReviewValidationStatus
+        environmentId="env-1"
+        run={run}
+        loadTests={loadTests}
+        reviewPackage={{ id: run.id, sha256: "a".repeat(64) }}
+      />,
+    );
+    expect(await screen.findByText("related")).toBeTruthy();
+    const toggle = screen.getByRole("button", { name: "Hide tests for bun run check" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(loadTests).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "View in output" }));
+    expect(screen.getByRole("dialog", { name: "Terminal output" })).toBeTruthy();
   });
+
+  test.each(["pending", "queued", "running"] as const)(
+    "an expanded %s row says when its tests appear",
+    (status) => {
+      const run = runningValidation();
+      run.results[0]!.status = status;
+      const loadTests = mock(async () => {
+        throw new Error("not read while running");
+      });
+      render(<ReviewValidationStatus environmentId="env-1" run={run} loadTests={loadTests} />);
+
+      fireEvent.click(screen.getByRole("button", { name: "Show tests for bun run check" }));
+
+      expect(screen.getByText("Tests are listed when this command finishes.")).toBeTruthy();
+      expect(loadTests).not.toHaveBeenCalled();
+    },
+  );
 
   test("uses a dedicated output button outside the stop control", () => {
     const run = runningValidation();

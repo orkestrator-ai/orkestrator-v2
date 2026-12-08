@@ -1,8 +1,21 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { isReviewValidationTestCase } from "@orkestrator/protocol/review-workflow";
+import { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
 import {
   collectValidationTests,
   createValidationTestCaseScanner,
@@ -59,9 +72,10 @@ describe("console output", () => {
   test("lines split across chunks, ANSI colour and Turbo prefixes", () => {
     const scanner = createValidationTestCaseScanner();
     const encode = (text: string) => new TextEncoder().encode(text);
-    scanner.push(0, encode("web:test: src/x.test.tsx:\nweb:test: \u001b[32m(pa"));
-    scanner.push(0, encode("ss)\u001b[0m renders [3.00ms]\n"));
-    expect(brief(scanner.finish())).toEqual([["src/x.test.tsx", "renders", "passed"]]);
+    scanner.push(0, encode("web:test: src/x.test.tsx:\r\nweb:test: \u001b[32m(pa"));
+    scanner.push(0, encode("ss)\u001b[0m renders [3.00ms]\r"));
+    scanner.push(0, encode("\n"));
+    expect(brief(scanner.finish())).toEqual([["web/src/x.test.tsx", "renders", "passed"]]);
   });
 
   test("Vitest: file totals, failures listed under the file, and verbose lines", () => {
@@ -134,14 +148,19 @@ describe("console output", () => {
         "tests/test_x.py::test_param[a-b] SKIPPED (no db)            [ 66%]",
         "tests/test_x.py::test_bad FAILED                            [100%]",
         "FAILED tests/test_x.py::test_bad - AssertionError: assert 1 == 2",
+        "[gw1] [ 55%] SKIPPED tests/test_x.py::test_dep (missing service)",
+        "tests/test_x.py::test_known XFAIL (upstream issue) [100%]",
       ].join("\n"),
       0,
     );
     expect(brief(cases)).toEqual([
       ["tests/test_x.py", "TestCls / test_ok", "passed"],
+      ["tests/test_x.py", "test_param[a-b]", "skipped"],
       ["tests/test_x.py", "test_bad", "failed"],
+      ["tests/test_x.py", "test_dep", "skipped"],
+      ["tests/test_x.py", "test_known", "skipped"],
     ]);
-    expect(cases[1]!.message).toBe("AssertionError: assert 1 == 2");
+    expect(cases[2]!.message).toBe("AssertionError: assert 1 == 2");
   });
 
   test("go test: subtests nest under their parent, the package names the group", () => {
@@ -186,6 +205,8 @@ describe("console output", () => {
         "test parser::tests::breaks ... FAILED",
         "test slow ... ignored, needs network",
         "        PASS [   0.004s] demo::it tests::works",
+        "   Doc-tests demo",
+        "test src/parser.rs - Parser (line 28) ... FAILED",
       ].join("\n"),
       0,
     );
@@ -194,6 +215,62 @@ describe("console output", () => {
       ["src/lib.rs", "parser / tests / breaks", "failed"],
       ["src/lib.rs", "slow", "skipped"],
       ["demo::it", "tests / works", "passed"],
+      ["src/parser.rs", "Parser (line 28)", "failed"],
+    ]);
+  });
+
+  test("keeps a failed Go parent with only passing children across interleaved packages", () => {
+    const result = scan(
+      [
+        "a:test:     --- PASS: TestCase/sub (0.01s)",
+        "b:test: --- PASS: TestCase (0.00s)",
+        "a:test: --- FAIL: TestCase (0.01s)",
+        "b:test: ok example/b 0.01s",
+        "a:test: FAIL example/a 0.02s",
+        '{"Action":"pass","Package":"example/c","Test":"TestCase/sub"}',
+        '{"Action":"fail","Package":"example/c","Test":"TestCase"}',
+      ].join("\n"),
+    );
+    expect(brief(result)).toEqual([
+      ["example/b", "TestCase", "passed"],
+      ["example/a", "TestCase / sub", "passed"],
+      ["example/a", "TestCase", "failed"],
+      ["example/c", "TestCase / sub", "passed"],
+      ["example/c", "TestCase", "failed"],
+    ]);
+  });
+
+  test("associates each Playwright and Jest diagnostic with its named failure", () => {
+    const playwright = scan(
+      [
+        "  ✘  1 [chromium] › e2e/sample.spec.ts:2:1 › Suite › first (20ms)",
+        "  ✘  2 [chromium] › e2e/sample.spec.ts:3:1 › Suite › second (30ms)",
+        "  1) [chromium] › e2e/sample.spec.ts:2:1 › Suite › first ─────────",
+        "",
+        "    Error: first diagnostic",
+        "  2) [chromium] › e2e/sample.spec.ts:3:1 › Suite › second ────────",
+        "    Error: second diagnostic",
+      ].join("\n"),
+    );
+    expect(playwright.map(({ name, message, durationMs }) => [name, message, durationMs])).toEqual([
+      ["first", "Error: first diagnostic", 20],
+      ["second", "Error: second diagnostic", 30],
+    ]);
+    const jest = scan(
+      [
+        "FAIL src/test.js",
+        "  Suite",
+        "    ✕ first (20 ms)",
+        "    ✕ second (30 ms)",
+        "  ● Suite › first",
+        "    Error: first diagnostic",
+        "  ● Suite › second",
+        "    Error: second diagnostic",
+      ].join("\n"),
+    );
+    expect(jest.map(({ name, message, durationMs }) => [name, message, durationMs])).toEqual([
+      ["first", "Error: first diagnostic", 20],
+      ["second", "Error: second diagnostic", 30],
     ]);
   });
 
@@ -270,7 +347,7 @@ describe("collectValidationTests", () => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
   const workspace = () => {
-    const root = mkdtempSync(path.join(tmpdir(), "validation-tests-"));
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "validation-tests-")));
     roots.push(root);
     const reportDir = path.join(root, ".orkestrator", "run", "validation-01.reports");
     mkdirSync(reportDir, { recursive: true });
@@ -340,6 +417,118 @@ describe("collectValidationTests", () => {
       collectValidationTests({ ...options, consoleCases: [consoleCase] }, require)?.summary,
     ).toEqual({ passed: 1, failed: 0, skipped: 0, source: "output" });
     expect(collectValidationTests({ ...options, consoleCases: [] }, require)).toBeNull();
+  });
+
+  test("keeps package-relative paths distinct and ignores immediately preceding default reports", () => {
+    const { root, reportDir } = workspace();
+    const old = path.join(root, "junit.xml");
+    writeFileSync(old, junit("earlier command"));
+    const options = {
+      reportDir,
+      cwd: root,
+      root,
+      startedAtMs: Date.now() + 1,
+      consoleCases: [consoleCase],
+      parseJUnit: parseJUnitXml,
+    };
+    expect(collectValidationTests(options, require)?.tests.map((test) => test.name)).toEqual([
+      "from output",
+    ]);
+    for (const pkg of ["a", "b"]) {
+      const owner = path.join(root, "packages", pkg);
+      mkdirSync(owner, { recursive: true });
+      const file = path.join(reportDir, pkg + ".xml");
+      writeFileSync(file, junit("same title"));
+      writeFileSync(file + ".cwd", owner);
+    }
+    symlinkSync(old, path.join(reportDir, "linked.xml"));
+    expect(collectValidationTests(options, require)?.tests.map((test) => test.file)).toEqual([
+      "packages/a/s.test.ts",
+      "packages/b/s.test.ts",
+    ]);
+  });
+
+  test("counts past fifty thousand JUnit cases and retains a failure from a later report", () => {
+    const { root, reportDir } = workspace();
+    writeFileSync(
+      path.join(reportDir, "a.xml"),
+      "<testsuite>" + '<testcase name="pass"/>'.repeat(50_001) + "</testsuite>",
+    );
+    writeFileSync(path.join(reportDir, "b.xml"), junit("late failure", "<failure/>"));
+    const report = collectValidationTests(
+      {
+        reportDir,
+        cwd: root,
+        root,
+        startedAtMs: Date.now(),
+        consoleCases: [],
+        parseJUnit: parseJUnitXml,
+      },
+      require,
+    )!;
+    expect(report.summary).toEqual({ failed: 1, passed: 50_001, skipped: 0, source: "junit" });
+    expect(report.omitted).toBe(30_002);
+    expect(report.tests.at(-1)?.name).toBe("late failure");
+  });
+
+  test("counts every failure even when failures exhaust the serialized or row budget", () => {
+    const { root, reportDir } = workspace();
+    const tests = Array.from({ length: 20_005 }, (_, index) => ({
+      ...consoleCase,
+      status: "failed" as const,
+      file: "é".repeat(1_024),
+      groups: Array(8).fill("é".repeat(500)),
+      name: String(index),
+    }));
+    const options = {
+      root,
+      cwd: root,
+      reportDir,
+      startedAtMs: Date.now(),
+      parseJUnit: parseJUnitXml,
+    };
+    const report = collectValidationTests({ ...options, consoleCases: tests }, require)!;
+    expect(Buffer.byteLength(JSON.stringify(report))).toBeLessThanOrEqual(16 * 1024 * 1024);
+    expect(report.summary.failed).toBe(20_005);
+    expect(report.tests.length).toBeLessThan(20_000);
+    expect(report.tests.length + report.omitted).toBe(20_005);
+    const rowBound = collectValidationTests(
+      {
+        ...options,
+        consoleCases: tests.map((test) => ({ ...test, file: null, groups: [] })),
+      },
+      require,
+    )!;
+    expect(rowBound.tests).toHaveLength(20_000);
+    expect(rowBound.omitted).toBe(5);
+  });
+
+  test("bounded reads follow the checked descriptor and reject a growing file", () => {
+    const { reportDir } = workspace();
+    const file = path.join(reportDir, "report.xml");
+    const replacement = path.join(reportDir, "replacement.xml");
+    writeFileSync(file, "original");
+    writeFileSync(replacement, "replaced");
+    expect(
+      withValidationArtifact(file, 8, require, (fd, info) => {
+        renameSync(replacement, file);
+        return readValidationArtifact(fs, fd, info.size)?.toString();
+      }),
+    ).toBe("original");
+    expect(
+      withValidationArtifact(file, 8, require, (fd, info) => {
+        appendFileSync(file, " grew");
+        return readValidationArtifact(fs, fd, info.size);
+      }),
+    ).toBeNull();
+    expect(withValidationArtifact(file, 8, require, () => true)).toBeNull();
+  });
+
+  test.skipIf(process.platform === "win32")("a named pipe is rejected without a writer", () => {
+    const { reportDir } = workspace();
+    const pipe = path.join(reportDir, "pipe.xml");
+    expect(spawnSync("mkfifo", [pipe], { timeout: 1_000 }).status).toBe(0);
+    expect(withValidationArtifact(pipe, 8, require, () => true)).toBeNull();
   });
 
   test("keeps every failure when the list is cut to its bound", () => {

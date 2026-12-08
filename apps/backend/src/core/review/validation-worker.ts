@@ -14,11 +14,7 @@ import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
 } from "./validation-test-counts.js";
-import {
-  collectValidationTests,
-  createValidationTestCaseScanner,
-  parseJUnitXml,
-} from "./validation-test-cases.js";
+import { REVIEW_VALIDATION_TEST_COLLECTOR } from "./validation-test-collector.js";
 
 /**
  * Environment-side worker, launched with the application's Bun runtime from a
@@ -60,11 +56,10 @@ const parseSchedulingPolicy = (${TEST_SCHEDULING_POLICY_SOURCE});
 // none fails (validation-test-counts.ts).
 const createTestCountScanner = (${createValidationTestCountScanner.toString()});
 const changedScopeTestCountFailure = (${changedScopeTestCountFailure.toString()});
-// Per-test results for the Tests table: JUnit reports the command wrote, or
-// the test lines it printed (validation-test-cases.ts). Evidence only.
-const createTestCaseScanner = (${createValidationTestCaseScanner.toString()});
-const parseJUnitXml = (${parseJUnitXml.toString()});
-const collectValidationTests = (${collectValidationTests.toString()});
+const collectorSource = ${JSON.stringify(REVIEW_VALIDATION_TEST_COLLECTOR)};
+const collectors = new Set();
+const collectionTasks = new Set();
+let collectionTail = Promise.resolve();
 const tickets = new Set();
 const QUEUE_TIMEOUT_MS = Math.max(1000, Math.min(7200000, Number(process.env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000));
 // A cooperative child does real setup before its first publish (shell profile,
@@ -92,6 +87,42 @@ function killTree(child, signal) {
 function stop(reason) {
   stopping = true;
   for (const job of active.values()) job.stop(reason);
+  for (const child of collectors) child.kill("SIGKILL");
+}
+function collectEvidence(options, result) {
+  // Serialize collectors so a burst of completed commands cannot spawn a
+  // competing pool of heavyweight parsers. Pending work owns only paths.
+  const task = collectionTail.then(() => {
+    if (stopping) return;
+    return new Promise(resolve => {
+      const child = spawn(process.execPath, ["--no-env-file", "-e", collectorSource, JSON.stringify(options)], {
+        cwd: "/", stdio: ["ignore", "pipe", "ignore"],
+      });
+      collectors.add(child);
+      const deadline = setTimeout(() => child.kill("SIGKILL"), 20000);
+      let summary = "";
+      child.stdout.on("data", chunk => {
+        if (summary.length + chunk.length <= 1024) summary += chunk.toString();
+        else child.kill("SIGKILL");
+      });
+      child.on("error", () => {});
+      child.on("close", code => {
+        clearTimeout(deadline);
+        collectors.delete(child);
+        try {
+          if (code === 0 && summary) {
+            result.testSummary = JSON.parse(summary);
+            persist();
+          }
+          fs.rmSync(options.temp, { force: true });
+        } catch {}
+        resolve();
+      });
+    });
+  }).catch(() => {});
+  collectionTail = task;
+  collectionTasks.add(task);
+  void task.then(() => collectionTasks.delete(task));
 }
 function stopRequestedCommands() {
   for (const result of run.results) {
@@ -299,11 +330,8 @@ async function execute(cmd, index, readyAt) {
   const started = performance.now();
   let testCounts;
   try { testCounts = createTestCountScanner(cmd.command, cwd); } catch {}
-  let testCases;
-  try { testCases = createTestCaseScanner(); } catch {}
   // Each command gets its own folder for JUnit reports (ORKESTRATOR_TEST_REPORT_DIR).
   const reportDir = path.join(directory, "validation-" + ordinal + ".reports");
-  const startedAtMs = Date.now();
   try { fs.mkdirSync(reportDir, { mode: 0o700 }); } catch {}
   persist();
   await new Promise(resolve => {
@@ -334,6 +362,7 @@ async function execute(cmd, index, readyAt) {
     if (!cooperative) env.ORKESTRATOR_TEST_PARENT_RESERVATION = run.id;
     if (cooperative) env.ORKESTRATOR_VALIDATION_RESOURCES = JSON.stringify(resources);
     if (cooperative) { env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE = channel; env.ORKESTRATOR_VALIDATION_HEAD_REF = run.plan.headRef; }
+    const startedAtMs = Date.now();
     const child = spawn("bash", ["-lc", shell, "review-validation", cmd.command, String(process.pid), cpuPath], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let failure;
     let forceKill;
@@ -408,7 +437,6 @@ async function execute(cmd, index, readyAt) {
       if (failure) return;
       // Counting is evidence only; it must never stop the command.
       try { testCounts?.push(i, chunk); } catch { testCounts = undefined; }
-      try { testCases?.push(i, chunk); } catch { testCases = undefined; }
       if (chunk.length > 0) {
         lastOutputAt = performance.now();
         result.lastOutputAt = new Date().toISOString();
@@ -427,6 +455,8 @@ async function execute(cmd, index, readyAt) {
       if (chunk.length > remaining) stopJob("Validation output limit exceeded; captured output is incomplete");
     }));
     child.on("close", code => {
+      const finishedAtMs = Date.now();
+      const wallMs = performance.now() - started;
       clearTimeout(timeout);
       if (noProgress) clearInterval(noProgress);
       updateClock();
@@ -441,20 +471,6 @@ async function execute(cmd, index, readyAt) {
       let counted;
       try { counted = testCounts?.finish(); } catch {}
       if (counted && counted.testsRun !== undefined) result.testsRun = counted.testsRun;
-      // Per-test results never change the command's status.
-      try {
-        const tests = collectValidationTests({
-          reportDir, cwd, root, startedAtMs,
-          consoleCases: testCases ? testCases.finish() : [],
-          parseJUnit: parseJUnitXml,
-        }, require);
-        if (tests) {
-          const file = path.join(directory, "validation-" + ordinal + ".tests.json");
-          fs.writeFileSync(file, JSON.stringify(tests), { mode: 0o600, flag: "wx" });
-          fs.chmodSync(file, 0o400);
-          result.testSummary = tests.summary;
-        }
-      } catch {}
       // A command scoped to the change's own tests that ran none fails, even
       // when its runner exited 0: it says nothing about those tests.
       const ranNoTests = !unavailable && counted ? changedScopeTestCountFailure(cmd.scope, counted) : null;
@@ -462,13 +478,12 @@ async function execute(cmd, index, readyAt) {
       delete result.queueReason;
       // A replaced on-demand suite keeps saying what ran in its place.
       result.limitation = [unavailable, ranNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
-      result.durationMs = cooperative && projection ? projection.executionMs : Math.round(performance.now() - started);
+      result.durationMs = cooperative && projection ? projection.executionMs : Math.round(wallMs);
       const cpuMs = childCpuMs(cpuPath);
       if (cpuMs !== undefined) result.cpuMs = cpuMs;
       // Only an undisturbed ordinary command teaches the scheduler: a stopped
       // or cut-short run understates its CPU use, and a cooperative runner
       // reserves its own groups. Sub-second runs are too noisy to learn from.
-      const wallMs = performance.now() - started;
       if (cpuMs !== undefined && !unavailable && !cooperative && wallMs >= 1000) {
         try { scheduler.recordUsage(usageKey(cmd), cpuMs / wallMs); } catch {}
       }
@@ -480,6 +495,13 @@ async function execute(cmd, index, readyAt) {
           result[stream.name + "Sha256"] = stream.hash.digest("hex");
         }
         persist();
+        const file = path.join(directory, "validation-" + ordinal + ".tests.json");
+        collectEvidence({
+          root, cwd, reportDir, startedAtMs, finishedAtMs, file,
+          temp: file + "." + process.pid + ".tmp",
+          maxStreamBytes: MAX_STREAM_BYTES,
+          streams: streams.map(stream => stream.file),
+        }, result);
       } catch {
         run.error = "Validation artifacts or completion could not be persisted";
         stop(run.error);
@@ -710,6 +732,7 @@ async function main() {
     }
     if (stopping) stop("Validation was cancelled");
     await Promise.all(tasks);
+    await Promise.all(collectionTasks);
     if (stopping) {
       for (const i of pending) Object.assign(run.results[i], { status: "incomplete", limitation: "Validation was cancelled before this command started" });
       run.status = run.error && run.error !== schedulingLimitation ? "failed" : "cancelled";
@@ -723,6 +746,7 @@ async function main() {
   } catch (error) {
     stop("Validation worker stopped");
     await Promise.all(tasks);
+    await Promise.all(collectionTasks);
     run.status = "failed";
     run.error = error.message;
   } finally {

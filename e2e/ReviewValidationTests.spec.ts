@@ -60,3 +60,31 @@ test("a slow read shows that the tests are loading", async ({ page }) => {
   await row(page, "uv run pytest -v").click();
   await expect(page.getByText("Loading tests…")).toBeVisible();
 });
+
+test("the nested error stays in view while its table scrolls sideways", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 860 });
+  await page.goto("/review-validation-tests");
+  await page
+    .getByRole("button", { name: "Show tests for mise run test", exact: true })
+    .press("Enter");
+  const snippet = page.getByText('Received: "0:42"');
+  await expect(snippet).toBeVisible();
+  const tree = page.locator("[data-slot='validation-tests']");
+  const geometry = await tree.evaluate((panel) => {
+    const scroller = panel.closest(".overflow-x-auto")!;
+    scroller.scrollLeft = scroller.scrollWidth;
+    const viewport = scroller.getBoundingClientRect();
+    const bounds = panel.getBoundingClientRect();
+    const error = panel.querySelector("pre")!.getBoundingClientRect();
+    return {
+      scrollLeft: scroller.scrollLeft,
+      leftInset: bounds.left - viewport.left,
+      rightInset: viewport.right - bounds.right,
+      errorFits: error.left >= viewport.left && error.right <= viewport.right,
+    };
+  });
+  expect(geometry.scrollLeft).toBeGreaterThan(0);
+  expect(Math.abs(geometry.leftInset)).toBeLessThan(3);
+  expect(Math.abs(geometry.rightInset)).toBeLessThan(3);
+  expect(geometry.errorFits).toBe(true);
+});

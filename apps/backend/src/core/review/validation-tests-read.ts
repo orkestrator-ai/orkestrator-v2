@@ -1,13 +1,17 @@
 import { withContainerRuntimeCredential } from "../containers/index.js";
 import {
+  isReviewPackageReference,
   isReviewValidationTestReport,
   REVIEW_VALIDATION_TEST_VERDICTS_MAX,
   REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES,
+  type ReviewPackageReference,
   type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import type { CommandContext } from "../commands/index.js";
 import { quoteShell, resolveBunBinary } from "../commands/agent-support.js";
 import { runCommand } from "../shell.js";
+import { MAX_PERSISTED_REVIEW_PACKAGE_BYTES } from "./package.js";
+import { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
 
 /**
  * Reads one command's saved per-test results (`validation-NN.tests.json`,
@@ -31,15 +35,13 @@ for (const part of path.relative(root, directory).split(path.sep)) {
     throw new Error("Validation artifact directory is not confined");
   }
 }
-const readConfined = (file, maxBytes) => {
-  let info;
-  try { info = fs.lstatSync(file); } catch { return null; }
-  if (!info.isFile() || info.isSymbolicLink() || info.size > maxBytes) return null;
-  return fs.readFileSync(file, "utf8");
-};
+const withArtifact = (${withValidationArtifact.toString()});
+const readArtifact = (${readValidationArtifact.toString()});
+const readConfined = (file, maxBytes) => withArtifact(file, maxBytes, require,
+  (fd, info) => readArtifact(fs, fd, info.size));
 const stateText = readConfined(path.join(directory, "state.json"), 1024 * 1024);
 if (stateText === null) throw new Error("Invalid validation state file");
-const state = JSON.parse(stateText);
+const state = JSON.parse(stateText.toString("utf8"));
 if (!state.run || state.run.id !== input.runId || !Array.isArray(state.run.results)) {
   throw new Error("Validation identity changed");
 }
@@ -48,39 +50,39 @@ if (index < 0) throw new Error("Validation command is unavailable");
 const result = state.run.results[index];
 const ordinal = String(index + 1).padStart(2, "0");
 const report = { resultId: result.id, status: result.status, tests: [], omitted: 0 };
-const saved = readConfined(path.join(directory, "validation-" + ordinal + ".tests.json"), input.maxBytes);
-if (saved !== null) {
-  const file = JSON.parse(saved);
+try {
+  const saved = readConfined(path.join(directory, "validation-" + ordinal + ".tests.json"), input.maxBytes);
+  const file = saved === null ? null : JSON.parse(saved.toString("utf8"));
   if (file && file.version === 1 && Array.isArray(file.tests)) {
     report.summary = file.summary;
     report.tests = file.tests;
     report.omitted = file.omitted;
   }
-}
-// The newest package sealed for this run, if any, carries the triage.
-let newest = null;
-for (const name of fs.readdirSync(directory)) {
-  if (!/^review-package(?:-[a-f0-9]{64})?\.json$/.test(name)) continue;
-  const full = path.join(directory, name);
-  let info;
-  try { info = fs.lstatSync(full); } catch { continue; }
-  if (info.isFile() && (!newest || info.mtimeMs > newest.mtimeMs)) newest = { full, mtimeMs: info.mtimeMs };
-}
-if (newest) {
+} catch {}
+const reference = input.reference;
+if (reference && /^[a-f0-9]{64}$/.test(reference.sha256)) {
   try {
-    const text = readConfined(newest.full, 32 * 1024 * 1024);
-    const pkg = text === null ? null : JSON.parse(text);
-    const commands = pkg && pkg.id === input.runId && pkg.failureTriage && Array.isArray(pkg.failureTriage.commands)
-      ? pkg.failureTriage.commands : [];
-    const entry = commands.find(command => command && (command.command === result.command || command.command === result.executedCommand));
-    if (entry && Array.isArray(entry.failures)) {
-      report.verdicts = entry.failures.slice(0, input.maxVerdicts).map(failure => ({
-        file: typeof failure.file === "string" ? failure.file : null,
-        name: String(failure.name),
-        outcome: failure.outcome,
-        verdict: failure.verdict,
-        reasons: Array.isArray(failure.reasons) ? failure.reasons : [],
-      }));
+    const filename = "review-package-" + reference.sha256 + ".json";
+    const bytes = readConfined(path.join(directory, filename), input.maxPackageBytes);
+    if (bytes && bytes.length === reference.bytes &&
+        require("node:crypto").createHash("sha256").update(bytes).digest("hex") === reference.sha256) {
+      const pkg = JSON.parse(bytes.toString("utf8"));
+      // Preparation lists commands in worker order and seals their output paths.
+      // Use the packaged command for triage, including its working directory.
+      const validation = pkg.id === input.runId ? pkg.validation?.[index] : null;
+      const entry = validation && validation.stderrPath === result.stderrPath &&
+        validation.stdoutPath === result.stdoutPath && result.stderrPath && result.stdoutPath
+        ? pkg.failureTriage?.commands?.find(command => command.command === validation.command)
+        : null;
+      if (Array.isArray(entry?.failures)) {
+        report.verdicts = entry.failures.slice(0, input.maxVerdicts).map(failure => ({
+          file: failure.file?.slice(0, 1024) ?? null,
+          name: failure.name.slice(0, 1000),
+          outcome: failure.outcome,
+          verdict: failure.verdict,
+          reasons: failure.reasons.slice(0, 32),
+        }));
+      }
     }
   } catch {}
 }
@@ -92,12 +94,32 @@ function validationIdentity(value: string, label: string): string {
   return value;
 }
 
+/** Look up the backend-owned reference for this environment and run. */
+async function findSealedReference(
+  storage: CommandContext["storage"],
+  projectId: string,
+  environmentId: string,
+  runId: string,
+): Promise<ReviewPackageReference | undefined> {
+  const [pipelines, workflows] = await Promise.all([
+    storage.listBuildPipelinesForEnvironment(projectId, environmentId),
+    storage.listMultiReviewWorkflows(environmentId),
+  ]);
+  for (const { snapshot } of [...pipelines, ...workflows]) {
+    if (!snapshot || typeof snapshot !== "object" || !("reviewPackage" in snapshot)) continue;
+    const reference = snapshot.reviewPackage;
+    if (isReviewPackageReference(reference) && reference.id === runId) return reference;
+  }
+  return undefined;
+}
+
 /** `get_review_validation_tests`: one command's per-test results. */
 export async function readReviewValidationTests(
   environmentId: string,
   runIdValue: string,
   resultIdValue: string,
   context: CommandContext,
+  run: typeof runCommand = runCommand,
 ): Promise<ReviewValidationTestReport> {
   const runId = validationIdentity(runIdValue, "review validation run ID");
   const resultId = validationIdentity(resultIdValue, "review validation result ID");
@@ -108,6 +130,12 @@ export async function readReviewValidationTests(
   if (environment.environmentType !== "local" && !environment.containerId) {
     throw new Error("Review validation container is unavailable");
   }
+  const reference = await findSealedReference(
+    context.storage,
+    environment.projectId,
+    environmentId,
+    runId,
+  );
   const payload = Buffer.from(
     JSON.stringify({
       root,
@@ -115,17 +143,21 @@ export async function readReviewValidationTests(
       resultId,
       maxBytes: REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES,
       maxVerdicts: REVIEW_VALIDATION_TEST_VERDICTS_MAX,
+      maxPackageBytes: MAX_PERSISTED_REVIEW_PACKAGE_BYTES,
+      reference: reference && { sha256: reference.sha256, bytes: reference.bytes },
     }),
   ).toString("base64");
   const args = ["-e", REVIEW_VALIDATION_TESTS_READER, payload];
   const { stdout } =
     environment.environmentType === "local"
-      ? await runCommand(resolveBunBinary(context), args, {
+      ? await run(resolveBunBinary(context), args, {
           cwd: "/",
           timeoutMs: 20_000,
+          maxOutputBytes: REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES + 1024 * 1024,
+          maxStderrBytes: 64 * 1024,
           redactValues: [payload, REVIEW_VALIDATION_TESTS_READER],
         })
-      : await runCommand(
+      : await run(
           "docker",
           [
             "exec",
@@ -138,10 +170,20 @@ export async function readReviewValidationTests(
           ],
           {
             timeoutMs: 20_000,
+            maxOutputBytes: REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES + 1024 * 1024,
+            maxStderrBytes: 64 * 1024,
             redactValues: [payload, REVIEW_VALIDATION_TESTS_READER],
           },
         );
   const parsed: unknown = JSON.parse(stdout);
+  // Optional evidence is recoverable independently of the command identity.
+  if (parsed && typeof parsed === "object" && !isReviewValidationTestReport(parsed)) {
+    const { summary: _summary, ...rest } = parsed as Record<string, unknown>;
+    const withoutTests = { ...rest, tests: [], omitted: 0 };
+    if (isReviewValidationTestReport(withoutTests) && withoutTests.resultId === resultId) {
+      return withoutTests;
+    }
+  }
   if (!isReviewValidationTestReport(parsed) || parsed.resultId !== resultId) {
     throw new Error("Review validation returned invalid test results");
   }

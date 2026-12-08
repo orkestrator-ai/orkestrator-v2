@@ -394,18 +394,19 @@ location by file and symbol.
 Clicking a row of the validation table expands it to that command's tests:
 file, then each `describe` group, then the test, with failed, passed and
 skipped counts and durations. Groups holding a failure open by default, and a
-failing command opens on its failures. Each failing test shows its error and
-the failure triage's verdict (related, pre-existing, flaky), and links to the
-command's output. The status cell shows the totals.
+failing command opens on its failures. Each failing test links to command
+output and displays an error snippet when one is available. The tree shows
+matched verdicts, including flaky tests that
+passed a retry. The status cell shows the totals.
 
-The worker collects the list when a command exits
-(`review/validation-test-cases.ts`) and saves it as
-`validation-NN.tests.json`, with the totals in the result's `testSummary`. It
-never changes the command's status. Its sources, best first:
+The worker publishes command status at exit and collects the list in a
+time-bounded subprocess (`review/validation-test-collector.ts`). It writes
+`validation-NN.tests.json` atomically and publishes totals in the result's
+`testSummary`. Its sources, best first:
 
 1. **JUnit XML.** Each command gets an empty, private
    `ORKESTRATOR_TEST_REPORT_DIR`. The worker reads every report written there,
-   plus the default JUnit locations of common runners when they changed during
+   or, when no private reports exist, the default JUnit files updated during
    the command: Maven's `target/surefire-reports` and `failsafe-reports`,
    Gradle's `build/test-results`, `test-results/`, `reports/`, and JUnit-named
    files at the command's working directory. Bun, Playwright, pytest, Jest,
@@ -427,13 +428,15 @@ A command that names its own report flags needs nothing more than writing into
 itself: a `$` in a planned command would stop the changed-scope count check
 from recognizing it.
 
-Bounds: 200 report files of up to 32 MiB each (64 MiB in total), 20,000 listed
-tests (failures kept first, the rest counted as omitted), and 4,000 characters
-of error for each of at most 1,000 tests. The backend reads the list with `get_review_validation_tests`
-(`review/validation-tests-read.ts`), which also maps the package's failure
-triage onto the failing tests. Concurrent commands that share a working
-directory can each pick up the other's reports in the default locations;
-reports in `ORKESTRATOR_TEST_REPORT_DIR` are never shared.
+Collection reads up to 200 reports of at most 32 MiB each (64 MiB total).
+It counts all readable JUnit cases and saves up to 20,000 rows in 16 MiB.
+Failures take priority, and the tree reports omitted rows and partial counts.
+Each of at most 1,000 failure snippets holds up to 4,000 characters. The
+`get_review_validation_tests` command reads the saved list and joins verdicts
+from the workflow's sealed package after checking its digest. Concurrent
+commands that share a working directory can pick up each other's reports
+in the default locations. Each command has its own
+`ORKESTRATOR_TEST_REPORT_DIR`.
 
 ## Failure triage
 

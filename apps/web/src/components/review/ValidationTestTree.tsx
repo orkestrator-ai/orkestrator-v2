@@ -131,11 +131,13 @@ function TreeNodes({
                 </span>
                 <Duration ms={test.durationMs} />
               </div>
-              {test.message && (
+              {test.status === "failed" && (
                 <div className="mb-1 ml-10 mr-14 border-l-2 border-failure/60 bg-failure/5 px-2 py-1">
-                  <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-failure/90">
-                    {test.message}
-                  </pre>
+                  {test.message && (
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-failure/90">
+                      {test.message}
+                    </pre>
+                  )}
                   <button
                     type="button"
                     className="mt-1 text-[11px] text-primary hover:underline"
@@ -211,17 +213,19 @@ export function ValidationTestTree({
   run,
   result,
   loadTests,
+  packageRevision,
   onViewOutput,
 }: {
   environmentId: string;
   run: ReviewValidationRun;
   result: ReviewValidationResult;
   loadTests: typeof getReviewValidationTests;
+  packageRevision?: string;
   onViewOutput: () => void;
 }) {
   const settled = SETTLED.has(result.status);
   // A new summary means the worker saved a new list.
-  const key = `${environmentId}\u0000${run.id}\u0000${result.id}\u0000${result.status}\u0000${JSON.stringify(result.testSummary ?? null)}`;
+  const key = `${environmentId}\u0000${run.id}\u0000${result.id}\u0000${result.status}\u0000${JSON.stringify(result.testSummary ?? null)}\u0000${packageRevision ?? ""}`;
   const [state, setState] = useState<LoadState | null>(null);
   useEffect(() => {
     if (!settled) return;
@@ -272,11 +276,9 @@ export function ValidationTestTree({
   if (!settled) {
     body = (
       <p className="text-muted-foreground">
-        {result.status === "running"
-          ? "Tests are listed when this command finishes."
-          : result.status === "skipped"
-            ? "This command was skipped, so it ran no tests."
-            : "This command has not run yet."}
+        {result.status === "skipped"
+          ? "This command was skipped, so it ran no tests."
+          : "Tests are listed when this command finishes."}
       </p>
     );
   } else if (state && state.key === key && "error" in state) {
@@ -291,7 +293,9 @@ export function ValidationTestTree({
   } else if (tree.length === 0) {
     body = (
       <p className="text-muted-foreground">
-        No individual tests were found in this command's output.{" "}
+        {report.summary?.partial
+          ? "Test evidence is incomplete."
+          : "No individual tests were found in this command's output."}{" "}
         <button type="button" className="text-primary hover:underline" onClick={onViewOutput}>
           View output
         </button>
@@ -336,8 +340,11 @@ export function ValidationTestTree({
             ? SOURCE_LABELS[report.summary.source]
             : "From the failure checks run on this command's output"}
           {report.omitted > 0 &&
-            `. ${report.omitted} more ${report.omitted === 1 ? "test is" : "tests are"} counted but not listed; every failure is listed`}
-          .
+            `. ${report.omitted} more ${report.omitted === 1 ? "test is" : "tests are"} counted but not listed`}
+          {report.summary &&
+            report.summary.failed > counts.failed &&
+            `, including ${report.summary.failed - counts.failed} failed`}
+          .{report.summary?.partial && " Some results could not be counted."}
         </p>
       </>
     );

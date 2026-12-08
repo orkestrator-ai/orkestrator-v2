@@ -1312,7 +1312,7 @@ export function buildConcurrentGroups(
             ? ["--timings", path.join(timingsDirectory, `${name}.json`), "--update-timings"]
             : []),
           `--parallel=${parallel}`,
-          ...junitReportFlags(env, `root-${name}`),
+          ...junitReportFlags(env, `root-${name}`, root),
         ],
       )
     : [];

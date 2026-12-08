@@ -25,10 +25,13 @@ import type {
   ReviewValidationTestFile,
 } from "@orkestrator/protocol/review-workflow";
 
+import { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
+
 export interface ValidationTestCaseScanner {
   /** Feeds one chunk of stream `stream` (0 stdout, 1 stderr). */
   push(stream: number, chunk: Uint8Array): void;
   finish(): ReviewValidationTestCase[];
+  readonly partial: boolean;
 }
 
 export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
@@ -42,7 +45,8 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
   type Case = ReviewValidationTestCase & { full?: string };
   const cases = new Map<string, Case>();
   const states = new Map<string, any>();
-  const goPending: Case[] = [];
+  let incomplete = false;
+  let lateFailures = 0;
 
   const ms = (value: string | undefined, unit: string | undefined): number | undefined => {
     if (value === undefined) return undefined;
@@ -67,21 +71,29 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
     const groups = path.slice(0, -1);
     const key = [runner, file ?? "", ...groups, name, extra.count ? "#" + status : ""].join("\0");
     const prior = cases.get(key);
-    if (!prior && cases.size >= MAX_CASES) return;
+    if (!prior && cases.size >= MAX_CASES) {
+      incomplete = true;
+      // Preserve some late failures even after exhausting the retry/deduplication map.
+      if (status !== "failed" || lateFailures >= 20_000) return;
+      lateFailures++;
+    }
     const next: Case = { file, groups, name, status, runner };
-    if (extra.durationMs !== undefined) next.durationMs = extra.durationMs;
+    const durationMs = extra.durationMs ?? prior?.durationMs;
+    if (durationMs !== undefined) next.durationMs = durationMs;
     if (extra.count !== undefined) next.count = extra.count;
     if (extra.full !== undefined) next.full = extra.full;
     const message = extra.message || (status === "failed" ? prior?.message : undefined);
-    if (status === "failed" && message) next.message = message;
-    // Map.set keeps an existing key's position: a retried test stays where it
-    // first appeared and ends with its last result.
+    if (status === "failed" && message) next.message = message.slice(0, 4_000);
     cases.set(key, next);
+    return next;
   };
   const stateFor = (key: string) => {
     let state = states.get(key);
     if (!state) {
-      if (states.size >= 64) return undefined;
+      if (states.size >= 64) {
+        incomplete = true;
+        return undefined;
+      }
       state = {
         bunFile: null,
         bunLog: [] as string[],
@@ -90,7 +102,8 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
         jestStack: [] as string[],
         jestDetails: false,
         cargoGroup: null,
-        lastFailed: null as Case | null,
+        goPending: [] as Case[],
+        diagnostic: null as { test: Case; lines: string[] } | null,
       };
       states.set(key, state);
     }
@@ -100,12 +113,53 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
   const line = (raw: string, stream: number) => {
     let text = raw.length > MAX_LINE ? raw.slice(0, MAX_LINE) : raw;
     text = text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "");
+    text = text.replace(/\r$/, "");
     if (text.includes("\r")) text = text.slice(text.lastIndexOf("\r") + 1);
     // Turbo and similar wrappers prefix each line with `package:task: `.
     const prefix = /^@?[\w./-]+:[\w:-]+: /.exec(text)?.[0] ?? "";
     const body = text.slice(prefix.length).trimEnd();
+    const task = prefix.split(":")[0] ?? "";
+    const identifyFile = (file: string) =>
+      task && !/^([/\\]|[A-Za-z]:)/.test(file) ? task + "/" + file : file;
     const state = stateFor(stream + "\0" + prefix);
     if (!state) return;
+    const playwrightDetail =
+      /^\s*\d+\)\s+(?:\[([^\]]+)\]\s+›\s+)?(\S+?):\d+:\d+\s+›\s+(.+?)(?:\s+─+)?$/.exec(body);
+    const jestDetail = state.jestFile ? /^\s*● (.+)$/.exec(body) : null;
+    const isJestBoundary =
+      /^(?:PASS |FAIL |Test Suites:|Tests:|Snapshots:|Time:|Ran all test suites)/.test(body);
+    const diagnostic = state.diagnostic;
+    if (diagnostic) {
+      if (
+        playwrightDetail ||
+        jestDetail ||
+        isJestBoundary ||
+        /^\s*(?:Retry #|\d+ (?:failed|passed|flaky|skipped)\b|attachment #)/.test(body)
+      ) {
+        state.diagnostic = null;
+      } else if (body === "" || /^\s/.test(body)) {
+        if (diagnostic.lines.length < MAX_LOG_LINES) {
+          diagnostic.lines.push(body.trimEnd());
+          const message = diagnostic.lines.join("\n").trim();
+          if (message) diagnostic.test.message = message.slice(0, 4_000);
+        }
+        return;
+      } else {
+        state.diagnostic = null;
+      }
+    }
+    if (playwrightDetail) {
+      const title = [
+        ...(playwrightDetail[1] ? [playwrightDetail[1]] : []),
+        ...parts(playwrightDetail[3]!, / › /),
+      ];
+      const key = ["playwright", playwrightDetail[2]!, ...title, ""].join("\0");
+      // Listing results may already have recorded a successful retry.
+      const existing = cases.get(key);
+      const test = existing ?? add("playwright", playwrightDetail[2]!, title, "failed");
+      if (test?.status === "failed") state.diagnostic = { test, lines: [] };
+      return;
+    }
     if (body.length === 0) {
       // A blank line inside a failing Bun test's error is part of the message.
       if (state.bunFile && state.bunLog.length > 0 && state.bunLog.length < MAX_LOG_LINES)
@@ -140,7 +194,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
     // Bun: a `file.test.ts:` header, then `(pass) a > b [1.2ms]` lines.
     const header = /^(?:::group::)?(\S.*):$/.exec(body)?.[1];
     if (header && TEST_FILE.test(header)) {
-      state.bunFile = header;
+      state.bunFile = identifyFile(header);
       state.bunLog = [];
       state.vitestFile = state.jestFile = null;
       return;
@@ -188,7 +242,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
         body,
       );
     if (vitestFile) {
-      const file = vitestFile[2]!;
+      const file = identifyFile(vitestFile[2]!);
       state.vitestFile = file;
       state.bunFile = state.jestFile = null;
       const counts: Record<string, number> = {};
@@ -221,7 +275,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
           : symbol === "↓"
             ? "skipped"
             : "passed";
-      add("vitest", vitestTest[2]!, parts(vitestTest[3]!, / > /), status, {
+      add("vitest", identifyFile(vitestTest[2]!), parts(vitestTest[3]!, / > /), status, {
         durationMs: ms(vitestTest[4], vitestTest[5]),
       });
       return;
@@ -263,18 +317,19 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       body,
     );
     if (jestFile) {
-      state.jestFile = jestFile[2]!;
+      state.jestFile = identifyFile(jestFile[2]!);
       state.jestStack = [];
       state.jestDetails = false;
       state.bunFile = state.vitestFile = null;
       return;
     }
     if (state.jestFile) {
-      const detail = /^\s*● (.+)$/.exec(body);
-      if (detail) {
+      if (jestDetail) {
         state.jestDetails = true;
-        if (!/^(?:Console|Test suite failed to run)\b/.test(detail[1]!))
-          add("jest", state.jestFile, parts(detail[1]!, / › /), "failed");
+        if (!/^(?:Console|Test suite failed to run)\b/.test(jestDetail[1]!)) {
+          const test = add("jest", state.jestFile, parts(jestDetail[1]!, / › /), "failed");
+          if (test) state.diagnostic = { test, lines: [] };
+        }
         return;
       }
       if (!state.jestDetails) {
@@ -313,7 +368,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
 
     // pytest -v, its xdist form, and the short summary.
     const pytest =
-      /^(?:\[gw\d+\] \[\s*\d+%\] (PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS) (\S+\.py)::(\S.*)|(\S+\.py)::(\S.*?)\s+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)(?:\s+\[\s*\d+%\])?)$/.exec(
+      /^(?:\[gw\d+\] \[\s*\d+%\] (PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS) (\S+\.py)::(\S.*)|(\S+\.py)::(\S.*?)\s+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)(?:\s+\(.*\))?(?:\s+\[\s*\d+%\])?)$/.exec(
         body,
       );
     if (pytest) {
@@ -321,7 +376,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       add(
         "pytest",
         pytest[2] ?? pytest[4]!,
-        parts(pytest[3] ?? pytest[5]!, /::/),
+        parts((pytest[3] ?? pytest[5]!).replace(/\s+\(.*\)$/, ""), /::/),
         verdict === "PASSED" || verdict === "XPASS"
           ? "passed"
           : verdict === "SKIPPED" || verdict === "XFAIL"
@@ -340,6 +395,7 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
 
     // go test: `--- PASS: TestX/sub (0.01s)`; the package follows in `ok pkg`.
     const goTest = /^\s*--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)$/.exec(body);
+    const goPending: Case[] = state.goPending;
     if (goTest) {
       if (goPending.length < MAX_CASES)
         goPending.push({
@@ -350,6 +406,11 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
           durationMs: ms(goTest[3], "s"),
           runner: "go",
         });
+      else {
+        incomplete = true;
+        if (goTest[1] === "FAIL")
+          add("go", task || null, parts(goTest[2]!, /\//), "failed", { full: goTest[2] });
+      }
       return;
     }
     const goPackage = /^(?:ok|FAIL)\s+(\S+)\s+(?:[\d.]+s|\(cached\)|\[)/.exec(body);
@@ -368,12 +429,12 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
       state.cargoGroup = cargoRunning[1]!;
       return;
     }
-    const cargo = /^test (\S+) \.\.\. (ok|FAILED|ignored)\b/.exec(body);
+    const cargo = /^test (.+?) \.\.\. (ok|FAILED|ignored)\b/.exec(body);
     if (cargo) {
       add(
         "cargo",
-        state.cargoGroup,
-        parts(cargo[1]!, /::/),
+        /^(.+?\.rs) - /.exec(cargo[1]!)?.[1] ?? state.cargoGroup,
+        parts(cargo[1]!.replace(/^.+?\.rs - /, ""), /::/),
         cargo[2] === "ok" ? "passed" : cargo[2] === "ignored" ? "skipped" : "failed",
       );
       return;
@@ -399,6 +460,9 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
   };
 
   return {
+    get partial() {
+      return incomplete;
+    },
     push(stream, chunk) {
       const lines = (partial[stream] + decoders[stream]!.decode(chunk, { stream: true })).split(
         "\n",
@@ -412,19 +476,26 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
         if (text) line(text, stream);
       });
       partial[0] = partial[1] = "";
-      for (const pending of goPending.splice(0))
-        add("go", null, parts(pending.name, /\//), pending.status, {
-          durationMs: pending.durationMs,
-          full: pending.name,
-        });
+      for (const [key, state] of states) {
+        const task = key.split("\0")[1]?.split(":")[0] || null;
+        for (const pending of state.goPending.splice(0))
+          add("go", task, parts(pending.name, /\//), pending.status, {
+            durationMs: pending.durationMs,
+            full: pending.name,
+          });
+      }
       const all = Array.from(cases.values());
       // A Go test that has subtests reports its own line too; it is a group.
       const goParents = new Set<string>();
+      const goParentsWithFailures = new Set<string>();
       for (const c of all) {
         if (c.runner !== "go" || !c.full) continue;
         const segments = c.full.split("/");
-        for (let i = 1; i < segments.length; i++)
-          goParents.add(`${c.file ?? ""}\0${segments.slice(0, i).join("/")}`);
+        for (let i = 1; i < segments.length; i++) {
+          const key = `${c.file ?? ""}\0${segments.slice(0, i).join("/")}`;
+          goParents.add(key);
+          if (c.status === "failed") goParentsWithFailures.add(key);
+        }
       }
       const isGoParent = (c: Case) =>
         c.runner === "go" && c.full !== undefined && goParents.has(`${c.file ?? ""}\0${c.full}`);
@@ -438,7 +509,11 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
         }
       const result: ReviewValidationTestCase[] = [];
       for (const c of all) {
-        if (isGoParent(c)) continue;
+        if (
+          isGoParent(c) &&
+          (c.status !== "failed" || goParentsWithFailures.has(`${c.file ?? ""}\0${c.full}`))
+        )
+          continue;
         if (c.count !== undefined) {
           const remaining =
             c.count - (listed.get(`${c.runner}\0${c.file ?? ""}\0${c.status}`) ?? 0);
@@ -455,7 +530,11 @@ export function createValidationTestCaseScanner(): ValidationTestCaseScanner {
 }
 
 /** Reads the `<testcase>` elements of one JUnit XML document. */
-export function parseJUnitXml(xml: string, maxCases = 50_000): ReviewValidationTestCase[] {
+export function parseJUnitXml(
+  xml: string,
+  maxCases = 50_000,
+  onCase?: (test: ReviewValidationTestCase) => void,
+): ReviewValidationTestCase[] {
   const cases: ReviewValidationTestCase[] = [];
   const decode = (text: string) =>
     text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(lt|gt|amp|quot|apos));/g, (_, dec, hex, named) => {
@@ -523,7 +602,8 @@ export function parseJUnitXml(xml: string, maxCases = 50_000): ReviewValidationT
     if (attrs.time !== undefined && Number.isFinite(seconds) && seconds >= 0)
       testCase.durationMs = Math.round(seconds * 1000);
     if (status === "failed" && message) testCase.message = message.trim();
-    cases.push(testCase);
+    if (onCase) onCase(testCase);
+    else cases.push(testCase);
   };
   while (index < xml.length) {
     const open = xml.indexOf("<", index);
@@ -576,26 +656,30 @@ export function parseJUnitXml(xml: string, maxCases = 50_000): ReviewValidationT
 }
 
 export interface CollectValidationTestsOptions {
-  /** The command's own `ORKESTRATOR_TEST_REPORT_DIR`. */
   reportDir: string;
-  /** The command's working directory, where default report folders are read. */
   cwd: string;
-  /** The workspace root; no report outside it is read. */
   root: string;
-  /** Reports older than this (epoch ms) belong to an earlier run. */
   startedAtMs: number;
-  consoleCases: ReviewValidationTestCase[];
-  parseJUnit: (xml: string, maxCases?: number) => ReviewValidationTestCase[];
+  finishedAtMs?: number;
+  consoleCases:
+    | ReviewValidationTestCase[]
+    | (() => {
+        tests: ReviewValidationTestCase[];
+        partial: boolean;
+      });
+  parseJUnit: typeof parseJUnitXml;
+  maxArtifactBytes?: number;
+  withArtifact?: typeof withValidationArtifact;
+  readArtifact?: typeof readValidationArtifact;
 }
 
-/**
- * Picks the source, bounds the list and counts it. Returns null when the
- * command named no tests.
- */
+/** Count every readable case and retain a bounded, failure-first list. */
 export function collectValidationTests(
   options: CollectValidationTestsOptions,
   req: (id: string) => any,
 ): ReviewValidationTestFile | null {
+  const withArtifact = options.withArtifact ?? withValidationArtifact;
+  const readArtifact = options.readArtifact ?? readValidationArtifact;
   const fs = req("node:fs");
   const path = req("node:path");
   const MAX_TESTS = 20_000;
@@ -603,95 +687,36 @@ export function collectValidationTests(
   const MAX_FILES = 200;
   const MAX_FILE_BYTES = 32 * 1024 * 1024;
   const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+  // Reserve space for the summary, omitted count and enclosing JSON.
+  const maxTestsBytes = (options.maxArtifactBytes ?? 16 * 1024 * 1024) - 1024;
   const root = fs.realpathSync(options.root);
-  const reports: string[] = [];
-  const seen = new Set<string>();
-  const consider = (file: string, recentOnly: boolean) => {
-    if (reports.length >= MAX_FILES) return;
-    try {
-      const info = fs.lstatSync(file);
-      if (!info.isFile() || info.size > MAX_FILE_BYTES) return;
-      if (recentOnly && info.mtimeMs < options.startedAtMs - 2_000) return;
-      const real = fs.realpathSync(file);
-      if (real !== root && !real.startsWith(root + path.sep)) return;
-      if (seen.has(real)) return;
-      seen.add(real);
-      reports.push(real);
-    } catch {}
-  };
-  const walk = (directory: string, depth: number, recentOnly: boolean) => {
-    let entries: any[];
-    try {
-      const info = fs.lstatSync(directory);
-      if (!info.isDirectory()) return;
-      entries = fs.readdirSync(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-    for (const entry of entries) {
-      if (reports.length >= MAX_FILES) return;
-      const full = path.join(directory, entry.name);
-      if (entry.isFile() && entry.name.toLowerCase().endsWith(".xml")) consider(full, recentOnly);
-      else if (
-        entry.isDirectory() &&
-        depth > 0 &&
-        entry.name !== "node_modules" &&
-        entry.name !== ".git"
-      )
-        walk(full, depth - 1, recentOnly);
-    }
-  };
-  walk(options.reportDir, 4, false);
-  for (const [folder, depth] of [
-    ["target/surefire-reports", 1],
-    ["target/failsafe-reports", 1],
-    ["build/test-results", 3],
-    ["test-results", 1],
-    ["reports", 1],
-  ] as const)
-    walk(path.join(options.cwd, folder), depth, true);
-  try {
-    for (const name of fs.readdirSync(options.cwd).sort())
-      if (/^(?:TEST-.+|.*junit.*|test-results?|report)\.xml$/i.test(name))
-        consider(path.join(options.cwd, name), true);
-  } catch {}
-
-  let junit: ReviewValidationTestCase[] = [];
-  let totalBytes = 0;
-  for (const file of reports) {
-    try {
-      const size = fs.statSync(file).size;
-      if (totalBytes + size > MAX_TOTAL_BYTES) break;
-      totalBytes += size;
-      const xml = fs.readFileSync(file, "utf8");
-      if (!/<testcase\b/.test(xml)) continue;
-      junit = junit.concat(options.parseJUnit(xml, 50_000 - junit.length));
-      if (junit.length >= 50_000) break;
-    } catch {}
-  }
-  const source = junit.length > 0 ? "junit" : "output";
-  const all = junit.length > 0 ? junit : options.consoleCases;
-  if (all.length === 0) return null;
-
+  const cwd = path.resolve(root, path.relative(options.root, options.cwd));
+  const reportDir = path.resolve(root, path.relative(options.root, options.reportDir));
+  const inside = (file: string) => file === root || file.startsWith(root + path.sep);
   const clip = (value: string, max: number) => {
     const clean = value.replace(/\0/g, "");
     return clean.length <= max ? clean : clean.slice(0, max - 1) + "…";
   };
-  const summary: ReviewValidationTestFile["summary"] = { passed: 0, failed: 0, skipped: 0, source };
-  for (const test of all) summary[test.status] += test.count ?? 1;
-  let kept = all;
-  let omitted = 0;
-  if (all.length > MAX_TESTS) {
-    // Failures first, then everything else in order, until the bound.
-    const keep = new Set<ReviewValidationTestCase>();
-    for (const test of all) if (test.status === "failed" && keep.size < MAX_TESTS) keep.add(test);
-    for (const test of all) if (keep.size < MAX_TESTS) keep.add(test);
-    kept = all.filter((test) => keep.has(test));
-    for (const test of all) if (!keep.has(test)) omitted += test.count ?? 1;
-  }
+  const summary: ReviewValidationTestFile["summary"] = {
+    passed: 0,
+    failed: 0,
+    skipped: 0,
+    source: "junit",
+  };
+  type Kept = { test: ReviewValidationTestCase; bytes: number; order: number };
+  const failed: Kept[] = [];
+  const other: Kept[] = [];
+  let failedBytes = 0;
+  let otherBytes = 0;
   let messages = 0;
-  const tests = kept.map((test) => {
+  let order = 0;
+  const record = (test: ReviewValidationTestCase) => {
+    const count = Number.isSafeInteger(test.count) && test.count! > 0 ? test.count! : 1;
+    summary[test.status] = Math.min(Number.MAX_SAFE_INTEGER, summary[test.status] + count);
+    order++;
+    const isFailure = test.status === "failed";
+    const target = isFailure ? failed : other;
+    if (target.length >= MAX_TESTS) return;
     const groups = test.groups.map((group) => clip(group, 500)).filter(Boolean);
     const bounded: ReviewValidationTestCase = {
       file: test.file === null ? null : clip(test.file, 1_024) || null,
@@ -705,13 +730,135 @@ export function collectValidationTests(
     };
     if (Number.isSafeInteger(test.durationMs) && test.durationMs! >= 0)
       bounded.durationMs = test.durationMs;
-    if (test.count !== undefined && Number.isSafeInteger(test.count) && test.count >= 1)
-      bounded.count = test.count;
-    if (test.status === "failed" && test.message && messages < MAX_MESSAGES) {
-      messages += 1;
+    if (test.count !== undefined) bounded.count = count;
+    if (isFailure && test.message && messages < MAX_MESSAGES)
       bounded.message = clip(test.message, 4_000);
+    let bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
+    const usedBytes = isFailure ? failedBytes : otherBytes;
+    if (usedBytes + bytes > maxTestsBytes && bounded.message) {
+      delete bounded.message;
+      bytes = Buffer.byteLength(JSON.stringify(bounded)) + 1;
     }
-    return bounded;
-  });
-  return { version: 1, summary, tests, omitted } as ReviewValidationTestFile;
+    if (usedBytes + bytes > maxTestsBytes) return;
+    if (bounded.message) messages++;
+    if (isFailure) failedBytes += bytes;
+    else otherBytes += bytes;
+    target.push({ test: bounded, bytes, order });
+  };
+  const reports = new Map<string, boolean>();
+  const seenDirectories = new Set<string>();
+  let partial = false;
+  let inspected = 0;
+  const recent = (info: { mtimeMs: number; ctimeMs: number }) =>
+    info.mtimeMs > options.startedAtMs &&
+    info.ctimeMs > options.startedAtMs &&
+    (options.finishedAtMs === undefined ||
+      Math.max(info.mtimeMs, info.ctimeMs) <= options.finishedAtMs);
+  const consider = (file: string, recentOnly: boolean) => {
+    try {
+      const info = fs.lstatSync(file);
+      if (!info.isFile() || (recentOnly && !recent(info)) || reports.has(file)) return;
+      if (reports.size >= MAX_FILES) {
+        partial = true;
+        return;
+      }
+      reports.set(file, recentOnly);
+    } catch {}
+  };
+  const walk = (directory: string, depth: number, recentOnly: boolean, pattern: RegExp) => {
+    if (inspected >= 10_000 || seenDirectories.has(directory)) return;
+    let handle;
+    try {
+      if (!inside(directory) || fs.realpathSync(directory) !== directory) return;
+      handle = fs.opendirSync(directory);
+      seenDirectories.add(directory);
+      for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+        if (++inspected > 10_000) {
+          partial = true;
+          break;
+        }
+        const full = path.join(directory, entry.name);
+        if (entry.isFile() && pattern.test(entry.name)) consider(full, recentOnly);
+        else if (entry.isDirectory() && depth > 0 && !["node_modules", ".git"].includes(entry.name))
+          walk(full, depth - 1, recentOnly, pattern);
+      }
+    } catch {
+      // A default report directory need not exist.
+    } finally {
+      try {
+        handle?.closeSync();
+      } catch {}
+    }
+  };
+  walk(reportDir, 4, false, /\.xml$/i);
+  // Explicit per-command reports take precedence over shared runner defaults.
+  if (reports.size === 0) {
+    for (const [folder, depth] of [
+      ["target/surefire-reports", 1],
+      ["target/failsafe-reports", 1],
+      ["build/test-results", 3],
+      ["test-results", 1],
+      ["reports", 1],
+    ] as const)
+      walk(path.join(cwd, folder), depth, true, /\.xml$/i);
+    walk(cwd, 0, true, /^(?:TEST-.+|.*junit.*|test-results?|report)\.xml$/i);
+  }
+  let totalBytes = 0;
+  for (const [file, recentOnly] of [...reports].sort(([a], [b]) => a.localeCompare(b))) {
+    const xml = withArtifact(
+      file,
+      Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - totalBytes),
+      req,
+      (fd, info) => {
+        if (recentOnly && !recent(info)) return "";
+        totalBytes += info.size;
+        return readArtifact(fs, fd, info.size)?.toString("utf8") ?? null;
+      },
+    );
+    if (xml === null) {
+      partial = true;
+      continue;
+    }
+    if (!/<testcase\b/.test(xml)) continue;
+    const reporterCwd = withArtifact(file + ".cwd", 4096, req, (fd, info) =>
+      readArtifact(fs, fd, info.size)?.toString("utf8"),
+    );
+    const base =
+      typeof reporterCwd === "string" && path.isAbsolute(reporterCwd) && inside(reporterCwd)
+        ? reporterCwd
+        : cwd;
+    options.parseJUnit(xml, Infinity, (test) => {
+      if (test.file && (path.isAbsolute(test.file) || /[/\\]|\.[a-z]{1,6}$/i.test(test.file))) {
+        const native = test.file.replace(/\\/g, path.sep);
+        const resolved = path.resolve(base, native);
+        if (inside(resolved)) test.file = path.relative(root, resolved).split(path.sep).join("/");
+      }
+      record(test);
+    });
+  }
+  if (order === 0) {
+    summary.source = "output";
+    const output =
+      typeof options.consoleCases === "function"
+        ? options.consoleCases()
+        : { tests: options.consoleCases, partial: false };
+    partial ||= output.partial;
+    for (const test of output.tests) record(test);
+  }
+  if (partial) summary.partial = true;
+  if (order === 0 && !partial) return null;
+
+  const kept = failed;
+  let used = failedBytes;
+  for (const candidate of other) {
+    if (kept.length >= MAX_TESTS) break;
+    if (used + candidate.bytes > maxTestsBytes) continue;
+    kept.push(candidate);
+    used += candidate.bytes;
+  }
+  const tests = kept.sort((a, b) => a.order - b.order).map(({ test }) => test);
+  const counted = summary.passed + summary.failed + summary.skipped;
+  const listed = tests.reduce((sum, test) => sum + (test.count ?? 1), 0);
+  const omitted = Math.min(Number.MAX_SAFE_INTEGER, counted - listed);
+  return { version: 1, summary, tests, omitted };
 }

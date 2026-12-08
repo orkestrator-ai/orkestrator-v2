@@ -454,7 +454,10 @@ export async function stopTrackedRuntimeProcesses(
   }
 
   for (const name of RUNTIME_PROCESS_NAMES) {
-    signalTrackedRuntimeProcess(status, name, "SIGTERM", control);
+    // During startup the Vite slot can hold the build pipeline. Kill that
+    // group together so a shell exiting first cannot leave a build behind.
+    const signal = name === "vite" && status.status !== "ready" ? "SIGKILL" : "SIGTERM";
+    signalTrackedRuntimeProcess(status, name, signal, control);
   }
   let survivors = await waitForTrackedRuntimeExit(status, 5_000, control);
   if (survivors.length === 0) return [];
@@ -520,6 +523,15 @@ export function rendererDevServerEnv(
   };
   if (env.NODE_ENV === "production") delete env.NODE_ENV;
   return env;
+}
+
+/**
+ * The renderer server's `bun` arguments: the Vite dev server, or with
+ * `--production-renderer` `vite preview` over the bundle `vite build` wrote
+ * (it reads the same port, host and instance header from `vite.config.ts`).
+ */
+export function rendererServerCommand(args: Pick<DevArguments, "productionRenderer">): string[] {
+  return args.productionRenderer ? ["run", "preview"] : ["run", "dev"];
 }
 
 export type ProfileSeedDependencies = {
@@ -1124,14 +1136,24 @@ export async function startDevelopment(
 
   let vite: ChildProcess | null = null;
   let electron: ChildProcess | null = null;
+  let buildingRenderer = false;
   let shuttingDown = false;
-  const writeStatus = async (updates: Partial<RuntimeStatusManifest>) => {
+  let pendingStatusWrite = Promise.resolve();
+  const writeStatus = (updates: Partial<RuntimeStatusManifest>) => {
     status = { ...status, ...updates, updatedAt: new Date().toISOString() };
-    await (dependencies.writeStatus ?? atomicWriteJson)(statusPath, status);
+    const snapshot = status;
+    pendingStatusWrite = pendingStatusWrite
+      .catch(() => undefined)
+      .then(() => (dependencies.writeStatus ?? atomicWriteJson)(statusPath, snapshot));
+    return pendingStatusWrite;
   };
   const shutdown = async (finalStatus: "stopped" | "failed", error?: unknown) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (buildingRenderer) {
+      // Stop the build shell and its descendants together.
+      killOwnedChild(vite, "vite", "SIGKILL", signalOwnedChild);
+    }
     await writeStatus({
       status: "stopping",
       ...(error ? { error: error instanceof Error ? error.message : String(error) } : {}),
@@ -1139,26 +1161,76 @@ export async function startDevelopment(
     await stopLauncherChildren({ electron, vite });
     await writeStatus({ status: finalStatus });
   };
-  process.once("SIGINT", () => void shutdown("stopped").then(() => process.exit(130)));
-  process.once("SIGTERM", () => void shutdown("stopped").then(() => process.exit(143)));
+  const onInterrupt = () => void shutdown("stopped").then(() => process.exit(130));
+  const onTerminate = () => void shutdown("stopped").then(() => process.exit(143));
+  process.once("SIGINT", onInterrupt);
+  process.once("SIGTERM", onTerminate);
 
+  const rendererOutDir = args.productionRenderer
+    ? path.join(profile.runtimeDir, "renderer-dist")
+    : undefined;
+  const viteLog = path.join(profile.logDir, "vite.log");
   try {
     await Promise.all([
-      truncate(path.join(profile.logDir, "vite.log"), 0).catch(() => undefined),
+      truncate(viteLog, 0).catch(() => undefined),
       truncate(path.join(profile.logDir, "electron.log"), 0).catch(() => undefined),
     ]);
     let viteTail: () => string = () => "";
     let viteExited: Promise<ChildExit> | null = null;
-    for (let attempt = 1; ; attempt += 1) {
-      const rendererInstance = crypto.randomUUID();
-      vite = (dependencies.spawn ?? spawn)("bun", ["run", "dev"], {
+    if (shuttingDown) return;
+    if (rendererOutDir) {
+      console.log("Building the production renderer (vite build)...");
+      buildingRenderer = true;
+      // The build and preview run in sequence and share the tracked Vite slot.
+      const build = (vite = (dependencies.spawn ?? spawn)("bun", ["run", "build"], {
         cwd: webRoot,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: rendererDevServerEnv(launchEnv, profile, rendererInstance),
+        env: {
+          ...rendererDevServerEnv(launchEnv, profile, "production-build"),
+          NODE_ENV: "production",
+          ORKESTRATOR_RENDERER_OUT_DIR: rendererOutDir,
+        },
+      }));
+      const buildFinished = new Promise<ChildExit | Error>((resolve) => {
+        build.once("error", resolve);
+        // The log tail includes output still in the pipes at "exit".
+        build.once("close", (code, signal) => resolve({ code, signal }));
+      });
+      attachLog(build, viteLog);
+      const buildTail = outputTail(build);
+      if (build.pid) {
+        await writeStatus({
+          pids: { ...status.pids, vite: build.pid },
+          processStartTimes: { ...status.processStartTimes, vite: childStartTime(build) },
+        });
+      }
+      const built = await buildFinished;
+      if (shuttingDown) return;
+      if (built instanceof Error || built.code !== 0) {
+        const reason =
+          built instanceof Error
+            ? built.message
+            : `code ${built.code ?? "unknown"}, signal ${built.signal ?? "none"}`;
+        throw new Error(withOutputTails(`Renderer build failed (${reason})`, { Build: buildTail }));
+      }
+      buildingRenderer = false;
+      vite = null;
+    }
+    for (let attempt = 1; ; attempt += 1) {
+      if (shuttingDown) return;
+      const rendererInstance = crypto.randomUUID();
+      vite = (dependencies.spawn ?? spawn)("bun", rendererServerCommand(args), {
+        cwd: webRoot,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...rendererDevServerEnv(launchEnv, profile, rendererInstance),
+          ...(rendererOutDir ? { ORKESTRATOR_RENDERER_OUT_DIR: rendererOutDir } : {}),
+        },
       });
       viteExited = childExit(vite);
-      attachLog(vite, path.join(profile.logDir, "vite.log"));
+      attachLog(vite, viteLog);
       viteTail = outputTail(vite);
       if (!vite.pid) throw new Error("Vite failed to start");
       await writeStatus({
@@ -1184,6 +1256,7 @@ export async function startDevelopment(
       await writeStatus({ rendererUrl });
     }
 
+    if (shuttingDown) return;
     const platform = dependencies.platform ?? process.platform;
     const headlessInputs = {
       flavor,
@@ -1324,8 +1397,12 @@ export async function startDevelopment(
           ),
     );
   } catch (error) {
+    if (shuttingDown) return;
     await shutdown("failed", error);
     throw error;
+  } finally {
+    process.off("SIGINT", onInterrupt);
+    process.off("SIGTERM", onTerminate);
   }
 }
 

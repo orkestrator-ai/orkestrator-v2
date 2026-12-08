@@ -1,3 +1,4 @@
+import { useRecentPaneLayoutPrefetch } from "@/hooks/useRecentPaneLayoutPrefetch";
 import {
   startTransition,
   useCallback,
@@ -107,6 +108,7 @@ function warnMultiReviewRestoreFailed(environmentId: string, error: unknown): vo
  * prompt queues and its reviews the leaf's workflows (plan item 4007).
  */
 export function useNodeBootHydration(scope: NodeScope): void {
+  useRecentPaneLayoutPrefetch(scope);
   const environments = useEnvironmentStore((state) => state.environments);
   const promptQueueSources = useMemo(() => createPromptQueueSources(scope), [scope]);
   const hydratePromptQueues = useCallback(

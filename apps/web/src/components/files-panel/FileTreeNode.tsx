@@ -1,5 +1,6 @@
 import { memo, useState, type DragEvent, type MouseEvent } from "react";
 import {
+  ArrowLeftRight,
   ChevronRight,
   Copy,
   FilePlus,
@@ -23,6 +24,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { copyFilePath } from "./copy-file-path";
+import { useFileSyncAcrossMachines } from "./file-sync/FileSyncContext";
 import {
   isDroppedDirectoryEntry,
   type DroppedDirectoryEntry,
@@ -138,6 +140,7 @@ export const FileTreeNode = memo(function FileTreeNode({
   const isLoadingContents = useFilesPanelStore((state) => state.loadingFolders.includes(item.path));
   const failedContents = useFilesPanelStore((state) => state.failedFolders.includes(item.path));
   const retryFolderLoad = useFilesPanelStore((state) => state.retryFolderLoad);
+  const syncAcrossMachines = useFileSyncAcrossMachines();
   const isFolder = item.isDirectory;
   const [isDragOver, setIsDragOver] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -429,6 +432,12 @@ export const FileTreeNode = memo(function FileTreeNode({
           <ContextMenuItem onSelect={() => onReveal(item.path)}>
             <FolderOpen />
             Reveal in file manager
+          </ContextMenuItem>
+        )}
+        {syncAcrossMachines && (
+          <ContextMenuItem onSelect={() => syncAcrossMachines(item.path)}>
+            <ArrowLeftRight />
+            Sync across machines…
           </ContextMenuItem>
         )}
         {onRevert && changedPaths.has(item.path) && (

@@ -49,7 +49,7 @@ The repository-wide guards that need no build run in one fast stage,
 `mise run guards` (`scripts/guards.ts`; testing guide, "Guards"): the source
 guards below, the DOM absence scan, inheritance chains, test suite ownership,
 the raw-console directive scan, the [retired to-do citation](#retired-to-do-citations)
-scan, and the flaky-test index, to-do index and
+scan, the patched-dependency install check, and the flaky-test index, to-do index and
 number-claim checks (`tests/unit/flaky-tests-index.test.ts`,
 `tests/unit/todo-index.test.ts`, `tests/unit/number-claims.test.ts`). `mise run
 test` runs that stage first, so review preparation hears about a broken guard

@@ -98,11 +98,12 @@ describe("change-tracking architecture boundaries", () => {
       for (const [pattern, label] of forbidden) {
         if (pattern.test(source)) offenders.push(`${rel(path)}: ${label}`);
       }
-      // The editable save-conflict view compares a renderer-owned draft with
-      // a disk snapshot. It never supplies a backend change projection.
+      // These previews render two snapshots but never supply change statistics.
+      // File sync counts and authorizes writes using backend-verified fingerprints.
       if (
         /<DiffEditor\b/.test(source) &&
-        rel(path) !== "apps/web/src/components/terminal/FileConflictDiff.tsx"
+        rel(path) !== "apps/web/src/components/terminal/FileConflictDiff.tsx" &&
+        rel(path) !== "apps/web/src/components/files-panel/file-sync/FileSyncDiffPreview.tsx"
       ) {
         offenders.push(`${rel(path)}: client-side two-buffer diffing`);
       }

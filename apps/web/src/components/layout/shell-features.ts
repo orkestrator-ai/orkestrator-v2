@@ -12,6 +12,9 @@
  * second slower despite carrying fewer bytes; one boundary keeps it at 135
  * and the load time level. On ordinary connections the startup idle list
  * preloads the shared chunk. Reduced-data connections wait for user intent.
+ * Since the startup closure ships as a few grouped chunks
+ * (`vite-plugin-startup-chunks.ts`), those shared modules join the startup
+ * groups instead; one boundary still keeps the five features one lazy chunk.
  */
 export { BugReportSheetHost } from "@/components/bug-report/BugReportSheet";
 export { ProjectCopyDialog } from "@/components/federation/ProjectCopyDialog";

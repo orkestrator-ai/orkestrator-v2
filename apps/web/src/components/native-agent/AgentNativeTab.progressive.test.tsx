@@ -135,7 +135,9 @@ mock.module("@/lib/backend", () => ({
     environmentId: identity.environmentId,
     agent: identity.platform,
   }),
-  adoptNativeAgentSession: async () => adoptionRead?.() ?? {},
+  adoptNativeAgentSession: async (
+    input: Parameters<typeof realBackendSnapshot.adoptNativeAgentSession>[0],
+  ) => adoptionRead?.() ?? input,
   resumeNativeAgentSession: resumeSessionMock,
   getNativeAgentAuthStatus: async () => authStatusRead?.() ?? { authenticated: false },
   getAgentAccountLogin: async () => accountLogin,

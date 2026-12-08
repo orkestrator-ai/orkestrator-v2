@@ -40,6 +40,9 @@ mise run timing:interactions -- --self-test
 # The environment-switch measurement (below) instead of the list
 mise run timing:interactions -- --environment-switch --runs 3
 
+# Either mode against a production renderer build instead of the dev server
+mise run timing:interactions -- --environment-switch --production-renderer --runs 5
+
 # Through test:logged, as validation records it
 mise run test:logged -- --name interaction-timing -- mise run timing:interactions
 ```
@@ -51,7 +54,10 @@ Each command:
 
 1. starts a disposable profile, `qa-interaction-timing-<id>`, with
    `--fixture --headless --no-agent-credentials --no-host-seed
-   --agent-platforms claude` and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+   --agent-platforms claude` and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`,
+   adding `--production-renderer` when that option is given (the profile
+   builds the renderer and serves the bundle with `vite preview`; see
+   [agent-testing.md](agent-testing.md#a-production-renderer---production-renderer)).
    `--no-host-seed` means the profile downloads its Claude toolchain and reads
    nothing from the production data directory;
 2. runs `e2e/agent-testing/interaction-timing.spec.ts` with
@@ -184,7 +190,11 @@ For every switch it records:
   fill lines it was left on (**scroll kept**).
 
 Heap is `Runtime.getHeapUsage` after `HeapProfiler.collectGarbage`, with the
-DOM node and listener counts from `Performance.getMetrics`. The first run
+DOM node and listener counts from `Performance.getMetrics`. Each reading
+also records a separate main document tree count (`mainDocumentDomNodes`),
+which excludes shadow trees and iframe documents. Chromium's `Nodes` can
+include connected nodes outside that tree as well as retained detached nodes.
+Use heap snapshot retainers to identify detached nodes. The first run
 saves screenshots of `switch-a`'s first terminal before it is left and after
 each switch back, beside the report as `<report>-frames/`. The fixture shell
 prompt is set to `$ ` so they show no user or host name.
@@ -213,7 +223,8 @@ and the timing harness.
 - `host`: host name, platform, kernel release, architecture, CPU count and
   model, memory, and the load average at the start and end;
 - `browser` (Chromium's version, headless), `viewport` (1440×900), `renderer`
-  (the `dev:test` Vite server's unbundled modules);
+  (the `dev:test` Vite server's unbundled modules, or the production bundle
+  with `--production-renderer`);
 - `profile`: the profile's name and its `dev:test` flags;
 - `runs`, `mode` (`normal`, `slow-link`, `self-test`, `environment-switch` or
   `environment-switch-slow-link`) and `slowLink`;
@@ -239,10 +250,14 @@ screenshots off, and pass through the artifact sanitizer.
 
 ## Limitations
 
-- The renderer is the `dev:test` Vite dev server, which serves unbundled
-  modules. A first use loads many small modules rather than a production
-  chunk, so cold figures (and slow-link cold figures above all) are larger
-  than a packaged build's. Compare runs with each other, not with production.
+- By default the renderer is the `dev:test` Vite dev server, which serves
+  unbundled modules with development React. A first use loads many small
+  modules rather than a production chunk, so cold figures (and slow-link
+  cold figures above all) are larger than a packaged build's, and renders
+  are slower: a switch back to an environment measured 362 ms there and
+  138 ms with `--production-renderer` (ui-performance 3001). Compare runs on
+  the same renderer only, and use `--production-renderer` for figures that
+  stand for a packaged build.
 - "Rendered" means the result's element has a layout box and is visible.
   Fully transparent elements and elements under fully transparent ancestors
   do not qualify. Terminal switches require a fixture marker in the active

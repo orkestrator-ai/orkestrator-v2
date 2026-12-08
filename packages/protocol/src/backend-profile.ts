@@ -244,6 +244,14 @@ export const BACKEND_CAPABILITIES = {
    * leaf that advertises it and tells the user to update any other.
    */
   ticketSync: "ticket-sync",
+  /**
+   * Syncing a file across machines (`@orkestrator/protocol/file-sync`):
+   * `begin_node_file_write` honours `expectedSha256`, refusing to replace a
+   * file that changed since the user compared it. An older node would ignore
+   * the key and overwrite, so a command node lists a machine without this as
+   * needing an update and never syncs a file to it.
+   */
+  nodeFileSync: "node-file-sync",
 } as const;
 
 const MAX_CAPABILITIES = 64;

@@ -726,6 +726,8 @@ export function SharedNativeAgentController({
     nativeComposePersistence(composeDrafts),
     "agent-native",
     composeScope,
+    undefined,
+    () => Boolean(paneLayouts.getState().findPaneWithTab(tabId, data.environmentId)),
   );
   const addTranscriptAnnotation = useCallback(
     (selectedText: string): TranscriptAnnotation | null => {

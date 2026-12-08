@@ -16,6 +16,12 @@ export { bridgeRemoteCoordinatorEvents, NodeCoordinatorRemote } from "./node-coo
 export type { NodeFileTransfer } from "./node-file-transfer.js";
 export { parseNodeFileScope, seedFilesDir } from "./node-files.js";
 export {
+  parseFileSyncNodeIds,
+  parseFileSyncPath,
+  parseFileSyncSource,
+  parseFileSyncTargets,
+} from "./node-file-sync.js";
+export {
   NodeOutcomeUnknownError,
   NodeUnavailableError,
   type ContractEnvelope,

@@ -1,3 +1,4 @@
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import type { CoordinatorOpeningPrompt } from "./startup-prompt-preview";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { parseCommandToken } from "@orkestrator/protocol/agent-slash-commands";
@@ -608,6 +609,8 @@ export function UnassignedNativeAgentComposer({
     undefined,
     composeScope,
     applyInitialPreselect,
+    () =>
+      Boolean(composeScope.store(paneLayoutStore).getState().findPaneWithTab(tabId, environmentId)),
   );
   useEffect(() => {
     modelCatalogMountedRef.current = true;

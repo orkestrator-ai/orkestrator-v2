@@ -155,6 +155,14 @@ describe("development CLI arguments", () => {
     }
   });
 
+  test("only dev:test serves a production renderer", () => {
+    expect(parseAgentTestArguments(["--fixture"]).productionRenderer).toBeUndefined();
+    expect(parseAgentTestArguments(["--production-renderer"]).productionRenderer).toBe(true);
+    expect(() => parseDevArguments(["--production-renderer"])).toThrow(
+      "only supported by mise run dev:test",
+    );
+  });
+
   test("refuses contradictory headless flags in either order", () => {
     expect(() => parseAgentTestArguments(["--headless", "--no-headless"])).toThrow(
       "cannot be combined",

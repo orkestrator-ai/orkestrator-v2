@@ -600,14 +600,30 @@ process, in about four seconds: the source-guard ratchet against
 `tests/source-guards/baseline.json` and the checks that each production-source
 guard still reaches its files, the DOM absence scan, project-class inheritance
 chains, test suite ownership, the raw-console directive scan, the retired to-do
-citation scan, and the flaky-test, to-do and number-claim register tests
+citation scan, the patched-dependency install check, and the flaky-test, to-do
+and number-claim register tests
 (run alongside the scans in Bun children grouped by preload). The scans
 share one `git ls-files -co --exclude-standard` listing, one read per file and,
 for the source guards, one parse per file. On failure each guard prints its
 problems and what to do, and the command exits non-zero. `--only <id>`
 (repeatable) narrows it.
 
-These checks of the real repository run only there. The guards' fixture tests
+The patched-dependency check (`patched-dependencies`,
+`tests/source-guards/patched-dependencies.ts`) is the one guard that reads the
+install rather than the sources. `bun.lock` names a patch by its path only, so
+a change to a file under `patches/` changes no lockfile line, and a checkout
+that installed before merging such a change keeps the old patched copy until
+it runs `bun install` again. Its tests of the patched behaviour then fail there
+and nowhere else, including when the file runs alone (flake
+[10202](../tests/flaky-tests/native-agents-and-transcripts/10202-virtuoso-upward-hold-stale-patched-install.md)).
+The check reads linked installs, verifies exact version pins and checks each
+patched hunk at its target lines, including surrounding context. It also checks
+that files deleted by a patch are absent. The remedy is
+`mise exec -- bun install`. The focused runner (`mise run test:files`) checks
+the selected suites' installs before launching Bun. Refresh dependencies after
+a patch change before running other test files directly with Bun.
+
+The guards' fixture tests
 stay in the unit suite (`tests/unit/source-guards.test.ts`,
 `dom-absence-scan.test.ts`, `inheritance-chains.test.ts`, `raw-console.test.ts`,
 `retired-todo-citations.test.ts`, `test-suite-ownership.test.ts` and the guard-specific ones), and the root group

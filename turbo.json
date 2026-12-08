@@ -33,6 +33,20 @@
       "env": ["ORKESTRATOR_BUILD_COMMIT"],
       "outputs": ["dist/**"]
     },
+    "@orkestrator/web#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!**/__snapshots__/**",
+        "!tests/**",
+        "!test-fixtures/**",
+        "!tsconfig.test.json"
+      ],
+      "env": ["ORKESTRATOR_STARTUP_CHUNK_GROUPS"],
+      "outputs": ["dist/**"]
+    },
     "typecheck": {
       "dependsOn": ["^typecheck"],
       "outputs": []

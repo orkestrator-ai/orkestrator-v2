@@ -526,4 +526,11 @@ initial navigation is pending. Preserve all of these invariants in both runtime
 bundles when regenerating the patch. Regenerate with `bun patch
 react-virtuoso@<version>`, reapply the same edits, `bun patch --commit`, then
 make sure `node_modules/react-virtuoso` is the store symlink again (the edit
-copy otherwise shadows it for root tests).
+copy otherwise shadows it for root tests). A patch change is not in `bun.lock`,
+so every other checkout keeps the old patched copy until it runs `bun install`
+again, and there the cases that pin the change fail even alone (flake
+[10202](../tests/flaky-tests/native-agents-and-transcripts/10202-virtuoso-upward-hold-stale-patched-install.md));
+the `patched-dependencies` check reports it in the guard stage, in
+`mise run test:files`, and when the cancellation test runs directly. For a
+standalone run after a patch change, refresh dependencies with
+`mise exec -- bun install` before invoking Bun.

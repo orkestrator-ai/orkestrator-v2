@@ -21,6 +21,7 @@ import { useWorktreeSnapshotStore } from "@/stores/worktreeSnapshotStore";
 import { hydrationFreshnessNotice, remoteFreshnessNotice } from "@/lib/view-freshness";
 import { FreshnessIndicator } from "@/components/freshness/FreshnessIndicator";
 import type { ExternalFileDrop } from "@/lib/external-file-drop";
+import { FileSyncAcrossMachinesProvider } from "./file-sync/FileSyncContext";
 
 function resolveLocalFilePath(worktreePath: string, filePath: string): string {
   const separator = worktreePath.includes("\\") && !worktreePath.includes("/") ? "\\" : "/";
@@ -49,6 +50,7 @@ export function FilesPanel() {
     projectScopeProjectId,
     changeEnvironmentId,
     isLocalEnvironment,
+    isAvailable,
     worktreePath,
     containerId,
   } = useFilesPanel();
@@ -194,21 +196,33 @@ export function FilesPanel() {
                 onOpenFile={onOpenFile}
               />
             ) : (
-              <AllFilesView
-                key={JSON.stringify([environmentId, worktreePath])}
-                onReveal={isLocalEnvironment && worktreePath ? revealFile : undefined}
-                onRevert={(path) => requestFileAction("revert", path)}
-                onDelete={(path) => requestFileAction("delete", path)}
-                onDeleteFolder={(path) => requestFileAction("delete-folder", path)}
-                onMove={moveFileInTree}
-                onCopyFiles={copyFilesIntoTree}
-                onCreateFolder={createFolder}
-                onCreateFile={createFile}
-                onRename={renameFile}
-                movePending={fileActionPending !== null}
-                onOpenFile={onOpenFile}
-                workspace={{ containerId, worktreePath }}
-              />
+              <FileSyncAcrossMachinesProvider
+                role={scope.role}
+                nodeId={scope.nodeId}
+                scope={
+                  projectScopeProjectId
+                    ? { projectId: projectScopeProjectId }
+                    : environmentId && isAvailable
+                      ? { environmentId }
+                      : null
+                }
+              >
+                <AllFilesView
+                  key={JSON.stringify([environmentId, worktreePath])}
+                  onReveal={isLocalEnvironment && worktreePath ? revealFile : undefined}
+                  onRevert={(path) => requestFileAction("revert", path)}
+                  onDelete={(path) => requestFileAction("delete", path)}
+                  onDeleteFolder={(path) => requestFileAction("delete-folder", path)}
+                  onMove={moveFileInTree}
+                  onCopyFiles={copyFilesIntoTree}
+                  onCreateFolder={createFolder}
+                  onCreateFile={createFile}
+                  onRename={renameFile}
+                  movePending={fileActionPending !== null}
+                  onOpenFile={onOpenFile}
+                  workspace={{ containerId, worktreePath }}
+                />
+              </FileSyncAcrossMachinesProvider>
             )}
           </ScrollArea>
         </>

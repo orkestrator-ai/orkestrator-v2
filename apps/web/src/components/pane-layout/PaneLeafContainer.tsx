@@ -1,3 +1,4 @@
+import { presentedPaneTabs, usePendingAgentTabCloses } from "./close-agent-tab";
 import {
   memo,
   useCallback,
@@ -194,13 +195,16 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
   const launchHasPaneFocus =
     activePaneId === pane.id && launches.some((entry) => entry.focused && !entry.arrived);
   const isActive = paneIsActive && !launchHasPaneFocus;
+  const launchScope = useNodeScope();
+  const pendingAgentCloses = usePendingAgentTabCloses(launchScope);
+  const { activeTabId } = presentedPaneTabs(pane, environmentId, pendingAgentCloses);
   // Once the tab is here it shows, but the backend may still be starting it.
   const shimmeringLaunch =
     (activePaneId === pane.id
       ? launches.find((entry) => entry.focused && !entry.arrived)
-      : undefined) ?? launches.find((entry) => entry.tabId === pane.activeTabId && !entry.settled);
+      : undefined) ?? launches.find((entry) => entry.tabId === activeTabId && !entry.settled);
   const contentTabs = showContents ? pane.tabs : [];
-  const selectedTabId = launchHasPaneFocus ? shimmeringLaunch?.tabId : pane.activeTabId;
+  const selectedTabId = launchHasPaneFocus ? shimmeringLaunch?.tabId : activeTabId;
   useEffect(() => preloadAgentNativeTab(), []);
   const containerRef = useRef<HTMLDivElement>(null);
   const [tabRefreshRequestIds, setTabRefreshRequestIds] = useState(() => new Map<string, number>());
@@ -213,7 +217,6 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
   // Pane host for terminal rendering (tab targets are moved here)
   const portalHostRef = useRef<HTMLDivElement>(null);
   const terminalNodeId = useTerminalPortalNodeId();
-  const launchScope = useNodeScope();
   const { registerPaneHost, unregisterPaneHost } = useTerminalPortalStore(
     useShallow((state) => ({
       registerPaneHost: state.registerPaneHost,
@@ -377,7 +380,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
 
         {/* File and OpenCode native tabs render directly (no portal needed) */}
         {contentTabs.map((tab) => {
-          const isTabActive = tab.id === pane.activeTabId;
+          const isTabActive = tab.id === activeTabId;
           const isTabLaidOut = isTabActive && (isActive || hiddenByLayout);
 
           // File viewer tabs

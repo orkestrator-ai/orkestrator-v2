@@ -6,7 +6,10 @@ import {
 import { backendForScope } from "@/lib/backend/scope-backend";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { appCommandScope, defineScopedSlot } from "@/lib/node-scope-slots";
-import { applyMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
+import {
+  applyMultiReviewWorkflowsForEnvironment,
+  trackMultiReviewEnvironmentList,
+} from "@/lib/multi-review-persistence";
 import {
   applyPromptQueuesForEnvironment,
   type PromptQueueSource,
@@ -213,18 +216,22 @@ export async function hydrateBootPromptQueues(
  * Boot restore of one environment's Multi Review workflows, through its
  * node's batcher, into that node's store. Same result as
  * `hydrateMultiReviewWorkflowsForEnvironment`, which stays the single read
- * for callers that need one environment now.
+ * for callers that need one environment now. The read is recorded, so the
+ * environment's first pane-layout hydration reuses it instead of listing the
+ * workflows again (`ensureMultiReviewWorkflowsForEnvironment`).
  */
 export async function hydrateBootMultiReviewWorkflows(
   environmentId: string,
   batcher: EnvironmentHydrationBatcher = environmentHydrationFor(),
   scope: NodeScope = appCommandScope(),
 ): Promise<MultiReviewWorkflow[]> {
-  return hydrationActivity.track(async () =>
+  const read = hydrationActivity.track(async () =>
     applyMultiReviewWorkflowsForEnvironment(
       environmentId,
       await batcher.multiReviewWorkflows(environmentId),
       scope,
     ),
   );
+  trackMultiReviewEnvironmentList(environmentId, read, scope);
+  return read;
 }

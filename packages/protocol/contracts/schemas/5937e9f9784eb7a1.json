@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:5937e9f9784eb7a11edecff08a056a1d1087ca6dc51d7a49dd4cb86483b6dfa9",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "executable": {
+          "type": "boolean"
+        },
+        "expectedSha256": {},
+        "overwrite": {},
+        "path": {},
+        "scope": {},
+        "sha256": {},
+        "size": {}
+      },
+      "type": "object"
+    }
+  }
+}

@@ -1494,12 +1494,12 @@ describe("DraggableTab tab semantics", () => {
     expect(onKeyDown).not.toHaveBeenCalled();
   });
 
-  test("Space stays with the sortable", () => {
+  test("Space picks up the selected tab", () => {
     const onSelect = mock(() => {});
     const onKeyDown = mock((_event: unknown) => {});
     sortableListeners = { onKeyDown };
 
-    fireEvent.keyDown(renderKeyboardTab({ onSelect }), { key: " ", code: "Space" });
+    fireEvent.keyDown(renderKeyboardTab({ onSelect, isActive: true }), { key: " ", code: "Space" });
 
     expect(onKeyDown).toHaveBeenCalledTimes(1);
     expect(onSelect).not.toHaveBeenCalled();

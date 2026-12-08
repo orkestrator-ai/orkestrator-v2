@@ -204,6 +204,8 @@ const editorRead = process.argv[4] === "editor";
 // read (no in-memory copy); the final stability check still decides the exit
 // status, so the host discards the copy on any failure.
 const streamRead = process.argv[4] === "stream";
+const nodeFileStat = process.argv[4] === "node-file-stat";
+const nodeFileRead = process.argv[4] === "node-file-read";
 const editorLimitLabel = process.argv[5] || String(limit) + " bytes";
 function writeAll(buffer) {
   let offset = 0;
@@ -268,6 +270,27 @@ function main() {
         : "File exceeds the attachment size limit");
     }
     ${afterInitialValidationForTest}
+    if (nodeFileStat || nodeFileRead) {
+      const hash = nodeFileStat ? require("node:crypto").createHash("sha256") : null;
+      const offset = nodeFileStat ? 0 : Number(process.argv[5]);
+      const end = nodeFileStat ? initial.size : Math.min(initial.size, offset + Number(process.argv[6]));
+      const buffer = Buffer.alloc(nodeFileStat ? 64 * 1024 : Math.max(0, end - offset));
+      let position = offset;
+      while (position < end) {
+        const count = fs.readSync(fd, buffer, hash ? 0 : position - offset, Math.min(buffer.length, end - position), position);
+        if (count === 0) fail("File changed while it was being read; please try again");
+        hash?.update(buffer.subarray(0, count));
+        position += count;
+      }
+      const final = fs.fstatSync(fd);
+      assertStablePath(final);
+      if (final.size !== initial.size || final.mtimeMs !== initial.mtimeMs || final.ctimeMs !== initial.ctimeMs)
+        fail("File changed while it was being read; please try again");
+      process.stdout.write(JSON.stringify(hash
+        ? { exists: true, size: final.size, sha256: hash.digest("hex"), executable: (final.mode & 0o111) !== 0 }
+        : { size: final.size, contentBase64: buffer.toString("base64"), eof: position >= final.size }));
+      return;
+    }
     const chunks = [];
     let total = 0;
     while (total <= limit) {

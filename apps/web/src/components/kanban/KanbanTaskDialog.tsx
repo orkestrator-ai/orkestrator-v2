@@ -1294,6 +1294,7 @@ export function KanbanTaskDialog({
                     pipelineId={ticketPipeline.id}
                     revision={ticketPipeline.backendRevision}
                     subject="Notes"
+                    source="ticket-notes"
                     inline
                   />
                 ) : !notes.available ? (

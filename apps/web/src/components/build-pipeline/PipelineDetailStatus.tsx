@@ -5,17 +5,23 @@ import {
   isBuildPipelineDetailOmitted,
 } from "@/lib/build-pipeline-persistence";
 import { useNodeScope } from "@/lib/node-scope/providers";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { cn } from "@/lib/utils";
+
+const pipelineLog = createLogger("web.build-pipeline");
+const kanbanLog = createLogger("web.kanban");
 
 /** Mounted while the owning view needs a complete pipeline record. */
 export function PipelineDetailStatus({
   pipelineId,
   revision,
+  source = "key-information-tab",
   subject = "build pipeline",
   inline = false,
 }: {
   pipelineId: string;
   revision?: number;
+  source?: "chat-tab" | "review-tab" | "key-information-tab" | "ticket-notes";
   subject?: string;
   inline?: boolean;
 }) {
@@ -39,12 +45,23 @@ export function PipelineDetailStatus({
         if (!result) fail("missing");
         else if (isBuildPipelineDetailOmitted(result)) fail("error");
       },
-      () => fail("error"),
+      (error: unknown) => {
+        if (source === "ticket-notes") {
+          kanbanLog.warn("notes.pipeline-read-failed", { error: formatLogError(error) });
+        } else {
+          pipelineLog.warn("pipeline.hydrate-failed", {
+            source,
+            pipelineId,
+            error: formatLogError(error),
+          });
+        }
+        fail("error");
+      },
     );
     return () => {
       cancelled = true;
     };
-  }, [scope, pipelineId, revision, attempt]);
+  }, [scope, pipelineId, revision, attempt, source]);
 
   const status =
     failure?.scope === scope &&

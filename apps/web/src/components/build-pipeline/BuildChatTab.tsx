@@ -123,7 +123,11 @@ export function BuildChatTab({
 
   if (!pipeline || isBuildPipelineDetailOmitted(pipeline)) {
     return (
-      <PipelineDetailStatus pipelineId={data.pipelineId} revision={pipeline?.backendRevision} />
+      <PipelineDetailStatus
+        pipelineId={data.pipelineId}
+        revision={pipeline?.backendRevision}
+        source="chat-tab"
+      />
     );
   }
 

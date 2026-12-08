@@ -28,7 +28,13 @@ export function PipelineReviewTab({
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const controls = usePipelineControls(pipeline, () => setPinnedId(null));
   if (!pipeline || isBuildPipelineDetailOmitted(pipeline)) {
-    return <PipelineDetailStatus pipelineId={pipelineId} revision={pipeline?.backendRevision} />;
+    return (
+      <PipelineDetailStatus
+        pipelineId={pipelineId}
+        revision={pipeline?.backendRevision}
+        source="review-tab"
+      />
+    );
   }
 
   return (

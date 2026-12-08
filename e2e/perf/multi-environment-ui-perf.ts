@@ -345,7 +345,7 @@ export async function watchWindow(
       const controller = new AbortController();
       const abortTimer = setTimeout(
         () => controller.abort(),
-        Math.max(0, deadline - performance.now()),
+        Math.max(0, Math.ceil(deadline - performance.now())),
       );
 
       const timerLagMs: number[] = [];
@@ -353,13 +353,14 @@ export async function watchWindow(
         // The first tick was due relative to the start, even if startup
         // stalled before the renderer could arm the timer.
         let due = Math.min(start + timerIntervalMs, deadline);
+        let observed: number;
         do {
-          await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - performance.now())));
-          const observed = performance.now();
+          const delay = Math.max(0, Math.ceil(due - performance.now()));
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          observed = performance.now();
           timerLagMs.push(Math.max(0, observed - due));
-          if (observed >= deadline) break;
           due = Math.min(observed + timerIntervalMs, deadline);
-        } while (true);
+        } while (observed < deadline);
       })();
       const invokeMs: Array<number | null> = [];
       const invokes = (async () => {

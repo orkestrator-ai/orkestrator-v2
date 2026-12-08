@@ -243,7 +243,7 @@ describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
         window.fetch = (async () => {
           probe.requests++;
           return new Response("[]");
-        }) as typeof window.fetch;
+        }) as unknown as typeof window.fetch;
         const request = window.requestAnimationFrame.bind(window);
         let stalled = false;
         // watchWindow asks for its first frame right after taking its start.
@@ -284,14 +284,14 @@ describe.skipIf(!CHROMIUM)("in-page deadlines", () => {
           performance.now = () => now() + 40;
           return requestFrame(callback);
         };
-        window.fetch = (_input, init) =>
+        window.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
           new Promise<Response>((_resolve, reject) => {
             init!.signal!.addEventListener("abort", () => {
               probe.aborted = true;
               reject(init!.signal!.reason);
             });
             markStarted();
-          });
+          })) as unknown as typeof window.fetch;
       });
       const watch = watchWindow(page, 80, "project");
       void watch.catch(() => {});

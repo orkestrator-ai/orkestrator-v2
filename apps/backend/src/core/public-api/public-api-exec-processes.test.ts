@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { PublicReceipt } from "@orkestrator/protocol/public-api";
 import type { PublicExecOutputWindow } from "@orkestrator/protocol/public-api-resources";
 import {
   ExecScope,
@@ -11,6 +12,7 @@ import {
   waitStarted,
   waitTerminal,
 } from "./public-api-exec-test-support.js";
+import type { PublicApiHarness } from "./test-support.js";
 
 /**
  * `environment.exec` against real local processes: the environment-side
@@ -41,6 +43,53 @@ function execTest(name: string, run: (scope: ExecScope) => Promise<void>): void 
   });
 }
 
+async function runGatedFixture(
+  harness: PublicApiHarness,
+  requestId: string,
+  start: (input: Record<string, unknown>) => Promise<PublicReceipt>,
+): Promise<PublicReceipt> {
+  const release = path.join(harness.root, "exec-release");
+  let receipt: PublicReceipt | undefined;
+  try {
+    receipt = await start({
+      argv: [
+        "sh",
+        "-c",
+        'attempts=0; while [ ! -e "$RELEASE" ]; do ' +
+          '[ -d "${RELEASE%/*}" ] && [ "$attempts" -lt 600 ] || exit 124; ' +
+          "attempts=$((attempts + 1)); sleep 0.05; done; echo out; echo err >&2; exit 3",
+      ],
+      env: { RELEASE: release },
+      timeoutMs: 30_000,
+    });
+    await fs.writeFile(release, "");
+    return receipt;
+  } catch (error) {
+    // The start might have reached the worker even if we never got a receipt.
+    const operationId =
+      receipt?.operationId ??
+      (
+        await harness.call("run.get", {
+          action: "environment.exec",
+          requestId,
+        })
+      ).receipt?.operationId;
+    // Release even when the reply/assertion failed. If the release write fails,
+    // cancel the exact operation and let the worker reap its command.
+    await fs.writeFile(release, "").catch(async (writeError: unknown) => {
+      if (!operationId) throw writeError;
+      const cancelled = await harness.call(
+        "run.cancel",
+        { operationId },
+        { requestId: `cancel-${requestId}` },
+      );
+      expect(cancelled.ok).toBe(true);
+    });
+    if (operationId) await waitTerminal(harness, operationId);
+    throw error;
+  }
+}
+
 describe("environment.exec", () => {
   execTest("an immediate exit remains authoritative after controller startup", async (scope) => {
     const { harness } = await scope.setup();
@@ -53,12 +102,17 @@ describe("environment.exec", () => {
   });
   execTest("reports the process's own exit status and keeps streams separate", async (scope) => {
     const { harness } = await scope.setup();
-    const started = await exec(harness, "x1", {
-      argv: ["sh", "-c", "echo out; echo err >&2; exit 3"],
+    // The start control answers with the one state it reads after spawning the
+    // worker, and a command that has already exited is reported as completed
+    // (`exec-failed`), not accepted. So the command waits for a file this test
+    // creates only once the start has answered (flake case 0624).
+    const started = await runGatedFixture(harness, "x1", async (input) => {
+      const response = await exec(harness, "x1", input);
+      // The whole response, so a refused start names its error code.
+      expect(response).toMatchObject({ ok: true });
+      return response.receipt!;
     });
-    // The whole response, so a refused start (case 0624) names its error code.
-    expect(started).toMatchObject({ ok: true });
-    const final = await waitTerminal(harness, started.receipt!.operationId);
+    const final = await waitTerminal(harness, started.operationId);
     expect(final.state).toBe("failed");
     expect(final.error?.code).toBe("exec-failed");
     expect(final.execution).toMatchObject({
@@ -68,6 +122,26 @@ describe("environment.exec", () => {
     });
     expect((await output(harness, final.operationId, "stdout")).text).toBe("out\n");
     expect((await output(harness, final.operationId, "stderr")).text).toBe("err\n");
+  });
+
+  execTest("reaps the gated fixture when the start reply is lost", async (scope) => {
+    const { harness } = await scope.setup();
+    let operationId: string | undefined;
+    const failure = new Error("injected failure after worker launch");
+    const result = runGatedFixture(harness, "lost-gated-reply", async (input) => {
+      const started = await exec(harness, "lost-gated-reply", input);
+      expect(started.ok).toBe(true);
+      operationId = started.receipt!.operationId;
+      await waitStarted(harness, operationId);
+      throw failure;
+    });
+    expect(await result.catch((error: unknown) => error)).toBe(failure);
+    const settled = await harness.call("run.get", { operationId: operationId! });
+    expect(settled.receipt?.execution).toMatchObject({
+      state: "failed",
+      exitCode: 3,
+      evidence: "process-exit",
+    });
   });
 
   execTest("preserves argv exactly, with no shell interpretation", async (scope) => {

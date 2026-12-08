@@ -59,8 +59,8 @@ afterEach(async () => {
   );
 });
 
-async function git(cwd: string, args: string[]): Promise<string> {
-  return (await runCommand("git", ["-C", cwd, ...args], { timeoutMs: 30_000 })).stdout.trim();
+async function git(cwd: string, args: string[], timeoutMs = 30_000): Promise<string> {
+  return (await runCommand("git", ["-C", cwd, ...args], { timeoutMs })).stdout.trim();
 }
 
 async function readConfig(file: string, key: string): Promise<string> {
@@ -68,6 +68,20 @@ async function readConfig(file: string, key: string): Promise<string> {
     (result) => result.stdout.trim(),
     () => "",
   );
+}
+
+/** Whether the checkout's fsmonitor daemon reports watching before `timeoutMs` passes. */
+async function daemonWatchingWithin(cwd: string, timeoutMs: number): Promise<boolean> {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) return false;
+    const answer = await git(cwd, ["fsmonitor--daemon", "status"], remaining).catch(() => "");
+    const afterProbe = Math.floor(deadline - performance.now());
+    if (afterProbe <= 0) return false;
+    if (answer.includes("is watching")) return true;
+    await Bun.sleep(Math.min(100, afterProbe));
+  }
 }
 
 /** A repository with one commit and one linked worktree. */
@@ -85,6 +99,22 @@ async function createRepositoryWithWorktree(): Promise<{ project: string; worktr
 }
 
 describe("git fsmonitor", () => {
+  test("a final daemon probe receives only the time left in the poll", async () => {
+    let now = 29_900;
+    spyOn(performance, "now")
+      .mockReturnValueOnce(0)
+      .mockImplementation(() => now);
+    const command = spyOn(shell, "runCommand").mockImplementation(async () => {
+      now = 30_000;
+      throw new CommandFailedError("probe timed out", { timedOut: true });
+    });
+    expect(await daemonWatchingWithin("/fixture", 30_000)).toBe(false);
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledWith("git", ["-C", "/fixture", "fsmonitor--daemon", "status"], {
+      timeoutMs: 100,
+    });
+  });
+
   test("fixture repositories inherit fsmonitor off from the test preload", async () => {
     const { worktree } = await createRepositoryWithWorktree();
 
@@ -279,18 +309,26 @@ describe("git fsmonitor", () => {
       await storage.init();
       const record = await storage.addProject(createProject("remote", project));
       await git(project, ["config", "core.fsmonitor", "true"]);
+      // Each working-tree status read the service makes, and how it ended.
       // Only a timeout on the first porcelain read triggers its fsmonitor-off
-      // fallback. Report that deadline if the daemon is not watching (case 1253).
+      // fallback; report that deadline if the daemon never watches (case 1253).
+      const statusReads: Array<{ fsmonitorDisabled: boolean; timedOut: boolean }> = [];
       const original = shell.runCommand;
       let sawPorcelainRead = false;
       let porcelainTimeout: string | undefined;
       spyOn(shell, "runCommand").mockImplementation(async (command, args = [], options) => {
+        if (!args.includes("status") || args.includes("fsmonitor--daemon")) {
+          return original(command, args, options);
+        }
         const firstPorcelainRead =
           !sawPorcelainRead && command === "git" && args.includes("--porcelain=v2");
         if (firstPorcelainRead) sawPorcelainRead = true;
+        const read = { fsmonitorDisabled: args.includes("core.fsmonitor=false"), timedOut: false };
+        statusReads.push(read);
         try {
           return await original(command, args, options);
         } catch (error) {
+          read.timedOut = error instanceof CommandFailedError && error.timedOut;
           if (
             firstPorcelainRead &&
             error instanceof CommandFailedError &&
@@ -306,10 +344,16 @@ describe("git fsmonitor", () => {
         await expect(git(project, ["fsmonitor--daemon", "status"])).rejects.toThrow();
         const status = await new ProjectGitService(storage).status(record.id);
         expect(status.branch).toBe("main");
-        await expect(
-          git(project, ["fsmonitor--daemon", "status"]),
-          porcelainTimeout,
-        ).resolves.toContain("is watching");
+        // The user's checkout keeps its daemon: the first read consults it.
+        expect(statusReads[0]).toMatchObject({ fsmonitorDisabled: false });
+        // Git starts the daemon itself and may still be bringing it up (on a
+        // loaded macOS host it outlived the service's 10 s read deadline; flake
+        // case 1253), so wait for it to answer instead of assuming it already does.
+        if (!(await daemonWatchingWithin(project, 30_000))) {
+          throw new Error(
+            `fsmonitor daemon not watching 30 s after status; ${porcelainTimeout ?? "initial porcelain status read did not time out"}; status reads: ${JSON.stringify(statusReads)}`,
+          );
+        }
         await expect(
           readConfig(path.join(project, ".git", "config"), "core.fsmonitor"),
         ).resolves.toBe("true");

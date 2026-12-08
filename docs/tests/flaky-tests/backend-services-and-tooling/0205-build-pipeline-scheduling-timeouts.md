@@ -148,3 +148,14 @@ GitHub Actions `lint.yml` "Unit and integration tests" job,
 ## Investigation (2026-11-15, status stays open)
 
 No change. The 2026-10-26 recurrence reported 109,988 ms against a 5 s budget, so the event loop was blocked for well over the new 60 s default (`tests/default-test-timeout.ts`); the default does not cover it and the owner has no explicit timeout or inner deadline to remove. Cause still unconfirmed (a stalled synchronous SQLite commit is a candidate given the earlier fsync analysis).
+
+## Note (2026-12-08, flake sweep): still open
+
+- **CI:** The failed-job logs of 509 failed CI runs from 2026-11-16 to 2026-12-07 (`gh run view --log-failed`) were searched for this case's test names and owning file; neither test failed. The last recorded failure is
+  2026-10-26 (macOS, 109,988 ms).
+- **Tried:** nothing new. The 2026-10-26 duration is consistent with a
+  blocked event loop or SQLite waiting on its 10 s `busy_timeout` per
+  statement, but neither is shown; there is no wait in the test to replace.
+- **Needed:** a recurrence with the backend group's log around the failure
+  (slow-statement or lock-wait lines) or a reproduction holding the
+  database lock from a second connection.

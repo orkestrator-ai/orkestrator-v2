@@ -364,12 +364,6 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
     (`packages/cli/tests/command-surface.test.ts`) and `hook writers serialize
     counters…` ([1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md),
     resolved): fixed by `6302f96c6`.
-  - Readiness probe clipping and renewed wait
-    (`apps/backend/tests/container-readiness.test.ts`):
-    [0230](../environments-and-containers/0230-container-readiness-aggregate-timeouts.md)
-    and
-    [1461](../environments-and-containers/1461-container-readiness-early-probe-count.md)
-    (resolved).
   - Portable stamps no-output watchdog and booting cases
     (`apps/backend/tests/portable-inputs-stamps.test.ts`):
     [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md)
@@ -377,6 +371,15 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   - `bounded test diagnostics > never passes a DOM-producing query result
     directly to toBeNull`: not a flake (a branch test defect, fixed).
 - **Still uncovered:**
+  - `bounded in-container boot wait > a pending shell probe is clipped to
+    the remaining overall deadline` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    exceeded its 1,500 ms elapsed assertion. Track the same symptom in
+    [6600](6600-live-head-preparation-owners-vary-with-load.md).
+  - `bounded in-container boot wait > renews an expired shell wait window
+    and accepts readiness in the next exec` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    failed inside the readiness wait, which has a 2,000 ms budget. Track
+    that test separately in
+    [6624](6624-transcript-list-preparation-related-false-match.md).
   - `LoopbackListenerOwnership on this host > attributes a real 127.0.0.1
     listener and refuses another environment` and the other real-listener
     test (`apps/backend/src/core/previews/listener-ownership.test.ts`) - last
@@ -387,6 +390,7 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   named browser owner. Reran
   `mise run test:files -- apps/backend/src/core/previews/listener-ownership.test.ts`
   alone on `922113751`: 25 pass, 0 fail (0.3 s).
-- **Needed:** an owning case for the listener checker's `lsof` deadline in
+- **Needed:** An owning case or verified repair for each of the recorded boot-wait symptoms.
+  Also needed are an owning case for the listener checker's `lsof` deadline in
   previews-annotations-and-gateway (shared with case 4843), with an isolated
   rerun under load or a fix.

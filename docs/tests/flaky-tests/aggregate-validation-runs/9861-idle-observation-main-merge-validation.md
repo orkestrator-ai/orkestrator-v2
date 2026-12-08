@@ -5,7 +5,7 @@ Current path for the recorded account file is `apps/backend/src/core/agent-accou
 Current path for the relocated file: `apps/backend/src/core/native-agent/service-progressive.test.ts`.
 
 - **ID:** 9861
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-10-21
 - **Merge:** `origin/main` at `d4171748` into `cdb7757b` on `qualify-idle-observation-per-provider-faa8f79fb369`.
 - **Host:** macOS, Apple Silicon, Bun 1.4.3; other worktrees were running repository and browser suites. Host contention is a hypothesis, not an established cause.
@@ -196,21 +196,13 @@ a passing aggregate.
 
 The workspace group of `mise run test:logged -- --name resource-tests -- mise run test` repeated `Electron backend command registry > backend-owned diff statistics > serves the Files panel from the scan the badge already ran` (1586.44 ms). The supposedly empty Git log contained one `status --porcelain=v1 -z --untracked-files=all` command with `--no-optional-locks` and `diff.autoRefreshIndex=false`. The complete unchanged owner passed alone: `mise run test:logged -- --name diff-statistics-owner -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-integration.test.ts --parallel=1 --only-failures` (exit 0, 14.4 seconds logged). Evidence: host temporary artifact `orkestrator-test-run.9oxrhT/workspace-web-backend-desktop-web-public-cli-protocol-toolchain.log`, compressed after aggregate finalization. This confirms an intermittent recurrence; no diff-cache implementation, assertion, deadline or skip changed.
 
-## Resolution (2026-12-08)
+## Sweep note (2026-12-08)
 
-Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
-and covered by owning-group cases.
+The Docker fixture run stopped at the logger's 300 s no-output watchdog.
+The two backend timeouts hit Bun's then-default 5 s budget. The initial
+terminal-resume environment-entry timeout has an owning case.
 
-- **Root cause:** each failure is a flake already tracked by its owning case.
-  The Docker fixture run was stopped by the logger's 300 s no-output
-  watchdog during the rebuild scenario (2026-10-21), not by a test failure,
-  and the two backend timeouts were at Bun's 5 s default budget. The gateway
-  and Electron owners that stayed non-green are tracked by their owning
-  cases; the component owners that the case names all passed alone.
-- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
-  60 s hang watchdog (`tests/default-test-timeout.ts`); none in this change
-  for the owning cases.
-- **Owning cases:**
+- **Covered:**
   - `Electron backend command registry > backend-owned diff statistics >
     serves the Files panel from the scan the badge already ran`
     (`apps/backend/tests/commands-integration.test.ts`):
@@ -227,9 +219,12 @@ and covered by owning-group cases.
     `6302f96c6`; also
     [0160](../backend-services-and-tooling/0160-runtime-env-wiring-and-test-all-aggregate-timeouts.md)
     (resolved).
-  - Independent-window, remote-nickname and terminal-resume Electron cases
-    (`e2e/agent-testing/electron-main.spec.ts`,
-    `e2e/agent-testing/terminal-input-resume-electron.spec.ts`):
+  - Terminal-resume environment-entry visibility timeout
+    (`e2e/agent-testing/terminal-input-resume-electron.spec.ts`):
+    [1320](../electron-and-desktop/1320-terminal-resume-environment-entry-startup.md)
+    (open).
+  - Independent-window and remote-nickname Electron cases
+    (`e2e/agent-testing/electron-main.spec.ts`):
     [0470](../electron-and-desktop/0470-electron-launch-title-timeout-under-load.md)
     (open),
     [0157](../electron-and-desktop/0157-electron-first-window-startup-timeout.md)
@@ -277,8 +272,7 @@ and covered by owning-group cases.
   - Public-exec restart cleanup `EPERM`:
     [0341](../backend-services-and-tooling/0341-public-exec-restart-cleanup-eperm.md)
     (resolved).
-- **Reproduced:** no - sweep closure from the recorded evidence; a raised
-  budget is weaker evidence than a reproduced fix.
-- **Stress:** none run. A new failure of one of these tests is recorded
-  against its owning case (or, with no owning case, as a new case in the
-  owning group).
+- **Still uncovered:**
+  - `e2e/agent-testing/terminal-input-resume-electron.spec.ts`: the owner
+    rerun reached the shell PID poll but observed no PID within five seconds.
+- **Needed:** An Electron owning case or verified fix for the shell PID poll.

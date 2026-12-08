@@ -1,7 +1,7 @@
 # Five-hour account switching branch validation
 
 - **ID:** 5702
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-05
 - **Branch:** `auto-switching-window-b27fbfabc033-r1` at `e480b72d0`, on merge base `00948752f`.
 - **Original command:** `mise run test`, run by review validation with the package-configured workers. The exact worker grant is not in the review package.
@@ -64,21 +64,11 @@ These are not flakes and stay out of this case:
 
 No assertion, timeout or skip changed in any owner.
 
-## Resolution (2026-12-08)
+## Sweep note (2026-12-08)
 
-Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
-and covered by owning-group cases.
+Most failures in the 2026-11-05 run hit Bun's 5 s default under load. The original readiness owner passed alone in 4.9 s.
 
-- **Root cause:** the run of 2026-11-05 took about six times its usual
-  duration; most failures were starved deadlines of Bun's 5 s default budget,
-  each owner passing alone and in the next aggregate. The others (readiness
-  bounds, 60 s entrypoint boots, the hook counter and the empty process
-  group) are flakes tracked by their owning cases. The standalone service
-  install and the register metadata failures are not flakes.
-- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
-  60 s hang watchdog (`tests/default-test-timeout.ts`); none in this change
-  for the owning cases.
-- **Owning cases:**
+- **Covered:**
   - 5 s default timeouts in `tests/unit/workspace-setup-preserve.test.ts` (5),
     `apps/backend/tests/portable-inputs-user-extensions.test.ts` (2),
     `apps/backend/tests/commands-container-exec.test.ts` (credential helper),
@@ -110,12 +100,6 @@ and covered by owning-group cases.
     fixed by `6302f96c6`; also
     [1653](../native-agents-and-transcripts/1653-resume-dialog-archived-restore-timeout.md)
     (resolved).
-  - Readiness bound and renewed wait
-    (`apps/backend/tests/container-readiness.test.ts`):
-    [0230](../environments-and-containers/0230-container-readiness-aggregate-timeouts.md)
-    and
-    [1461](../environments-and-containers/1461-container-readiness-early-probe-count.md)
-    (resolved).
   - Entrypoint boots at the 60 s deadline
     (`apps/backend/tests/portable-inputs-stamps.test.ts`):
     [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md)
@@ -132,8 +116,14 @@ and covered by owning-group cases.
     (`packages/protocol/src/node/standalone-service-install.test.ts`): not a
     flake (fails alone).
   - `tests/unit/flaky-tests-index.test.ts`: not a flake (missing ID lines).
-- **Reproduced:** no - sweep closure from the recorded evidence; a raised
-  budget is weaker evidence than a reproduced fix.
-- **Stress:** none run. A new failure of one of these tests is recorded
-  against its owning case (or, with no owning case, as a new case in the
-  owning group).
+- **Still uncovered:**
+  - `bounded in-container boot wait > a pending shell probe is clipped to
+    the remaining overall deadline` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    exceeded its 1,500 ms elapsed assertion. Track the same symptom in
+    [6600](6600-live-head-preparation-owners-vary-with-load.md).
+  - `bounded in-container boot wait > renews an expired shell wait window
+    and accepts readiness in the next exec` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    failed inside the readiness wait, which has a 2,000 ms budget. Track
+    that test separately in
+    [6624](6624-transcript-list-preparation-related-false-match.md).
+- **Needed:** An owning case or verified repair for each of the recorded boot-wait symptoms.

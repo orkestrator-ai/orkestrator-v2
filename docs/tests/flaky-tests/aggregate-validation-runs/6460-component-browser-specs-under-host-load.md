@@ -1,7 +1,7 @@
 # Environment tab semantics: component browser specs failing under host load
 
 - **ID:** 6460
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-05
 - **Change under test:** to-do 5200, which gives the environment tab strip tab
   semantics (`DraggableTab.tsx`, `DraggableTabBar.tsx`, `PaneLeafContainer.tsx`).
@@ -114,17 +114,11 @@ The aggregate command was `ORKESTRATOR_REVIEW_VALIDATION=1 ORKESTRATOR_VALIDATIO
 
 The isolated owning spec command `ORKESTRATOR_REVIEW_VALIDATION=1 mise run test:logged -- --name address-fill-rule-close-retention-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx --no-install playwright test --config e2e/playwright.config.ts e2e/CloseRetention.spec.ts --workers=1 --retries=0 --output output/address-findings-00005/close-retention-owner` passed in 258.8 s. `mise run flaky:recurrence` confirmed case 6460 is open on the observing base. The tested fix affects the design evidence page and the Claude tmux approval card. The failure occurred in the Grok session resume fixture. The cause remains open.
 
-## Resolution (2026-12-08)
+## Sweep note (2026-12-08)
 
-Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
-owning-group cases.
+The startup-button observations remain covered by case 0471. Two later failures in CloseRetention reached subsequent steps and remain open.
 
-- **Root cause:** each failure is a component-browser flake under host load
-  already tracked by the owning case for its spec (CloseRetention,
-  PipelineFlow, PaneBreakpoint); the strict-mode PaneBreakpoint lookup was a
-  deterministic branch defect fixed in the same change, not a flake.
-- **Fix:** none in this change.
-- **Owning cases:**
+- **Covered:**
   - `closing a … tab keeps the conversation` (`:328`), `a … tab that started
     its own session closes it when a resume replaces it` (`:290`), `closing a
     … tab during a turn stops it and keeps the conversation` (`:432`),
@@ -152,10 +146,6 @@ owning-group cases.
   - `switching panes on a phone keeps each pane's scroll position and the
     terminal's size` (`e2e/PaneBreakpoint.spec.ts`): not a flake (strict-mode
     violation from the branch, fixed in it).
-  - `closing a OpenCode tab during a turn stops it and keeps the
-    conversation` (`e2e/CloseRetention.spec.ts:432`, 2026-11-13, twice):
-    [0471](../web-ui/0471-close-retention-fixture-startup.md) (open; same
-    spec's close/resume record).
   - The 2026-11-13 high-load run's `page.reload` and visibility timeouts in
     MultiReviewFlow, PipelineFlow, SidebarDrag and others:
     [1120](../coordinator-and-multi-review/1120-multireview-flow-parallel-reload-timeouts.md),
@@ -165,11 +155,12 @@ owning-group cases.
   - The sibling failures named in the 2026-11-13 recurrences:
     [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved) and
     [0252](../native-agents-and-transcripts/0252-claude-paused-question-route-disposal.md) (resolved).
-  - `a Grok tab that started its own session closes it when a resume
-    replaces it` (`e2e/CloseRetention.spec.ts:289`, 2026-11-18):
-    [0471](../web-ui/0471-close-retention-fixture-startup.md) (open; the
-    Grok close/resume record for this spec).
-- **Reproduced:** no - sweep closure from the recorded evidence.
-- **Stress:** none run. A new failure of one of these tests is recorded
-  against its owning case (or, with no owning case, as a new case in the
-  owning group).
+- **Still uncovered:**
+  - `closing a OpenCode tab during a turn stops it and keeps the conversation`
+    (`e2e/CloseRetention.spec.ts`), twice on 2026-11-13. The fake vendor did
+    not receive the second, held prompt.
+  - `a Grok tab that started its own session closes it when a resume replaces
+    it` (same spec), 2026-11-18. Session selection succeeded but the restored
+    answer did not appear within the 30 s assertion window.
+- **Tried:** The OpenCode owners passed with one worker. The Grok retry and isolated owner both passed.
+- **Needed:** An owning case or verified repair for each CloseRetention symptom.

@@ -67,10 +67,8 @@ Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main.
   QueuedPromptsDialog, NativeMessage and FilesPanel, runtime-environment
   refresh, EnvironmentSettingsDialog tabs and artifact-sanitizer staging). It
   lists no failure left unresolved.
-- **Fix:** `f65cc0044` (#424, 2026-08-16, in `922113751`) "resolve open flake
-  entries with deterministic waits and budgets" landed every row's fix and
-  this record. `6302f96c6` (#2306) later raised the default test and hook
-  budget to a 60 s hang watchdog (`tests/default-test-timeout.ts`).
+- **Fix:** `f65cc0044` (#424, 2026-08-16) landed every row's fix and
+  this record.
 - **Owning cases:**
   - All eighteen rows (the entries whose status linked back to this sweep):
     fixed by `f65cc0044`.

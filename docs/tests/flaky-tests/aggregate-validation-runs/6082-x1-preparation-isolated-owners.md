@@ -1,7 +1,7 @@
 # X1 preparation failures whose owners pass alone
 
 - **ID:** 6082
-- **Status:** resolved
+- **Status:** open
 - **Observed:** 2026-11-05
 - **Original command:** `mise run test:logged -- --name review-default-tests -- mise run test`
 - **Commit:** `e6d400a5adecf4c62ce46e35d127053a0eb92ce6`
@@ -58,20 +58,13 @@ The unchanged owner passed alone with
 (exit 0, 5.9 s; passing output deleted, no counts inferred). The aggregate
 failure remains unresolved; no implementation, timeout, assertion or skip was changed.
 
-## Resolution (2026-12-08)
+## Sweep note (2026-12-08)
 
-Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
-and covered by owning-group cases.
+The portable-inputs and credential-helper observations hit Bun's 5 s default.
+Unnamed root, protocol, browser and Electron failures from preparation remain
+unclassified.
 
-- **Root cause:** the portable-inputs entrypoint boots and the container-exec
-  credential-helper case were starved deadlines of Bun's 5 s default under
-  the concurrent suite, each owner passing alone; the readiness failure and
-  the two other recurrences are flakes tracked by their owning cases. The
-  unrerun root/protocol and browser/Electron failures are not named in the
-  case, so they are not individually mapped here.
-- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
-  60 s hang watchdog (`tests/default-test-timeout.ts`).
-- **Owning cases:**
+- **Covered:**
   - `user skills and commands in containers > the entrypoint imports them
     where Claude and Grok read user resources` and `… > withholds nested
     credentials before staging and import while preserving safe resources`
@@ -89,11 +82,6 @@ and covered by owning-group cases.
     (`apps/backend/tests/commands-container-exec.test.ts`): fixed by
     `6302f96c6` (5001.86 ms against the 5 s default, no explicit budget,
     2026-11-05).
-  - `bounded in-container boot wait > renews an expired shell wait window and
-    accepts readiness in the next exec` (`apps/backend/tests/container-readiness.test.ts`):
-    [0230](../environments-and-containers/0230-container-readiness-aggregate-timeouts.md)
-    (resolved; aggregate timeout and container-exited readiness cases in the
-    same file).
   - Hook counter snapshot (`apps/backend/tests/claude-state-signal-integration.test.ts`):
     [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md)
     (resolved).
@@ -101,8 +89,11 @@ and covered by owning-group cases.
     `cli-packaged-backend.test.ts`):
     [0080](../backend-services-and-tooling/0080-orkestrator-cli-package-packaged-backend-lifecyc.md)
     (resolved).
-- **Reproduced:** no - sweep closure from the recorded evidence; a raised
-  budget is weaker evidence than a reproduced fix.
-- **Stress:** none run. A new failure of one of these tests is recorded
-  against its owning case (or, with no owning case, as a new case in the
-  owning group).
+- **Still uncovered:**
+  - `bounded in-container boot wait > renews an expired shell wait window
+    and accepts readiness in the next exec` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    failed inside its 2,000 ms readiness wait with
+    `ContainerInitializationError` (`timed-out`). See the same failure in
+    [6624](6624-transcript-list-preparation-related-false-match.md).
+- **Tried:** the original unchanged readiness owner passed alone.
+- **Needed:** an owning case or verified repair for the renewal failure.

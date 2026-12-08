@@ -350,12 +350,6 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
     fixed by `6302f96c6` (5.0 s against the 5 s default, no explicit budget,
     last observed 2026-11-06); the same commit's progress dots cover the
     backend group's 300 s no-output watchdog kills that followed.
-  - `LoopbackListenerOwnership on this host > attributes a real 127.0.0.1
-    listener and refuses another environment`
-    (`apps/backend/src/core/preview-listener-ownership.test.ts:452`, renamed
-    to `previews/listener-ownership.test.ts`): file match,
-    [1410](../previews-annotations-and-gateway/1410-listener-ownership-free-port-race.md)
-    (resolved).
   - Not a flake (failing alone on the same base, or host setup, as the case
     records): `tests/unit/flaky-tests-index.test.ts`,
     `tests/claude-state-signal-integration.test.ts` (also
@@ -364,6 +358,12 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
     `standalone-service-install.test.ts`, and the seven installer-plan tests
     that could not find `/opt/homebrew/bin/flock`.
 - **Still uncovered:**
+  - `LoopbackListenerOwnership on this host` IPv4 attribution returned
+    `unchecked` in the aggregate, and the IPv6 variant returned
+    `unchecked` in the manual owner rerun
+    (`apps/backend/src/core/previews/listener-ownership.test.ts`). The isolated retry
+    passed in 4.0 s. Track running-listener attribution in
+    [4843](4843-e8-recorded-backend-failures.md).
   - `activity sweep bridge ownership > readiness timeout reaps the child and
     removes copied credentials (ignores TERM: %s)`
     (`tests/unit/activity-sweep-bridge.test.ts:111`) - last observed
@@ -387,8 +387,9 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   diff-baseline and Git mirror owners for explicit budgets at 2026-11-05
   (none). No rerun: the activity-sweep EPERM is a macOS process-group
   result and this host is Linux.
-- **Needed:** owning cases for the four uncovered tests: the activity-sweep
-  EPERM (native-agents-and-transcripts or backend-services-and-tooling), ACP
+- **Needed:** a listener-attribution owner or fix shared with 4843, and
+  owning cases for the activity-sweep EPERM (native-agents-and-transcripts
+  or backend-services-and-tooling), ACP
   policy narrowing (agent-bridges), the CLI process-start reader
   (backend-services-and-tooling) and the Linear card rollback (web-ui).
   Then this record can be resolved.

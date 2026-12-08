@@ -1,7 +1,7 @@
 # Resume cleanup coverage validation
 
 - **ID:** 0822
-- **Status:** resolved
+- **Status:** open
 - **Observed:** 2026-10-25
 - **Implementation commit:** `126c0961`
 
@@ -98,24 +98,12 @@ Branch command: `ORKESTRATOR_E2E_PORT=15475 mise run test:logged -- --name brows
 
 Final MCP provenance browser rerun: the wrapper hit its 1,800-second deadline after starting case 995 of 1,206, so no final pass total is available. Both source-layout viewport cases ran; the separate source-layout owner passed. Eleven browser failures were reported before termination, including two design-canvas failures. Compressed evidence: `orkestrator-test-run.ZlAiMU/browser.log.gz` under the host temporary directory, copied to `output/visual-previews/review-validation-evidence/` in the provenance worktree. The public-site stage was not reached. This incomplete run remains failed.
 
-## Resolution (2026-12-08)
+## Sweep note (2026-12-08)
 
-Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
-and covered by owning-group cases.
+The missing Codex sub-agent card hit Playwright's then-default 5 s assertion
+budget. The owning links and isolated failures below cover the named cases.
 
-- **Root cause:** the repository failures are flakes tracked by their owning
-  cases. The only browser failure without one, the missing Codex sub-agent
-  card, was Playwright's then-default 5 s assertion deadline on a loaded
-  host (2026-10-25 and 2026-11-02); the spec set no explicit budget for those
-  card counts. The two container-log writer tests, the native branch
-  suggestion and the adapter regression failed again alone or were real
-  branch defects, so they are not flakes. The eleven failures of the
-  incomplete 2026-11-02 rerun are not named in this record beyond two
-  design-canvas failures.
-- **Fix:** `6302f96c6` (#2306) gave the component Playwright config a 30 s
-  assertion watchdog and a 120 s test budget (`e2e/playwright.config.ts`);
-  none in this change for the owning cases.
-- **Owning cases:**
+- **Covered:**
   - `a cold app-server child > an explicit refresh cannot replace the baseline
     for an already armed delay` (Codex command catalogue):
     [0800](../agent-bridges/0800-codex-command-catalogue-armed-delay-race.md)
@@ -159,8 +147,8 @@ and covered by owning-group cases.
   - `selects a native branch suggestion with the keyboard and confirms`
     (`e2e/AgentLaunchDialog.spec.ts`): not a flake (failed again in the
     complete owner at both viewports).
-- **Reproduced:** no - sweep closure from the recorded evidence; a raised
-  budget is weaker evidence than a reproduced fix.
-- **Stress:** none run. A new failure of one of these tests is recorded
-  against its owning case (or, with no owning case, as a new case in the
-  owning group).
+- **Still uncovered:**
+  - Nine of the eleven failures from the incomplete 2026-11-02 rerun are
+    unnamed. Only two design-canvas failures are identified in the record.
+- **Tried:** the existing rerun notes identify the two design-canvas failures.
+- **Needed:** Recover the nine names and symptoms from the original rerun and record their owner results or disposition.

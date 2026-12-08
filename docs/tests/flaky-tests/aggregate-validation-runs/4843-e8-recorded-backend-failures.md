@@ -195,13 +195,11 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
     (`apps/backend/tests/commands-container-exec.test.ts`): fixed by
     `6302f96c6` (Bun's 5 s default, 5,003 to 5,022 ms, all before
     2026-11-16).
-  - `LoopbackListenerOwnership on this host > attributes a real :: listener
-    and refuses another environment`
-    (`apps/backend/src/core/previews/listener-ownership.test.ts`):
-    [1410](../previews-annotations-and-gateway/1410-listener-ownership-free-port-race.md)
-    (resolved; it records an `EADDRINUSE` symptom, not this case's
-    `unattributed` and `unchecked` results).
 - **Still uncovered:**
+  - `LoopbackListenerOwnership on this host > attributes a real :: listener
+    and refuses another environment` returned `unattributed` for a running
+    listener on 2026-11-11 and `unchecked` under load on 2026-11-17. Both
+    symptoms remain open. Case 1410 tracks an `EADDRINUSE` before attribution.
   - `LoopbackListenerOwnership on this host > attributes a real 127.0.0.1
     listener and refuses another environment` and `same-port listeners on
     loopback and a different interface keep distinct owners`
@@ -216,7 +214,7 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   `LoopbackListenerOwnership`, `shell.test` and the test names. Reran
   `mise run test:files -- apps/backend/src/core/previews/listener-ownership.test.ts`
   alone on `922113751`: 25 pass, 0 fail (0.3 s).
-- **Needed:** owning cases in previews-annotations-and-gateway (the `lsof`
-  deadline of the listener checker under load) and environments-and-containers
+- **Needed:** owning cases in previews-annotations-and-gateway (the running-listener mismatch and the `lsof`
+  deadline under load) and environments-and-containers
   (the `runCommand` termination signal), or a fix for the checker's fixed
   2 s `lsof` deadline in tests.

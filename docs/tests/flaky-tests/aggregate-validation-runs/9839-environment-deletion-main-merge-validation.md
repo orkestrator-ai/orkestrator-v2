@@ -298,14 +298,6 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
     (`apps/backend/src/core/review/worktree-fingerprint.test.ts`):
     [1491](../environments-and-containers/1491-review-fingerprint-fsmonitor-hook-pids-missing.md)
     (resolved; same file); also fixed by `6302f96c6` (5,054.04 ms).
-  - `bounded in-container boot wait` probe-time cases (`returns as soon as
-    the current boot is ready…`, `a pending shell probe is clipped to the
-    remaining overall deadline`, `renews an expired shell wait window…`;
-    `apps/backend/tests/container-readiness.test.ts`):
-    [1461](../environments-and-containers/1461-container-readiness-early-probe-count.md)
-    and [1490](../environments-and-containers/1490-container-boot-wait-spacing-one-probe.md)
-    (resolved; same describe block). The complete owner passed alone on
-    `922113751` (see Tried).
   - Recurrences already linked:
     [0210](../agent-bridges/0210-fake-codex-process-timeout.md) (open),
     [6193](../backend-services-and-tooling/6193-webkit-generation-reader-einval.md)
@@ -325,6 +317,18 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
     `TabLaunchOverride.spec.ts` (fails alone), the DOM scan, test-ownership
     and packaged-path checks.
 - **Still uncovered:**
+  - `bounded in-container boot wait > a pending shell probe is clipped to
+    the remaining overall deadline` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    exceeded its 1,500 ms elapsed assertion. Track the same symptom in
+    [6600](6600-live-head-preparation-owners-vary-with-load.md).
+  - `bounded in-container boot wait > renews an expired shell wait window
+    and accepts readiness in the next exec` (`apps/backend/tests/container-readiness-boot-wait.test.ts`)
+    failed inside the readiness wait, which has a 2,000 ms budget. Track
+    that test separately in
+    [6624](6624-transcript-list-preparation-related-false-match.md).
+  - `bounded in-container boot wait > returns as soon as the current boot
+    is ready, and prints what one read would` exceeded its 1,000 ms bound.
+    Cases 1461 and 1490 cover the separate probe-spacing test.
   - The two CLI project-expansion cases and the terminal-input-resume case
     from the 2026-11-06 review preparation's browser run - last observed
     2026-11-06; triaged `undetermined`, test names and symptoms not recorded,
@@ -335,7 +339,8 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   checked budgets at `9f94b1142` and `08d3da4a2` with `git show`; reran
   `NODE_ENV=test mise run test:files -- apps/backend/tests/container-readiness.test.ts`
   on `922113751`: 16 pass, 0 fail (2.20 s).
-- **Needed:** the names of the three undetermined review-preparation
+- **Needed:** An owning case or verified repair for each of the recorded boot-wait symptoms.
+  Also needed are the names of the three undetermined review-preparation
   failures with owner reruns recorded against owning cases, or a lead
   decision that unnamed, never-rerun preparation failures need no further
   tracking.

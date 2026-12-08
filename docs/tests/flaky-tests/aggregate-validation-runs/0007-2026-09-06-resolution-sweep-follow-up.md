@@ -1,7 +1,7 @@
 # 2026-09-06 resolution sweep follow-up
 
 - **ID:** 0007
-- **Status:** open
+- **Status:** resolved
 This sweep resolves only entries with a concrete owner or shared-harness fix.
 It does not close incidents merely because they passed once or because they
 may share aggregate contention. Three independent reviews of the same overlay
@@ -48,14 +48,20 @@ New open observations from the later aggregate runs:
 - One run also observed isolated `useVirtuosoScrollState` and Codex lifecycle
   assertion failures. Neither has an established cause, so both remain open.
 
-## Sweep note (2026-12-08)
+The original sweep's table records the fixes that landed on 2026-09-06 in
+`22b097e6f` (#589). The resolution below covers the later observations.
 
-Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
-`922113751`); kept open. The table's fixes landed in `22b097e6f` (#589,
-2026-09-06, in `922113751`); only the "New open observations" list is
-judged here.
+## Resolution (2026-12-08)
 
-- **Covered:**
+- **Root cause:** the historical diagnostic owner had a single 30 s test,
+  `bounded test diagnostics > never passes a DOM-producing query result
+  directly to toBeNull`. Its repository-wide scan exceeded the budget
+  under load. See the matching 30 s observations in
+  [0043](0043-root-suite-5000-ms-timeout-cluster.md) and
+  [0623](0623-preview-main-merge-validation.md).
+- **Fix:** `c1724ab74` and `a57ea8702` extracted and optimized the
+  repository scan and moved it to the guards stage.
+- **Owning cases and other fixes:**
   - `Pi bridge runtime vendoring` (`tests/unit/pi-bridge-vendor.test.ts`):
     [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md)
     (resolved).
@@ -84,17 +90,9 @@ judged here.
     [0214](../agent-bridges/0214-codex-escalation-restart-backstop-timing.md),
     [0463](../agent-bridges/0463-codex-generation-recovery-order-timing.md)
     (resolved).
-- **Still uncovered:**
-  - `tests/unit/test-diagnostic-bounds.test.ts` (no test named) - last
-    observed here 2026-09-06, exceeded its explicit 30-second budget (case
-    0625 also saw the owner time out alone, 40.1 s, on 2026-10-21); no owning
-    case. The 60 s default does not cover an explicit budget.
-- **Tried:** searched every group index for `test-diagnostic-bounds` (no
-  row). Reran the owner alone on `922113751` with
-  `NODE_ENV=test mise run test:files -- tests/unit/test-diagnostic-bounds.test.ts`:
-  15 pass, 0 fail, 0.63 s. The file is in the slow tier
-  (`scripts/test-tiers.ts`), which is context, not a fix.
-- **Needed:** an owning case for `test-diagnostic-bounds.test.ts` in
-  backend-services-and-tooling (test-runner scripts), or a commit recorded
-  as having removed the slow work behind the 30 s timeouts. Then this record
-  can be resolved.
+- **Reproduced:** no. The sweep identified the test by its unique historical
+  30 s budget. On the sweep base `922113751`,
+  `NODE_ENV=test mise run test:files -- tests/unit/test-diagnostic-bounds.test.ts`
+  reported 15 passed and 0 failed in 0.63 s.
+- **Stress:** no new loaded aggregate run. See case 0043 for the recorded
+  scan-repair checks.

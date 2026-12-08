@@ -1,7 +1,7 @@
 # Build pipeline flow graph branch validation
 
 - **ID:** 1122
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-10-27
 - **Branch:** `pipeline-flow-graph-d2d5436138ad-r1` at `e0c97e076`, which merges
   `origin/main` `863b57821`. The branch changes `apps/web` (build pipeline,
@@ -176,22 +176,13 @@ Live-provider, Docker, Electron and device qualification were not run; the
 changed pipeline behaviors were covered by unit/service tests and phone and
 desktop fixture-browser cases.
 
-## Resolution (2026-12-08)
+## Sweep note (2026-12-08)
 
-Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
-and covered by owning-group cases.
+The named observations below retain their handoffs. The recurring Docker
+image identity, staged input relay, worktree location, migration copy and
+native branch-picker failures matched isolated main runs on the macOS host.
 
-- **Root cause:** the intermittent failures are flakes already tracked by
-  their owning cases, plus one starved 5 s default deadline
-  (`backend-core.test.ts`). The owners that failed the same way alone on a
-  clean `origin/main` clone (Docker image identity, staged input relay,
-  worktree location, migration copy, the native branch picker) are
-  macOS-host failures, not flakes, as the case concludes. The final
-  aggregate's 55 backend failures are counted but not named, so they are
-  not individually mapped here.
-- **Fix:** `6302f96c6` (#2306) raised the default test and hook budget to a
-  60 s hang watchdog (`tests/default-test-timeout.ts`).
-- **Owning cases:**
+- **Covered:**
   - Move, recovery and rollback cases (`apps/backend/src/core/environments/move.test.ts`):
     [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md),
     [0935](../environments-and-containers/0935-environment-move-cursor-read-failure-timeout.md)
@@ -285,8 +276,14 @@ and covered by owning-group cases.
   - Scroll-follow (`e2e/VirtuosoFollow.spec.ts`):
     [0153](../native-agents-and-transcripts/0153-virtuoso-follow-parallel-scroll-release.md)
     (open).
-- **Reproduced:** no - sweep closure from the recorded evidence; a raised
-  budget is weaker evidence than a reproduced fix.
-- **Stress:** none run. A new failure of one of these tests is recorded
-  against its owning case (or, with no owning case, as a new case in the
-  owning group).
+- **Still uncovered:**
+  - The final aggregate reported 55 backend failures. Its summary identifies
+    environment, worktree, tmux, rename and storage-fixture owners in part.
+    The record lacks a complete list of test names, owner mappings and
+    isolated results.
+- **Tried:** the sweep could identify several owners from the run summary.
+  The original logs are recorded under the run host's temporary directory.
+- **Needed:** the original run owner should recover the backend diagnostics from
+  `orkestrator-test-run.jGpDAB` (outer log `orkestrator-test-run.fvkjWz`),
+  enumerate all 55 failures, and record a disposition for each. Rerun
+  unmatched owners individually before assigning a flake case.

@@ -60,8 +60,10 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
     (open).
   - Five tmux cases: not a flake (fail alone and on the base; recorded under
     [0236](../backend-services-and-tooling/0236-tmux-teardown-cleanup-rejection.md)).
-- **Still uncovered:** all last observed 2026-10-22, durations past Bun's
-  then 5 s default, so not starved default deadlines; no owning case for any:
+- **Still uncovered:** all last observed 2026-10-22. The record lacks
+  timeout diagnostics for these observations. Reported elapsed time can
+  exceed the configured deadline under contention, so the effect of Bun's
+  then-default 5 s budget remains unknown. No owning case matches:
   - `json file cache > slices > caches an absent slice without re-parsing,
     and revalidates on change`
     (`bridges/claude-bridge/src/services/json-file-cache.test.ts`) - failed
@@ -84,5 +86,6 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
   went to other cases).
 - **Needed:** owning cases in agent-bridges (Codex rows, sub-agent
   transcript, Claude JSON cache) and design-canvas-and-artifacts (PDF
-  thumbnail) recording the symptom of each, or recurrences showing the
-  failure mode, then isolated reruns.
+  thumbnail) recording the symptom of each. Recover the runner's timeout
+  message or assertion error and verify the historical test budget before
+  classifying the failure, then record isolated reruns.

@@ -113,11 +113,15 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
     in the backend` and `continues confirmed cleanup when persisting merged PR
     state fails once` (`apps/backend/tests/commands-registry-pr.test.ts`),
     `reports the HEAD and uncommitted paths of a local environment worktree`
-    (`apps/backend/tests/commands-io-coverage.test.ts`), `accepts twenty
-    attachments and rejects the twenty-first` and `allocates a safe unique name
+    (`apps/backend/tests/commands-io-coverage.test.ts`) and `allocates a safe unique name
     for every hostile or colliding attachment name`
     (`apps/backend/src/core/commands/state-sync.test.ts`): fixed by
     `6302f96c6` (Bun 5 s default deadlines, all observed before 2026-11-16).
+  - `accepts twenty attachments and rejects the twenty-first`
+    (`apps/backend/src/core/commands/state-sync.test.ts`): the 2026-09-08
+    observation hit the 5 s default. Since `7629a7905` this test uses its
+    explicit 10 s budget, as recorded in
+    [0005](0005-2026-09-08-review-validation-preparation.md).
   - `project coordinator > retention never removes an open conversation`
     (`apps/backend/src/core/coordinator/service.test.ts`):
     [0266](../coordinator-and-multi-review/0266-coordinator-retention-open-conversation-timeout.md)

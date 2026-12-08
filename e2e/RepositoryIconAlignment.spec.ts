@@ -76,3 +76,101 @@ test("headings and rows fit the minimum sidebar width", async ({ page }) => {
   );
   expect(pageFits).toBe(true);
 });
+
+async function colorToken(locator: Locator, token: string) {
+  return locator.evaluate((element, token) => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = `var(${token})`;
+    element.append(probe);
+    const color = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return color;
+  }, token);
+}
+
+test("the repository coordinator ring animates around the tile without clipping or moving it", async ({
+  page,
+  hasTouch,
+}) => {
+  await page.goto(`${URL}&coordinator-activity`);
+  await page.addStyleTag({ content: "main { max-width: 280px; }" });
+  const button = heading(page, "acme/source");
+  const row = button.locator("xpath=ancestor::div[1]");
+  const tile = button.getByTestId("command-node-home-icon");
+  const backing = tile.locator("..");
+  const ring = button.getByTestId("coordinator-activity-ring");
+  const text = button.locator("span.flex-col");
+  const activity = page.getByRole("combobox", { name: "Fixture coordinator activity" });
+
+  await expect(tile).toBeVisible();
+  await expect(ring).toBeHidden();
+  await expect(backing).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const tileBefore = await box(tile);
+  const textBefore = await box(text);
+
+  await activity.selectOption("working");
+  await expect(button).toHaveAccessibleName(/Coordinator working/);
+  await expect(button).toHaveAttribute("title", /Coordinator working/);
+  await expect(ring).toBeVisible();
+  await expect
+    .poll(() =>
+      ring.evaluate((element) => {
+        const gradient = getComputedStyle(element, "::before");
+        return (
+          gradient.backgroundImage.startsWith("conic-gradient(") &&
+          element
+            .getAnimations({ subtree: true })
+            .some(
+              (animation) =>
+                animation instanceof CSSAnimation &&
+                animation.animationName === "environment-working-turn" &&
+                animation.playState === "running",
+            )
+        );
+      }),
+    )
+    .toBe(true);
+  expect(await box(tile)).toEqual(tileBefore);
+  expect(await box(text)).toEqual(textBefore);
+  expect(await box(ring)).toEqual({
+    x: tileBefore.x - 3,
+    y: tileBefore.y - 3,
+    width: tileBefore.width + 6,
+    height: tileBefore.height + 6,
+  });
+  // The ring's box alone cannot tell us whether an ancestor clips it.
+  expect(
+    await ring.evaluate(
+      (element) =>
+        new Promise<number>((resolve) => {
+          const observer = new IntersectionObserver(([entry]) => {
+            observer.disconnect();
+            resolve(entry!.intersectionRatio);
+          });
+          observer.observe(element);
+        }),
+    ),
+  ).toBe(1);
+
+  const sidebarColor = await colorToken(backing, "--color-sidebar");
+  await expect(backing).toHaveCSS("background-color", sidebarColor);
+  if (!hasTouch) {
+    await button.hover();
+    await expect(row).toHaveCSS("background-color", await colorToken(row, "--color-hover"));
+    await expect(backing).toHaveCSS("background-color", sidebarColor);
+  }
+  await button.click();
+  await expect(button).toHaveAttribute("aria-current", "page");
+  await expect(row).toHaveCSS("background-image", /linear-gradient/);
+  await expect(backing).toHaveCSS("background-color", sidebarColor);
+
+  await activity.selectOption("waiting");
+  await expect(button).toHaveAccessibleName(/Coordinator waiting for you/);
+  await expect(ring).toHaveCSS("animation-name", "pulse");
+  await expect(backing).toHaveCSS("background-color", sidebarColor);
+
+  await activity.selectOption("idle");
+  await expect(button).toHaveAccessibleName("Open acme/source on Self");
+  await expect(ring).toBeHidden();
+  await expect(backing).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});

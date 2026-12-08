@@ -2805,9 +2805,7 @@ export function SharedNativeAgentController({
           if (composerLifetimeRef.current === lifetime) {
             setPreflight(null);
             if (!proceeding) {
-              cancelHeldFollowUp(
-                "Your next message was kept in the draft. Review it and send again.",
-              );
+              cancelHeldFollowUp("Your next message was kept in the draft.");
               if (shownAsSent) {
                 removeSubmittedRow();
                 showInTranscript(false);

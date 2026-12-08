@@ -1,5 +1,5 @@
 import { detectShortcutPlatform } from "@/lib/keyboard-shortcuts";
-import { useCallback, useRef, type KeyboardEvent } from "react";
+import { useCallback, useRef, type KeyboardEvent, type PointerEvent } from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -25,6 +25,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { cn } from "@/lib/utils";
+import { useSelectOnPress } from "@/lib/select-on-press";
 import type { TabInfo } from "@/types/paneLayout";
 import {
   createDraggableTabId,
@@ -50,6 +51,9 @@ import { TabLaunchOverrideMarker } from "./TabLaunchOverrideMarker";
 import { TAB_ICON_CLASS, TabShell } from "./TabShell";
 import { usePreviewServiceStore } from "@/stores/previewServiceStore";
 import { parsePreviewTabTarget } from "@orkestrator/protocol/preview-services";
+
+/** A press on the tab's close button closes it; it never selects first. */
+const isTabCloseControl = (target: Element): boolean => target.closest("[data-tab-close]") !== null;
 
 /** Check if a tab type is an OpenCode variant (terminal or native mode) */
 const isOpenCodeTab = (type: TabType): boolean => type === "opencode";
@@ -386,7 +390,12 @@ export function DraggableTab({
   );
   const isMac = detectShortcutPlatform() === "mac";
   const closeFromKeyboard = onKeyboardClose ?? onClose;
+  // Selects as the button goes down; a drag past the sensor's threshold still
+  // drags (the sortable sees the same press), and Enter still clicks.
+  const press = useSelectOnPress<HTMLDivElement>(onSelect, { ignore: isTabCloseControl });
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // A press dragged away never clicked; the click a key makes must not be taken for it.
+    press.reset();
     // The close button inside the tab answers its own keys.
     if (event.target !== event.currentTarget) return;
     const hasModifier = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
@@ -405,7 +414,7 @@ export function DraggableTab({
         );
         return;
       }
-      if (event.key === "Enter" && !hasModifier) {
+      if ((event.key === "Enter" || (event.key === " " && !isActive)) && !hasModifier) {
         // A real click, so the pane's own click handling runs as it does for a pointer.
         event.preventDefault();
         event.currentTarget.click();
@@ -418,8 +427,12 @@ export function DraggableTab({
         return;
       }
     }
-    // Space stays with the sortable, which announces it as the way to pick a tab up.
+    // Space on the selected tab picks it up for keyboard sorting.
     listeners?.onKeyDown?.(event);
+  };
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    listeners?.onPointerDown?.(event);
+    press.onPointerDown(event);
   };
   const tabTrigger = (
     <TabShell
@@ -436,12 +449,16 @@ export function DraggableTab({
       aria-describedby={attributes["aria-describedby"]}
       style={style}
       {...listeners}
+      onPointerDown={handlePointerDown}
+      onMouseDown={press.onMouseDown}
       onKeyDown={handleKeyDown}
       isActive={isActive}
       isFocused={isFocused}
       isWorking={isWorking}
       className={cn("cursor-grab active:cursor-grabbing", isDragging && "opacity-50 z-50")}
-      onClick={onSelect}
+      onClick={(event) => {
+        if (!press.consumeClick(event)) onSelect();
+      }}
       onMouseEnter={tooltipContent ? tabTooltip.show : undefined}
       onMouseLeave={tooltipContent ? tabTooltip.hide : undefined}
       onFocus={tooltipContent ? tabTooltip.show : undefined}

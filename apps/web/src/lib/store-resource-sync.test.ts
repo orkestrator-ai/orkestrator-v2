@@ -14,6 +14,11 @@ import type { PersistedPaneLayout } from "@/types/paneLayout";
 // does not leave those suites testing these fakes (AGENTS.md, Bun mock rules).
 import * as realBuildPipeline from "@/lib/build-pipeline-persistence";
 import { appCommandScope } from "@/lib/node-scope-slots";
+import {
+  clearPrefetchedPaneLayouts,
+  prefetchPaneLayout,
+  takePrefetchedPaneLayout,
+} from "@/lib/pane-layout-prefetch";
 import * as realMultiReview from "@/lib/multi-review-persistence";
 import * as realPromptQueue from "@/lib/prompt-queue-persistence";
 import * as realPromptQueueSources from "@/lib/prompt-queue-sources";
@@ -873,6 +878,32 @@ describe("pane-layout binding", () => {
     expect(pane?.tabs.map(({ id }) => id)).toEqual(["review-3", "review-4"]);
     expect(pane?.activeTabId).toBe("review-4");
     expect(pane?.tabs[1]?.nativeAgentData?.sessionId).toBe("session-4");
+  });
+
+  test("a layout change drops a layout read ahead of the environment's first open", async () => {
+    detach?.();
+    const scope = appCommandScope();
+    appCommandStore(environmentStore).setState({
+      environments: [environment("env-1"), environment("env-2")],
+    });
+    // Neither environment is hydrated: the change cannot refresh them, so the
+    // held read is all that could carry a stale layout into the first open.
+    detach = startTestStoreResourceSync({ getPaneLayout: mock(async () => null) as never });
+    clearPrefetchedPaneLayouts(scope);
+    try {
+      expect(prefetchPaneLayout("env-1", scope)).toBe(true);
+      expect(prefetchPaneLayout("env-2", scope)).toBe(true);
+
+      dispatchResourceChange({ resource: "pane-layout", id: "env-1", revision: 1 });
+      await tick();
+
+      expect(takePrefetchedPaneLayout("env-1", scope)).toBeUndefined();
+      const kept = takePrefetchedPaneLayout("env-2", scope);
+      expect(kept).toBeDefined();
+      void kept?.catch(() => undefined);
+    } finally {
+      clearPrefetchedPaneLayouts(scope);
+    }
   });
 
   test("moves focus to the build tab on setup completion without a pane-layout frame", async () => {

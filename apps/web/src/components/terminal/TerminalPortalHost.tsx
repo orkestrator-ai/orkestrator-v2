@@ -1,3 +1,8 @@
+import { useNodeScope } from "@/lib/node-scope/providers";
+import {
+  presentedPaneTabs,
+  usePendingAgentTabCloses,
+} from "@/components/pane-layout/close-agent-tab";
 import { memo, useLayoutEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { usePaneLayoutStore, getAllLeaves } from "@/stores/paneLayoutStore";
@@ -48,6 +53,7 @@ export const TerminalPortalHost = memo(function TerminalPortalHost({
 }: TerminalPortalHostProps) {
   // Terminal keys are node-qualified: this host's terminals belong to its node scope.
   const nodeId = useTerminalPortalNodeId();
+  const pendingAgentCloses = usePendingAgentTabCloses(useNodeScope());
   // Get pane layout state for THIS environment (not the globally active one)
   // This is critical: each TerminalPortalHost must use its own environment's tabs,
   // otherwise all environments would share the same terminal tab structure.
@@ -176,7 +182,9 @@ export const TerminalPortalHost = memo(function TerminalPortalHost({
 
     // Get the active tab for this pane to determine visibility
     const paneLeaf = leaves.find((l) => l.id === paneId);
-    const isActive = paneLeaf?.activeTabId === tabId;
+    const isActive =
+      paneLeaf !== undefined &&
+      presentedPaneTabs(paneLeaf, environmentId, pendingAgentCloses).activeTabId === tabId;
     // Terminal is focused if it's the active tab in the active pane of the ACTIVE environment.
     // This prevents clipboard paste handlers from firing across multiple environments.
     const isFocused = isActive && paneId === activePaneId && environmentId === activeEnvironmentId;

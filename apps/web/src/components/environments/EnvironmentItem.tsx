@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useCallback } from "react";
 import { toast } from "sonner";
 import { DesignEnvironmentDeletionNotice } from "@/components/design/DesignEnvironmentDeletionNotice";
 import { useHoverTooltip } from "@/components/ui/hover-tooltip";
@@ -12,6 +12,7 @@ import { getEnvironmentPortAddress } from "@/lib/environment-address";
 import { isLocalDeletionRetryable } from "@/lib/federation/selected-environments";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { mergePrControl } from "@/lib/merge-pr-control";
+import { prefetchPaneLayout } from "@/lib/pane-layout-prefetch";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { resolveEnvironmentAgentActivity } from "@/lib/environment-agent-activity";
 import { hydrationFreshnessNotice } from "@/lib/view-freshness";
@@ -131,6 +132,11 @@ export const EnvironmentItem = memo(function EnvironmentItem({
   const initialPrompt = environment.initialPrompt?.trim();
   const tooltip = useHoverTooltip();
 
+  const prefetchLayout = useCallback(
+    () => prefetchPaneLayout(environment.id, scope),
+    [environment.id, scope],
+  );
+
   return (
     <EnvironmentRow
       facts={facts}
@@ -143,6 +149,8 @@ export const EnvironmentItem = memo(function EnvironmentItem({
         // Toggle individual item selection (Cmd/Ctrl+Click behavior).
         onToggle: () => onSelect(environment.id, { metaKey: true }),
       }}
+      // Reads the pane layout ahead of a likely open; never shown on its own.
+      onIntent={isSelected ? undefined : prefetchLayout}
       onActivate={(modifiers, openUnreadResult) => {
         onSelect(environment.id, modifiers);
         if (openUnreadResult) {

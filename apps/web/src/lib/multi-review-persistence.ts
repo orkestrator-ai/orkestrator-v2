@@ -54,11 +54,25 @@ interface MultiReviewPersistenceState {
   readonly unavailableWorkflows: Set<string>;
   /** Point reads in flight, by workflow. */
   readonly workflowReads: Map<string, WorkflowRead>;
+  /**
+   * Environments whose workflow list this scope has read (settled) or is
+   * reading (pending), least recently read first. A failed read removes its
+   * entry. Once a list has landed, change events and the resync pass keep the
+   * store current, so pane-layout hydration need not read it again.
+   */
+  readonly environmentLists: Map<string, Promise<void>>;
 }
+
+/** Upper bound on remembered environment list reads; the oldest is forgotten first. */
+export const MAX_REMEMBERED_MULTI_REVIEW_LISTS = 1024;
 
 const persistenceState = defineScopedSlot<MultiReviewPersistenceState>(
   "multi-review-persistence",
-  () => ({ unavailableWorkflows: new Set(), workflowReads: new Map() }),
+  () => ({
+    unavailableWorkflows: new Set(),
+    workflowReads: new Map(),
+    environmentLists: new Map(),
+  }),
 );
 
 function markUnavailable(unavailableWorkflows: Set<string>, workflowId: string): void {
@@ -84,6 +98,47 @@ export function resetMultiReviewPersistenceForTests(scope: NodeScope = appComman
   const state = persistenceState(scope);
   state.unavailableWorkflows.clear();
   state.workflowReads.clear();
+  state.environmentLists.clear();
+}
+
+/**
+ * Records one read of an environment's workflow list (boot hydration's batch
+ * or a direct list read), so pane-layout hydration can reuse it.
+ */
+export function trackMultiReviewEnvironmentList(
+  environmentId: string,
+  read: Promise<unknown>,
+  scope: NodeScope = appCommandScope(),
+): void {
+  const { environmentLists } = persistenceState(scope);
+  const settled = read.then(() => undefined);
+  environmentLists.delete(environmentId);
+  environmentLists.set(environmentId, settled);
+  while (environmentLists.size > MAX_REMEMBERED_MULTI_REVIEW_LISTS) {
+    const oldest = environmentLists.keys().next().value;
+    if (oldest === undefined) break;
+    environmentLists.delete(oldest);
+  }
+  settled.catch(() => {
+    if (environmentLists.get(environmentId) === settled) environmentLists.delete(environmentId);
+  });
+}
+
+/**
+ * Settles once `scope`'s store holds the environment's workflows: at once
+ * when a list read already landed (boot hydration covers every environment),
+ * after the read in flight when one is, and otherwise (or when that read
+ * fails) after a list read of its own. Pane-layout hydration waits on this
+ * rather than reading the list a second time (ui-performance plan item 2004).
+ */
+export function ensureMultiReviewWorkflowsForEnvironment(
+  environmentId: string,
+  scope: NodeScope = appCommandScope(),
+): Promise<void> {
+  const read = () =>
+    hydrateMultiReviewWorkflowsForEnvironment(environmentId, scope).then(() => undefined);
+  const listed = persistenceState(scope).environmentLists.get(environmentId);
+  return listed ? listed.catch(read) : read();
 }
 
 type WorkflowRead = {
@@ -178,7 +233,9 @@ export async function hydrateMultiReviewWorkflowsForEnvironment(
 ): Promise<MultiReviewWorkflow[]> {
   const store = scope.store(multiReviewStore);
   const { unavailableWorkflows } = persistenceState(scope);
-  const entries = await workflowReadsApi(scope).listMultiReviewWorkflows(environmentId);
+  const read = workflowReadsApi(scope).listMultiReviewWorkflows(environmentId);
+  trackMultiReviewEnvironmentList(environmentId, read, scope);
+  const entries = await read;
   return installEnvironmentWorkflows(store, unavailableWorkflows, environmentId, entries);
 }
 

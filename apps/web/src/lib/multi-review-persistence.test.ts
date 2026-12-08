@@ -35,11 +35,13 @@ afterAll(() => {
 });
 
 const {
+  ensureMultiReviewWorkflowsForEnvironment,
   findActiveMultiReviewWorkflow,
   hydrateMultiReviewWorkflow,
   hydrateMultiReviewWorkflowsForEnvironment,
   isMultiReviewWorkflowKnownUnavailable,
   resetMultiReviewPersistenceForTests,
+  trackMultiReviewEnvironmentList,
 } = await import("./multi-review-persistence");
 const { multiReviewStore } = await import("@/stores/multiReviewStore");
 const { appCommandStore } = await import("@/test/app-command-store");
@@ -399,5 +401,60 @@ describe("per node scope (plan item 3003)", () => {
     expect(isMultiReviewWorkflowKnownUnavailable("wf-gone", scopeA)).toBe(true);
     expect(isMultiReviewWorkflowKnownUnavailable("wf-gone", scopeB)).toBe(false);
     expect(isMultiReviewWorkflowKnownUnavailable("wf-gone")).toBe(false);
+  });
+});
+
+describe("ensureMultiReviewWorkflowsForEnvironment (ui-performance 2004)", () => {
+  test("an environment boot hydration listed is not listed again", async () => {
+    trackMultiReviewEnvironmentList(ENVIRONMENT_ID, Promise.resolve([]));
+    await ensureMultiReviewWorkflowsForEnvironment(ENVIRONMENT_ID);
+    expect(listMultiReviewWorkflowsMock).not.toHaveBeenCalled();
+  });
+
+  test("waits for a list read still in flight instead of starting another", async () => {
+    let finish!: () => void;
+    trackMultiReviewEnvironmentList(
+      ENVIRONMENT_ID,
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    let settled = false;
+    const ensured = ensureMultiReviewWorkflowsForEnvironment(ENVIRONMENT_ID).then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish();
+    await ensured;
+    expect(listMultiReviewWorkflowsMock).not.toHaveBeenCalled();
+  });
+
+  test("an environment no read covered is listed once", async () => {
+    listMultiReviewWorkflowsMock.mockImplementation(async () => [entry("wf-1", "reviewing")]);
+    await ensureMultiReviewWorkflowsForEnvironment(ENVIRONMENT_ID);
+    await ensureMultiReviewWorkflowsForEnvironment(ENVIRONMENT_ID);
+    expect(listMultiReviewWorkflowsMock).toHaveBeenCalledTimes(1);
+    expect(appCommandStore(multiReviewStore).getState().workflows.has("wf-1")).toBe(true);
+  });
+
+  test("a failed boot read is replaced by a list read of its own", async () => {
+    trackMultiReviewEnvironmentList(ENVIRONMENT_ID, Promise.reject(new Error("batch failed")));
+    listMultiReviewWorkflowsMock.mockImplementation(async () => [entry("wf-1", "reviewing")]);
+    await ensureMultiReviewWorkflowsForEnvironment(ENVIRONMENT_ID);
+    expect(listMultiReviewWorkflowsMock).toHaveBeenCalledTimes(1);
+    expect(appCommandStore(multiReviewStore).getState().workflows.has("wf-1")).toBe(true);
+  });
+
+  test("a failed direct read is not remembered and is reported", async () => {
+    listMultiReviewWorkflowsMock.mockImplementation(async () => {
+      throw new Error("workflow store unavailable");
+    });
+    await expect(ensureMultiReviewWorkflowsForEnvironment(ENVIRONMENT_ID)).rejects.toThrow(
+      "workflow store unavailable",
+    );
+    listMultiReviewWorkflowsMock.mockImplementation(async () => []);
+    await ensureMultiReviewWorkflowsForEnvironment(ENVIRONMENT_ID);
+    expect(listMultiReviewWorkflowsMock).toHaveBeenCalledTimes(2);
   });
 });

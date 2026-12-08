@@ -496,12 +496,13 @@ test("a message the queue refuses comes back to the composer", async () => {
 
 test("an established conversation not yet read opens in the bottom layout with a skeleton", async () => {
   let read!: () => void;
-  sessionProjectionMock.mockImplementation(
-    (input) =>
-      new Promise((resolve) => {
-        read = () => resolve(projectionFor(input.agent));
-      }),
-  );
+  const snapshotReady = new Promise<void>((resolve) => {
+    read = resolve;
+  });
+  sessionProjectionMock.mockImplementation(async (input) => {
+    await snapshotReady;
+    return projectionFor(input.agent);
+  });
   renderInAppCommandScope(
     <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 60 }}>
       <AgentNativeTab tabId="composer-established" data={identity("codex")} isActive />

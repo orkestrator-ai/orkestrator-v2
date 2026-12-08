@@ -134,3 +134,27 @@ mise run test:logged -- --name watcher-triage-portable-stamps -- bun test --cwd 
 `mise run flaky:recurrence -- 6600 --base 08d3da4a23cfe2ecc34fba663ca27e765f7924a9 --registry-ref origin/main` reported the case open; this records a recurrence.
 
 Evidence: `/private/var/folders/hc/8ntcxqnj4916wj9cxy6vx16c0000gn/T/orkestrator-test-run.dH765N/` (compressed group logs); JUnit under `/private/tmp/ork-watcher-failure-triage.0oarZv/`. [The complete report](../../../development/worktree-watcher-validation.md) contains the exact group outcomes, commands and non-green isolated owners. Passing alone establishes intermittence, not a cause or a fix. No related assertion, timeout, skip or implementation changed.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - The eight `commands-container-exec.test.ts` cases (`apps/backend/tests/`, 5 s timeouts with a `null` child status): fixed by `6302f96c6`.
+  - `hook writers serialize counters and retain a completed turn without any config` (`apps/backend/tests/claude-state-signal-integration.test.ts`): [1102](../native-agents-and-transcripts/1102-claude-hook-concurrent-counter-snapshot.md) (resolved).
+  - The `portable-inputs-shared-skills.test.ts` cases (5 s timeouts on 2026-11-05, 2026-11-06 and 2026-11-10) and the two `portable-inputs-user-extensions.test.ts` cases (5 s): fixed by `6302f96c6`.
+  - `stop_worker_turn > an idle tab answers plainly, and nothing is marked or stopped` (`apps/backend/src/core/coordinator/worker-turns.test.ts`, 5 s): fixed by `6302f96c6`.
+  - The `portable-inputs-stamps.test.ts` cases (60 s timeouts, last 2026-11-10): [5561](../environments-and-containers/5561-portable-input-stamps-spawn-latency-deadline.md) (environmental).
+  - `scrollbar departure after find stays put when streaming reapplies highlights` (`e2e/StreamingTranscript.spec.ts`): [0767](../native-agents-and-transcripts/0767-streaming-find-convergence-aggregate-timeout.md) (resolved). Container status recurrence: [6603](../environments-and-containers/6603-container-status-excludes-aggregate-timeout.md) (resolved).
+  - Not flakes, as the case records: `packages/cli/tests/service-install.test.ts` (read the macOS host's `/proc`) and `CodexHostRules.spec.ts` (failed alone).
+- **Still uncovered:**
+  - `bounded in-container boot wait > a pending shell probe is clipped to the remaining overall deadline` (`apps/backend/tests/container-readiness.test.ts`, now `apps/backend/tests/container-readiness-boot-wait.test.ts`) - last observed 2026-11-05, 2,656 ms against the test's own 1,500 ms elapsed bound, which is unchanged on main; no owning case (1461 and 1490 own a different boot-wait test).
+- **Tried:** searched every group index for each owning file and test;
+  reran the boot-wait file alone on `922113751` with
+  `mise run test:files -- ./apps/backend/tests/container-readiness-boot-wait.test.ts`:
+  8 passed, 0 failed (2.50 s).
+- **Needed:** an owning case in environments-and-containers for the clipped
+  boot-wait elapsed bound (a wall-clock assertion the 60 s floor does not
+  touch), which can cite this isolated pass, or a fix that bounds the probe
+  by a controlled clock.

@@ -102,3 +102,46 @@ passed all four groups (exit 0, 741.9 seconds including a 540.5-second capacity
 wait) at code commit `1144ea780`. The logging shutdown clock fix is in that
 commit; the other owners listed here were unchanged. This green aggregate
 does not establish a root cause for the still-open intermittent cases.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `raw StorageDatabase writers outside StorageService > name the store
+    they write` (`apps/backend/src/core/storage/writer-guards.test.ts`):
+    [1309](../backend-services-and-tooling/1309-storage-writer-guard-raw-scan-timeout.md)
+    (resolved).
+  - `incremental parse reuse > a long streamed answer parses each completed
+    segment once` (`apps/web/src/lib/chat/rich-markdown/incremental-parse.test.tsx`):
+    fixed by `6302f96c6` (#2306); 5695.01 ms and 5860.79 ms against Bun's 5 s
+    default, no explicit budget, observed 2026-10-29 and 2026-11-01.
+  - `AgentNativeTab commands > typing after the sigil filters a maximal list
+    without fetching, refreshing or scanning`
+    (`apps/web/src/components/native-agent/AgentNativeTab.commands.test.tsx`):
+    [0722](../native-agents-and-transcripts/0722-native-command-filter-projection-read.md)
+    (resolved).
+  - `root-change approval handles over-limit and still permits rejection`
+    (`apps/web/src/components/federation/node-action-requests.test.tsx`):
+    [2402](../web-ui/2402-root-change-approval-over-limit.md) (resolved).
+  - The interrupted component-browser run's 18 failures (AgentUsage,
+    BackgroundTaskOutcome, ChangeTracking, DesignCanvas, MultiReviewFlow and
+    others): [0382](../web-ui/0382-component-browser-parallel-load.md)
+    (open), the owning record for component-browser failures under parallel
+    load.
+- **Still uncovered:**
+  - `coordinator command registry > deduplicates concurrent build starts`
+    (`apps/backend/src/core/commands/registry-coordinator.test.ts`) - last
+    observed 2026-10-29, `Associated build pipeline was not found` (258.72
+    ms), an assertion rather than a deadline; no owning case (the
+    coordinator-and-multi-review row 0960 owns the separate
+    `registry-coordinator-nodes.test.ts`).
+- **Tried:** searched every group index for `registry-coordinator` and
+  `incremental-parse`. Reran the uncovered owner alone on `922113751` with
+  `NODE_ENV=test mise run test:files -- apps/backend/src/core/commands/registry-coordinator.test.ts`:
+  26 pass, 0 fail.
+- **Needed:** a coordinator-and-multi-review owning case for the
+  pending-association race in `deduplicates concurrent build starts`, which
+  the case already calls a credible flake. Then this record can be
+  resolved.

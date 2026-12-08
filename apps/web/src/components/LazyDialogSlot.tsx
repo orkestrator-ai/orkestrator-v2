@@ -31,6 +31,7 @@ export function LazyDialogSlot({
   onCancel,
   getReturnFocus,
   onTypeAhead,
+  nested,
   isLoading,
   children,
 }: {
@@ -41,6 +42,7 @@ export function LazyDialogSlot({
   getReturnFocus?: () => HTMLElement | null;
   isLoading: () => boolean;
   onTypeAhead?: (value: string) => void;
+  nested?: boolean;
   children: ReactNode;
 }) {
   const [mounted, setMounted] = useState(false);
@@ -55,6 +57,7 @@ export function LazyDialogSlot({
             label={label}
             isLoading={isLoading}
             onTypeAhead={onTypeAhead}
+            nested={nested}
             onCancel={onCancel}
             getReturnFocus={getReturnFocus}
           />

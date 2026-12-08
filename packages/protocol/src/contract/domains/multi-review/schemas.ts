@@ -27,6 +27,7 @@ import type {
   ReviewValidationOutputStream,
   ReviewValidationRun,
 } from "../../../review-validation.js";
+import type { ReviewValidationTestReport } from "../../../review-validation-tests.js";
 import type { Mutable } from "effect/Types";
 import {
   asModel,
@@ -77,6 +78,12 @@ export const MultiReviewWorkflowRecordSchema = openRecord({
   snapshot: Schema.optional(Schema.Unknown),
   updatedAt: Schema.String,
   revision: Schema.Finite,
+  /**
+   * A list row read with `omitDetail` whose snapshot lacks its detail
+   * (`omitMultiReviewListDetail`, `@orkestrator/protocol/multi-review`).
+   * Absent on whole records.
+   */
+  detailOmitted: Schema.optional(Schema.Literal(true)),
 });
 export type MultiReviewWorkflowRecord = Mutable<typeof MultiReviewWorkflowRecordSchema.Type>;
 
@@ -164,6 +171,17 @@ const OutputStreamSchema = modelRecord<ReviewValidationOutputStream>()({
   startOffset: Schema.Finite,
   anchor: optionalString,
   mode: optionalString,
+});
+
+/**
+ * `get_review_validation_tests`: one command's per-test results. The backend
+ * checks the whole report with `isReviewValidationTestReport` before answering.
+ */
+export const ReviewValidationTestReportSchema = modelRecord<ReviewValidationTestReport>()({
+  resultId: Schema.String,
+  status: Schema.String,
+  tests: Schema.Array(OpaqueObject),
+  omitted: Schema.Finite,
 });
 
 /** `get_review_validation_output`: one command's bounded output tails. */

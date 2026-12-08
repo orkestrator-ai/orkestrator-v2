@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   buildConcurrentGroups,
+  buildRunGroups,
   CHANGED_TEST_FILES_GROUP,
   focusedFileSummary,
   runAllTests,
@@ -28,6 +29,8 @@ import {
   type GitRunner,
 } from "../../scripts/test-files";
 
+import { createTestAdmission } from "../../scripts/test-admission";
+import { CONTENTION_SENSITIVE_SUFFIX } from "../../scripts/root-test-groups";
 import { isRootNodeTestFile, NODE_ONLY_TEST_ENV } from "../../scripts/root-test-sets";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../..");
@@ -428,7 +431,9 @@ describe("test:changed runs the branch's own test files by path", () => {
     expect(started.map((group) => group.name)).toEqual([
       CHANGED_TEST_FILES_GROUP,
       ROOT_GROUP,
+      `${ROOT_GROUP} (contention-sensitive)`,
       ROOT_NODE_GROUP,
+      `${ROOT_NODE_GROUP} (contention-sensitive)`,
     ]);
     // Its headers are relative to several package directories, so no lone rerun.
     expect(logs).toContain(
@@ -469,35 +474,134 @@ describe("test:changed runs the branch's own test files by path", () => {
     expect(started).toEqual([]);
   });
 
-  test("a changed CLI test waits for the workspace task to finish", async () => {
+  test("mixed changed root files run once, with tolerant files starting during sensitive admission", async () => {
+    const sensitive = "tests/unit/host-test-scheduler.test.ts";
     const { dependencies } = affectedDependencies(() => ({
       baseRef: "origin/main",
       base: "abc123",
-      files: ["packages/cli/tests/cli.test.ts"],
+      files: [sensitive, ROOT_TEST],
       slowSkipped: [],
     }));
-    dependencies.env.ORKESTRATOR_TEST_GROUPS = "workspace";
-    const workspaceStarted = Promise.withResolvers<void>();
-    const workspaceFinished = Promise.withResolvers<void>();
+    const { promise: gate, resolve: releaseSensitive } = Promise.withResolvers<void>();
+    const queued: TestGroup[] = [];
+    const started: TestGroup[] = [];
+    const directory = await mkdtemp(path.join(tmpdir(), "affected-classes-"));
+    dependencies.root = directory;
+    dependencies.env.ORKESTRATOR_TEST_SCHEDULER_DIR = directory;
+    // Pause sensitive tickets at admission without holding any tolerant ones.
+    dependencies.createAdmission = (root, env, log, options) => {
+      const admission = createTestAdmission(root, env, log, options);
+      return {
+        ...admission,
+        run: async (group, execute) => {
+          if (group.contention === "sensitive") {
+            queued.push(group);
+            await gate;
+          }
+          return execute(group);
+        },
+      };
+    };
+    dependencies.runGroup = async (group) => {
+      started.push(group);
+      return { status: 0 };
+    };
+    const run = runAllTests(dependencies);
+    try {
+      expect(queued.some((group) => group.args.includes(sensitive))).toBe(true);
+      expect(started.some((group) => group.name === CHANGED_TEST_FILES_GROUP)).toBe(true);
+      expect(started.filter((group) => group.contention === "sensitive")).toEqual([]);
+    } finally {
+      releaseSensitive();
+      try {
+        expect(await run).toBe(0);
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+    const focused = started.filter((group) => group.args[0] === "scripts/test-files.ts");
+    expect(focused.map(({ contention, args }) => [contention, ...args.slice(1)])).toEqual([
+      ["tolerant", ROOT_TEST],
+      ["sensitive", sensitive],
+    ]);
+    const rootSweeps = started.filter((group) => group.args[0] === "test");
+    expect(new Set(rootSweeps.map((group) => group.contention))).toEqual(
+      new Set(["tolerant", "sensitive"]),
+    );
+    for (const group of rootSweeps) {
+      expect(group.args).toContain("--changed=abc123");
+      expect(group.args).toContain(`--path-ignore-patterns=${ROOT_TEST}`);
+      expect(group.args).toContain(`--path-ignore-patterns=${sensitive}`);
+    }
+  });
+
+  test("a changed CLI test waits for both workspace tasks to finish", async () => {
+    const cli = "packages/cli/tests/cli.test.ts";
+    const cliSensitive = "packages/cli/tests/fix-command.test.ts";
+    const files = [cli, cliSensitive, ROOT_TEST];
+    const { dependencies } = affectedDependencies(() => ({
+      baseRef: "origin/main",
+      base: "abc123",
+      files,
+      slowSkipped: [],
+    }));
+    dependencies.env.ORKESTRATOR_TEST_GROUPS = "workspace,root";
+    const workspaceGate = () => ({
+      started: Promise.withResolvers<void>(),
+      finished: Promise.withResolvers<void>(),
+    });
+    const tolerantWorkspace = workspaceGate();
+    const sensitiveWorkspace = workspaceGate();
+    const plan = buildRunGroups(
+      true,
+      8,
+      { base: "abc123", changedTestFiles: files },
+      undefined,
+      "default",
+      new Set(["workspace", "root"]),
+    );
+    const outputGroups = plan.filter((group) => group.workspaceBuild);
+    const workspace = outputGroups.filter((group) => group.args.includes("test:workspace"));
+    const cliLanes = outputGroups.filter((group) => group.args[0] === "scripts/test-files.ts");
+    expect(workspace).toHaveLength(2);
+    expect(cliLanes.map((group) => group.startsAfter)).toEqual([
+      workspace[1]!.name,
+      cliLanes[0]!.name,
+    ]);
     const started: string[] = [];
+    const rootStarted = Promise.withResolvers<void>();
     dependencies.runGroup = async (group) => {
       started.push(group.name);
       if (group.args.includes("test:workspace")) {
-        workspaceStarted.resolve();
-        await workspaceFinished.promise;
+        const gate = group.contention === "sensitive" ? sensitiveWorkspace : tolerantWorkspace;
+        gate.started.resolve();
+        await gate.finished.promise;
       }
+      if (group.args[0] === "scripts/test-files.ts" && group.args.includes(ROOT_TEST))
+        rootStarted.resolve();
       return { status: 0 };
     };
     const result = runAllTests(dependencies);
     try {
-      await workspaceStarted.promise;
-      expect(started).toHaveLength(1);
+      await Promise.all([tolerantWorkspace.started.promise, rootStarted.promise]);
+      expect(started.filter((name) => outputGroups.some((group) => group.name === name))).toEqual([
+        workspace[0]!.name,
+      ]);
+      tolerantWorkspace.finished.resolve();
+      await sensitiveWorkspace.started.promise;
+      expect(started.filter((name) => outputGroups.some((group) => group.name === name))).toEqual(
+        workspace.map((group) => group.name),
+      );
     } finally {
-      workspaceFinished.resolve();
+      tolerantWorkspace.finished.resolve();
+      sensitiveWorkspace.finished.resolve();
       expect(await result).toBe(0);
     }
-    expect(started).toHaveLength(2);
-    expect(started[1]).toBe(CHANGED_TEST_FILES_GROUP);
+    expect(started.filter((name) => outputGroups.some((group) => group.name === name))).toEqual([
+      ...workspace.map((group) => group.name),
+      `${CHANGED_TEST_FILES_GROUP} (CLI)`,
+      `${CHANGED_TEST_FILES_GROUP}${CONTENTION_SENSITIVE_SUFFIX}`,
+    ]);
   });
 });
 
@@ -505,15 +609,18 @@ async function withFocusedFixture(run: (root: string) => Promise<void>): Promise
   const root = await mkdtemp(path.join(tmpdir(), "focused-runner-fixture-"));
   try {
     await mkdir(path.join(root, "scripts"));
-    await mkdir(path.join(root, "tests"));
+    await mkdir(path.join(root, "tests/source-guards"), { recursive: true });
+    await writeFile(path.join(root, "package.json"), "{}");
     await Promise.all(
       [
         "scripts/test-files.ts",
         "scripts/test-tiers.ts",
+        "scripts/test-report-dir.ts",
         // The root node set (V-7) the focused runner splits root files by.
         "scripts/root-test-sets.ts",
         "scripts/root-node-test-files.ts",
         "tests/node-only.ts",
+        "tests/source-guards/patched-dependencies.ts",
       ].map((name) => cp(path.join(repositoryRoot, name), path.join(root, name))),
     );
     await run(root);
@@ -521,6 +628,58 @@ async function withFocusedFixture(run: (root: string) => Promise<void>): Promise
     await rm(root, { recursive: true, force: true });
   }
 }
+
+test("the focused runner rejects a stale workspace install before Bun starts the file", () =>
+  withFocusedFixture(async (root) => {
+    const web = path.join(root, "apps/web");
+    const installed = path.join(web, "node_modules/react-virtuoso");
+    await mkdir(installed, { recursive: true });
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        workspaces: ["apps/*"],
+        patchedDependencies: { "react-virtuoso@1.0.0": "virtuoso.patch" },
+      }),
+    );
+    await writeFile(
+      path.join(web, "package.json"),
+      JSON.stringify({
+        dependencies: { "react-virtuoso": "1.0.0" },
+        scripts: { "test:workspace": "bun ../../scripts/bun-test-tier.ts apps/web . --" },
+      }),
+    );
+    await writeFile(path.join(installed, "package.json"), JSON.stringify({ version: "1.0.0" }));
+    await writeFile(
+      path.join(root, "virtuoso.patch"),
+      "--- a/index.js\n+++ b/index.js\n@@ -1 +1 @@\n-old\n+current\n",
+    );
+    await writeFile(
+      path.join(web, "virtuoso.test.ts"),
+      'import { test } from "bun:test"; test("stage", () => console.log("fixture test ran"));',
+    );
+    const run = async () => {
+      const runner = Bun.spawn(
+        [process.execPath, "scripts/test-files.ts", "apps/web/virtuoso.test.ts"],
+        {
+          cwd: root,
+          stdout: "pipe",
+          stderr: "inherit",
+        },
+      );
+      return { output: await new Response(runner.stdout).text(), status: await runner.exited };
+    };
+    await writeFile(path.join(installed, "index.js"), "old\n");
+    const stale = await run();
+    expect(stale.status).toBe(1);
+    expect(stale.output).toContain("FAIL: patched-dependencies");
+    expect(stale.output).toContain("mise exec -- bun install");
+    expect(stale.output).not.toContain("&& bun test");
+
+    await writeFile(path.join(installed, "index.js"), "current\n");
+    const current = await run();
+    expect(current.status).toBe(0);
+    expect(current.output).toContain("1 pass, 0 fail");
+  }));
 
 test("the focused CLI suite restores and invalidates its preview-worker artifacts", () =>
   withFocusedFixture(async (root) => {

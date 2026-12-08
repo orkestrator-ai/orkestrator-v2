@@ -34,3 +34,24 @@ The initial web rerun inherited production React and failed with `React.act is n
 Review triage links these owners through shared storage or log-vocabulary imports. These observations establish intermittent results, not their cause. No deadline, assertion, fixture, or product code in these owners was changed. The storage fix addresses a separate deterministic owner-backfill race.
 
 The earlier resolved native-tab cases 6561 and 6622 concern commit counts on unrelated writes; this observation includes a timeout and a different launch test. It does not establish recurrence of either resolved cause.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `an unrelated environment field does not render a tab holding a transcript` (`apps/web/src/components/native-agent/AgentNativeTab.render-count.test.tsx`, 5,580.97 ms): fixed by `6302f96c6`; also [6561](../native-agents-and-transcripts/6561-native-tab-unrelated-field-render-count.md) (open).
+  - `Notes activation creates and renders a real pane tab, and reopening reuses it` (`apps/web/src/components/terminal/TerminalContainer.notes.test.tsx`): [10000](../web-ui/10000-terminal-notes-tab-appearance.md) (resolved).
+  - `every public action an MCP credential can hold is reachable through run_action` (`apps/backend/src/core/control-mcp/voice.test.ts`, 5,062.58 ms) and `are listed for credentials that may prompt sessions, and only for them` (`apps/backend/src/core/control-mcp/agent-voice-chat.test.ts`, 5,181.17 ms): fixed by `6302f96c6`.
+  - `agent voice chat tools > a slow reply is heard later with listen` (`apps/backend/src/core/control-mcp/agent-voice-chat.test.ts:324`): [9927](../native-agents-and-transcripts/9927-voice-chat-reply-start-readiness.md) (resolved).
+  - The production-React web rerun (`React.act is not a function`): not a flake (invocation without `NODE_ENV=test`).
+- **Still uncovered:**
+  - `passes the outcome-first placeholder and starter prompts only to the main conversation` (`apps/web/src/components/projects/CoordinatorPanel.outcome.test.tsx`) - last observed 2026-11-10, `waitFor` failure at 1,743.92 ms; no owning case.
+  - `a launch published after mount previews its prompt and leaves dispatch to the backend` (`apps/web/src/components/native-agent/AgentNativeTab.render-count.test.tsx`) - last observed 2026-11-10, expected zero commits, received one, at 495.48 ms; no owning case.
+  - `opens a local HTML file on its rendered view, with Raw one click away` (`apps/web/src/components/terminal/FileViewerTab.test.tsx`) - last observed 2026-11-10, `waitFor` failure at 1,105.44 ms; no owning case.
+- **Tried:** searched every group index for each owning file and test; no
+  rerun.
+- **Needed:** owning cases (coordinator-and-multi-review or web-ui for the
+  Coordinator panel, native-agents-and-transcripts for the launch commit
+  count, web-ui for the file viewer) with isolated reruns.

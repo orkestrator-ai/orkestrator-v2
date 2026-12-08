@@ -4,8 +4,10 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import { rendererPreloadPlugin } from "./vite-plugin-renderer-preload";
 import { rendererSecurityPlugin } from "./vite-plugin-renderer-security";
+import { startupChunksPlugin } from "./vite-plugin-startup-chunks";
 import { reactCompilerExperimentPlugins } from "./react-compiler-experiment";
 
+const profileOutDir = process.env.ORKESTRATOR_RENDERER_OUT_DIR;
 const host = process.env.VITE_DEV_HOST;
 const configuredPort = Number.parseInt(process.env.VITE_DEV_PORT ?? "1420", 10);
 const port =
@@ -26,6 +28,9 @@ export default defineConfig(async () => ({
     rendererSecurityPlugin(),
     // UI-performance item 1003: preload the renderer entry's chunks.
     rendererPreloadPlugin(),
+    // UI-performance item 3003: the startup closure as a few grouped chunks,
+    // derived from the module graph and guarded against on-demand code.
+    startupChunksPlugin(),
   ],
 
   resolve: {
@@ -33,6 +38,8 @@ export default defineConfig(async () => ({
       "@": path.resolve(import.meta.dirname, "./src"),
     },
   },
+
+  ...(profileOutDir ? { build: { outDir: profileOutDir, emptyOutDir: true } } : {}),
 
   clearScreen: false,
   server: {
@@ -53,5 +60,10 @@ export default defineConfig(async () => ({
     watch: {
       ignored: ["**/apps/desktop/dist/**"],
     },
+  },
+  // `dev:test --production-renderer` serves the bundle on the renderer port;
+  // host, strict port and headers fall back to `server`.
+  preview: {
+    port,
   },
 }));

@@ -68,6 +68,15 @@ export type DevArguments = {
    * stay in use for a day after the last start that seeded them.
    */
   seedWorkflowRecords?: WorkflowRecordSeed;
+  /**
+   * `dev:test` only (`--production-renderer`): build the renderer with
+   * `vite build` and serve the bundle with `vite preview` on the profile's
+   * renderer port instead of the Vite dev server, so timing measurements see
+   * production React and bundled chunks (ui-performance 3001). No hot reload,
+   * and the dev-only agent-test harnesses (`import.meta.env.DEV`) are absent.
+   * Not recorded in the profile: each start chooses.
+   */
+  productionRenderer?: boolean;
 };
 
 const ALL_AGENT_CREDENTIAL_SOURCES: RuntimeProfile["credentialSources"] = [...AGENT_PLATFORMS];
@@ -153,6 +162,11 @@ function parseArguments(args: string[], options: ParseOptions): DevArguments {
         if (problem) throw new Error(`--agent-tools-port ${problem} (or auto)`);
         result.agentToolsPort = port;
       }
+    } else if (argument === "--production-renderer") {
+      if (!options.agentTest) {
+        throw new Error("--production-renderer is only supported by mise run dev:test");
+      }
+      result.productionRenderer = true;
     } else if (argument === "--seed-workflow-records") {
       if (!options.agentTest) {
         throw new Error("--seed-workflow-records is only supported by mise run dev:test");

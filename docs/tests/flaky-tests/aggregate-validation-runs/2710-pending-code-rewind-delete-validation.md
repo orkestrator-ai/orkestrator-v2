@@ -7,7 +7,7 @@ Current paths for the relocated files:
 - `apps/backend/src/core/build-pipeline/service-rewind-follow-ups.test.ts`
 
 - **ID:** 2710
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-02
 - **Scope:** branch `pipeline-code-rewind-dff407190fa7-r1`, which changes only
   `apps/backend/src/core/build-pipeline-context.ts`,
@@ -96,3 +96,44 @@ The changed-owner command
 passed through `test:logged` (`rewind-kanban-fix`). Touched TypeScript files
 passed `bun fmt --check` and oxlint. The already-passing preparation typecheck,
 lint and format suites were not repeated.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: covered by
+owning-group cases.
+
+- **Root cause:** each intermittent failure is a flake already tracked by its
+  owning case. The terminal link-routing and `ClaudeTmuxInteractiveTerminal`
+  failures were deterministic on `main` (`38d55ee14`) as well, not flakes.
+- **Fix:** none in this change.
+- **Owning cases:**
+  - Four `terminal plain URL addon` / `OSC 8 constructor option link routing`
+    tests (`apps/web/src/stores/terminalPortalStore.test.ts`): not a flake
+    (deterministic on `main`); tracked in
+    [2412](../web-ui/2412-terminal-link-shifted-click-routing.md) (resolved).
+  - Three `ClaudeTmuxInteractiveTerminal` tests
+    (`tests/unit/components/ClaudeTmuxInteractiveTerminal.test.tsx`): not a
+    flake (deterministic on `main`).
+  - `design service startup > removes the recorded profile of a backend that
+    was killed` (`apps/backend/src/core/design/browser-profiles.test.ts`):
+    [1314](../design-canvas-and-artifacts/1314-design-profile-ledger-cleanup-race.md)
+    (resolved).
+  - `Codex sub-agent cards through the bridge and backend projection > each
+    child keeps one card, its transcript and status across a fresh backend and
+    a cold restart` (`apps/backend/tests/codex-subagent-cards.test.ts`):
+    [0310](../native-agents-and-transcripts/0310-codex-subagent-cards-projection-wait-timeout.md)
+    (open).
+  - `OpenCode agent-tool configuration > reconciles in the background and
+    memoizes a healthy generation` (`apps/backend/src/core/commands-agent-tools.test.ts`):
+    [0280](../native-agents-and-transcripts/0280-agent-tools-background-configuration-timing.md),
+    [0320](../native-agents-and-transcripts/0320-opencode-agent-tools-background-reconcile.md)
+    (resolved).
+  - `a stream that stops its keepalives, or an attempt nothing answers, is
+    given up on` (`apps/desktop/tests/backend-event-stream.test.ts`):
+    [2409](../electron-and-desktop/2409-backend-event-stream-keepalive-clock.md),
+    [2411](../electron-and-desktop/2411-backend-stream-keepalive-closed.md)
+    (resolved).
+- **Reproduced:** no - sweep closure from the recorded evidence.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

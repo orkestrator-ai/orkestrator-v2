@@ -5,6 +5,8 @@ export const WEB_KANBAN_LOG_AREAS = defineLogAreas({
     description: "The Kanban board, its task dialog and project notes.",
     events: {
       "tasks.load-failed": "A project's tasks could not be loaded.",
+      "task.refresh-failed":
+        "One ticket a change named could not be re-read; the board is read instead.",
       "task.add-failed": "A new task could not be added.",
       "task.update-failed": "A task's fields could not be updated.",
       "task.content-update-failed": "A task's content edit could not be saved.",
@@ -18,6 +20,8 @@ export const WEB_KANBAN_LOG_AREAS = defineLogAreas({
       "image.add-failed": "An image could not be added to a task.",
       "image.delete-failed": "An image could not be deleted from a task.",
       "notes.load-failed": "Project notes could not be loaded; the editor stays disabled.",
+      "notes.pipeline-read-failed":
+        "The ticket's build pipeline could not be read whole for its Notes tab.",
       "notes.save-failed": "Project notes could not be saved.",
       "notes.draft-retained": "A notes save failed; the edit stays in its durable draft.",
       "draft.restore-failed": "A saved create-task draft could not be restored.",

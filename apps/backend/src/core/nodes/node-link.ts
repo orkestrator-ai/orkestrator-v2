@@ -269,6 +269,13 @@ export class NodeLink {
     if (!active || !token || this.state !== "connected") {
       throw new NodeUnavailableError(`${this.label()} is not connected.`);
     }
+    if (
+      command === "begin_node_file_write" &&
+      Object.hasOwn(args, "expectedSha256") &&
+      !hasBackendCapability(active.hello, BACKEND_CAPABILITIES.nodeFileSync)
+    ) {
+      throw new NodeUnavailableError("Update Orkestrator on the destination before syncing.");
+    }
     return this.request<T>(active.opened.baseUrl, token, command, args, options);
   }
 

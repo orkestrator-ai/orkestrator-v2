@@ -37,6 +37,12 @@ mise run timing:interactions -- --runs 3
 # The harness's own check: two interactions, one run, exits 0
 mise run timing:interactions -- --self-test
 
+# The environment-switch measurement (below) instead of the list
+mise run timing:interactions -- --environment-switch --runs 3
+
+# Either mode against a production renderer build instead of the dev server
+mise run timing:interactions -- --environment-switch --production-renderer --runs 5
+
 # Through test:logged, as validation records it
 mise run test:logged -- --name interaction-timing -- mise run timing:interactions
 ```
@@ -48,7 +54,10 @@ Each command:
 
 1. starts a disposable profile, `qa-interaction-timing-<id>`, with
    `--fixture --headless --no-agent-credentials --no-host-seed
-   --agent-platforms claude` and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`.
+   --agent-platforms claude` and `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`,
+   adding `--production-renderer` when that option is given (the profile
+   builds the renderer and serves the bundle with `vite preview`; see
+   [agent-testing.md](agent-testing.md#a-production-renderer---production-renderer)).
    `--no-host-seed` means the profile downloads its Claude toolchain and reads
    nothing from the production data directory;
 2. runs `e2e/agent-testing/interaction-timing.spec.ts` with
@@ -118,8 +127,10 @@ in each page; nothing is added to the application.
 - **Result:** a mutation observer and animation-frame checks look for the
   visible result, including changes made by application callbacks in the
   same frame. A message-channel task after the frame verifies that the
-  result still holds and records its timestamp. A result after the deadline
-  is a timeout. The deadline starts at the input event's timestamp.
+  result still holds and records its timestamp. If the next frame starts
+  first, the probe uses the last visible observation from the completed
+  frame. A result after the deadline is a timeout. The deadline starts
+  at the input event's timestamp.
 - **Event Timing:** alongside, the report keeps each input's Event Timing
   duration (input to the first paint after its handlers) and input delay.
   Chromium reports an entry only for events of 16 ms and longer, rounded to
@@ -127,6 +138,10 @@ in each page; nothing is added to the application.
   without extending the measured duration. For a view that renders synchronously the duration
   is the result; for a lazy one it is the loading state's paint, which is why
   the mutation timing is the primary figure.
+- **Long tasks:** a separate observer counts main-thread long tasks and sums
+  their durations during each beside-a-stream typing batch, from before the
+  composer click through the last measured key. The batch still has to pass
+  the visible-stream checks to enter the report.
 
 `e2e/agent-testing/interaction-timing-reducer.ts` groups the samples by
 interaction and use and reports the median (the mean of the middle pair for
@@ -147,6 +162,65 @@ hide cold-chunk cost and bypass the throttle. A host interface change can
 abort a Chromium load on Linux (flake 2340): the sign-in is retried, and a
 lost chunk shows as a failed or timed-out interaction.
 
+## Environment-switch mode
+
+`--environment-switch` replaces the interaction list with the measurement
+[ui-performance 3001](../../plans/ui-performance/3001-environment-keep-alive.md)
+needs (`e2e/agent-testing/environment-switch-timing.ts`). It creates three
+local environments, `switch-a`, `switch-b` and `switch-c`, each with two
+terminal tabs, two Claude tabs and a `server.ts` file tab in three panes. The
+first terminal of each prints a marker and 120 numbered fill lines. Each run
+is a fresh page load that:
+
+1. opens `switch-a`, scrolls its first terminal into the middle of the fill
+   lines and reads the heap (one environment visited);
+2. switches to `switch-b` (heap: two visited), back to `switch-a`, to
+   `switch-c` (heap: three visited) and back to `switch-a`;
+3. clicks the second Claude tab in the loaded `switch-a` pane for the first
+   time in that page, and measures its editable composer and first visible
+   seeded transcript row separately from the sidebar switch. Setup seeds
+   the transcript with a fake-model turn in a separate browser context.
+
+For every switch it records:
+
+- the time from the click to the frame that showed each part of the incoming
+  environment: the sidebar row's highlight (`aria-current`), the first
+  terminal's tab in the tab bar, the first terminal's rows, the first Claude
+  tab's composer and the file tab's first editor line. **Last paint** is the
+  latest of the five;
+- **reads**: read invokes classified by the protocol's node command classifier.
+  Other invokes and event-stream opens have separate counts. A breakdown by
+  command covers all gateway requests from the click until 1.5 s of quiet
+  (10 s at most);
+- on a switch back to `switch-a`, whether the first terminal still shows the
+  fill lines it was left on (**scroll kept**).
+
+Heap is `Runtime.getHeapUsage` after `HeapProfiler.collectGarbage`, with the
+DOM node and listener counts from `Performance.getMetrics`. Each reading
+also records a separate main document tree count (`mainDocumentDomNodes`),
+which excludes shadow trees and iframe documents. Chromium's `Nodes` can
+include connected nodes outside that tree as well as retained detached nodes.
+Use heap snapshot retainers to identify detached nodes. The first run
+saves screenshots of `switch-a`'s first terminal before it is left and after
+each switch back, beside the report as `<report>-frames/`. The fixture shell
+prompt is set to `$ ` so they show no user or host name.
+
+After the runs, one more page load follows the inactive-environment path
+from `AGENTS.md`: it starts 12 numbered terminal lines (after a two-second
+sleep) and a 40-delta agent answer in `switch-a`, switches to `switch-b`
+until both finish, returns, and then reloads. The report says whether the
+terminal lines and agent steps were present once each and in order, before
+and after the reload. The command fails after saving the report if any of
+these four checks fail, if a first-chat milestone is missing, if either
+switch kind has no complete paint sample,
+or if a complete sample shows the sidebar highlight or tab bar arriving
+with or after a pane body.
+
+Use `mise run test:agent:environment-switch` for a single-run validation of
+paint order and the inactive path with a credential-free loopback model.
+The review scheduler lists this command for changes to the switch surfaces
+and the timing harness.
+
 ## The report
 
 `output/interaction-timing/<time>-<mode>-<id>.json` (git-ignored) holds:
@@ -156,13 +230,21 @@ lost chunk shows as a failed or timed-out interaction.
 - `host`: host name, platform, kernel release, architecture, CPU count and
   model, memory, and the load average at the start and end;
 - `browser` (Chromium's version, headless), `viewport` (1440×900), `renderer`
-  (the `dev:test` Vite server's unbundled modules);
+  (the `dev:test` Vite server's unbundled modules, or the production bundle
+  with `--production-renderer`);
 - `profile`: the profile's name and its `dev:test` flags;
-- `runs`, `mode` (`normal`, `slow-link` or `self-test`) and `slowLink`;
+- `runs`, `mode` (`normal`, `slow-link`, `self-test`, `environment-switch` or
+  `environment-switch-slow-link`) and `slowLink`;
 - `rows`: the table's figures; `samples`: every timed interaction (name, run,
   occurrence, milliseconds); `eventTiming`: Event Timing per sample;
 - `streamCoveredTyping`: per run, whether the agent was still streaming for
   the whole beside-a-stream typing window;
+- `streamTypingLongTasks`: per run, the long-task count and total duration in
+  milliseconds for a confirmed streaming typing batch, or `null` when no
+  such batch was measured;
+- `environmentSwitch` (environment-switch mode only): the per-switch
+  measurements, their summary, the heap readings by environments visited and
+  the inactive-path result;
 - `errors`: interaction names and error classes only;
 - `table`: the printed table.
 
@@ -175,10 +257,14 @@ screenshots off, and pass through the artifact sanitizer.
 
 ## Limitations
 
-- The renderer is the `dev:test` Vite dev server, which serves unbundled
-  modules. A first use loads many small modules rather than a production
-  chunk, so cold figures (and slow-link cold figures above all) are larger
-  than a packaged build's. Compare runs with each other, not with production.
+- By default the renderer is the `dev:test` Vite dev server, which serves
+  unbundled modules with development React. A first use loads many small
+  modules rather than a production chunk, so cold figures (and slow-link
+  cold figures above all) are larger than a packaged build's, and renders
+  are slower: a switch back to an environment measured 362 ms there and
+  138 ms with `--production-renderer` (ui-performance 3001). Compare runs on
+  the same renderer only, and use `--production-renderer` for figures that
+  stand for a packaged build.
 - "Rendered" means the result's element has a layout box and is visible.
   Fully transparent elements and elements under fully transparent ancestors
   do not qualify. Terminal switches require a fixture marker in the active

@@ -54,11 +54,11 @@ function rowTexts(): string[] {
 
 /** Routes `changes_*` commands; everything else answers like an older backend. */
 function installBackend(routes: {
-  view?: () => unknown;
+  view?: (args: Record<string, unknown>) => unknown;
   files?: (args: Record<string, unknown>) => ChangesGetFilesResult;
 }) {
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-    if (command === "changes_get_view" && routes.view) return routes.view();
+    if (command === "changes_get_view" && routes.view) return routes.view(args);
     if (command === "changes_get_files" && routes.files) return routes.files(args);
     throw new Error(`unexpected command ${command}`);
   });
@@ -347,6 +347,69 @@ describe("ChangesView on the environment change projection", () => {
       .applyProjection(environmentProjectionFixture("env-1", { revision: 3, filePage: null }));
     renderChanges();
     await waitFor(() => expect(rowTexts()).toEqual(["m-1:src/a.ts", "m-1:src/b.ts"]));
+  });
+
+  test("an event at the held revision or of the held measurement reads no first page (plan item 2005)", async () => {
+    let pageReads = 0;
+    installBackend({
+      view: (args) => {
+        // The shared subscription's conditional read: nothing newer.
+        if (args.knownRevision !== undefined) {
+          return { kind: "unchanged", ownerGeneration: "gen-1", revision: args.knownRevision };
+        }
+        pageReads += 1;
+        return {
+          kind: "projection",
+          projection: environmentProjectionFixture("env-1", {
+            revision: 3,
+            measurementId: "m-2",
+            filePage: {
+              snapshotToken: "token-2",
+              rows: [fileRowFixture("src/c.ts", { rowId: "m-2:src/c.ts" })],
+              nextCursor: null,
+              totalRows: 1,
+            },
+          }),
+        };
+      },
+    });
+    const store = appCommandStore(changeProjectionStore);
+    store.getState().applyProjection(environmentProjectionFixture("env-1"));
+    renderChanges();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(rowTexts()).toEqual(["m-1:src/a.ts", "m-1:src/b.ts"]);
+
+    // Events omit pages. One at the held revision, and one of the held
+    // measurement at a later revision, keep the rows without a read.
+    for (const revision of [1, 2]) {
+      await act(async () => {
+        store
+          .getState()
+          .applyProjection(environmentProjectionFixture("env-1", { revision, filePage: null }));
+        await Promise.resolve();
+      });
+    }
+    expect(pageReads).toBe(0);
+    expect(rowTexts()).toEqual(["m-1:src/a.ts", "m-1:src/b.ts"]);
+
+    // A new measurement reads its first page once, and a repeat of that
+    // event reads nothing more.
+    for (let delivery = 0; delivery < 2; delivery += 1) {
+      await act(async () => {
+        store.getState().applyProjection(
+          environmentProjectionFixture("env-1", {
+            revision: 3,
+            measurementId: "m-2",
+            filePage: null,
+          }),
+        );
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(rowTexts()).toEqual(["m-2:src/c.ts"]));
+    }
+    expect(pageReads).toBe(1);
   });
 
   test("a projection that measured no changes says so", () => {

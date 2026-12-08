@@ -61,7 +61,12 @@ import {
 import { writeText } from "@/lib/native/clipboard";
 import { isUnreadFinishReason } from "@/lib/unread-result-view";
 import { useSidebarActionStore } from "@/stores/sidebarActionStore";
+import {
+  dismissEnvironmentCreateNotice,
+  useEnvironmentCreateStore,
+} from "@/stores/environmentCreateStore";
 import { cn } from "@/lib/utils";
+import { useSelectOnPress } from "@/lib/select-on-press";
 import type { FreshnessNotice } from "@/lib/view-freshness";
 import type { EnvironmentType } from "@/types";
 import type { AgentSummarySource } from "./EnvironmentAgentSummary";
@@ -490,6 +495,11 @@ export interface EnvironmentRowProps {
   onOpenAttention: (tabId: string | null, interactionId?: string) => void;
   /** Extra notes for the delete confirmation, rendered while it is open. */
   deleteNotice?: (open: boolean) => ReactNode;
+  /**
+   * The pointer rests on or presses the row: the user may be about to open it.
+   * Only reads ahead (the pane layout); never changes what is shown.
+   */
+  onIntent?: () => void;
 }
 
 /** An enclosing surface can dismiss itself when a row opens its environment. */
@@ -516,6 +526,7 @@ export function EnvironmentRow({
   attentionSource,
   onOpenAttention,
   deleteNotice,
+  onIntent,
 }: EnvironmentRowProps) {
   const onOpened = useContext(EnvironmentRowActivationContext);
   const repositoryMember = useContext(RepositoryMemberContext);
@@ -523,11 +534,15 @@ export function EnvironmentRow({
     state.pending.has(multiSelect?.id ?? facts.environmentId),
   );
   const model = environmentRowModel({ ...facts, busy: facts.busy || pending });
+  // A warning from this window's create, e.g. no GitHub access (ui-performance 2006, FB-6).
+  const createNotice = useEnvironmentCreateStore((state) => state.notices.get(facts.environmentId));
   const [deleteOpen, setDeleteOpenState] = useState(false);
   const setDeleteOpen = (open: boolean) => {
     setDeleteOpenState(open);
     onDeleteOpenChange?.(open);
   };
+  const intentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(intentTimer.current), [facts.environmentId, onIntent]);
   const tooltipAnchorRef = useRef<HTMLDivElement>(null);
   // Touch devices have no right-click, so the actions live behind an explicit
   // button there. Gating on the query (rather than a `md:hidden` class) keeps
@@ -574,7 +589,7 @@ export function EnvironmentRow({
   }, [canRequestDelete]);
   useEffect(() => () => disarmDeleteShortcutRef.current?.(), []);
 
-  const activate = (event: React.MouseEvent | React.KeyboardEvent) => {
+  const activate = (event: React.MouseEvent | React.PointerEvent | React.KeyboardEvent) => {
     const modified = event.shiftKey || event.metaKey || event.ctrlKey;
     if (!model.selectable && modified) return;
     onActivate(
@@ -596,6 +611,15 @@ export function EnvironmentRow({
       disarmDeleteShortcutRef.current = armRowDeleteShortcut(() => setDeleteOpen(true));
     }
   };
+
+  // A plain press opens the row as the button goes down (ui-performance plan
+  // item 2004). The row's drag starts only from its grip, a sibling element,
+  // so a press here never begins a drag. A surface that closes when a row
+  // opens (`onOpened`) keeps opening on click, so its rows are not torn down
+  // under a button still held.
+  const press = useSelectOnPress<HTMLDivElement>(activate, {
+    enabled: !onOpened && !multiSelectActive,
+  });
 
   const showRetry = Boolean(model.deleteFailureText) && !model.menu.deleteDisabled;
   const countsAfterRetry = repositoryMember && showRetry;
@@ -652,8 +676,30 @@ export function EnvironmentRow({
               tabIndex={0}
               // A range runs over the rows as drawn; a delete in flight has nothing to select.
               data-environment-selection-id={model.selectable ? multiSelect?.id : undefined}
-              onClick={activate}
+              onPointerEnter={(event) => {
+                if (!onIntent || event.pointerType === "touch") return;
+                clearTimeout(intentTimer.current);
+                intentTimer.current = setTimeout(onIntent, 120);
+              }}
+              onPointerLeave={() => {
+                clearTimeout(intentTimer.current);
+                press.reset();
+              }}
+              onPointerCancel={() => {
+                clearTimeout(intentTimer.current);
+                press.reset();
+              }}
+              onPointerDown={(event) => {
+                clearTimeout(intentTimer.current);
+                onIntent?.();
+                press.onPointerDown(event);
+              }}
+              onMouseDown={press.onMouseDown}
+              onClick={(event) => {
+                if (!press.consumeClick(event)) activate(event);
+              }}
               onKeyDown={(event) => {
+                press.reset();
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   activate(event);
@@ -747,6 +793,15 @@ export function EnvironmentRow({
                 {facts.deleting && facts.deletingSince && (
                   <SlowDeleteNotice since={facts.deletingSince} step={facts.deletingStep} />
                 )}
+                {createNotice && (
+                  <span
+                    data-testid="environment-create-notice"
+                    className="truncate text-[11px] font-normal leading-4 text-amber-600 dark:text-amber-400"
+                    title={createNotice.description}
+                  >
+                    {createNotice.title}
+                  </span>
+                )}
               </span>
               {!countsAfterRetry && changeBadge}
             </div>
@@ -758,6 +813,16 @@ export function EnvironmentRow({
                 aria-describedby={nameId}
               >
                 Retry
+              </button>
+            )}
+            {createNotice && (
+              <button
+                type="button"
+                onClick={() => dismissEnvironmentCreateNotice(facts.environmentId)}
+                className="shrink-0 rounded px-1.5 text-[11px] leading-5 text-muted-foreground transition-colors hover:bg-zinc-700/60 hover:text-foreground focus-hairline"
+                aria-label={`Dismiss: ${createNotice.title}`}
+              >
+                Dismiss
               </button>
             )}
             {countsAfterRetry && changeBadge}

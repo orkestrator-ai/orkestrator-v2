@@ -7,7 +7,7 @@ import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { useFileDirtyStore } from "@/stores/fileDirtyStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import type { PaneLeaf } from "@/types/paneLayout";
-import { createDraggableTabId, getNativeAgentData, parseDraggableTabId } from "@/types/paneLayout";
+import { createDraggableTabId, parseDraggableTabId } from "@/types/paneLayout";
 import { cn, createSessionKey } from "@/lib/utils";
 import {
   discardFileDraft,
@@ -15,14 +15,15 @@ import {
   releaseFileDraftRevisionState,
   resolveFileDraftDiscardConflict,
 } from "@/lib/file-draft-persistence";
-import {
-  composeDraftKey,
-  discardComposeDraft,
-  DraftRevisionConflictError,
-  resolveComposeDraftDiscardConflict,
-} from "@/lib/compose-draft-persistence";
-import { visibleTabsOf, withEmbeddedTabIds } from "@/lib/pane-layout-embedded";
+import { DraftRevisionConflictError } from "@/lib/compose-draft-persistence";
+import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { DraggableTab } from "./DraggableTab";
+import {
+  agentTabDraftKeys,
+  closeAgentTabGroup,
+  presentedPaneTabs,
+  usePendingAgentTabCloses,
+} from "./close-agent-tab";
 import { TabLaunchPlaceholder, useEnvironmentTabLaunches } from "./TabLaunchShimmer";
 import { moveTabFocus, TAB_STRIP_CLASS } from "./TabShell";
 import {
@@ -76,8 +77,11 @@ export function DraggableTabBar({
   const clearDirty = useFileDirtyStore((state) => state.clearDirty);
   // The node this pane's file drafts are kept on.
   const draftScope = useNodeScope();
-  // Agents embedded in a design tab are shown by the design, not the strip.
-  const visibleTabs = useMemo(() => visibleTabsOf(pane.tabs), [pane.tabs]);
+  const pendingAgentCloses = usePendingAgentTabCloses(draftScope);
+  const { tabs: visibleTabs, activeTabId } = useMemo(
+    () => presentedPaneTabs(pane, environmentId, pendingAgentCloses),
+    [pane, environmentId, pendingAgentCloses],
+  );
   // Backend-owned, so a tab whose view is not mounted still shows its turn.
   // The container-wide Claude PTY signal cannot identify the tab running the turn.
   const sessionActivity = useNativeSessionActivity(environmentId);
@@ -125,40 +129,7 @@ export function DraggableTabBar({
             throw error;
           });
       }
-      const platform = tab ? getNativeAgentData(tab)?.platform : undefined;
-      const namespace =
-        platform === "claude" ||
-        platform === "codex" ||
-        platform === "opencode" ||
-        platform === "pi"
-          ? platform
-          : null;
-      if (!namespace) return Promise.resolve();
-      const sessionKey = createSessionKey(environmentId, tabId);
-      const draftKey = composeDraftKey(namespace, environmentId, sessionKey);
-      return discardComposeDraft(draftKey).catch((error) => {
-        if (error instanceof DraftRevisionConflictError) {
-          toast.error("Draft changed in another window", {
-            id: `compose-draft-close-conflict:${tabId}`,
-            description:
-              "The tab stayed open. Discard the newer saved draft explicitly, then close it again.",
-            action: {
-              label: "Discard saved draft",
-              onClick: () => {
-                void resolveComposeDraftDiscardConflict(draftKey).catch((retryError) => {
-                  log.warn("draft.compose-conflict-resolve-failed", {
-                    environmentId,
-                    tabId,
-                    error: formatLogError(retryError),
-                  });
-                  toast.error("The saved draft changed again. Try discarding it once more.");
-                });
-              },
-            },
-          });
-        }
-        throw error;
-      });
+      return Promise.resolve();
     },
     [draftScope, environmentId, pane.tabs],
   );
@@ -229,63 +200,56 @@ export function DraggableTabBar({
 
   const keyboardClosedTabRef = useRef<{ tabId: string; index: number } | null>(null);
 
-  const closeTabs = useCallback(
-    async (tabIds: string[]) => {
-      // A design closes together with the agent shown inside it.
-      const uniqueTabIds = Array.from(new Set(withEmbeddedTabIds(pane.tabs, tabIds)));
-      const idsInPane = uniqueTabIds.filter((tabId) => pane.tabs.some((tab) => tab.id === tabId));
+  const closeRequestedTabs = useCallback(
+    async (tabIds: string[], confirmed = false) => {
+      const tabs = pane.tabs.filter((tab) => tabIds.includes(tab.id));
+      if (tabs.length === 0) return;
 
-      if (idsInPane.length === 0) {
-        return;
-      }
-
-      // If any file tabs are dirty, confirm before closing any of the selected tabs.
-      const dirtyFileIds = idsInPane.filter((tabId) => {
-        const tab = pane.tabs.find((t) => t.id === tabId);
-        return tab?.type === "file" && isDirty(tabId);
-      });
-
-      if (dirtyFileIds.length > 0) {
-        setPendingCloseTabIds(idsInPane);
+      const confirmDirtyFiles = () => {
+        const dirtyFiles = tabs.filter((tab) => tab.type === "file" && isDirty(tab.id));
+        if (dirtyFiles.length === 0) return false;
+        setPendingCloseTabIds(tabIds);
         setPendingCloseTabNames(
-          dirtyFileIds.map((tabId) => {
-            const dirtyTab = pane.tabs.find((tab) => tab.id === tabId);
-            return dirtyTab?.fileData?.filePath.split("/").pop() ?? "file";
-          }),
+          dirtyFiles.map((tab) => tab.fileData?.filePath.split("/").pop() ?? "file"),
         );
-        return;
+        return true;
+      };
+      if (!confirmed && confirmDirtyFiles()) return;
+
+      const agentCloses: Promise<boolean>[] = [];
+      const awaitedIds: string[] = [];
+      for (const tab of tabs) {
+        const embedded = findEmbeddedTab(pane.tabs, tab.id);
+        if (agentTabDraftKeys(tab, environmentId).length || embedded?.type === "agent-native") {
+          const group = embedded ? [tab, embedded] : [tab];
+          agentCloses.push(closeAgentTabGroup(group, environmentId, draftScope));
+        } else {
+          awaitedIds.push(tab.id);
+        }
       }
+      // A confirmed batch keeps its dirty files open if an agent refuses to close.
+      if (confirmed && (await Promise.all(agentCloses)).includes(false)) return;
+      if (awaitedIds.length === 0 || draftScope.disposed) return;
 
       try {
-        await Promise.all(idsInPane.map(discardTabDraft));
+        await Promise.all(awaitedIds.map(discardTabDraft));
       } catch (error) {
         keyboardClosedTabRef.current = null;
         log.warn("draft.discard-failed", {
           environmentId,
-          tabCount: idsInPane.length,
+          tabCount: awaitedIds.length,
           error: formatLogError(error),
         });
         return;
       }
 
-      const becameDirty = idsInPane.filter((tabId) => isDirty(tabId));
-      if (becameDirty.length > 0) {
-        setPendingCloseTabIds(idsInPane);
-        setPendingCloseTabNames(
-          becameDirty.map((tabId) => {
-            const dirtyTab = pane.tabs.find((tab) => tab.id === tabId);
-            return dirtyTab?.fileData?.filePath.split("/").pop() ?? "file";
-          }),
-        );
-        return;
-      }
-
-      const failedTabIds = await closeParentMultiReviews(idsInPane);
+      if (draftScope.disposed || (!confirmed && confirmDirtyFiles())) return;
+      const failedTabIds = await closeParentMultiReviews(awaitedIds);
+      if (draftScope.disposed) return;
       if (keyboardClosedTabRef.current && failedTabIds.has(keyboardClosedTabRef.current.tabId)) {
         keyboardClosedTabRef.current = null;
       }
-      const closableTabIds = idsInPane.filter((tabId) => !failedTabIds.has(tabId));
-
+      const closableTabIds = awaitedIds.filter((tabId) => !failedTabIds.has(tabId));
       for (let i = closableTabIds.length - 1; i >= 0; i--) {
         clearDirty(closableTabIds[i]!);
         removeTab(pane.id, closableTabIds[i]!, environmentId);
@@ -295,19 +259,19 @@ export function DraggableTabBar({
       clearDirty,
       closeParentMultiReviews,
       discardTabDraft,
+      draftScope,
       environmentId,
-      pane.id,
-      pane.tabs,
-      removeTab,
       isDirty,
+      pane,
+      removeTab,
     ],
   );
 
   const handleClose = useCallback(
     (tabId: string) => {
-      closeTabs([tabId]);
+      closeRequestedTabs([tabId]);
     },
-    [closeTabs],
+    [closeRequestedTabs],
   );
 
   // Closing a tab from the keyboard removes the element holding focus. Focus
@@ -319,14 +283,14 @@ export function DraggableTabBar({
         tabId,
         index: visibleTabs.findIndex((tab) => tab.id === tabId),
       };
-      closeTabs([tabId]);
+      closeRequestedTabs([tabId]);
     },
-    [closeTabs, visibleTabs],
+    [closeRequestedTabs, visibleTabs],
   );
   const restoreKeyboardCloseFocus = useCallback(
     (dialogDismissed = false) => {
       const closed = keyboardClosedTabRef.current;
-      if (!closed || pane.tabs.some((tab) => tab.id === closed.tabId)) return;
+      if (!closed || visibleTabs.some((tab) => tab.id === closed.tabId)) return;
       // The dialog owns focus until its close autofocus lifecycle runs.
       if (pendingCloseTabIds.length > 0 && !dialogDismissed) return;
       const active = document.activeElement;
@@ -337,12 +301,11 @@ export function DraggableTabBar({
       const tabs = stripRef.current?.querySelectorAll<HTMLElement>('[role="tab"]');
       tabs?.[Math.min(closed.index, tabs.length - 1)]?.focus();
     },
-    [pane.tabs, pendingCloseTabIds.length],
+    [visibleTabs, pendingCloseTabIds.length],
   );
   useEffect(() => restoreKeyboardCloseFocus(), [restoreKeyboardCloseFocus]);
 
   // Moving scrollLeft reveals the selection without scrolling its ancestors.
-  const activeTabId = pane.activeTabId;
   const visibleTabCount = visibleTabs.length;
   const reselection = usePaneLayoutStore((state) => {
     const request = state.tabReselection;
@@ -367,23 +330,23 @@ export function DraggableTabBar({
   }, [reselection]);
 
   const handleCloseAll = useCallback(() => {
-    closeTabs(visibleTabs.map((tab) => tab.id));
-  }, [closeTabs, visibleTabs]);
+    closeRequestedTabs(visibleTabs.map((tab) => tab.id));
+  }, [closeRequestedTabs, visibleTabs]);
 
   const handleCloseOthers = useCallback(
     (tabId: string) => {
-      closeTabs(visibleTabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id));
+      closeRequestedTabs(visibleTabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id));
     },
-    [closeTabs, visibleTabs],
+    [closeRequestedTabs, visibleTabs],
   );
 
   const handleCloseToRight = useCallback(
     (tabId: string) => {
       const index = visibleTabs.findIndex((tab) => tab.id === tabId);
       if (index < 0) return;
-      closeTabs(visibleTabs.slice(index + 1).map((tab) => tab.id));
+      closeRequestedTabs(visibleTabs.slice(index + 1).map((tab) => tab.id));
     },
-    [closeTabs, visibleTabs],
+    [closeRequestedTabs, visibleTabs],
   );
 
   const pendingCloseTabLabel = useMemo(() => {
@@ -397,46 +360,10 @@ export function DraggableTabBar({
     if (pendingCloseTabIds.length === 0) {
       return;
     }
-    const confirmedTabIds = pendingCloseTabIds;
-
-    try {
-      await Promise.all(confirmedTabIds.map(discardTabDraft));
-    } catch (error) {
-      keyboardClosedTabRef.current = null;
-      setPendingCloseTabIds([]);
-      setPendingCloseTabNames([]);
-      log.warn("draft.discard-failed", {
-        environmentId,
-        tabCount: confirmedTabIds.length,
-        error: formatLogError(error),
-      });
-      return;
-    }
-
-    const failedTabIds = await closeParentMultiReviews(confirmedTabIds);
-    if (keyboardClosedTabRef.current && failedTabIds.has(keyboardClosedTabRef.current.tabId)) {
-      keyboardClosedTabRef.current = null;
-    }
-    const closableTabIds = confirmedTabIds.filter((tabId) => !failedTabIds.has(tabId));
-
-    for (const tabId of closableTabIds) {
-      clearDirty(tabId);
-    }
-
-    for (let i = closableTabIds.length - 1; i >= 0; i--) {
-      removeTab(pane.id, closableTabIds[i]!, environmentId);
-    }
     setPendingCloseTabIds([]);
     setPendingCloseTabNames([]);
-  }, [
-    clearDirty,
-    closeParentMultiReviews,
-    discardTabDraft,
-    environmentId,
-    pendingCloseTabIds,
-    pane.id,
-    removeTab,
-  ]);
+    await closeRequestedTabs(pendingCloseTabIds, true);
+  }, [closeRequestedTabs, pendingCloseTabIds]);
 
   const handleCancelClose = useCallback(() => {
     keyboardClosedTabRef.current = null;
@@ -470,7 +397,7 @@ export function DraggableTabBar({
       >
         <SortableContext items={sortableIds} strategy={horizontalListSortingStrategy}>
           {visibleTabs.map((tab, index) => {
-            const isActive = tab.id === pane.activeTabId && !placeholderHasFocus;
+            const isActive = tab.id === activeTabId && !placeholderHasFocus;
             return (
               <DraggableTab
                 key={tab.id}

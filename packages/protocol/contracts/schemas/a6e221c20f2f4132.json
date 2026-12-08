@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:a6e221c20f2f41327f79202279faa3370d9f969418de664382d9dfaac82533ea",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "path": {},
+        "source": {}
+      },
+      "type": "object"
+    }
+  }
+}

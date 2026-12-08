@@ -1,7 +1,7 @@
 # Long transcript fixture exceeds its aggregate deadline
 
 - **ID:** 0627
-- **Status:** open
+- **Status:** resolved
 - **Test:** `long transcript fixture > bounded concurrency and queues; caches converge within bounds over 20 scroll/expand cycles`.
 - **Owner:** `apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx:309`.
 - **Observation date:** 2026-10-21.
@@ -51,3 +51,35 @@ each at load 21–25), which has no completion signal to wait on instead. The
 two options from 2026-11-06 still stand: move the case to the slow tier, or
 cut the cycle count (which weakens the "stays at its bound for every later
 cycle" check). Neither was applied; the owner passed alone after this change.
+
+## Resolution (2026-12-08)
+
+- **Root cause:** the case is CPU-bound with no completion signal to wait on
+  (400 `scroll()` acts of about 73 ms each at load 21–25, measured
+  2026-11-06), and every recorded failure was in the default aggregate
+  (`mise run test`), which ran it beside the other workspace, root, bridge
+  and protocol groups. Under that contention it took over 120 s; alone it
+  took 9–90 s.
+- **Fix:** `beb1ec4c8` (#1365, 2026-10-28) moved this file to the slow tier
+  (`SLOW_TESTS["apps/web"]` in `scripts/test-tiers.ts`, comment: "UI files
+  whose whole purpose is a long or real-time fixture"), so the default
+  aggregate no longer runs it; `mise run test:slow` and CI's
+  `mise run test:full` do. That is the first option the 2026-11-06
+  investigation listed; the investigation did not notice it was already in
+  place. The last recorded failure is 2026-10-27, the day before; none since.
+  `6302f96c6` (#2306) also replaced the 3 s `settle()` bound with the shared
+  hang watchdog. No assertion, cycle count, budget or skip changed in this
+  resolution.
+- **Reproduced:** no — the breach needs about five times the slowest duration
+  measured here (below), and the condition that produced it (the default
+  aggregate's parallel groups) no longer includes this file.
+- **Stress:** five fresh processes of the complete owner under
+  `bun scripts/test-under-contention.ts --burners 16` (macOS arm64, 18 cores,
+  burners unpinned, host load average 37–43), on `922113751`:
+  `mise run test:logged -- --name n0627-fresh2 -- bun scripts/test-under-contention.ts --burners 16 -- bash <loop running bun test --cwd apps/web ./src/components/chat/rich-transcript.long-fixture.test.tsx five times with a JUnit report each>`
+  passed 5 of 5 (3 tests each, 0 failures); the 20-cycle case took 20.9 to
+  22.1 s against its 120 s budget.
+- **Note:** `--rerun-each` cannot stress this file in one process: its
+  `afterAll` restores the real `react-virtuoso` after the first pass, so every
+  later pass runs without the windowed stand-in and fails at once on the
+  missing `Details 8` toggle. Use fresh processes.

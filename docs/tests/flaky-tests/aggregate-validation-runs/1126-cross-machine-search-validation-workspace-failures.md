@@ -1,7 +1,7 @@
 # Cross-machine search validation: workspace-group backend and desktop failures
 
 - **ID:** 1126
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27. The host was a macOS arm64 Mac (Darwin 27)
   with 18 logical cores and Bun 1.4.x, with many other worktrees active.
   `uptime` load averages during the owner reruns were 4 to 52.
@@ -176,3 +176,105 @@ matching spec paths above and output directories
 `output/playwright/workflow-phase-linear-drag-owner`. The aggregate log is
 `/tmp/orkestrator-test-run.dLX8UW/browser.log.gz`. The source of the
 aggregate-only reflow and auto-scroll failures remains undetermined.
+
+## Resolution (2026-12-08)
+
+Closed by the 2026-12-08 aggregate-validation-runs flake sweep: fixed on main
+and covered by owning-group cases.
+
+- **Root cause:** every intermittent failure is a flake already tracked by
+  its owning case; the isolated-stack 5 s assertions were Playwright's short
+  default observed before 2026-11-16. The staged-input relay, Docker
+  `--add-host` and profile-cleanup failures were macOS host dependence, the
+  migrate-copy and native branch suggestion failures deterministic; none of
+  those is a flake.
+- **Fix:** `beb1ec4c8` (#1365) made the three host-dependent owners
+  host-independent; `ca85b9ce4` (#1530) fixed the native branch suggestion
+  spec; `6302f96c6` (#2306) gave the browser Playwright config a 30 s
+  assertion watchdog.
+- **Owning cases:**
+  - `apps/backend/src/core/environments/move.test.ts` (nested submodules,
+    restart re-link and other 5 s deadlines):
+    [0201](../environments-and-containers/0201-move-submodule-fixture-index-lock.md),
+    [0248](../environments-and-containers/0248-move-restart-recovery-submodule-timeout.md),
+    [0291](../environments-and-containers/0291-environment-move-submodule-aggregate-timeout.md),
+    [0621](../environments-and-containers/0621-environment-move-nested-submodules-aggregate-timeout.md),
+    [0695](../environments-and-containers/0695-environment-move-no-tmux-timeout.md),
+    [0866](../environments-and-containers/0866-environment-move-interrupted-rename-timeout.md),
+    [0935](../environments-and-containers/0935-environment-move-cursor-read-failure-timeout.md),
+    [1106](../environments-and-containers/1106-environment-move-git-fixtures-under-host-load.md)
+    (all resolved).
+  - `apps/backend/src/core/worktrees/snapshots-git.test.ts` watcher deadlines:
+    [0180](../environments-and-containers/0180-worktree-tracked-edit-cache-hit.md)
+    (open),
+    [9892](../environments-and-containers/9892-worktree-git-aggregate-timeouts.md)
+    (resolved),
+    [0957](../environments-and-containers/0957-worktree-index-and-shared-ref-aggregate-timeouts.md)
+    (resolved).
+  - `retargeting an accepted alias keeps creation and cleanup at the original
+    physical root` (`apps/backend/src/core/commands/environment-worktree-location.test.ts`):
+    [1107](../environments-and-containers/1107-worktree-location-aggregate-timeouts.md)
+    (resolved).
+  - `startWorktreeWatcher > observes a real file write`
+    (`apps/backend/tests/worktree-watcher.test.ts`):
+    [0091](../environments-and-containers/0091-startworktreewatcher-observes-a-real-file-write.md)
+    (resolved).
+  - `apps/backend/tests/commands-integration.test.ts`:
+    [0187](../environments-and-containers/0187-workspace-artifact-git-excludes-timeout.md)
+    (resolved).
+  - `apps/backend/tests/commands-registry-environments.test.ts`:
+    [0188](../environments-and-containers/0188-environment-worktree-aggregate-timeouts.md)
+    (resolved).
+  - `apps/backend/tests/commands-environment-fork.test.ts` (aggregate only):
+    [0145](../environments-and-containers/0145-environment-fork-vanished-worktree-fallback.md),
+    [1105](../environments-and-containers/1105-environment-fork-source-commit-timeout.md)
+    (resolved).
+  - `apps/backend/tests/staged-input-relay.test.ts`,
+    `apps/backend/tests/docker-image.test.ts` (`--add-host`) and
+    `apps/desktop/scripts/dev/profile-cleanup.test.ts`: not a flake (host
+    dependence), fixed by `beb1ec4c8`; profile cleanup also
+    [1100](../electron-and-desktop/1100-profile-cleanup-macos-keychain-warning.md)
+    (resolved).
+  - `tests/unit/migrate-copy.test.ts` extraction status: not a flake
+    (deterministic on this host, todo 0320).
+  - Claude qualification deadlines:
+    [1125](../agent-bridges/1125-claude-offline-cli-qualification-deadlines.md)
+    (resolved). Firewall seed/live/cache timeout:
+    [0192](../environments-and-containers/0192-firewall-bootstrap-shell-timeout.md)
+    (resolved).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake, fixed by `ca85b9ce4`.
+  - `scrollbar departure after find stays put when streaming reapplies
+    highlights` (`e2e/StreamingTranscript.spec.ts`):
+    [0767](../native-agents-and-transcripts/0767-streaming-find-convergence-aggregate-timeout.md)
+    (resolved).
+  - `a detached reader holds their place through a reflow in either direction`
+    (`e2e/StreamingTranscript.spec.ts:307`, including 2026-11-18):
+    [10027](../native-agents-and-transcripts/10027-detached-reader-reflow-anchor-under-load.md)
+    (resolved).
+  - `a follower stays at the latest row through a reflow` (same file):
+    [1601](../native-agents-and-transcripts/1601-streaming-reflow-follow-under-load.md)
+    (open).
+  - `e2e/ToolGroupFold.spec.ts` fold threshold:
+    [1012](../web-ui/1012-live-tool-fold-threshold-gap.md) (resolved).
+  - Desktop Cursor steering (`e2e/CloseRetention.spec.ts`):
+    [0963](../web-ui/0963-close-retention-cursor-cases-under-load.md)
+    (resolved).
+  - `scrolling during drag keeps the pointer's before placement`
+    (`e2e/LinearBoardDrag.spec.ts`, 2026-11-18):
+    [9991](../web-ui/9991-linear-board-drag-edge-scroll.md) (resolved).
+  - `e2e/agent-testing/browser-gateway.spec.ts`: capped file tree,
+    [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md)
+    (open); file rename (`:609`) and review queueing (`:2366`), 5 s
+    assertions: fixed by `6302f96c6`, owning-file case
+    [0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md)
+    (open).
+  - Cross-client edits (`e2e/agent-testing/design-canvas.spec.ts:13`, 5 s
+    assertion): fixed by `6302f96c6`; also
+    [0380](../design-canvas-and-artifacts/0380-design-text-fallback-pane-persistence.md)
+    (open).
+- **Reproduced:** no - sweep closure from the recorded evidence; a raised
+  budget is weaker evidence than a reproduced fix.
+- **Stress:** none run. A new failure of one of these tests is recorded
+  against its owning case (or, with no owning case, as a new case in the
+  owning group).

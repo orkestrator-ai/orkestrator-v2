@@ -19,6 +19,8 @@ import { cn } from "@/lib/utils";
 
 /** Responsive height shared by adjacent workspace chrome rows. */
 export const WORKSPACE_BAR_HEIGHT_CLASS = "min-h-[40px] md:min-h-[32px]";
+export const WORKSPACE_TOOLBAR_CLASS =
+  "flex h-14 shrink-0 items-center border-b border-border/80 bg-chrome md:h-12";
 
 /** The row that holds the tabs. */
 export const TAB_STRIP_CLASS = `flex ${WORKSPACE_BAR_HEIGHT_CLASS} items-center gap-0.5 overflow-x-auto border-b border-border/80 bg-background [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`;

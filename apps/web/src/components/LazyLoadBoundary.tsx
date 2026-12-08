@@ -9,7 +9,8 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
+import { FocusScope } from "@radix-ui/react-focus-scope";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { createLogger } from "@/lib/logger";
 import { Button } from "@/components/ui/button";
@@ -172,20 +173,22 @@ export function LazyLoadOverlayErrorFallback({
 
 /**
  * Failure surface scoped to one container. A tab that is not on screen must not
- * take the whole application with it, so this fills its positioned ancestor and
- * hides entirely when the container is not visible.
+ * take the whole application with it, so this fills its positioned ancestor by
+ * default. Use `inFlow` when the error should reserve space in a dialog.
  */
 export function LazyLoadInlineErrorFallback({
   isModuleLoadError: isModuleLoad,
   onReload,
   onRetry,
   isVisible = true,
-}: LazyLoadErrorDetails & { isVisible?: boolean }) {
+  inFlow = false,
+}: LazyLoadErrorDetails & { isVisible?: boolean; inFlow?: boolean }) {
   const { title, detail } = errorCopy(isModuleLoad);
   return (
     <div
       className={cn(
-        "absolute inset-0 grid place-items-center bg-background/80 p-6",
+        "grid place-items-center bg-background/80 p-6",
+        !inFlow && "absolute inset-0",
         isVisible ? "z-10 pointer-events-auto" : "hidden",
       )}
     >
@@ -259,6 +262,7 @@ export function LazyDialogLoadingFallback({
   onTypeAhead,
   isLoading,
   delayMs = LAZY_DIALOG_OVERLAY_DELAY_MS,
+  nested = false,
 }: {
   label?: string;
   onCancel?: () => void;
@@ -266,6 +270,8 @@ export function LazyDialogLoadingFallback({
   onTypeAhead?: (value: string) => void;
   isLoading?: () => boolean;
   delayMs?: number;
+  /** Pause the containing modal's focus trap while its nested dialog is loading. */
+  nested?: boolean;
 }) {
   const [visible, setVisible] = useState(delayMs <= 0);
   const focusSink = useRef<HTMLDivElement>(null);
@@ -317,14 +323,14 @@ export function LazyDialogLoadingFallback({
     const active = document.activeElement;
     if (!focusSink.current?.contains(active)) {
       previousFocus.current = active instanceof HTMLElement ? active : null;
-      (input.current ?? focusSink.current)?.focus({ preventScroll: true });
+      if (!nested) (input.current ?? focusSink.current)?.focus({ preventScroll: true });
     }
     // Escape must reach this surface before a containing drawer's listener.
     // The handler only owns events from within the fallback.
     const keyDown = (event: KeyboardEvent) => onKeyDown(event);
     window.addEventListener("keydown", keyDown, true);
     return () => window.removeEventListener("keydown", keyDown, true);
-  }, [cancellable]);
+  }, [cancellable, nested]);
   useEffect(() => {
     const timer = setTimeout(() => {
       // Suspense can retain the fallback after the import has settled.
@@ -333,7 +339,7 @@ export function LazyDialogLoadingFallback({
     return () => clearTimeout(timer);
   }, [delayMs, isLoading]);
 
-  return (
+  const overlay = (
     <div
       ref={focusSink}
       tabIndex={-1}
@@ -341,7 +347,7 @@ export function LazyDialogLoadingFallback({
       data-state={visible ? "visible" : "pending"}
       className={cn(
         "fixed inset-0 z-[100] grid place-items-center outline-none",
-        visible ? "bg-background/70 backdrop-blur-sm" : "pointer-events-none",
+        visible ? "pointer-events-auto bg-background/70 backdrop-blur-sm" : "pointer-events-none",
       )}
     >
       {onTypeAhead && (
@@ -371,5 +377,20 @@ export function LazyDialogLoadingFallback({
         </div>
       )}
     </div>
+  );
+  if (!nested || typeof document === "undefined") return overlay;
+  return createPortal(
+    <FocusScope
+      asChild
+      trapped
+      onMountAutoFocus={(event) => {
+        event.preventDefault();
+        (input.current ?? focusSink.current)?.focus({ preventScroll: true });
+      }}
+      onUnmountAutoFocus={(event) => event.preventDefault()}
+    >
+      {overlay}
+    </FocusScope>,
+    document.body,
   );
 }

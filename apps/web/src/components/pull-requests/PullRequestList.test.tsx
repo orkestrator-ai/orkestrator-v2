@@ -40,7 +40,7 @@ describe("PullRequestList", () => {
     );
     await screen.findByText("Pull request 3");
     expect(callsFor("list_github_pull_requests")).toEqual([
-      { projectId: "project-1", filter: "open" },
+      { projectId: "project-1", filter: "open", knownFingerprint: "" },
     ]);
 
     fireEvent.click(screen.getByRole("button", { name: "Mine" }));
@@ -48,6 +48,7 @@ describe("PullRequestList", () => {
       expect(callsFor("list_github_pull_requests").at(-1)).toEqual({
         projectId: "project-1",
         filter: "mine",
+        knownFingerprint: "",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Review requested" }));
@@ -55,6 +56,7 @@ describe("PullRequestList", () => {
       expect(callsFor("list_github_pull_requests").at(-1)).toEqual({
         projectId: "project-1",
         filter: "review-requested",
+        knownFingerprint: "",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Closed" }));
@@ -62,6 +64,7 @@ describe("PullRequestList", () => {
     expect(callsFor("list_github_pull_requests").at(-1)).toEqual({
       projectId: "project-1",
       filter: "closed",
+      knownFingerprint: "",
     });
   });
 
@@ -79,6 +82,7 @@ describe("PullRequestList", () => {
         projectId: "project-1",
         filter: "open",
         query: "usage",
+        knownFingerprint: "",
       }),
     );
   });

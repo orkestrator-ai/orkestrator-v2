@@ -84,3 +84,31 @@ name up again. An archive that stays unreachable still ends in exit 5.
   cause, and changes the firewall, so it is left for a decision.
 
 The case stays open until the live job has run with the change.
+
+## Recurrence after the retry change (2026-11-26), and CI since
+
+`mise run flaky:recurrence -- 9818 --base 8950e12e2ddf56724839d1fbcace1ffb51211ecd --registry-ref origin/main`
+answered "open. Record the failure as a recurrence".
+
+| Run, job | Head | Architecture | Failed assertion |
+| --- | --- | --- | --- |
+| 45736587493, 139631190533 | `3b0721ab7` (#2566, base `8950e12e2`, contains `2478cf993`) | x64 | `ssh-server` refusal (line 205) |
+
+The retry from `2478cf993` ran: the output shows "trying again in 5s",
+then 15 s and 30 s, and four `apt-get update` attempts. Every attempt was
+refused with `113: No route to host`: three at 146.75.30.132 and the last at
+140.248.150.132. Re-resolving the name over 50 s still returned addresses the
+gateway's set did not hold, so the retry does not remove the cause.
+
+Since then the step passed on both architectures in every run of "Container
+live qualification" from 46449525781 (2026-11-30) to 47851359550
+(2026-12-07): seven runs, 14 executions. Counting from the change's own run
+(45517820144), 1 of 20 executions in ten completed runs failed (one cancelled
+run excluded).
+
+The fix named above, letting the gateway allow the addresses its DNS filter
+hands out, changes the restricted firewall. Per the change note it is left for
+a decision. Not attempted here: the sweep may not change firewall
+behaviour, and beelink's rootless Docker cannot start a gateway (see
+[9833](9833-egress-worker-restart-dns-timeout.md#flaky-sweep--2026-12-08-stays-open)).
+The case stays open on that decision.

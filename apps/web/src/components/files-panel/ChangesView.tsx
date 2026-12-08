@@ -1,5 +1,10 @@
 import type { ChangeFileRow } from "@orkestrator/protocol/change-resources";
-import { useFilesPanelStore } from "@/stores/filesPanelStore";
+import { useShallow } from "zustand/react/shallow";
+import {
+  isOptimisticallyRemoved,
+  optimisticallyRemovedPaths,
+  useFilesPanelStore,
+} from "@/stores/filesPanelStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
 import { useTerminalContext, type CreateFileTabOptions } from "@/contexts";
 import { ChangedFileItem } from "./ChangedFileItem";
@@ -9,6 +14,7 @@ import { Loader2, GitBranch } from "lucide-react";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { changeReason, formatFileCount, projectionTitle } from "@/lib/changes/labels";
 import { Button } from "@/components/ui/button";
+import { useStableCallback, useStableOptionalCallback } from "@/hooks/useStableCallback";
 
 interface ChangesViewProps {
   /**
@@ -52,8 +58,15 @@ export function ChangesView({
   onDelete,
   onOpenFile,
 }: ChangesViewProps = {}) {
+  // A revert or delete the user confirmed hides its row at once
+  // (ui-performance 2006, FB-10c).
+  const removed = useFilesPanelStore(
+    useShallow((state) => optimisticallyRemovedPaths(state, "changes")),
+  );
   const changes = useFilesPanelStore((state) => state.changes);
   const isLoadingChanges = useFilesPanelStore((state) => state.isLoadingChanges);
+  // A list kept for this environment is drawn while the read runs behind it.
+  const hasChanges = useFilesPanelStore((state) => state.hasChanges);
   const closePanel = useFilesPanelChromeStore((state) => state.closePanel);
   const { createFileTab } = useTerminalContext();
   const isMobile = useMediaQuery("(max-width: 767px)");
@@ -67,12 +80,17 @@ export function ChangesView({
     if (isMobile) closePanel();
   };
 
-  const handleFileClick = (path: string, status: string) => {
+  // Rows are memoised (ui-performance 3002, IN-6d), so every handler they get
+  // keeps one identity; each still runs with this render's projection.
+  const handleFileClick = useStableCallback((path: string, status: string) => {
     // Open in diff mode when clicking from Changes view
     openFile(path, { isDiff: true, gitStatus: status });
-  };
+  });
+  const reveal = useStableOptionalCallback(onReveal);
+  const revert = useStableOptionalCallback(onRevert);
+  const remove = useStableOptionalCallback(onDelete);
 
-  const handleRowClick = (row: ChangeFileRow) => {
+  const handleRowClick = useStableCallback((row: ChangeFileRow) => {
     if (!projection || !resourceKey) return;
     const path = changeRowPath(row);
     openFile(path, {
@@ -87,7 +105,7 @@ export function ChangesView({
         title: basename(path),
       },
     });
-  };
+  });
 
   if (projection) {
     if (projection.state === "loading" || changeRows.loadingFirstPage) return <LoadingChanges />;
@@ -125,16 +143,18 @@ export function ChangesView({
             {projection.reasonKeys.map(changeReason).join(" · ")}
           </p>
         )}
-        {rows.map((row) => (
-          <ChangeFileRowItem
-            key={row.rowId}
-            row={row}
-            onClick={handleRowClick}
-            onReveal={onReveal}
-            onRevert={onRevert}
-            onDelete={onDelete}
-          />
-        ))}
+        {rows
+          .filter((row) => !isOptimisticallyRemoved(changeRowPath(row), removed))
+          .map((row) => (
+            <ChangeFileRowItem
+              key={row.rowId}
+              row={row}
+              onClick={handleRowClick}
+              onReveal={reveal}
+              onRevert={revert}
+              onDelete={remove}
+            />
+          ))}
         {changeRows.hasMore && (
           <Button
             variant="ghost"
@@ -163,7 +183,7 @@ export function ChangesView({
     );
   }
 
-  if (isLoadingChanges) return <LoadingChanges />;
+  if (isLoadingChanges && !hasChanges) return <LoadingChanges />;
 
   if (changes.length === 0) {
     return (
@@ -176,16 +196,18 @@ export function ChangesView({
 
   return (
     <div className="p-2">
-      {changes.map((change) => (
-        <ChangedFileItem
-          key={change.path}
-          change={change}
-          onClick={(path) => handleFileClick(path, change.status)}
-          onReveal={onReveal}
-          onRevert={onRevert}
-          onDelete={onDelete}
-        />
-      ))}
+      {changes
+        .filter((change) => !isOptimisticallyRemoved(change.path, removed))
+        .map((change) => (
+          <ChangedFileItem
+            key={change.path}
+            change={change}
+            onClick={handleFileClick}
+            onReveal={reveal}
+            onRevert={revert}
+            onDelete={remove}
+          />
+        ))}
     </div>
   );
 }

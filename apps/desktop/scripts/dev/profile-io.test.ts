@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   access,
   appendFile,
@@ -18,6 +18,7 @@ import path from "node:path";
 import * as fs from "node:fs/promises";
 import * as profileIo from "./profile-io.js";
 import * as toolchainManager from "@orkestrator/toolchain/manager";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { parseAgentTestArguments } from "./arguments.js";
 
 import {
@@ -1937,6 +1938,24 @@ describe("development profile lifecycle primitives", () => {
       { pid: 33, signal: "SIGTERM", processGroup: false },
     ]);
     expect(active.size).toBe(0);
+  });
+
+  test("force-stops the build group recorded in the starting profile's Vite slot", async () => {
+    const buildPid = fakePid(11);
+    const status = { ...runtimeStatus(), status: "starting" as const, pids: { vite: buildPid } };
+    let running = true;
+    const signal = mock(() => {
+      running = false;
+    });
+    await expect(
+      stopTrackedRuntimeProcesses(status, {
+        matches: (pid) => running && pid === buildPid,
+        signal,
+        sleep: async () => undefined,
+      }),
+    ).resolves.toEqual([]);
+    expect(signal).toHaveBeenCalledTimes(1);
+    expect(signal).toHaveBeenCalledWith(buildPid, "SIGKILL", true);
   });
 
   test("stops at the launcher when its shutdown takes the whole tree with it", async () => {

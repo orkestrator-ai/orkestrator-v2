@@ -68,3 +68,12 @@ step 4 of the "8171 (retired) task 1" item in the
 there confirms the host; a failure there means the large-tree cleanup should
 close its watches and remove its fixture in a way that cannot outlast the hook,
 so that it no longer starves the next test.
+
+## Flaky sweep — 2026-12-08 (stays open)
+
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`. The only change to the owner since this observation is the
+`08e22d577` move, so no fix is on `main`. Not attempted on beelink: every
+failing test injects an in-process `fs.watch` on macOS, and Linux uses
+inotify. The next step above still stands. It needs arktech-mini after a
+reboot, a person's action listed in the
+[manual-test checklist](../../../todo/manual-test/7568-manual-test-checklist.md).

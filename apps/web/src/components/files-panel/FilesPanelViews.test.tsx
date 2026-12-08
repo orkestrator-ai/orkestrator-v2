@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import { TerminalProvider, useTerminalContext } from "@/contexts";
 import { filesPanelStore } from "@/stores";
 import type { FileNode, GitFileChange } from "@/lib/backend";
+import * as backend from "@/lib/backend";
 import { restoreMatchMedia, setMobileViewport } from "../../../../../tests/mocks/match-media";
 import { AllFilesView } from "./AllFilesView";
 import * as fileSelection from "./file-selection";
@@ -443,6 +444,41 @@ describe("files panel views", () => {
     expect(screen.getByRole("option", { name: "src" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByRole("option", { name: "Workspace root" }));
     expect(onMove).toHaveBeenLastCalledWith(["src/App.tsx"], ".");
+  });
+
+  test("the Move to list reads the whole tree when it opens, not before", async () => {
+    // The panel's tree carries only its expanded folders (plan item 2005).
+    const panelTree: FileNode[] = [
+      fileTree[0]!,
+      { name: "archive", path: "archive", isDirectory: true, children: [], truncated: true },
+    ];
+    const wholeTree: FileNode[] = [
+      fileTree[0]!,
+      {
+        name: "archive",
+        path: "archive",
+        isDirectory: true,
+        children: [{ name: "2025", path: "archive/2025", isDirectory: true, children: [] }],
+      },
+    ];
+    const read = spyOn(backend, "getLocalFileTree").mockImplementation(async () => wholeTree);
+    try {
+      const onMove = mock(() => undefined);
+      appCommandStore(filesPanelStore).setState({
+        fileTree: panelTree,
+        expandedFolders: ["src"],
+      });
+      renderWithTerminal(<AllFilesView onMove={onMove} workspace={{ worktreePath: "/w" }} />);
+      await screen.findByRole("button", { name: "App.tsx" });
+      expect(read).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole("button", { name: "Move App.tsx to another folder" }));
+      fireEvent.click(await screen.findByRole("option", { name: "archive/2025" }));
+      expect(onMove).toHaveBeenCalledWith(["src/App.tsx"], "archive/2025");
+      expect(read.mock.calls).toEqual([["/w"]]);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   test("moves nested files to the root and suppresses same-parent drops", async () => {

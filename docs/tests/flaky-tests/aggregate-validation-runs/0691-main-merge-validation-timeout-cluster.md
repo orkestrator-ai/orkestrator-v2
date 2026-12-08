@@ -106,3 +106,102 @@ All 142 code/configuration/test paths imported relative to the pre-merge HEAD we
 - **Complete unchanged owner:** `ORKESTRATOR_AGENT_TEST_RUN_ID=merge-main-77c23c97-notes-owner mise run test:logged -- --name merge-notes-electron-owner -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts e2e/agent-testing/web-annotations-electron.spec.ts --workers=1`: six passed, the same one failed, three not run (22.7 s). No component-browser or other Electron suite was running during this rerun. This reproduces the already recorded native focus limitation; it is not classified as a flake or suppressed.
 - **Evidence:** host temporary artifacts `orkestrator-test-run.NZ4Vpp/merge-electron.log.gz` and `orkestrator-test-run.ppSl1i/merge-notes-electron-owner.log.gz`; traces under `output/agent-testing/merge-main-77c23c97/electron/` and `output/agent-testing/merge-main-77c23c97-notes-owner/electron/`.
 - **Merged behavior:** `workspace-realm-electron.spec.ts` passed in the full Electron run (13.2 s), preserving Home/Open Board navigation and both popovers' native keyboard focus handoffs. Static checks, focused realm tests, public-site browser checks and the complete repository suite passed; the broader component and Electron suites remain non-green. No iOS, Docker or opt-in live-provider qualification was selected for this merge's renderer/Electron scope. Disposable Electron fixtures clean up their processes and state in their teardown.
+
+## Sweep note (2026-12-08)
+
+Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
+`922113751`); kept open.
+
+- **Covered:**
+  - `EnvironmentRecoveryCopies` (both cases), `TerminalContainer > restores
+    the persisted layout…`, `MultiReviewFlowGraph > keeps a node reached from
+    the keyboard in view`, `ProjectNotesView > re-persists a draft…`,
+    `pane layout persistence > does not write before hydration…`,
+    `AgentInfoMcpSection … each runtime row links…`, `a healthy quiet command
+    runs until its declared timeout…` (now
+    `apps/backend/src/core/review/validation-worker.lifecycle.test.ts`),
+    `release checkout guards > accepts a matching lightweight tag on a real
+    remote` and `SortableProjectGroup tooltip describes an empty project…`,
+    plus the root group's 300 s no-output watchdog kill: fixed by `6302f96c6`
+    (#2306). Each test ran on Bun's 5 s default (no explicit budget at
+    `e5dc4809c`) and was reported at 5.0-23.6 s on 2026-10-22, below the new
+    60 s watchdog; the reports above 6.5 s show a starved host, so the raised
+    budget is weaker evidence than a reproduced fix.
+  - Both `AgentNativeTab progressive controller` cases
+    (`apps/web/src/components/native-agent/AgentNativeTab.progressive.test.tsx`):
+    [4842](../native-agents-and-transcripts/4842-agent-card-state-authority-timing.md)
+    (resolved).
+  - `executable document policy in chromium > popups, new-window links and
+    top navigation reach the sink zero times`
+    (`apps/backend/src/core/transcript-artifacts/content-server.engines.test.ts`):
+    [0505](../design-canvas-and-artifacts/0505-artifact-engine-oopif-real-click-dropped.md)
+    (resolved).
+  - `Pi bridge runtime vendoring > loads Pi's supported SDK from the staged
+    runtime closure` (`tests/unit/pi-bridge-vendor.test.ts`):
+    [0178](../agent-bridges/0178-pi-vendor-runtime-aggregate-timeout.md) and
+    [9860](../agent-bridges/9860-pi-bridge-vendor-timeout-under-load.md)
+    (resolved).
+  - `Run interactive opens a sandboxed host view…`
+    (`e2e/agent-testing/artifact-host-electron.spec.ts`):
+    [0470](../electron-and-desktop/0470-electron-launch-title-timeout-under-load.md)
+    (open; tracks this file's startup failures under load).
+  - `the real Notes column shrinks the native view…`
+    (`e2e/agent-testing/web-annotations-electron.spec.ts`):
+    [1400](../previews-annotations-and-gateway/1400-annotation-notes-column-native-view-visible-timeout.md)
+    (resolved).
+  - `host picker creates and browses folders … (narrow)`
+    (`e2e/agent-testing/browser-gateway.spec.ts`):
+    [0224](../previews-annotations-and-gateway/0224-host-picker-narrow-tools-popover.md)
+    (resolved).
+  - Claude plan-exit persistence (final retry):
+    [9859](../agent-bridges/9859-claude-bridge-plan-exit-persistence.md)
+    (resolved).
+  - `selects a native branch suggestion with the keyboard and confirms`
+    (`e2e/AgentLaunchDialog.spec.ts`): not a flake (failed alone in both
+    viewports; recorded as a persistent native-control limitation in 1013
+    and 1254).
+- **Still uncovered:**
+  - `claude usage snapshot > discards a context report that arrives after the
+    deadline` (`bridges/claude-bridge/src/services/session-manager-core.test.ts`) -
+    last observed 2026-10-22, 102,836 ms against the 5 s default; no owning
+    case. The reported time exceeds even the new 60 s watchdog.
+  - `ACP bridge > applies each racing resume's own controls to one adopted
+    session` (`bridges/acp-bridge/src/acp-session.test.ts`) - last observed
+    2026-10-22, 106,694 ms; no owning case.
+  - `PersistentTerminal > surfaces a launch warning after bounded unsuccessful
+    bootstrap attempts` (`apps/web/src/components/terminal/PersistentTerminal.test.tsx`) -
+    last observed 2026-10-22, 101,554 ms; no owning case.
+  - `BuildChatTab backend projection > releases a pinned Tests selection when
+    the validation run is removed` (`apps/web/src/components/build-pipeline/BuildChatTab.test.tsx`) -
+    last observed 2026-10-22, 101,417 ms; no owning case.
+  - `tool card duration > a refused call never ran, so it has no runtime`
+    (`apps/web/src/components/chat/NativeMessage.part-meta.test.tsx`) - last
+    observed 2026-10-22, 456,052 ms; no owning case.
+  - `worktree drift during host admission still runs and records the changed
+    files` (`apps/backend/src/core/review-validation-worker.test.ts`, now
+    `apps/backend/src/core/review/validation-worker.queue.test.ts`) - last
+    observed 2026-10-22, 456,468 ms; no owning case.
+  - `scripts/run-logged.ts > a live design heartbeat keeps an unchanged wait
+    alive beyond the silence deadline` (`tests/unit/run-logged.test.ts`) -
+    last observed 2026-10-22, 24,388 ms against its explicit 15 s budget
+    (still 15 s at HEAD); no owning case.
+  - Seven fast `pane layout persistence` cases (`persists an active-pane-only
+    change immediately`, `flushPaneLayoutNow orders its write…`, `does not
+    install a save after hydration becomes stale…`, `announces a settled write
+    chain…`, `isolates a throwing settled handler…`, `uses the production
+    backend-intent path…`, `reports a production backend-intent failure…`;
+    `apps/web/src/lib/pane-layout-persistence.test.ts`) - last observed
+    2026-10-22, failures at 20-74 ms in the same run as that file's 22.3 s
+    case (the case calls them follow-on assertions); no owning case.
+- **Tried:** searched every group index for each test name and owning file;
+  checked each test's budget at `e5dc4809c` with `git show`; reran
+  `tests/unit/run-logged.test.ts` alone on `922113751` with
+  `NODE_ENV=test mise run test:files -- tests/unit/run-logged.test.ts`:
+  6 pass, 0 fail (4.87 s).
+- **Needed:** owning cases in agent-bridges (session-manager-core,
+  acp-session), web-ui (PersistentTerminal, BuildChatTab, pane-layout
+  persistence), native-agents-and-transcripts (NativeMessage part-meta),
+  coordinator-and-multi-review (validation-worker queue) and
+  backend-services-and-tooling (run-logged) with an isolated rerun, or a lead
+  decision that a host stall longer than 60 s on the 5 s default needs no
+  further tracking.

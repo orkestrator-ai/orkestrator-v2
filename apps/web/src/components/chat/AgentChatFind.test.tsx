@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { useRef } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   AgentChatFindBar,
   findAgentChatMatches,
@@ -92,13 +92,15 @@ describe("agent chat find controls", () => {
 
     fireEvent.change(input, { target: { value: "needle" } });
     expect(await screen.findByText("1 of 3")).toBeTruthy();
-    expect(onNavigate).toHaveBeenLastCalledWith(
-      {
-        itemIndex: 0,
-        characterIndex: 6,
-        occurrenceIndex: 0,
-      },
-      "needle",
+    await waitFor(() =>
+      expect(onNavigate).toHaveBeenLastCalledWith(
+        {
+          itemIndex: 0,
+          characterIndex: 6,
+          occurrenceIndex: 0,
+        },
+        "needle",
+      ),
     );
 
     fireEvent.keyDown(input, { key: "Enter" });

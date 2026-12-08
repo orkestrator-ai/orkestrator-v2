@@ -310,18 +310,33 @@ describe("git fsmonitor", () => {
       const record = await storage.addProject(createProject("remote", project));
       await git(project, ["config", "core.fsmonitor", "true"]);
       // Each working-tree status read the service makes, and how it ended.
+      // Only a timeout on the first porcelain read triggers its fsmonitor-off
+      // fallback; report that deadline if the daemon never watches (case 1253).
       const statusReads: Array<{ fsmonitorDisabled: boolean; timedOut: boolean }> = [];
       const original = shell.runCommand;
+      let sawPorcelainRead = false;
+      let porcelainTimeout: string | undefined;
       spyOn(shell, "runCommand").mockImplementation(async (command, args = [], options) => {
         if (!args.includes("status") || args.includes("fsmonitor--daemon")) {
           return original(command, args, options);
         }
+        const firstPorcelainRead =
+          !sawPorcelainRead && command === "git" && args.includes("--porcelain=v2");
+        if (firstPorcelainRead) sawPorcelainRead = true;
         const read = { fsmonitorDisabled: args.includes("core.fsmonitor=false"), timedOut: false };
         statusReads.push(read);
         try {
           return await original(command, args, options);
         } catch (error) {
           read.timedOut = error instanceof CommandFailedError && error.timedOut;
+          if (
+            firstPorcelainRead &&
+            error instanceof CommandFailedError &&
+            error.timedOut &&
+            !error.outputCloseTimedOut
+          ) {
+            porcelainTimeout = `Initial porcelain status timed out after ${options?.timeoutMs} ms and retried with fsmonitor off`;
+          }
           throw error;
         }
       });
@@ -336,7 +351,7 @@ describe("git fsmonitor", () => {
         // case 1253), so wait for it to answer instead of assuming it already does.
         if (!(await daemonWatchingWithin(project, 30_000))) {
           throw new Error(
-            `fsmonitor daemon not watching 30 s after status; status reads: ${JSON.stringify(statusReads)}`,
+            `fsmonitor daemon not watching 30 s after status; ${porcelainTimeout ?? "initial porcelain status read did not time out"}; status reads: ${JSON.stringify(statusReads)}`,
           );
         }
         await expect(

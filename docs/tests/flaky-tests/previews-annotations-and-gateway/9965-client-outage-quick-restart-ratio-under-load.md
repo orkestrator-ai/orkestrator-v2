@@ -57,3 +57,11 @@ the ladder's first rung should change.
 ## Triage note (2026-11-15)
 
 Not changed. Recorded failure: the first-reconnect-under-banner-delay rule, which counts backend start-up time (suspected, unproven). The specs run through `e2e/preview/playwright.preview.config.ts` or `e2e/agent-testing/playwright.browser.config.ts`, which this pass did not change (shared configs; a global assertion budget could loosen latency rules like the banner delay). Not run. Stays `open`.
+
+## Sweep note (2026-12-08)
+
+Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`: `mise run flaky:stale -- --group previews-annotations-and-gateway`, then the commits after the last observation.
+
+- **Checked:** `mise run flaky:stale` reports the owning spec unchanged since the last observation; nothing on `main` at `922113751` targets this symptom.
+- **Tried:** Not run in this sweep: it is an opt-in live outage spec on a `dev:test` profile.
+- **Needed, unchanged:** `backendDownMs` beside the first reconnect time in a recurrence, to decide whether the rule should be measured from when the backend listens or the ladder's first rung should change. That is a product decision as much as a test one.

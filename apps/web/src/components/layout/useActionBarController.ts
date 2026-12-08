@@ -274,6 +274,8 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     environmentId: string;
     projectId: string;
     targetBranch: string;
+    /** The project's settings are still being read (ui-performance 2006, FB-10e). */
+    targetBranchPending?: boolean;
   } | null>(null);
   const [prLaunchError, setPrLaunchError] = useState<string | null>(null);
   const [prBranchSuggestions, setPrBranchSuggestions] = useState<string[]>([]);
@@ -293,6 +295,8 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     environmentId: string;
     projectId: string;
     targetBranch: string;
+    /** The project's settings are still being read (ui-performance 2006, FB-10e). */
+    targetBranchPending?: boolean;
   } | null>(null);
   const [resolveLaunchError, setResolveLaunchError] = useState<string | null>(null);
   const resolveDialogOpen = resolveDialogTarget !== null;
@@ -1738,34 +1742,49 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     selectedProjectId,
   );
 
-  const openPrDialog = useCallback(async () => {
+  // The dialog opens at once (ui-performance 2006, FB-10e). On a settings
+  // cache miss only its target branch and confirm button wait for the read.
+  const openPrDialog = useCallback(() => {
     if (!canConfigurePR || !selectedEnvironmentId || !selectedProjectId) return;
     const projectId = selectedProjectId;
+    const environmentId = selectedEnvironmentId;
     const request = ++prBranchRequestRef.current;
-    const repository =
-      config.repositories[projectId] ?? (await readPrTargetRepositorySettings(projectId));
-    if (
-      prBranchRequestRef.current !== request ||
-      selectedEnvironmentIdRef.current !== selectedEnvironmentId
-    )
-      return;
-    const targetBranch = defaultPrTargetBranch(repository);
+    const showBranch = (repository: PrTargetRepositorySettings | undefined, opening: boolean) => {
+      const targetBranch = defaultPrTargetBranch(repository);
+      // A read that lands after the dialog closed, or moved to another
+      // environment, leaves it as it is.
+      setPrDialogTarget((current) =>
+        opening || (current?.environmentId === environmentId && current.projectId === projectId)
+          ? { environmentId, projectId, targetBranch }
+          : current,
+      );
+      // Suggestions are a convenience: the field still accepts any branch name,
+      // so a project without a readable local checkout simply offers only the default.
+      setPrBranchSuggestions([targetBranch]);
+      void Promise.resolve()
+        .then(() => backendForScope(actionBarScope).getProjectGitStatus(projectId))
+        .then((status) => {
+          if (prBranchRequestRef.current !== request) return;
+          setPrBranchSuggestions(prTargetBranchSuggestions(status.branches, targetBranch));
+        })
+        .catch(() => undefined);
+    };
+    const known = config.repositories[projectId];
     setPrLaunchError(null);
+    if (known) {
+      showBranch(known, true);
+      return;
+    }
     setPrDialogTarget({
-      environmentId: selectedEnvironmentId,
+      environmentId,
       projectId,
-      targetBranch,
+      targetBranch: defaultPrTargetBranch(undefined),
+      targetBranchPending: true,
     });
-    // Suggestions are a convenience: the field still accepts any branch name,
-    // so a project without a readable local checkout simply offers only the default.
-    setPrBranchSuggestions([targetBranch]);
-    void Promise.resolve()
-      .then(() => backendForScope(actionBarScope).getProjectGitStatus(projectId))
-      .then((status) => {
-        if (prBranchRequestRef.current !== request) return;
-        setPrBranchSuggestions(prTargetBranchSuggestions(status.branches, targetBranch));
-      })
-      .catch(() => undefined);
+    setPrBranchSuggestions([]);
+    void readPrTargetRepositorySettings(projectId).then((repository) => {
+      if (prBranchRequestRef.current === request) showBranch(repository, false);
+    });
   }, [
     actionBarScope,
     canConfigurePR,
@@ -2054,27 +2073,34 @@ export function useActionBarController({ presentation }: ActionBarControllerInpu
     !resolveLaunchInFlight,
   );
 
-  const openResolveDialog = useCallback(async () => {
+  const openResolveDialog = useCallback(() => {
     if (!canConfigureResolve || !selectedEnvironmentId || !selectedProjectId) return;
     const request = ++resolveBranchRequestRef.current;
+    const environmentId = selectedEnvironmentId;
+    const projectId = selectedProjectId;
     const environmentBase = selectedEnvironment?.prBaseBranch;
-    const repository = environmentBase?.trim()
-      ? undefined
-      : (config.repositories[selectedProjectId] ??
-        (await readPrTargetRepositorySettings(selectedProjectId)));
-    if (
-      resolveBranchRequestRef.current !== request ||
-      selectedEnvironmentIdRef.current !== selectedEnvironmentId
-    )
-      return;
+    const known = environmentBase?.trim() ? undefined : config.repositories[projectId];
+    const pending = !environmentBase?.trim() && !known;
     setResolveLaunchError(null);
     setResolveDialogTarget({
-      environmentId: selectedEnvironmentId,
-      projectId: selectedProjectId,
-      targetBranch: resolvePrTargetBranch({
-        environmentBase,
-        repository,
-      }),
+      environmentId,
+      projectId,
+      targetBranch: resolvePrTargetBranch({ environmentBase, repository: known }),
+      ...(pending ? { targetBranchPending: true } : {}),
+    });
+    if (!pending) return;
+    // As for a pull request (FB-10e): open at once, fill the branch in after.
+    void readPrTargetRepositorySettings(projectId).then((repository) => {
+      if (resolveBranchRequestRef.current !== request) return;
+      setResolveDialogTarget((current) =>
+        current?.environmentId === environmentId && current.projectId === projectId
+          ? {
+              environmentId,
+              projectId,
+              targetBranch: resolvePrTargetBranch({ environmentBase, repository }),
+            }
+          : current,
+      );
     });
   }, [
     canConfigureResolve,

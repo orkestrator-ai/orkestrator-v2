@@ -26,7 +26,7 @@
 
 import { useEffect } from "react";
 import { toast } from "sonner";
-import { prMonitorChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { prMonitorChangedEvent } from "@orkestrator/protocol/contract/domains/pull-requests/events";
 import {
   isPrMonitorEvent,
   isPrMonitorSnapshot,

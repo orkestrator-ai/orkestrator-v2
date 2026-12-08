@@ -1,3 +1,5 @@
+import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
+import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { linkBrowserTarget, serviceLinkTarget } from "@/lib/preview-service-entry";
 import {
   useEffect,
@@ -90,7 +92,8 @@ import { createOrkestratorScriptPrompt } from "@/prompts";
 import { isEnvironmentSetupSettled } from "@orkestrator/protocol/environment-readiness";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
-import { hydrateMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
+import { ensureMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
+import { takePrefetchedPaneLayout } from "@/lib/pane-layout-prefetch";
 import { PaneTree } from "@/components/pane-layout";
 import {
   EnvironmentTabsShimmer,
@@ -139,6 +142,7 @@ export function TerminalContainer({
   isContainerRunning = false,
   isContainerCreating = false,
   isActive = true,
+  showPaneContents = true,
   className,
   onStartContainer,
   onCreateScript,
@@ -908,9 +912,13 @@ export function TerminalContainer({
         getPaneLayout: backend.getPaneLayout,
         deletePaneLayout: backend.deletePaneLayout,
       });
+      // A layout prefetched on pointer intent or at idle answers this read
+      // once; the workflow list boot hydration already read is not read again
+      // (ui-performance plan item 2004).
       void Promise.allSettled([
-        layoutBackend.getPaneLayout(environmentId),
-        hydrateMultiReviewWorkflowsForEnvironment(environmentId, multiReviewScope),
+        takePrefetchedPaneLayout(environmentId, paneLayoutScope) ??
+          layoutBackend.getPaneLayout(environmentId),
+        ensureMultiReviewWorkflowsForEnvironment(environmentId, multiReviewScope),
       ]).then(async ([layoutResult, multiReviewResult]) => {
         // These independent snapshots need not describe the same instant.
         // A launch between the list read and the layout read must not make
@@ -1895,9 +1903,19 @@ export function TerminalContainer({
   // Handler for closing the active tab
   const handleCloseActiveTab = useCallback(async () => {
     const activePane = getActivePane(environmentId);
-    if (activePane && activePane.activeTabId) {
-      const activeTab = activePane.tabs.find((tab) => tab.id === activePane.activeTabId);
-      const reviewData = activeTab?.multiReviewTabData;
+    if (activePane) {
+      const activeTab = presentedActiveTab(activePane, environmentId, paneLayoutScope);
+      if (!activeTab) return;
+      const embedded = findEmbeddedTab(activePane.tabs, activeTab.id);
+      if (activeTab.type === "agent-native" || embedded?.type === "agent-native") {
+        await closeAgentTabGroup(
+          embedded ? [activeTab, embedded] : [activeTab],
+          environmentId,
+          paneLayoutScope,
+        );
+        return;
+      }
+      const reviewData = activeTab.multiReviewTabData;
       if (activeTab?.type === "multi-review" && reviewData && !reviewData.reviewerId) {
         const multiReviews = multiReviewScope.store(multiReviewStore);
         const phase = multiReviews.getState().workflows.get(reviewData.workflowId)?.phase;
@@ -1915,9 +1933,9 @@ export function TerminalContainer({
           }
         }
       }
-      removeTab(activePane.id, activePane.activeTabId, environmentId);
+      removeTab(activePane.id, activeTab.id, environmentId);
     }
-  }, [environmentId, getActivePane, multiReviewScope, removeTab]);
+  }, [environmentId, getActivePane, multiReviewScope, paneLayoutScope, removeTab]);
 
   // Electron owns Command+W as a native menu accelerator. Route its event to
   // the currently active environment and resolve the pane from live store
@@ -2289,11 +2307,14 @@ export function TerminalContainer({
               containerId={containerId}
               environmentId={environmentId}
               isActive={isActive && !obscured}
+              showContents={showPaneContents}
               activeDragId={activeDragId}
               dragOverPaneId={dragOverPaneId}
             />
             {/* Terminal portal host - renders all terminals via portals into pane targets */}
-            <LazyTerminalPortalHost containerId={containerId} environmentId={environmentId} />
+            {showPaneContents && (
+              <LazyTerminalPortalHost containerId={containerId} environmentId={environmentId} />
+            )}
           </div>
         </DndContext>
       )}

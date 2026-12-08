@@ -57,3 +57,53 @@ wait or assertion was loosened.
 ## Triage note (2026-11-15)
 
 Not changed. The recorded failures are value mismatches in real scroll/layout measurements (scroll offsets, fold gaps, sampled frames), not expired waits, so a larger Playwright budget does not address them; each needs its own live reproduction (WebKit, CPU throttling) first. Stays `open`; nothing verified in this pass.
+
+## Investigation (2026-12-08)
+
+Branch `flaky-web-ui-9dd57a63722b-r1`, base `922113751`, investigated with
+[9981](9981-inspector-reader-place-webkit-restore.md), which was fixed in the
+same change. WebKit 2388 now launches on this Arch host through
+`PLAYWRIGHT_BROWSERS_PATH="$(bun scripts/playwright-webkit-host-libs.ts --print-path)"`.
+`mise run flaky:recurrence -- 9976 --base 922113751 --registry-ref origin/main`
+answered `open`. No failure of this case has been recorded since the
+per-sample assertions were moved ahead of the count on 2026-11-13.
+
+- **Not reproduced.**
+  - `PLAYWRIGHT_BROWSERS_PATH=/home/arkaydeus/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name ith-webkit-graph-run -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=6 --retries=0 --output output/playwright/flaky-ith-wk --repeat-each=20 --grep "Graph Run shows the newest message" e2e/InspectorTranscriptHide.spec.ts`
+    passed 40 of 40, with a host load average of 25 to 36 over the run.
+  - The whole file, 10 repeats each in WebKit and Chromium at
+    `--workers=2` (9981's stress runs), passed 140 of 140 in each engine,
+    including 20 of this test in each.
+- **Observed once, 2026-12-08, with the reordered assertions.** In
+  `PLAYWRIGHT_BROWSERS_PATH=/home/arkaydeus/.cache/orkestrator/playwright-browsers-ubuntu24.04-libs ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name ith-webkit-recheck -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=2 --retries=0 --output output/playwright/flaky-ith-wk --repeat-each=4 e2e/InspectorTranscriptHide.spec.ts`
+  (55 passed, 1 failed), `[desktop-chromium] Graph Run shows the newest message when its pane returns`
+  failed at line 114, `expect(sample.bottomGap).toBeLessThanOrEqual(1)`, with
+  2. It was reached from line 146, the follower's check after the pane
+  returned. So the failure is a sampled frame 2 px off the end, not a single
+  750 ms frame. That run had 9981's controller fix. It also had a
+  concurrent, uncommitted change to `patches/react-virtuoso@4.18.19.patch`
+  (upward compensation kept for two more frames), installed in
+  `node_modules` minutes before. Whether either contributed was not
+  determined. The same command with
+  `--repeat-each=30 --grep "shows the newest message"` then passed 180 of 180,
+  at a load average of 11 to 24.
+- **Ruled out: 9981's race.** 9981 was a `scroll` queued while the transcript
+  was shown and dispatched once it was hidden, which Virtuoso read as an
+  offset of 0. A temporary local edit queued such a `scroll` (one pixel up
+  and back) as the follower's pane was hidden, with 9981's fix disabled, in
+  all three views of this test: 18 of 18 passed in WebKit
+  (`--workers=2 --repeat-each=3 --grep "shows the newest message"`, through the
+  fixture dev server). The `latest` activation brings the follower to the end
+  before `expectStableEnd` samples, so that race does not produce one sample.
+- **Still open:** why a follower's frame lands 2 px off the end within
+  750 ms of the pane returning. The 2026-11-13 single samples may have been
+  the same: under the old order, a first frame off the end ended the loop
+  at one sample. Not tried: logging every
+  frame's gap and scroll height and Virtuoso's writes around that window,
+  with and without the concurrent `react-virtuoso` patch, at the
+  repetitions above. A `bun scripts/test-under-contention.ts` run could not
+  be used: pinned to one core, the fixture build or page loads did not
+  finish within the runner's limits (see 9981's Resolution). A prebuilt
+  fixture served outside the contention would make that possible.
+
+Status stays open; nothing in this test or its assertions was changed.

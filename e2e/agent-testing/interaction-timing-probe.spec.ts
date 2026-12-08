@@ -81,37 +81,45 @@ test("uses the trusted input deadline even if the input action finishes late", a
   expect(timed.durationsMs).toEqual([null]);
 });
 
-test("records a result shown by an animation callback for exactly one frame", async ({
-  context,
-  page,
-}) => {
-  await installInteractionProbe(context);
-  await openFixture(page, '<button>Go</button><p id="result" hidden>Result</p>');
-  await page.evaluate(() => {
-    const result = document.querySelector<HTMLElement>("#result")!;
-    document.querySelector("button")!.addEventListener("keydown", (event) => {
-      requestAnimationFrame(() => {
-        result.hidden = false;
-        result.dataset.shownAfter = String(performance.now() - event.timeStamp);
+for (const delayed of [false, true]) {
+  test(`records a result shown by an animation callback for exactly one frame${delayed ? " with a delayed confirmation task" : ""}`, async ({
+    context,
+    page,
+  }) => {
+    await installInteractionProbe(context);
+    await openFixture(page, '<button>Go</button><p id="result" hidden>Result</p>');
+    await page.evaluate((delayConfirmation) => {
+      if (delayConfirmation) {
+        const post = MessagePort.prototype.postMessage;
+        MessagePort.prototype.postMessage = function (message: unknown) {
+          requestAnimationFrame(() => requestAnimationFrame(() => post.call(this, message, {})));
+        };
+      }
+      const result = document.querySelector<HTMLElement>("#result")!;
+      document.querySelector("button")!.addEventListener("keydown", (event) => {
         requestAnimationFrame(() => {
-          result.hidden = true;
-          result.dataset.hiddenAfter = String(performance.now() - event.timeStamp);
+          result.hidden = false;
+          result.dataset.shownAfter = String(performance.now() - event.timeStamp);
+          requestAnimationFrame(() => {
+            result.hidden = true;
+            result.dataset.hiddenAfter = String(performance.now() - event.timeStamp);
+          });
         });
       });
-    });
+    }, delayed);
+    const timed = await timeInteraction(
+      page,
+      [{ selector: "#result" }],
+      () => page.getByRole("button").press("Enter"),
+      2_000,
+    );
+    const result = page.locator("#result");
+    await expect(result).toBeHidden();
+    const { shownAfter, hiddenAfter } = await result.evaluate((element) => element.dataset);
+    expect(timed.durationsMs[0]).toBeGreaterThanOrEqual(Number(shownAfter));
+    expect(timed.durationsMs[0]).toBeLessThan(Number(hiddenAfter));
   });
-  const timed = await timeInteraction(
-    page,
-    [{ selector: "#result" }],
-    () => page.getByRole("button").press("Enter"),
-    2_000,
-  );
-  const result = page.locator("#result");
-  await expect(result).toBeHidden();
-  const { shownAfter, hiddenAfter } = await result.evaluate((element) => element.dataset);
-  expect(timed.durationsMs[0]).toBeGreaterThanOrEqual(Number(shownAfter));
-  expect(timed.durationsMs[0]).toBeLessThan(Number(hiddenAfter));
-});
+}
 
 test("rejects a result that appeared after arming and before trusted input", async ({
   context,

@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { FileText } from "lucide-react";
 import { useConfigStore, useFileDirtyStore } from "@/stores";
 import { DEFAULT_TERMINAL_APPEARANCE } from "@/constants/terminal";
@@ -9,6 +17,7 @@ import {
 } from "@/components/terminal/RenderedRawFileShell";
 import { TiptapMarkdownEditor, type TiptapMarkdownEditorHandle } from "./TiptapMarkdownEditor";
 import { assessMarkdownForRichEditing } from "./tiptap-extensions";
+import { textEditorPreloads } from "@/components/terminal/lazy-monaco-file-editor";
 import { FloatingNotice } from "@/components/ui/floating-notice";
 
 interface MarkdownEditorTabProps {
@@ -22,6 +31,7 @@ interface MarkdownEditorTabProps {
   isActive: boolean;
   isSaving: boolean;
   onSave: SaveFile;
+  rawPlaceholder?: ReactNode;
   editorHandle?: Ref<TiptapMarkdownEditorHandle>;
 }
 
@@ -37,6 +47,7 @@ export function MarkdownEditorTab({
   isSaving,
   onSave,
   editorHandle,
+  rawPlaceholder,
 }: MarkdownEditorTabProps) {
   const terminalAppearance =
     useConfigStore((state) => state.config.global.terminalAppearance) ||
@@ -53,6 +64,16 @@ export function MarkdownEditorTab({
     lineNumber ? "raw" : initialAssessment.safe ? "rendered" : "raw",
   );
   const [parseError, setParseError] = useState<string | null>(initialAssessment.reason);
+  const [assessedRevision, setAssessedRevision] = useState(documentRevision);
+  if (documentRevision !== assessedRevision) {
+    const assessment = assessMarkdownForRichEditing(markdown);
+    setAssessedRevision(documentRevision);
+    setParseError(assessment.reason);
+    if (!assessment.safe) setMode("raw");
+  }
+  useEffect(() => {
+    if (mode === "raw") void textEditorPreloads.monaco().catch(() => undefined);
+  }, [mode]);
   const editorRef = useRef<TiptapMarkdownEditorHandle>(null);
   useImperativeHandle(
     editorHandle,
@@ -108,6 +129,7 @@ export function MarkdownEditorTab({
   return (
     <RenderedRawFileShell
       mode={mode}
+      rawPlaceholder={rawPlaceholder}
       onModeChange={handleModeChange}
       icon={FileText}
       filePath={filePath}

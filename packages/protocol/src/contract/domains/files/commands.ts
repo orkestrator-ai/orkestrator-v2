@@ -166,6 +166,27 @@ export const SavedInitialPromptAttachmentSchema = Schema.Struct({
 
 // --- Trees ---
 
+/** At most this many directories in one tree read's `expandedPaths`. */
+export const MAX_FILE_TREE_EXPANDED_PATHS = 1_000;
+/** The longest directory path `expandedPaths` carries. */
+export const MAX_FILE_TREE_EXPANDED_PATH_CHARS = 4_096;
+
+/**
+ * The files panel's expanded directories (plan item 2005, PL-6c). With it, a
+ * tree read lists the root level and the contents of each listed directory
+ * whose ancestors are listed too; every other directory comes back with no
+ * children and `truncated`, the shape the node cap already produces, so the
+ * panel reads it through `get_file_subtree` when it is expanded. The digest
+ * is that answer's own. Without it the read is the whole bounded tree, as
+ * before; file search and mentions send none. An older backend ignores the
+ * key and answers the whole tree, which the panel also handles.
+ */
+const ExpandedPathsSchema = Schema.optionalKey(
+  Schema.Array(Schema.String.check(Schema.isMaxLength(MAX_FILE_TREE_EXPANDED_PATH_CHARS))).check(
+    Schema.isMaxLength(MAX_FILE_TREE_EXPANDED_PATHS),
+  ),
+);
+
 export const getFileTreeCommand = defineCommand({
   domain: filesDomain,
   name: "get_file_tree",
@@ -177,6 +198,7 @@ export const getFileTreeCommand = defineCommand({
     // Compared for equality only; any other value reads as "changed".
     knownDigest: optionalUnknown,
     refresh: optionalUnknown,
+    expandedPaths: ExpandedPathsSchema,
   }),
   result: FileTreeReadSchema,
   critical: [],
@@ -192,6 +214,7 @@ export const getLocalFileTreeCommand = defineCommand({
     worktreePath: Schema.String,
     knownDigest: optionalUnknown,
     refresh: optionalUnknown,
+    expandedPaths: ExpandedPathsSchema,
   }),
   result: FileTreeReadSchema,
   critical: [],
@@ -207,6 +230,7 @@ export const getFileSubtreeCommand = defineCommand({
     directory: Schema.String,
     containerId: Schema.String,
     knownDigest: optionalUnknown,
+    directChildren: Schema.optionalKey(Schema.Boolean),
   }),
   result: FileSubtreeReadSchema,
   critical: [],
@@ -222,6 +246,7 @@ export const getLocalFileSubtreeCommand = defineCommand({
     worktreePath: Schema.String,
     directory: Schema.String,
     knownDigest: optionalUnknown,
+    directChildren: Schema.optionalKey(Schema.Boolean),
   }),
   result: FileSubtreeReadSchema,
   critical: [],

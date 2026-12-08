@@ -7,6 +7,7 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 import {
   MULTI_REVIEW_ADDRESS_FINDINGS_TAB_TITLE,
+  omitMultiReviewListDetail,
   type MultiReviewModelSelection,
   type MultiReviewStepKind,
   type MultiReviewStepTranscript,
@@ -1002,6 +1003,60 @@ describe("MultiReviewTab backend snapshot viewer", () => {
     expect(screen.getByTestId("multi-review-findings-count").textContent).toBe(
       "0 · from 0 reviewers",
     );
+  });
+
+  test("reads a held summary once and retries failed validation detail", async () => {
+    const workflow = validatingWorkflow();
+    const store = appCommandStore(multiReviewStore);
+    const summary = { ...omitMultiReviewListDetail(workflow), detailOmitted: true };
+    store.getState().replaceWorkflow(summary);
+    const first = Promise.withResolvers<MultiReviewWorkflow>();
+    const hydrateWorkflow = mock(() => first.promise);
+    renderInAppCommandScope(
+      <MultiReviewTab
+        data={{ environmentId: "env-1", workflowId: workflow.id, isLocal: true }}
+        isActive
+        hydrateWorkflow={hydrateWorkflow}
+      />,
+    );
+    expect(hydrateWorkflow).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Loading Multi Review details…")).toBeTruthy();
+    expect(screen.queryByLabelText("Review validation") === null).toBe(true);
+    await act(async () => first.reject(new Error("Detail read failed")));
+    expect(screen.getByText("Detail read failed")).toBeTruthy();
+
+    hydrateWorkflow.mockImplementationOnce(async () => {
+      store.getState().replaceWorkflow(workflow);
+      return workflow;
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Retry$/ }));
+    await screen.findByLabelText("Review validation");
+    expect(hydrateWorkflow).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Detail read failed") === null).toBe(true);
+  });
+
+  test("reads detail when a newer list summary replaces the shown workflow", async () => {
+    const workflow = { ...reviewingWorkflow(), backendRevision: 30 };
+    const newer = { ...workflow, backendRevision: 31 };
+    const store = appCommandStore(multiReviewStore);
+    store.getState().replaceWorkflow(workflow);
+    const hydrateWorkflow = mock(async () => store.getState().workflows.get(workflow.id) ?? null);
+    renderInAppCommandScope(
+      <MultiReviewTab
+        data={{ environmentId: "env-1", workflowId: workflow.id, isLocal: true }}
+        isActive
+        hydrateWorkflow={hydrateWorkflow}
+      />,
+    );
+    await waitFor(() => expect(hydrateWorkflow).toHaveBeenCalledTimes(1));
+    hydrateWorkflow.mockImplementationOnce(async () => {
+      store.getState().replaceWorkflow(newer);
+      return newer;
+    });
+    const summary = { ...omitMultiReviewListDetail(newer), detailOmitted: true };
+    act(() => store.getState().replaceWorkflow(summary));
+    await waitFor(() => expect(hydrateWorkflow).toHaveBeenCalledTimes(2));
+    expect(store.getState().workflows.get(workflow.id)).toEqual(newer);
   });
 
   test("freezes the clock while inactive, reanchors on activation, and clears its timer", async () => {

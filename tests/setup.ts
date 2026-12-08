@@ -1,8 +1,11 @@
 // Test setup file for Bun. tests/register-dom.ts runs first.
+// First: Bun fixes a hook's budget when the hook is registered, so the
+// isolation modules' cleanup hooks below get the suite's floor only if it is
+// set before they load (flaky case 10010).
+import "./default-test-timeout";
 import "./isolate-git-config";
 import "./isolate-worktree-dir";
 import "./isolate-tmpdir";
-import "./default-test-timeout";
 import { installBoundedTestDiagnostics } from "./bounded-test-diagnostics";
 // Every log area, registered before any test runs. The renderer registers its
 // areas after first paint (`apps/web/src/lib/logger.ts`); here a test that
@@ -43,7 +46,12 @@ mock.module("@/lib/native/events", () => ({
 // Registering these once here prevents conflicting mock.module() calls
 // across test files from polluting the Bun module cache.
 
-import { mockReadImage, mockReadText, mockWriteText } from "./mocks/clipboard";
+import {
+  mockReadImage,
+  mockReadText,
+  mockWritePendingText,
+  mockWriteText,
+} from "./mocks/clipboard";
 import {
   mockToast,
   mockToastCustom,
@@ -63,6 +71,7 @@ mock.module("@/lib/native/clipboard", () => ({
   readImage: mockReadImage,
   readText: mockReadText,
   writeText: mockWriteText,
+  writePendingText: mockWritePendingText,
 }));
 
 // Sonner is imported throughout the app, so test-local module replacements can

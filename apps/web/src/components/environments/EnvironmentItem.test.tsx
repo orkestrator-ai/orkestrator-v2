@@ -17,6 +17,9 @@ import {
 } from "@/components/files-panel/change-projection-test-fixture";
 import { EnvironmentItem } from "./EnvironmentItem";
 import { appCommandStore } from "@/test/app-command-store";
+import { invoke } from "@/lib/native/backend";
+import { mockToastSuccess } from "../../../../../tests/mocks/sonner";
+import { mockWritePendingText, mockWriteText } from "../../../../../tests/mocks/clipboard";
 
 function environmentFixture(overrides: Partial<Environment> & { name?: string } = {}): Environment {
   return {
@@ -550,5 +553,75 @@ describe("EnvironmentItem delete shortcut", () => {
     } finally {
       releaseSidebarAction("env-1");
     }
+  });
+});
+
+describe("EnvironmentItem initial prompt copy (UI-performance item 2005)", () => {
+  const invokeMock = invoke as ReturnType<typeof mock>;
+
+  beforeEach(() => {
+    mockWritePendingText.mockClear();
+  });
+
+  afterEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(() => Promise.resolve());
+  });
+
+  test("a row that only says it has a prompt reads it from the record on copy", async () => {
+    invokeMock.mockImplementation(async (command: string) =>
+      command === "get_environment"
+        ? { ...environmentFixture(), initialPrompt: "Build the pulsing icon" }
+        : undefined,
+    );
+    renderItem(environmentFixture({ hasInitialPrompt: true }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Pulsing icon/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy initial prompt" }));
+    await waitFor(() => expect(mockWritePendingText).toHaveBeenCalledTimes(1));
+    const [pending] = mockWritePendingText.mock.calls[0]!;
+    expect(await pending).toBe("Build the pulsing icon");
+    expect(invokeMock.mock.calls.some(([command]) => command === "get_environment")).toBe(true);
+  });
+
+  test("a row holding its prompt copies it without a read", async () => {
+    renderItem(environmentFixture({ initialPrompt: "Held prompt" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Pulsing icon/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy initial prompt" }));
+    expect(invokeMock.mock.calls.some(([command]) => command === "get_environment")).toBe(false);
+    expect(mockWritePendingText).not.toHaveBeenCalled();
+  });
+
+  test("copying a held prompt supersedes a pending prompt and its confirmation", async () => {
+    const older = Promise.withResolvers<Environment>();
+    invokeMock.mockImplementation(async (command: string) =>
+      command === "get_environment" ? older.promise : undefined,
+    );
+    mockToastSuccess.mockClear();
+    mockWriteText.mockClear();
+    const view = renderItem(environmentFixture({ hasInitialPrompt: true }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Pulsing icon/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy initial prompt" }));
+    expect(mockWritePendingText.mock.calls[0]?.[1]?.()).toBe(true);
+
+    view.rerender(
+      <EnvironmentItem
+        environment={environmentFixture({ initialPrompt: "Held prompt" })}
+        isSelected={false}
+        {...callbacks}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Pulsing icon/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy initial prompt" }));
+    expect(mockWriteText.mock.calls[0]?.[0]).toBe("Held prompt");
+    expect(mockWritePendingText.mock.calls[0]?.[1]?.()).toBe(false);
+    await act(async () => older.resolve(environmentFixture({ initialPrompt: "Older prompt" })));
+    expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  test("a row with no prompt offers no copy", async () => {
+    renderItem();
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Pulsing icon/ }));
+    await screen.findByRole("menuitem", { name: "Copy environment ID" });
+    expect(screen.queryByRole("menuitem", { name: "Copy initial prompt" }) === null).toBe(true);
   });
 });

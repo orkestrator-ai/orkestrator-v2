@@ -73,6 +73,33 @@ describe("useHiddenTerminalWrites", () => {
     expect(written.join("")).toBe("ab");
   });
 
+  test("a replacement reset waits behind parser writes from an unmounted attachment", () => {
+    const order: string[] = [];
+    const queued: Array<() => void> = [];
+    const terminal = {
+      write(data: Uint8Array | string, parsed: () => void) {
+        const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+        queued.push(() => {
+          if (text) order.push(text);
+          parsed();
+        });
+      },
+    } as unknown as Terminal;
+
+    const previous = renderHook(() => useHiddenTerminalWrites(terminal, false));
+    previous.result.current.write(bytes("previous"), () => undefined);
+    previous.unmount();
+
+    const replacement = renderHook(() => useHiddenTerminalWrites(terminal, true));
+    replacement.result.current.afterParsed(() => order.push("reset"));
+    replacement.result.current.write(bytes("snapshot"), () => undefined, { immediate: true });
+
+    expect(order).toEqual([]);
+    for (const parse of queued) parse();
+    expect(order).toEqual(["previous", "reset", "snapshot"]);
+    replacement.unmount();
+  });
+
   test("the measurement switch writes a hidden tab straight through", () => {
     localStorage.setItem(BACKGROUND_WRITES_STORAGE_KEY, "off");
     const { terminal, written } = fakeTerminal();

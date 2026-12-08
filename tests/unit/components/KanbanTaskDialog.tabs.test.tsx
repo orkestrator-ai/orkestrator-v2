@@ -1,7 +1,14 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { BUILD_PIPELINE_VERSION } from "@orkestrator/protocol/build-pipeline";
+import { omitBuildPipelineListDetail } from "@orkestrator/protocol/build-pipeline-detail";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import {
+  cleanupNodeScopes,
+  FakeNodeClient,
+  renderInNodeScope,
+  renderInAppCommandScope,
+} from "@/test/render-in-node-scope";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
 import type { KanbanTask } from "@/stores/kanbanStore";
 import {
@@ -189,6 +196,7 @@ describe("the ticket view's tabs", () => {
 
   afterEach(() => {
     cleanup();
+    cleanupNodeScopes();
     logs.restore();
   });
 
@@ -224,6 +232,46 @@ describe("the ticket view's tabs", () => {
     expect(tab("Notes").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("ticket-notes-tab")).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "Key information sections" })).toBeTruthy();
+  });
+
+  test("Notes offers retry after a summary-backed pipeline read fails", async () => {
+    const full = buildPipelineFixture({
+      id: "pipeline-1",
+      taskId: "task-1",
+      phase: "complete",
+      backendRevision: 3,
+      keyInformation,
+    });
+    const summary = { ...omitBuildPipelineListDetail(full), detailOmitted: true };
+    const client = new FakeNodeClient();
+    const first = Promise.withResolvers<never>();
+    client.respond("get_build_pipeline", () => first.promise);
+    const { scope } = renderInNodeScope(
+      <KanbanTaskDialog
+        task={makeTask({ status: "review", buildPipelineId: full.id })}
+        open
+        openedFrom="review"
+        onOpenChange={() => {}}
+      />,
+      { client },
+    );
+    act(() => scope.store(buildPipelineStore).getState().replacePipeline(summary));
+    expect(screen.getByText("Loading Notes…")).toBeTruthy();
+    expect(tab("Notes").hasAttribute("disabled")).toBe(true);
+    await act(async () => first.reject(new Error("offline")));
+    expect(screen.getByText("Could not load Notes.")).toBeTruthy();
+    client.respond("get_build_pipeline", {
+      version: BUILD_PIPELINE_VERSION,
+      id: full.id,
+      projectId: full.projectId,
+      environmentId: full.environmentId,
+      revision: full.backendRevision,
+      updatedAt: full.createdAt,
+      snapshot: full,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByTestId("ticket-notes-tab")).toBeTruthy());
+    expect(tab("Notes").hasAttribute("disabled")).toBe(false);
   });
 
   test("any other ticket opens on Ticket, and Notes is a click away", () => {

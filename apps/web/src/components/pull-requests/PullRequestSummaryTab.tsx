@@ -20,6 +20,8 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useShallow } from "zustand/react/shallow";
+import { gitHubPullRequestKey } from "@orkestrator/protocol/github-pull-requests";
 import type {
   GitHubPullRequestCheck,
   GitHubPullRequestCheckConclusion,
@@ -168,9 +170,17 @@ function ReviewersRow({
 }) {
   const nodeBackend = useScopeBackend();
   const setReviewers = usePullRequestsStore((state) => state.setReviewers);
-  const busy = usePullRequestsStore((state) =>
-    Array.from(state.mutations).some((key) => key.startsWith("reviewers:")),
+  // Each toggle shows at once (ui-performance 2006, FB-10b); only the person
+  // whose request is still in flight waits.
+  const pendingPrefix = `reviewers:${gitHubPullRequestKey(pullRequest)}:`;
+  const pendingLogins = usePullRequestsStore(
+    useShallow((state) =>
+      Array.from(state.mutations)
+        .filter((key) => key.startsWith(pendingPrefix))
+        .flatMap((key) => key.slice(pendingPrefix.length).split(",")),
+    ),
   );
+  const busy = pendingLogins.length > 0;
   const [search, setSearch] = useState("");
   const users = useLazyOptions<GitHubRepositoryMemberOption>(() =>
     nodeBackend.listGitHubRepositoryAssignableUsers({
@@ -193,10 +203,11 @@ function ReviewersRow({
   const toggle = async (login: string) => {
     const isRequested = requested.has(login.toLowerCase());
     try {
-      await setReviewers(pullRequest, {
-        add: isRequested ? [] : [login],
-        remove: isRequested ? [login] : [],
-      });
+      await setReviewers(
+        pullRequest,
+        { add: isRequested ? [] : [login], remove: isRequested ? [login] : [] },
+        users.options ?? [],
+      );
     } catch (error) {
       toast.error(errorMessage(error, "Could not update reviewers."));
     }
@@ -241,7 +252,7 @@ function ReviewersRow({
               size="icon-sm"
               className="size-6"
               aria-label="Edit reviewers"
-              disabled={busy}
+              aria-busy={busy || undefined}
             >
               {busy ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -274,7 +285,7 @@ function ReviewersRow({
                   checked={requested.has(user.login.toLowerCase())}
                   onSelect={(event) => event.preventDefault()}
                   onCheckedChange={() => void toggle(user.login)}
-                  disabled={busy}
+                  disabled={pendingLogins.includes(user.login.toLowerCase())}
                   className="text-xs"
                 >
                   <UserAvatar user={user} className="size-4" />
@@ -310,9 +321,15 @@ function LabelsRow({
 }) {
   const nodeBackend = useScopeBackend();
   const changeLabel = usePullRequestsStore((state) => state.changeLabel);
-  const busy = usePullRequestsStore((state) =>
-    Array.from(state.mutations).some((key) => key.startsWith("labels:")),
+  const pendingPrefix = `labels:${gitHubPullRequestKey(pullRequest)}:`;
+  const pendingLabels = usePullRequestsStore(
+    useShallow((state) =>
+      Array.from(state.mutations)
+        .filter((key) => key.startsWith(pendingPrefix))
+        .map((key) => key.slice(pendingPrefix.length)),
+    ),
   );
+  const busy = pendingLabels.length > 0;
   const [search, setSearch] = useState("");
   const labels = useLazyOptions<GitHubPullRequestLabel>(() =>
     nodeBackend.listGitHubRepositoryLabels({ owner: pullRequest.owner, repo: pullRequest.repo }),
@@ -324,7 +341,12 @@ function LabelsRow({
 
   const toggle = async (name: string) => {
     try {
-      await changeLabel(pullRequest, name, !current.has(name));
+      await changeLabel(
+        pullRequest,
+        name,
+        !current.has(name),
+        labels.options?.find((label) => label.name === name),
+      );
     } catch (error) {
       toast.error(errorMessage(error, "Could not update labels."));
     }
@@ -349,7 +371,7 @@ function LabelsRow({
               size="icon-sm"
               className="size-6"
               aria-label="Edit labels"
-              disabled={busy}
+              aria-busy={busy || undefined}
             >
               {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Tags className="size-3.5" />}
             </Button>
@@ -378,7 +400,7 @@ function LabelsRow({
                   checked={current.has(label.name)}
                   onSelect={(event) => event.preventDefault()}
                   onCheckedChange={() => void toggle(label.name)}
-                  disabled={busy}
+                  disabled={pendingLabels.includes(label.name)}
                   className="text-xs"
                 >
                   <span

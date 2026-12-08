@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
 import { createRef, useCallback, useLayoutEffect, useState } from "react";
 import { Virtuoso, VirtuosoMockContext, type VirtuosoHandle } from "react-virtuoso";
 import { useVirtuosoScrollState } from "@/hooks/useVirtuosoScrollState";
 import { elapseFakeTime, trackPageTimers, type PageTimerTracker } from "@/test/fake-clock-frames";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
+import { checkPatchedDependencies } from "../../../../../tests/source-guards/patched-dependencies";
 
 /**
  * Exercises the pinned, patched react-virtuoso (patches/react-virtuoso@4.18.19.patch)
@@ -102,6 +104,103 @@ function Harness({
 }
 
 const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+
+// The focused runner checks before launching Bun. Apply the same check when
+// this file is invoked directly, so a stale install cannot reach the assertions.
+beforeAll(() => {
+  const problems = checkPatchedDependencies(
+    fileURLToPath(new URL("../../../../../", import.meta.url)),
+    {
+      directories: ["apps/web"],
+      packageName: "react-virtuoso",
+    },
+  );
+  if (problems.length > 0) throw new Error(problems.join("\n"));
+});
+
+describe("patched Virtuoso upward compensation", () => {
+  test.each(["within hold", "after fallback", "clamped to end"] as const)(
+    "%s with animation frames paused",
+    async (scenario) => {
+      installFakeClock();
+      const originalObserver = globalThis.ResizeObserver;
+      const resize = new Map<Element, () => void>();
+      globalThis.ResizeObserver = class implements ResizeObserver {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          resize.set(target, () => this.callback([{ target } as ResizeObserverEntry], this));
+        }
+        unobserve(target: Element) {
+          resize.delete(target);
+        }
+        disconnect() {
+          resize.clear();
+        }
+      };
+      let heightInItems = 40;
+      const compensation = jest.fn();
+      const view = render(
+        <Virtuoso
+          totalCount={40}
+          defaultItemHeight={ITEM}
+          itemContent={(index) => <div>row {index}</div>}
+          itemSize={(item) => Number(item.dataset.measuredSize ?? ITEM)}
+          skipAnimationFrameInResizeObserver
+          scrollerRef={(element) => {
+            if (!(element instanceof HTMLElement)) return;
+            instrument(element, () => heightInItems, { tops: [] });
+            element.scrollBy = compensation;
+          }}
+        />,
+      );
+      try {
+        const scroller = view.getByTestId("virtuoso-scroller");
+        const viewport = scroller.querySelector<HTMLElement>("[data-viewport-type]")!;
+        Object.defineProperty(viewport, "offsetParent", { value: scroller });
+        viewport.getBoundingClientRect = () => scroller.getBoundingClientRect();
+        act(() => resize.get(viewport)!());
+        await elapseFakeTime(100);
+        const list = view.getByTestId("virtuoso-item-list");
+        Object.defineProperty(list, "offsetParent", { value: scroller });
+        list.style.rowGap = "0px";
+        const frames = spyOn(globalThis, "requestAnimationFrame").mockReturnValue(1);
+        try {
+          const scrollTo = (top: number) => {
+            act(() => {
+              scroller.scrollTop = top;
+              scroller.dispatchEvent(new Event("scroll"));
+            });
+          };
+          scrollTo(700);
+          act(() => jest.advanceTimersByTime(60));
+          if (scenario === "clamped to end") heightInItems = 30;
+          scrollTo(600);
+          act(() => jest.advanceTimersByTime(scenario === "after fallback" ? 1050 : 60));
+          expect(pageTimers!.describePending().includes("timeout (1000 ms)")).toBe(
+            scenario === "within hold",
+          );
+
+          // Move the end away again without a scroll. That lets the size
+          // change test the retained direction even after an end clamp.
+          heightInItems = 40;
+          const firstRow = list.querySelector<HTMLElement>("[data-index]")!;
+          firstRow.dataset.measuredSize = String(ITEM - 10);
+          act(() => resize.get(list)!());
+          if (scenario === "within hold") {
+            expect(compensation).toHaveBeenCalledWith({ behavior: "auto", top: -10 });
+          } else {
+            expect(compensation).not.toHaveBeenCalled();
+          }
+        } finally {
+          frames.mockRestore();
+        }
+      } finally {
+        view.unmount();
+        globalThis.ResizeObserver = originalObserver;
+      }
+    },
+  );
+});
 
 /**
  * Lets `ms` pass on the fake clock (installed with `installFakeClock` before

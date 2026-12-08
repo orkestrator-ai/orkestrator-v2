@@ -1,12 +1,9 @@
 @import "tailwindcss";
 /*
- * React Flow (the Graphs designer canvas) in the components layer, so
- * utilities override it. Since React Flow 13 its rules sit in its own
- * `@layer xyflow`, which nests here as `components.xyflow`. Under `base` it
- * would lose to Tailwind's preflight (margin reset, transparent buttons), which
- * strips the panels' margin and the controls' buttons.
+ * React Flow's stylesheet (the Graphs designer canvas) loads with the canvas,
+ * in the components layer: `components/graph-designer/graph-canvas.css`
+ * (plan item 3003).
  */
-@import "@xyflow/react/dist/style.css" layer(components);
 @plugin "@tailwindcss/typography";
 
 /*

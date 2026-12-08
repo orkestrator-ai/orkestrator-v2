@@ -16,6 +16,8 @@ import {
 } from "@/lib/testing/read-coordinator";
 import {
   ENVIRONMENT_PROCESS_POLL_INTERVAL_MS,
+  SYSTEM_USAGE_IDLE_POLL_MS,
+  SYSTEM_USAGE_IDLE_STALE_AFTER_MS,
   SYSTEM_USAGE_POLL_INTERVAL_MS,
   SystemUsageIndicator,
   environmentProcessGroupCount,
@@ -227,13 +229,64 @@ describe("SystemUsageIndicator", () => {
       expect(screen.getByLabelText("Central processing unit (CPU) usage: 10%")).toBeTruthy(),
     );
 
-    await advance(SYSTEM_USAGE_POLL_INTERVAL_MS - 1);
+    await advance(SYSTEM_USAGE_IDLE_POLL_MS - 1);
     expect(calls).toBe(1);
     await advance(1);
     expect(calls).toBe(2);
     // The rejected read must not blank a reading the backend already gave us.
     expect(screen.getByLabelText("Central processing unit (CPU) usage: 10%")).toBeTruthy();
     expect(screen.getByLabelText("Random-access memory (RAM) usage: 20%")).toBeTruthy();
+  });
+
+  test("reads slowly while closed, at once on opening a stale view, and every five seconds while open", async () => {
+    let calls = 0;
+    nativeInvokeMock.mockImplementation(async (command: string) => {
+      if (command === "get_environment_process_usage") return processSnapshot();
+      if (command !== "get_system_usage") return undefined;
+      calls += 1;
+      return usageSnapshot();
+    });
+    renderInAppCommandScope(<SystemUsageIndicator />);
+    await waitFor(() => expect(calls).toBe(1));
+
+    // Closed: no read at the open cadence, and the sample is still shown.
+    await advance(SYSTEM_USAGE_IDLE_POLL_MS - 1);
+    expect(calls).toBe(1);
+    expect(screen.getByLabelText("Central processing unit (CPU) usage: 12%")).toBeTruthy();
+    await advance(1);
+    expect(calls).toBe(2);
+
+    // Opening with a sample older than the open cadence reads at once.
+    await advance(SYSTEM_USAGE_POLL_INTERVAL_MS);
+    expect(calls).toBe(2);
+    openPanel();
+    await advance(0);
+    expect(calls).toBe(3);
+
+    // Open: the five-second cadence.
+    await advance(SYSTEM_USAGE_POLL_INTERVAL_MS);
+    expect(calls).toBe(4);
+
+    // Closed again: back to the idle cadence.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await advance(SYSTEM_USAGE_POLL_INTERVAL_MS * 2);
+    expect(calls).toBe(4);
+  });
+
+  test("opening right after a read does not read again", async () => {
+    let calls = 0;
+    nativeInvokeMock.mockImplementation(async (command: string) => {
+      if (command === "get_environment_process_usage") return processSnapshot();
+      if (command !== "get_system_usage") return undefined;
+      calls += 1;
+      return usageSnapshot();
+    });
+    renderInAppCommandScope(<SystemUsageIndicator />);
+    await waitFor(() => expect(calls).toBe(1));
+    await advance(SYSTEM_USAGE_POLL_INTERVAL_MS - 1);
+    openPanel();
+    await advance(0);
+    expect(calls).toBe(1);
   });
 
   test("a failed or hung refresh never refreshes the sample time; it ages into stale", async () => {
@@ -256,20 +309,28 @@ describe("SystemUsageIndicator", () => {
     expect(trigger.getAttribute("data-sampled-at")).toBe("2026-09-25T10:00:00.000Z");
     expect(trigger.getAttribute("title") ?? "").not.toContain("stale");
 
-    await advance(SYSTEM_USAGE_POLL_INTERVAL_MS);
+    // Closed, the meters read on the idle cadence and a sample stays current
+    // for that cadence plus the usual freshness window.
+    await advance(SYSTEM_USAGE_IDLE_POLL_MS);
     expect(calls).toBe(2);
     // Failed: the same sample, still inside its freshness window.
     expect(trigger.getAttribute("data-sampled-at")).toBe("2026-09-25T10:00:00.000Z");
     expect(trigger.getAttribute("data-stale")).toBeNull();
 
-    // The retry hangs: nothing changes state, yet the sample must age out on
-    // time rather than keep claiming to be current.
-    await advance(SYSTEM_USAGE_POLL_INTERVAL_MS);
-    expect(calls).toBe(3);
+    // Nothing changes state, yet the sample must age out on time rather than
+    // keep claiming to be current.
+    await advance(SYSTEM_USAGE_IDLE_STALE_AFTER_MS - SYSTEM_USAGE_IDLE_POLL_MS);
+    expect(trigger.getAttribute("data-stale")).toBeNull();
     await advance(1);
     expect(trigger.getAttribute("data-stale")).toBe("true");
     expect(trigger.getAttribute("data-sampled-at")).toBe("2026-09-25T10:00:00.000Z");
     expect(screen.getByLabelText("Central processing unit (CPU) usage: —")).toBeTruthy();
+
+    // The next read hangs and changes none of that.
+    await advance(SYSTEM_USAGE_IDLE_POLL_MS);
+    expect(calls).toBe(3);
+    expect(trigger.getAttribute("data-stale")).toBe("true");
+    expect(trigger.getAttribute("data-sampled-at")).toBe("2026-09-25T10:00:00.000Z");
   });
 
   test("says the process read failed rather than loading, and recovers by itself", async () => {

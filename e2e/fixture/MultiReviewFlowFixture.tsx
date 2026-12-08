@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  MultiReviewPhase,
-  MultiReviewReviewerTranscript,
-  MultiReviewStepKind,
-  MultiReviewStepTranscript,
-  MultiReviewWorkflow,
+import {
+  omitMultiReviewListDetail,
+  type MultiReviewPhase,
+  type MultiReviewReviewerTranscript,
+  type MultiReviewStepKind,
+  type MultiReviewStepTranscript,
+  type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import {
   REVIEW_BLOCKED_ERROR_PREFIX,
@@ -465,6 +466,7 @@ export function MultiReviewFlowFixture() {
   const phase = (params.get("phase") ?? "reviewing") as FixturePhase;
   const count = Number(params.get("reviewers") ?? "4");
   const packageControls = params.has("packageControls");
+  const summaryRetry = params.has("summaryRetry");
   const [workflow] = useState(() => {
     const snapshot = multiReviewFlowWorkflow(phase, count);
     if (packageControls) snapshot.validationRun = undefined;
@@ -526,10 +528,23 @@ export function MultiReviewFlowFixture() {
     [],
   );
 
+  const installed = useMultiReviewStore((state) => state.workflows.has(workflow.id));
+  const hydrateWorkflow = useCallback(async () => {
+    if (summaryRetry) {
+      const response = await fetch("/fixture-multi-review-detail");
+      if (!response.ok) throw new Error("Multi Review details could not be loaded.");
+      appCommandStore(useMultiReviewStore.def).getState().replaceWorkflow(workflow);
+    }
+    return workflow;
+  }, [summaryRetry, workflow]);
+
   useEffect(() => {
-    appCommandStore(useMultiReviewStore.def).getState().replaceWorkflow(workflow);
+    const summary = { ...omitMultiReviewListDetail(workflow), detailOmitted: true };
+    appCommandStore(useMultiReviewStore.def)
+      .getState()
+      .replaceWorkflow(summaryRetry ? summary : workflow);
     return () => appCommandStore(useMultiReviewStore.def).getState().removeWorkflow(workflow.id);
-  }, [workflow]);
+  }, [summaryRetry, workflow]);
 
   return (
     <main className="flex h-screen flex-col bg-background text-foreground">
@@ -618,13 +633,15 @@ export function MultiReviewFlowFixture() {
         </div>
       )}
       <div hidden={!isActive} data-testid="review-pane" className="min-h-0 flex-1">
-        <MultiReviewTab
-          data={{ environmentId: workflow.environmentId, workflowId: workflow.id, isLocal: true }}
-          isActive={isActive}
-          hydrateWorkflow={async () => workflow}
-          loadReviewerTranscript={loadReviewerTranscript}
-          loadStepTranscript={loadStepTranscript}
-        />
+        {(!summaryRetry || installed) && (
+          <MultiReviewTab
+            data={{ environmentId: workflow.environmentId, workflowId: workflow.id, isLocal: true }}
+            isActive={isActive}
+            hydrateWorkflow={hydrateWorkflow}
+            loadReviewerTranscript={loadReviewerTranscript}
+            loadStepTranscript={loadStepTranscript}
+          />
+        )}
       </div>
     </main>
   );

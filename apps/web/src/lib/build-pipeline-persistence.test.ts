@@ -4,6 +4,7 @@ import {
   buildPipelineChangeReadOptions,
   hydrateBuildPipeline,
   hydrateBuildPipelinesForProject,
+  isBuildPipelineDetailOmitted,
   isBuildPipelineTranscriptStale,
   isBuildPipelineKnownUnavailable,
   resetBuildPipelineUnavailableMarkersForTests,
@@ -501,7 +502,89 @@ describe("build pipeline read model", () => {
         changed: 2,
         deleted: 3,
       },
+      omitDetail: true,
+      // Nothing held for the project yet: the read learns the revision (PL-1).
+      knownManifestGeneration: "0".repeat(32),
+      knownResourceRevision: "0".repeat(32),
     });
+  });
+
+  test("a list row without detail is stored marked and the next point read asks for the whole record", async () => {
+    const full = { ...snapshot(), verificationFeedback: "Fix the header" };
+    const { verificationFeedback: _omitted, ...bare } = full;
+    invokeMock.mockResolvedValueOnce({
+      ids: ["pipeline-1"],
+      records: [{ ...record(bare, 3), detailOmitted: true, detailFingerprint: "f".repeat(64) }],
+    });
+    await hydrateBuildPipelinesForProject("project-1");
+    const stored = appCommandStore(buildPipelineStore).getState().pipelines.get("pipeline-1");
+    expect(stored?.backendRevision).toBe(3);
+    expect(isBuildPipelineDetailOmitted(stored)).toBe(true);
+    expect(stored?.verificationFeedback).toBeUndefined();
+
+    // The point read names no revision, so it cannot be answered `unchanged`.
+    invokeMock.mockResolvedValueOnce(record(full, 3));
+    const read = await hydrateBuildPipeline("pipeline-1");
+    expect(invokeMock).toHaveBeenLastCalledWith("get_build_pipeline", {
+      pipelineId: "pipeline-1",
+      knownRevision: undefined,
+      knownDetailFingerprint: "",
+    });
+    expect(read?.verificationFeedback).toBe("Fix the header");
+    expect(isBuildPipelineDetailOmitted(read ?? undefined)).toBe(false);
+  });
+
+  test("a list row without detail keeps a whole stored record at the same or a newer revision", async () => {
+    const whole = { ...snapshot(), verificationFeedback: "Fix the header", backendRevision: 4 };
+    appCommandStore(buildPipelineStore).getState().replacePipeline(whole);
+    const { verificationFeedback: _omitted, ...bare } = whole;
+    invokeMock.mockResolvedValueOnce({
+      ids: ["pipeline-1"],
+      records: [{ ...record(bare, 4), detailOmitted: true, detailFingerprint: "f".repeat(64) }],
+    });
+    const restored = await hydrateBuildPipelinesForProject("project-1");
+    expect(restored[0]).toBe(whole);
+    expect(appCommandStore(buildPipelineStore).getState().pipelines.get("pipeline-1")).toBe(whole);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("a newer list row without detail keeps showing the held detail and reads the pipeline", async () => {
+    const whole = { ...snapshot(), verificationFeedback: "Fix the header", backendRevision: 2 };
+    appCommandStore(buildPipelineStore).getState().replacePipeline(whole);
+    const { verificationFeedback: _omitted, ...bare } = whole;
+    const point = deferred<unknown>();
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "list_build_pipelines") {
+        return {
+          ids: ["pipeline-1"],
+          records: [
+            {
+              ...record({ ...bare, phase: "reviewing" }, 5),
+              detailOmitted: true,
+              detailFingerprint: "f".repeat(64),
+            },
+          ],
+        };
+      }
+      return point.promise;
+    });
+    await hydrateBuildPipelinesForProject("project-1");
+    const stored = appCommandStore(buildPipelineStore).getState().pipelines.get("pipeline-1");
+    expect(stored).toBe(whole);
+    expect(isBuildPipelineDetailOmitted(stored)).toBe(false);
+    expect(invokeMock).toHaveBeenCalledWith("get_build_pipeline", {
+      pipelineId: "pipeline-1",
+      knownRevision: 2,
+      knownDetailFingerprint: "",
+    });
+    point.resolve(record({ ...whole, phase: "reviewing", verificationFeedback: "Newer" }, 5));
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const refreshed = appCommandStore(buildPipelineStore).getState().pipelines.get("pipeline-1");
+    expect(refreshed?.phase).toBe("reviewing");
+    expect(refreshed?.verificationFeedback).toBe("Newer");
+    expect(isBuildPipelineDetailOmitted(refreshed)).toBe(false);
+    invokeMock.mockReset();
   });
 
   test("a read without transcripts asks for control state only and keeps held bodies", async () => {

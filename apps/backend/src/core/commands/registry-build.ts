@@ -406,12 +406,25 @@ export function registerBuildPipelineCommands(
   );
   register(listBuildPipelinesCommand, async (args, { storage }) =>
     conditionalManifestSnapshot(args, storage, "build-pipeline", async () => {
-      const { projectId, knownRevisions } = args;
+      const { projectId, knownRevisions, omitDetail } = args;
+      const id = asNonBlankString(projectId, "projectId");
       // Summaries never reattach transcript bodies; an unmigrated legacy
-      // record is stripped here too.
-      const records = (
-        await storage.listBuildPipelines(asNonBlankString(projectId, "projectId"))
-      ).map(withoutTranscriptBodies);
+      // record is stripped here too. With `omitDetail` a row also leaves out
+      // its detail and names the fingerprint a point read would answer.
+      const records: Array<
+        PersistedBuildPipeline & { detailOmitted?: true; detailFingerprint?: string }
+      > =
+        omitDetail === true
+          ? (await storage.listBuildPipelineSummaries(id)).map(({ record, detailFingerprint }) =>
+              detailFingerprint === null
+                ? withoutTranscriptBodies(record)
+                : {
+                    ...withoutTranscriptBodies(record),
+                    detailOmitted: true as const,
+                    detailFingerprint,
+                  },
+            )
+          : (await storage.listBuildPipelines(id)).map(withoutTranscriptBodies);
       if (!knownRevisions || typeof knownRevisions !== "object" || Array.isArray(knownRevisions)) {
         return records;
       }

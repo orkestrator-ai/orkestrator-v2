@@ -62,3 +62,12 @@ either fixture server. The cause is unconfirmed.
   earlier, at the `lastOutcome` poll, with `expired`: the history jump's hold ran
   out under that starvation. It is a different assertion and was not changed.
 - **Stress:** the command above.
+
+## Follow-up (2026-12-08)
+
+The `expired` failure under "Not covered" above was the history jump's 750 ms
+deadline ending it after 4 or 5 starved frames. It is fixed with
+[10128](10128-streaming-detached-reader-painted-frames-under-load.md#resolution-2026-12-08):
+a navigation now gets 12 frames before that deadline applies. Under 6x CPU
+throttling this test failed 4 of 20 runs at that poll before the fix and none
+after. This case's own status is unchanged.

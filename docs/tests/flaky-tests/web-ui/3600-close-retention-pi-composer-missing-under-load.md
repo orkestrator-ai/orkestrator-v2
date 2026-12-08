@@ -33,3 +33,26 @@
 ## Triage note (2026-11-15)
 
 Not changed. The failure is the spec's own 120 s test budget expiring while waiting for the `Message Pi` composer at host load about 72. The wait is already a wait for the composer itself; whether the composer never mounted or mounted late is not known. Not reproduced or run. Stays `open`.
+
+## Investigation (2026-12-08)
+
+Checked on base `922113751`. The commits that changed the owning spec since
+this case was recorded do not touch the Pi path: `6302f96c6` dropped the file's
+90 s `test.setTimeout` for the suite's 120 s budget and 30 s assertion
+watchdog, `8821695c8` rewrote the Claude close case, and `5e04db61d` changed
+`Resume Session` to sentence case. The recorded failure already spent the
+whole 120 s budget waiting for the `Message Pi` composer, so neither the
+budget change nor the static fixture build (`ab25de23e`) explains it. No fix
+for this symptom is on main.
+
+- `mise run test:logged -- --name flaky-0471-3600-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0471-3600 e2e/CloseRetention.spec.ts`
+  passed (exit 0, 193.2 s, all 40 cases scheduled across both projects).
+- `mise run test:logged -- --name flaky-0471-3600-contention -- bun scripts/test-under-contention.ts --core 10 --burners 3 -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --workers=1 --retries=0 --output output/playwright/flaky-0471-3600-contention e2e/CloseRetention.spec.ts --grep "closing a (Grok|Pi) tab" --repeat-each=3`
+  passed (exit 0, 284.3 s, 24 cases; this case three times per project with
+  the fixture host and its bridges pinned to one core shared with three
+  busy-loop burners).
+
+Not reproduced; cause not established. Stays `open`. Needed: a failing run
+that keeps the page snapshot and the close-retention host's Pi bridge log, to
+tell whether the Pi tab never received its first snapshot (bridge or host
+start) or the renderer never mounted the composer after it did.

@@ -30,6 +30,7 @@ export const SHARED_PATHS = [
   "scripts/test-all.ts",
   "scripts/test-admission.ts",
   "scripts/test-files.ts",
+  "scripts/test-report-dir.ts",
   "scripts/test-tiers.ts",
   // The root group's node set (V-7), imported by the runners above.
   "scripts/root-test-sets.ts",
@@ -39,6 +40,7 @@ export const SHARED_PATHS = [
   "tests/temp-sweep.ts",
   "tests/test-temp-sweeps.ts",
   "tests/private-tmpdir.ts",
+  "tests/source-guards/patched-dependencies.ts",
   "package.json",
   "bun.lock",
   "bunfig.toml",
@@ -47,6 +49,9 @@ export const SHARED_PATHS = [
   "turbo.json",
   "patches/**",
 ] as const;
+
+// These jobs use test:logged, whose runner imports the patched-install check.
+const LOGGED_TEST_PATHS = ["tests/source-guards/patched-dependencies.ts"] as const;
 
 export const CHANGE_FLAGS = {
   /** `worker-context` and `worker-context-parity` (three runs). */
@@ -60,6 +65,7 @@ export const CHANGE_FLAGS = {
   ],
   /** `mobile-shell-browser` (two runs): the web app served from the e2e fixture. */
   "mobile-shell": [
+    ...LOGGED_TEST_PATHS,
     "apps/web/**",
     // The shared browser fixture renders the permission-rule panel.
     "apps/backend/src/core/permission-rules/request-detail.ts",
@@ -67,14 +73,17 @@ export const CHANGE_FLAGS = {
     "packages/**",
     "scripts/stage-playwright-apt-archives.ts",
     "tests/playwright-*.ts",
+    "tests/source-guards/patched-dependencies.ts",
   ],
   /** `claude-hook-only-windows` (one run). */
   "claude-windows": [
+    ...LOGGED_TEST_PATHS,
     "bridges/claude-bridge/**",
     "packages/**",
     "tests/conformance/**",
     // The bridge's test preloads (tests/setup-node.ts and what it imports).
     "tests/*.ts",
+    "tests/source-guards/patched-dependencies.ts",
   ],
 } as const satisfies Record<string, readonly string[]>;
 

@@ -67,7 +67,14 @@ export const listEnvironmentHydrationCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ environmentIds: optionalUnknown }),
+  args: Schema.Struct({
+    environmentIds: optionalUnknown,
+    /**
+     * Multi Review workflows as list rows without their detail, as
+     * `list_multi_review_workflows` sends them with `omitDetail`.
+     */
+    omitWorkflowDetail: Schema.optionalKey(Schema.Boolean),
+  }),
   result: EnvironmentHydrationBatchSchema,
   critical: [],
 });

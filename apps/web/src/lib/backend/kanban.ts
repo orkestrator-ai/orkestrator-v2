@@ -235,6 +235,15 @@ export function createKanbanApi(client: BackendClient) {
     return asKanbanModel<KanbanTask[]>(domain().get_kanban_tasks({ projectId }));
   }
 
+  /**
+   * One ticket of the project, in a board row's shape, or null once it is gone
+   * (`get_kanban_task`, PL-3). A backend that predates the command refuses it
+   * with `unknown-command`; the caller then reads the board.
+   */
+  async function getKanbanTask(projectId: string, taskId: string): Promise<KanbanTask | null> {
+    return asKanbanModel<KanbanTask | null>(domain().get_kanban_task({ projectId, taskId }));
+  }
+
   async function addKanbanTask(
     projectId: string,
     title: string,
@@ -411,6 +420,7 @@ export function createKanbanApi(client: BackendClient) {
     retryFeaturePlanning,
     cancelFeaturePlanning,
     getKanbanTasks,
+    getKanbanTask,
     addKanbanTask,
     updateKanbanTask,
     updateKanbanTaskContent,
@@ -444,6 +454,7 @@ export const {
   retryFeaturePlanning,
   cancelFeaturePlanning,
   getKanbanTasks,
+  getKanbanTask,
   addKanbanTask,
   updateKanbanTask,
   updateKanbanTaskContent,

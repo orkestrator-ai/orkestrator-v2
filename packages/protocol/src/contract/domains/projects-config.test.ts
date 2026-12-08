@@ -112,7 +112,8 @@ describe("projects and config definitions", () => {
   it("defines both domains at version 2 (min 1) with every command once", () => {
     expect(projectsDomain).toMatchObject({ name: "projects", version: 2, min: 1 });
     expect(configDomain).toMatchObject({ name: "config", version: 2, min: 1 });
-    expect(PROJECTS_COMMANDS).toHaveLength(26);
+    expect(PROJECTS_COMMANDS).toHaveLength(27);
+    expect(PROJECTS_COMMANDS.map(({ name }) => name)).toContain("get_list_cache_key");
     expect(CONFIG_COMMANDS).toHaveLength(36);
     for (const [domain, commands] of [
       [projectsDomain, PROJECTS_COMMANDS],

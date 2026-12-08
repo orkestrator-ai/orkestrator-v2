@@ -379,7 +379,7 @@ describe("monorepo orchestration scripts", () => {
 
   test("full tests cover bridge packages through a dedicated Turbo task", () => {
     const source = read("scripts/test-all.ts");
-    expect(source).toContain('name: "bridges"');
+    expect(source).toContain("name: `bridges${suffix}`");
     expect(source).toContain('"test:bridge"');
 
     for (const bridge of BRIDGE_MANIFESTS) {

@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useCallback } from "react";
 import { toast } from "sonner";
 import { DesignEnvironmentDeletionNotice } from "@/components/design/DesignEnvironmentDeletionNotice";
 import { useHoverTooltip } from "@/components/ui/hover-tooltip";
@@ -12,7 +12,12 @@ import { getEnvironmentPortAddress } from "@/lib/environment-address";
 import { isLocalDeletionRetryable } from "@/lib/federation/selected-environments";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { mergePrControl } from "@/lib/merge-pr-control";
+import { prefetchPaneLayout } from "@/lib/pane-layout-prefetch";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { backendForScope } from "@/lib/backend/scope-backend";
+import { beginClipboardWrite } from "@/lib/clipboard-write-request";
+import { writePendingText, writeText } from "@/lib/native/clipboard";
 import { resolveEnvironmentAgentActivity } from "@/lib/environment-agent-activity";
 import { hydrationFreshnessNotice } from "@/lib/view-freshness";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
@@ -55,6 +60,38 @@ function copyToClipboard(text: string, success: () => void, failure: string) {
     .catch(() => {
       toast.error(failure);
     });
+}
+
+/**
+ * Copies the environment's opening prompt. A list row leaves a prompt no
+ * launch can still read out (`hasInitialPrompt` stands in for it), so it is
+ * read from the record on copy, inside the clipboard write
+ * (`writePendingText`) so a browser keeps the click's user activation. A row
+ * that holds its prompt copies it as before.
+ */
+function copyInitialPrompt(scope: NodeScope, environment: Environment): void {
+  const isCurrent = beginClipboardWrite();
+  const held = environment.initialPrompt?.trim();
+  const write = held
+    ? writeText(held, isCurrent)
+    : writePendingText(
+        backendForScope(scope)
+          .getEnvironmentInitialPrompt(environment.id)
+          .then((prompt) => {
+            const text = prompt?.trim();
+            if (!text) throw new Error("The environment has no initial prompt");
+            return text;
+          }),
+        isCurrent,
+      );
+  void write.then(
+    () => {
+      if (isCurrent()) toast.success("Initial prompt copied to clipboard");
+    },
+    () => {
+      if (isCurrent()) toast.error("Failed to copy initial prompt");
+    },
+  );
 }
 
 /**
@@ -128,8 +165,14 @@ export const EnvironmentItem = memo(function EnvironmentItem({
   // The same rule as the Merge PR dialog's merge option.
   const mergePr = mergePrControl(environment, { dockerAvailable });
   const localAddress = getEnvironmentPortAddress(environment);
-  const initialPrompt = environment.initialPrompt?.trim();
+  const hasInitialPrompt =
+    Boolean(environment.initialPrompt?.trim()) || environment.hasInitialPrompt === true;
   const tooltip = useHoverTooltip();
+
+  const prefetchLayout = useCallback(
+    () => prefetchPaneLayout(environment.id, scope),
+    [environment.id, scope],
+  );
 
   return (
     <EnvironmentRow
@@ -143,6 +186,8 @@ export const EnvironmentItem = memo(function EnvironmentItem({
         // Toggle individual item selection (Cmd/Ctrl+Click behavior).
         onToggle: () => onSelect(environment.id, { metaKey: true }),
       }}
+      // Reads the pane layout ahead of a likely open; never shown on its own.
+      onIntent={isSelected ? undefined : prefetchLayout}
       onActivate={(modifiers, openUnreadResult) => {
         onSelect(environment.id, modifiers);
         if (openUnreadResult) {
@@ -188,15 +233,8 @@ export const EnvironmentItem = memo(function EnvironmentItem({
                 ),
             }
           : {}),
-        ...(initialPrompt
-          ? {
-              copyInitialPrompt: () =>
-                copyToClipboard(
-                  initialPrompt,
-                  () => toast.success("Initial prompt copied to clipboard"),
-                  "Failed to copy initial prompt",
-                ),
-            }
+        ...(hasInitialPrompt
+          ? { copyInitialPrompt: () => copyInitialPrompt(scope, environment) }
           : {}),
         fork: (environmentType) => onFork?.(environment.id, environmentType),
         start: () => onStart(environment.id),

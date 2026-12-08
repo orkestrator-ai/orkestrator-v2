@@ -432,7 +432,7 @@ describe("BuildChatTab rehydration", () => {
     await waitFor(() => expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Loading build pipeline…")).toBeTruthy();
+    expect(screen.getByText("This pipeline is no longer available.")).toBeTruthy();
   });
 
   test("warns once when hydration rejects and does not retry on store changes", async () => {
@@ -467,17 +467,13 @@ describe("BuildChatTab rehydration", () => {
         );
       });
 
-      // Make the effect observe both a present and then absent snapshot. The
-      // per-pipeline attempt guard must still prevent a second backend read.
+      // An unrelated pipeline update leaves this failed read awaiting Retry.
       act(() => {
-        pipelineStore().getState().replacePipeline(pipeline);
+        pipelineStore()
+          .getState()
+          .replacePipeline({ ...pipeline, id: "another-pipeline" });
       });
-      act(() => {
-        pipelineStore().setState({
-          pipelines: new Map(),
-          buildEnvironmentIds: new Set(),
-        });
-      });
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
 
       await new Promise((resolve) => setTimeout(resolve, 20));
       expect(getBuildPipelineControlMock).toHaveBeenCalledTimes(1);

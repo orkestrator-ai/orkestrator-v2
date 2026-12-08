@@ -1,9 +1,13 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { act } from "react";
+import { buildPipelineFixture } from "@/test/build-pipeline-fixture";
 import { environmentStore } from "@/stores/environmentStore";
 import { useFlowGraphViewStore } from "@/stores/flowGraphViewStore";
 import { keyInformation } from "./key-information-test-fixture";
+import { BUILD_PIPELINE_VERSION } from "@orkestrator/protocol/build-pipeline";
+import { omitBuildPipelineListDetail } from "@orkestrator/protocol/build-pipeline-detail";
+import { PipelineKeyInformationTab } from "./PipelineKeyInformationTab";
 import { PipelineReviewTab } from "./PipelineReviewTab";
 import { TEST_STRUCTURED_REVIEW_REPORT } from "./structured-review-test-fixture";
 import { REVIEW_BLOCKED_ERROR_PREFIX } from "@orkestrator/protocol/structured-review";
@@ -21,6 +25,7 @@ import {
 } from "./pipeline-test-fixture";
 import {
   BuildChatTab,
+  getBuildPipelineControlMock,
   graphNode,
   inspector,
   nodeTitles,
@@ -63,6 +68,66 @@ const reviewing = () =>
       ],
     },
   });
+
+test.each(["chat", "review", "key information"])(
+  "%s retries an omitted detail read at the same revision",
+  async (view) => {
+    const full = buildPipelineFixture({ phase: "complete", keyInformation, backendRevision: 31 });
+    const summary = { ...omitBuildPipelineListDetail(full), detailOmitted: true };
+    const read = Promise.withResolvers<never>();
+    getBuildPipelineControlMock.mockClear();
+    getBuildPipelineControlMock.mockReturnValueOnce(read.promise);
+    getBuildPipelineControlMock.mockResolvedValueOnce({
+      version: BUILD_PIPELINE_VERSION,
+      id: full.id,
+      projectId: full.projectId,
+      environmentId: full.environmentId,
+      revision: full.backendRevision,
+      updatedAt: CREATED,
+      snapshot: full,
+    });
+    const data = {
+      pipelineId: full.id,
+      environmentId: full.environmentId,
+      taskId: full.taskId,
+      isLocal: true,
+    };
+    pipelineStore().getState().replacePipeline(summary);
+
+    if (view === "chat") renderPipelineTab(summary);
+    else if (view === "review") {
+      renderInBuildChat(
+        <PipelineReviewTab
+          pipelineId={full.id}
+          environmentId={full.environmentId}
+          passKey="review-pass-1"
+          isActive
+        />,
+      );
+    } else {
+      renderInBuildChat(<PipelineKeyInformationTab data={data} />);
+    }
+    expect(screen.getByRole("status").textContent).toContain("Loading");
+    await act(async () => read.reject(new Error("offline")));
+    expect(screen.getByRole("alert").textContent).toContain("Could not load");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(pipelineStore().getState().pipelines.get(full.id)?.keyInformation).toEqual(
+        keyInformation,
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "Retry" }) === null).toBe(true);
+    expect(
+      screen.getByTestId(
+        view === "chat"
+          ? "build-pipeline-header"
+          : view === "review"
+            ? "pipeline-review-header"
+            : "pipeline-key-information-tab",
+      ),
+    ).toBeTruthy();
+  },
+);
 
 describe("pipeline inspector controls", () => {
   test.each([true, false])(
@@ -1131,6 +1196,7 @@ describe("sign-in recovery in the pipeline inspector", () => {
       selectNode("Reviewer 1");
       fireEvent.click(within(region()).getByRole("button", { name: signInLabel }));
       await within(region()).findByText(code);
+      await waitFor(() => expect(timer.pendingCount()).toBe(1));
       await act(async () => {
         expect(timer.advance()).toBe(1);
       });
@@ -1218,6 +1284,7 @@ describe("sign-in recovery in the pipeline inspector", () => {
       selectNode("Reviewer 1");
       fireEvent.click(within(region()).getByRole("button", { name: signInLabel }));
       await within(region()).findByText(code);
+      await waitFor(() => expect(timer.pendingCount()).toBe(1));
       fireEvent.click(screen.getByRole("button", { name: "Pause" }));
       expect(
         within(region()).getByRole("button", { name: retryLabel }).hasAttribute("disabled"),

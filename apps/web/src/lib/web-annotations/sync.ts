@@ -30,7 +30,7 @@ import {
   type WebAnnotationChangeHint,
   type WebAnnotationListResult,
 } from "@orkestrator/protocol/web-annotations";
-import { webAnnotationsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { webAnnotationsChangedEvent } from "@orkestrator/protocol/contract/domains/web-annotations/events";
 import type { AnyEventDef, PayloadOf } from "@orkestrator/protocol/contract/event";
 import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
 import type { NodeScope } from "@/lib/node-scope/node-scope";

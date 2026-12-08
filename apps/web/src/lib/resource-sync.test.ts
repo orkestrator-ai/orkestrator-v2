@@ -955,6 +955,64 @@ describe("manifest reconciliation", () => {
     );
   });
 
+  test("skips a live ticket's manifest replay and recovers missed changes and resets", async () => {
+    let poll!: () => void;
+    globalThis.setInterval = ((callback: () => void) => {
+      poll = callback;
+      return 42 as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval;
+    const live = change({ resource: "kanban", id: "project-1", recordId: "ticket-1", revision: 2 });
+    const missed = { ...live, recordId: "ticket-2", revision: 3 };
+    const reset = mock(async () => {});
+    const ticketRead = mock(async () => {});
+    const boardRead = mock(async () => {});
+    onResourceResync(reset);
+    onResourceChanged("kanban", async (received) => {
+      if (!received.recordId) return boardRead();
+      await ticketRead();
+      return true;
+    });
+    const loadScopedSnapshots = mock(async (_changes: ResourceChange[]) => ({ entries: [] }));
+    let manifest = scopedManifest();
+    startResourceSync({ loadScopedManifest: async () => manifest, loadScopedSnapshots });
+    await tick(20);
+    listenCalls.find(({ event }) => event === "resource-changed")!.handler({ payload: live });
+    await tick(COALESCED);
+
+    manifest = scopedManifest({ cursor: 2, highWater: 2, changes: [live] });
+    poll();
+    await tick(20);
+    expect(ticketRead).toHaveBeenCalledTimes(1);
+    expect(boardRead).not.toHaveBeenCalled();
+    expect(loadScopedSnapshots).not.toHaveBeenCalled();
+
+    manifest = scopedManifest({ cursor: 3, highWater: 3, changes: [missed] });
+    poll();
+    await tick(20);
+    expect(boardRead).toHaveBeenCalledTimes(1);
+    expect(loadScopedSnapshots.mock.calls[0]?.[0]?.[0]?.recordId).toBeUndefined();
+
+    const replayAfterReset = { ...live, revision: 4 };
+    listenCalls
+      .find(({ event }) => event === "resource-changed")!
+      .handler({ payload: replayAfterReset });
+    // The missing revision requests a manifest check. Settle it before the live read.
+    manifest = scopedManifest({ cursor: 3, highWater: 3 });
+    await tick(COALESCED);
+    expect(ticketRead).toHaveBeenCalledTimes(2);
+    reset.mockClear();
+    manifest = scopedManifest({
+      cursor: 4,
+      highWater: 4,
+      reset: true,
+      resetResources: ["kanban"],
+      changes: [replayAfterReset],
+    });
+    poll();
+    await tick(20);
+    expect(reset).toHaveBeenCalledWith({ resources: new Set(["kanban"]), reason: "manifest" });
+  });
+
   test("a stable periodic check transfers no snapshots", async () => {
     let intervalCallback: (() => void) | undefined;
     globalThis.setInterval = ((callback: TimerHandler) => {

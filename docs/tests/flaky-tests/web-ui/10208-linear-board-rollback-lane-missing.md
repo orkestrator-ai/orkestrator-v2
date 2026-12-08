@@ -1,6 +1,6 @@
 # Linear board drop rejection: lane missing before rollback assertion
 
-- **ID:** 10150
+- **ID:** 10208
 - **Status:** open
 - **Date observed:** 2026-12-08
 - **Base:** `922113751a42ebfbb30e5f03656ec6ccb55abcf6`

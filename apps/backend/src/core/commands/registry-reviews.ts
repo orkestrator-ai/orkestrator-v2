@@ -1,6 +1,7 @@
 import {
   controlReviewValidation,
   readReviewValidationOutput,
+  readReviewValidationTests,
 } from "../review/validation-service.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import type { RendererWorkflowRecord } from "./terminal.js";
@@ -17,6 +18,7 @@ import {
   getMultiReviewStepTranscriptCommand,
   getMultiReviewWorkflowCommand,
   getReviewValidationOutputCommand,
+  getReviewValidationTestsCommand,
   listMultiReviewWorkflowsCommand,
   pauseMultiReviewStepCommand,
   previewMultiReviewCodeRewindCommand,
@@ -57,6 +59,7 @@ import {
   asNonBlankString,
   asRequiredBoolean,
   stripWorkflowRendererSecrets,
+  workflowListRow,
   stripWorkflowSnapshotSecrets,
 } from "./helpers.js";
 
@@ -110,6 +113,14 @@ export function registerReviewWorkflowCommands(
       { resultId: asNonBlankString(resultId, "resultId") },
     ),
   );
+  register(getReviewValidationTestsCommand, ({ environmentId, runId, resultId }, context) =>
+    readReviewValidationTests(
+      asNonBlankString(environmentId, "environmentId"),
+      asNonBlankString(runId, "runId"),
+      asNonBlankString(resultId, "resultId"),
+      context,
+    ),
+  );
   register(getReviewValidationOutputCommand, ({ environmentId, runId, resultId, known }, context) =>
     readReviewValidationOutput(
       asNonBlankString(environmentId, "environmentId"),
@@ -139,7 +150,9 @@ export function registerReviewWorkflowCommands(
     conditionalManifestSnapshot<RendererWorkflowRecord[]>(args, storage, "multi-review", () =>
       storage
         .listMultiReviewWorkflows(asNonBlankString(args.environmentId, "environmentId"))
-        .then((records) => records.map(stripWorkflowRendererSecrets)),
+        .then((records) =>
+          records.map((record) => workflowListRow(record, args.omitDetail === true)),
+        ),
     ),
   );
   register(

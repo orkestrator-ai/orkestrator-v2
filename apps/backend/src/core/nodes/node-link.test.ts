@@ -301,3 +301,34 @@ test("a request whose signal is already aborted is not sent, and rejects with it
   expect(dispatches).toBe(1);
   link.stop();
 });
+
+test("a routed guarded upload checks the active hello after reconnecting", async () => {
+  let dispatched: unknown;
+  const { leaf, link } = await setup();
+  leaf.helloOverrides = {
+    capabilities: { "node-attachment": 1, "node-file-sync": 1 },
+  };
+  leaf.commands.set("begin_node_file_write", async (args) => {
+    dispatched = args;
+    return { uploadId: "upload" };
+  });
+  const outcomes = new NodeOutcomeLedger({ load: async () => [], save: async () => {} });
+  const send = () =>
+    routeToNode({
+      nodeId: "bk_leaf" as never,
+      link,
+      command: "begin_node_file_write",
+      args: { expectedSha256: null },
+      outcomes,
+    });
+  await link.start();
+  expect(await send()).toEqual({ outcome: "ok", result: { uploadId: "upload" } });
+  expect(dispatched).toEqual({ expectedSha256: null });
+  dispatched = undefined;
+  link.stop();
+  leaf.helloOverrides = { capabilities: { "node-attachment": 1 } };
+  await link.start({ interactive: true });
+  await expect(send()).rejects.toThrow("Update Orkestrator");
+  expect(dispatched).toBeUndefined();
+  link.stop();
+});

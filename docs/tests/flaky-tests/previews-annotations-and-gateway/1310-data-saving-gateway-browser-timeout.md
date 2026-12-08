@@ -346,6 +346,10 @@ Partly addressed, not resolved. The test's `test.setTimeout` is now 120 s (was 6
 
 ## Outage step fails every run on main (2026-12-08)
 
+The renderer started deferring log vocabulary in #2674 (`2e45482d4`,
+2026-12-07). The earlier whole-test watchdog had been raised in #2306
+(`6302f96c6`, 2026-11-16).
+
 - **Observing branch:** `flaky-sweep-previews-af14c4f8a00a-r1`, base
   `922113751` (`main`). `mise run flaky:recurrence -- 1310 --base 922113751 --registry-ref origin/main`
   reported the case open.
@@ -366,8 +370,8 @@ Partly addressed, not resolved. The test's `test.setTimeout` is now 120 s (was 6
 ## Resolution (2026-12-08)
 
 - **Root cause:** two separate causes, one per symptom.
-  - *The outage step (2026-12-08).* Efficiency item 2011 (#2674, `2e45482d4`,
-    2026-12-07) made the renderer hold every log entry until
+  - *The outage step (2026-12-08).* Efficiency item 2011 (#2674) made the
+    renderer hold every log entry until
     `startRendererLogVocabulary()` runs, which `apps/web/src/renderer-entry.tsx`
     calls after the first painted frame. The component fixture page
     (`e2e/fixture/main.tsx`) is its own entry point and never called it, so the
@@ -377,14 +381,15 @@ Partly addressed, not resolved. The test's `test.setTimeout` is now 120 s (was 6
     correctly throughout.
   - *The 60 s deadline (2026-10-29 to 2026-11-13).* Under CPU starvation the
     whole scenario slowed past the 60 s test budget (reproduced 2026-11-01 at
-    CDP throttling rate 20: 1 of 4 failed). #2306 (`6302f96c6`, 2026-11-16)
+    CDP throttling rate 20: 1 of 4 failed). #2306
     made the budget a 120 s hang watchdog and the gateway readiness wait 30 s.
     No recurrence of the deadline has been recorded since.
-- **Fix:** `e2e/fixture/main.tsx` now calls `startRendererLogVocabulary()`
-  once it has rendered the fixture, as the real renderer entry does. The spec,
-  its assertions, budgets and the outage helper are unchanged.
+- **Fix:** `e2e/fixture/main.tsx` starts the renderer log vocabulary after
+  scheduling the render, through the shared fixture mount in
+  `e2e/fixture/render-fixture-root.ts`. The outage spec still checks the
+  console warning emitted by the gateway.
 - **Reproduced:** yes, both symptoms.
-  - Outage step: on `922113751` the unchanged owner failed 2 of 2 as above;
+  - Outage step: on the base in the observation above, the unchanged owner failed 2 of 2;
     with the fixture change the same command passed 2 of 2 (48.1 s).
   - Deadline: a temporary, uncommitted copy of the spec applied CDP
     `Emulation.setCPUThrottlingRate` at rate 20 to both pages, as on

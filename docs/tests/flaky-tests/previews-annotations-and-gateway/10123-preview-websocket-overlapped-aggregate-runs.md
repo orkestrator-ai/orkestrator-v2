@@ -1,7 +1,7 @@
 # Preview websocket: failed under two overlapped aggregate runs
 
 - **ID:** 10123
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-12-06
 
 File: `packages/protocol/src/node/preview-websocket.test.ts`. The failing
@@ -46,7 +46,7 @@ mise run test:logged -- --name preview-ws-contention --show-output -- bun script
 
 ## Assessment
 
-Unconfirmed. The file has several bounded polls of about 200 ms
+Before the sweep, the file had several bounded polls of about 200 ms
 (`for (attempt < 100 …) await Bun.sleep(2)`, for example lines 298 and 385)
 followed by an assertion; a test process starved of CPU for longer than that
 would fail there. It did not fail in the three serial baseline runs, nor in
@@ -54,21 +54,16 @@ the other five overlapped runs.
 
 ## Next evidence
 
-If it recurs, record the test name and message. Before changing a bound, ask
-whether a slow machine would see the same gap in the product (the preview
-websocket's close and drain deadlines) or only in the test's poll.
+On recurrence, retain the test name and failure message. Reproduce that same
+scenario to determine whether the failure involves a slow product close or
+drain, or a test synchronization issue.
 
-## Resolution (2026-12-08)
+## Sweep note (2026-12-08)
 
-- **Root cause:** the test's waits. Every case in the `preview websocket`
-  describe waited for bytes, messages or the server's accept with
-  `for (attempt < 100) await Bun.sleep(2)` (500 attempts for the 64-bit case),
-  about 200 ms of wall clock, then asserted on whatever had arrived. Delivery
-  later than that, as on a worker starved of CPU, failed the assertion
-  although the endpoint was correct. The failing test's name was not retained,
-  so which of these polls failed on 2026-12-06 is not known; every one of them
-  has the same shape and fails the same way under delay (below).
-- **Fix:** `packages/protocol/src/node/preview-websocket.test.ts` waits on the
+Late delivery was confirmed to break some of the old polling tests. The
+original failure remains unidentified, so the case stays open.
+
+- **Mitigation:** `packages/protocol/src/node/preview-websocket.test.ts` waits on the
   events themselves: a small `signal()` helper wakes waiters from the raw
   client's `data` and `close` events and from the endpoint's `message` event,
   `rawClient().receivedAtLeast(n)` resolves once `n` frame bytes arrived or the
@@ -79,7 +74,7 @@ websocket's close and drain deadlines) or only in the test's poll.
   loosened. The two `Bun.sleep(200)` waits in the real-TCP close cases are
   kept: they wait for kernel write callbacks before asserting a full send
   buffer, well inside the 2 s and 600 ms bounds they test.
-- **Reproduced:** yes, by injected delay. A test-only preload
+- **Delay experiment:** A test-only preload
   (`output/flaky-sweep/delay-socket-writes.ts`, uncommitted) carries out every
   `net.Socket` write, end and destroy 300 ms late and in order. With it, the
   six polling cases failed 5 of 6 before the fix (`toContain`/`toEqual` on

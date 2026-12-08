@@ -196,6 +196,9 @@ Tailwind's CSS unoptimized and nothing minified.
   that patches `portalStore` patches the store the page reads.
   `tests/unit/component-fixture-server.test.ts` fails on a `/@fs` path in a
   component spec.
+- Fixture entry points mount through `e2e/fixture/render-fixture-root.ts`,
+  which starts the renderer's log vocabulary. The same unit test guards
+  against a fixture entry mounting a React root directly.
 - The build is never reused. Playwright refuses an occupied port at launch.
   Before any spec runs, global setup also checks the preview's per-run
   identity in case another listener took the port during the build. The

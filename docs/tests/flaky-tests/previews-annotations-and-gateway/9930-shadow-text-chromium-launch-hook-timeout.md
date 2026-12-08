@@ -1,7 +1,7 @@
 # Shadow-root text selections: Chromium launch hook timeout
 
 - **ID:** 9930
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-10
 
 Test: `text selections in an isolated world, in Chromium > (unnamed)` (the
@@ -100,25 +100,13 @@ that the real suite executes without skipping and that setup can exceed
 observed slow OS launch, and this is not a Linux slow-launch reproduction.
 The original runner-specific cause remains unknown and the case stays open.
 
-## Resolution (2026-12-08)
+## Sweep note (2026-12-08)
 
-Closed by the 2026-12-08 sweep of this group, from the evidence already on
-`main`; nothing was changed for it in that sweep.
+`bf46e4c55` (#2344) raised the launch watchdog to 120 s and the hook budget
+to 180 s. The injected delay described above verified that the suite can
+finish past the former watchdog. The register records 21 days without a
+recurrence at the time of the sweep.
 
-- **Root cause:** the suite's `beforeAll` launches a real Chromium. On a
-  GitHub runner that launch took about 41.6 s even with the file alone, and
-  passed the 45 s per-step watchdog in the aggregate (recurrence of
-  2026-11-16, `Chromium setup stalled at: launch`). The budget sat within a
-  few seconds of a normal launch on that host. Why the runner's launch is that
-  slow is not known.
-- **Fix:** `bf46e4c55` (#2344, 2026-11-17) gave the `launch` phase its own
-  120 s watchdog and the hook a 180 s budget; the other phases keep 45 s and
-  still name the step that stalls. This is a raised budget for genuinely heavy
-  work, which is weaker evidence than a code fix.
-- **Reproduced:** yes, by injected delay (2026-11-17, above): a preload that
-  holds `chromium.launch` for 46 s made the launch phase take 46,331 ms, past
-  the former 45 s watchdog, and all 19 tests passed with the new budget. No
-  slow launch on a runner was reproduced.
-- **Stress:** no new stress run in this sweep. The case file and the group
-  index record no recurrence in the 21 days since the fix reached `main` on
-  2026-11-17.
+The case stays open. Identifying the cause still needs a timed Chromium
+launch on a comparable Linux CI runner, and closure needs a recorded stress
+command and result for the owning file.

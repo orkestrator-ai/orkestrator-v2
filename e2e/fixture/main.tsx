@@ -96,8 +96,7 @@ import { TicketViewFixture } from "./TicketViewFixture";
 import { PipelineFlowFixture } from "./PipelineFlowFixture";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { StrictMode, Suspense, lazy, createRef, useEffect, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
-import { startRendererLogVocabulary } from "../../apps/web/src/lib/logger";
+import { renderFixtureRoot } from "./render-fixture-root";
 import {
   CommandNodeScopeProvider,
   WindowScopeProvider,
@@ -2576,16 +2575,10 @@ const launchBaseState = new URLSearchParams(window.location.search).get("launchB
 if (window.location.pathname === "/" && launchBaseState) installLaunchBaseFixture(launchBaseState);
 // The app's window scope and command scope, as `App.tsx` mounts them: a
 // per-node store hook outside a provider throws in a development renderer.
-createRoot(document.getElementById("root")!).render(
+renderFixtureRoot(
   <StrictMode>
     <WindowScopeProvider>
       <CommandNodeScopeProvider>{fixtureForPath()}</CommandNodeScopeProvider>
     </WindowScopeProvider>
   </StrictMode>,
 );
-// The renderer holds every log entry until its first frame has painted and
-// `renderer-entry.tsx` starts the log vocabulary (efficiency item 2011). This
-// entry replaces that one, so it starts the vocabulary itself: specs that wait
-// on a logged event, such as the gateway's `events.disconnected` in
-// `DataSavingGateway.spec.ts` (flake 1310), otherwise never see it.
-startRendererLogVocabulary();

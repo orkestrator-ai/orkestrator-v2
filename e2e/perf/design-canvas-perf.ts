@@ -15,7 +15,7 @@
  * the working tree (`git archive` of `apps/web`, `e2e`, `packages` and
  * `apps/backend/src`, which some component fixtures import, with this
  * checkout's node_modules linked in and the benchmark's design-only entry
- * and library fixture laid over it), so uncommitted
+ * and its fixture support laid over it), so uncommitted
  * product edits in the checkout cannot leak into the renderer build. Workspace
  * dependencies resolve inside the archive. The hosted backend still uses the
  * checkout, and the report records its dirty paths. Each run
@@ -87,6 +87,11 @@ import { startOwnedPreview } from "./preview-server";
 import { stopProcessGroup } from "../process-cleanup";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+const archivedFixtureFiles = [
+  "e2e/fixture/design-perf-entry.tsx",
+  "e2e/fixture/DesignLibraryPerfFixture.tsx",
+  "e2e/fixture/render-fixture-root.ts",
+];
 const ENV = DESIGN_FIXTURE_ENVIRONMENT;
 const VIEWPORT = { width: 1440, height: 900 };
 
@@ -215,14 +220,13 @@ function exportRevision(rev: string, workDir: string): string {
   const tar = spawnSync("tar", ["-x", "-C", root], { input: archive.stdout });
   if (tar.status !== 0) throw new Error("tar -x failed");
   const fixtureDir = path.join(root, "e2e/fixture");
-  copyFileSync(
-    path.join(repositoryRoot, "e2e/fixture/DesignLibraryPerfFixture.tsx"),
-    path.join(fixtureDir, "DesignLibraryPerfFixture.tsx"),
-  );
-  copyFileSync(
-    path.join(repositoryRoot, "e2e/fixture/design-perf-entry.tsx"),
-    path.join(fixtureDir, "design-perf-entry.tsx"),
-  );
+  for (const file of archivedFixtureFiles) {
+    copyFileSync(path.join(repositoryRoot, file), path.join(root, file));
+  }
+  const logger = path.join(root, "apps/web/src/lib/logger.ts");
+  // Older revisions loaded their vocabulary eagerly and had no renderer logger module.
+  if (!existsSync(logger))
+    writeFileSync(logger, "export function startRendererLogVocabulary() {}\n");
   const htmlFile = path.join(fixtureDir, "index.html");
   const html = readFileSync(htmlFile, "utf8").replace(
     /src="\/(?:main\.tsx|browser-entry\.ts)"/,
@@ -1921,8 +1925,7 @@ async function main() {
       options.rev
         ? file.startsWith("packages/") ||
           file.startsWith("apps/backend/src/") ||
-          file === "e2e/fixture/design-perf-entry.tsx" ||
-          file === "e2e/fixture/DesignLibraryPerfFixture.tsx" ||
+          archivedFixtureFiles.includes(file) ||
           file.startsWith("e2e/design-service")
         : file.startsWith("apps/web/") ||
           file.startsWith("packages/") ||

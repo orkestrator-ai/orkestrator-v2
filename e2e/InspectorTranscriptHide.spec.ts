@@ -204,6 +204,20 @@ for (const view of VIEWS.filter((candidate) => candidate.url.startsWith("/pipeli
     await transcript.hover();
     await wheelUpFromEnd(page, bottomGap);
     const readerOffset = await settledOffset(transcript);
+    // The reader's scrolling can still be in flight as they pick another node.
+    // Its `scroll` is dispatched in the next frame, once the transcript is
+    // hidden, and reads the hidden box's 0. Virtuoso took that for the offset
+    // and rendered the list's first rows, so the offset restored on return was
+    // clamped to their shorter range (flake 9981). Queue one as the click
+    // lands, without moving the reader, so every run meets that event.
+    await transcript.evaluate((element) => {
+      const queueScroll = () => {
+        const top = element.scrollTop;
+        element.scrollTop = top + 1;
+        element.scrollTop = top;
+      };
+      window.addEventListener("click", queueScroll, { capture: true, once: true });
+    });
 
     await ticket.click();
     await expect(page.getByTestId("pipeline-ticket")).toBeVisible();

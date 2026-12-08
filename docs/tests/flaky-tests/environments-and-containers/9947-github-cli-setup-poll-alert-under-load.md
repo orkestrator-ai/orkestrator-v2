@@ -67,3 +67,41 @@ On macOS, branch `image-copy-download-aeea21f2f5ef-r1`, pre-merge head
 - `mise run flaky:recurrence -- 9947 --base 00a44c9eb581a28cc7c5462eda5028e0f96c68bf --registry-ref origin/main`
   reported the case open (registry `e6ab012fac`). The first attempt's trace is
   under `output/playwright/test-results/GitHubCliSetup-GitHub-setu-9e118-and-rehydrates-after-reload-mobile-chromium/`.
+
+## Recurrence — 2026-12-08
+
+Review of `bc43ee4cb` on base `922113751a` observed this on 2026-12-08.
+The recorded command was `cd '.' && mise run test:logged -- --name browser -- mise run test:browser`
+with eight Playwright workers. The component suite reported 1,295 passed, 12
+flaky, 10 failed, 139 skipped and 786 not run when the command hit its group
+deadline. The automatic Playwright retry passed. The review package
+`review-validation-c913780b-cf05-4f5c-8918-0a84f28ed906`, `validation-06.stderr.txt`, contains
+the original failure and retry. No separate owning-file rerun was recorded.
+
+The mobile case `GitHub setup retries status and polling failures and rehydrates after reload` (`e2e/GitHubCliSetup.spec.ts:3`) could not find the `Poll temporarily unavailable` alert within 30 s (33.9 s total).
+
+The recurrence check against `922113751a` and `origin/main` reported this case open.
+
+## Flaky sweep — 2026-12-08 (stays open)
+
+Base `922113751` (`main`), branch `flaky-sweep-49c7c3bae8fc-r1`; beelink, Linux x86_64, 16 cores, rootless Docker 29.9.2, git 2.56.0, Bun 1.4.5. Not reproduced, and the transient-alert explanation is
+weaker than the triage note assumed:
+
+- The owning file, `--workers=1`: 4 of 4 passed (14.1 s).
+- The polling test with Chromium CPU throttling at 20×
+  (`Emulation.setCPUThrottlingRate`, added temporarily after `page.goto`),
+  `--repeat-each=6 --retries=0`: 12 of 12 passed (2.5 min).
+- The fixture's poll interval cut temporarily from 500 ms to 50 ms, so the
+  alert can last only about one interval before a successful poll clears it,
+  `--repeat-each=3`: 6 of 6 passed.
+
+The polls run through `startCoordinatedPoll`. Even a 50 ms window was caught
+every time, and the 2026-11-17 run missed the alert for its whole 30 s
+budget. Both point to the failing poll not running, or its failure being
+consumed elsewhere, rather than a missed transient. One candidate is the
+component's mount-time `getGitHubCliLogin` resume read, if it lands after
+`start_github_cli_login` under load: the fixture fails only the first
+`get_github_cli_login` call made while pending, and that read swallows its
+error. Nothing was changed. Needed: on the next recurrence, the order and
+time of every `get_github_cli_login` call. Recording them in the fixture's
+`localStorage` state would show this.

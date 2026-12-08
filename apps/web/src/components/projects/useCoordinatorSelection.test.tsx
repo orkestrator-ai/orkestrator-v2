@@ -85,6 +85,7 @@ function renderPanelSelection() {
     useCoordinatorSelection({
       projectId: PROJECT,
       snapshot,
+      snapshotConfirmed: true,
       conversationIds: IDS,
       setSnapshot: () => {},
       invalidateView: () => {},

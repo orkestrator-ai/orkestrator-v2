@@ -279,13 +279,37 @@ describe("git fsmonitor", () => {
       await storage.init();
       const record = await storage.addProject(createProject("remote", project));
       await git(project, ["config", "core.fsmonitor", "true"]);
+      // Only a timeout on the first porcelain read triggers its fsmonitor-off
+      // fallback. Report that deadline if the daemon is not watching (case 1253).
+      const original = shell.runCommand;
+      let sawPorcelainRead = false;
+      let porcelainTimeout: string | undefined;
+      spyOn(shell, "runCommand").mockImplementation(async (command, args = [], options) => {
+        const firstPorcelainRead =
+          !sawPorcelainRead && command === "git" && args.includes("--porcelain=v2");
+        if (firstPorcelainRead) sawPorcelainRead = true;
+        try {
+          return await original(command, args, options);
+        } catch (error) {
+          if (
+            firstPorcelainRead &&
+            error instanceof CommandFailedError &&
+            error.timedOut &&
+            !error.outputCloseTimedOut
+          ) {
+            porcelainTimeout = `Initial porcelain status timed out after ${options?.timeoutMs} ms and retried with fsmonitor off`;
+          }
+          throw error;
+        }
+      });
       try {
         await expect(git(project, ["fsmonitor--daemon", "status"])).rejects.toThrow();
         const status = await new ProjectGitService(storage).status(record.id);
         expect(status.branch).toBe("main");
-        await expect(git(project, ["fsmonitor--daemon", "status"])).resolves.toContain(
-          "is watching",
-        );
+        await expect(
+          git(project, ["fsmonitor--daemon", "status"]),
+          porcelainTimeout,
+        ).resolves.toContain("is watching");
         await expect(
           readConfig(path.join(project, ".git", "config"), "core.fsmonitor"),
         ).resolves.toBe("true");

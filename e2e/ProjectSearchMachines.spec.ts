@@ -67,10 +67,15 @@ test("the machine filter narrows the merged list to one machine", async ({ page 
   const remote = page.getByRole("menuitemradio", { name: /mbp3/ });
   await expect(remote).toBeVisible();
   await expect(page.getByRole("menuitemradio", { name: "All", exact: true })).toBeFocused();
+  // Radix moves menu focus in a timeout after the keydown, so a key pressed
+  // before that timeout runs starts from the same item and is lost (flaky case
+  // 10118). Each press waits for the focus it causes before the next one.
   const items = page.getByRole("menuitemradio");
-  for (let step = 0; step < (await items.count()); step++) {
-    if (await remote.evaluate((element) => element === document.activeElement)) break;
+  const target = (await items.allTextContents()).findIndex((name) => name.includes("mbp3"));
+  expect(target).toBeGreaterThan(0);
+  for (let index = 1; index <= target; index++) {
     await page.keyboard.press("ArrowDown");
+    await expect(items.nth(index)).toBeFocused();
   }
   await expect(remote).toBeFocused();
   await remote.press("Enter");

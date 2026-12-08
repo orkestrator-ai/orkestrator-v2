@@ -813,7 +813,7 @@ describe("useFilesPanel", () => {
     expect(appCommandStore(filesPanelStore).getState().isLoadingChanges).toBe(false);
   });
 
-  test("manual file tree load failure clears stale tree and resets loading", async () => {
+  test("manual file tree load failure keeps the last successful tree and resets loading", async () => {
     const environment = createMockEnvironment({
       id: "env-local",
       projectId: "project-1",
@@ -825,13 +825,13 @@ describe("useFilesPanel", () => {
     mockGetLocalFileTree.mockImplementation(() => Promise.reject(new Error("tree failed")));
 
     const { result } = renderHookInAppCommandScope(() => useFilesPanel());
-    act(() => appCommandStore(filesPanelStore).setState({ fileTree: tree }));
+    act(() => appCommandStore(filesPanelStore).getState().setFileTree(tree, "current-tree"));
 
     await act(async () => {
       await result.current.loadFileTree();
     });
 
-    expect(appCommandStore(filesPanelStore).getState().fileTree).toEqual([]);
+    expect(appCommandStore(filesPanelStore).getState().fileTree).toEqual(tree);
     expect(appCommandStore(filesPanelStore).getState().isLoadingTree).toBe(false);
   });
 
@@ -1109,13 +1109,14 @@ describe("useFilesPanel", () => {
       expect(mockGetLocalGitStatusSnapshot).toHaveBeenCalledWith(
         "/tmp/worktree",
         chosen,
-        expect.any(String),
+        undefined,
       ),
     );
     await act(async () => {
       await result.current.revertFile("src/App.tsx");
     });
     expect(mockRevertLocalFile).toHaveBeenLastCalledWith(environment.id, "src/App.tsx", chosen);
+    mockGetLocalGitStatusSnapshot.mockClear();
     act(() =>
       appCommandStore(environmentStore)
         .getState()
@@ -1123,6 +1124,13 @@ describe("useFilesPanel", () => {
     );
     await waitFor(() =>
       expect(appCommandStore(filesPanelStore).getState().targetBranch).toBe(advanced),
+    );
+    await waitFor(() =>
+      expect(mockGetLocalGitStatusSnapshot).toHaveBeenCalledWith(
+        "/tmp/worktree",
+        advanced,
+        expect.any(String),
+      ),
     );
     await act(async () => {
       await result.current.revertFile("src/App.tsx");

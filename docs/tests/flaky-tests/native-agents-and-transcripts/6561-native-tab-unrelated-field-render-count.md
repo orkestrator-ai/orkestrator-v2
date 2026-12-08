@@ -169,3 +169,19 @@ Base `fe9d1f5d6`. No code changed.
   (cold modules), at 560–842 ms. The source of the single commit is still
   unidentified; a recurrence should log which component rendered
   (for example a temporary `Profiler` per subtree) before anything is changed.
+
+## Sweep note (2026-12-08): not reproduced, stays open
+
+On `922113751` (macOS arm64, 18 cores, load average 26–35), 40 fresh
+processes, each running only this test as the file's first test in a cold
+worker (`env -u NODE_ENV bun test --cwd apps/web ./src/components/native-agent/AgentNativeTab.render-count.test.tsx -t "an unrelated environment field does not render a tab holding a transcript"`),
+all passed under `bun scripts/test-under-contention.ts --burners 16`
+(`mise run test:logged -- --name n6561-fresh -- …`, exit 0; the loop fails on
+any failed run). The owner changed since the last observation (`af78acfbf`,
+#2534; `4a3266d92`, #2669, an opt-in React Compiler experiment that leaves the
+default build unchanged); neither is claimed as a fix. `settle()` ends after
+one 40 ms `act` window with no commit, so a commit whose cause takes longer
+than that to arrive on a cold, starved worker would land inside the
+measurement; that source is still unidentified. Needed to close: a recurrence
+that logs which component rendered (a `Profiler` per subtree), as the
+2026-11-19 investigation recommends, before anything is changed.

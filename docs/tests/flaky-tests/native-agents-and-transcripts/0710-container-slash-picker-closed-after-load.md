@@ -81,3 +81,15 @@ invalidates the progressive discovery snapshot as well as the catalogue cache.
 ## Triage note (2026-11-15)
 
 Left `open` by the Playwright default-deadline triage. The primary failure is an explicit 30 s picker wait in the spec where the listbox never rendered, and a later run saw a stale discovery snapshot served for about a minute. Neither is a default deadline, so the 2026-11-15 `expect: { timeout: 30_000 }` change does not address it.
+
+## Sweep note (2026-12-08): not rerun, stays open
+
+Not rerun in the native-agents flake sweep: the spec runs real model turns on
+provider credentials (`ORKESTRATOR_AGENT_TEST_LIVE_SLASH=1`) in a container
+profile, and the sweep was limited to fake or loopback models. No change since
+the 2026-10-25 triage addresses it; the spec is unchanged since that triage.
+Needed to close: with the user's approval for paid turns, the step recorded
+on 2026-10-23 (time `get_native_agent_discovery_update` for a container
+session against a local one at the same load, and check whether an explicit
+refresh invalidates the progressive discovery snapshot), then a rerun of the
+container variant under load.

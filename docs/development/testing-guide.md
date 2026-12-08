@@ -616,10 +616,14 @@ that installed before merging such a change keeps the old patched copy until
 it runs `bun install` again. Its tests of the patched behaviour then fail there
 and nowhere else, including when the file runs alone (flake
 [10202](../tests/flaky-tests/native-agents-and-transcripts/10202-virtuoso-upward-hold-stale-patched-install.md)).
-The check reads every copy a workspace links as `node_modules/<name>` and fails
-when one lacks a line its patch adds; the remedy is `mise exec -- bun install`.
+The check reads linked installs, verifies exact version pins and checks each
+patched hunk at its target lines, including surrounding context. It also checks
+that files deleted by a patch are absent. The remedy is
+`mise exec -- bun install`. The focused runner (`mise run test:files`) checks
+the selected suites' installs before launching Bun. Refresh dependencies after
+a patch change before running other test files directly with Bun.
 
-These checks of the real repository run only there. The guards' fixture tests
+The guards' fixture tests
 stay in the unit suite (`tests/unit/source-guards.test.ts`,
 `dom-absence-scan.test.ts`, `inheritance-chains.test.ts`, `raw-console.test.ts`,
 `retired-todo-citations.test.ts`, `test-suite-ownership.test.ts` and the guard-specific ones), and the root group

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -15,7 +15,7 @@ import path from "node:path";
  * `virtuoso-cancellation.test.tsx` that way (flake 10202).
  *
  * The check is content-based and needs no knowledge of Bun's hashes: once a
- * patch is applied, every line it adds is in the patched file. It reads only
+ * patch is applied, each hunk matches its resulting lines. It reads only
  * the copies the workspaces actually link, because Bun never prunes store
  * entries a lockfile no longer names.
  */
@@ -30,8 +30,13 @@ export interface PatchedDependency {
 }
 
 interface Manifest {
+  version?: string;
   workspaces?: string[] | { packages?: string[] };
   patchedDependencies?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
 }
 
 export function parsePatchedDependencies(manifest: Manifest): PatchedDependency[] {
@@ -42,34 +47,76 @@ export function parsePatchedDependencies(manifest: Manifest): PatchedDependency[
   });
 }
 
-/**
- * The lines a unified diff adds, per target file (the path after `b/`),
- * without blank lines. A file the patch deletes has none.
- */
-export function addedLinesByFile(patch: string): Map<string, string[]> {
-  const added = new Map<string, string[]>();
-  let current: string[] | null = null;
-  let inHunk = false;
-  for (const raw of patch.split("\n")) {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    if (line.startsWith("diff --git ")) {
-      current = null;
-      inHunk = false;
-    } else if (!inHunk && line.startsWith("+++ ")) {
-      const target = line.slice(4).trim();
-      if (target === "/dev/null") current = null;
-      else {
-        const file = target.replace(/^b\//, "");
-        current = added.get(file) ?? [];
-        added.set(file, current);
+interface PatchHunk {
+  start: number;
+  before: string[];
+  after: string[];
+}
+
+interface PatchedFile {
+  file: string;
+  deleted: boolean;
+  created: boolean;
+  hunks: PatchHunk[];
+}
+
+/** Read the postimage of each text hunk, keeping its context and target position. */
+function readPatch(patch: string): PatchedFile[] {
+  const files: PatchedFile[] = [];
+  for (const section of patch.split(/^diff --git .*$/m)) {
+    if (!section.trim()) continue;
+    const lines = section.split(/\r?\n/);
+    const header = lines.findIndex((line) => line.startsWith("--- "));
+    const oldPath = lines[header]?.slice(4).trim();
+    const target = lines[header + 1];
+    if (!oldPath || !target?.startsWith("+++ ")) return [];
+    const newPath = target.slice(4).trim();
+    const deleted = newPath === "/dev/null";
+    const created = oldPath === "/dev/null";
+    const file = deleted ? oldPath.replace(/^a\//, "") : newPath.replace(/^b\//, "");
+    const hunks: PatchHunk[] = [];
+    let index = header + 2;
+    while (index < lines.length && lines[index] !== "") {
+      const range = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[index++] ?? "");
+      if (!range) return [];
+      const oldCount = Number(range[1] ?? 1);
+      const newStart = Number(range[2]);
+      const newCount = Number(range[3] ?? 1);
+      const before: string[] = [];
+      const after: string[] = [];
+      while (before.length < oldCount || after.length < newCount) {
+        const line = lines[index++];
+        if (line === "\\ No newline at end of file") continue;
+        if (line === undefined) return [];
+        const prefix = line[0];
+        if (prefix !== " " && prefix !== "+" && prefix !== "-") return [];
+        if (prefix !== "+") before.push(line.slice(1));
+        if (prefix !== "-") after.push(line.slice(1));
       }
-    } else if (line.startsWith("@@")) {
-      inHunk = true;
-    } else if (inHunk && current && line.startsWith("+") && line.slice(1).trim() !== "") {
-      current.push(line.slice(1));
+      if (before.length !== oldCount || after.length !== newCount) return [];
+      if (lines[index] === "\\ No newline at end of file") index++;
+      hunks.push({ start: newCount === 0 ? newStart : newStart - 1, before, after });
     }
+    if (hunks.length === 0) return [];
+    files.push({ file, deleted, created, hunks });
   }
-  return added;
+  return files;
+}
+
+function matchesAt(lines: string[], expected: string[], start: number): boolean {
+  return expected.every((line, offset) => lines[start + offset] === line);
+}
+
+function hasPatchedHunks(content: string, { created, hunks }: PatchedFile): boolean {
+  const lines = content.split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  if (created && lines.length !== hunks.reduce((count, hunk) => count + hunk.after.length, 0))
+    return false;
+  return hunks.every(({ start, before, after }) => {
+    if (after.length > 0) return matchesAt(lines, after, start);
+    // With no postimage context, the deleted lines must be gone at that position.
+    return !matchesAt(lines, before, start);
+  });
 }
 
 /** Workspace directories, from the manifest's globs of the form `dir/*` or `dir`. */
@@ -89,42 +136,82 @@ function workspaceDirectories(root: string, manifest: Manifest): string[] {
   return directories;
 }
 
-/**
- * The distinct installed copies of `name@version` that the root or a
- * workspace links as `node_modules/<name>`, as real paths.
- */
-export function linkedPackageDirectories(
-  root: string,
-  manifest: Manifest,
-  dependency: Pick<PatchedDependency, "name" | "version">,
-): string[] {
-  const found = new Set<string>();
-  for (const directory of workspaceDirectories(root, manifest)) {
-    const candidate = path.join(directory, "node_modules", dependency.name);
-    let real: string;
-    let version: unknown;
-    try {
-      real = realpathSync(candidate);
-      version = (
-        JSON.parse(readFileSync(path.join(real, "package.json"), "utf8")) as {
-          version?: unknown;
-        }
-      ).version;
-    } catch {
-      continue;
-    }
-    if (version === dependency.version) found.add(real);
-  }
-  return [...found].sort();
-}
-
 const INSTALL_ADVICE = "run `mise exec -- bun install` (and rerun the tests)";
 
-/** One line per patched dependency whose linked copy lacks its patch; empty when all are current. */
-export function checkPatchedDependencies(root: string): string[] {
-  const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as Manifest;
+function readManifest(directory: string): Manifest {
+  return JSON.parse(readFileSync(path.join(directory, "package.json"), "utf8")) as Manifest;
+}
+
+function requestsVersion(manifest: Manifest, { name, version }: PatchedDependency): boolean {
+  return [
+    manifest.dependencies,
+    manifest.devDependencies,
+    manifest.optionalDependencies,
+    manifest.peerDependencies,
+  ].some((dependencies) => dependencies?.[name] === version);
+}
+
+function resolveInstalledPackage(
+  root: string,
+  directory: string,
+  name: string,
+): string | undefined {
+  const local = path.join(directory, "node_modules", name);
+  const candidate = lstatSync(local, { throwIfNoEntry: false })
+    ? local
+    : path.join(root, "node_modules", name);
+  try {
+    return realpathSync(candidate);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reports stale patches in linked installs, optionally scoped to selected suites and a package. */
+export function checkPatchedDependencies(
+  root: string,
+  scope: { directories?: readonly string[]; packageName?: string } = {},
+): string[] {
+  const manifest = readManifest(root);
+  const directories =
+    scope.directories?.map((directory) => path.resolve(root, directory)) ??
+    workspaceDirectories(root, manifest);
+  const workspaces = directories.flatMap((directory) => {
+    if (directory === root) return [{ directory, manifest }];
+    if (!existsSync(path.join(directory, "package.json"))) return [];
+    return [{ directory, manifest: readManifest(directory) }];
+  });
   const problems: string[] = [];
   for (const dependency of parsePatchedDependencies(manifest)) {
+    if (scope.packageName && scope.packageName !== dependency.name) continue;
+    const installed = new Set<string>();
+    let versionProblem = false;
+    for (const workspace of workspaces) {
+      const { directory } = workspace;
+      const requested = requestsVersion(workspace.manifest, dependency);
+      const local = path.join(directory, "node_modules", dependency.name);
+      if (!requested && !existsSync(local)) continue;
+      const resolved = resolveInstalledPackage(root, directory, dependency.name);
+      const version =
+        resolved && existsSync(path.join(resolved, "package.json"))
+          ? readManifest(resolved).version
+          : undefined;
+      if (resolved && version === dependency.version) {
+        installed.add(resolved);
+      } else if (requested) {
+        const where = path.relative(root, directory) || ".";
+        const problem = version
+          ? `resolves to version ${version}`
+          : "is not installed in node_modules";
+        problems.push(`${dependency.key} (${where}) ${problem}; ${INSTALL_ADVICE}`);
+        versionProblem = true;
+      }
+    }
+    if (installed.size === 0) {
+      if (!scope.directories && !versionProblem)
+        problems.push(`${dependency.key} is not installed in node_modules; ${INSTALL_ADVICE}`);
+      continue;
+    }
     let patch: string;
     try {
       patch = readFileSync(path.join(root, dependency.patch), "utf8");
@@ -132,33 +219,36 @@ export function checkPatchedDependencies(root: string): string[] {
       problems.push(`${dependency.key}: its patch file ${dependency.patch} does not exist`);
       continue;
     }
-    const added = addedLinesByFile(patch);
-    if (added.size === 0) {
-      problems.push(`${dependency.key}: ${dependency.patch} adds no lines this check can read`);
-      continue;
-    }
-    const installed = linkedPackageDirectories(root, manifest, dependency);
-    if (installed.length === 0) {
-      problems.push(`${dependency.key} is not installed in node_modules; ${INSTALL_ADVICE}`);
+    const files = readPatch(patch);
+    if (files.length === 0) {
+      problems.push(`${dependency.key}: ${dependency.patch} has no readable text hunks`);
       continue;
     }
     for (const directory of installed) {
-      const where = path.relative(root, directory) || ".";
-      for (const [file, lines] of added) {
+      const where = path.relative(root, directory);
+      for (const target of files) {
+        const { file, deleted } = target;
+        const targetPath = path.join(directory, file);
+        const label = `${dependency.key} (${where})`;
+        if (deleted) {
+          if (lstatSync(targetPath, { throwIfNoEntry: false }))
+            problems.push(
+              `${label}: ${file} remains but ${dependency.patch} deletes it; ${INSTALL_ADVICE}`,
+            );
+          continue;
+        }
         let content: string;
         try {
-          content = readFileSync(path.join(directory, file), "utf8");
+          content = readFileSync(targetPath, "utf8");
         } catch {
           problems.push(
-            `${dependency.key} (${where}) has no ${file}, which ${dependency.patch} patches; ${INSTALL_ADVICE}`,
+            `${label} has no ${file}, which ${dependency.patch} patches; ${INSTALL_ADVICE}`,
           );
           continue;
         }
-        const missing = lines.filter((line) => !content.includes(line)).length;
-        if (missing > 0)
+        if (!hasPatchedHunks(content, target))
           problems.push(
-            `${dependency.key} (${where}): ${file} lacks ${missing} of the ${lines.length} lines ` +
-              `${dependency.patch} adds, so it was installed with an older patch; ${INSTALL_ADVICE}`,
+            `${label}: ${file} does not match the patched hunks in ${dependency.patch}; ${INSTALL_ADVICE}`,
           );
       }
     }

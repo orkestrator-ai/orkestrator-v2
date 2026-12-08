@@ -44,25 +44,27 @@ patch as it was before #2703.
 - **Fix:** a guard-stage check, `patched-dependencies`
   (`tests/source-guards/patched-dependencies.ts`, wired into
   `scripts/guards.ts`, fixtures in
-  `tests/unit/patched-dependencies-guard.test.ts`). For each root
-  `patchedDependencies` entry it reads every copy a workspace links as
-  `node_modules/<name>` and fails when a patched file lacks a line its patch
-  adds, telling the reader to run `mise exec -- bun install`. `mise run test`
-  runs the guard stage first and stops there, so a stale install is named in
-  seconds instead of surfacing as a test failure. It reads only linked copies
-  because Bun leaves store entries a lockfile no longer names. The product
-  code and the test are unchanged apart from a comment on the test's
-  `describe` pointing here; the testing guide ("Guards") and
-  `docs/architecture/transcript-scroll.md` ("Maintaining the Virtuoso patch")
-  describe the check.
+  `tests/unit/patched-dependencies-guard.test.ts`). It checks linked installs
+  against the patched hunks and reports version mismatches and files that
+  should have been deleted. `mise run test` checks before the suites start,
+  `mise run test:files` checks the selected suites before launching Bun,
+  and the cancellation test runs the Virtuoso check when invoked directly.
+  For a standalone run after a patch change, refresh the install with
+  `mise exec -- bun install --frozen-lockfile` first. The guard ignores
+  unlinked store entries because Bun leaves entries a lockfile no longer names.
 - **Reproduced:** yes — a throwaway worktree installed at `ae6826d0d`
   (`f24c6bdff^`, before #2703) with `bun install --frozen-lockfile`, then
   checked out at `0e8d38a5f` without reinstalling, failed exactly this case
   (16 pass, 1 fail, `Expected: true, Received: false`) with the runner's
-  rerun command. In that state the new guard failed with
+  rerun command. In that state the original added-line guard failed with
   `dist/index.mjs lacks 24 of the 67 lines` and `dist/index.cjs lacks 1 of
   the 1 lines`. After `bun install --frozen-lockfile` (which installed one
   package, react-virtuoso) the guard passed and the file passed 17 of 17.
+- **Review verification.** The focused runner rejected a disposable copy of
+  the installed Virtuoso runtime bundles with the pre-#2703 patch before
+  launching Bun. Restoring the current bundles let the fixture run. With the
+  current install, the real cancellation file passed all 17 cases in each of
+  20 direct runs.
 - **Stress:** on `0e8d38a5f` plus this change, the runner's rerun command
   (`bun test ./src/lib/transcript-scroll/virtuoso-cancellation.test.tsx --only-failures --parallel=1`
   in `apps/web`) passed 20 runs of 20 in a row (17 of 17 each);

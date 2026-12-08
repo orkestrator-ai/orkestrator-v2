@@ -52,9 +52,10 @@ function sameInode(a: ReturnType<typeof fstatSync>, b: ReturnType<typeof fstatSy
   return a.dev === b.dev && a.ino === b.ino;
 }
 
-function directory(root: string, parts: string[], create: boolean): number {
+function directory(root: number, parts: string[], create: boolean): number {
   const native = libc();
-  let fd = openSync(root, directoryFlags);
+  let fd = native.openat(root, ptr(name(".")), directoryFlags, 0);
+  if (fd < 0) throw new Error("The upload project is unavailable.");
   try {
     for (const part of parts) {
       const encoded = name(part);
@@ -111,10 +112,11 @@ export class GuardedNodeUpload {
     const rootFd = openSync(root, directoryFlags);
     try {
       this.rootIdentity = fstatSync(rootFd);
+      if (realpathSync(root) !== root) throw new Error("The upload project changed.");
+      this.parent = directory(rootFd, this.parts, true);
     } finally {
       closeSync(rootFd);
     }
-    this.parent = directory(root, this.parts, true);
     try {
       this.assertDirectory(root);
       this.fd = libc().openat(
@@ -154,11 +156,11 @@ export class GuardedNodeUpload {
 
   assertDirectory(currentRoot: string): void {
     if (realpathSync(currentRoot) !== this.root) throw new Error("The upload project changed.");
-    const rootFd = directory(this.root, [], false);
+    const rootFd = openSync(this.root, directoryFlags);
     try {
       if (!sameInode(fstatSync(rootFd), this.rootIdentity))
         throw new Error("The upload project changed.");
-      const current = directory(this.root, this.parts, false);
+      const current = directory(rootFd, this.parts, false);
       try {
         if (!sameInode(fstatSync(current), fstatSync(this.parent))) {
           throw new Error("The upload destination directory changed.");
@@ -230,7 +232,6 @@ export class GuardedNodeUpload {
     executable: boolean,
   ): void {
     const native = libc();
-    this.assertDirectory(currentRoot);
     const currentFd = this.openDestination();
     try {
       if (
@@ -251,6 +252,7 @@ export class GuardedNodeUpload {
       if (!sameVersion(fstatSync(staged), approvedStage))
         throw new Error("The staged upload changed.");
       fchmodSync(this.fd, previous ? Number(previous.mode) & 0o777 : executable ? 0o700 : 0o600);
+      this.assertDirectory(currentRoot);
       const publication = previous
         ? native.renameat(this.parent, ptr(this.temp), this.parent, ptr(this.target))
         : native.linkat(this.parent, ptr(this.temp), this.parent, ptr(this.target), 0);

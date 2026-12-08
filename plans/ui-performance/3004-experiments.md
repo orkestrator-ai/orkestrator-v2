@@ -238,7 +238,7 @@ in a fresh page (five pages, "cold", which includes Effect building and
 caching the schema's parser), and 30 decodes after that ("warm"). It repeats
 with Chromium's 4x CPU slowdown as a stand-in for a slower machine.
 
-| Command (`hotPath`) | Fixture | Bytes | Cold median / max ms | Warm median / p95 ms | 4x cold median / max ms; warm batch mean ms |
+| Command (`hotPath`) | Fixture | Bytes | Cold median / max ms | Warm median / p95 ms | 4x cold median / max ms, warm batch mean ms |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `get_local_file_tree` (no) | 5,000 nodes (the `MAX_FILE_TREE_NODES` cap), historical checkout tree, conditional form | 637,235 | 3.2 / 3.3 | 1.0 / 1.6 | 14.0 / 14.8; 3.9 |
 | `list_build_pipelines` (no) | 50 completed pipelines, 1–3 rounds each | 2,874,391 | 1.1 / 1.3 | 0.0 / 0.1 | 4.9 / 5.0; 0.1 |
@@ -349,27 +349,31 @@ confirmation task until a later frame reproduced a missed one-frame
 result. The probe now retains observations from the completed frame when
 Chromium advances the animation timeline before the task. All nine tests
 in the standalone probe spec passed, including the delayed-task case.
+After fixing the fixture's active pane and seeding order, the post-2004
+normal and slow-link reruns each passed all 11 Playwright checks. The
+pre-2004 normal and slow-link runs used below also passed.
 
 **First activation of an unvisited chat tab.** Each page first finished its
 environment switches and returned to loaded `switch-a`. A separate click
 selected the second chat for the first time in that page. A setup browser
 context had seeded its transcript with a fake-model turn. Times below are
 from that tab click to the editable composer and the first visible seeded
-user row. Both builds used the same timing harness and production renderer
-mode. Before is `5fb7941bf`. After includes 2004 and the review branch's
-startup-prefetch bookkeeping repair. The chat UI was already loaded in
-another tab in each page. One normal-before run and one slow-after run
-ended on a switch error before sampling the chat click.
+user row. Both builds used production renderer mode and the same
+interaction and result selectors. Before is `5fb7941bf`. After includes
+2004, the review branch's startup-prefetch bookkeeping repair, and the
+fixture and probe corrections. The chat UI was already loaded in another
+tab in each page.
 
 | Link | Build | Chat samples | Editable composer median / worst ms | Seeded transcript row median / worst ms |
 | --- | --- | ---: | ---: | ---: |
-| Normal | Before | 4 | 58.9 / 61.0 | 58.9 / 61.0 |
-| Normal | After | 5 | 58.4 / 61.5 | 60.7 / 75.8 |
+| Normal | Before | 5 | 59.9 / 79.1 | 62.0 / 79.1 |
+| Normal | After | 5 | 60.7 / 96.3 | 72.9 / 110.3 |
 | Slow | Before | 3 | 804.3 / 804.6 | 823.3 / 824.0 |
-| Slow | After | 2 | 793.7 / 798.8 | 807.5 / 808.0 |
+| Slow | After | 3 | 763.3 / 774.9 | 774.6 / 790.6 |
 
 The respective JSON reports in `output/interaction-timing/` end in
-`7ea0b4fa.json`, `e75127d5.json`, `8bad15b8.json` and `0bc2f59a.json`.
+`33fd0cdd.json`, `beb0aa55.json`, `8bad15b8.json` and `688787ca.json`.
+Earlier reports and their partial sample counts remain in the same directory.
 The slow-link chat activation still took about 0.8 s. These small samples
 characterize the remaining wait and do not establish a speedup.
 
@@ -407,27 +411,27 @@ trip, and the 512 KiB first window costs up to 2.6 s of transfer at
 **1. `open_environment` read.** An additive command in the environments
 domain, arriving in the domain's next version (`since: N+1`):
 
-- Arguments: `environmentId`; optional `focusedTabId` as a hint from a
-  held layout; optional `since: { layoutRevision, focused?: { tabId,
-  cursor } }`; optional `firstWindow` for agent tabs (see 2). An empty
-  client starts with `environmentId` and the negotiated window.
+- Pass `environmentId` and, for agent tabs, an optional `firstWindow`
+  (see 2). A client with a held layout may send `focusedTabId` as a hint
+  and `since: { layoutRevision, focused?: { tabId, cursor } }` as a cursor.
+  An empty client starts with `environmentId` and the negotiated window.
 - The backend resolves focus from one saved layout revision. Use the hint
   only when its revision matches and the tab is active in a visible pane
   of that layout. Otherwise use the saved focused pane's active tab, then
   the first visible pane with a valid active tab in layout order. A missing
   layout or no valid active tab returns no focus. Only use a focused cursor
   when its tab and projection identity match the resolved seed.
-- Answer: `layout` with its revision (or `{ unchanged: true, revision }`
-  when `since.layoutRevision` is current, or `null` when there is no saved
-  layout); `focusedTabId` or `null`;
-  `focused`: one of
+- The answer includes `layout` with its revision (or
+  `{ unchanged: true, revision }` when `since.layoutRevision` is current,
+  or `null` when there is no saved layout). It includes `focusedTabId` or
+  `null`. The `focused` seed is one of
   `{ kind: "terminal", snapshot }` (the `get_terminal_state_snapshot`
   answer with its generation and revision), `{ kind: "agent", state,
   transcript }` (the session state update and the transcript read with its
   existing `unchanged`, `delta`, `snapshot` or `cached` answer), `{ kind:
   "file", file, draft }`, or `{ kind: "none" }` when focus or a bounded seed
-  is unavailable; and `others`: per other mounted tab, only the cursor a
-  later read would send, never content.
+  is unavailable. For each other mounted tab, `others` holds only the cursor
+  a later read would send.
 - It is a read: no session is created or adopted, nothing is written, and
   only the focused tab's part may touch the bridge's liveness, exactly as
   that tab's own read does today. The other parts read backend stores only.
@@ -468,11 +472,12 @@ a bounded seed wait and no duplicate adoption. Measure the extra layout
 request on uncached visits. Clients on a negotiated version below N+1
 take the existing path.
 
-**4. Tests it would need.** An old client asking for the 100-message window
-still gets it; a new client against an old backend falls back to the current
-reads; the four transcript answers survive the combined read; non-focused
-parts never touch liveness; and a revision gap triggers that tab's normal
-reconcile. Use a restored 100-message tail above 64 KiB and an equivalent
+**4. Tests it would need.** Confirm the old client still gets the
+100-message window and the new client falls back to the existing reads
+against an old backend. Verify the combined read preserves all four
+transcript answers, only the focused part can touch liveness, and a
+revision gap triggers that tab's normal reconcile. Use a restored
+100-message tail above 64 KiB and an equivalent
 provider-backed tail to check both caps, history paging and detail reads.
 Request a seed, flush pending checkpoints and restart to check that the
 full recovery tail survived. Verify the follow-up starts without the

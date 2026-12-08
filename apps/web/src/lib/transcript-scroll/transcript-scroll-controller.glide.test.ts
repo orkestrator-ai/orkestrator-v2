@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { TranscriptScrollController } from "./transcript-scroll-controller";
+import {
+  MIN_FRAMES_BEFORE_DEADLINE,
+  TranscriptScrollController,
+} from "./transcript-scroll-controller";
 
 const disposals: Array<() => void> = [];
 afterEach(() => {
@@ -244,6 +247,23 @@ describe("gliding to a transcript row", () => {
     view.run(600);
     expect(view.top).toBe(stopped);
     expect(view.cancelPendingNavigation).toHaveBeenCalled();
+  });
+
+  test("a glide that never settles keeps its minimum frame count past the slow-frame deadline", () => {
+    const view = harness();
+    expect(glide(view)).toBe(true);
+    const slowFrame = () => {
+      view.changeHeightAbove(10);
+      view.frame(300);
+    };
+    // At 300 ms per frame, the glide's 2,500 ms deadline passes on frame nine.
+    for (let frame = 1; frame < MIN_FRAMES_BEFORE_DEADLINE; frame += 1) {
+      slowFrame();
+      expect(view.controller.currentOwner).toBe("row");
+    }
+    slowFrame();
+    expect(view.controller.currentOwner).toBeNull();
+    expect(view.controller.diagnostics().lastOutcome).toBe("expired");
   });
 
   for (const phaseMs of [80, 320]) {

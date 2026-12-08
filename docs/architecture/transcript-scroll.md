@@ -128,8 +128,11 @@ its desired offset and writes at most one correction per phase per frame.
 - Converged: within 1 px for two frames with no measurement change (no
   resize delivery, no virtualizer scroll compensation) between them.
   Clamped boundaries are a legitimate outcome.
-- Budget: 30 frames or 750 ms, then the operation ends where it stands. A
-  target still not rendered re-issues index navigation at most twice.
+- Budget: 30 frames or 750 ms, then the operation ends where it stands. The
+  750 ms deadline applies only after 12 frames (`MIN_FRAMES_BEFORE_DEADLINE`):
+  a starved renderer drew frames 150–200 ms apart, and a history jump that
+  needs 7 or 8 frames ended `expired` after 4 or 5 (flake 10128). A target
+  still not rendered re-issues index navigation at most twice.
 - Pre-paint: resize deliveries reconcile synchronously, and so does the
   mutation observer during an operation (list margin and header changes resize
   nothing). The operation's frame is re-requested from each resize delivery

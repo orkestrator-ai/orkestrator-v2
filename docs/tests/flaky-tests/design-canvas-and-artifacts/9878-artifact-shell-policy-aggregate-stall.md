@@ -1,7 +1,7 @@
 # Chromium shell policy test stalls in the aggregate
 
 - **ID:** 9878
-- **Status:** open
+- **Status:** environmental
 - **Date observed:** 2026-10-22
 - **Test:** `executable document policy in chromium > through the shell, every self-navigation, popup, form and redirect reaches the sink zero times`
 - **Owning file:** `apps/backend/src/core/transcript-artifacts/content-server.engines.test.ts`
@@ -20,3 +20,24 @@
 - **Not a deadline flake:** the recorded failure is a stall. The 240 s test timeout was reported at 1,015 s while the workspace no-progress watchdog fired, and the root group stalled at the same time. A timer firing about 775 s late means the process was not running its event loop, which no test-side wait explains. The cause is not established, so the case stays open.
 - **Timed check removed:** the control phase waited for each attack's positive hit with a 5 s deadline and swallowed the timeout, so a starved host could fail `control.observed[attack] > 0`. That wait now has a 30 s hang watchdog and still ends on the hit itself. The negative `pause(2_000)` no-hit window before `shell.observed[attack] === 0` is unchanged. A late hit there can only make the test pass wrongly, never fail it.
 - **Check:** `mise run test:logged -- --name c9878 -- bun scripts/test-under-contention.ts --core 12 --burners 6 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/transcript-artifacts/content-server.engines-chromium-3.test.ts -t "every self-navigation" --rerun-each=3` passed (102.8 s). The stall was not reproduced.
+
+## Reclassified as environmental (2026-12-08)
+
+- **Why:** the only recorded failure is a stall of the whole host, not of
+  this test. The 240 s timeout fired at 1,015 s, about 775 s late, so the test
+  process was not running its event loop; at the same time the workspace
+  group's 300 s no-progress watchdog fired and the independent root group
+  stalled in an unrelated case (0671). No step in the test waits on anything
+  that could hold a timer back, and the one timed check it had (the control
+  phase's 5 s wait) became a 30 s hang watchdog on 2026-11-15.
+- **Owner:** the test now lives in
+  `apps/backend/src/core/transcript-artifacts/content-server.engines-lane-3-test-support.ts`
+  and runs from `content-server.engines-{chromium,firefox,webkit}-3.test.ts`
+  (`dc90609bf`); the stale report lists the old file as missing.
+- **Check:** `mise run test:logged -- --name s9878 -- bun scripts/test-under-contention.ts --core 1 --burners 4 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/transcript-artifacts/content-server.engines-chromium-3.test.ts -t "every self-navigation" --rerun-each=3`
+  passed (exit 0, 106.8 s) on Linux at `922113751`.
+- **Guidance:** a failure of this test while other groups stall at the same
+  moment, with a timer firing far past its deadline, is this host condition;
+  do not record it as a flake. Reopen only for a failure on an otherwise
+  responsive host, such as an assertion on `control.observed` or
+  `shell.observed`, or a timeout that fires on time.

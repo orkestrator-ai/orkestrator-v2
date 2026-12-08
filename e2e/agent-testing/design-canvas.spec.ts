@@ -270,9 +270,11 @@ test("real gateway saves a design and rehydrates another client's edits", async 
       await page.getByRole("button", { name: `Close ${name}`, exact: true }).click();
     }
     // Return to the design after editing other tabs and reconcile missed updates.
+    // A design tab is titled with its design's name (`DraggableTab`), so this
+    // one reads "Gateway design N"; "Design N" is only the unnamed fallback.
     await page
-      .getByText(/^Design \d+$/, { exact: true })
-      .first()
+      .getByRole("tablist", { name: "Environment tabs" })
+      .getByRole("tab", { name: /^Gateway design\b/ })
       .click();
     await action("replace_frame_html", {
       canvasId: canvas.id,
@@ -303,14 +305,19 @@ test("real gateway saves a design and rehydrates another client's edits", async 
     await expect(
       page.getByText("A blank canvas for your next idea", { exact: true }),
     ).toBeVisible();
-    await expect(page.getByText("Mock up the sidebar", { exact: true })).toBeVisible();
+    // The brief is the conversation's first message. Look for it in the
+    // transcript: the docked agent panel's header shows the conversation's
+    // title, which a session titled from its first prompt also sets to the
+    // brief once the title arrives.
+    const transcript = page.getByTestId("transcript-region");
+    await expect(transcript.getByText("Mock up the sidebar", { exact: true })).toBeVisible();
     await expect(
       page.getByText("Use the orkestrator-design MCP server", { exact: false }),
     ).toHaveCount(0);
     await page.reload();
     await ensureProjectExpanded(page, project.name);
     await page.getByText(env.name, { exact: true }).first().click();
-    await expect(page.getByText("Mock up the sidebar", { exact: true })).toBeVisible();
+    await expect(transcript.getByText("Mock up the sidebar", { exact: true })).toBeVisible();
     await expect(
       page.getByText("Use the orkestrator-design MCP server", { exact: false }),
     ).toHaveCount(0);
@@ -738,7 +745,11 @@ test("an image brief drains after enqueue acknowledgement and fallback failure w
       .toContain("Mock up the header");
 
     await select(env);
-    await expect(page.getByText("Mock up the header", { exact: true })).toBeVisible();
+    // In the transcript: the docked panel's header can show the same text as
+    // the conversation's title (see the guided design above).
+    await expect(
+      page.getByTestId("transcript-region").getByText("Mock up the header", { exact: true }),
+    ).toBeVisible();
     await expect(
       page.getByText("Use the orkestrator-design MCP server", { exact: false }),
     ).toHaveCount(0);

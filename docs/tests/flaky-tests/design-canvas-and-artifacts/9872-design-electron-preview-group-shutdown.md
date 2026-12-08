@@ -17,3 +17,20 @@
 ## Triage note (2026-11-15)
 
 Not changed. The cleanup mitigation recorded above (enumerating the owned group's live members before `SIGKILL`, and accepting `EPERM` only when none remain) is already in place. The case waits on the original `EPERM` condition being characterized, which needs an Electron run this sweep does not make. Stays `open`.
+
+## Sweep note (2026-12-08): not reproduced on Linux, still open
+
+`env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=flaky-sweep-design-electron mise run test:logged -- --name design-electron-x5 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=5 --retries=0`
+  on Linux (omarchy-hp, 12 cores, no display), at `922113751`: exit 0 in
+  224.6 s; its `results.json` reports 5 expected, 0 unexpected, 0 flaky, with
+  journeys of 53.6, 40.4, 38.7, 42.3 and 44.2 s; every cleanup stopped the Vite group without an error.
+The original `EPERM` came from macOS. This case's hypothesis is that the
+group signal reached a group with no live member left (only exited members
+not yet reaped); that is unconfirmed, and on Linux a signal to such a member
+succeeds, so this host cannot show the original condition. The mitigation already accepts
+`EPERM` only after enumeration finds no live member, and a timeout in
+`waitForStopped` now lists the surviving group members (see
+[1131](1131-design-electron-graceful-quit-deadline.md)). Characterizing it
+needs a macOS run of the same command that captures
+`ps -axo pid,ppid,pgid,stat,comm` for the Vite group at the moment `SIGKILL`
+returns `EPERM`.

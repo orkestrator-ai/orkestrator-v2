@@ -169,3 +169,44 @@ each run below is
 ## Triage note (2026-11-15)
 
 Changed, unverified. The pane-layout check after opening each text-fallback file now uses a 30 s `expect.poll` timeout instead of the 5 s default. The poll waits for the real signal, the saved layout containing the file, and the renderer writes the layout with no debounce, so the bound is only a hang watchdog over that backend round trip. That matches this case's original missing-pane-layout symptom. The guided-brief miss recorded on 2026-11-14 is not addressed. The live design suite was not run. Stays `open`.
+
+## Sweep runs on Linux (2026-12-08): two test faults fixed, still open
+
+Six runs of the complete owner on Linux (omarchy-hp, 12 cores, headless,
+credential-free), base `922113751`, each
+`ORKESTRATOR_HOST_REACHABILITY_CHECK=off mise run test:logged -- --name design-isolated-N -- mise run test:agent:design:isolated --no-agent-credentials --no-host-seed --agent-platforms codex`
+on a fresh disposable profile (one worker). `mise run flaky:recurrence -- 0380 --base 922113751 --registry-ref origin/main`
+answered "open".
+
+| Run | Spec | This test |
+| --- | --- | --- |
+| 1 | unchanged | failed: `locator.click: Timeout 15000ms exceeded` waiting for `getByText(/^Design \d+$/)` (line 276), returning to the design after the text-fallback tabs |
+| 2 | unchanged | failed the same way |
+| 3 | design tab found by name | got past it; failed at the guided design's brief, `strict mode violation` for `Mock up the sidebar` ([10139](10139-design-brief-matches-agent-panel-title.md)) |
+| 4 | both fixes | passed (all five tests, exit 0, 214.2 s) |
+| 5 | both fixes | passed; another test failed ([10142](10142-design-brief-sidebar-project-after-reload.md)) |
+| 6 | both fixes | failed: `Test timeout of 120000ms exceeded` while `getByText('Guided design', { exact: true })` was still waiting (line 304), right after Create design workspace; the run took 9.6 min against 3.6 min for run 4, with the host's load average at 18.9, 29.7 and 28.0 (1, 5, 15 min) when read just after it |
+
+- **Fixed here, deterministic:** since `8548bad9e` (#2392, 2026-11-18) a design
+  tab is titled with its design's name (`DraggableTab`), so this test's design
+  tab reads `Gateway design N` and `/^Design \d+$/` matched nothing; runs 1 and 2
+  failed there every time. The spec now clicks the `Gateway design` tab in the
+  `Environment tabs` strip, as the shortcut test in the same file does.
+- **Fixed here, a race:** the guided brief's page-wide strict `getByText` also
+  matched the docked agent panel's title; recorded and resolved as
+  [10139](10139-design-brief-matches-agent-panel-title.md).
+- **Still open:** run 6's failure is at the guided design, where the
+  2026-11-14 macOS miss also was (then `design-canvas.spec.ts:297`, failure
+  text not kept). Run 6 used up the whole 120 s test budget on a loaded host,
+  so it may be the budget rather than a lost design; no trace was kept, so
+  that is not shown. The test was not given a larger budget: that would
+  loosen it, which this sweep does not do.
+- **Earlier symptoms:** none of the six runs showed the missing pane layout
+  or the missing `UPPER.ORKDES` row.
+
+**Needed:** a failure of the guided-design step with its trace (the traces of
+this suite's long tests exceed the 64 MiB sanitization bound and are removed
+at teardown, so a recurrence needs `--trace off` plus screenshots, or a run
+outside the sanitizer), and a decision whether this test's 120 s budget,
+which covers six reloads, several dialogs and two designs, is a hang watchdog
+or a speed check.

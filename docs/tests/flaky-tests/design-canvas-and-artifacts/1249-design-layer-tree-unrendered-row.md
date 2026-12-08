@@ -286,3 +286,27 @@ mise run test:logged -- --name canvas-layer-owner -- bun scripts/loopback-networ
 found the earlier fix (`6302f96c69`) in the observing base. The design spec and
 implementation are unchanged by the Settings branch. The cause of the renewed
 hang is unconfirmed.
+
+## Sweep note (2026-12-08): not reproduced, still open
+
+The 2026-11-19 recurrence is a 30 s wait under the raised budgets, so it is
+not the deadline the 2026-11-15 resolution covered; the case stays open.
+
+- **Where the wait is:** after End, the last row is the culled Pricing frame's
+  root branch. A culled frame has no live bridge, so `DesignLayerTree` asks
+  the backend for its layers (`nodeDesign.hierarchy`); the spec's backend is a
+  real `DesignService` in a Bun child per test (`e2e/design-service-host.ts`),
+  whose `hierarchy` renders the frame at `background` priority in that
+  service's own renderer before answering. The `plans (h2)` row appears only
+  when that page arrives, so the recorded 30 s miss is most likely that
+  background render, cold, under nine (or three) parallel workers each with
+  its own service host. Not confirmed.
+- **Runs on Linux at `922113751`:** a temporary copy of the spec (not
+  committed) with Chromium's renderer CPU throttled 10 times through CDP,
+  `--project mobile-chromium -g "unrendered frame" --repeat-each=6 --retries=0 --workers=3`:
+  passed (exit 0, 135.8 s). A run pinned to one core with three burners could
+  not start the fixture server within its 120 s web-server timeout and tested
+  nothing.
+- **Needed:** time the service host's `hierarchy` call (start, renderer
+  launch, reply) in a failing run; the trace of a failing attempt shows only
+  the missing row.

@@ -47,3 +47,21 @@ The process table at the deadline was again not captured. Details are in
 ## Triage note (2026-11-15)
 
 Not changed. The 30 s `waitForStopped` after `app.quit()` is a deliberate qualification bound (a graceful shutdown that does not finish fails by design), not a test-side timing check, so raising it would weaken what the spec qualifies. Why the owned process tree outlived quit is not established. Stays `open`.
+
+## Sweep note (2026-12-08): survivors now named, still open
+
+- **Diagnostic added:** `waitForStopped` (`e2e/process-cleanup.ts`) now
+  names the owned processes still alive when it gives up:
+  `Owned processes did not exit (pid ppid stat executable: …)`, one row per
+  survivor, members of an owned group included, at most 20 rows. It reads only
+  the executable name, never the arguments, which can carry tokens.
+  `tests/unit/design-qualification-processes.test.ts` checks that the message
+  names a surviving descendant without its arguments. This is the capture
+  this case's next step asked for; the 30 s bound is unchanged.
+- **Runs:** `env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_AGENT_TEST_HEADLESS_ELECTRON=1 ORKESTRATOR_AGENT_TEST_RUN_ID=flaky-sweep-design-electron mise run test:logged -- --name design-electron-x5 -- bunx playwright test --config e2e/agent-testing/playwright.electron-headless.config.ts design-canvas-electron.spec.ts --repeat-each=5 --retries=0`
+  on Linux (omarchy-hp, 12 cores, no display), at `922113751`: exit 0 in
+  224.6 s; its `results.json` reports 5 expected, 0 unexpected, 0 flaky, with
+  journeys of 53.6, 40.4, 38.7, 42.3 and 44.2 s. No run hit the quit deadline, so no survivor table exists
+  yet.
+- **Needed:** the next failure's message, which now says which process
+  outlived `app.quit()`.

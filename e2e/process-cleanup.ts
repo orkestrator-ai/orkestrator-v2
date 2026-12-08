@@ -40,10 +40,43 @@ export function processAlive(pid: number): boolean {
   }
 }
 
+/** Most survivor rows a timeout message lists; the rest are counted. */
+const MAX_SURVIVOR_ROWS = 20;
+
+/**
+ * The owned processes still alive, one `pid ppid stat executable` row each,
+ * for a timeout message (flake 1131 never captured which process outlived a
+ * quit). A negative id stands for its whole group. Only the executable name is
+ * read, never the arguments, which can carry tokens.
+ */
+export function describeSurvivors(pids: number[]): string {
+  if (process.platform === "win32") return "process table not read on Windows";
+  const result = spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,stat=,comm="], {
+    encoding: "utf8",
+    timeout: 5_000,
+  });
+  if (result.status !== 0) return "process table unavailable";
+  const owned = new Set(pids.filter((pid) => pid > 0));
+  const groups = new Set(pids.filter((pid) => pid < 0).map((pid) => -pid));
+  const rows = result.stdout
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([pid, , group]) => owned.has(Number(pid)) || groups.has(Number(group)))
+    .map(([pid, parent, , state, ...name]) => `${pid} ${parent} ${state} ${name.join(" ")}`);
+  if (!rows.length) return "none found in the process table";
+  const shown = rows.slice(0, MAX_SURVIVOR_ROWS);
+  if (rows.length > shown.length) shown.push(`and ${rows.length - shown.length} more`);
+  return shown.join("; ");
+}
+
 export async function waitForStopped(pids: number[], timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (pids.some(processAlive)) {
-    if (Date.now() >= deadline) throw new Error("Owned processes did not exit");
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Owned processes did not exit (pid ppid stat executable: ${describeSurvivors(pids)})`,
+      );
+    }
     await delay(25);
   }
 }

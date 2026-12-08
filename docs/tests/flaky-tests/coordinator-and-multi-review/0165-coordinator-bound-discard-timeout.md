@@ -829,3 +829,35 @@ assertion, timeout or skip was changed for validation.
   `NODE_ENV=test mise run test:logged -- --name coord-service -- bun test --cwd apps/backend src/core/coordinator/service.test.ts`.
   The change under test moves build-pipeline files and changes no coordinator
   code. No code, assertion or timeout was changed for this failure.
+
+## Sweep note (2026-12-08): pure CPU starvation, still open
+
+Measured on Linux (12 cores, idle apart from this work) at `922113751`:
+
+- **Idle:** the whole owner,
+  `NODE_ENV=test bun test --cwd apps/backend --preload ../../tests/setup-node.ts src/core/coordinator/service.test.ts`,
+  passed 81 tests in 8.3 s. The Git-heavy cases took 0.39 to 0.46 s each
+  (Bun's JUnit reporter).
+- **Git work per case:** with `GIT_TRACE`, one case starts 171 to 325 Git
+  processes (`fetch force, fast-forward sync…` 325, `discards an unborn HEAD…`
+  200, `a dirty submodule…` 197, `bound discard confirmations refuse stale…`
+  171, each including the file's template setup). Each `ProjectGitService`
+  status read is about a dozen separate `git` calls (`rev-parse` variants,
+  `status --porcelain=v2`, `worktree list`, `for-each-ref`).
+- **One core shared with 11 busy-loop burners** (`bun scripts/test-under-contention.ts --core 2 --burners 11 -- … -t "discard|fetch force|submodule|unborn"`):
+  every case passed, but `fetch force…` took 19.8 s, the submodule case 7.8 s
+  and the others 6.2 to 6.9 s, a 15 to 43 times slowdown that tracks the CPU
+  share. With 19 burners `fetch force…` alone still passed (61.5 s including
+  the template setup).
+
+So the recorded failures are the 30 s budget running out while hundreds of
+Git processes are starved of CPU (macOS hosts at load 55 to 66, or targeted
+runs with `--parallel=8`); no step was seen waiting on anything but CPU. The
+budget is a hang watchdog and was not raised, and nothing was changed here.
+
+What would close it: fewer Git processes per status read (for example, one
+`rev-parse` for the values now read by separate calls, in
+`apps/backend/src/core/project-git-service.ts`), which also makes the product
+faster on a loaded host, or splitting `fetch force, fast-forward sync, remote
+switching, and divergence stay safe`, the slowest case, into its four
+scenarios. Either is a change to make and stress on its own, not in a sweep.

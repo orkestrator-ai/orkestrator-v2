@@ -14,3 +14,15 @@
 ## Triage note (2026-11-15)
 
 Not changed. `queued-before-mail` decides overlap by sampling the harness every two seconds, which is a timed check. A deterministic version would record the busy-turn, pending-report and queued-prompt transitions from an event log or the backend's own journal, rather than hoping one sample sees all three. That is a harness redesign for a live-agent spec this sweep cannot run. Stays `open`.
+
+## Sweep note (2026-12-08): not run, still open
+
+The scenario drives real provider turns (`--credential-source codex`), which
+are paid calls; this sweep runs only fake or loopback models, so it was not
+run and the 2026-11-15 triage still stands. The check `queued-before-mail` in
+`evaluateAsyncScenario` (`apps/desktop/scripts/dev/coordinator-live-delegation.ts`)
+still judges the overlap from two-second harness samples. Closing this needs
+that check to read the busy-turn, pending-report and queued-prompt
+transitions from a record the backend keeps (its dispatch journal or the
+conversation's agent-mail history) instead of sampling, then a live run with
+the user's approval for the provider calls.

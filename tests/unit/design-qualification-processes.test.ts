@@ -242,7 +242,19 @@ describe("design qualification process ownership", () => {
         },
         close: async () => {},
       } as unknown as Parameters<typeof closeElectron>[0];
-      await expect(closeElectron(app, owned, 100)).rejects.toThrow("Owned processes did not exit");
+      const failure = await closeElectron(app, owned, 100).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(Error);
+      const message = (failure as Error).message;
+      expect(message).toContain("Owned processes did not exit");
+      // The message names the survivor (flake 1131 never recorded which one),
+      // by pid and executable, without its arguments.
+      if (process.platform !== "win32") {
+        expect(message).toMatch(new RegExp(`\\b${descendant} \\d+ \\S+ \\S`));
+        expect(message).not.toContain("setInterval");
+      }
       expect(owned.some(processAlive)).toBe(false);
       await f.cleanup();
     } finally {

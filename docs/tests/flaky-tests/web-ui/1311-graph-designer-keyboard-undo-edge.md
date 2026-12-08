@@ -153,3 +153,12 @@ been run in a browser.
   passes. The 2026-11-13 recurrence (a dialog connection that never reached
   the draft: compile reported `input-unbound describe-pr.brief`) is a
   different failure and this change does not address it.
+
+## Browser verification (2026-12-08)
+
+The first credential-free run in profile `findings-9dd57a63-graph` stopped
+before the graph steps at the Docker permission dialog. The spec now chooses
+“Continue without Docker” if startup presents that dialog, since the journey
+uses a local worktree. The same focused command passed on the rerun (1 test,
+23.6 s), including the connection and keyboard undo/redo assertions. The
+different unbound-port failure described above has no repair in this change.

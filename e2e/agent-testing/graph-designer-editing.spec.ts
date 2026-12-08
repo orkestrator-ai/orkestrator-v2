@@ -16,7 +16,18 @@ import { enableExperimentalGraphs } from "./experimental-graphs";
  */
 
 test.use({ actionTimeout: 15_000 });
-test.beforeEach(async ({ page }) => acknowledgeDockerReachabilityWarning(page));
+test.beforeEach(async ({ page }) => {
+  await acknowledgeDockerReachabilityWarning(page);
+  // This journey uses a local worktree and can run without Docker.
+  await page.addLocatorHandler(
+    page.getByRole("alertdialog").filter({
+      has: page.getByRole("button", { name: "Continue without Docker", exact: true }),
+    }),
+    async (dialog) => {
+      await dialog.getByRole("button", { name: "Continue without Docker", exact: true }).click();
+    },
+  );
+});
 
 function devJson(command: string, profile: string) {
   return JSON.parse(

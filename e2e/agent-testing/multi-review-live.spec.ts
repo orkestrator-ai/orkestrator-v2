@@ -365,9 +365,10 @@ class MultiReviewCycle {
     });
     const entry = this.page.getByText(this.environments[0]!.name, { exact: true }).first();
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-    await expect(
-      this.page.getByText("Checking Docker availability...", { exact: true }),
-    ).toBeHidden({ timeout: 30_000 });
+    // The startup checks report in the title bar (UI-performance item 2002).
+    await expect(this.page.getByTestId("title-bar-startup-status")).toBeHidden({
+      timeout: 30_000,
+    });
     for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
       const button = this.page.getByRole("button", {
         name: label,
@@ -375,11 +376,9 @@ class MultiReviewCycle {
       });
       if (await button.isVisible()) await button.click();
     }
-    await expect(
-      this.page.getByText("Checking CLI tools installation...", {
-        exact: true,
-      }),
-    ).toBeHidden({ timeout: 30_000 });
+    await expect(this.page.getByTestId("title-bar-startup-status")).toBeHidden({
+      timeout: 30_000,
+    });
     if (await expand.isVisible()) await expand.click();
   }
 

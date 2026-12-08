@@ -32,6 +32,8 @@ import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { createPromptQueueSources } from "@/lib/prompt-queue-sources";
 import { cn } from "@/lib/utils";
+import { useDockerCheckFailed } from "@/contexts/DockerAvailabilityContext";
+import { dockerNotReadyState, warnDockerNotReady } from "@/lib/docker-readiness";
 import { claudeOptionsStore, useClaudeOptionsStore } from "@/stores/claudeOptionsStore";
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { useConfigStore } from "@/stores/configStore";
@@ -173,6 +175,7 @@ export function WorkspaceContent({
   dockerAvailable,
 }: WorkspaceContentProps) {
   const scope = useNodeScope();
+  const dockerCheckFailed = useDockerCheckFailed();
   const selectedEnvironmentId = useUIStore((state) => state.selectedEnvironmentId);
   const selectedProjectId = useUIStore((state) => state.selectedProjectId);
   const projectBoardTab = useUIStore((state) => state.projectBoardTab);
@@ -204,10 +207,16 @@ export function WorkspaceContent({
     async (environmentId: string, initialPrompt?: string): Promise<boolean> => {
       if (!startAllowed) return false;
       const environment = getEnvironmentById(environmentId);
-      if (environment?.environmentType !== "local" && dockerAvailable === false) {
-        toast.warning("Docker is not running", {
-          description: "Container environments are disabled until Docker is available.",
-        });
+      // Container starts wait for a successful probe and explain what blocked them.
+      const dockerState =
+        environment?.environmentType === "local"
+          ? null
+          : dockerNotReadyState(dockerAvailable, dockerCheckFailed);
+      if (dockerState) {
+        warnDockerNotReady(
+          dockerState,
+          "Container environments are disabled until Docker is available.",
+        );
         return false;
       }
       const explicitPrompt = initialPrompt?.trim();
@@ -330,6 +339,7 @@ export function WorkspaceContent({
       scope,
       config,
       dockerAvailable,
+      dockerCheckFailed,
       getEnvironmentById,
       startAllowed,
       setClaudeOptions,

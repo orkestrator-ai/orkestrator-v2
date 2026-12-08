@@ -12,10 +12,15 @@ const log = createLogger("web.node-scope");
 /** How often a shown node's Docker daemon is probed, as the window probes its own. */
 export const IN_TREE_DOCKER_POLL_INTERVAL_MS = 60_000;
 
-interface NodeDockerAnswer {
+interface NodeDockerStatus {
+  available: boolean | null;
+  checkFailed: boolean;
+}
+const INITIAL_DOCKER_STATUS: NodeDockerStatus = { available: null, checkFailed: false };
+
+interface NodeDockerAnswer extends NodeDockerStatus {
   scope: NodeScope;
   activation?: object | null;
-  available: boolean | null;
 }
 
 /**
@@ -32,6 +37,14 @@ export function useNodeDockerAvailability(
   active = true,
   activation?: object | null,
 ): boolean | null {
+  return useNodeDockerStatus(scope, active, activation).available;
+}
+
+export function useNodeDockerStatus(
+  scope: NodeScope,
+  active = true,
+  activation?: object | null,
+): NodeDockerStatus {
   // Kept with its scope, so one node's answer never shows for another.
   const [answer, setAnswer] = useState<NodeDockerAnswer | null>(null);
   useEffect(() => {
@@ -39,21 +52,24 @@ export function useNodeDockerAvailability(
     let current = true;
     // This run's last answer: an equal one is not set again.
     let last: boolean | null | undefined;
+    const publish = (available: boolean | null) => {
+      if (!current || available === last) return;
+      last = available;
+      setAnswer({ scope, activation, available, checkFailed: available === null });
+    };
     const probe = () =>
       backendApiForScope(scope, createDockerSkillsApi, backend)
         .checkDocker()
         .then(
           (result: DockerAvailability | null) => {
-            if (!current) return;
-            // A malformed answer says nothing about Docker.
-            const available = typeof result?.available === "boolean" ? result.available : null;
-            if (available === last) return;
-            last = available;
-            setAnswer({ scope, activation, available });
+            // A malformed or failed refresh cannot overturn a known daemon state.
+            if (typeof result?.available === "boolean") publish(result.available);
+            else if (last === undefined) publish(null);
           },
           (error: unknown) => {
-            if (current)
-              log.warn("service.failed", { service: "docker-probe", error: formatLogError(error) });
+            if (!current) return;
+            log.warn("service.failed", { service: "docker-probe", error: formatLogError(error) });
+            if (last === undefined) publish(null);
           },
         );
     void probe();
@@ -70,6 +86,6 @@ export function useNodeDockerAvailability(
     };
   }, [activation, active, scope]);
   return active && answer?.scope === scope && answer.activation === activation
-    ? answer.available
-    : null;
+    ? answer
+    : INITIAL_DOCKER_STATUS;
 }

@@ -167,14 +167,15 @@ function sidebarNavigator(page: Page, projectName: string) {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
     const entry = page.getByText(name, { exact: true }).first();
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText("Checking Docker availability...", { exact: true })).toBeHidden({
+    // The startup checks report in the title bar (UI-performance item 2002).
+    await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });
     for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
       const continueButton = page.getByRole("button", { name: label, exact: true });
       if (await continueButton.isVisible()) await continueButton.click();
     }
-    await expect(page.getByText("Checking CLI tools installation...", { exact: true })).toBeHidden({
+    await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });
     if (await expand.isVisible()) await expand.click();

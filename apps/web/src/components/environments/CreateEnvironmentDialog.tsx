@@ -116,7 +116,12 @@ import { buildPipelineLauncherDefaults } from "@/lib/build-launch-options";
 import type { CreateFeatureBuildInput } from "@orkestrator/protocol/feature-build";
 import type { EnvironmentInteractionMode } from "@orkestrator/protocol/environment-interaction";
 import type { CachedOpenCodeModel } from "@/lib/backend";
-import { useDockerAvailability } from "@/contexts/DockerAvailabilityContext";
+import { useDockerNotReadyState } from "@/contexts/DockerAvailabilityContext";
+import {
+  useStartupActionsAllowed,
+  warnStartupActionsBlocked,
+} from "@/contexts/StartupStatusContext";
+import { dockerReadinessHint, warnDockerNotReady } from "@/lib/docker-readiness";
 import {
   AGENT_PLATFORM_LABELS,
   firstEnabledAgentPlatform,
@@ -392,7 +397,10 @@ export function CreateEnvironmentDialog({
     dialogScope.role === "command" ? null : dialogScope.nodeId,
   );
   const targetMachine = dialogScope.role === "command" ? federation.boundMachine : remoteMachine;
-  const dockerAvailable = useDockerAvailability();
+  const dockerState = useDockerNotReadyState();
+  const dockerAvailable = dockerState === null;
+  const dockerHint = dockerReadinessHint(dockerState, "Start Docker to use container environments");
+  const startupActionsAllowed = useStartupActionsAllowed();
   const config = useConfigStore((state) => state.config);
   const repoConfig = projectId ? config.repositories[projectId] : undefined;
 
@@ -422,7 +430,9 @@ export function CreateEnvironmentDialog({
   const configPiMode = resolved.piMode;
   const configEnvironmentType: EnvironmentType = repoConfig?.lastEnvironmentType ?? "containerized";
   const effectiveDefaultEnvironmentType: EnvironmentType =
-    !dockerAvailable && localEnvironmentAvailable && configEnvironmentType === "containerized"
+    dockerState === "unavailable" &&
+    localEnvironmentAvailable &&
+    configEnvironmentType === "containerized"
       ? "local"
       : !localEnvironmentAvailable && configEnvironmentType === "local" && dockerAvailable
         ? "containerized"
@@ -871,7 +881,7 @@ export function CreateEnvironmentDialog({
   useEffect(() => {
     if (
       open &&
-      !dockerAvailable &&
+      dockerState === "unavailable" &&
       localEnvironmentAvailable &&
       environmentType === "containerized"
     ) {
@@ -884,7 +894,7 @@ export function CreateEnvironmentDialog({
     ) {
       setEnvironmentType("containerized");
     }
-  }, [dockerAvailable, environmentType, localEnvironmentAvailable, open]);
+  }, [dockerAvailable, dockerState, environmentType, localEnvironmentAvailable, open]);
 
   useEffect(() => {
     if (!open) {
@@ -1803,8 +1813,17 @@ export function CreateEnvironmentDialog({
       )
         return;
 
-      if (environmentType === "containerized" && !dockerAvailable) return;
-      if (environmentType === "local" && !localEnvironmentAvailable) return;
+      if (environmentType === "containerized" && dockerState) {
+        warnDockerNotReady(dockerState, "Choose a local worktree environment or start Docker.");
+        return;
+      }
+      if (environmentType === "local") {
+        if (!localEnvironmentAvailable) return;
+        if (!startupActionsAllowed) {
+          warnStartupActionsBlocked();
+          return;
+        }
+      }
 
       // Validate port mappings before submission
       if (environmentType === "containerized" && !validatePortMappings()) {
@@ -1917,7 +1936,8 @@ export function CreateEnvironmentDialog({
       constrainFeatureModels,
       featurePlatforms.length,
       startupAgentBlocked,
-      dockerAvailable,
+      dockerState,
+      startupActionsAllowed,
       grokTerminalConflict,
       environmentType,
       environmentName,
@@ -1964,7 +1984,8 @@ export function CreateEnvironmentDialog({
     isLoading ||
     switchingTo !== null ||
     pendingAttachmentOperations > 0 ||
-    (environmentType === "containerized" && (!dockerAvailable || !validatePortMappings())) ||
+    (environmentType === "containerized" &&
+      ((dockerState !== null && dockerState !== "pending") || !validatePortMappings())) ||
     (environmentType === "local" && !localEnvironmentAvailable) ||
     // A blank name is generated from the description by the backend.
     // At least one must be present so the ticket is identifiable.
@@ -2149,11 +2170,10 @@ export function CreateEnvironmentDialog({
                     <button
                       type="button"
                       onClick={() => chooseEnvironmentType("containerized")}
+                      aria-pressed={environmentType === "containerized"}
                       disabled={isLoading || !dockerAvailable}
                       aria-describedby={!dockerAvailable ? "containerized-unavailable" : undefined}
-                      title={
-                        !dockerAvailable ? "Start Docker to use container environments" : undefined
-                      }
+                      title={dockerHint}
                       className={cn(
                         "h-8 rounded-md px-3 text-sm transition-[background-color,color,box-shadow] focus-hairline",
                         environmentType === "containerized"
@@ -2168,6 +2188,7 @@ export function CreateEnvironmentDialog({
                     <button
                       type="button"
                       onClick={() => chooseEnvironmentType("local")}
+                      aria-pressed={environmentType === "local"}
                       disabled={isLoading || !localEnvironmentAvailable}
                       aria-describedby={
                         !localEnvironmentAvailable ? "local-unavailable" : undefined
@@ -2202,7 +2223,9 @@ export function CreateEnvironmentDialog({
                   </p>
                   {!dockerAvailable && (
                     <p id="containerized-unavailable" className="text-xs text-amber-400">
-                      Containers unavailable while Docker stopped
+                      {dockerState === "unavailable"
+                        ? "Containers unavailable while Docker stopped"
+                        : dockerHint}
                     </p>
                   )}
                   {!localEnvironmentAvailable && (
@@ -2729,6 +2752,11 @@ export function CreateEnvironmentDialog({
             type="button"
             onClick={() => formRef.current?.requestSubmit()}
             disabled={submitDisabled}
+            aria-describedby={
+              environmentType === "containerized" && dockerHint
+                ? "containerized-unavailable"
+                : undefined
+            }
             className="h-9 px-5 font-bold shadow-[0_8px_24px_rgba(59,130,246,0.22)]"
           >
             {(isLoading || connectingTo) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

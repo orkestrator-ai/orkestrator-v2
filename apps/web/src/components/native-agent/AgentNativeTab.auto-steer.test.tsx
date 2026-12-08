@@ -294,6 +294,34 @@ describe("AgentNativeTab auto-steer", () => {
     expect(dispatchNativeAgentIntentMock).not.toHaveBeenCalled();
   });
 
+  test("on: the composer is released before steering answers", async () => {
+    setAutoSteer(true);
+    let answer!: () => void;
+    steerNativeAgentQueuedPromptMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ outcome: "applied" } as never);
+        }),
+    );
+    const tabId = "tab-auto-steer-detached";
+    await sendWhileRunning(tabId, "steer this in");
+
+    await waitFor(() => expect(steerNativeAgentQueuedPromptMock).toHaveBeenCalledTimes(1));
+    // Stored in the queue, so the composer is the user's again while the
+    // provider takes the steer (UI-performance 2001, FB-2).
+    await waitFor(() => expect(draftText(tabId) ?? "").toBe(""));
+    const input = screen.getByRole("textbox");
+    expect(input.getAttribute("contenteditable")).not.toBe("false");
+    expect(input.getAttribute("aria-disabled")).not.toBe("true");
+
+    await act(async () => answer());
+    await waitFor(() =>
+      expect(mockToastSuccess.mock.calls.map((call) => call[0])).toContain(
+        "Steered the active Cursor Agent turn",
+      ),
+    );
+  });
+
   test("a checked auto-steer enqueues and steers without a transcript row", async () => {
     setAutoSteer(true);
     const text = "Also update the documentation";

@@ -794,6 +794,20 @@ export function useNativeAgentSession<TMessage = unknown>({
     [markSessionStateAvailability, setSessionStateRefreshing],
   );
   const [isDispatching, setIsDispatching] = useState(false);
+  /*
+   * Dispatching work in flight, counted: a send's trailing refresh can still be
+   * running when the next dispatch starts, and the earlier one ending must not
+   * clear the flag the later one raised.
+   */
+  const dispatchesInFlightRef = useRef(0);
+  const beginDispatching = useCallback(() => {
+    dispatchesInFlightRef.current += 1;
+    setIsDispatching(true);
+  }, []);
+  const endDispatching = useCallback(() => {
+    dispatchesInFlightRef.current = Math.max(0, dispatchesInFlightRef.current - 1);
+    if (dispatchesInFlightRef.current === 0) setIsDispatching(false);
+  }, []);
   /**
    * How much transcript this tab has asked for. Undefined keeps the backend
    * default; `loadEarlierMessages` raises it, and the raised value is resent on
@@ -3056,7 +3070,8 @@ export function useNativeAgentSession<TMessage = unknown>({
         options.requestId ?? (pending?.prompt === text ? pending.requestId : crypto.randomUUID());
       pendingDispatchRef.current = { prompt: text, requestId };
       beginProjectionMutation();
-      setIsDispatching(true);
+      beginDispatching();
+      let refreshingAfterOutcome = false;
       try {
         const outcome = await backendForScope(scope).dispatchNativeAgentIntent({
           ...identity,
@@ -3088,6 +3103,21 @@ export function useNativeAgentSession<TMessage = unknown>({
         if (outcome.outcome === "accepted") {
           projectionStore.getState().clearTurnStopped(sessionKey);
         }
+        /*
+         * An accepted prompt is the caller's answer, so it returns now
+         * (UI-performance item 2001, FB-1): the composer is released when the
+         * dispatch is known, not after the read that follows it. That read
+         * still counts as dispatching, so nothing else is sent before it shows
+         * the turn. Any other outcome is settled by that read (a parked
+         * dispatch's card, a failure), so it is awaited as before.
+         */
+        if (outcome.outcome === "accepted") {
+          refreshingAfterOutcome = true;
+          void refresh()
+            .catch(() => undefined)
+            .finally(endDispatching);
+          return outcome;
+        }
         await refresh();
         return outcome;
       } catch (error) {
@@ -3112,10 +3142,20 @@ export function useNativeAgentSession<TMessage = unknown>({
           error: error instanceof Error ? error.message : String(error),
         };
       } finally {
-        setIsDispatching(false);
+        if (!refreshingAfterOutcome) endDispatching();
       }
     },
-    [scope, beginProjectionMutation, identity, platform, refresh, sessionKey, projectionStore],
+    [
+      scope,
+      beginDispatching,
+      beginProjectionMutation,
+      endDispatching,
+      identity,
+      platform,
+      refresh,
+      sessionKey,
+      projectionStore,
+    ],
   );
 
   const stop = useCallback(async () => {
@@ -3406,7 +3446,7 @@ export function useNativeAgentSession<TMessage = unknown>({
       return { outcome: "rejected" as const, error: "There is no recoverable dispatch" };
     }
     beginProjectionMutation();
-    setIsDispatching(true);
+    beginDispatching();
     try {
       const outcome = await backendForScope(scope).retryNativeAgentDispatch({
         ...identity,
@@ -3416,9 +3456,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       await refresh();
       return outcome;
     } finally {
-      setIsDispatching(false);
+      endDispatching();
     }
-  }, [scope, beginProjectionMutation, identity, refresh]);
+  }, [scope, beginDispatching, beginProjectionMutation, endDispatching, identity, refresh]);
   /**
    * Stop a parked dispatch from blocking the session without re-sending it.
    *
@@ -3429,7 +3469,7 @@ export function useNativeAgentSession<TMessage = unknown>({
     const requestId = projectionRef.current?.recoverableDispatch?.requestId;
     if (!requestId) return { discarded: false };
     beginProjectionMutation();
-    setIsDispatching(true);
+    beginDispatching();
     try {
       const outcome = await backendForScope(scope).discardNativeAgentDispatch({
         ...identity,
@@ -3439,9 +3479,9 @@ export function useNativeAgentSession<TMessage = unknown>({
       await refresh();
       return outcome;
     } finally {
-      setIsDispatching(false);
+      endDispatching();
     }
-  }, [scope, beginProjectionMutation, identity, refresh]);
+  }, [scope, beginDispatching, beginProjectionMutation, endDispatching, identity, refresh]);
   const listResumable = useCallback(
     (options?: { includeArchived?: boolean }) =>
       backendForScope(scope).listNativeAgentResumableSessions({ ...identity, ...options }),

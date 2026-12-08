@@ -3,7 +3,9 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import {
   MentionableInput,
+  extractText,
   isEditorVisuallyEmpty,
+  textOffsetAt,
   type MentionableInputRef,
 } from "./MentionableInput";
 import type { FileMention } from "@/types";
@@ -1519,5 +1521,60 @@ describe("isEditorVisuallyEmpty", () => {
     fireEvent.input(input, { inputType: "deleteContentBackward" });
     expect(onChange).toHaveBeenLastCalledWith("", []);
     expect(input.childNodes.length).toBe(0);
+  });
+});
+
+describe("textOffsetAt", () => {
+  /** The measurement it replaces: clone the range up to the caret and read the clone. */
+  function clonedOffset(element: HTMLElement, container: Node, offset: number): number {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    range.setEnd(container, offset);
+    const holder = document.createElement("div");
+    holder.appendChild(range.cloneContents());
+    return extractText(holder).length;
+  }
+
+  function editor(html: string): HTMLElement {
+    const element = document.createElement("div");
+    element.innerHTML = html;
+    document.body.appendChild(element);
+    return element;
+  }
+
+  /** Every caret position in the editor: each text offset and each child slot. */
+  function positions(root: Node): Array<[Node, number]> {
+    const found: Array<[Node, number]> = [];
+    const visit = (node: Node) => {
+      const size =
+        node.nodeType === Node.TEXT_NODE ? (node.textContent ?? "").length : node.childNodes.length;
+      for (let offset = 0; offset <= size; offset += 1) found.push([node, offset]);
+      for (const child of node.childNodes) visit(child);
+    };
+    visit(root);
+    return found;
+  }
+
+  test.each([
+    ["plain text", "hello world"],
+    ["line breaks", "first<br>second<br><br>third"],
+    ["a mention", 'see <span data-mention="true" contenteditable="false">@app.ts</span> now'],
+    ["blocks from Enter", "one<div>two</div><div><br></div><div>three<br>four</div>"],
+    [
+      "nested blocks and inline markup",
+      "<div>a<b>bold</b></div><div><div>inner</div>tail</div><span>x<i>y</i></span>",
+    ],
+    ["an empty editor", ""],
+  ])("matches the cloned-range measurement for %s", (_name, html) => {
+    const element = editor(html);
+    try {
+      for (const [container, offset] of positions(element)) {
+        expect(textOffsetAt(element, container, offset)).toBe(
+          clonedOffset(element, container, offset),
+        );
+      }
+    } finally {
+      element.remove();
+    }
   });
 });

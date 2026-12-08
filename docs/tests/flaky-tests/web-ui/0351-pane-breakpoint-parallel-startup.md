@@ -290,6 +290,20 @@ The aggregate report is in
 The owner passed without changes to the pane fixture, assertions, skips or
 timeouts. The cause of the intermittent anchor shift remains undetermined.
 
+## Recurrence — 2026-12-08
+
+Review of `bc43ee4cb` on base `922113751a` observed this on 2026-12-08.
+The recorded command was `cd '.' && mise run test:logged -- --name browser -- mise run test:browser`
+with eight Playwright workers. The component suite reported 1,295 passed, 12
+flaky, 10 failed, 139 skipped and 786 not run when the command hit its group
+deadline. The automatic Playwright retry passed. The review package
+`review-validation-c913780b-cf05-4f5c-8918-0a84f28ed906`, `validation-06.stderr.txt`, contains
+the original failure and retry. No separate owning-file rerun was recorded.
+
+The mobile case `split panes keep terminal output, scroll positions and the draft across the breakpoint (in the app shell, appendChild fallback)` (`e2e/PaneBreakpoint.spec.ts:103`) observed transcript message 35 in place of 36 at the breakpoint (6.1 s total).
+
+The recurrence check against `922113751a` and `origin/main` reported this case open.
+
 ## Investigation (2026-12-08)
 
 Checked on base `922113751`. Since the 2026-11-19 observation, the only change

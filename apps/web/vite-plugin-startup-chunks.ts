@@ -26,8 +26,10 @@ import { RENDERER_ENTRY_MODULE } from "./vite-plugin-renderer-preload";
  * - `startup-vendor`: renderer-only modules under `node_modules`;
  * - `startup-app`: the other renderer-only modules.
  *
- * Entry modules stay out of the groups. Vite may replace an empty HTML
- * entry chunk with module scripts. A module that tree-shaking leaves solely
+ * Entry modules stay out of the groups, including the module scripts an
+ * HTML entry loads (`main.tsx`), so the document keeps starting from its own
+ * entry chunk. Vite may still replace an HTML entry chunk that Rolldown
+ * empties with module scripts, and the guard follows those. A module that tree-shaking leaves solely
  * in a lazy chunk keeps Vite's default chunking, even when a startup barrel
  * re-exports it.
  *
@@ -67,7 +69,10 @@ export interface StartupClosures {
   boot: ReadonlySet<string>;
   /** Static closure of the renderer entry. */
   renderer: ReadonlySet<string>;
-  /** The entry modules themselves, which keep their own chunks. */
+  /**
+   * The entry modules themselves, which keep their own chunks: each build
+   * entry, the module scripts an HTML entry loads, and the renderer entry.
+   */
   entries: ReadonlySet<string>;
 }
 
@@ -106,10 +111,20 @@ export function startupClosures(
   }
   if (!rendererEntry) throw new Error(`The build has no module for ${rendererEntryModule}`);
   if (bootEntries.length === 0) throw new Error("The build has no entry module");
+  // An HTML entry is a proxy whose only code imports its module scripts
+  // (`main.tsx`). Those scripts are the entry's real code, so they stay in the
+  // entry chunk too. The default-split reference keeps shared modules in that
+  // chunk and the renderer imports it, so the script would otherwise count as
+  // renderer-retained and be pulled into `startup-shared`, emptying the HTML
+  // entry chunk: the document would then start from a group chunk and the
+  // manifest would have no `index.html` entry.
+  const htmlScripts = bootEntries
+    .filter((id) => normalize(id).endsWith(".html"))
+    .flatMap((id) => getModuleInfo(id)?.importedIds ?? []);
   return {
     boot: staticClosure(bootEntries, getModuleInfo),
     renderer: staticClosure([rendererEntry], getModuleInfo),
-    entries: new Set([...bootEntries, rendererEntry]),
+    entries: new Set([...bootEntries, ...htmlScripts, rendererEntry]),
   };
 }
 

@@ -40,6 +40,8 @@ export const SHARED_PATHS = [
   "tests/temp-sweep.ts",
   "tests/test-temp-sweeps.ts",
   "tests/private-tmpdir.ts",
+  // The patched-install check `scripts/test-files.ts` runs before tests.
+  "tests/source-guards/patched-dependencies.ts",
   "package.json",
   "bun.lock",
   "bunfig.toml",

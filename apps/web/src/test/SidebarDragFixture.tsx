@@ -9,7 +9,10 @@ import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { useUIStore } from "@/stores/uiStore";
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
-import { COORDINATOR_ACTIVITY_COMMAND } from "@orkestrator/protocol/coordinator-activity";
+import {
+  COORDINATOR_ACTIVITY_COMMAND,
+  type CoordinatorActivityState,
+} from "@orkestrator/protocol/coordinator-activity";
 import { emptyPortalLayout, type PortalLayout } from "@orkestrator/protocol/portal-layout";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { MobileAppShellLayout } from "@/components/layout/MobileAppShellLayout";
@@ -20,6 +23,7 @@ import { useUnreadEnvironmentSync } from "@/hooks/useUnreadEnvironmentSync";
 import { useRenderedUnreadResult } from "@/lib/unread-result-view";
 import { createSessionKey } from "@/lib/utils";
 import { environmentStore, projectStore, uiStore } from "@/stores";
+import { coordinatorActivityStore } from "@/stores/coordinatorActivityStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { prMonitorStore } from "@/stores/prMonitorStore";
 import { type ActivitySortOrder, useUIChromeStore } from "@/stores/uiChromeStore";
@@ -109,6 +113,7 @@ function usageSample(cpuPercent: number) {
 
 function install() {
   const params = new URLSearchParams(location.search);
+  let coordinatorActivity: CoordinatorActivityState | null = null;
   // `?cross-machine`: "By activity" over this window's rows and two connected
   // machines', all running, plus a machine that is down. The two connected
   // machines share an environment ID, which stays two environments.
@@ -424,7 +429,7 @@ function install() {
         case "list_node_outcomes":
           return [] as T;
         case COORDINATOR_ACTIVITY_COMMAND:
-          return { projects: {} } as T;
+          return { projects: coordinatorActivity ? { p: coordinatorActivity } : {} } as T;
         default:
           return [] as T;
       }
@@ -497,7 +502,13 @@ function install() {
     collapsedProjectKeys: [],
     collapsedFolderKeys: [],
   });
-  return calls;
+  return {
+    calls,
+    setCoordinatorActivity(state: CoordinatorActivityState | null) {
+      coordinatorActivity = state;
+      void appCommandStore(coordinatorActivityStore).getState().refresh();
+    },
+  };
 }
 
 /** Fixture content reports into the same acknowledgement path as a native transcript. */
@@ -616,7 +627,7 @@ function SidebarHeaderFixture({ drawer }: { drawer: boolean }) {
 
 let instance: ReturnType<typeof install> | undefined;
 export function SidebarDragFixture() {
-  const [calls] = useState(() => (instance ??= install()));
+  const [{ calls, setCoordinatorActivity }] = useState(() => (instance ??= install()));
   const { writes } = useStore(calls);
   const params = new URLSearchParams(location.search);
   const attentionTarget = params.has("attention-target");
@@ -639,6 +650,21 @@ export function SidebarDragFixture() {
               )}
               {attentionTarget && <AttentionTargetTranscript />}
               {unreadResult && <UnreadResultWorkspace />}
+              {params.has("coordinator-activity") && (
+                <select
+                  aria-label="Fixture coordinator activity"
+                  onChange={(event) => {
+                    const state = event.currentTarget.value;
+                    setCoordinatorActivity(
+                      state === "working" || state === "waiting" ? state : null,
+                    );
+                  }}
+                >
+                  <option value="idle">Idle</option>
+                  <option value="working">Working</option>
+                  <option value="waiting">Waiting</option>
+                </select>
+              )}
               <HierarchicalSidebar />
             </main>
           )}

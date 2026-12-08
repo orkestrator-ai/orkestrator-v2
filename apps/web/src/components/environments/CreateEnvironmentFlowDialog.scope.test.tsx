@@ -28,7 +28,7 @@ mock.module("./CreateEnvironmentDialog", () => ({
     loadingLabel,
   }: {
     projectId: string;
-    onCreate: (options: ClaudeOptions) => Promise<boolean>;
+    onCreate: (options: ClaudeOptions) => Promise<unknown>;
     onCreateFeatureBuild: (input: CreateFeatureBuildInput) => Promise<boolean>;
     isLoading?: boolean;
     loadingLabel?: string;
@@ -51,7 +51,9 @@ mock.module("./CreateEnvironmentDialog", () => ({
         environmentType,
         launchAgent: true,
         agentType: "cursor",
-      } as unknown as ClaudeOptions);
+      } as unknown as ClaudeOptions).then((create) => {
+        if (isBackgroundCreate(create)) return create.start();
+      });
     return (
       <>
         <output data-testid="create-busy">{isLoading ? (loadingLabel ?? "busy") : "idle"}</output>
@@ -75,6 +77,7 @@ afterAll(() => {
   mock.module("./CreateEnvironmentDialog", () => realCreateEnvironmentDialogSnapshot);
 });
 
+import { isBackgroundCreate } from "./create-environment-background";
 import type { ClaudeOptions } from "./CreateEnvironmentDialog";
 const { CreateEnvironmentFlowDialog } = await import("./CreateEnvironmentFlowDialog");
 

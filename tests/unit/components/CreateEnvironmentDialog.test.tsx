@@ -721,7 +721,7 @@ describe("resolveAgentDefaults", () => {
       const onOpenChange = mock((_open: boolean) => {});
       const props = {
         onOpenChange,
-        onCreate: mock(async () => ({ settled })),
+        onCreate: mock(async () => ({ start: () => settled })),
         projectId,
       };
       const first = renderInAppCommandScope(<CreateEnvironmentDialog open={true} {...props} />);

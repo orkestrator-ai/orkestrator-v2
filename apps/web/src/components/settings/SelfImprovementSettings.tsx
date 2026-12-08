@@ -129,8 +129,10 @@ export function SelfImprovementSettings({
    * Settings shown ahead of the backend while a save is in flight
    * (ui-performance 2006, FB-10a): a status read meanwhile keeps them.
    */
-  const optimisticSettingsRef = useRef<Settings | null>(null);
+  const optimisticSettingsRef = useRef<Partial<Settings> | null>(null);
+  const authoritativeStatusRef = useRef<SelfImprovementStatus | null>(null);
   const applyStatus = useCallback((value: SelfImprovementStatus) => {
+    authoritativeStatusRef.current = value;
     const optimistic = optimisticSettingsRef.current;
     setStatus(optimistic ? { ...value, settings: { ...value.settings, ...optimistic } } : value);
     setReceivedAt(Date.now());
@@ -185,11 +187,10 @@ export function SelfImprovementSettings({
       dailyRun: status.settings.dailyRun,
       ...change,
     };
-    const previous = status.settings;
     // The switch or select shows the change at once; a refusal puts it back.
-    optimisticSettingsRef.current = next;
+    optimisticSettingsRef.current = change;
     setStatus((current) =>
-      current ? { ...current, settings: { ...current.settings, ...next } } : current,
+      current ? { ...current, settings: { ...current.settings, ...change } } : current,
     );
     setBusy(true);
     try {
@@ -198,7 +199,7 @@ export function SelfImprovementSettings({
       await refresh();
     } catch (caught) {
       optimisticSettingsRef.current = null;
-      setStatus((current) => (current ? { ...current, settings: previous } : current));
+      setStatus(authoritativeStatusRef.current);
       log.warn("self-improvement.save-failed", { error: formatLogError(caught) });
       setError("Could not save the setting. Try again.");
     } finally {

@@ -92,11 +92,9 @@ export const DEBOUNCED_CORE_FIELDS = [
   "sshAgentSocketPath",
   "defaultProjectsDirectory",
   "coordinatorResearchMcpServers",
-  "agentSettings",
   "openCodeModelProviders",
   "codexMaxConcurrentThreads",
   "claudeBackgroundCommandLimitHours",
-  "terminalAppearance",
   "terminalScrollback",
   "terminalHistoryRetentionMb",
   "terminalHistoryGlobalRetentionMb",
@@ -108,7 +106,28 @@ export const DEBOUNCED_CORE_FIELDS = [
 
 /** Changes only when a debounced (typed) field changes. */
 export function debouncedCoreFieldsSignature(fields: CoreFieldsSnapshot): string {
-  return JSON.stringify(DEBOUNCED_CORE_FIELDS.map((key) => fields[key]));
+  const { fontSize, backgroundColor } = fields.terminalAppearance;
+  return JSON.stringify([
+    fontSize,
+    backgroundColor,
+    ...DEBOUNCED_CORE_FIELDS.map((key) => fields[key]),
+  ]);
+}
+
+/** Keep unsaved typed input out of an immediate switch or select write. */
+export function immediateCoreFields(
+  local: CoreFieldsSnapshot,
+  baseline: CoreFieldsSnapshot,
+): CoreFieldsSnapshot {
+  const desired = { ...local };
+  for (const key of DEBOUNCED_CORE_FIELDS) {
+    Object.assign(desired, { [key]: baseline[key] });
+  }
+  desired.terminalAppearance = {
+    ...baseline.terminalAppearance,
+    fontFamily: local.terminalAppearance.fontFamily,
+  };
+  return desired;
 }
 
 /** Fields stored exactly as the form snapshot holds them. */

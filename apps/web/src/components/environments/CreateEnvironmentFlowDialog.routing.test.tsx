@@ -258,6 +258,37 @@ test("picking another machine keeps the same dialog, and the create goes to that
   expect(useAppDialogStore.getState().request).toBeNull();
 });
 
+test("a failed federated create waits behind another form and a retry clears its origin draft", async () => {
+  const { leaf } = setup();
+  let reject!: (error: Error) => void;
+  leaf.respond("create_environment", () => new Promise((_resolve, fail) => (reject = fail)));
+  open(commandId, commandProject);
+  await screen.findByRole("dialog");
+  fireEvent.change(promptField(), { target: { value: "Retry this prompt on Studio" } });
+  await pick("Studio");
+  await targetIs("Studio");
+  fireEvent.click(createButton());
+  await waitFor(() => expect(leaf.calls("create_environment")).toHaveLength(1));
+
+  open(commandId, commandProject);
+  await screen.findByRole("dialog");
+  await act(async () => reject(new Error("Studio setup failed")));
+  expect(machine().textContent).toContain("This machine");
+  expect(screen.queryByText(/The environment was not created/) === null).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+  open(leafId, leafProject);
+  await screen.findByText(/The environment was not created/);
+  expect(promptField().value).toBe("Retry this prompt on Studio");
+  leaf.respond("create_environment", created);
+  fireEvent.click(createButton());
+  await waitFor(() => expect(leaf.calls("start_environment_background")).toHaveLength(1));
+
+  open(commandId, commandProject);
+  await screen.findByRole("dialog");
+  expect(promptField().value).toBe("");
+});
+
 test("a Pipeline build goes to the picked machine too", async () => {
   const { leaf } = setup();
   open(commandId, commandProject);
@@ -861,11 +892,13 @@ for (const editOnLeaf of [false, true]) {
     // The launch goes with the create (ui-performance 2006, FB-6).
     await waitFor(() => expect(leaf.calls("create_environment")).toHaveLength(1));
     const args = leaf.calls("create_environment")[0]!.args;
+    await waitFor(() => expect(leaf.calls("update_environment_agent_settings")).toHaveLength(1));
+    const launch = leaf.calls("update_environment_agent_settings")[0]!.args;
     if (editOnLeaf) {
       expect(args.agentSettings).toMatchObject({ defaultAgent: "codex" });
-      expect(args.initialAgentModel).not.toBe("provider/shared");
+      expect(launch.initialAgentModel).not.toBe("provider/shared");
     } else {
-      expect(args).toMatchObject({
+      expect(launch).toMatchObject({
         initialAgentModel: "provider/shared",
         initialReasoningEffort: "high",
       });

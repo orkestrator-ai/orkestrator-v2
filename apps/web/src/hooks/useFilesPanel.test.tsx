@@ -650,6 +650,33 @@ describe("useFilesPanel optimistic revert and delete (ui-performance 2006, FB-10
     });
   });
 
+  test("a stale projection cannot release a reverted row before the fenced refresh", async () => {
+    const projections = appCommandStore(changeProjectionStore).getState();
+    projections.applyProjection(environmentProjectionFixture("environment-1"));
+    let finish!: (result: ChangesRefreshResult) => void;
+    refreshChangesMock.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const { result } = renderHookInAppCommandScope(() => useFilesPanel());
+    await act(async () => result.current.revertFile("src/app.ts"));
+    act(() =>
+      projections.applyProjection(
+        environmentProjectionFixture("environment-1", {
+          revision: 2,
+          observationState: "stale",
+        }),
+      ),
+    );
+    expect(removedNow()).toEqual([{ paths: ["src/app.ts"], fromTree: false }]);
+    await act(async () =>
+      finish({
+        kind: "settled",
+        token: "post-revert",
+        requiredObservationEpoch: 3,
+        projection: environmentProjectionFixture("environment-1", { revision: 3 }),
+      }),
+    );
+    expect(removedNow()).toEqual([]);
+  });
+
   test("a deleted row leaves the tree and changes at once and is released once refreshed", async () => {
     let resolveDelete!: () => void;
     const deleting = new Promise<void>((resolve) => (resolveDelete = resolve));

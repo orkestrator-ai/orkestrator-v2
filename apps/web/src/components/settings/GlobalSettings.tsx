@@ -71,6 +71,7 @@ import { parseAllowlistEntry } from "@orkestrator/protocol/network-allowlist";
 import { GlobalSettingsSections } from "./GlobalSettings.sections";
 import {
   debouncedCoreFieldsSignature,
+  immediateCoreFields,
   globalConfigPatchFromCoreFields,
   type CoreFieldsSnapshot,
 } from "./global-settings-patch";
@@ -729,7 +730,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
   // failed, and refuse to spin retrying a value the backend rejects.
   const coreSignatureRef = useRef("");
   const failedCoreSignatureRef = useRef<string | null>(null);
-  const persistCoreRef = useRef<() => Promise<void>>(async () => {});
+  const persistCoreRef = useRef<(immediate?: boolean) => Promise<void>>(async () => {});
   const githubPropagationRetryCountRef = useRef(0);
   const githubPropagationFailureToastShownRef = useRef(false);
 
@@ -973,19 +974,19 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
    * written by `persistCredential` when their field loses focus, so pausing
    * mid-typing cannot store a partial secret and then clear the field.
    */
-  const persistCore = async () => {
+  const persistCore = async (immediate = false) => {
     if (!machineReady || unconfirmedSave.current || isSavingRef.current) return;
     const signature = coreSignatureRef.current;
+    isSavingRef.current = true;
     setIsSaving(true);
     setSaveState("saving");
     let pendingPatch: { desired: CoreFieldsSnapshot; keys: string[] } | null = null;
     try {
       // Only what changed since the form loaded travels; the backend merges it
       // onto its current settings, so another window's edits are kept.
-      const changes = globalConfigPatchFromCoreFields(
-        localCoreFields,
-        storedCoreFields(syncedGlobalRef.current),
-      );
+      const baseline = storedCoreFields(syncedGlobalRef.current);
+      const desired = immediate ? immediateCoreFields(localCoreFields, baseline) : localCoreFields;
+      const changes = globalConfigPatchFromCoreFields(desired, baseline);
 
       const containerGitHubCredentialChanged =
         containerGitHubCredential !== (global.containerGitHubCredential ?? "none");
@@ -998,7 +999,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       // A retry of a failed credential propagation has no changes to send; the
       // empty patch writes nothing and answers with the authoritative config.
       pendingPatch = {
-        desired: localCoreFields,
+        desired,
         keys: [...Object.keys(changes.patch), ...changes.unset],
       };
       const newConfig = await backend.patchGlobalConfig(changes.patch, {
@@ -1078,6 +1079,7 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
       setSaveErrorMessage(message);
       toast.error("Failed to save settings", { description: message });
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
     }
   };
@@ -1468,34 +1470,62 @@ export function GlobalSettings({ activeSection }: GlobalSettingsProps) {
     persistCoreRef.current = persistCore;
   });
 
-  // Auto-save. `coreHasChanges` flips as the form diverges from the persisted
-  // config. The effect depends on the local signature, so every edit clears and
-  // re-arms the timer and only the final value is written. A typed edit waits
-  // out the debounce; a switch or select is written at once (ui-performance
-  // 2006, FB-10a), together with any typed edit still waiting. A rejected
-  // signature is not retried until the value changes again.
-  const lastSignaturesRef = useRef({ local: localCoreSignature, typed: typedCoreSignature });
-  // Set by a switch or select edit until a save starts, so an edit made while
-  // a save is running is still written at once when it ends. A retry after a
-  // failure has no new edit and keeps the debounce.
-  const instantSaveDueRef = useRef(false);
+  // A typed edit's timer survives switches and saves of other fields.
+  const storedTypedSignature = useMemo(
+    () => debouncedCoreFieldsSignature(storedCoreFields(global)),
+    [global],
+  );
+  const [typedReadySignature, setTypedReadySignature] = useState<string | null>(null);
+  const typedDirty = typedCoreSignature !== storedTypedSignature;
   useEffect(() => {
-    const previous = lastSignaturesRef.current;
-    lastSignaturesRef.current = { local: localCoreSignature, typed: typedCoreSignature };
-    if (previous.typed !== typedCoreSignature) instantSaveDueRef.current = false;
-    else if (previous.local !== localCoreSignature) instantSaveDueRef.current = true;
+    if (!typedDirty) return;
+    const timer = setTimeout(() => {
+      if (
+        !machineReady ||
+        isSavingRef.current ||
+        saveBlockerRef.current ||
+        unconfirmedSave.current
+      ) {
+        setTypedReadySignature(typedCoreSignature);
+      } else if (failedCoreSignatureRef.current !== coreSignatureRef.current) {
+        void persistCoreRef.current();
+      }
+    }, AUTO_SAVE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [machineReady, typedCoreSignature, typedDirty]);
+
+  useEffect(() => {
     if (!machineReady || !coreHasChanges || isSaving || saveBlocker || unconfirmedSave.current)
       return;
     if (failedCoreSignatureRef.current === localCoreSignature) return;
+
+    const baseline = storedCoreFields(global);
+    const immediate = globalConfigPatchFromCoreFields(
+      immediateCoreFields(localCoreFields, baseline),
+      baseline,
+    );
+    const saveImmediately = Object.keys(immediate.patch).length > 0 || immediate.unset.length > 0;
+    if (!saveImmediately && typedDirty && typedReadySignature !== typedCoreSignature) return;
     const timer = setTimeout(
       () => {
-        instantSaveDueRef.current = false;
-        void persistCoreRef.current();
+        if (!saveImmediately) setTypedReadySignature(null);
+        void persistCoreRef.current(saveImmediately);
       },
-      instantSaveDueRef.current ? 0 : AUTO_SAVE_DEBOUNCE_MS,
+      saveImmediately || typedDirty ? 0 : AUTO_SAVE_DEBOUNCE_MS,
     );
     return () => clearTimeout(timer);
-  }, [coreHasChanges, localCoreSignature, typedCoreSignature, isSaving, saveBlocker, machineReady]);
+  }, [
+    coreHasChanges,
+    global,
+    localCoreFields,
+    localCoreSignature,
+    typedCoreSignature,
+    typedDirty,
+    typedReadySignature,
+    isSaving,
+    saveBlocker,
+    machineReady,
+  ]);
 
   // Closing Settings, or switching to Messaging/Skills/MCP/Connections, unmounts
   // this form. Flush a still-debounced edit so it is not silently dropped when

@@ -428,20 +428,29 @@ export function optimisticReviewers(
   return next;
 }
 
-/**
- * Puts back the entries a refused request changed, leaving every other
- * reviewer as it is now: another toggle may have landed meanwhile.
- */
-function revertReviewers(
-  current: readonly GitHubPullRequestReviewer[],
-  previous: readonly GitHubPullRequestReviewer[],
-  logins: readonly string[],
-): GitHubPullRequestReviewer[] {
-  const touched = new Set(logins);
-  const isTouched = (reviewer: GitHubPullRequestReviewer) =>
-    reviewer.kind === "user" && touched.has(reviewer.login.toLowerCase());
-  return [...current.filter((reviewer) => !isTouched(reviewer)), ...previous.filter(isTouched)];
+/** Reconcile only this request's entries, keeping existing entries in place. */
+function reconcileEntries<T>(
+  current: readonly T[],
+  response: readonly T[],
+  isTouched: (entry: T) => boolean,
+  identity: (entry: T) => string,
+): T[] {
+  const changed = new Map(response.filter(isTouched).map((entry) => [identity(entry), entry]));
+  const result: T[] = [];
+  for (const entry of current) {
+    if (!isTouched(entry)) {
+      result.push(entry);
+      continue;
+    }
+    const key = identity(entry);
+    const replacement = changed.get(key);
+    if (replacement !== undefined) result.push(replacement);
+    changed.delete(key);
+  }
+  return [...result, ...changed.values()];
 }
+
+type DetailEdit = (detail: GitHubPullRequestDetail) => GitHubPullRequestDetail;
 
 function patchFiles(
   state: PullRequestsState,
@@ -471,6 +480,66 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
     const reloadFilesIfLoaded = (ref: GitHubPullRequestRef) =>
       get().files.has(gitHubPullRequestKey(ref)) ? get().loadFiles(ref) : Promise.resolve();
 
+    // Keep the authoritative toggle fields while edits are in flight. A poll
+    // replaces that base and renders every pending edit over the new snapshot.
+    const editing = new Map<
+      string,
+      {
+        base: GitHubPullRequestDetail | undefined;
+        pending: Map<string, DetailEdit>;
+      }
+    >();
+    const overlay = (key: string, detail: GitHubPullRequestDetail) => {
+      for (const edit of editing.get(key)?.pending.values() ?? []) detail = edit(detail);
+      return detail;
+    };
+    const applySnapshot = (key: string, detail: GitHubPullRequestDetail) => {
+      const active = editing.get(key);
+      if (active) active.base = detail;
+      return overlay(key, detail);
+    };
+    const toggle = (
+      key: string,
+      mutationKeys: string[],
+      edit: DetailEdit,
+      write: () => Promise<DetailEdit>,
+    ) => {
+      const [mutationKey, ...otherKeys] = mutationKeys;
+      if (!mutationKey || mutationKeys.some((item) => get().mutations.has(item))) {
+        return Promise.reject(new Error("This change is already in progress."));
+      }
+      return runMutation(set, get, mutationKey, async () => {
+        const loadKey = resourceKey("detail", key);
+        const active = editing.get(key) ?? { base: get().details.get(key), pending: new Map() };
+        editing.set(key, active);
+        active.pending.set(mutationKey, edit);
+        nextRequest(requestSequence, loadKey);
+        set((state) => ({
+          ...patchDetail(state, key, edit),
+          mutations: new Set([...state.mutations, ...otherKeys]),
+          loading: without(state.loading, loadKey),
+        }));
+        try {
+          const apply = await write();
+          if (active.base) active.base = apply(active.base);
+        } finally {
+          nextRequest(requestSequence, loadKey);
+          active.pending.delete(mutationKey);
+          const base = active.base;
+          set((state) => ({
+            ...patchDetail(state, key, (detail) =>
+              base
+                ? overlay(key, { ...detail, reviewers: base.reviewers, labels: base.labels })
+                : detail,
+            ),
+            loading: without(state.loading, loadKey),
+            mutations: new Set([...state.mutations].filter((item) => !otherKeys.includes(item))),
+          }));
+          if (active.pending.size === 0) editing.delete(key);
+        }
+      });
+    };
+
     return {
       details: new Map(),
       timelines: new Map(),
@@ -493,7 +562,12 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
           (state) => state.details.get(key),
           (knownFingerprint) => api().readGitHubPullRequest(ref, knownFingerprint),
           (state, detail) => ({
-            details: setCapped(state.details, key, detail, MAX_CACHED_PULL_REQUESTS),
+            details: setCapped(
+              state.details,
+              key,
+              applySnapshot(key, detail),
+              MAX_CACHED_PULL_REQUESTS,
+            ),
           }),
           "Could not load this pull request.",
           options?.background === true,
@@ -621,7 +695,16 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
           // Invalidate overlapping reads so a stale poll cannot overwrite this.
           nextRequest(requestSequence, resourceKey("detail", key));
           set((state) => ({
-            details: setCapped(state.details, key, detail, MAX_CACHED_PULL_REQUESTS),
+            details: setCapped(
+              state.details,
+              key,
+              overlay(key, {
+                ...detail,
+                reviewers: editing.get(key)?.base?.reviewers ?? detail.reviewers,
+                labels: editing.get(key)?.base?.labels ?? detail.labels,
+              }),
+              MAX_CACHED_PULL_REQUESTS,
+            ),
             loading: without(state.loading, resourceKey("detail", key)),
           }));
           void reloadTimelineIfLoaded(ref);
@@ -767,85 +850,71 @@ export const pullRequestsStore = defineScopedStore<PullRequestsState>(
           }
         }),
 
-      setReviewers: (ref, changes, people) => {
+      setReviewers: async (ref, changes, people) => {
         const key = gitHubPullRequestKey(ref);
-        // One key per person, so toggling someone else is not refused while
-        // this request is in flight.
-        const logins = [...changes.add, ...changes.remove].map((login) => login.toLowerCase());
-        return runMutation(
-          set,
-          get,
-          `reviewers:${key}:${[...new Set(logins)].sort().join(",")}`,
+        const logins = new Set(
+          [...changes.add, ...changes.remove].map((login) => login.toLowerCase()),
+        );
+        if (logins.size === 0) return;
+        await toggle(
+          key,
+          Array.from(logins, (login) => `reviewers:${key}:${login}`),
+          (detail) => ({
+            ...detail,
+            reviewers: optimisticReviewers(detail.reviewers, changes, people),
+          }),
           async () => {
-            const previous = get().details.get(key)?.reviewers ?? [];
-            // A read that started before the toggle must not undo it.
-            nextRequest(requestSequence, resourceKey("detail", key));
-            set((state) =>
-              patchDetail(state, key, (detail) => ({
-                ...detail,
-                reviewers: optimisticReviewers(detail.reviewers, changes, people),
-              })),
-            );
-            try {
-              const detail = await api().setGitHubPullRequestReviewers(ref, changes);
-              nextRequest(requestSequence, resourceKey("detail", key));
-              set((state) => ({
-                details: setCapped(state.details, key, detail, MAX_CACHED_PULL_REQUESTS),
-                loading: without(state.loading, resourceKey("detail", key)),
-              }));
-            } catch (error) {
-              nextRequest(requestSequence, resourceKey("detail", key));
-              set((state) =>
-                patchDetail(state, key, (detail) => ({
-                  ...detail,
-                  reviewers: revertReviewers(detail.reviewers, previous, logins),
-                })),
-              );
-              void reloadDetail(ref);
-              throw error;
-            }
-            void reloadTimelineIfLoaded(ref);
+            const response = await api().setGitHubPullRequestReviewers(ref, changes);
+            return (detail) => ({
+              ...detail,
+              reviewers: reconcileEntries(
+                detail.reviewers,
+                response.reviewers,
+                (entry) => entry.kind === "user" && logins.has(entry.login.toLowerCase()),
+                (entry) => entry.login.toLowerCase(),
+              ),
+            });
           },
         );
+        void reloadTimelineIfLoaded(ref);
       },
 
-      changeLabel: (ref, name, present, label) => {
+      changeLabel: async (ref, name, present, label) => {
         const key = gitHubPullRequestKey(ref);
-        return runMutation(set, get, `labels:${key}:${name}`, async () => {
-          const previous = get()
-            .details.get(key)
-            ?.labels.find((candidate) => candidate.name === name);
-          const apply = (shown: GitHubPullRequestLabel | null) =>
-            set((state) =>
-              patchDetail(state, key, (detail) => {
-                const others = detail.labels.filter((candidate) => candidate.name !== name);
-                return { ...detail, labels: shown ? [...others, shown] : others };
-              }),
-            );
-          nextRequest(requestSequence, resourceKey("detail", key));
-          apply(present ? (previous ?? label ?? { name, color: "" }) : null);
-          try {
+        const isTouched = (entry: GitHubPullRequestLabel) => entry.name === name;
+        await toggle(
+          key,
+          [`labels:${key}:${name}`],
+          (detail) => ({
+            ...detail,
+            labels: reconcileEntries(
+              detail.labels,
+              present ? [detail.labels.find(isTouched) ?? label ?? { name, color: "" }] : [],
+              isTouched,
+              (entry) => entry.name,
+            ),
+          }),
+          async () => {
             const labels = await api().changeGitHubPullRequestLabel(ref, name, present);
-            nextRequest(requestSequence, resourceKey("detail", key));
-            set((state) => ({
-              ...patchDetail(state, key, (detail) => ({ ...detail, labels })),
-              loading: without(state.loading, resourceKey("detail", key)),
-            }));
-          } catch (error) {
-            nextRequest(requestSequence, resourceKey("detail", key));
-            apply(previous ?? null);
-            void reloadDetail(ref);
-            throw error;
-          }
-          void Promise.all([reloadDetail(ref), reloadTimelineIfLoaded(ref)]);
-        });
+            return (detail) => ({
+              ...detail,
+              labels: reconcileEntries(detail.labels, labels, isTouched, (entry) => entry.name),
+            });
+          },
+        );
+        void reloadTimelineIfLoaded(ref);
       },
 
       setLabels: (ref, labels) =>
         runMutation(set, get, `labels:${gitHubPullRequestKey(ref)}`, async () => {
           const next = await api().setGitHubPullRequestLabels(ref, labels);
           const key = gitHubPullRequestKey(ref);
-          set((state) => patchDetail(state, key, (detail) => ({ ...detail, labels: next })));
+          nextRequest(requestSequence, resourceKey("detail", key));
+          const active = editing.get(key);
+          if (active?.base) active.base = { ...active.base, labels: next };
+          set((state) =>
+            patchDetail(state, key, (detail) => overlay(key, { ...detail, labels: next })),
+          );
           void Promise.all([reloadDetail(ref), reloadTimelineIfLoaded(ref)]);
         }),
     };

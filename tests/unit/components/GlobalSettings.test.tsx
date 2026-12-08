@@ -1585,7 +1585,7 @@ describe("GlobalSettings", () => {
     ).toEqual(["Claude Code", "Codex", "OpenCode"]);
 
     fireEvent.click(within(agents).getByRole("radio", { name: "Codex" }));
-    await flushAutoSave();
+    expect(autoSaveClock.pendingCount()).toBe(0);
 
     await waitFor(() =>
       expect(mockPatchGlobalConfig).toHaveBeenCalledWith(
@@ -1652,6 +1652,12 @@ describe("GlobalSettings", () => {
     expect(screen.getByRole("list", { name: "Research servers" }).textContent).toContain(
       "https://docs.example/mcp",
     );
+    await waitFor(() =>
+      expect(mockPatchGlobalConfig).toHaveBeenCalledWith(
+        { coordinatorWebResearch: "search-and-mcp" },
+        SAVE_OPTIONS,
+      ),
+    );
     fireEvent.change(screen.getByRole("textbox", { name: "Research server name" }), {
       target: { value: "guides" },
     });
@@ -1663,7 +1669,6 @@ describe("GlobalSettings", () => {
     await waitFor(() =>
       expect(mockPatchGlobalConfig).toHaveBeenCalledWith(
         expect.objectContaining({
-          coordinatorWebResearch: "search-and-mcp",
           coordinatorResearchMcpServers: [
             ...servers,
             { name: "guides", url: "https://guides.example/mcp" },
@@ -2129,6 +2134,11 @@ describe("GlobalSettings", () => {
         <GlobalSettings activeSection="version-control" />,
       );
       fireEvent.click(screen.getByRole("switch", { name: "Use host GitHub CLI credentials" }));
+      await waitFor(() =>
+        expect(appCommandStore(configStore).getState().config.global.useHostGitHubCredentials).toBe(
+          false,
+        ),
+      );
       rerender(<GlobalSettings activeSection="general" />);
       fireEvent.change(screen.getByPlaceholderText(".env, .env.local"), {
         target: { value: ".env.local" },
@@ -2348,6 +2358,9 @@ describe("GlobalSettings", () => {
 
     expect(await screen.findByText("1.5 KB across 2 files")).toBeTruthy();
     fireEvent.click(screen.getByRole("switch", { name: "Save logs to disk", checked: false }));
+    await waitFor(() =>
+      expect(mockPatchGlobalConfig).toHaveBeenCalledWith({ debugLogging: true }, SAVE_OPTIONS),
+    );
     fireEvent.change(screen.getByLabelText("Log retention days"), { target: { value: "30" } });
     const logDirectory = await screen.findByRole("button", { name: "/tmp/orkestrator-logs" });
     fireEvent.click(logDirectory);
@@ -2356,7 +2369,7 @@ describe("GlobalSettings", () => {
     expect(mockRevealInFileManager).toHaveBeenCalledWith("/tmp/orkestrator-logs");
     await waitFor(() =>
       expect(mockPatchGlobalConfig).toHaveBeenCalledWith(
-        expect.objectContaining({ debugLogging: true, debugLogRetentionDays: 30 }),
+        { debugLogRetentionDays: 30 },
         SAVE_OPTIONS,
       ),
     );
@@ -2522,6 +2535,13 @@ describe("GlobalSettings", () => {
     await waitFor(() => expect(font.textContent).toContain("JetBrains Mono"));
     fireEvent.animationEnd(listbox);
     await waitFor(() => expect(screen.queryByRole("listbox") === null).toBe(true));
+    expect(autoSaveClock.pendingCount()).toBe(0);
+    await waitFor(() =>
+      expect(mockPatchGlobalConfig).toHaveBeenCalledWith(
+        { terminalAppearance: expect.objectContaining({ fontFamily: "JetBrains Mono" }) },
+        SAVE_OPTIONS,
+      ),
+    );
     const scrollback = screen.getAllByRole("slider")[1]!;
     fireEvent.keyDown(scrollback, { key: "ArrowRight" });
     await flushAutoSave();
@@ -2529,7 +2549,6 @@ describe("GlobalSettings", () => {
     await waitFor(() =>
       expect(mockPatchGlobalConfig).toHaveBeenCalledWith(
         expect.objectContaining({
-          terminalAppearance: expect.objectContaining({ fontFamily: "JetBrains Mono" }),
           terminalScrollback: 5100,
         }),
         SAVE_OPTIONS,

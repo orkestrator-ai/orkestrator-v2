@@ -135,8 +135,9 @@ function render(
   api: ReturnType<typeof fakeApi>,
   machine?: string | null,
   openTicket?: SelfImprovementSettingsProps["openTicket"],
+  pollMs?: SelfImprovementSettingsProps["pollMs"],
 ) {
-  const props = { api: api as unknown as SelfImprovementSettingsProps["api"], openTicket };
+  const props = { api: api as unknown as SelfImprovementSettingsProps["api"], openTicket, pollMs };
   return renderInAppCommandScope(
     machine === undefined ? (
       <SelfImprovementSettings {...props} />
@@ -271,14 +272,24 @@ describe("Settings → Self-improvement", () => {
     api.patchGlobalConfig.mockImplementationOnce(
       () => new Promise<AppConfig>((_resolve, fail) => (reject = fail)),
     );
-    render(api);
+    render(api, undefined, undefined, { idle: 10, running: 10 });
     const daily = await screen.findByRole("switch", { name: "Run daily" });
     expect(daily.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(daily);
     expect(daily.getAttribute("aria-checked")).toBe("true");
     await waitFor(() => expect(api.patchGlobalConfig).toHaveBeenCalledTimes(1));
+    const conversation = screen.getByRole("switch", { name: "Review conversations" });
+    const polled = status();
+    api.getSelfImprovementStatus.mockResolvedValue({
+      ...polled,
+      settings: { ...polled.settings, conversationReview: false },
+    });
+    await waitFor(() => expect(conversation.getAttribute("aria-checked")).toBe("false"));
+    expect(daily.getAttribute("aria-checked")).toBe("true");
+    api.getSelfImprovementStatus.mockImplementationOnce(() => new Promise(() => {}));
     await act(async () => reject(new Error("offline")));
     await waitFor(() => expect(daily.getAttribute("aria-checked")).toBe("false"));
+    expect(conversation.getAttribute("aria-checked")).toBe("false");
     expect(await screen.findByText("Could not save the setting. Try again.")).toBeTruthy();
   });
 

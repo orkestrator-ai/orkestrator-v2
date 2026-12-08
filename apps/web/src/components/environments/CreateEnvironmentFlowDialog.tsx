@@ -64,11 +64,16 @@ import {
   addPendingEnvironmentCreate,
   recordFailedEnvironmentCreate,
   removePendingEnvironmentCreate,
+  noteEnvironmentCreateConfiguring,
   setEnvironmentCreateNotice,
   useEnvironmentCreateStore,
   type EnvironmentCreateNotice,
 } from "@/stores/environmentCreateStore";
-import type { BackgroundCreate } from "./create-environment-background";
+import type {
+  BackgroundCreate,
+  CreateEnvironmentDraft,
+  SubmittedEnvironmentDraft,
+} from "./create-environment-background";
 
 const log = createLogger("web.environment");
 
@@ -189,7 +194,7 @@ export function githubCredentialWarning(
 function reopenAfterFailedCreate(
   nodeId: NodeScope["nodeId"],
   projectId: string,
-  draft: ClaudeOptions,
+  draft: CreateEnvironmentDraft,
   error: string,
 ): void {
   recordFailedEnvironmentCreate({ nodeId, projectId, draft, error });
@@ -437,6 +442,7 @@ function CreateEnvironmentFlow({
   const createInBackground = async (
     options: ClaudeOptions,
     projectId: string,
+    promptDraft?: SubmittedEnvironmentDraft,
   ): Promise<boolean> => {
     const createScope = scope;
     const selectionAtSubmit = windowScope.selection.get();
@@ -446,6 +452,11 @@ function CreateEnvironmentFlow({
       createScope.role === "leaf"
         ? holdInTreeScope(createScope.nodeId, { windowScope, pin: true })
         : null;
+    const request = resolveEnvironmentCreateRequest(options);
+    const agentSettings = resolveEnvironmentAgentSettings(options);
+    const launchSettings = resolveEnvironmentAgentLaunchSettings(options);
+    const attachments = launchSettings.initialPromptAttachments;
+    const needsSetup = Boolean(launchSettings.interactionMode || attachments?.length);
     const placeholderId = addPendingEnvironmentCreate({
       nodeId: createScope.nodeId,
       projectId,
@@ -460,9 +471,6 @@ function CreateEnvironmentFlow({
             (error: unknown) => ({ status: null, error }),
           )
         : null;
-    const request = resolveEnvironmentCreateRequest(options);
-    const agentSettings = resolveEnvironmentAgentSettings(options);
-    const launchSettings = resolveEnvironmentAgentLaunchSettings(options);
     let environment: Environment;
     try {
       // Agent settings and the launch go with the create (one round trip).
@@ -479,7 +487,7 @@ function CreateEnvironmentFlow({
         request.launchBase,
         {
           agentSettings,
-          pendingAgentLaunch: launchSettings.pendingAgentLaunch,
+          pendingAgentLaunch: needsSetup ? false : launchSettings.pendingAgentLaunch,
           initialAgentModel: launchSettings.initialAgentModel,
           initialReasoningEffort: launchSettings.initialReasoningEffort,
           initialFastMode: launchSettings.initialFastMode,
@@ -492,26 +500,36 @@ function CreateEnvironmentFlow({
       reopenAfterFailedCreate(
         createScope.nodeId,
         projectId,
-        options,
+        { options, promptDraft },
         error instanceof Error ? error.message : String(error),
       );
       return false;
     }
-    removePendingEnvironmentCreate(placeholderId);
+    if (credentialCheck) {
+      void credentialCheck.then((result) => {
+        if ("error" in result) {
+          log.error("github-credential.check-failed", { error: formatLogError(result.error) });
+        }
+        if (!result.status?.available) {
+          setEnvironmentCreateNotice(environment.id, githubCredentialWarning(result.status));
+        }
+      });
+    }
 
     try {
       let configuredEnvironment = environment;
-      const attachments = launchSettings.initialPromptAttachments;
-      // The create command takes neither of these, so they follow it.
-      if (launchSettings.interactionMode || (attachments && attachments.length > 0)) {
+      if (needsSetup) {
+        noteEnvironmentCreateConfiguring(placeholderId, environment.id);
+        // Install the launch intent with its attachments and mode in one write.
+        // A rejected setup write leaves the persisted launch disarmed.
         configuredEnvironment = await nodeBackend.updateEnvironmentAgentSettings(
           environment.id,
           undefined,
-          undefined,
-          undefined,
-          undefined,
-          attachments && attachments.length > 0 ? attachments : undefined,
-          undefined,
+          launchSettings.pendingAgentLaunch || undefined,
+          launchSettings.initialAgentModel,
+          launchSettings.initialReasoningEffort,
+          attachments?.length ? attachments : undefined,
+          launchSettings.initialFastMode,
           launchSettings.interactionMode,
         );
         updateEnvironment(environment.id, configuredEnvironment);
@@ -558,25 +576,13 @@ function CreateEnvironmentFlow({
         }
       }
 
+      removePendingEnvironmentCreate(placeholderId);
       startEnvironmentInBackground(
         startEnvironment,
         configuredEnvironment.id,
         options.initialPrompt,
       );
 
-      if (credentialCheck) {
-        void credentialCheck.then((result) => {
-          if ("error" in result) {
-            log.error("github-credential.check-failed", { error: formatLogError(result.error) });
-          }
-          if (!result.status?.available) {
-            setEnvironmentCreateNotice(
-              configuredEnvironment.id,
-              githubCredentialWarning(result.status),
-            );
-          }
-        });
-      }
       return true;
     } catch (error) {
       // The environment exists, so the form is not reopened: a retry would
@@ -587,6 +593,7 @@ function CreateEnvironmentFlow({
       });
       return false;
     } finally {
+      removePendingEnvironmentCreate(placeholderId);
       hold?.release();
     }
   };
@@ -680,7 +687,7 @@ function CreateEnvironmentFlow({
       return false;
     }
     cancelPendingCredentialFlow();
-    return { settled: createInBackground(options, projectId) };
+    return { start: (promptDraft) => createInBackground(options, projectId, promptDraft) };
   };
 
   /**

@@ -117,6 +117,7 @@ interface SortableProjectFolderProps {
   /** Chosen in the project search: highlighted, and scrolled into view on each `revealRevision`. */
   revealRevision?: number | null;
   children: ReactNode;
+  collapsedContent?: ReactNode;
 }
 
 /**
@@ -149,6 +150,7 @@ export function SortableProjectFolder({
   trailing,
   revealRevision = null,
   children,
+  collapsedContent,
 }: SortableProjectFolderProps) {
   const [isRenaming, setIsRenaming] = useState(false);
   const [draftName, setDraftName] = useState(name);
@@ -431,7 +433,9 @@ export function SortableProjectFolder({
         chevrons line up with top-level ones; members bring their own. A
         repository has no padding to cancel: its rows share the heading's edges.
       */}
-      {!isCollapsed && (
+      {isCollapsed ? (
+        collapsedContent
+      ) : (
         <div
           className={repository ? undefined : "-mr-2 ml-3 border-l border-zinc-800/80 pl-1"}
           data-project-folder-content={name}

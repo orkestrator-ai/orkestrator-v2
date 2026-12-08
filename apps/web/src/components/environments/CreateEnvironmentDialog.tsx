@@ -146,6 +146,7 @@ import {
   isBackgroundCreate,
   type BackgroundCreate,
   type CreateEnvironmentDraft,
+  type SubmittedEnvironmentDraft,
 } from "./create-environment-background";
 import {
   noteEnvironmentCreateDialogOpen,
@@ -364,7 +365,7 @@ interface CarriedAgent {
 // Drafts are per project within a node scope, independent of transient open requests.
 const environmentDrafts = defineScopedSlot(
   "create-environment-drafts",
-  () => new Map<string, string>(),
+  () => new Map<string, { prompt: string }>(),
 );
 
 const pendingBuildIntents = defineScopedSlot(
@@ -959,7 +960,7 @@ export function CreateEnvironmentDialog({
 
   useEffect(() => {
     if (!open || !draftKey) return;
-    const saved = drafts.get(draftKey);
+    const saved = drafts.get(draftKey)?.prompt;
     if (saved) setInitialPrompt(saved);
   }, [draftKey, drafts, open]);
 
@@ -1596,6 +1597,8 @@ export function CreateEnvironmentDialog({
   // submitted and the error (ui-performance 2006, FB-6). Declared after the
   // effects that apply an opening's defaults, so the draft wins over them.
   const restoredOpeningRef = useRef(false);
+  const restoredPromptDraft = useRef<SubmittedEnvironmentDraft>(undefined);
+  const unregisterOpenDialog = useRef<() => void>(undefined);
   const restoreFailedCreate = useEffectEvent(() => {
     if (!projectId) return;
     const failure = takeFailedEnvironmentCreate<CreateEnvironmentDraft>(
@@ -1603,7 +1606,8 @@ export function CreateEnvironmentDialog({
       projectId,
     );
     if (!failure) return;
-    const draft = failure.draft;
+    const { options: draft, promptDraft } = failure.draft;
+    restoredPromptDraft.current = promptDraft;
     agentSelectionTouchedRef.current = true;
     carriedAgentRef.current = null;
     carriedTypeRef.current = draft.environmentType;
@@ -1636,6 +1640,7 @@ export function CreateEnvironmentDialog({
   useEffect(() => {
     if (!open) {
       restoredOpeningRef.current = false;
+      restoredPromptDraft.current = undefined;
       return;
     }
     if (restoredOpeningRef.current) return;
@@ -1643,7 +1648,12 @@ export function CreateEnvironmentDialog({
     restoreFailedCreate();
   }, [open]);
   // Counted while open, so a failure elsewhere does not stack a second dialog.
-  useEffect(() => (open ? noteEnvironmentCreateDialogOpen() : undefined), [open]);
+  useEffect(() => {
+    if (!open) return;
+    const unregister = noteEnvironmentCreateDialogOpen();
+    unregisterOpenDialog.current = unregister;
+    return unregister;
+  }, [open]);
 
   // The user's own choice replaces what a machine switch carries.
   const chooseEnvironmentType = useCallback((type: EnvironmentType) => {
@@ -1779,8 +1789,8 @@ export function CreateEnvironmentDialog({
       if (!isOpen) {
         if (draftKey) {
           const prompt = initialPrompt.trim();
-          if (prompt) drafts.set(draftKey, prompt);
-          else drafts.delete(draftKey);
+          if (!prompt) drafts.delete(draftKey);
+          else if (drafts.get(draftKey)?.prompt !== prompt) drafts.set(draftKey, { prompt });
         }
         resetForm();
       }
@@ -1992,17 +2002,23 @@ export function CreateEnvironmentDialog({
           // form with everything that was submitted.
           const submittedPrompt = initialPrompt.trim();
           const intent = buildIntent;
-          if (draftKey) {
-            if (submittedPrompt) drafts.set(draftKey, submittedPrompt);
-            else drafts.delete(draftKey);
-          }
+          const restored = restoredPromptDraft.current;
+          const origin =
+            restored && restored.drafts.get(restored.key) === restored.entry ? restored : undefined;
+          const entry = { prompt: submittedPrompt };
+          const owner = origin ?? (draftKey ? { drafts, key: draftKey } : undefined);
+          const promptDraft = owner ? { ...owner, entry } : undefined;
+          if (promptDraft) promptDraft.drafts.set(promptDraft.key, entry);
+
           resetForm();
+          unregisterOpenDialog.current?.();
           onOpenChange(false);
-          void created.settled.then((succeeded) => {
+          void created.start(promptDraft).then((succeeded) => {
             if (!succeeded) return;
             recordBuildIntent(intent);
-            // A newer draft typed meanwhile is the user's, not this create's.
-            if (draftKey && drafts.get(draftKey) === submittedPrompt) drafts.delete(draftKey);
+            if (promptDraft?.drafts.get(promptDraft.key) === entry) {
+              promptDraft.drafts.delete(promptDraft.key);
+            }
           });
           return;
         }

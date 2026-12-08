@@ -138,13 +138,19 @@ Review preparation runs `mise run test`.
   selection has not changed since submit. The container GitHub credential
   check runs beside the create; a missing or unverifiable credential is shown
   on the new row (`EnvironmentRow`, with Dismiss). Feature builds keep the
-  preflight: their one request writes the ticket and pipeline too. The prompt
-  draft is deleted only once the create succeeds.
-- **FB-10a.** Switches and selects save without the debounce; fields that hold
-  typed text (`DEBOUNCED_CORE_FIELDS`, including `agentSettings` and
-  `terminalAppearance`, conservatively) stay debounced, as does a retry. The
-  self-improvement switch flips at once and rolls back on failure.
-- **FB-10b, FB-10c, FB-10e, FB-10g** as listed under Work.
+  preflight: their one request writes the ticket and pipeline too. A collapsed
+  federated repository still shows pending status. When the mode or attachments
+  require the follow-up write, that write also arms the launch and saves its
+  one-shot model settings. The prompt draft is cleared at its origin after a
+  successful retry, provided the original submission still owns it.
+- **FB-10a.** Switches and selects save independently of text and slider input.
+  Terminal font family and agent defaults save immediately. A failed
+  self-improvement write reveals the latest polled settings.
+- **FB-10b.** Pending reviewer and label edits overlay detail reads. A write
+  response reconciles the entries it changed.
+- **FB-10c.** A settled post-mutation refresh releases an optimistic removal.
+  If the refresh does not settle, the existing timeout releases it.
+- **FB-10e, FB-10g** as listed under Work.
 
 ### Evidence (`evidence/2006/`)
 

@@ -176,12 +176,14 @@ async function submitCreateFlow(
   await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
   await waitFor(() => expect(startEnvironment).toHaveBeenCalled());
   const update = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
-  // Only what the create command cannot take follows it.
+  // Agent defaults are saved with the create. Launch waits for the mode and attachments.
   expect(update[1]).toBeUndefined();
-  expect(update[2]).toBeUndefined();
   return {
     environmentId: update[0],
     launch: createEnvironment.mock.calls[0]![10] as CreateEnvironmentLaunch,
+    pendingAgentLaunch: update[2],
+    initialAgentModel: update[3],
+    initialReasoningEffort: update[4],
     interactionMode: update[7],
   };
 }
@@ -1213,9 +1215,10 @@ describe("CreateEnvironmentFlowDialog", () => {
     const call = await submitCreateFlow();
     expect(call.environmentId).toBe("env-created");
     expect(call.launch.agentSettings).toBeTruthy();
-    expect(call.launch.pendingAgentLaunch).toBe(true);
-    expect(call.launch.initialAgentModel).toBe("sonnet");
-    expect(call.launch.initialReasoningEffort).toBeUndefined();
+    expect(call.launch.pendingAgentLaunch).toBe(false);
+    expect(call.pendingAgentLaunch).toBe(true);
+    expect(call.initialAgentModel).toBe("sonnet");
+    expect(call.initialReasoningEffort).toBeUndefined();
   });
 
   test("saves a prompt environment as a task by default", async () => {
@@ -1484,9 +1487,9 @@ describe("CreateEnvironmentFlowDialog", () => {
 
     await waitFor(() => expect(updateEnvironmentAgentSettingsMock).toHaveBeenCalled());
     const launch = createEnvironment.mock.calls[0]![10] as CreateEnvironmentLaunch;
-    expect(launch.pendingAgentLaunch).toBe(true);
-    expect(launch.initialAgentModel).toBe("gpt-6-luna");
-    expect(launch.initialReasoningEffort).toBe("high");
+    expect(launch.pendingAgentLaunch).toBe(false);
+    const launchWrite = updateEnvironmentAgentSettingsMock.mock.calls[0]!;
+    expect(launchWrite.slice(2, 5)).toEqual([true, "gpt-6-luna", "high"]);
     expect(
       appCommandStore(claudeOptionsStore).getState().getOptions("env-selected-options"),
     ).toEqual(

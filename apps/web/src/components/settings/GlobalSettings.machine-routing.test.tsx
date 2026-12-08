@@ -278,12 +278,18 @@ test("a switch saves without the debounce while a typed field still waits for it
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
   expect(save).not.toHaveBeenCalled();
-  await fireAutoSave();
-  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-
   fireEvent.click(await screen.findByRole("switch", { name: "Auto-steer" }));
-  await letSwitchSave();
   await waitFor(() =>
-    expect(save).toHaveBeenLastCalledWith({ autoSteer: true }, { unset: [], machine: "other" }),
+    expect(save).toHaveBeenNthCalledWith(1, { autoSteer: true }, { unset: [], machine: "other" }),
+  );
+  expect(autoSaveClock.pendingCount()).toBe(1);
+  expect(save).toHaveBeenCalledTimes(1);
+  await fireAutoSave();
+  await waitFor(() =>
+    expect(save).toHaveBeenNthCalledWith(
+      2,
+      { defaultProjectsDirectory: "/typed/projects" },
+      { unset: [], machine: "other" },
+    ),
   );
 });

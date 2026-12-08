@@ -19,6 +19,7 @@ import { formatErrorContext, useErrorDialogStore } from "@/stores/errorDialogSto
 import { paneLayoutStore, getAllLeaves } from "@/stores/paneLayoutStore";
 import { createSessionKey as createNativeSessionKey } from "@/lib/utils";
 import type { EnvironmentLaunchBase } from "@/lib/launch-base";
+import { isEnvironmentCreateConfiguring } from "@/stores/environmentCreateStore";
 import type { CreateEnvironmentLaunch } from "@/lib/backend/projects-environments";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { getNativeAgentData } from "@/types/paneLayout";
@@ -1295,6 +1296,9 @@ export function useEnvironmentActions(options: UseEnvironmentsOptions = {}) {
       const existingEnv = node.environments
         .getState()
         .environments.find((env) => env.id === environmentId);
+      if (isEnvironmentCreateConfiguring(environmentId)) {
+        throw new Error("Environment setup is still saving its launch settings.");
+      }
       if (!existingEnv) {
         log.warn("start.unknown-environment", { environmentId });
       }

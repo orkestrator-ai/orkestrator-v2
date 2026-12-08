@@ -4684,7 +4684,7 @@ describe("ActionBar workflow tabs", () => {
     expect(getRepositoryConfigMock).toHaveBeenCalledTimes(1);
   });
 
-  test("the PR and Resolve dialogs open before the project's settings are read (ui-performance 2006, FB-10e)", async () => {
+  test("the PR dialog opens before the project's settings are read (ui-performance 2006, FB-10e)", async () => {
     currentRepositoryConfig = {};
     let answer!: (value: { prBaseBranch: string; defaultBranch: string }) => void;
     getRepositoryConfigMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
@@ -4709,6 +4709,31 @@ describe("ActionBar workflow tabs", () => {
     await waitFor(() => expect(branch.value).toBe("dev"));
     expect(branch.disabled).toBe(false);
     expect(confirm.disabled).toBe(false);
+  });
+
+  test("Resolve waits for its branch and can be cancelled during the read", async () => {
+    currentRepositoryConfig = {};
+    let answer!: (value: { prBaseBranch: string; defaultBranch: string }) => void;
+    getRepositoryConfigMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    currentEnvironment = {
+      ...selectedEnvironment,
+      prState: "open",
+      hasMergeConflicts: true,
+      prBaseBranch: undefined,
+    };
+    renderInAppCommandScope(<ActionBar />);
+    fireEvent.contextMenu(mergePrButton());
+    await screen.findByRole("dialog", { name: "Configure conflict resolution" });
+    expect(screen.getByText("the target branch")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Resolve conflicts" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => answer({ prBaseBranch: "", defaultBranch: "dev" }));
+    expect(screen.queryByRole("dialog", { name: "Configure conflict resolution" }) === null).toBe(
+      true,
+    );
+    expect(launchNativeAgentJobMock).not.toHaveBeenCalled();
   });
 
   test("reviews against the owning node's default branch when settings are missing", async () => {

@@ -35,6 +35,14 @@
   missing-content assertion after remount and passed on retry. The suite
   reported 2,075 passed, 166 skipped, one flaky, and two DataSavingGateway
   failures. The earlier one-worker owning-spec rerun above also passed.
+- **Action-feedback review recurrence (2026-12-08, base `a539bacb15`):**
+  preparation ran `mise run test:browser`. The Mobile Chromium
+  `short and restored open groups have no mount animation with no-preference motion`
+  case again timed out after 30 s at `e2e/ToolGroupFold.spec.ts:387` waiting
+  for the remounted body. The retry passed. The component run reported
+  2,101 passed, 168 skipped and one flaky. The address-findings worker's
+  complete mobile owner rerun passed with one worker and no retries:
+  `mise run test:logged -- --name address-2006-tool-group-owner -- mise exec -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts --project=mobile-chromium --workers=1 --retries=0 --output output/playwright/address-2006-tool-group e2e/ToolGroupFold.spec.ts` (44.9 s).
 - **Hypothesis:** not established. The reader's opening is written
   synchronously to the expansion store (`useMessagePartExpansion` in
   `NativeMessage.tool-group.tsx`), so it should survive the remount; the

@@ -1,3 +1,7 @@
+import {
+  addPendingEnvironmentCreate,
+  removePendingEnvironmentCreate,
+} from "@/stores/environmentCreateStore";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { COORDINATOR_ACTIVITY_COMMAND } from "@orkestrator/protocol/coordinator-activity";
@@ -334,6 +338,29 @@ function renderFleet() {
     chevron: () => within(folder).getByTestId("repository-collapse-toggle"),
   };
 }
+
+test("shows a pending create below a collapsed repository without opening its children", () => {
+  const { add, chevron } = renderFleet();
+  fireEvent.click(chevron());
+  fireEvent.click(add());
+  const request = createRequest()!;
+  let id!: string;
+  act(() => {
+    id = addPendingEnvironmentCreate({
+      nodeId: request.nodeId as BackendId,
+      projectId: request.projectId,
+      name: "New worker",
+      environmentType: "local",
+    });
+  });
+  try {
+    expect(screen.getByRole("status", { name: "Creating New worker" })).toBeTruthy();
+    expect(chevron().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryAllByTestId("federated-environment-row")).toHaveLength(0);
+  } finally {
+    act(() => removePendingEnvironmentCreate(id));
+  }
+});
 
 test("the chevron right of the + hides and shows the project's environments", () => {
   const { folder, heading, add, chevron } = renderFleet();

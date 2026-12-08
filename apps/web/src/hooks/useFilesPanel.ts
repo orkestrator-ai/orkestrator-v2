@@ -380,10 +380,19 @@ export function useFilesPanel() {
   const loadingChangesRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
   const loadingTreeRef = useRef<{ key: string; promise: Promise<void> } | null>(null);
   const activeSnapshotKeyRef = useRef(environmentSnapshotKey);
-  // Published at commit, before any effect below starts a read for the new key.
+  // Published at commit, before any effect below starts a read for the new key
+  // and before the browser paints. The panel state holds one environment's
+  // view at a time and keeps a few others (plan item 2003): showing a key
+  // restores its last tree and changes, or nothing, so one environment's tree
+  // is never drawn for another and a known tree is drawn without a spinner.
+  // Only reads for the current key publish their result.
   useLayoutEffect(() => {
     activeSnapshotKeyRef.current = environmentSnapshotKey;
-  }, [environmentSnapshotKey]);
+    const state = filesPanel.getState();
+    state.showFilesView(environmentSnapshotKey);
+    state.setLoadingChanges(false);
+    state.setLoadingTree(false);
+  }, [environmentSnapshotKey, filesPanel]);
   const [fileActionPending, setFileActionPending] = useState<string | null>(null);
   // Owner stamps of the list and tree the panel last applied (state, so an
   // announcement that raced an in-flight read is re-checked when it lands).
@@ -400,54 +409,51 @@ export function useFilesPanel() {
     [],
   );
 
-  // Digest of the last snapshot written to the store, per data type. The 5s
-  // auto-refresh nearly always returns identical data; comparing a cheap digest
-  // lets those ticks skip the store write (and the rerender it causes). The
-  // skip is only taken while the store still holds exactly what we last wrote,
-  // so an outside write to the store can never be masked by a stale digest.
-  const changesDigestRef = useRef<{
-    key: string;
-    digest: string;
-    written: backend.GitFileChange[];
-  } | null>(null);
-  const treeDigestRef = useRef<{
-    key: string;
-    digest: string;
-    written: backend.FileNode[];
-  } | null>(null);
+  // Digest of the last snapshot written to the store, per data type, kept in
+  // the store beside the value it describes (so it survives the panel closing
+  // and an environment switch). The 5s auto-refresh nearly always returns
+  // identical data; comparing a cheap digest lets those ticks skip the store
+  // write (and the rerender it causes). The skip is only taken while the store
+  // still holds exactly what was written with it, so an outside write to the
+  // store can never be masked by a stale digest.
+  const knownChangesDigest = useCallback(
+    (key: string): string | undefined => {
+      const state = filesPanel.getState();
+      return state.fileSubtreeKey === key && state.changesDigest?.of === state.changes
+        ? state.changesDigest.value
+        : undefined;
+    },
+    [filesPanel],
+  );
+  const knownTreeDigest = useCallback(
+    (key: string): string | undefined => {
+      const state = filesPanel.getState();
+      return state.fileSubtreeKey === key && state.fileTreeDigest?.of === state.fileTree
+        ? state.fileTreeDigest.value
+        : undefined;
+    },
+    [filesPanel],
+  );
 
   const publishChanges = useCallback(
     (key: string, changes: backend.GitFileChange[], serverDigest?: string) => {
+      // Another key's view is shown: this answer has nowhere to go.
+      if (filesPanel.getState().fileSubtreeKey !== key) return;
       const digest = serverDigest ?? JSON.stringify(changes);
-      const previous = changesDigestRef.current;
-      if (
-        previous?.key === key &&
-        previous.digest === digest &&
-        filesPanel.getState().changes === previous.written
-      ) {
-        return;
-      }
-      changesDigestRef.current = { key, digest, written: changes };
-      setChanges(changes);
+      if (knownChangesDigest(key) === digest) return;
+      setChanges(changes, digest);
     },
-    [filesPanel, setChanges],
+    [filesPanel, knownChangesDigest, setChanges],
   );
 
   const publishFileTree = useCallback(
     (key: string, tree: backend.FileNode[], serverDigest?: string) => {
+      if (filesPanel.getState().fileSubtreeKey !== key) return;
       const digest = serverDigest ?? JSON.stringify(tree);
-      const previous = treeDigestRef.current;
-      if (
-        previous?.key === key &&
-        previous.digest === digest &&
-        filesPanel.getState().fileTree === previous.written
-      ) {
-        return;
-      }
-      treeDigestRef.current = { key, digest, written: tree };
-      setFileTree(tree);
+      if (knownTreeDigest(key) === digest) return;
+      setFileTree(tree, digest);
     },
-    [filesPanel, setFileTree],
+    [filesPanel, knownTreeDigest, setFileTree],
   );
 
   // Store the target branch so other components can access it
@@ -455,28 +461,11 @@ export function useFilesPanel() {
     setTargetBranch(comparisonRef);
   }, [comparisonRef, setTargetBranch]);
 
-  // Panel snapshots are global, so clear the previous environment immediately
-  // and only allow requests for the current key to publish their result.
-  useEffect(() => {
-    publishChanges(environmentSnapshotKey, []);
-    publishFileTree(environmentSnapshotKey, []);
-    filesPanel.getState().resetFileSubtrees(environmentSnapshotKey);
-    setLoadingChanges(false);
-    setLoadingTree(false);
-  }, [
-    environmentSnapshotKey,
-    filesPanel,
-    publishChanges,
-    publishFileTree,
-    setLoadingChanges,
-    setLoadingTree,
-  ]);
-
   // Load git changes from environment (silent mode for auto-refresh)
   const loadChanges = useCallback(
     (silent = false, options?: backend.SnapshotReadOptions): Promise<void> => {
       if (!isAvailable) {
-        publishChanges(environmentSnapshotKey, []);
+        filesPanel.getState().forgetFilesView(environmentSnapshotKey);
         return Promise.resolve();
       }
 
@@ -498,10 +487,7 @@ export function useFilesPanel() {
             digest: "",
             value: [],
           };
-          const knownDigest =
-            changesDigestRef.current?.key === environmentSnapshotKey
-              ? changesDigestRef.current.digest
-              : undefined;
+          const knownDigest = knownChangesDigest(environmentSnapshotKey);
           if (isLocalEnvironment && worktreePath) {
             snapshot = await backendForScope(scope).getLocalGitStatusSnapshot(
               worktreePath,
@@ -550,12 +536,14 @@ export function useFilesPanel() {
     },
     [
       scope,
+      filesPanel,
       isAvailable,
       isLocalEnvironment,
       worktreePath,
       containerId,
       comparisonRef,
       environmentSnapshotKey,
+      knownChangesDigest,
       publishChanges,
       recordView,
       setLoadingChanges,
@@ -566,7 +554,7 @@ export function useFilesPanel() {
   const loadFileTree = useCallback(
     (silent = false, options?: backend.SnapshotReadOptions): Promise<void> => {
       if (!isAvailable) {
-        publishFileTree(environmentSnapshotKey, []);
+        filesPanel.getState().forgetFilesView(environmentSnapshotKey);
         return Promise.resolve();
       }
 
@@ -586,10 +574,7 @@ export function useFilesPanel() {
             digest: "",
             value: [],
           };
-          const knownDigest =
-            treeDigestRef.current?.key === environmentSnapshotKey
-              ? treeDigestRef.current.digest
-              : undefined;
+          const knownDigest = knownTreeDigest(environmentSnapshotKey);
           if (isLocalEnvironment && worktreePath) {
             snapshot = await backendForScope(scope).getLocalFileTreeSnapshot(
               worktreePath,
@@ -635,11 +620,13 @@ export function useFilesPanel() {
     },
     [
       scope,
+      filesPanel,
       isAvailable,
       isLocalEnvironment,
       worktreePath,
       containerId,
       environmentSnapshotKey,
+      knownTreeDigest,
       publishFileTree,
       recordView,
       setLoadingTree,
@@ -1523,13 +1510,10 @@ export function useFilesPanel() {
     }
   }, [isOpen, activeTab, isAvailable, containerId, worktreePath, loadVisible, reloadFolders]);
 
-  // Clear data when environment becomes unavailable
+  // Drop what is held when the environment becomes unavailable
   useEffect(() => {
-    if (!isAvailable) {
-      publishChanges(environmentSnapshotKey, []);
-      publishFileTree(environmentSnapshotKey, []);
-    }
-  }, [isAvailable, environmentSnapshotKey, publishChanges, publishFileTree]);
+    if (!isAvailable) filesPanel.getState().forgetFilesView(environmentSnapshotKey);
+  }, [isAvailable, environmentSnapshotKey, filesPanel]);
 
   return {
     loadChanges,

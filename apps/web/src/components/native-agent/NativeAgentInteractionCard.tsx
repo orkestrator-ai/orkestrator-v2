@@ -9,6 +9,11 @@ import {
   type AgentInteractionResolution,
   type AgentInteractionSource,
 } from "@orkestrator/protocol/agent-interactions";
+import {
+  isValidMcpFormContent,
+  mcpFormFieldChoices,
+  orderedMcpFormEntries,
+} from "@orkestrator/protocol/mcp-elicitation-form";
 import { BlockingPromptCard } from "@/components/chat/BlockingPromptCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,6 +24,7 @@ import { openInBrowser } from "@/lib/backend";
 import { isSubmitShortcut } from "@/lib/keyboard-shortcuts";
 import { nativeAgentInteractionDraftKey, usePromptDraftField } from "@/stores/promptDraftStore";
 import { useInteractionResolver } from "@/components/native-agent/use-interaction-resolver";
+import { McpFormChoiceField } from "@/components/native-agent/McpFormChoiceField";
 import { RememberRulePanel } from "@/components/native-agent/RememberRulePanel";
 import { InteractionFileChanges } from "@/components/native-agent/InteractionFileChanges";
 import type { PermissionRuleChoiceInput } from "@/lib/backend/permission-rules";
@@ -108,6 +114,57 @@ function HumanRequiredLine() {
   );
 }
 
+/** Sets one form value; `undefined` removes the field from the answer. */
+function withFormValue(
+  current: Record<string, unknown>,
+  key: string,
+  next: unknown,
+): Record<string, unknown> {
+  if (next !== undefined) return { ...current, [key]: next };
+  const rest = { ...current };
+  delete rest[key];
+  return rest;
+}
+
+/**
+ * The content a choice form sends. A required array may legitimately be
+ * empty, and a selected option may have a blank native ID. Omit blank
+ * Other text and unanswered optional choices.
+ */
+function mcpFormAnswer(
+  entries: ReturnType<typeof orderedMcpFormEntries>,
+  required: Set<string>,
+  valueFor: (key: string, field: Record<string, unknown>) => unknown,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    entries.flatMap(({ key, field, other }) => {
+      const value = valueFor(key, field);
+      const answer: [string, unknown][] = [];
+      if (field.type === "array") {
+        const selection = value ?? [];
+        if (required.has(key) || !Array.isArray(selection) || selection.length > 0) {
+          answer.push([key, selection]);
+        }
+      } else if (value !== undefined && (value !== "" || mcpFormFieldChoices(field))) {
+        answer.push([key, value]);
+      }
+      if (other) {
+        const text = valueFor(other.key, other.field);
+        if (typeof text === "string" && text.trim() !== "") answer.push([other.key, text]);
+      }
+      return answer;
+    }),
+  );
+}
+
+function isSensitiveField(key: string, definition: Record<string, unknown>): boolean {
+  return (
+    definition.writeOnly === true ||
+    (typeof definition.format === "string" && /password|secret|token/i.test(definition.format)) ||
+    /password|secret|token/i.test(key)
+  );
+}
+
 export function coerceNativeFormFieldValue(raw: string, type: unknown): string | number {
   if (type !== "number" && type !== "integer") return raw;
   if (raw === "") return "";
@@ -163,25 +220,36 @@ export function NativeAgentInteractionCard({
       return {};
     }
   }, [mcpSchemaText]);
-  const properties = record(schema.properties);
+  const orderQuestions = interaction.provider === "antigravity";
+  const formEntries = useMemo(
+    () => orderedMcpFormEntries(schema, { orderQuestions }),
+    [schema, orderQuestions],
+  );
+  const hasChoiceFields = formEntries.some((entry) => mcpFormFieldChoices(entry.field));
   const requiredFields = new Set(
     Array.isArray(schema.required)
       ? schema.required.filter((value): value is string => typeof value === "string")
       : [],
   );
-  const resolvedForm = useMemo(() => ({ ...form, ...secretForm }), [form, secretForm]);
-  const isSensitiveField = (key: string, definition: Record<string, unknown>) =>
-    definition.writeOnly === true ||
-    (typeof definition.format === "string" && /password|secret|token/i.test(definition.format)) ||
-    /password|secret|token/i.test(key);
+  const valueFor = (key: string, field: Record<string, unknown>) => {
+    const values = isSensitiveField(key, field) ? secretForm : form;
+    return Object.hasOwn(values, key) ? values[key] : undefined;
+  };
+  const resolvedForm = hasChoiceFields
+    ? mcpFormAnswer(formEntries, requiredFields, valueFor)
+    : { ...form, ...secretForm };
   const answerFor = (questionId: string, secret: boolean): Answer =>
     (secret ? secretAnswers : answers)[questionId] ?? { optionIds: [], freeText: "" };
   const canSubmit =
     interaction.kind === "mcp-form"
-      ? [...requiredFields].every((key) => {
-          const value = resolvedForm[key];
-          return value !== undefined && value !== "";
-        })
+      ? hasChoiceFields
+        ? isValidMcpFormContent(schema, resolvedForm)
+        : [...requiredFields].every((key) => {
+            const value = resolvedForm[key];
+            return (
+              value !== undefined && value !== "" && !(Array.isArray(value) && value.length === 0)
+            );
+          })
       : questions.every((question) => {
           if (!question.required) return true;
           const answer = answerFor(question.id, question.secret);
@@ -195,7 +263,12 @@ export function NativeAgentInteractionCard({
     blocked: expired,
     buildAnswers: () =>
       interaction.kind === "mcp-form" && mcpQuestion
-        ? [{ questionId: mcpQuestion.id, freeText: JSON.stringify(resolvedForm) }]
+        ? [
+            {
+              questionId: mcpQuestion.id,
+              freeText: JSON.stringify(resolvedForm),
+            },
+          ]
         : questions.flatMap((question) => {
             const answer = answerFor(question.id, question.secret);
             const freeText = answer.freeText.trim();
@@ -466,22 +539,77 @@ export function NativeAgentInteractionCard({
         ) : null}
 
         {interaction.kind === "mcp-form" ? (
-          <div className="mt-3 max-h-72 space-y-3 overflow-y-auto">
-            {Object.entries(properties).map(([key, rawDefinition]) => {
-              const definition = record(rawDefinition);
+          <div
+            className={cn(
+              "mt-3 overflow-y-auto",
+              hasChoiceFields
+                ? // Choices sit side by side while the card is wide enough.
+                  "grid max-h-[28rem] grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-4"
+                : "max-h-72 space-y-3",
+            )}
+            data-testid="mcp-form-fields"
+          >
+            {formEntries.map(({ key, field: definition, other }) => {
               const sensitive = isSensitiveField(key, definition);
-              const value = (sensitive ? secretForm : form)[key];
+              const value = valueFor(key, definition);
+              const setValue = (next: unknown) => {
+                const setter = sensitive ? setSecretForm : setForm;
+                setter((current) => withFormValue(current, key, next));
+              };
+              const title = typeof definition.title === "string" ? definition.title : key;
+              const choices = mcpFormFieldChoices(definition);
+              if (choices) {
+                const otherValue = other ? valueFor(other.key, other.field) : undefined;
+                return (
+                  <McpFormChoiceField
+                    key={key}
+                    fieldKey={key}
+                    title={title}
+                    description={
+                      typeof definition.description === "string"
+                        ? definition.description
+                        : undefined
+                    }
+                    required={requiredFields.has(key)}
+                    multiple={definition.type === "array"}
+                    minItems={
+                      typeof definition.minItems === "number" ? definition.minItems : undefined
+                    }
+                    maxItems={
+                      typeof definition.maxItems === "number" ? definition.maxItems : undefined
+                    }
+                    choices={choices}
+                    value={value}
+                    onChange={setValue}
+                    other={
+                      other
+                        ? {
+                            required: requiredFields.has(other.key),
+                            title:
+                              (typeof other.field.title === "string" && other.field.title) ||
+                              "Other",
+                            description:
+                              typeof other.field.description === "string"
+                                ? other.field.description
+                                : undefined,
+                            value: typeof otherValue === "string" ? otherValue : "",
+                            onChange: (next) =>
+                              setForm((current) => withFormValue(current, other.key, next)),
+                          }
+                        : undefined
+                    }
+                    disabled={submitting || expired}
+                    onSubmitShortcut={answerOnShortcut}
+                  />
+                );
+              }
               const options = Array.isArray(definition.enum)
                 ? definition.enum.filter((item): item is string => typeof item === "string")
                 : [];
-              const setValue = (next: unknown) => {
-                const setter = sensitive ? setSecretForm : setForm;
-                setter((current) => ({ ...current, [key]: next }));
-              };
               return (
                 <label key={key} className="block space-y-1.5">
                   <span className="text-xs font-medium">
-                    {typeof definition.title === "string" ? definition.title : key}
+                    {title}
                     {requiredFields.has(key) ? " *" : ""}
                   </span>
                   {typeof definition.description === "string" ? (
@@ -491,7 +619,7 @@ export function NativeAgentInteractionCard({
                   ) : null}
                   {definition.type === "boolean" ? (
                     <input
-                      aria-label={typeof definition.title === "string" ? definition.title : key}
+                      aria-label={title}
                       type="checkbox"
                       checked={value === true}
                       disabled={submitting || expired}
@@ -499,7 +627,7 @@ export function NativeAgentInteractionCard({
                     />
                   ) : options.length ? (
                     <select
-                      aria-label={typeof definition.title === "string" ? definition.title : key}
+                      aria-label={title}
                       className="h-9 w-full rounded-md border border-border/70 bg-input-surface px-3 text-sm"
                       value={String(value ?? "")}
                       disabled={submitting || expired}
@@ -512,7 +640,7 @@ export function NativeAgentInteractionCard({
                     </select>
                   ) : (
                     <Input
-                      aria-label={typeof definition.title === "string" ? definition.title : key}
+                      aria-label={title}
                       type={
                         sensitive
                           ? "password"

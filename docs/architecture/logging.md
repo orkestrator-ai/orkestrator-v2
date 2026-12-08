@@ -841,7 +841,9 @@ the main process started) and `stepMs` (since the previous mark), then one
 `complete` line holding every stage once the first window has loaded, painted
 and mounted its workspace (`apps/desktop/electron/launch-timeline.ts`).
 `workspace-mounted` is the renderer's `[DesktopStartup] mounted` marker: the
-workspace's first React commit replacing the startup screen. Since plan item
+workspace's first React commit replacing the startup screen. The static frame
+`index.html` paints (UI-performance item 2002) does not count: the marker
+waits until `#root` holds something other than that frame. Since plan item
 [3005](../../plans/efficiency/3005-window-during-backend-start.md) the first
 window is created alongside `backend-spawned` and paints its connecting
 state (`first-window-shown`) while the backend starts; `first-window-bound`

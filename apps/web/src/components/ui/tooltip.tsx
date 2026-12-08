@@ -5,25 +5,41 @@ import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 
 import { cn } from "@/lib/utils";
 
+/**
+ * How long a pointer rests on a trigger before its tooltip opens. Moving to a
+ * neighbouring trigger within Radix's `skipDelayDuration` (300 ms) opens the
+ * next one at once, which needs every tooltip under one shared provider.
+ */
+export const TOOLTIP_DELAY_MS = 300;
+
+/** True below a `TooltipProvider`, so a `Tooltip` joins it instead of making its own. */
+const SharedTooltipProviderContext = React.createContext(false);
+
+/**
+ * One provider is mounted at the application root (`App.tsx`); every tooltip
+ * below it shares its delay and the skip-delay between neighbouring triggers.
+ */
 function TooltipProvider({
-  delayDuration = 500,
+  delayDuration = TOOLTIP_DELAY_MS,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
   return (
-    <TooltipPrimitive.Provider
-      data-slot="tooltip-provider"
-      delayDuration={delayDuration}
-      {...props}
-    />
+    <SharedTooltipProviderContext.Provider value={true}>
+      <TooltipPrimitive.Provider
+        data-slot="tooltip-provider"
+        delayDuration={delayDuration}
+        {...props}
+      />
+    </SharedTooltipProviderContext.Provider>
   );
 }
 
 function Tooltip({ ...props }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
-  return (
-    <TooltipProvider>
-      <TooltipPrimitive.Root data-slot="tooltip" {...props} />
-    </TooltipProvider>
-  );
+  const shared = React.useContext(SharedTooltipProviderContext);
+  const root = <TooltipPrimitive.Root data-slot="tooltip" {...props} />;
+  // Radix requires a provider. A tree rendered outside the application root
+  // (an isolated test render, a detached root) gets its own as a fallback.
+  return shared ? root : <TooltipProvider>{root}</TooltipProvider>;
 }
 
 const TooltipTrigger = React.forwardRef<

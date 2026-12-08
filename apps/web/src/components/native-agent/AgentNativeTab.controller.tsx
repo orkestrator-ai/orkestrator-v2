@@ -5,6 +5,7 @@ import { createLogger, formatLogError } from "@/lib/logger";
 import { parseUserCommand } from "@orkestrator/protocol/user-commands";
 import { bugReportIdFromRuntimeId } from "@orkestrator/protocol/bug-report";
 import { usePaletteResume } from "./usePaletteResume";
+import { useOptimisticComposerControls } from "./useOptimisticComposerControls";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { isGoalCarrierContent } from "@orkestrator/protocol/native-agent-goal";
 import { GoalDetailLoaderContext } from "@/components/chat/goal-detail-context";
@@ -355,6 +356,17 @@ export async function enqueueNativeAsyncQuestionResponse(input: {
     mode: input.mode,
     fastMode: input.fastMode,
   });
+}
+
+function sameSubmittedDraft(before: NativeComposeDraft, after: NativeComposeDraft): boolean {
+  return (
+    before.text === after.text &&
+    before.mentions === after.mentions &&
+    before.attachments === after.attachments &&
+    before.annotations === after.annotations &&
+    before.commandSelection === after.commandSelection &&
+    before.requestId === after.requestId
+  );
 }
 
 export function SharedNativeAgentController({
@@ -1574,13 +1586,30 @@ export function SharedNativeAgentController({
       })
       .finally(() => setAuthReadAttempt((attempt) => attempt + 1));
   }, [composeScope, data.environmentId, label, platform, sessionKey, setAuthReadAttempt]);
+  /*
+   * The pickers show a change the moment it is made (FB-4): `pickerComposer`
+   * lays each pending choice over the projected composer until the backend
+   * answers. Anything sent reads `composer`, which only the backend sets.
+   */
+  const optimisticControls = useOptimisticComposerControls({
+    composer,
+    updateControls,
+    onError: (error) =>
+      toast.error(error instanceof Error ? error.message : `Failed to update ${label} settings`),
+  });
+  const pickerComposer = optimisticControls.displayComposer;
   const resolvedComposer = useMemo(
     () =>
-      withResolvedNativeComposerModel(composer?.models ?? [], composer?.selectedModelId, platform),
-    [composer?.models, composer?.selectedModelId, platform],
+      withResolvedNativeComposerModel(
+        pickerComposer?.models ?? [],
+        pickerComposer?.selectedModelId,
+        platform,
+      ),
+    [pickerComposer?.models, pickerComposer?.selectedModelId, platform],
   );
   const selectedModel = resolvedComposer.selectedModel;
-  const selectedReasoningId = composer?.selectedReasoningId ?? selectedModel?.defaultReasoningId;
+  const selectedReasoningId =
+    pickerComposer?.selectedReasoningId ?? selectedModel?.defaultReasoningId;
   const selectedReasoningLabel = selectedModel?.reasoning?.find(
     (option) => option.id === selectedReasoningId,
   )?.label;
@@ -1606,17 +1635,13 @@ export function SharedNativeAgentController({
     },
     [resolvedComposer.models],
   );
+  const applyControls = optimisticControls.apply;
   const updateControlsSafely = useCallback(
-    async (update: Parameters<typeof updateControls>[0]) => {
+    async (update: Parameters<typeof updateControls>[0], expectedModelId?: string) => {
       if (queueEditPendingRef.current) return null;
-      try {
-        return await updateControls(update);
-      } catch (error) {
-        toast.error(error instanceof Error ? error.message : `Failed to update ${label} settings`);
-        return null;
-      }
+      return applyControls(update, expectedModelId);
     },
-    [label, updateControls],
+    [applyControls],
   );
   const phase = projection?.turn.phase;
   const settingsLocked =
@@ -1629,9 +1654,29 @@ export function SharedNativeAgentController({
     // Held panes withhold interactions, but blocked work must still offer Stop.
     (sendingHeld && phase === "blocked");
   const isTurnActive = isDispatching || isProviderTurnActive;
+  /*
+   * Stop is acknowledged in the frame of the press (FB-3): the button and the
+   * working indicator read "Stopping…" until the backend reports the turn
+   * over or replaces it. A rejection clears only the request it belongs to.
+   */
   const turnActivity = phase === "running" ? projection?.turn.activity : undefined;
   // The run a `/steer` from this tab is bound to (to-do 8107 (retired)).
   const turnRunId = projection?.turn.runId;
+  const turnSessionId = projection?.sessionId;
+  const stopTurnIdentity = turnRunId ?? projection?.turn.startedAt;
+  const [stopRequest, setStopRequest] = useState<{
+    sessionKey: string;
+    sessionId: string | undefined;
+    turn: string | number | undefined;
+  } | null>(null);
+  const stoppingThisTurn =
+    isTurnActive &&
+    stopRequest !== null &&
+    stopRequest.sessionKey === sessionKey &&
+    stopRequest.sessionId === turnSessionId &&
+    stopRequest.turn === stopTurnIdentity;
+  if (stopRequest && !stoppingThisTurn) setStopRequest(null);
+  const isStopping = isTurnActive && (stoppingThisTurn || phase === "cancelling");
   /*
    * "Stopping" and "reconnecting" are still loading, but they mean something
    * different to the user than ordinary thinking. Derived from the neutral
@@ -1654,7 +1699,7 @@ export function SharedNativeAgentController({
     () =>
       setupInTranscript ? (
         <LaunchSetupStatus environmentId={data.environmentId} setupPhase={envSetupPhase} />
-      ) : phase === "cancelling" ? (
+      ) : isStopping ? (
         <span role="status" className="text-xs">
           Stopping…
         </span>
@@ -1671,6 +1716,7 @@ export function SharedNativeAgentController({
       compacting,
       data.environmentId,
       envSetupPhase,
+      isStopping,
       label,
       launchingSession,
       phase,
@@ -2034,7 +2080,13 @@ export function SharedNativeAgentController({
       composeExecutionProfiles.find((profile) => profile.id === DEFAULT_EXECUTION_PROFILE_ID) ??
       composeExecutionProfiles[0]
     )?.id;
-  const selectedComposeProfileId = effectiveComposeProfileId ?? DEFAULT_EXECUTION_PROFILE_ID;
+  // The profile the picker shows: a pending choice before the backend's own.
+  const selectedComposeProfileId =
+    ("selectedExecutionProfileId" in optimisticControls.pending
+      ? optimisticControls.pending.selectedExecutionProfileId
+      : undefined) ??
+    effectiveComposeProfileId ??
+    DEFAULT_EXECUTION_PROFILE_ID;
 
   const settleHeldSubmit = useCallback(
     (error?: string) => {
@@ -2144,6 +2196,9 @@ export function SharedNativeAgentController({
     };
   }, [latestFailureRequestId, projection?.sessionId]);
 
+  const controlsPending = optimisticControls.isPending;
+  const controlsSettled = optimisticControls.settled;
+  const latestSubmitRef = useRef<typeof submit | null>(null);
   const submit = useCallback(
     async (
       text: string,
@@ -2157,9 +2212,45 @@ export function SharedNativeAgentController({
         failureSessionId?: string;
         openingPrompt?: CoordinatorOpeningPrompt;
       },
-    ) => {
+    ): Promise<boolean> => {
       if (queueEditPendingRef.current || submitInFlightRef.current || beforeSendPendingRef.current)
         return false;
+      /*
+       * A picker change still on its way to the backend is only a label (FB-4).
+       * The prompt waits for it to settle and is then submitted from the
+       * render that holds the backend's answer, so it runs on the confirmed
+       * model and mode, never on a pending one.
+       */
+      const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
+      if (controlsPending()) {
+        // Transfer a held composer intent from session readiness to this wait.
+        // Otherwise that intent could replay after an edit or a failed read.
+        if (!preparedPrompt && currentDraft().heldSubmit) settleHeldSubmit();
+        const pendingDraft = currentDraft();
+        const lifetime = composerLifetimeRef.current;
+        // The ref alone holds off a second send: `isSubmitting` would lock the
+        // very render the prompt is resubmitted from.
+        submitInFlightRef.current = true;
+        let mounted = false;
+        try {
+          mounted = await controlsSettled();
+        } finally {
+          submitInFlightRef.current = false;
+        }
+        const latestSubmit = latestSubmitRef.current;
+        if (!mounted || !latestSubmit || lifetime !== composerLifetimeRef.current) return false;
+        if (committedTranscriptRef.current.sessionId !== projectedSessionId) {
+          setSendError(
+            "The conversation changed while updating settings. Review the draft and send again.",
+          );
+          return false;
+        }
+        if (!sameSubmittedDraft(pendingDraft, currentDraft())) {
+          setSendError("The draft changed while updating settings. Review it and send again.");
+          return false;
+        }
+        return latestSubmit(text, requestId, preparedPrompt, modeOverride, submitOptions);
+      }
       // The draft stays: this says why Enter did nothing, and nothing is sent.
       if (sendingHeldReason !== undefined) {
         setSendError(sendingHeldReason);
@@ -2174,7 +2265,6 @@ export function SharedNativeAgentController({
       // A composer send claims its held intent before validation. Launches have
       // their own request id and leave any separate held composer send intact.
       if (launchRequestId === undefined) settleHeldSubmit();
-      const currentDraft = () => nativeComposeDraft(composeDrafts.getState(), sessionKey);
       const launchDraft = launchRequestId === undefined ? undefined : currentDraft();
       const reportSendError = (error: string | null) => {
         setSendError(error);
@@ -2596,14 +2686,7 @@ export function SharedNativeAgentController({
         try {
           const proceed = await beforeSend();
           if (composerLifetimeRef.current !== lifetime || proceed === false) return false;
-          const currentDraft = nativeComposeDraft(composeDrafts.getState(), sessionKey);
-          if (
-            currentDraft.text !== pendingDraft.text ||
-            currentDraft.mentions !== pendingDraft.mentions ||
-            currentDraft.attachments !== pendingDraft.attachments ||
-            currentDraft.annotations !== pendingDraft.annotations ||
-            currentDraft.commandSelection !== pendingDraft.commandSelection
-          ) {
+          if (!sameSubmittedDraft(pendingDraft, currentDraft())) {
             reportSendError("The draft changed while preparing to send. Review it and send again.");
             return false;
           }
@@ -2877,6 +2960,7 @@ export function SharedNativeAgentController({
       performAction,
       platform,
       projection?.capabilities,
+      projectedSessionId,
       projection?.sessionId,
       projection?.slashCommands,
       turnRunId,
@@ -2900,8 +2984,13 @@ export function SharedNativeAgentController({
       visibleAuthoritativeMessageIds,
       visibleDisplayMessageIds,
       sendingHeldReason,
+      controlsPending,
+      controlsSettled,
     ],
   );
+  useEffect(() => {
+    latestSubmitRef.current = submit;
+  }, [submit]);
 
   const sendFromComposer = useCallback(
     (text: string, options?: { literal: true }) => {
@@ -3019,20 +3108,32 @@ export function SharedNativeAgentController({
       .finally(() => setSuggestionDismissPending(false));
   }, [adapter.capabilities.composer.promptSuggestions, dismissSuggestedPrompt]);
 
+  /*
+   * Each step starts from the newest choice, pending or confirmed, read
+   * synchronously: two presses inside one round trip advance two modes.
+   */
+  const latestPendingControls = optimisticControls.latest;
   const cycleMode = useMemo(() => {
     const modes = composer?.modes ?? [];
     if (modes.length >= 2 && !settingsLocked) {
       return () => {
-        const index = modes.findIndex((mode) => mode.id === (composer?.selectedModeId ?? "build"));
+        const pending = latestPendingControls();
+        const current = pending.selectedModeId ?? composer?.selectedModeId ?? "build";
+        const index = modes.findIndex((mode) => mode.id === current);
         const next = modes[(index + 1) % modes.length];
         if (next) void updateControlsSafely({ mode: next.id });
       };
     }
     if (composeExecutionProfiles.length < 2 || settingsLocked) return undefined;
     return () => {
-      const index = composeExecutionProfiles.findIndex(
-        (profile) => profile.id === selectedComposeProfileId,
-      );
+      const pending = latestPendingControls();
+      const current =
+        ("selectedExecutionProfileId" in pending
+          ? pending.selectedExecutionProfileId
+          : undefined) ??
+        effectiveComposeProfileId ??
+        DEFAULT_EXECUTION_PROFILE_ID;
+      const index = composeExecutionProfiles.findIndex((profile) => profile.id === current);
       const next = composeExecutionProfiles[(index + 1) % composeExecutionProfiles.length];
       if (next) void updateControlsSafely({ executionProfileId: next.id });
     };
@@ -3040,18 +3141,22 @@ export function SharedNativeAgentController({
     composeExecutionProfiles,
     composer?.modes,
     composer?.selectedModeId,
-    selectedComposeProfileId,
+    effectiveComposeProfileId,
+    latestPendingControls,
     settingsLocked,
     updateControlsSafely,
   ]);
 
   const stopSafely = useCallback(async () => {
+    const request = { sessionKey, sessionId: turnSessionId, turn: stopTurnIdentity };
+    setStopRequest(request);
     try {
       await stop();
     } catch (error) {
+      setStopRequest((current) => (current === request ? null : current));
       toast.error(error instanceof Error ? error.message : `Failed to stop ${label}`);
     }
-  }, [label, stop]);
+  }, [label, sessionKey, stop, stopTurnIdentity, turnSessionId]);
   useEscapeToStop({
     isActive: ownsGlobalShortcuts ?? isActive,
     isLoading: isTurnActive,
@@ -3327,6 +3432,7 @@ export function SharedNativeAgentController({
     transcriptTail.latestAssistantIndex > transcriptTail.lastUserTurnIndex &&
     latestAssistantMessage.id !== dismissedPlanReviewId;
   const latestAssistantMessageId = latestAssistantMessage?.id;
+  const applyControlsInOrder = optimisticControls.applyStrict;
   const composerModelId = composer?.selectedModelId;
   const composerReasoningId = composer?.selectedReasoningId;
   const composerFastModeEnabled = composer?.fastModeEnabled;
@@ -3336,14 +3442,18 @@ export function SharedNativeAgentController({
       if (planTransitionPending) return;
       setPlanTransitionPending(true);
       try {
-        await updateControls({ mode: "build" });
+        // Ordered after any picker change still in flight, so its answer
+        // carries every confirmed selection the prompt should run on.
+        const updated = await applyControlsInOrder({ mode: "build" });
+        const confirmed = updated?.composer;
         setDismissedPlanReviewId(latestAssistantMessageId ?? null);
         if (implementPrompt) {
           const outcome = await send(implementPrompt, {
-            model: composerModelId,
-            reasoningEffort: composerReasoningId,
+            model: confirmed ? confirmed.selectedModelId : composerModelId,
+            reasoningEffort: confirmed ? confirmed.selectedReasoningId : composerReasoningId,
             mode: "build",
-            fastMode: composerFastModeEnabled ?? undefined,
+            fastMode:
+              (confirmed ? confirmed.fastModeEnabled : composerFastModeEnabled) ?? undefined,
           });
           if (outcome.outcome !== "accepted") {
             throw new Error(outcome.error ?? "Plan implementation dispatch was not confirmed");
@@ -3362,7 +3472,7 @@ export function SharedNativeAgentController({
       latestAssistantMessageId,
       planTransitionPending,
       send,
-      updateControls,
+      applyControlsInOrder,
     ],
   );
   const planCards = useAgentPlanCardScope({
@@ -4678,7 +4788,7 @@ export function SharedNativeAgentController({
                     testId="goal-approval-mode-picker"
                     disabled={settingsLocked}
                     options={composer.approvalModes.map(approvalModeIconOption)}
-                    value={composer.selectedApprovalModeId}
+                    value={pickerComposer?.selectedApprovalModeId}
                     onValueChange={(approvalMode) => {
                       void updateControlsSafely({ approvalMode });
                     }}
@@ -4852,11 +4962,11 @@ export function SharedNativeAgentController({
                   onReasoningChange={
                     (selectedModel?.reasoning?.length ?? 0) > 0
                       ? (reasoningId) => {
-                          void updateControlsSafely({ reasoningId });
+                          void updateControlsSafely({ reasoningId }, selectedModel?.id);
                         }
                       : undefined
                   }
-                  fastModeEnabled={composer.fastModeEnabled}
+                  fastModeEnabled={pickerComposer?.fastModeEnabled ?? composer.fastModeEnabled}
                   fastModeAvailable={composer.fastModeAvailable}
                   speedCapable={adapter.capabilities.composer.speed}
                   onFastModeChange={
@@ -4944,7 +5054,7 @@ export function SharedNativeAgentController({
                     options={composer.modes.map((mode) =>
                       conversationModeIconOption(mode.id, mode.label),
                     )}
-                    value={composer.selectedModeId ?? "build"}
+                    value={pickerComposer?.selectedModeId ?? "build"}
                     onValueChange={(mode) => {
                       void updateControlsSafely({ mode: mode as "build" | "plan" });
                     }}
@@ -4974,7 +5084,7 @@ export function SharedNativeAgentController({
                     testId="native-approval-mode-picker"
                     disabled={settingsLocked}
                     options={composer.approvalModes.map(approvalModeIconOption)}
-                    value={composer.selectedApprovalModeId}
+                    value={pickerComposer?.selectedApprovalModeId}
                     onValueChange={(approvalMode) => {
                       void updateControlsSafely({ approvalMode });
                     }}
@@ -4996,6 +5106,7 @@ export function SharedNativeAgentController({
             ) : null
           }
           onStop={stopSafely}
+          isStopping={isStopping}
           showAddressAll={Boolean(
             isReviewTab && projection && !isTurnActive && messages.length > 0,
           )}

@@ -601,3 +601,23 @@ returned `open`.
   attribution. The changed code records stage activity and does not alter
   the Git subprocess or its configuration. The daemon rejection's cause
   remains unconfirmed.
+
+## Validation test tree review preparation recurrence (2026-12-08)
+
+- **Branch and base**. `test-failure-details-b98a6d999980-r1`, validated commit
+  `34e54914d520578685a33a7569075cb369e7621b`, base
+  `5e0023186b520ba842cd39b9e884014b8a501fd7`. The recurrence check returned
+  `open`.
+- **Command**. `mise run test:logged -- --name review-default-tests -- mise run test`.
+  The workspace group reported 47,282 passes, 246 skips and one failure.
+- **Failure**. `git fsmonitor > project-home status auto-starts and preserves the configured daemon`
+  failed at 11,401.27 ms when the daemon status command rejected after
+  `ProjectGitService.status` returned.
+- **Isolated retry**. Preparation's automatic one-worker run of
+  `bun test ./src/core/git/fsmonitor.test.ts --preload ../../tests/setup-node.ts --only-failures --parallel=1`
+  from `apps/backend` passed in 5.5 s. The sealed package traced an import
+  to the validation service and recorded a named pass on the merge base.
+  The changes are to test evidence collection and the review UI. The
+  daemon rejection's cause remains unconfirmed.
+- **Evidence**. `validation-02.stderr.txt` under
+  `.orkestrator/review-artifacts/review-validation-e58462c3-0bb4-4474-b5f0-072a043dcd46/`.

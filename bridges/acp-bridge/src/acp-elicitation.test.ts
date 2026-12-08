@@ -23,6 +23,11 @@ import {
 import { json, route } from "./acp-http.js";
 import { emptySessionConfig } from "./acp-persistence.js";
 import { applyVendorUpdate, clearApprovals, parkGrokElicitation } from "./acp-session.js";
+import { parkStandardElicitation } from "./acp-elicitation.js";
+import {
+  ANTIGRAVITY_QUESTION_ELICITATION,
+  ANTIGRAVITY_QUESTION_FORM_SCHEMA,
+} from "@orkestrator/protocol/testing/antigravity-question-form";
 import { nativeFetch } from "./acp-test-harness.js";
 
 const headers = { authorization: `Bearer ${authToken}`, "content-type": "application/json" };
@@ -139,6 +144,16 @@ async function listed(): Promise<Array<Record<string, unknown>>> {
 }
 
 describe("Grok MCP elicitation", () => {
+  test.each(
+    Object.entries(ANTIGRAVITY_QUESTION_FORM_SCHEMA.properties).filter(
+      ([key]) => key === "q2" || key === "q10",
+    ),
+  )("declines Antigravity's choice shape for %s", async (key, field) => {
+    parkForm({ type: "object", properties: { [key]: field } });
+    expect(responses).toEqual([{ id: 7, result: { outcome: "decline" } }]);
+    expect(await listed()).toEqual([]);
+  });
+
   test("expiry cancels once and marks the owning turn", () => {
     jest.useFakeTimers();
     try {
@@ -337,5 +352,107 @@ describe("Grok MCP elicitation", () => {
     expect(held.status).toBe(200);
     expect(state.interactions.get(FORM_ID)!.deadline.expiresAt).toBeGreaterThanOrEqual(before);
     expect(responses).toEqual([]);
+  });
+});
+
+/**
+ * Antigravity's `ask_question` over standard `elicitation/create`: labelled
+ * single and multiple choices with `qN_other` free text are parked as a form
+ * card, answered with native ids, and settled like any other elicitation.
+ */
+describe("Antigravity ask_question elicitation", () => {
+  const parkAsk = (requestedSchema: unknown = ANTIGRAVITY_QUESTION_FORM_SCHEMA, id = 21) =>
+    parkStandardElicitation(
+      state,
+      child,
+      id,
+      {
+        ...ANTIGRAVITY_QUESTION_ELICITATION,
+        requestedSchema,
+      },
+      "antigravity",
+    );
+  const cardId = () => [...state.interactions.keys()][0]!;
+
+  test("is parked as a form card with its schema intact, not declined", async () => {
+    parkAsk();
+    expect(responses).toEqual([]);
+    expect(await listed()).toMatchObject([
+      {
+        kind: "mcp-form",
+        message: ANTIGRAVITY_QUESTION_ELICITATION.message,
+        schema: ANTIGRAVITY_QUESTION_FORM_SCHEMA,
+      },
+    ]);
+  });
+
+  test("the answer reaches agy with native field and option ids and the Other text", async () => {
+    parkAsk();
+    const content = { q2: "db-2", q10: ["chk-1", "chk-3"], q10_other: "Only the smoke suite" };
+    expect((await answer(cardId(), { action: "accept", content })).status).toBe(200);
+    expect(responses).toEqual([{ id: 21, result: { action: "accept", content } }]);
+    expect(state.interactions.size).toBe(0);
+  });
+
+  test("an answer by label, a missing required field or an unknown option is refused", async () => {
+    parkAsk();
+    for (const content of [
+      { q2: "SQLite" },
+      { q10: ["chk-1"] },
+      { q2: "db-1", q10: ["chk-9"] },
+      { q2: "db-1", q10: "chk-1" },
+    ]) {
+      expect((await answer(cardId(), { action: "accept", content })).status).toBe(400);
+    }
+    expect(responses).toEqual([]);
+    expect(state.interactions.size).toBe(1);
+  });
+
+  test("Stop cancels the parked question", async () => {
+    parkAsk();
+    const response = await nativeFetch(`${origin}/session/${state.id}/cancel`, {
+      method: "POST",
+      headers,
+    });
+    expect(response.ok).toBe(true);
+    expect(responses).toEqual([{ id: 21, result: { action: "cancel" } }]);
+    expect(state.interactions.size).toBe(0);
+  });
+
+  test("expiry cancels once and marks the owning turn", () => {
+    jest.useFakeTimers();
+    try {
+      parkAsk();
+      jest.advanceTimersByTime(AGENT_INTERACTION_DEFAULT_TIMEOUT_MS);
+      expect(responses).toEqual([{ id: 21, result: { action: "cancel" } }]);
+      expect(state.interactions.size).toBe(0);
+      expect(state.expiredRequestPromptSequence).toBe(state.promptSequence);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a choice the card cannot collect is still declined on the spot", async () => {
+    parkAsk({
+      type: "object",
+      properties: {
+        q1: { type: "array", title: "Pick", items: { anyOf: [{ const: "a", extra: 1 }] } },
+      },
+    });
+    expect(responses).toEqual([{ id: 21, result: { action: "decline" } }]);
+    expect(await listed()).toEqual([]);
+    expect(state.health.snapshot().notices).toMatchObject([
+      { message: "The agent asked for input this tab cannot collect, so it was declined." },
+    ]);
+  });
+
+  test("declines a required labelled choice with no ID within its length bounds", async () => {
+    parkAsk({
+      type: "object",
+      properties: { q2: { type: "string", minLength: 3, oneOf: [{ const: "a" }, { const: "b" }] } },
+      required: ["q2"],
+    });
+    expect(responses).toEqual([{ id: 21, result: { action: "decline" } }]);
+    expect(await listed()).toEqual([]);
   });
 });

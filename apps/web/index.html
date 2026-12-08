@@ -51,7 +51,8 @@
       .ork-startup-sidebar {
         box-sizing: border-box;
         flex: none;
-        width: clamp(280px, 28%, 400px);
+        /* The panel group's default, 28 of its 28 + 78 parts, within 280-400px. */
+        width: clamp(280px, calc(100% * 28 / 106), 400px);
         border-right: 1px solid #262a32;
         background: #101319;
       }

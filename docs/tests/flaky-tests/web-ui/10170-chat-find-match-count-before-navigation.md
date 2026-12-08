@@ -24,4 +24,5 @@
   navigation spy itself before checking the selected match or taking a call
   count baseline.
 - **Verification:** Both chat-find owners passed with the scoped-store owner
-  in a three-worker run (41 tests total).
+  in a three-worker run (41 tests total). Both also passed ten fresh-process
+  repeats with the Virtuoso owner (320 tests across the three files).

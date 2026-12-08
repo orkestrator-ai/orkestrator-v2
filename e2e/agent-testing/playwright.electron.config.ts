@@ -1,11 +1,18 @@
 import { defineConfig } from "@playwright/test";
 import path from "node:path";
+import { installSocketTypeOfServiceGuard } from "../../apps/desktop/electron/socket-tos-guard";
 import { enterPrivateTestTmpdir } from "../../tests/private-tmpdir";
 
 // Workers inherit a private TMPDIR, so the browser profiles of a worker that is
 // killed land where a later run can remove them (#1425, #1463). Workers load this
 // file too and reuse the runner's directory.
 process.once("exit", enterPrivateTestTmpdir());
+
+// The specs poll servers they are still starting (Vite, fixtures) with `fetch`.
+// Bundled undici 7.29.1 (Node 24.21.0) and 7.30.1 (Node 24.22.1) can throw
+// EINVAL from a socket handler when a macOS peer resets the connection.
+// Reuse Electron main's guard so the poll rejects normally and retries.
+installSocketTypeOfServiceGuard();
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const runId = process.env.ORKESTRATOR_AGENT_TEST_RUN_ID ?? "electron-smoke";
@@ -25,6 +32,7 @@ export default defineConfig({
     "quit-signals-electron.spec.ts",
     "web-annotations-electron.spec.ts",
     "terminal-input-resume-electron.spec.ts",
+    "socket-tos-guard-electron.spec.ts",
     "service-preview-electron.spec.ts",
     "service-preview-seeded-electron.spec.ts",
     "artifact-host-electron.spec.ts",
